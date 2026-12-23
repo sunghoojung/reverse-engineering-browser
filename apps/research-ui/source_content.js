@@ -84,7 +84,10 @@
         const mappingContext = sameDocument ? previous.mappingContext : view.lineMap ? null : sourceWindowMapping(view.mapOriginal ?? '', view.active ?? '', view.derived, view.formatted);
         const mappedLines = mappingContext?.(window.rows);
         // Another page of the same view keeps the match Find is on.
-        if (previous?.identity !== identity || previous.representation !== representation) state.sourceSearchIndex = 0;
+        if (previous?.identity !== identity || previous.representation !== representation) {
+          state.sourceSearchIndex = 0;
+          state.sourcePagedFind = state.sourcePagedReveal = null;
+        }
         state.sourceEditorView = {identity, representation, content, mapping, formatting, index, window, view, mappingContext, highlighter, colored,
           search: sameDocument ? previous.search : null};
         const lineMap = view.lineMap;
@@ -106,6 +109,8 @@
           setTimeout(pump, 0);
         }
 
+        // The line numbers that lead somewhere, one of them in the Tab order.
+        const gutters = state.sourceEditorView.gutters = [];
         const nodes = window.rows.map((excerpt, rowIndex) => {
           const {text: line, line: index} = excerpt;
           const mapped = lineMap ? lineMap[index] ?? null : mappedLines?.[rowIndex] ?? null;
@@ -140,6 +145,8 @@
               renderSources();
             });
           }
+          gutter.setAttribute('tabindex', '-1');
+          if (!gutter.disabled) gutters.push({gutter, line: index});
           const text = document.createElement('span');
           text.className = 'source-text';
           appendSourceSyntax(text, colors ? colors.rows[rowIndex] : line ? [{type: 'plain', text: line}] : []);
@@ -152,6 +159,7 @@
           return row;
         });
         elements.sourceCode.replaceChildren(...nodes);
+        setSourceGutterStop(window.line);
         elements.sourceCodeWrap.dataset.gutterDigits = String(Math.max(5, String(index.lineCount).length));
         renderSourceLanguage(view, highlighter, colors);
         elements.sourceCode.hidden = false;
@@ -162,7 +170,9 @@
           elements.sourceCodeWrap.scrollLeft = scroll.left;
           const row = [...elements.sourceCode.children].find(value => value.dataset.line === focused?.line);
           const focusTarget = focused?.gutter ? row?.querySelector('.source-gutter') : row;
-          if (focusTarget) {focusTarget.tabIndex = -1; focusTarget.focus({preventScroll: true});}
+          if (focusTarget && focused.gutter) setSourceGutterStop(Number(row.dataset.localLine));
+          else if (focusTarget) focusTarget.tabIndex = -1;
+          focusTarget?.focus({preventScroll: true});
           const coverageChanged = previous.view.searchCoverage !== view.searchCoverage || previous.view.searchIncomplete !== view.searchIncomplete;
           if (coverageChanged && target.search !== false) applySourceSearch(false, 0, {reveal: false});
         } else {
@@ -221,7 +231,9 @@
         elements.sourceLocation.textContent = source?.url || (source ? sourceDisplayName(source) : 'Select a source');
         elements.sourceLocation.title = source ? `${source.url || sourceDisplayName(source)} · artifact ${source.artifact_id}` : '';
         syncSourceDisplayControls(source, view);
+        const place = sourcePlaceToKeep(source, view);
         renderSourceContent(source, view);
+        if (place) showSourcePlace(place);
         if (typeof entropyMap !== 'undefined') entropyMap.sync();
         if (typeof wasmIdentification !== 'undefined' && wasmIdentification) wasmIdentification.sync();
         if (!investigationPassiveSource && state.sourceDeobfuscated && source?.kind === 'javascript' && !document.querySelector('#screen-sources').hidden) loadDeobfuscation(source);
@@ -230,8 +242,9 @@
         if (reveal && sourcePreviewLoaded(source) && reveal.identity === sourceIdentity(source) && reveal.byte !== undefined) {
           // A module byte (the Flow CFG's function start), placed as the entropy
           // map places one; why it cannot be shown is said in the status bar.
+          // A function Graph just drew shows beside it, and Graph keeps the focus.
           state.sourceReveal = null;
-          const problem = revealSourceByteOffset(source, reveal.byte, () => { if (typeof entropyMap !== 'undefined') entropyMap.close(); });
+          const problem = reveal.beside ? revealGraphByteOffset(reveal.byte, {focus: false}) : revealSourceByteOffset(source, reveal.byte, () => { if (typeof entropyMap !== 'undefined') entropyMap.close(); });
           if (problem) elements.sourcePosition.textContent = problem;
         } else if (reveal && sourcePreviewLoaded(source) && reveal.identity === sourceIdentity(source)) {
           state.sourceReveal = null;
@@ -265,7 +278,7 @@
         if (!view?.wasm) return '';
         const inspection = wasmInspection.state(source), summary = inspection?.summary;
         if (!summary) return '';
-        const counts = `${summary.status === 'partial' ? 'Partial' : 'Decoded'} · ${summary.sections.toLocaleString()} sections · ${summary.imported_functions.toLocaleString()} imported · ${summary.defined_functions.toLocaleString()} defined · ${summary.instructions.toLocaleString()} instructions · ${inspection.totalRows.toLocaleString()} rows`;
+        const counts = `${summary.status === 'partial' ? 'Partial' : 'Decoded'} · ${countText(summary.sections, 'section')} · ${summary.imported_functions.toLocaleString()} imported · ${summary.defined_functions.toLocaleString()} defined · ${countText(summary.instructions, 'instruction')} · ${countText(inspection.totalRows, 'row')}`;
         return [`Static inspection; the module is never executed. ${counts}.`, ...summary.omissions, inspection.pageError ? `A page failed to load: ${inspection.pageError}` : ''].filter(Boolean).join(' ');
       }
 
@@ -417,6 +430,7 @@
         // controls below follow the source as it is now.
         const source = selectedSource();
         if (sourceIdentity(source) !== sourceIdentity(target)) return;
+        state.sourcePlace = null;
         state.sourceDeobfuscated = false;
         state.sourceFormatted = false;
         const view = sourceDisplayView(source);

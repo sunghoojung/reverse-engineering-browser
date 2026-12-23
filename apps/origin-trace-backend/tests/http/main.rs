@@ -10,11 +10,14 @@ mod backend_map;
 mod browser_control;
 mod capture;
 mod cli;
+mod concurrent_reads;
 mod cookie_provenance;
 #[cfg(unix)]
 mod damaged_indexes;
 mod decoder;
 mod deobfuscator_worker;
+#[cfg(unix)]
+mod error_codes;
 mod events;
 mod evidence_comparison;
 mod evidence_export;
@@ -51,6 +54,7 @@ mod wasm_inspection;
 mod wasm_names;
 mod wasm_runs;
 mod workspace_lease;
+mod xrefs;
 
 // The JavaScript worker re-runs this harness with `--ignored --exact
 // __reb_javascript_worker`, so the entry stays at the crate root, where its

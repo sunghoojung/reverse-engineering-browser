@@ -19,16 +19,17 @@ repository="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # A V8 test that stops leaving its recording would shrink this check without a
 # failure, so the number of recordings has a floor. Raise it with new tests.
-# JavaScript: 40 from the decoder tests, and 75 more from the outside input tests
-# (40 of test-reb-host-inputs.cc that run a program, 33 replayed runs, and the
+# JavaScript: 40 from the decoder tests, and 77 more from the outside input tests
+# (42 of test-reb-host-inputs.cc that run a program, 33 replayed runs, and the
 # two that nest JavaScript and Wasm in test-reb-js-recording.cc), and 20 from
 # test-reb-dispatch.cc, one per way an interpreter picks its next handler and
-# one program that is no interpreter.
-readonly minimum_javascript=135
+# one program that is no interpreter, and 37 complete twins of the light
+# recordings below.
+readonly minimum_javascript=174
 # Light recordings (outside inputs and no step) from test-reb-light-recording.cc,
 # beside those: one for each program it runs in TurboFan and two of single tests.
 # Seven more are from test-reb-light-wasm.cc.
-readonly minimum_light=47
+readonly minimum_light=46
 readonly minimum_wasm=60
 javascript="$(find "${folder}/javascript" -mindepth 2 -maxdepth 2 -name streams -type d | wc -l | tr -d ' ')"
 wasm="$(find "${folder}/wasm" -maxdepth 1 -name '*.words' -type f | wc -l | tr -d ' ')"

@@ -234,12 +234,15 @@ const sourceFactsDefaultView = () => ({category: 'operations', offset: 0, bindin
 // verifies its original bytes; `rows` reads one page of the admitted report.
 // Neither has a deadline: each runs until it settles or is cancelled, and a
 // cancelled request stops the backend work it started.
-function createSourceFactsController({getSource, onChange, onNavigate, protocol,
+// The report and the rows on screen are kept for each source `isOpen` says is
+// open, so another tab does not cost them; the verified original bytes are not.
+function createSourceFactsController({getSource, onChange, onNavigate, protocol, isOpen = () => true,
   fetcher = fetch, cryptoApi = globalThis.crypto, now = () => Date.now()}) {
   const model = {key: null, source: null, status: 'idle', report: null, view: sourceFactsDefaultView(), page: null,
     pageStatus: 'idle', pageError: '', original: null, error: '', notice: '', started: 0, pageStarted: 0, revision: 0};
   let generation = 0, active = null, activeOwner = null, analysis = null;
   let rowsGeneration = 0, rows = null;
+  const kept = new Map();
   const change = () => { model.revision += 1; onChange(model); };
   // A retired read leaves the view on the rows it shows.
   const retireRows = () => {
@@ -260,11 +263,17 @@ function createSourceFactsController({getSource, onChange, onNavigate, protocol,
   };
   const sync = source => {
     const key = sourceFactsIdentity(source);
+    for (const [name, entry] of kept) if (!isOpen(entry.source)) kept.delete(name);
     if (key === model.key && source?.source_type === model.source?.source_type && source?.kind === model.source?.kind) return;
     generation += 1; active?.abort(); active = null; activeOwner = null; analysis = null; retireRows();
-    Object.assign(model, {key, source, status: 'idle', report: null, view: sourceFactsDefaultView(), page: null,
-      pageStatus: 'idle', pageError: '', original: null, error: '', notice: ''});
+    if (model.report && isOpen(model.source)) kept.set(model.key, {source: model.source, report: model.report, view: model.view, page: model.page});
+    const {report = null, view = sourceFactsDefaultView(), page = null} = kept.get(key) ?? {};
+    kept.delete(key);
+    Object.assign(model, {key, source, status: report ? 'ready' : 'idle', report, view, page,
+      pageStatus: page ? 'ready' : 'idle', pageError: '', original: null, error: '', notice: ''});
     change();
+    // Its first rows were still being read when another source was chosen.
+    if (report && !page) void show(view);
   };
   const show = async (view = model.view) => {
     const report = model.report, source = model.source, key = model.key;
@@ -367,7 +376,7 @@ function createSourceFactsController({getSource, onChange, onNavigate, protocol,
     original: source => sourceFactsIdentity(source) === model.key ? model.original?.text : undefined};
 }
 
-function createSourceFactsPanel({getSource, onNavigate, openSidebar}) {
+function createSourceFactsPanel({getSource, onNavigate, openSidebar, isOpen}) {
   const toggle = document.querySelector('#source-facts-toggle');
   // An item of the closed More menu cannot take focus; the menu's summary can.
   const focusToggle = () => (toggle.closest('details:not([open])')?.querySelector('summary') ?? toggle).focus();
@@ -380,7 +389,7 @@ function createSourceFactsPanel({getSource, onNavigate, openSidebar}) {
   const sections = {status: null, coverage: null, controls: null, rows: null};
   let shell = null, shown = {}, rendered = -1;
   let navigationOwner = {}, ticker = null;
-  const controller = createSourceFactsController({getSource, onChange: render, onNavigate, protocol: location.protocol});
+  const controller = createSourceFactsController({getSource, onChange: render, onNavigate, protocol: location.protocol, isOpen});
   const button = (text, action, key) => {
     const element = node('button', text, 'secondary-button'); element.type = 'button';
     element.dataset.factsAction = key ?? text.toLowerCase().replaceAll(' ', '-');
@@ -464,7 +473,7 @@ function createSourceFactsPanel({getSource, onNavigate, openSidebar}) {
   }
   function renderShell(model) {
     const content = [];
-    content.push(node('p', `Session ${model.source.session_id} · artifact ${model.source.artifact_id} · ${model.source.byte_size} original bytes`, 'source-facts-identity'));
+    content.push(node('p', `Session ${model.source.session_id} · artifact ${model.source.artifact_id} · ${countText(model.source.byte_size, 'original byte')}`, 'source-facts-identity'));
     content.push(node('p', `SHA-256 ${model.source.sha256}`, 'source-facts-identity'));
     content.push(node('p', 'Static lexical facts only. Shadowed declarations retain distinct IDs; ambiguous bindings remain candidates. Neither proves initialized values, dataflow or runtime call targets. Local order assumes region entry and normal completion.'));
     const actions = node('div', '', 'source-facts-actions');
@@ -536,7 +545,7 @@ function createSourceFactsPanel({getSource, onNavigate, openSidebar}) {
       input.addEventListener('input', apply);
       label.append(input); nodes.push(label);
       if (view.candidates) {
-        nodes.push(node('p', `${view.candidates.count} ambiguous declaration candidates. No unique binding is proven.`));
+        nodes.push(node('p', `${countText(view.candidates.count, 'ambiguous declaration candidate')}. No unique binding is proven.`));
         nodes.push(button('Show all declarations', () => show({candidates: null, name: '', offset: 0}), 'clear-candidates'));
       }
     }
@@ -577,7 +586,7 @@ function createSourceFactsPanel({getSource, onNavigate, openSidebar}) {
             if (declaration) {
               item.append(button(`Explore binding #${declaration.id} · ${declaration.name.slice(0, 128)}`, () => explore(declaration), 'explore-binding'));
             } else if (target.kind === 'ambiguous') {
-              item.append(button(`Choose declaration (${target.binding_ids.length} candidates)`, () => show({...sourceFactsDefaultView(), category: 'bindings',
+              item.append(button(`Choose declaration (${countText(target.binding_ids.length, 'candidate')})`, () => show({...sourceFactsDefaultView(), category: 'bindings',
                 candidates: {id: row.id, count: target.binding_ids.length}}), 'choose-candidate'));
             }
           }

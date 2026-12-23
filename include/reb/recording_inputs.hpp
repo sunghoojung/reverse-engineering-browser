@@ -75,6 +75,8 @@ class InputScan final {
   char rest_ = 'C';
   // The last cell was a double: the next word holds its bits.
   bool bits_next_ = false;
+  // The words so far are those of a microtask callback of the embedder.
+  bool embedders_task_ = false;
   std::uint64_t payload_ = 0;
   std::uint64_t position_ = 0;
 };

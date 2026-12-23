@@ -2,7 +2,7 @@
 //! directory, byte ranges, and a stream hashed as it is read.
 #[cfg(not(unix))]
 use super::regular_file;
-use super::{named, open_content};
+use super::{escapes, named, open_sized};
 use crate::error::{Code, Error, Result, check_cancelled};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -44,13 +44,10 @@ impl Blobs {
             match opened {
                 Ok(directory) => Ok(Some(Self { directory })),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-                    Err(named(&path, error).into())
+                Err(error) if matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) => {
+                    Err(escapes())
                 }
-                Err(_) => Err(Error::new(
-                    500,
-                    "Artifact content path escapes the artifact store",
-                )),
+                Err(error) => Err(named(&path, error).into()),
             }
         }
         #[cfg(not(unix))]
@@ -94,10 +91,7 @@ impl Blobs {
         let file = regular_file(&self.root.join("blobs").join(name))?;
         let metadata = file.metadata()?;
         if !metadata.is_file() {
-            return Err(Error::new(
-                500,
-                "Artifact content path escapes the artifact store",
-            ));
+            return Err(escapes());
         }
         if metadata.len() != byte_size {
             return Err(Error::new(500, "Artifact content byte size is invalid")
@@ -241,14 +235,7 @@ pub struct VerifiedReader {
 }
 impl VerifiedReader {
     pub fn open(root: &Path, artifact: &Value) -> Result<Self> {
-        let file = open_content(root, artifact)?;
-        let expected = artifact["byte_size"]
-            .as_u64()
-            .ok_or_else(|| Error::new(500, "Artifact content byte size is invalid"))?;
-        if file.metadata()?.len() != expected {
-            return Err(Error::new(500, "Artifact content byte size is invalid")
-                .with_code(Code::ArtifactIntegrity));
-        }
+        let (file, expected) = open_sized(root, artifact)?;
         Ok(Self {
             file,
             hash: Sha256::new(),

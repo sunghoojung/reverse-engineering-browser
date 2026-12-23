@@ -2,8 +2,10 @@
 //! this workspace already retained. Static recovery and its handler rows are
 //! never changed: each claim sits beside them, names the exact retained events
 //! that support it, and states how it compares with the static claim.
+use crate::count_text::plural;
 use crate::vm::dispatch_shape::{Role, Roles};
 use crate::vm::wasm_tables::Tables;
+use crate::vm_opcode::Facts;
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -41,7 +43,8 @@ pub(super) struct Inputs<'a> {
     /// which supplies their static slot claims.
     pub indirect: &'a [Value],
     pub tables: Option<&'a Tables>,
-    pub events: &'a [Value],
+    /// The records the windows between two dispatches are checked against.
+    pub facts: &'a Facts,
 }
 
 #[derive(Default)]
@@ -110,10 +113,6 @@ impl<'a> Lookup<'a> {
     fn of_opcode(&self, opcode: u64) -> &[&'a Value] {
         self.of_opcode.get(&opcode).map_or(&[], Vec::as_slice)
     }
-}
-
-fn plural(count: u64, singular: &str, plural: &str) -> String {
-    format!("{count} {}", if count == 1 { singular } else { plural })
 }
 
 fn interpreter(roles: Option<&Roles>, offset: u64) -> bool {

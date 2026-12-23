@@ -25,6 +25,40 @@
           ruleRead: match.debugger_observation !== undefined};
       }
 
+      // The row's transferred and resource bytes, as far as they are known. A
+      // request stopped after its response began ends with both lengths zero
+      // whatever had arrived: nothing then says what the network carried, and
+      // only the response's body record how much was decoded. An answer Shields
+      // made itself is no such response. The request index's `sizes` is the
+      // same rule (tools/check-request-index.mjs).
+      function requestSizes(row) {
+        const {transferSize, resourceSize, responseBody: body} = row;
+        if (!(row.failed || row.interrupted) || !row.responseStarted || row.shields || transferSize !== 0 || resourceSize !== 0) {
+          return {transferSize, resourceSize};
+        }
+        // A refused body of no length may not have been counted. A cache or a
+        // service worker answers without the network.
+        const counted = body && !body.malformed && (body.bodyLength !== '0' || !body.state.startsWith('not_captured'));
+        return {transferSize: row.fromCache || row.fromServiceWorker ? 0 : null, resourceSize: counted ? Number(body.bodyLength) : null};
+      }
+
+      // Whether a navigation to this type is saved to disk and leaves its tab on
+      // the page it was on, as `saved_type` of the request index's view.rs: Chromium
+      // shows these application/ types and +json, and saves these text/ types.
+      const shownApplication = new Set(['atom+xml', 'ecmascript', 'javascript', 'json', 'ogg', 'pdf', 'rss+xml', 'vnd.apple.mpegurl',
+        'x-ecmascript', 'x-javascript', 'x-mpegurl', 'xhtml+xml', 'xml']);
+      const savedText = new Set(['calendar', 'comma-separated-values', 'csv', 'directory', 'ldif', 'ofx', 'qif', 'rtf', 'tab-separated-values',
+        'tsv', 'vcalendar', 'vcard', 'vnd.sun.j2me.app-descriptor', 'x-calendar', 'x-csv', 'x-ms-contact', 'x-ms-iqy', 'x-ms-odc', 'x-ms-rqy',
+        'x-qif', 'x-vcalendar', 'x-vcard', 'x-vcf']);
+      function savedType(mime) {
+        const at = String(mime ?? '').indexOf('/');
+        if (at < 0) return false;
+        const kind = mime.slice(0, at), name = mime.slice(at + 1);
+        if (kind === 'text') return savedText.has(name);
+        if (kind === 'application') return !name.endsWith('+json') && !shownApplication.has(name);
+        return !['image', 'audio', 'video', 'multipart', 'message'].includes(kind);
+      }
+
       function attachRequestDetails(requests, events, browserRequestKeys) {
         const byId = new Map(requests.map(request => [request.id, request]));
         for (const event of events) {
@@ -365,7 +399,9 @@
             loaderObserved,
             initiatorBits,
             initiator: initiatorBits & 2 ? 'worker' : initiatorBits & 1 ? 'renderer' : initiatorBits & 4 && loaderObserved ? 'browser' : null,
-            mainFrame: Boolean(previous?.mainFrame) || (versioned && event.type === 'request_started' && event.resource_type === 0)
+            // Loader kind 2 is a download, which carries the main frame's type.
+            mainFrame: Boolean(previous?.mainFrame) ||
+              (versioned && event.type === 'request_started' && event.resource_type === 0 && event.loader_kind !== 2)
           });
         });
         const rows = [...requests.values()];
@@ -393,7 +429,11 @@
           if (row.rank < 5 && !row.failed && !row.interrupted) row.status = 'incomplete';
         }
         attachRequestDetails(rows, events, browserRequestKeys);
-        for (const row of rows) row.watch = requestWatchMatch(row.details);
+        for (const row of rows) {
+          row.watch = requestWatchMatch(row.details);
+          Object.assign(row, requestSizes(row));
+          row.mainFrame = row.mainFrame && !savedType(row.mimeType);
+        }
         // A walked initiator stack tells script starts from parser starts (protocol/native-network-v3.md).
         for (const row of rows) {
           // A navigation script started names its renderer stack.

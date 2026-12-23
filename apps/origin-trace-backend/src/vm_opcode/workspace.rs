@@ -3,17 +3,17 @@
 //! native samples, observed claims, linked snapshots and capture losses, and
 //! the evidence class they support.
 use super::{
-    MAX_SAMPLES, event_identity,
     evidence_class::{machine_state, workspace_evidence_class},
+    facts::{Again, Facts},
     gate::{gate_enabled, gate_handlers},
     native_guest, native_js, native_module, native_wasm, observed,
-    samples::{DispatchBudgetLoss, sample},
-    snapshots::{captured_module_preview, snapshots},
+    snapshots::{SnapshotArtifacts, captured_module_preview, snapshots},
     static_handlers::static_handlers,
     wasm,
 };
 use crate::{
-    js_dispatch_quiet, lone_surrogates, session_completeness::files::SAMPLES_LEFT_TO_RECORDING, vm,
+    count_text::plural, error::Result, js_dispatch_quiet, lone_surrogates,
+    session_completeness::files::SAMPLES_LEFT_TO_RECORDING, vm,
 };
 use serde_json::{Value, json};
 use std::{
@@ -21,32 +21,41 @@ use std::{
     path::Path,
 };
 
-fn count_label(count: u32, singular: &str) -> String {
-    if count == 1 {
-        format!("1 {singular}")
-    } else {
-        format!("{count} {singular}s")
-    }
-}
-
-/// One artifact's analysis result and the dispatch roles the same metered
-/// classification computed for it.
-pub(crate) struct Analysis<'a> {
-    pub result: &'a Value,
-    pub roles: Option<&'a vm::dispatch_shape::Roles>,
-}
-
-/// Capture losses the store reported: dispatch-budget gaps and native
-/// JavaScript dispatch gaps, each scoped to its own artifact or session.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Losses<'a> {
-    pub budget: &'a [DispatchBudgetLoss],
-    pub native_js: &'a [native_js::Gap],
+/// What the store and the manifest hold that a workspace joins.
+#[derive(Clone, Copy)]
+pub(crate) struct Evidence<'a> {
+    pub snapshots: &'a SnapshotArtifacts,
+    pub facts: &'a Facts,
+    pub again: &'a Again<'a>,
     /// The armed dispatch sites and the contexts where they stayed quiet. Not
     /// a loss; the workspace of an armed text names them.
     pub quiet: Option<&'a (js_dispatch_quiet::Armed, js_dispatch_quiet::Report)>,
     /// The session is a complete recording that armed no Wasm sampler.
     pub samples_recorded: bool,
+}
+
+/// What a workspace without one dispatch sample says: what is missing, and what
+/// a person can do about it with the browser they have. `arming` is the site
+/// file of a script's workspace; `armed` says that this session had armed it.
+/// An omission's detail holds at most 240 bytes.
+pub(super) fn samples_missing(runtime: &str, arming: Option<&Value>, armed: bool) -> &'static str {
+    if runtime == "webassembly" {
+        return "No dispatch samples of this module were kept, so its handlers come from the code alone. To record them, start a session with Wasm dispatch sampling on and use the page until the module runs.";
+    }
+    if armed {
+        return "No dispatch samples of this script were kept, so its handlers come from the code alone. Its sites were armed in this session and recorded nothing, so it may not have run; see the other omissions.";
+    }
+    match arming.map(|arming| arming["file"].is_string()) {
+        Some(true) => {
+            "No dispatch samples of this script were kept, so its handlers come from the code alone. To record them, save the file under Native probe sites and start a session with REB_NATIVE_JS_DISPATCH_SITES set to its path."
+        }
+        Some(false) => {
+            "No dispatch samples of this script were kept, so its handlers come from the code alone. The browser cannot sample any of its dispatch sites; Native probe sites gives the reasons."
+        }
+        None => {
+            "No dispatch samples of this script were kept, so its handlers come from the code alone. It has no dispatch site that the browser can sample."
+        }
+    }
 }
 
 /// Whether an analysis result has an opcode workspace. A ranked Wasm table
@@ -59,22 +68,31 @@ pub(crate) fn has_workspace(runtime: &str, tier: &str, frontend: &Value) -> bool
             && frontend["dispatch_inventory"]["selected_byte_offset"].is_u64())
 }
 
-pub(crate) fn workspace(
-    root: &Path,
-    artifact: &Value,
+/// What an artifact's bytes alone give its workspace. Identical bytes recover
+/// identically, so a content is recovered once however many artifacts have it.
+pub(crate) struct Recovered {
+    handlers: Vec<Value>,
+    model: String,
+    unknowns: Vec<String>,
+    omissions: Vec<Value>,
+    /// The Wasm dispatch summary, handler tables and static table layout.
+    dispatch: Option<wasm::ModuleDispatch>,
+    handler_tables: Vec<Value>,
+    layout: Option<vm::wasm_tables::Tables>,
+    /// Opcodes recovery found that the opcode-claim gate removed.
+    withheld: BTreeSet<u32>,
+    /// The owned instruction set a script declares.
+    owned: Option<Value>,
+}
+
+/// Recovers the handlers of an analyzed artifact, or None when its result has
+/// no workspace. `roles` are the dispatch roles the same metered
+/// classification computed for it.
+pub(crate) fn recover(
     bytes: &[u8],
-    analysis: Analysis<'_>,
-    snapshot_artifacts: &[Value],
-    events: &[Value],
-    losses: Losses<'_>,
-) -> Option<Value> {
-    let Analysis { result, roles } = analysis;
-    let Losses {
-        budget: budget_losses,
-        native_js: native_js_gaps,
-        quiet,
-        samples_recorded,
-    } = losses;
+    result: &Value,
+    roles: Option<&vm::dispatch_shape::Roles>,
+) -> Option<Recovered> {
     if !has_workspace(
         result["runtime"].as_str().unwrap_or(""),
         result["tier"].as_str().unwrap_or(""),
@@ -89,70 +107,69 @@ pub(crate) fn workspace(
     let roles = roles.filter(|_| gate_enabled());
     let mut withheld_opcodes = BTreeSet::new();
     let mut layout = None;
-    let (mut handlers, model, mut unknowns, mut omissions, module_dispatch, handler_tables) =
-        match runtime {
-            "javascript" => {
-                // U+FFFD for a lone surrogate keeps every byte offset.
-                let source = &*lone_surrogates::text(bytes)?.0;
-                let region = result["observations"]
-                    .as_array()?
-                    .iter()
-                    .find_map(|observation| {
-                        (observation["rule_id"] == "js.dispatch-loop").then_some((
-                            observation["function_region"]["byte_offset"].as_u64()? as usize,
-                            observation["function_region"]["byte_size"].as_u64()? as usize,
-                        ))
-                    })?;
-                let end = region.0.checked_add(region.1)?;
-                if end > source.len()
-                    || !source.is_char_boundary(region.0)
-                    || !source.is_char_boundary(end)
-                {
-                    return None;
-                }
-                // Recovery is the unchanged path that also decides the tier.
-                // The gate only removes claims from its output afterwards.
-                let (handlers, model, mut unknowns) = static_handlers(source, region.0, end);
-                let mut omissions = Vec::new();
-                let opcodes = |rows: &[Value]| -> BTreeSet<u32> {
-                    rows.iter()
-                        .filter_map(|row| row["opcode"].as_u64().map(|op| op as u32))
-                        .collect()
-                };
-                let recovered = opcodes(&handlers);
-                let handlers = match &roles {
-                    Some(roles) => {
-                        let gated = gate_handlers(source, region.0, end, handlers, roles);
-                        unknowns.extend(gated.unknowns);
-                        if gated.withheld > 0 {
-                            omissions.push(json!({"reason":"handler-withheld","detail":format!(
+    let (mut handlers, model, unknowns, mut omissions, dispatch, handler_tables) = match runtime {
+        "javascript" => {
+            // U+FFFD for a lone surrogate keeps every byte offset.
+            let source = &*lone_surrogates::text(bytes)?.0;
+            let region = result["observations"]
+                .as_array()?
+                .iter()
+                .find_map(|observation| {
+                    (observation["rule_id"] == "js.dispatch-loop").then_some((
+                        observation["function_region"]["byte_offset"].as_u64()? as usize,
+                        observation["function_region"]["byte_size"].as_u64()? as usize,
+                    ))
+                })?;
+            let end = region.0.checked_add(region.1)?;
+            if end > source.len()
+                || !source.is_char_boundary(region.0)
+                || !source.is_char_boundary(end)
+            {
+                return None;
+            }
+            // Recovery is the unchanged path that also decides the tier.
+            // The gate only removes claims from its output afterwards.
+            let (handlers, model, mut unknowns) = static_handlers(source, region.0, end);
+            let mut omissions = Vec::new();
+            let opcodes = |rows: &[Value]| -> BTreeSet<u32> {
+                rows.iter()
+                    .filter_map(|row| row["opcode"].as_u64().map(|op| op as u32))
+                    .collect()
+            };
+            let recovered = opcodes(&handlers);
+            let handlers = match &roles {
+                Some(roles) => {
+                    let gated = gate_handlers(source, region.0, end, handlers, roles);
+                    unknowns.extend(gated.unknowns);
+                    if gated.withheld > 0 {
+                        omissions.push(json!({"reason":"handler-withheld","detail":format!(
                                 "Static recovery found {} that no switch or table tied to a cursor-loop interpreter-candidate site supports, so they are not claimed as guest opcodes. The tier is unchanged.",
-                                count_label(gated.withheld as u32, "opcode candidate")
+                                plural(gated.withheld, "opcode candidate", "opcode candidates")
                             )}));
-                        }
-                        gated.handlers
                     }
-                    None => handlers,
-                };
-                withheld_opcodes = &recovered - &opcodes(&handlers);
-                (handlers, model, unknowns, omissions, None, Vec::new())
-            }
-            "webassembly" => {
-                let fallback = vm::dispatch_shape::Meter::new();
-                let meter = roles.map_or(&fallback, |roles| &roles.meter);
-                let extracted = wasm::handlers_under(bytes, result, meter)?;
-                layout = Some(extracted.tables);
-                (
-                    extracted.handlers,
-                    "unknown".into(),
-                    extracted.unknowns,
-                    extracted.omissions,
-                    Some(extracted.dispatch),
-                    extracted.handler_tables,
-                )
-            }
-            _ => return None,
-        };
+                    gated.handlers
+                }
+                None => handlers,
+            };
+            withheld_opcodes = &recovered - &opcodes(&handlers);
+            (handlers, model, unknowns, omissions, None, Vec::new())
+        }
+        "webassembly" => {
+            let fallback = vm::dispatch_shape::Meter::new();
+            let meter = roles.map_or(&fallback, |roles| &roles.meter);
+            let extracted = wasm::handlers_under(bytes, result, meter)?;
+            layout = Some(extracted.tables);
+            (
+                extracted.handlers,
+                "unknown".into(),
+                extracted.unknowns,
+                extracted.omissions,
+                Some(extracted.dispatch),
+                extracted.handler_tables,
+            )
+        }
+        _ => return None,
+    };
     // Withheld handlers are named separately: recovery did find them.
     if handlers.is_empty()
         && !omissions
@@ -167,56 +184,62 @@ pub(crate) fn workspace(
     } else {
         None
     };
-    let invocations = events
-        .iter()
-        .filter(|event| event["type"] == "vm_finding")
-        .filter_map(|event| event_identity(event).map(|identity| (identity, event)))
-        .collect::<BTreeMap<_, _>>();
-    let mut samples = BTreeMap::<u32, u64>::new();
-    let mut native_samples = BTreeSet::<u32>::new();
-    let mut caller_count = 0u64;
-    let mut retained_samples = Vec::new();
-    let mut sample_count = 0u64;
-    for event in events {
-        if let Some(value) = sample(event, artifact, &invocations) {
-            let opcode = value["opcode"].as_u64().expect("sample opcode") as u32;
-            if value.get("provenance").is_some() {
-                caller_count += 1;
-            } else {
-                native_samples.insert(opcode);
-            }
-            *samples.entry(opcode).or_default() += 1;
-            sample_count += 1;
-            if retained_samples.len() < MAX_SAMPLES {
-                retained_samples.push(value);
-            }
-        }
-    }
+    Some(Recovered {
+        handlers,
+        model,
+        unknowns,
+        omissions,
+        dispatch,
+        handler_tables,
+        layout,
+        withheld: withheld_opcodes,
+        owned,
+    })
+}
+
+/// The workspace of one artifact: its recovered handlers joined with the
+/// runtime evidence that names it.
+pub(crate) fn workspace(
+    root: &Path,
+    artifact: &Value,
+    bytes: &[u8],
+    result: &Value,
+    roles: Option<&vm::dispatch_shape::Roles>,
+    recovered: &Recovered,
+    evidence: Evidence<'_>,
+) -> Result<Value> {
+    let Evidence {
+        snapshots: snapshot_artifacts,
+        facts,
+        again,
+        quiet,
+        samples_recorded,
+    } = evidence;
+    let runtime = result["runtime"].as_str().unwrap_or("");
+    let roles = roles.filter(|_| gate_enabled());
+    let mut handlers = recovered.handlers.clone();
+    let mut unknowns = recovered.unknowns.clone();
+    let mut omissions = recovered.omissions.clone();
+    let owned = recovered.owned.as_ref();
+    let samples = facts.samples.accepted(artifact);
     // One lazily decoded index serves both native streams for this artifact.
     let mut module = (artifact["kind"] == "wasm")
         .then(|| native_module::Module::parse(bytes))
         .flatten();
-    let observations = native_wasm::collect(artifact, module.as_mut(), events);
-    let javascript_rows = native_js::collect(artifact, bytes, events);
-    let indirect = native_wasm::collect_indirect(artifact, module.as_mut(), events);
+    let observations = native_wasm::collect(artifact, module.as_mut(), &facts.dispatch, again)?;
+    let javascript_rows = native_js::collect(artifact, bytes, &facts.javascript, again)?;
+    let indirect =
+        native_wasm::collect_indirect(artifact, module.as_mut(), &facts.indirect, again)?;
     let guest_samples = native_guest::collect(
         root,
         artifact,
         bytes,
         module.as_mut(),
         snapshot_artifacts,
-        events,
+        &facts.guest,
     );
-    let budget_dropped = budget_losses
-        .iter()
-        .filter(|loss| {
-            loss.artifact_id == artifact["artifact_id"].as_str().unwrap_or("")
-                && loss.session_id == artifact["session_id"].as_str().unwrap_or("")
-                && loss.navigation_id == artifact["navigation_id"].as_str().unwrap_or("")
-                && loss.frame_id == artifact["frame_id"].as_str().unwrap_or("")
-        })
-        .fold(0u64, |total, loss| total.saturating_add(loss.dropped));
-    if caller_count > 0 {
+    let budget_dropped = facts.budget_losses.of(artifact);
+    if samples.reported > 0 {
         omissions.push(json!({"reason":"caller-samples-unverified", "detail":
             "Caller-supplied dispatch reports were retained, not independently observed by a native sampler. They cannot confirm handlers, PC units, invocation identity or host-call causality."}));
     }
@@ -224,19 +247,21 @@ pub(crate) fn workspace(
     let undecodable = physical_undecodable + guest_samples.undecodable;
     if undecodable > 0 {
         omissions.push(json!({"reason":"native-wasm-module-undecodable","detail":format!(
-            "The captured module's sections did not decode, so {} native Wasm observations and {} native guest samples could not be checked against an exact site.",
-            physical_undecodable, guest_samples.undecodable
+            "The captured module's sections did not decode, so {} and {} could not be checked against an exact site.",
+            plural(physical_undecodable, "native Wasm observation", "native Wasm observations"),
+            plural(guest_samples.undecodable, "native guest sample", "native guest samples")
         )}));
     }
     if javascript_rows.invalid > 0 {
         omissions.push(json!({"reason":"native-js-observation-invalid","detail":format!(
-            "Rejected {} malformed native JavaScript dispatch records of this script text, or records whose positions are not UTF-16 boundaries of it.",
-            javascript_rows.invalid
+            "Rejected {} of this script text that {} malformed or whose positions are not UTF-16 boundaries of it.",
+            plural(javascript_rows.invalid, "native JavaScript dispatch record", "native JavaScript dispatch records"),
+            if javascript_rows.invalid == 1 { "is" } else { "are" }
         )}));
     }
     omissions.extend(javascript_rows.limit_omission());
     if runtime == "javascript"
-        && let Some(omission) = native_js::gap_omission(artifact, native_js_gaps)
+        && let Some(omission) = facts.javascript_gaps.omission(artifact)
     {
         omissions.push(omission);
     }
@@ -246,7 +271,10 @@ pub(crate) fn workspace(
     {
         omissions.push(omission);
     }
-    if native_samples.is_empty()
+    let arming = roles
+        .filter(|_| runtime == "javascript")
+        .and_then(|roles| native_js::arming(artifact, bytes, roles));
+    if samples.native.is_empty()
         && observations.count == 0
         && indirect.count == 0
         && guest_samples.count == 0
@@ -254,18 +282,22 @@ pub(crate) fn workspace(
         && budget_dropped == 0
         && undecodable == 0
     {
-        omissions.push(json!({"reason":"sampler-unavailable", "detail":
-            "No native dispatch samples were retained. Rebuild with native guest capture, enable an exact matching adapter, and inspect capture omissions. Static dispatch, Canvas calls and snapshots alone do not prove a guest PC."}));
-        if samples_recorded && artifact["kind"] == "wasm" {
-            omissions.last_mut().expect("just pushed")["detail"] = json!(SAMPLES_LEFT_TO_RECORDING);
-        }
+        let detail = if samples_recorded && artifact["kind"] == "wasm" {
+            SAMPLES_LEFT_TO_RECORDING
+        } else {
+            let armed =
+                runtime == "javascript" && quiet.is_some_and(|(armed, _)| armed.names(bytes));
+            samples_missing(runtime, arming.as_ref(), armed)
+        };
+        omissions.push(json!({"reason":"sampler-unavailable", "detail": detail}));
     }
-    if sample_count > retained_samples.len() as u64 {
+    if samples.count > samples.rows.len() as u64 {
         omissions.push(json!({"reason":"sample-limit", "detail":"Only the first 4096 accepted sample records are retained; counts include all accepted samples."}));
     }
     if budget_dropped > 0 {
         omissions.push(json!({"reason":"dispatch-sample-budget", "detail": format!(
-            "The 16-sample dispatch budget omitted {budget_dropped} observations for this interpreter. Retained samples are a capped trace, not a complete guest dispatch."
+            "The 16-sample dispatch budget omitted {} for this interpreter. Retained samples are a capped trace, not a complete guest dispatch.",
+            plural(budget_dropped, "observation", "observations")
         )}));
     }
     let mut opcode_sites = BTreeMap::<u32, usize>::new();
@@ -283,9 +315,9 @@ pub(crate) fn workspace(
         if opcode_sites.get(&opcode).copied().unwrap_or(0) > 1 {
             continue;
         }
-        if let Some(count) = samples.get(&opcode) {
+        if let Some(count) = samples.opcodes.get(&opcode) {
             handler["sample_count"] = json!(count);
-            if native_samples.contains(&opcode) {
+            if samples.native.contains(&opcode) {
                 handler["state"] = json!("observed");
             }
         }
@@ -318,14 +350,14 @@ pub(crate) fn workspace(
     }
     if opcode_sites
         .iter()
-        .any(|(opcode, count)| *count > 1 && samples.contains_key(opcode))
+        .any(|(opcode, count)| *count > 1 && samples.opcodes.contains_key(opcode))
     {
         unknowns.push(
             "A reported opcode matches more than one static dispatch site, so it stays unbound."
                 .into(),
         );
     }
-    for opcode in samples.keys() {
+    for opcode in samples.opcodes.keys() {
         if !handlers
             .iter()
             .any(|handler| handler["opcode"].as_u64() == Some(u64::from(*opcode)))
@@ -353,7 +385,7 @@ pub(crate) fn workspace(
         if routed > 0 {
             unknowns.push(format!(
                 "{} {} not a cursor-loop interpreter. Those arms are Wasm branch selectors, not guest opcodes.",
-                count_label(routed as u32, "retained dispatch site"),
+                plural(routed, "retained dispatch site", "retained dispatch sites"),
                 if routed == 1 { "is" } else { "are" }
             ));
         }
@@ -364,15 +396,15 @@ pub(crate) fn workspace(
         roles,
         classification: result["frontend"].get("dispatch_classification"),
         handlers: &handlers,
-        withheld: &withheld_opcodes,
-        samples: &retained_samples,
+        withheld: &recovered.withheld,
+        samples: &samples.rows,
         physical: &observations.rows,
         guest: &guest_samples.rows,
         javascript: &javascript_rows.rows,
         indirect: &indirect.rows,
         // Slot claims read the same layout the element handler tables list.
-        tables: layout.as_ref(),
-        events,
+        tables: recovered.layout.as_ref(),
+        facts,
     });
     unknowns.extend(observed.unknowns);
     omissions.extend(observed.omissions);
@@ -408,7 +440,6 @@ pub(crate) fn workspace(
     unknowns.sort();
     unknowns.dedup();
     let entry = owned
-        .as_ref()
         .and_then(|declaration| declaration["entry_offset"].as_u64())
         .and_then(|offset| u32::try_from(offset).ok());
     let mut traversal = crate::vm_reachability::walk(&snapshots, &handlers, entry);
@@ -428,13 +459,13 @@ pub(crate) fn workspace(
     }
     if traversal["complete"] != true {
         if static_module {
-            let dispatch = module_dispatch.as_ref().expect("wasm dispatch summary");
+            let dispatch = recovered.dispatch.as_ref().expect("wasm dispatch summary");
             omissions.push(json!({
                 "reason": "static-module-dispatch",
                 "detail": format!(
                     "Static module walk kept {} across {}. Guest-byte traversal has no runtime snapshot and does not infer a guest PC.",
-                    count_label(dispatch.sites, "dispatch site"),
-                    count_label(dispatch.functions, "function")
+                    plural(dispatch.sites, "dispatch site", "dispatch sites"),
+                    plural(dispatch.functions, "function", "functions")
                 ),
             }));
         } else {
@@ -442,9 +473,9 @@ pub(crate) fn workspace(
         }
     }
     let evidence_class = workspace_evidence_class(
-        &retained_samples,
+        &samples.rows,
         &handlers,
-        owned.as_ref(),
+        owned,
         result
             .get("frontend")
             .and_then(|frontend| frontend.get("dispatch_inventory")),
@@ -466,29 +497,31 @@ pub(crate) fn workspace(
         "capture_mode": "unknown",
         // Physical and guest callbacks fire for the same br_table execution at
         // an adapter site, so each native stream keeps its own count below.
-        "sample_count": sample_count,
-        "samples": retained_samples,
+        "sample_count": samples.count,
         "finding_id": result["finding_id"],
-        "model": model,
-        "handlers": handlers,
-        "snapshots": snapshots,
+        "model": recovered.model,
         "coverage": coverage,
         "unknowns": unknowns,
         "traversal": traversal,
     });
+    // The long lists are moved into the document: a copy of thousands of rows
+    // would double what the workspace takes.
+    workspace["samples"] = Value::Array(samples.rows);
+    workspace["handlers"] = Value::Array(handlers);
+    workspace["snapshots"] = Value::Array(snapshots);
     if runtime == "webassembly" {
-        workspace["native_guest_samples"] = json!(guest_samples.rows);
+        workspace["native_guest_samples"] = Value::Array(guest_samples.rows);
         workspace["native_guest_sample_count"] = json!(guest_samples.count);
-        workspace["native_wasm_observations"] = json!(observations.rows);
+        workspace["native_wasm_observations"] = Value::Array(observations.rows);
         workspace["native_wasm_observation_count"] = json!(observations.count);
-        workspace["native_wasm_indirect_observations"] = json!(indirect.rows);
+        workspace["native_wasm_indirect_observations"] = Value::Array(indirect.rows);
         workspace["native_wasm_indirect_observation_count"] = json!(indirect.count);
     }
     if runtime == "javascript" {
-        workspace["native_js_observations"] = json!(javascript_rows.rows);
         workspace["native_js_observation_count"] = json!(javascript_rows.count);
         workspace["native_js_contexts"] = javascript_rows.contexts_json();
-        if let Some(arming) = roles.and_then(|roles| native_js::arming(artifact, bytes, roles)) {
+        workspace["native_js_observations"] = Value::Array(javascript_rows.rows);
+        if let Some(arming) = arming {
             workspace["js_dispatch_arming"] = arming;
         }
     }
@@ -504,16 +537,16 @@ pub(crate) fn workspace(
         workspace["evidence_class"] = json!(class);
     }
     if !observed.claims.is_empty() {
-        workspace["observed_claims"] = json!(observed.claims);
+        workspace["observed_claims"] = Value::Array(observed.claims);
     }
     if !observed.nested.is_empty() {
-        workspace["nested_guests"] = json!(observed.nested);
+        workspace["nested_guests"] = Value::Array(observed.nested);
     }
     if let Some(state) = machine {
         workspace["machine_state"] = state;
     }
-    if !handler_tables.is_empty() {
-        workspace["handler_tables"] = json!(handler_tables);
+    if !recovered.handler_tables.is_empty() {
+        workspace["handler_tables"] = json!(recovered.handler_tables);
     }
     if let Some(preview) = module_preview {
         workspace["captured_module_preview"] = preview;
@@ -524,5 +557,35 @@ pub(crate) fn workspace(
     {
         workspace["bytecode_artifact_id"] = snapshot["artifact_id"].clone();
     }
-    Some(workspace)
+    Ok(workspace)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every answer fits an omission, and none sends a person with the
+    /// released browser away to build one.
+    #[test]
+    fn missing_samples_say_what_the_released_browser_can_do() {
+        let file = json!({"file": "{}"});
+        let refused = json!({"file": null});
+        for (runtime, arming, armed, expected) in [
+            ("webassembly", None, false, "Wasm dispatch sampling on"),
+            ("javascript", Some(&file), false, "Native probe sites"),
+            ("javascript", Some(&refused), false, "gives the reasons"),
+            ("javascript", None, false, "no dispatch site"),
+            (
+                "javascript",
+                Some(&file),
+                true,
+                "were armed in this session",
+            ),
+        ] {
+            let detail = samples_missing(runtime, arming, armed);
+            assert!(detail.contains(expected), "{detail}");
+            assert!(detail.len() <= 240, "{}: {detail}", detail.len());
+            assert!(!detail.to_ascii_lowercase().contains("rebuil"), "{detail}");
+        }
+    }
 }

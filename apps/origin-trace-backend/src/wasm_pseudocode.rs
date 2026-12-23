@@ -27,6 +27,7 @@ mod text;
 mod window;
 
 use crate::{
+    count_text::plural,
     error::{Error, Result},
     result_cache::{Cache, kept},
     wasm_graph,
@@ -397,12 +398,66 @@ pub fn pseudocode(
     pseudocode_named(
         root,
         id,
-        function,
-        line_offset,
-        line_limit,
+        Target::Function(function),
+        Window {
+            line_offset: Some(line_offset),
+            line_limit,
+            text_only: false,
+        },
         None,
         &AtomicBool::new(false),
     )
+}
+
+/// The function a listing is of: by index, or the one whose body holds a
+/// module byte, listed from the line that owns that byte.
+#[derive(Clone, Copy)]
+pub enum Target {
+    Function(u32),
+    Byte(usize),
+}
+
+/// The lines a listing shows, and whether it is their text alone. Line
+/// structure, ranges, frames and callees are several times the text.
+#[derive(Clone, Copy)]
+pub struct Window {
+    /// The first line; without one, the line `Target::Byte` finds, else 0.
+    pub line_offset: Option<usize>,
+    pub line_limit: usize,
+    pub text_only: bool,
+}
+
+/// The members of the whole listing its text view keeps: whose text it is and
+/// what of the function it covers.
+const TEXT_VIEW: [&str; 17] = [
+    "schema",
+    "artifact_id",
+    "sha256",
+    "function_index",
+    "name",
+    "analyst_name",
+    "analyst_comments",
+    "byte_offset",
+    "byte_end",
+    "evidence",
+    "status",
+    "line_count",
+    "fallback_count",
+    "text",
+    "window",
+    "truncation",
+    "omissions",
+];
+
+/// The defined function whose body holds module byte `byte`.
+fn function_at(root: &Path, id: &str, byte: usize, cancelled: &AtomicBool) -> Result<u32> {
+    let functions = wasm_graph::functions(root, id, cancelled)?;
+    functions.at(byte).ok_or_else(|| {
+        Error::new(
+            404,
+            format!("No WASM function body holds module byte {byte}"),
+        )
+    })
 }
 
 /// [`pseudocode`] with researcher names joined, as the loopback route does
@@ -413,17 +468,21 @@ pub fn pseudocode(
 pub fn pseudocode_named(
     root: &Path,
     id: &str,
-    function: u32,
-    line_offset: usize,
-    line_limit: usize,
+    target: Target,
+    window: Window,
     analyst: Option<&crate::wasm_annotations::Names>,
     cancelled: &AtomicBool,
 ) -> Result<String> {
+    let line_limit = window.line_limit;
     if line_limit == 0 || line_limit > MAX_LINE_LIMIT {
         return Err(Error::bad(format!(
             "line_limit must be between 1 and {MAX_LINE_LIMIT}"
         )));
     }
+    let function = match target {
+        Target::Function(function) => function,
+        Target::Byte(byte) => function_at(root, id, byte, cancelled)?,
+    };
     let artifact = wasm_graph::artifact(root, id)?;
     let scan = scan(&artifact.bytes, function)?;
     let imported = scan.module.imported_functions();
@@ -480,6 +539,11 @@ pub fn pseudocode_named(
         lifted,
     } = &*kept;
     let (locals, unowned, repeated, lifted) = (*locals, *unowned, *repeated, *lifted);
+    let byte_line = match target {
+        Target::Function(_) => None,
+        Target::Byte(byte) => Some(window::line_of(lift, byte)),
+    };
+    let line_offset = window.line_offset.or(byte_line).unwrap_or(0);
     if line_offset > lift.lines.len() {
         return Err(Error::bad("line_offset exceeds the line count"));
     }
@@ -513,13 +577,19 @@ pub fn pseudocode_named(
         omissions.insert(
             0,
             format!(
-                "{unowned} instructions are owned by no line and {repeated} by more than one; this lift is not a complete reading."
+                "{} owned by no line and {repeated} by more than one; this lift is not a complete reading.",
+                plural(unowned, "instruction is", "instructions are")
             ),
         );
     }
     if fallback_count > 0 {
         omissions.push(format!(
-            "{fallback_count} instructions are raw fallback lines; fallbacks names why."
+            "{}; fallbacks names why.",
+            plural(
+                fallback_count,
+                "instruction is a raw fallback line",
+                "instructions are raw fallback lines"
+            )
         ));
     }
     let limits = json!({
@@ -596,6 +666,9 @@ pub fn pseudocode_named(
             "lines": count,
             "next_line_offset": if stop < lift.lines.len() { json!(stop) } else { Value::Null },
         });
+        if let Some(line) = byte_line {
+            document["window"]["byte_line"] = json!(line);
+        }
         document["truncation"] = json!({
             "instructions": lift.truncated_instructions,
             "lines": lift.truncated_lines,
@@ -606,6 +679,12 @@ pub fn pseudocode_named(
             "frames": frames_truncated,
             "merged_ranges": merged,
         });
+        if window.text_only {
+            document["schema"] = json!("wasm-pseudocode-text-v1");
+            if let Some(fields) = document.as_object_mut() {
+                fields.retain(|name, _| TEXT_VIEW.contains(&name.as_str()));
+            }
+        }
         // The MCP server inlines a result only when both its compact and its
         // pretty form fit, so the window is measured in both.
         let compact = document.to_string();

@@ -248,6 +248,23 @@ pub(super) fn describe(
     Ok(detail)
 }
 
+/// Compiles a schema of the embedded contract for one check.
+///
+/// The schema is reached through a reference, because `validator_for` first
+/// checks what it is given against the meta-schema. It does that with a
+/// validator it keeps until the process ends, which gains a copy of the whole
+/// meta-schema for each new nesting of keywords it meets: over 500 MB for the
+/// tools of this API. Behind a reference a schema is compiled without that
+/// check, and one that cannot be compiled still fails here. The listing tests
+/// check every schema this program compiles against the meta-schema.
+pub(super) fn schema_validator(schema: &Value) -> Result<jsonschema::Validator, String> {
+    jsonschema::validator_for(&json!({
+        "$ref": "#/components/schema",
+        "components": {"schema": schema},
+    }))
+    .map_err(|error| error.to_string())
+}
+
 // The embedded, reviewed catalog is the only authority for this opt-in guard.
 // Do not classify by HTTP verb: some GETs control browsers or write caches,
 // while package comparison POSTs only analyze supplied data. Unknown metadata
@@ -265,7 +282,7 @@ pub(super) fn read_only_eligible(spec: &Value, definition: &Value) -> bool {
     let Some(schema) = spec.pointer("/components/schemas/RebExecutionMetadata") else {
         return false;
     };
-    jsonschema::validator_for(schema).is_ok_and(|validator| validator.is_valid(execution))
+    schema_validator(schema).is_ok_and(|validator| validator.is_valid(execution))
         && execution["kind"] == "operation"
         && execution["effects"]
             .as_array()

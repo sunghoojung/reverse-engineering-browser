@@ -189,11 +189,20 @@ impl std::io::Read for BodyReader {
 pub(super) async fn handle(State(app): State<Arc<App>>, request: Request<Body>) -> Response {
     let (parts, body) = request.into_parts();
     let path = parts.uri.path();
+    // Health reports the calls that are not answered yet, but not itself.
+    let mut call = None;
     let result = async {
         if (path.starts_with("/api/") || parts.method == Method::POST)
             && !app.trusted(&parts.headers)
         {
             return Err(Error::new(403, "Local request origin rejected"));
+        }
+        if path.starts_with("/api/") && path != "/api/health" {
+            call = Some(app.api_calls.open(
+                parts.method.as_str(),
+                path,
+                parts.uri.query().unwrap_or(""),
+            ));
         }
         if path == "/api/debugger" || path.starts_with("/api/debugger/") {
             return Err(Error::new(
@@ -309,14 +318,14 @@ pub(super) async fn handle(State(app): State<Arc<App>>, request: Request<Body>) 
                 })
                 .await?;
                 return match path {
-                    "/api/decoder/actions" => app.decoder.action(&value).await,
+                    "/api/api-collection/actions" => app.library_save(false, value).await,
                     "/api/local-analyst/actions" => app.analyst_action(value).await,
-                    _ => {
-                        let store = app.collection.clone();
-                        app.blocking(move || store.replace(&value)).await
-                    }
-                }
-                .map(|value| axum::Json(value).into_response());
+                    _ => app
+                        .decoder
+                        .action(&value)
+                        .await
+                        .map(|value| axum::Json(value).into_response()),
+                };
             }
             let bytes = tokio::time::timeout(body_deadline(length), to_bytes(body, maximum))
                 .await
@@ -348,10 +357,14 @@ pub(super) async fn handle(State(app): State<Arc<App>>, request: Request<Body>) 
             ) {
                 json_content_type(&parts.headers)?;
                 if path == "/api/analysis/vm/experiments" {
-                    let (_, workspace) = app.vm_documents().await?;
+                    let documents = app.experiment_workspace(Duration::from_millis(
+                        crate::vm::service::DEFAULT_WAIT_MS,
+                    ))
+                    .await?;
+                    let workspace = documents.opcode_workspace.as_ref().map_err(Clone::clone)?;
                     return app
                         .vm_experiments
-                        .run(&bytes, workspace?)
+                        .run(&bytes, workspace)
                         .await
                         .map(|value| axum::Json(value).into_response());
                 }
@@ -375,6 +388,9 @@ pub(super) async fn handle(State(app): State<Arc<App>>, request: Request<Body>) 
         }
     }
     .await;
+    if let Some(call) = call {
+        call.answered();
+    }
     let mut response = match result {
         Ok(response) => response,
         Err(e) => e.into_response(),

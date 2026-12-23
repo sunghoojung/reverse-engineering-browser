@@ -196,7 +196,7 @@
           else state.collectionSelectedFolderId = collectionRequest().folder_id;
           setCollectionNotice(body.requests.length ? 'ready' : 'empty', body.requests.length
             ? `${collectionCountText(body.requests.length)} · local collection loaded.`
-            : 'Create a saved request, or import a method and query-free URL from Requests.');
+            : 'Create a saved request, or import a method and query-free URL from Traffic.');
           return true;
         } catch (error) {
           if (version !== state.apiCollectionVersion) return false;
@@ -230,25 +230,25 @@
             const refreshed = await refreshApiCollection(true, true);
             // Keep a notice the reload published itself (a load error or a
             // removed draft); otherwise name the conflict.
-            if (refreshed || noticeRevision === state.apiCollectionNoticeRevision) setCollectionNotice('conflict', `${body.error || 'The collection changed in another window.'} Your edits are retained; retry load and review them before saving again.`);
+            if (refreshed || noticeRevision === state.apiCollectionNoticeRevision) setCollectionNotice('conflict', `${body.error || 'The collection changed in another window.'} Your edits are kept; retry load and review them before saving again.`);
             return false;
           }
-          // Any other 4xx is a refusal of this document, decided before it was
-          // written: the loaded collection is still the saved one.
-          if (response.status >= 400 && response.status < 500 && typeof body?.error === 'string') {
-            setCollectionNotice('error', `Not saved: ${body.error.replace(/\.$/u, '')}. The saved collection is unchanged and your edits are kept.`);
+          // Refused, so the loaded collection is still the saved one.
+          const refusal = saveRefusal(response, body);
+          if (refusal !== null) {
+            setCollectionNotice('error', `Not saved: ${refusal}. The saved collection is unchanged and your edits are kept.`);
             return false;
           }
           if (!response.ok) throw new Error(body.error || `API Collection store returned ${response.status}`);
           if (!isApiCollection(body)) throw new TypeError('Malformed API Collection response');
           state.apiCollection = body;
           state.apiCollectionLoaded = true;
-          state.apiCollectionEtag = `"api-collection-${body.generation}"`;
+          state.apiCollectionEtag = response.headers.get('ETag');
           setCollectionNotice('ready', successMessage);
           return true;
         } catch (error) {
           state.apiCollectionEtag = null;
-          setCollectionNotice('error', `Save could not be confirmed: ${error.message}. Your edits are retained. Retry load before saving again.`);
+          setCollectionNotice('error', `Save could not be confirmed: ${String(error.message).replace(/\.$/u, '')}. Your edits are kept. Retry load before saving again.`);
           return false;
         } finally {
           state.apiCollectionSaving = false;

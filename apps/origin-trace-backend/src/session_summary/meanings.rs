@@ -1,6 +1,8 @@
 //! What a failure, refusal, gap or response body case means, in plain
 //! language. The reason itself always stays beside its meaning.
 
+use crate::count_text::plural;
+
 /// What an `artifact_capture_failed` reason means when the reason alone does
 /// not say it. Unknown reasons are reported as they are.
 pub(super) fn failure_meaning(reason: &str) -> Option<&'static str> {
@@ -92,66 +94,72 @@ pub(super) fn exclusion_meaning(reason: &str) -> Option<&'static str> {
     })
 }
 
-fn content_noun(category: &str) -> &'static str {
+/// The name of one record of `category`, and of several.
+fn content_nouns(category: &str) -> (&'static str, &'static str) {
     match category {
-        "request_body" => "request bodies",
-        "response_body" => "response bodies",
-        "request_headers" => "request header blocks",
-        "response_headers" => "response header blocks",
-        "cookie_list" => "cookie lists",
-        _ => "full request targets",
+        "request_body" => ("request body", "request bodies"),
+        "response_body" => ("response body", "response bodies"),
+        "request_headers" => ("request header block", "request header blocks"),
+        "response_headers" => ("response header block", "response header blocks"),
+        "cookie_list" => ("cookie list", "cookie lists"),
+        _ => ("full request target", "full request targets"),
     }
 }
 
 pub(super) fn content_meaning(category: &str, reason: &str, count: u64) -> String {
-    let what = content_noun(category);
+    let (one, many) = content_nouns(category);
+    let (were, their, they, them) = if count == 1 {
+        ("was", "its", "it is", "it")
+    } else {
+        ("were", "their", "they are", "them")
+    };
     let headers = matches!(
         category,
         "request_headers" | "response_headers" | "cookie_list"
     );
     let why = match reason {
         "not_captured_block_limit" if category == "cookie_list" => {
-            "were longer than a cookie list record can describe (4 GiB), or than the 2 MiB list limit of the browser that recorded this session, so only their counts and size are recorded"
+            format!("{were} longer than a cookie list record can describe (4 GiB), or than the 2 MiB list limit of the browser that recorded this session, so only {their} counts and size are recorded")
         }
         "not_captured_block_limit" => {
-            "were longer than a header record can describe (4 GiB), or than the 320 KiB block limit of the browser that recorded this session, so only their header count and size are recorded"
+            format!("{were} longer than a header record can describe (4 GiB), or than the 320 KiB block limit of the browser that recorded this session, so only {their} header count and size are recorded")
         }
         "not_captured_session_budget" if headers => {
-            "arrived after their configuration retained 64 MiB of header blocks and cookie lists, a limit of the browser that recorded this session. Current capture has none"
+            format!("arrived after {their} configuration retained 64 MiB of header blocks and cookie lists, a limit of the browser that recorded this session. Current capture has none")
         }
         "not_captured_session_budget" | "not_retained_session_budget" => {
-            "arrived after this session's content budget was used, a limit of the browser that recorded this session. Current capture keeps every body and target whole"
+            "arrived after this session's content budget was used, a limit of the browser that recorded this session. Current capture keeps every body and target whole".to_owned()
         }
         "not_captured_disk_reserve" => {
-            "were refused because storing them would have left less free disk than the artifact receiver's reserve (4 GiB by default). Free space on the store's volume: later content is kept again once there is room"
+            format!("{were} refused because storing {them} would have left less free disk than the artifact receiver's reserve (4 GiB by default). Free space on the store's volume: later content is kept again once there is room")
         }
         "not_captured_url" if headers => {
-            "had no HTTP(S) URL or a hop the capture no longer tracked, or, from a browser older than this one, a URL longer than 8 KiB"
+            "had no HTTP(S) URL or a hop the capture no longer tracked, or, from a browser older than this one, a URL longer than 8 KiB".to_owned()
         }
         "captured_truncated" => {
-            "were longer than 16 MiB, so only their first 16 MiB is retained, a limit of the browser that recorded this session. Current capture keeps every body whole"
+            format!("{were} longer than 16 MiB, so only {their} first 16 MiB is retained, a limit of the browser that recorded this session. Current capture keeps every body whole")
         }
         "not_captured_type" => {
-            "were images, audio, video or fonts that page elements load, which the browser that recorded this session skipped. Current content sessions keep them"
+            "held an image, audio, video or a font that a page element loads, which the browser that recorded this session skipped. Current content sessions keep them".to_owned()
         }
         "not_captured_body_kind" => {
-            "had a part the browser does not read, so they are described but not read"
+            format!("had a part the browser does not read, so {they} described but not read")
         }
         "not_captured_read_incomplete" => {
-            "had a file, blob or stream part that changed, failed or was cancelled before it was read whole"
+            "had a file, blob or stream part that changed, failed or was cancelled before it was read whole".to_owned()
         }
         "not_captured_credential_form" => {
-            "were password form posts, which keep neither bytes nor a digest"
+            "came from a password form post, which keeps neither bytes nor a digest".to_owned()
         }
         "not_captured_url" | "not_retained_url" => {
-            "had no HTTP(S) or WebSocket origin, or exceeded Chromium's URL limit"
+            "had no HTTP(S) or WebSocket origin, or exceeded Chromium's URL limit".to_owned()
         }
         "not_captured_artifact_unavailable" | "not_retained_artifact_unavailable" => {
-            "had no artifact channel: the Artifact category was off or the receiver was disconnected"
+            "had no artifact channel: the Artifact category was off or the receiver was disconnected".to_owned()
         }
-        _ => "were refused by the in-flight memory pool, the artifact channel or the receiver",
+        _ => format!("{were} refused by the in-flight memory pool, the artifact channel or the receiver"),
     };
-    format!("{count} {what} {why}.")
+    format!("{} {why}.", plural(count, one, many))
 }
 
 /// Whether a gap reason counts Wasm sampling windows and not records. The

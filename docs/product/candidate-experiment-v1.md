@@ -1,5 +1,10 @@
 # Candidate experiment bridge v1
 
+> **Retired.** **Test this candidate** opened a draft in
+> [Runtime Hooks](./runtime-hooks-v1.md) and was removed with it and authored
+> CDP execution in `2a52287`.
+> This page is kept as a historical record.
+
 ## Research question and division of work
 
 Can one literal candidate in original live JavaScript be observed again in a

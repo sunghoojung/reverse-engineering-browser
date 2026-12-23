@@ -3,7 +3,7 @@
 //! against.
 use serde_json::Value;
 
-use super::{DEFAULT_LIMIT, Direction, MAX_LIMIT};
+use super::{DEFAULT_LIMIT, Direction, MAX_LIMIT, Sink};
 use crate::{
     app::Query,
     error::{Error, Result},
@@ -174,6 +174,26 @@ impl XrefQuery {
         }
     }
 
+    /// An empty page of each direction, by `Direction::index`. A direction the
+    /// query does not list is counted without keeping rows.
+    pub(super) fn sinks(&self) -> [Sink; 2] {
+        Direction::ALL.map(|direction| {
+            Sink::new(
+                self.directions.contains(&direction),
+                self.offset,
+                self.limit,
+            )
+        })
+    }
+
+    /// Whether the artifact manifest decides this selection or names its rows.
+    pub(super) fn reads_manifest(&self) -> bool {
+        matches!(
+            self.selection,
+            Selection::Api { .. } | Selection::Artifact { .. }
+        )
+    }
+
     pub(super) fn cache_key(&self) -> String {
         format!("{:?}\u{0}{}", self.selection, self.filter)
     }
@@ -182,6 +202,8 @@ impl XrefQuery {
 /// The retained handler row and its samples, extracted under the analysis lock.
 #[derive(Default, Clone)]
 pub struct VmHandlerInput {
+    /// The digest of the opcode workspace this was looked up in.
+    pub(super) analysis: Option<String>,
     pub(super) not_ready: bool,
     pub(super) found: bool,
     pub(super) label: Option<String>,
@@ -208,12 +230,17 @@ pub fn vm_handler_input(
     byte_offset: u32,
     byte_size: u32,
 ) -> VmHandlerInput {
+    let analysis = workspace["document_digest"].as_str().map(str::to_owned);
+    let missing = || VmHandlerInput {
+        analysis: analysis.clone(),
+        ..VmHandlerInput::default()
+    };
     let Some(row) = workspace["workspaces"].as_array().and_then(|rows| {
         rows.iter().find(|row| {
             row["interpreter_artifact_id"] == artifact && row["source_artifact_sha256"] == sha256
         })
     }) else {
-        return VmHandlerInput::default();
+        return missing();
     };
     let handlers = row["handlers"].as_array().map_or(&[][..], Vec::as_slice);
     let matching = handlers
@@ -224,7 +251,7 @@ pub fn vm_handler_input(
         })
         .collect::<Vec<_>>();
     if matching.is_empty() {
-        return VmHandlerInput::default();
+        return missing();
     }
     let samples_for = |key: &str| row[key].as_array().map_or(&[][..], Vec::as_slice);
     let opcodes = matching
@@ -255,6 +282,7 @@ pub fn vm_handler_input(
     }
     let label = matching[0]["label"].as_str().map(str::to_owned);
     VmHandlerInput {
+        analysis,
         not_ready: false,
         found: true,
         label,

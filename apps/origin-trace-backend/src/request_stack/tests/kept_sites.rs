@@ -38,7 +38,7 @@ fn a_replaced_store_drops_kept_sites_before_any_is_used() {
         &manifest,
         &source_artifact(&artifacts, "360", "https://app.test/bundle0.js?v=1", &a),
     );
-    let index = Mutex::new(RequestIndex::new(&store));
+    let index = SharedIndex::new(&store);
     caught_up(&index);
     let sites = std::sync::Mutex::new(ObservationSites::default());
     let read = |page: &mut Vec<Value>| {
@@ -132,11 +132,7 @@ impl TwoStores {
         records
     }
 
-    fn site(
-        &self,
-        sites: &std::sync::Mutex<ObservationSites>,
-        index: &Mutex<RequestIndex>,
-    ) -> Value {
+    fn site(&self, sites: &std::sync::Mutex<ObservationSites>, index: &SharedIndex) -> Value {
         let mut page = vec![listener_record(13, 7, self.start)];
         ObservationSites::annotate(sites, &self.store, &self.artifacts, index, &mut page, true);
         page[0]["debugger_observation"]["site"]["resolution"].clone()
@@ -168,7 +164,7 @@ fn a_store_rewritten_past_its_first_bytes_drops_kept_sites() {
             &two.a,
         ),
     );
-    let index = Mutex::new(RequestIndex::new(&two.store));
+    let index = SharedIndex::new(&two.store);
     caught_up(&index);
     let sites = std::sync::Mutex::new(ObservationSites::default());
     assert_eq!(
@@ -223,7 +219,7 @@ fn a_store_rewritten_past_its_first_bytes_drops_kept_sites() {
 fn a_replaced_manifest_drops_kept_sites_before_any_is_used() {
     let two = TwoStores::new();
     write_store(&two.store, &two.records(&two.a));
-    let index = Mutex::new(RequestIndex::new(&two.store));
+    let index = SharedIndex::new(&two.store);
     caught_up(&index);
     let replace = |id: &str, url: &str, source: &str| {
         let old = two.root.path().join("artifacts.old");
@@ -278,7 +274,7 @@ fn a_pending_site_waits_on_the_manifest_lines_its_lookups_covered() {
             "// other\n",
         ),
     );
-    let index = std::sync::Arc::new(Mutex::new(RequestIndex::new(&two.store)));
+    let index = std::sync::Arc::new(SharedIndex::new(&two.store));
     caught_up(&index);
     let sites = std::sync::Arc::new(std::sync::Mutex::new(ObservationSites::default()));
     let missing = json!({"status": "unresolved", "reason": "source_artifact_missing"});
@@ -345,7 +341,7 @@ fn a_store_replaced_mid_read_fails_its_sites_and_one_grown_does_not() {
                 &two.a,
             ),
         );
-        let index = std::sync::Arc::new(Mutex::new(RequestIndex::new(&two.store)));
+        let index = std::sync::Arc::new(SharedIndex::new(&two.store));
         caught_up(&index);
         let sites = std::sync::Arc::new(std::sync::Mutex::new(ObservationSites::default()));
         let (other, other_index) = (sites.clone(), index.clone());

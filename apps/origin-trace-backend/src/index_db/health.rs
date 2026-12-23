@@ -9,7 +9,7 @@
 //! (`Indexed::open`). A read that failed this way is run once more
 //! (`again`, and a whole GET in `app::http`), and finds the index rebuilt.
 use super::open::Refused;
-use crate::error::{Error, Result};
+use crate::error::{Code, Error, Result};
 use rusqlite::{Connection, ErrorCode, OptionalExtension, ffi};
 use std::{
     cell::RefCell,
@@ -118,6 +118,7 @@ pub(super) fn error(error: rusqlite::Error) -> Error {
             "Evidence index failed: {error}. The evidence is not affected: the index files beside it, whose names end in .events-v1, .requests-v2, .edges-v1, .profiles-v1 or .lookup-v1, can be deleted and are built again."
         ),
     )
+    .with_code(Code::IndexUnavailable)
 }
 
 /// Marks an index whose rows do not say what its file or its own format does,
@@ -130,6 +131,7 @@ pub fn distrust(connection: &Connection) -> Error {
         500,
         "An evidence index did not match its store and is built again from it. Try again.",
     )
+    .with_code(Code::IndexUnavailable)
 }
 
 /// The database's own tables and indexes with the SQL that made them, without

@@ -162,3 +162,25 @@ fn stdio_frames_reject_oversize_lines_without_losing_the_next_message() {
     );
     assert_eq!(decode_request(b"\xff").unwrap_err(), "Parse error");
 }
+
+#[tokio::test]
+async fn a_tool_says_that_the_clients_own_timeout_ended_its_call() {
+    let spec = specification().unwrap();
+    let ops = operations(&spec).unwrap();
+    // Connects, and never answers.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/", listener.local_addr().unwrap());
+    let connection = Connection {
+        base: &base,
+        timeout: 0.5,
+        ..test_connection(false)
+    };
+    let result = call_tool(&spec, &ops, connection, &json!({"name": "get_requests"})).await;
+    let text = result["content"][0]["text"].as_str().unwrap();
+    assert_eq!(result["isError"], true, "{text}");
+    assert!(
+        text.contains("reb-api stopped waiting after 0.5 s, its own --timeout."),
+        "{text}"
+    );
+    assert!(text.contains("larger --timeout SECONDS"), "{text}");
+}

@@ -207,28 +207,37 @@ process.stdout.write(JSON.stringify({{accepted,rejected,unknown:isVmHostLinksDoc
     def test_host_link_refresh_preserves_matching_evidence_and_rejects_late_reply(self) -> None:
         fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
         sections = (UI_DIRECTORY / "vm_lab_sections.js").read_text(encoding="utf-8")
-        helper = sections[sections.index("      async function refreshVmHostLinks("):sections.index("      async function refreshVmAnalysis(")]
+        graph = (UI_DIRECTORY / "block_graph.js").read_text(encoding="utf-8")
+        helper = (graph[graph.index("async function responseError("):graph.index("/** What a failed read or layout")]
+                  + sections[sections.index("      async function readVmDocument("):sections.index("      async function refreshVmOpcodeWorkspace(")]
+                  + sections[sections.index("      const VM_ANALYSIS_WAIT_MS"):sections.index("      // Reads the analysis, the opcode workspace")])
         result = self.run_evidence_model(helper + f"""
 const workspace = {json.dumps(fixture)};
 const retained = {{contract_version:1, document_kind:'vm-host-links', workspace_document_digest:workspace.document_digest,
   workspaces:[], document_digest:'e'.repeat(64)}};
-const state = {{vmOpcodeWorkspace:workspace,vmHostLinks:retained,vmHostLinksGeneration:0,vmHostLinksStatus:'ready'}};
-let complete;
-let fetch = () => new Promise(resolve => complete=resolve);
+const state = {{vmOpcodeWorkspace:workspace,vmHostLinks:retained,vmHostLinksGeneration:0,vmHostLinksStatus:'loading'}};
+let complete, reads = 0, answer = () => new Promise(resolve => complete=resolve);
+const fetch = () => {{ reads += 1; return answer(); }};
 (async () => {{
  const pending = refreshVmHostLinks();
  state.vmOpcodeWorkspace = {{...workspace, document_digest:'f'.repeat(64)}};
- complete({{ok:true,json:async()=>retained}});await pending;
- const lateRejected = state.vmHostLinks === retained && state.vmHostLinksStatus === 'ready';
+ complete({{ok:true,json:async()=>({{...retained}})}});await pending;
+ const lateRejected = state.vmHostLinks === retained && state.vmHostLinksStatus === 'loading';
  state.vmOpcodeWorkspace = workspace;
- fetch = async () => ({{ok:false,status:500}});await refreshVmHostLinks();
+ answer = async () => ({{ok:false,status:500}});await refreshVmHostLinks();
  const failedRetained = state.vmHostLinks === retained && state.vmHostLinksStatus === 'unavailable';
- fetch = async () => ({{ok:true,json:async()=>({{...retained,workspace_document_digest:'f'.repeat(64)}})}});
+ answer = async () => ({{ok:true,json:async()=>({{...retained,workspace_document_digest:'f'.repeat(64)}})}});
  await refreshVmHostLinks();
- process.stdout.write(JSON.stringify({{lateRejected,failedRetained,staleRetained:state.vmHostLinks===retained}}));
+ const staleRetained = state.vmHostLinks === retained && state.vmHostLinksStatus === 'unavailable';
+ const fresh = {{...retained}};
+ answer = async () => ({{ok:true,json:async()=>fresh}});await refreshVmHostLinks();
+ const readAgain = state.vmHostLinks === fresh && state.vmHostLinksStatus === 'ready' && reads === 4;
+ await refreshVmHostLinks();
+ const matchingNotReadAgain = state.vmHostLinks === fresh && reads === 4;
+ process.stdout.write(JSON.stringify({{lateRejected,failedRetained,staleRetained,readAgain,matchingNotReadAgain}}));
 }})().catch(error=>{{console.error(error);process.exitCode=1;}});
 """)
-        self.assertTrue(all(result.values()))
+        self.assertTrue(all(result.values()), result)
 
     def test_webassembly_workspace_projects_dispatch_arms_and_non_vm_is_empty(self) -> None:
         fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
@@ -324,7 +333,7 @@ process.stdout.write(JSON.stringify({{
             self.assertFalse(result["oldAccepted"])
             self.assertEqual(result["percent"], percent)
             self.assertEqual(result["complete"], complete)
-            self.assertIn(f"{uncharacterized} uncharacterized bytes", result["copy"])
+            self.assertIn(f"{uncharacterized} uncharacterized byte{'' if uncharacterized == 1 else 's'}", result["copy"])
             self.assertIn("2 handler candidates", result["copy"])
             if not complete:
                 self.assertIn("uncharacterized-bytecode", result["copy"])
@@ -644,8 +653,8 @@ process.stdout.write(JSON.stringify({
         self.assertIn("guest-position-unproven", result["correlatedLine"])
         self.assertIn("guest_position null", result["correlatedLine"])
         self.assertIn("guest_position PC 2 (instruction-index)", result["observedLine"])
-        self.assertIn("sampler-unavailable", result["notice"])
-        self.assertIn("No runtime samples were retained for this artifact", result["notice"])
+        self.assertIn("No dispatch samples were kept, so the handlers come from the code alone", result["notice"])
+        self.assertIn("No host call has a guest position", result["notice"])
         # The notice names what the session lacks, never an internal fixture tool.
         self.assertNotIn("reb-native-vm-fixture", result["notice"])
         self.assertIsNone(result["quiet"])

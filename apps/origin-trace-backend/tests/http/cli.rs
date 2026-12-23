@@ -1,6 +1,8 @@
 //! reb-api against the backend: error reasons, HTTP 200 application
 //! failures, legacy and foreign responses, offline discovery and the
 //! read-only mode.
+#[cfg(unix)]
+use crate::support::program;
 use crate::support::{Server, assert_contract_response, specification};
 use serde_json::{Value, json};
 use std::{
@@ -83,26 +85,21 @@ async fn error_reasons_preserve_http_text_targets_limits_and_cli_contracts() {
 #[cfg(unix)]
 #[tokio::test]
 async fn http_200_application_failures_have_reasons_and_keep_cli_transport_exit_status() {
-    use std::os::unix::fs::PermissionsExt;
     let helper_root = tempfile::tempdir().unwrap();
     let helper = helper_root.path().join("analyst-fixture");
     let failure = json!({"protocol_version":1,"run_id":1,"script_id":1,"library_generation":1,
         "ok":false,"outcome":"failed","result_type":"error","result_text":"","result_truncated":false,
         "logs":[],"logs_truncated":false,"duration_ms":1,"error":"Synthetic application failure"});
-    std::fs::write(
+    program(
         &helper,
-        format!("#!/bin/sh\n/bin/cat >/dev/null\nprintf '%s\\n' '{failure}'\n"),
-    )
-    .unwrap();
-    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        &format!("/bin/cat >/dev/null\nprintf '%s\\n' '{failure}'\n"),
+    );
     let decoder = helper_root.path().join("decoder-fixture");
     let rejected_token = json!({"protocol_version":1,"ok":false,"algorithm":"","signature_status":"invalid","header_json":"","payload_json":"","token_bytes":12,"signature_bytes":0,"error":"Synthetic token failure"});
-    std::fs::write(
+    program(
         &decoder,
-        format!("#!/bin/sh\n/bin/cat >/dev/null\nprintf '%s\\n' '{rejected_token}'\n"),
-    )
-    .unwrap();
-    std::fs::set_permissions(&decoder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        &format!("/bin/cat >/dev/null\nprintf '%s\\n' '{rejected_token}'\n"),
+    );
     let server = Server::start_with_args(&[
         "--analyst-runner".into(),
         helper.display().to_string(),
@@ -163,11 +160,7 @@ async fn http_200_application_failures_have_reasons_and_keep_cli_transport_exit_
 
     // The synthetic helper consumes input but neither evaluates source nor
     // replies. A run has no deadline, so only cancellation ends it.
-    std::fs::write(
-        &helper,
-        "#!/bin/sh\n/bin/cat >/dev/null\nexec /bin/sleep 60\n",
-    )
-    .unwrap();
+    program(&helper, "/bin/cat >/dev/null\nexec /bin/sleep 60\n");
 
     let client = server.client.clone();
     let url = format!("{}/api/local-analyst/actions", server.url);
@@ -522,4 +515,67 @@ async fn cli_read_only_malformed_response_is_not_replayed_and_default_calls_stil
             "The CLI must never retry requests or follow redirects"
         );
     }
+}
+
+/// A backend that never answers, or stops in the middle of its answer, ends
+/// with this client's own timeout. The message has to say so: "error sending
+/// request" reads as if the backend had failed.
+#[tokio::test]
+async fn cli_names_its_own_timeout() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    async fn call(started: &'static str, args: &'static [&'static str]) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(stream.read_u8().await.unwrap());
+            }
+            stream.write_all(started.as_bytes()).await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let output = tokio::task::spawn_blocking(move || {
+            Command::new(env!("CARGO_BIN_EXE_reb-api"))
+                .arg("call")
+                .args(args)
+                .args(["--base-url", &url, "--timeout", "0.5"])
+                .output()
+                .unwrap()
+        })
+        .await
+        .unwrap();
+        server.abort();
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        String::from_utf8(output.stderr).unwrap()
+    }
+    for (started, args) in [
+        ("", &["get_requests"][..]),
+        (
+            "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n{",
+            &["get_requests"],
+        ),
+        (
+            "HTTP/1.1 409 Conflict\r\nContent-Length: 9\r\n\r\n{",
+            &["get_requests", "--json-errors"],
+        ),
+    ] {
+        let said = call(started, args).await;
+        assert!(
+            said.contains("reb-api stopped waiting after 0.5 s, its own --timeout."),
+            "{said}"
+        );
+        assert!(said.contains("larger --timeout SECONDS"), "{said}");
+        assert!(said.contains("get_health"), "{said}");
+        assert!(!said.contains("error sending request"), "{said}");
+    }
+    // A wait the call asks for is added to the timeout, and named beside it.
+    let said = call("", &["wait_for_events", "--param", "timeout_ms=250"]).await;
+    assert!(
+        said.contains(
+            "after 0.75 s: its own --timeout of 0.5 s plus the 0.25 s this call asked to wait."
+        ),
+        "{said}"
+    );
 }

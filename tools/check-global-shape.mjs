@@ -62,6 +62,43 @@ assert.deepEqual(differences('Object.setPrototypeOf(Node.prototype, null);'),
   ['global.Node.prototype.[[Prototype]]: object']);
 assert.deepEqual(differences('Object.preventExtensions(Node);'), ['global.Node: flags']);
 
+// The page that reports: the walk of a replay also describes objects no property
+// leads to, and the global has nothing of that in it.
+const report = read('global-shape/pages/report.js');
+const listOf = (source, name) => runInNewContext(source.match(new RegExp(`${name} = (\\[[^\\]]*\\])`))[1]);
+assert.deepEqual([...listOf(report, 'GETTERS')], [...listOf(walker, 'GETTERS')],
+  'pages/report.js names other getters than walk.js');
+const setting = 'const forReplay = false;';
+assert.equal(report.split(setting).length, 2);
+assert(read('global-shape/collect.mjs').includes(`'${setting}'`), 'collect.mjs sets another constant');
+const reported = (source) => JSON.parse(runInNewContext(`${page}
+  class MemoryInfo { get jsHeapSizeLimit() { calls++; return 5; } }
+  Object.defineProperty(MemoryInfo.prototype, Symbol.toStringTag, { value: 'MemoryInfo' });
+  delete MemoryInfo.prototype.constructor;
+  class Lost {}
+  Object.defineProperty(Lost.prototype, 'CONTEXT_LOST', { value: 7, enumerable: true });
+  const held = { memory: new MemoryInfo(), now: () => 0 };
+  Object.defineProperty(globalThis, 'performance', { get: () => held });
+  Object.defineProperty(shared, 'createElement', { value: () => ({ getContext: (version) => version === 'webgl' ? {
+    getSupportedExtensions: () => ['WEBGL_lose_context', 'WEBGL_refused'],
+    getExtension: (name) => name === 'WEBGL_lose_context' ? new Lost() : null } : null }) });
+  const fetch = (address, { body }) => body;
+  ${walker}
+  ${source}
+  reportGlobalShape('bare')`));
+const plain = reported(report);
+const forReplay = reported(report.replace(setting, setting.replace('false', 'true')));
+assert(!('performance.memory' in plain.roots), 'A dump that is only compared holds an object of the machine');
+assert.equal(forReplay.objects[forReplay.roots['performance.memory']][0], 'MemoryInfo');
+assert.equal(typeof forReplay.roots['webgl.WEBGL_refused'], 'string');
+const lost = forReplay.objects[forReplay.objects[forReplay.roots['webgl.WEBGL_lose_context']][1]][4];
+assert.deepEqual(lost.slice(lost.indexOf('CONTEXT_LOST')), ['CONTEXT_LOST', 5, ['number', lost.at(-1)[1], '7']]);
+const keys = (dump) => dump.objects[0][4].filter((_, at) => at % 3 === 0);
+assert.deepEqual(keys(forReplay), keys(plain), 'What the walk of a replay adds is on the global');
+for (const name of ['getters', 'GETTERS', 'performance.memory', 'webgl.WEBGL_lose_context']) {
+  assert(!keys(forReplay).includes(name), name);
+}
+
 // The V8 test walks its own small embedder with the same text.
 const patch = read('../browser/integration/brave/patches/v8/0036-replay-a-page-on-a-global-from-a-dump.patch');
 const added = patch.split('\n').filter((line) => line.startsWith('+')).map((line) => line.slice(1)).join('\n');

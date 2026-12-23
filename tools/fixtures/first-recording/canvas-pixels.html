@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>the pixels of a canvas</title>
+<script src="answer.js"></script>
+<script>
+const canvas = document.createElement("canvas");
+canvas.width = 16; canvas.height = 8;
+const context = canvas.getContext("2d");
+context.fillStyle = "rgb(200,100,50)";
+context.fillRect(2, 2, 10, 4);
+// The browser may add noise to the pixels of each session.
+let mixed = seed;
+const pixels = context.getImageData(0, 0, 16, 8);
+for (const value of pixels.data) mixed = step(mixed, value);
+const made = context.createImageData(4, 4);
+made.data.fill(9);
+context.putImageData(made, 0, 0);
+for (const value of context.getImageData(0, 0, 2, 2).data) mixed = step(mixed, value);
+answer(step(seed, pixels.data.length + pixels.width * made.data[5]), mixed);
+</script>

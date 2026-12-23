@@ -70,15 +70,9 @@ fn boundary(index: u64, cells: u64, byte_length: u64) -> u64 {
     ((u128::from(index) * u128::from(byte_length)) / u128::from(cells)) as u64
 }
 
-fn open_blob(root: &Path, artifact: &Value) -> Result<(File, u64)> {
-    let file = evidence::open_content(root, artifact)?;
-    let expected = artifact["byte_size"]
-        .as_u64()
-        .ok_or_else(|| Error::new(500, "Artifact content byte size is invalid"))?;
-    if file.metadata()?.len() != expected {
-        return Err(Error::new(500, "Artifact content byte size is invalid"));
-    }
-    Ok((file, expected))
+/// The bytes are not those of the record, as every other read reports it.
+fn changed(message: &str) -> Error {
+    Error::new(500, message).with_code(Code::ArtifactIntegrity)
 }
 
 /// Shannon entropy of a histogram, in bits per byte.
@@ -135,7 +129,7 @@ fn entropy_pass(
         let mut chunk = &buffer[..read];
         while !chunk.is_empty() {
             if position + chunk.len() as u64 > byte_length {
-                return Err(Error::new(500, "Artifact changed while it was being read"));
+                return Err(changed("Artifact changed while it was being read"));
             }
             let take = chunk.len().min((cell_end - position) as usize);
             for byte in &chunk[..take] {
@@ -162,7 +156,7 @@ fn entropy_pass(
         || file.metadata()?.len() != byte_length
         || hex::encode(hash.finalize()) != artifact["sha256"].as_str().unwrap_or("")
     {
-        return Err(Error::new(500, "Artifact content integrity is invalid"));
+        return Err(changed("Artifact content integrity is invalid"));
     }
     let mean_bits = if byte_length == 0 {
         0.0
@@ -260,7 +254,7 @@ pub fn build(root: &Path, artifact: &Value, cancelled: &AtomicBool) -> Result<Va
             "Request bodies and Canvas images are not mapped in Sources",
         ));
     }
-    let (mut file, byte_length) = open_blob(root, artifact)?;
+    let (mut file, byte_length) = evidence::open_sized(root, artifact)?;
     let (side, cell_count) = grid(byte_length);
     let entropy = entropy_pass(&mut file, artifact, byte_length, cell_count, cancelled)?;
     let kinds = match kind {

@@ -23,7 +23,7 @@ import time
 
 from . import owned_vm
 from .backend import Backend
-from vmre_kit.mcp import Client, McpError, Refused
+from vmre_kit.mcp import Client, McpError, Refused, following
 
 WORKER = ("--allow-effects", "--allow-content")
 CONTESTED = 6          # functions every client writes
@@ -109,8 +109,12 @@ class Agent(threading.Thread):
     def bodies(self, module: str) -> list:
         """The module's functions as `[index, byte_offset, byte_end, type_index]`."""
         if module not in self.functions:
-            document = self.call("get_wasm_functions", artifact_id=module)
-            self.functions[module] = (document or {}).get("functions") or []
+            rows, arguments = [], {"artifact_id": module}
+            while arguments is not None:
+                page = self.call("get_wasm_functions", **arguments) or {}
+                rows += page.get("functions", [])
+                arguments = following(page)
+            self.functions[module] = rows
         return self.functions[module]
 
     # Reads.

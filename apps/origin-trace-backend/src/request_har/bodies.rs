@@ -4,9 +4,9 @@
 //! never reads as a request without a body when the body was not captured.
 use std::path::Path;
 
-use base64::Engine;
 use serde_json::{Value, json};
 
+use super::stored::Stored;
 use crate::error::Code;
 use crate::evidence;
 use crate::request_headers;
@@ -57,31 +57,47 @@ const REQUEST_STATES: [&str; 14] = [
     "not_captured_disk_reserve",
 ];
 
-/// The whole bytes of a retained body, or why they cannot be written. The
-/// artifact must be the size and digest its record says, not only the ones in
-/// its manifest line.
+/// The whole bytes of a retained body, or why they cannot be written.
 pub(super) fn retained(
     root: &Path,
     artifact: Option<&Value>,
     size: Option<u64>,
     sha256: Option<&str>,
 ) -> Result<Vec<u8>, &'static str> {
+    evidence::read(root, matching(artifact, size, sha256)?).map_err(unreadable)
+}
+
+/// Like `retained`, with the bytes left in their artifact.
+fn stored(
+    root: &Path,
+    artifact: Option<&Value>,
+    size: Option<u64>,
+    sha256: Option<&str>,
+) -> Result<Stored, &'static str> {
+    Stored::open(root, matching(artifact, size, sha256)?).map_err(unreadable)
+}
+
+/// The artifact must be the size and digest its record says, not only the ones
+/// in its manifest line.
+fn matching<'a>(
+    artifact: Option<&'a Value>,
+    size: Option<u64>,
+    sha256: Option<&str>,
+) -> Result<&'a Value, &'static str> {
     let artifact = artifact.ok_or("artifact_missing")?;
     if size.is_some_and(|size| artifact["byte_size"].as_u64() != Some(size))
         || sha256.is_some_and(|sha256| artifact["sha256"] != sha256)
     {
         return Err("artifact_mismatch");
     }
-    evidence::read(root, artifact).map_err(|error| match error.reason.code {
-        Code::ArtifactIntegrity => "artifact_mismatch",
-        _ => "artifact_unreadable",
-    })
+    Ok(artifact)
 }
 
-/// The text of `bytes`, or their base64 when they are not UTF-8.
-fn text_or_base64(bytes: Vec<u8>) -> Result<String, String> {
-    String::from_utf8(bytes)
-        .map_err(|error| base64::engine::general_purpose::STANDARD.encode(error.into_bytes()))
+fn unreadable(error: crate::error::Error) -> &'static str {
+    match error.reason.code {
+        Code::ArtifactIntegrity => "artifact_mismatch",
+        _ => "artifact_unreadable",
+    }
 }
 
 /// Says in the archive itself, for readers that skip `_reb`, why a body's
@@ -108,7 +124,9 @@ pub(super) struct RequestBody {
     pub state: &'static str,
     /// HAR `bodySize`: the body's length, or -1 when it was not observed.
     pub size: Value,
+    /// HAR `postData`, with an empty string where the text of `stored` goes.
     pub post_data: Option<Value>,
+    pub stored: Option<Stored>,
     pub artifact: Option<String>,
     pub gaps: Vec<Gap>,
 }
@@ -124,6 +142,7 @@ pub(super) fn request_body(
         state: "no_record",
         size: json!(-1),
         post_data: None,
+        stored: None,
         artifact: None,
         gaps: Vec::new(),
     };
@@ -168,14 +187,14 @@ pub(super) fn request_body(
         "captured" => {
             let artifact = super::named(artifacts, record, "request_body");
             let digest = hex::encode(&bytes[32..64]);
-            match retained(root, artifact, Some(captured), Some(&digest)) {
-                Ok(bytes) => match text_or_base64(bytes) {
-                    Ok(text) => data["text"] = json!(text),
-                    Err(encoded) => {
+            match stored(root, artifact, Some(captured), Some(&digest)) {
+                Ok(stored) => {
+                    if stored.base64 {
                         data["comment"] = json!("Binary body: its bytes are in _reb_base64.");
-                        data["_reb_base64"] = json!(encoded);
+                        data["_reb_base64"] = json!("");
                     }
-                },
+                    body.stored = Some(stored);
+                }
                 Err(reason) => body.gaps.push(Gap::new("request_body", reason)),
             }
         }
@@ -193,10 +212,8 @@ pub(super) fn request_body(
 
 #[derive(Default)]
 pub(super) struct ResponseBody {
-    /// HAR `content.text`, and whether it is base64.
-    pub text: Option<(String, bool)>,
-    /// The decoded length of `text`.
-    pub size: usize,
+    /// The bytes of HAR `content.text`.
+    pub stored: Option<Stored>,
     pub artifact: Option<String>,
     pub comment: Option<String>,
     pub gaps: Vec<Gap>,
@@ -269,14 +286,8 @@ pub(super) fn response_body(
         if let Some(id) = artifact.and_then(|artifact| artifact["artifact_id"].as_str()) {
             body.artifact = Some(id.to_owned());
         }
-        match retained(root, artifact, size, sha256) {
-            Ok(bytes) => {
-                body.size = bytes.len();
-                body.text = Some(match text_or_base64(bytes) {
-                    Ok(text) => (text, false),
-                    Err(encoded) => (encoded, true),
-                });
-            }
+        match stored(root, artifact, size, sha256) {
+            Ok(stored) => body.stored = Some(stored),
             Err(reason) => body.gaps.push(Gap::new("response_body", reason)),
         }
     }
@@ -289,7 +300,7 @@ pub(super) fn response_body(
     for gap in &mut body.gaps {
         gap.artifact.clone_from(&kept);
     }
-    body.comment = comment(&body.gaps, body.text.is_some());
+    body.comment = comment(&body.gaps, body.stored.is_some());
     body
 }
 

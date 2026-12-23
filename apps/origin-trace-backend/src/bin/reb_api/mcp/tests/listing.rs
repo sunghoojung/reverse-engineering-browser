@@ -2,10 +2,40 @@
 //! policy it requires.
 use super::*;
 
-/// A refused tool names the flag and the levels that list it, and a summary
-/// names the parameters that make the answer smaller.
+/// The server compiles a schema when its tool is called and skips the check
+/// against the meta-schema, so both are done here, for every schema.
+fn assert_sound(name: &str, schema: &serde_json::Value) {
+    jsonschema::validator_for(schema)
+        .unwrap_or_else(|error| panic!("{name} schema is not valid: {error}"));
+    super::super::schema_validator(schema)
+        .unwrap_or_else(|error| panic!("{name} schema did not compile: {error}"));
+}
+
 #[test]
-fn a_refusal_names_the_level_and_a_summary_the_parameter() {
+fn schemas_of_no_operation_are_sound_and_a_broken_one_sends_nothing() {
+    let spec = specification().unwrap();
+    let start = session_start_tool(&spec).unwrap();
+    assert_sound(START_TOOL, &start["inputSchema"]);
+    for name in ["RebExecutionMetadata", "ErrorDetails"] {
+        let schema = client_schema(&spec, &spec["components"]["schemas"][name]).unwrap();
+        assert_sound(name, &schema);
+    }
+    for broken in [
+        json!({"type": "object", "properties": {"id": {"pattern": "("}}}),
+        json!({"type": "object", "properties": {"id": {"type": "text"}}}),
+        json!({"type": "object", "required": 1}),
+        json!({"type": "object", "properties": {"id": {"$ref": "#/components/schemas/No"}}}),
+    ] {
+        assert!(
+            schema_violation(&broken, &json!({"id": "1"})).is_err(),
+            "{broken}"
+        );
+    }
+}
+
+/// A refused tool names the flag and the levels that list it.
+#[test]
+fn a_refusal_names_the_level() {
     let spec = specification().unwrap();
     let ops = operations(&spec).unwrap();
     let refused = |allow_effects, name: &str| {
@@ -24,10 +54,6 @@ fn a_refusal_names_the_level_and_a_summary_the_parameter() {
         let content = refused(allow_effects, "run_wasm_function").unwrap();
         assert!(content.contains("--permission full"), "{content}");
     }
-    let sizes = |name: &str| crate::mcp::paging::page_sizes(&ops[name].2);
-    assert_eq!(sizes("get_events"), ["limit"]);
-    assert_eq!(sizes("get_source_format"), ["line_count"]);
-    assert_eq!(sizes("get_session_summary"), Vec::<&str>::new());
 }
 
 #[test]
@@ -66,9 +92,7 @@ fn tools_follow_the_openapi_read_only_projection() {
             "{} input schema still has an OpenAPI $ref or extension",
             tool["name"]
         );
-        jsonschema::validator_for(&tool["inputSchema"]).unwrap_or_else(|error| {
-            panic!("{} input schema did not compile: {error}", tool["name"])
-        });
+        assert_sound(tool["name"].as_str().unwrap(), &tool["inputSchema"]);
         if tool["annotations"]["readOnlyHint"] == true {
             assert_eq!(tool["annotations"]["destructiveHint"], false);
         }

@@ -16,16 +16,15 @@ async fn unchanged_analyst_library_answers_its_etag_without_a_read() {
     let notes = json!({"action":"replace_local_analyst_workspace","expected_generation":0,
         "folders":[{"id":1,"name":"Analyst Workspace","parent_id":null}],
         "files":[{"id":4,"folder_id":1,"name":"notes.md","kind":"scratchpad","language":"markdown","content":"keep"}]});
-    assert_eq!(
-        server
-            .action("/api/local-analyst/actions", notes)
-            .await
-            .status()
-            .as_u16(),
-        200
-    );
+    let saved = server.action("/api/local-analyst/actions", notes).await;
+    assert_eq!(saved.status().as_u16(), 200);
+    let saved_tag = saved.headers()["etag"].to_str().unwrap().to_owned();
     let first = server.get("/api/local-analyst").await;
     let tag = first.headers()["etag"].to_str().unwrap().to_owned();
+    assert_eq!(
+        saved_tag, tag,
+        "A save answers with the tag of what it stored"
+    );
     let conditional = |tag: String| {
         server
             .client

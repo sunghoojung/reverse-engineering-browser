@@ -56,6 +56,19 @@ A failed VM analysis keeps the last valid evidence and displays the worker reaso
 detail (`timeout`, `crash`, `spawn` or `protocol`), omitted-artifact count and retry
 guidance as text. An unchanged-input retry reruns the worker.
 
+The page reads the VM analysis only while something shows it: the VM workspace,
+the Analyst with **VM analysis** ticked, or a search typed in the command
+palette. A view that opens reads it at once. While it stays open in a growing
+session, each poll that found new evidence reads it again, but never sooner than
+ten times what the last read took, at most 30 seconds, so the page's cost does
+not follow the capture rate. The end of the VM menu row says which part of the
+session the findings hold for: **Whole session analyzed**, or **Analyzed up to**
+the last time they held every stored record. While the backend is still
+analyzing, the page shows the last analysis there is, or how far the first one
+is, and asks again until an answer holds every record stored when it first
+asked. Leaving the view ends the questions, not the analysis. An Analyst script
+that takes the VM analysis waits for such an answer too.
+
 ## VM desktop workspace
 
 The compact Analysis, Navigation, Search and Window menus invoke the existing
@@ -151,7 +164,8 @@ exact identity are selected the way a click on the row or Quick Open does, and
 a VM finding is selected through its own list row. Captured titles and details
 are inserted as text. Typing in the palette reads what the workspaces already
 hold and the request index, one read at a time: newer text or closing the palette
-stops it. It never captures or runs anything; only choosing **Search all sources**
+stops it. The first text also reads the VM analysis, whose findings and handler
+names join the results when it is there. It never captures or runs anything; only choosing **Search all sources**
 reads retained artifact text, through Sources.
 
 Other modules can add result groups through one registry:
@@ -378,7 +392,8 @@ for the identity boundary, retained limits and integration points.
 
 The cross-references button at the right end of the title bar, or X outside a
 text field, opens a dock on the right that follows the current selection: a request in Traffic, a source in
-Sources (or one Wasm inspection row, by click or by tabbing to its gutter), a
+Sources (or one Wasm inspection row, by click or by moving to its gutter from
+the keyboard), a
 handler in VM, or an API call in Fingerprinting. It lists the evidence pointing
 at that selection and the evidence it points at, using only recorded links:
 request initiator and lifecycle, parent events, host links from retained dispatch
@@ -715,7 +730,9 @@ or Shift+F10 on a focused row, opens the row menu: **Copy URL**, **Copy as
 cURL**, **Copy as fetch** and **Export HAR…**. cURL and fetch are built from
 the first hop of the row's HAR entry, with the headers and body the capture
 kept, credentials included; pseudo-headers, Host, Content-Length, Connection
-and Transfer-Encoding are left to the client. The body arrives byte for byte:
+and Transfer-Encoding are left to the client. A header the page sent more than
+once stays: a cURL command has a line for each, and a fetch call lists its
+headers as pairs. The body arrives byte for byte:
 for cURL, one that is not text, holds a NUL, CR or other control character, or
 is too long for a shell argument is decoded from base64 by the shell; for fetch,
 bytes that are not text go through `atob`. A body the page sent without a
@@ -763,8 +780,9 @@ existing Analyst library. The notebook opens as a side sheet beside the evidence
 and clearly discloses its library-wide scope across sessions. Existing scripts and notes stay unchanged. Pins store reference
 metadata and event fingerprints, never copied source/request/console content or
 capture permissions. Typed notes may contain private information and remain local.
-Cancellation cannot undo an already committed save: unconfirmed writes require
-an explicit reload before another save. See the [notebook contract](../../protocol/investigation-notebook-v1.md)
+A save that the store refused says "Not saved" and why; one that got no answer says
+that it could not be confirmed and asks for a reload before another save. Your
+draft stays in both cases, also across that reload. See the [notebook contract](../../protocol/investigation-notebook-v1.md)
 for bounds, identity semantics and validation coverage.
 
 ## Researcher names
@@ -1807,9 +1825,10 @@ viewer. Broker gaps, queue drops, and network-window evictions remain visible.
 Failed refreshes request a complete validated response on retry, so an unchanged
 ETag cannot leave the connection warning stuck after recovery. The event poll
 waits at most 10 seconds; a backend that does not answer is shown as not
-responding, with the last valid evidence kept. Signal profile, artifact and VM
+responding, with the last valid evidence kept. Signal profile and artifact
 reads follow a valid poll as one chain that later polls neither wait for nor
-restart, so a long cold VM analysis cannot hide a disconnect.
+restart. The VM analysis is read beside that chain while a view shows it, so a
+long one cannot hide a disconnect.
 Short windows keep at least one request row visible when status warnings wrap.
 
 A healthy live Traffic view leaves the status line hidden. The line appears for
@@ -1965,8 +1984,10 @@ source wiring only and does not claim native runtime coverage.
 The sidebar lists every workspace in two groups. **Evidence** holds Traffic,
 Sources, VM, Fingerprinting, Flow and Backend; **Workbench** holds Collection,
 Analyst and Tools. **Search** at its top opens the [command palette](#command-palette).
-Console, the investigation notebook and the theme switch sit at its foot. ⌘ or Ctrl with 1-9 opens the workspace at that position, the same
-as a click, except while a modal dialog is open. In a browser on the development
+Console, the investigation notebook and the theme switch sit at its foot. ⌘ or Ctrl with 1-9 opens the workspace at that position, except while a modal
+dialog is open, and so does choosing one in the command palette. Both put the
+keyboard in the screen that opened: on Traffic's selected request or its filter,
+elsewhere on the first control. A click on an entry keeps the focus there. In a browser on the development
 path use Ctrl, because the browser keeps ⌘ with a digit for its own tabs. Windows narrower than 1100px
 show the sidebar as an icon rail with the same entries, names and shortcuts, so
 evidence panes keep the widths their layouts were designed for. The toggle at
@@ -2094,7 +2115,8 @@ returns focus to the name. Provenance lists the responses that set it, the
 `document.cookie` and Cookie Store calls that used it with their script position (file, line and
 function from `get_cookie_provenance`, with **Show in Sources**, when the
 script's source was retained), and the requests that sent it, linked by value
-digest to the script write. A `document.cookie` read is listed under each
+digest to the script write. **Show request** opens a listed request's row and
+scrolls the list to it. A `document.cookie` read is listed under each
 cookie name it returned, with how many reads that script position made; a read
 recorded before reads named cookies, or with names past the 360-name bound or
 a full table, is counted in a note, since it may hold the name without naming
@@ -2340,7 +2362,8 @@ order, newest first, which the footer's **Capture order** also restores.
   polling window carries no decode.
 - **Status** colors 3xx, 4xx and 5xx apart. Failed says why in its tooltip and
   on General and Headers, in words with the net error's name and code: `Failed:
-  the connection was reset · net::ERR_CONNECTION_RESET (-101)`. Pending has no
+  the connection was reset · net::ERR_CONNECTION_RESET (-101)`. The names are
+  those of the Chromium version `browser/config` pins. Pending has no
   response yet, and No loader means only the renderer recorded
   the request. End lost means the request's service worker ended it but the
   renderer had reused the slot holding its start, so its outcome is unknown
@@ -2373,8 +2396,10 @@ order, newest first, which the footer's **Capture order** also restores.
   a resource it held, or decoded a `data:` URL or MHTML archive resource, and
   made no request. A served
   row shows its resource size only when the column is wide enough for both.
-  A cancelled request ends with zero lengths whatever had arrived; when its
-  body was retained, the cell shows a dash and the bytes that arrived.
+  A request stopped after its response began ends with zero lengths whatever had
+  arrived, so the cell shows a dash and, when a body record counted them, the
+  bytes that arrived. The sort, `larger-than:` and the footer use the same sizes:
+  one that is not known sorts last and is in no total.
   Units are decimal; the tooltip has exact bytes.
 - **Waterfall** draws each request from its first to its last record, lighter
   until `response_started`, over the matching requests or the selected range.
@@ -2396,7 +2421,9 @@ shown. A list the open Console leaves under 300 px tall does the same.
 Clearing a range hides a strip the button had not opened and moves
 focus to the button; a strip the button opened stays shown with focus on it.
 The footer reads `N / M requests · X transferred
-· Y resources` for the matching requests of the whole session. Each item
+· Y resources` for the matching requests of the whole session, and then
+`N sizes unknown` when the totals leave requests out: ones still open, or
+stopped before the browser recorded a size. Each item
 stays whole: a count never breaks across lines, and a longer item, such as a
 count of traffic not recorded, wraps inside itself only when it is wider than
 the footer. Where the counts cannot share a row with the footer's buttons they
@@ -2512,6 +2539,7 @@ capture, fetch anything or change a row.
 | `agent_panel_menus.js`, `agent_panel_surface.js` | The More menu, the Info and Clear sheets and the provider and model picker; the centered states: loading, the messages when the agent cannot turn on, setup, consent and the empty conversation |
 | `request_stack.js` | Initiator tab: the native request or navigation call stack and task chain from `get_request_stack`, opening Sources at a frame, and the initiator chain |
 | `command_palette.js` | The ⌘ / Ctrl + K palette: provider registry, matching, ranking and caps, and its dialog controller; `app.js` supplies the built-in providers |
+| `count_text.js` | The word that agrees with a count (`1 frame`, `2 frames`): `countText` writes both, `countWord` only the word. Every screen and the Flow graph worker use it |
 | `evidence_package.js` | The Evidence screen: its list, record inspector, ranges, exact opens and the metadata package panel |
 | `evidence_observations.js` | The Evidence observation model, without DOM: request, parent and context groups, the exact parent of a record, artifact references, decoded fields and the filter's words |
 | `evidence_records.js` | Exact reads of stored records for Evidence, the notebook and cross-references: a record by identity, the range around it, the first record that names an artifact, and a request's own records |
@@ -2915,13 +2943,14 @@ selected file's ancestor never reads source bytes or runs analysis. Catalog
 refresh keeps keyed rows, focus and the first visible row in place, returning a
 removed focused row to its closest surviving ancestor.
 
-The navigator holds at most 400,000 metadata nodes, counted before one-folder
-chains collapse, which 20,000 sources cannot exceed in any folder layout. It rejects URLs above 4,096
-characters and identities above 8,192 characters, shortens directory structure
-after 16 levels, and discloses each limit rather than implying omitted sources
-are absent. A source the list leaves out is named above the rows with its reason
-(the first three artifact IDs of each kind, then a count); choosing one opens it. Selection markers are withheld when the catalog is capped, a source
-identity repeats, or an omitted record shares the selected ID. Empty path
+Every retained source has a row; only what the row shows is shortened. A name is
+cut at 512 characters and a tooltip's URL at 4,096, with its full length beside
+it. Folders stop after 16 levels, and once the tree holds 400,000 entries
+(counted before one-folder chains collapse, which 20,000 sources cannot exceed in
+any folder layout) a file is listed under its origin without its folders. A
+notice above the rows counts both. Selection markers are withheld when the
+catalog is capped, a source identity repeats, or two records share the selected
+ID. Empty path
 segments remain distinct, explicitly labeled folders. **Open file** lists the
 first 200 matches: Up/Down and Page Up/Page Down choose a row while typing stays
 in the field, Enter opens it, and Escape, Tab, a press outside or leaving Sources
@@ -2984,7 +3013,11 @@ the built backend over a real store with a 17 MiB file.
 
 The editor mounts at most 1,000 lines. A row above and below them reaches the
 previous and next 1,000 lines, and **Go to line** (Ctrl+G, or **More**) takes a
-line and column. The target line retains at most 16,384 UTF-16 units (one
+line and column. Going to a line of the page on screen gives up any other page
+an earlier Find or Go to line is still reading: when it arrives it is kept, and
+the editor stays put. Line numbers that lead to the original source, or to a
+module's bytes, are one Tab stop: Up/Down, Page Up/Page Down and Home/End move
+between those of the mounted lines, and Enter follows one. The target line retains at most 16,384 UTF-16 units (one
 additional unit may preserve a surrogate pair); other lines retain at most 512
 each. Omitted-column markers sit outside source text. Find and original-byte
 links reveal an excerpt containing the requested absolute location, rather than
@@ -3047,10 +3080,11 @@ handler mapping, runtime typed-array bytecode preview, characterized coverage,
 named omissions, and residual unknowns beneath the unchanged detection detail.
 Handler rows keep inferred candidates visible even when the runtime sampler is
 unavailable, and support Up, Down, Home, and End selection. With no runtime
-samples, the Coverage diagnostic leads with the observed absence of retained
-samples and the missing automatic guest-interpreter sampler. A caller-fed writer
-is not that sampler; static dispatch, Canvas calls and snapshots still do not
-prove a guest PC.
+samples, the Coverage diagnostic says that none were kept and what to do with
+the browser at hand: start a session with Wasm dispatch sampling on, or arm the
+script's sites with the file under **Native probe sites**, or that no site of
+the script can be sampled. Static dispatch, Canvas calls and snapshots still do
+not prove a guest PC.
 The **Dispatch sites** panel shows each site's structural
 [dispatch classification](../../protocol/vm-dispatch-classification-v1.md) as
 `kind / selector source / repeats` text on dispatch-inventory and handler-table
@@ -3077,7 +3111,10 @@ valid workspace and never remove detection findings.
 Traffic is grouped by browser tab with an All tabs scope and a domain
 selector. Each chip is named by its tab's newest main-frame page (the index's
 `page` for each tab): its host, or, where tabs share a host, the page's last
-path segment, then its whole path, then the tab ID beside it. A worker
+path segment, then its whole path, then the tab ID beside it. A download leaves
+its tab on the page it was on, so it does not name the tab; a page type saved
+only for its `Content-Disposition` still does, because the index does not read
+header artifacts. A worker
 request linked to several tabs (`request_tabs.js`, from `tab_set` and
 `request_tab_link`) appears in each with a marker such as "Service worker · 2
 tabs", or "Service worker · installed from 1 tab" for a version that has had
@@ -3108,6 +3145,9 @@ never splits a surrogate pair. Full-source SHA-256 values identify the
 original and cleaned UTF-8 text; the cleaned hash is computed locally after
 source-map admission and is not an equivalence proof. The existing changed-span
 inspector retains exact original/derived ranges beyond those previews.
+**Previous change** and **Next change** move the code to that change, in the
+cleaned or the captured text, whichever is shown, and keep the focus in the
+report.
 **Original**, and **Show original** on the **{ }** toggle, return the editor to
 the captured text. **Discard cleaned result**
 removes the current option's cached derivation, retires a pending retry and
@@ -3121,7 +3161,11 @@ The status-bar **{ }** toggle pretty prints JavaScript, JSON, CSS, and HTML usin
 the detected source type. JavaScript, CSS and JSON with a line over 16 KiB open
 pretty-printed, shown as **Pretty-printed · Show original**; the choice either
 way is remembered per artifact for the session. **Show original** always shows
-the captured text: over a cleaned result it ends the cleanup as well as the layout. The gutter numbers formatted
+the captured text: over a cleaned result it ends the cleanup as well as the layout. Both ways, and turning static
+cleanup on or off, keep the reader's place: the line that holds the same code
+is shown at the same height. The place is the caret while it is in view, else
+the line last moved to, else the first text in view; on another page of the
+layout it is shown once that page is read. The gutter numbers formatted
 lines; its tooltip names the original line and column. A complete JavaScript artifact is laid out by the
 backend's Oxc formatter (`get_source_format`, [Source format v2](../../protocol/source-format-v2.md)):
 Prettier's layout at 80 columns, with every token printed as captured. Sources
@@ -3279,9 +3323,10 @@ Response readers copy each body into one buffer that grows with it; an
 original-source chunk must be exactly its declared length. They yield every 256
 chunks so fragmented responses cannot starve cancellation, and cancelling does
 not wait for producer cleanup. Retries are explicit, and a failed retry
-preserves the last successful report for the same exact source. Only one
-report summary, one page and one verified original source are retained by this
-view.
+preserves the last successful report for the same exact source. Each open
+source keeps its report summary, its page and the view it answers, so another
+tab and back shows them again without a read; closing the source drops them. One
+verified original source is retained.
 
 The native app's live workspace loads the bundled Rust HTTP backend and shares
 this feature with browser development. The `reb://` stored-evidence window
@@ -3337,8 +3382,8 @@ into view, by a click target or by Tab, stop below the sticky header. Each row s
 each side's function as `name · func N` (the index alone when unnamed), the
 method and the score. Each member of a tie is its own ambiguous row, and its
 empty side names the tie and how many functions of the other module are in it
-(`tie 1 · 2 in B`); no pair is chosen. Selecting a function opens **Graph** on that function in its own module
-and records the step, so Back returns. Imports have no body and are not
+(`tie 1 · 2 in B`); no pair is chosen. Selecting a function opens **Graph** on that function in its own module,
+with the hex pane beside it at the function's first byte, and records the step, so Back returns. Imports have no body and are not
 links. Omissions from a partial comparison are listed above the table,
 including that its pages can repeat or skip rows (Show more says so too), and
 a partial table is never kept, so reopening or choosing the pair again
@@ -3651,7 +3696,8 @@ Dividers resize CFG, Lineage and the timeline: drag, or the arrow keys (Shift
 for 50 px), and Home or a double-click resets. Sizes and pane toggles are
 remembered per evidence session, at most 16, in the local
 `origin-trace.flow-workspace.v1` preference; a store the shell blocks is
-ignored.
+ignored. A CFG that opened for a pick is not a toggle: the next session starts
+without it, because nothing is picked there yet.
 
 ### Tracked-call timeline
 
@@ -3690,7 +3736,9 @@ focus stays on the item it was on.
   started while some call was open; a chip selects that request.
 - Bounds: 64 tracks, 512 samples and 128 requests per renderer, and three rows
   of request chips; the rest are counted where they would be drawn. Several
-  renderers are one at a time, behind a renderer picker. The picker, the pane
+  renderers are one at a time, behind a renderer picker. When another request
+  is chosen, the timeline shows the renderer that made it; a note says so when
+  the records read hold nothing of that renderer. The picker, the pane
   head and the pane's tab count the calls, samples and requests a renderer
   has, and leave out what it has none of. A selection past a
   bound, such as a sample J or K stepped to, stays selected: the detail line
@@ -3942,6 +3990,8 @@ steps with Enter, Shift+Enter or its arrows, and never dims a match.
 **Status bar and feedback:**
 - The heading names the distinct stacks; its tooltip and the Key give the
   functions, sinks, realms and folded chains.
+- What this graph is missing (records not read or not readable, edges not
+  drawn) has a row of its own over the status bar, whole at every width.
 - The status bar names the selection and the evidence: records, the crossings
   by kind, the layout engine and how far the fold got. In a narrow pane the
   record counts and then the engine make room for the selection, whose name
@@ -4258,7 +4308,8 @@ source), memory writes and reads as `offset:hex` and `offset:length`, and
 optional fuel, deadline, memory and call-depth limits. The result shows the
 outcome and phase (a trap names its kind; every limit is its own outcome), the
 results, fuel used, every recorded import call with its arguments, and the
-memory reads. Captured names, values and bytes are text, never markup. Each run
+memory reads. Editing any field marks the result as one of the earlier fields
+until the next **Run**. Captured names, values and bytes are text, never markup. Each run
 is stored as a derived experiment record, not evidence. The stored-evidence
 window cannot run code and says so. See [WASM run v1](../../protocol/wasm-run-v1.md).
 

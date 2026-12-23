@@ -15,7 +15,7 @@ use crate::validation;
 use clap::Parser;
 use serde_json::Value;
 
-async fn app_in(folder: &std::path::Path) -> Arc<App> {
+pub(super) async fn app_in(folder: &std::path::Path) -> Arc<App> {
     let mut options = Options::parse_from(["origin-trace-backend"]);
     options.store = folder.join("events.jsonl");
     options.trace_store = folder.join("trace.jsonl");

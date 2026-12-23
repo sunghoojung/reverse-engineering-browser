@@ -7,6 +7,7 @@
 use super::check;
 use crate::{
     artifact_lookup::{self, Content},
+    count_text::plural,
     error::Result,
     index_db::{self, SqlResult},
     js_dispatch_quiet::{self, Armed, Fact, Place, Report, Seen, Sha},
@@ -266,11 +267,11 @@ pub(super) fn document(
             "info",
             format!(
                 "{} a script that holds an armed JavaScript dispatch site, with no record and no gap for it; js_dispatch_sites.contexts names them. This is not a known loss: the site may not have run.",
-                if quiet == 1 {
-                    "1 execution context compiled".to_owned()
-                } else {
-                    format!("{quiet} execution contexts compiled")
-                }
+                plural(
+                    quiet,
+                    "execution context compiled",
+                    "execution contexts compiled"
+                )
             ),
         );
         item["count"] = json!(quiet.to_string());

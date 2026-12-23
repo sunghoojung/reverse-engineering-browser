@@ -2,7 +2,7 @@
 // shipped validators and projections outside the page. index.html loads
 // evidence_models.js and its evidence_models_*.js parts as classic scripts in
 // one shared scope, so a check reads them in that order and calls each name
-// wherever its part defines it.
+// wherever its part defines it. count_text.js, which they call, comes first.
 //
 // Joined, a function declaration is hoisted across part boundaries, so a part
 // that calls a later part's function while loading still works here and fails
@@ -11,6 +11,7 @@
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {countTextSource} from './count-text-source.mjs';
 
 const repository = fileURLToPath(new URL('..', import.meta.url));
 
@@ -35,5 +36,5 @@ export function evidenceModelScripts(root = repository) {
 }
 
 export function evidenceModelsSource(root = repository) {
-  return evidenceModelScripts(root).map(path => readFileSync(path, 'utf8')).join('\n');
+  return [countTextSource, ...evidenceModelScripts(root).map(path => readFileSync(path, 'utf8'))].join('\n');
 }

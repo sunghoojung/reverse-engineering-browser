@@ -73,6 +73,8 @@
         sourceWasmFind: null,
         // A line asked for on another page, scrolled to once it mounts.
         sourcePagedReveal: null,
+        // The reader's place, kept until the page of a layout that shows it is read.
+        sourcePlace: null,
         // The Find counting over the selected document, and the hex page shown last.
         sourceFind: null,
         sourceHexPage: null,
@@ -167,6 +169,17 @@
         vmAnalysisSelection: null,
         vmAnalysisGeneration: 0,
         vmAnalysisEtag: null,
+        // The read of the analysis in flight, how far its analysis was, and
+        // when a growing session may be read again (vm_lab_sections.js).
+        vmAnalysisReading: null,
+        vmAnalysisProgress: null,
+        vmAnalysisRestUntil: 0,
+        // Polls that found new evidence, the last one whose records the analysis
+        // on screen holds, when it was asked for, and whether more came since.
+        evidenceRevision: 0,
+        vmAnalysisRevision: 0,
+        vmAnalysisTime: '',
+        vmAnalysisBehind: false,
         vmOpcodeWorkspace: null,
         lastValidVmOpcodeWorkspace: null,
         vmOpcodeWorkspaceStatus: 'loading',
@@ -274,7 +287,12 @@
         decoderController: null,
         jwtController: null,
         decoderView: 'text',
+        // The inspection of the token on screen. Any edit counts a revision:
+        // a verdict belongs to one exact input, so an edit drops it
+        // (jwtDropped) and a check that ends after one is not shown.
         jwtResult: null,
+        jwtRevision: 0,
+        jwtDropped: false,
         jwtPending: false,
         signalProfile: null,
         signalProfileStatus: 'idle',
@@ -462,6 +480,7 @@
         quickOpenResults: document.querySelector('#quick-open-results'),
         vmNotice: document.querySelector('#vm-notice'),
         vmSessionStatus: document.querySelector('#vm-session-status'),
+        vmAnalysisScope: document.querySelector('#vm-analysis-scope'),
         vmWasmSampling: document.querySelector('#vm-wasm-sampling'),
         vmWasmSamplingPolicy: document.querySelector('#vm-wasm-sampling-policy'),
         vmWasmSamplingStatus: document.querySelector('#vm-wasm-sampling-status'),

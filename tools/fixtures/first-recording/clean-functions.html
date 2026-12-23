@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>functions taken from an empty frame</title>
+<script src="answer.js"></script>
+<script>
+const frame = document.createElement("iframe");
+frame.style.display = "none";
+document.documentElement.append(frame);
+const other = frame.contentWindow;
+let fixed = seed;
+for (let i = 0; i < 100; i += 1) fixed = step(fixed, other.Math.imul(i, seed) & 0xffff);
+fixed = step(fixed, other.Array === Array ? 1 : 2);
+fixed = step(fixed, other.Function.prototype.toString.call(document.createElement).length);
+answer(fixed, step(fixed, Math.floor(other.Math.random() * 1000)));
+</script>

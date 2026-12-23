@@ -3,9 +3,11 @@
 
 The program compares a replay with its recording itself. This check reads both
 streams again with nothing of V8 in the loop, so a program that says "matched" and
-is wrong fails here. Then it breaks recordings on purpose, one word, one missing
-script, one attribute of a global, and requires the program to stop at the place
-and to name it.
+is wrong fails here. What the replay of a light recording writes is a complete
+stream, so it is compared with the complete recording V8's test made of the same
+scripts and inputs, and is replayed itself. Then the check breaks recordings on
+purpose, one word, one missing script, one attribute of a global, and requires the
+program to stop at the place and to name it.
 
   tools/check-native-replays.py --program out/native-runtime/reb-replay \\
       --recordings <folder with javascript/> [--report FILE]
@@ -28,8 +30,11 @@ WALKER = Path(__file__).resolve().parent / "global-shape/walk.js"
 BROWSER_GLOBAL = WALKER.with_name("dumps") / "brave-1.99.57-window.json.gz"
 EMPTY_BITS = 1
 RECORD_BIT, ENTRY_BIT = 1 << 63, 1 << 62
-STREAM_BEGIN, STREAM_END, TASK_BEGIN, BLOB_BEGIN, BLOB_DATA, JS_SCRIPT = 1, 8, 9, 4, 5, 0x17
-HOST_RETURN, HOST_READ = 0x33, 0x39
+STREAM_BEGIN, STREAM_END, TASK_BEGIN, BLOB_BEGIN, BLOB_DATA = 1, 8, 9, 4, 5
+JS_FUNCTION, JS_SCRIPT = 0x10, 0x17
+HOST_ENTITY, HOST_CALL, HOST_RETURN, HOST_READ, HOST_PLACE = 0x30, 0x32, 0x33, 0x39, 0x3E
+FUNCTION_ENTITY = 2
+WASM_CALL_WENT_ON = 12  # a kind of HOST_READ
 INT_TAG, NOT_KEPT_TAG = 0x04, 0x0D
 VERDICTS = {0: "matched", 3: "left", 4: "refused", 5: "matched_incomplete"}
 HOST_BUFFER = 0x36
@@ -40,7 +45,6 @@ HOST_BUFFER = 0x36
 REFUSED = {
     # An object with access checks is of no class the global has.
     "host-inputs-AccessChecksAreAskedAndAnswered": "a host object of class (none)",
-    "host-inputs-AnUndetectableObjectCrossesByItsClass": "the page gets document.all",
     "host-inputs-CallbackThatRunsInsidePageCodeWritesAsTheEmbedder": "acted in the middle of page code",
     # Its valve is a kilobyte, so the bytes are not in the stream.
     "host-inputs-CrossingCostDependsOnTheBytesGiven": "did not keep the bytes of a buffer",
@@ -53,6 +57,18 @@ REFUSED = {
     # Its valve is a kilobyte too, for the strings the page is given.
     "host-inputs-LongStringsTheValve": "did not keep a value the page is about to get",
     "host-inputs-NearHeapLimitAnswerIsRecorded": "a question of kind 17",
+    # The embedder compiles a function and hands it to the page.
+    "host-inputs-Light-TheTextsAReplayNeeds": "the embedder compiled it itself",
+    # Bytes of the module arrive on another thread, and the recorder says that it
+    # missed them.
+    "host-inputs-Light-WasmBytesOfAnotherThread": "missed calls between the page and the browser",
+}
+
+# Recordings that end matched_incomplete: the page was given something the stream
+# says it does not hold. The replay goes on without it, and has to name it.
+LACKS = {
+    # A stack the embedder made up, which looks like one of V8's.
+    "host-inputs-Light-Errors": "the text the browser gave as the stack of an error",
 }
 
 # Where the recorded stack ran out depends on how the recording process was laid
@@ -67,6 +83,17 @@ MAY_BE_REFUSED = dict.fromkeys(
 FLAGS = {"host-inputs-LongStringsTheValve": "--reb-recording-max-value-bytes=1000"}
 
 
+def flags_of(name):
+    # Its scripts force a compiler. In a replay, where V8 only interprets, that does nothing.
+    if name.startswith((LIGHT, TWIN)):
+        return "--allow-natives-syntax"
+    return FLAGS.get(name)
+
+
+# A light recording, and the complete recording of the same scripts and inputs.
+LIGHT, TWIN = "host-inputs-Light-", "host-inputs-Twin-"
+
+
 def words_of(folder):
     words = []
     chunks = sorted((folder / "streams/1").glob("*.rebr"), key=lambda path: int(path.stem))
@@ -75,6 +102,11 @@ def words_of(folder):
         assert data[:8] == b"REBCHNK1" and int(chunk.stem) == number, chunk
         words += struct.unpack(f"<{(len(data) - 64) // 8}Q", data[64:])
     return words
+
+
+def version_of(words):
+    """1 is a complete stream, 2 and 3 are light ones."""
+    return words[0] & (1 << 48) - 1
 
 
 def records(words):
@@ -109,6 +141,31 @@ def first_difference(recorded, replayed):
         if left != right and at not in own:
             return at
     return None if len(recorded) == len(replayed) else min(len(recorded), len(replayed))
+
+
+def by_script_order(words):
+    """The words with each script ID replaced by the order of its script.
+
+    V8 numbers a text it compiles again as a new script where every step is
+    recorded, and the replay's numbers are its own."""
+    low, changed = (1 << 32) - 1, list(words)
+    numbers = {0: 0}
+    # A function that crosses can stand before the script it is of.
+    for _, kind, payload, _ in records(words):
+        if kind == JS_SCRIPT:
+            numbers.setdefault(payload & low, len(numbers))
+    for at, kind, _, count in records(words):
+        if kind == JS_SCRIPT:
+            where = at
+        elif kind == JS_FUNCTION:
+            where = at + 1
+        elif kind == HOST_ENTITY and words[at + 1] >> 56 == FUNCTION_ENTITY:
+            where = at + count
+        else:
+            continue
+        # One whose script has no record keeps its number, so it can only be equal to itself.
+        changed[where] = words[where] & ~low | numbers.get(words[where] & low, words[where] & low)
+    return changed
 
 
 def whole(words):
@@ -154,8 +211,8 @@ class Replays:
         # are counted, and an error's stack has no asynchronous frames.
         if not name.startswith(("host-inputs-", "dispatch-")):
             command += ["--block-coverage", "yes", "--v8-flags", "--no-async-stack-traces"]
-        elif name in FLAGS:
-            command += ["--v8-flags", FLAGS[name]]
+        elif flags_of(name):
+            command += ["--v8-flags", flags_of(name)]
         try:
             done = subprocess.run(command, capture_output=True, text=True, timeout=300, errors="replace",
                                   env=env and {**os.environ, **env})
@@ -178,16 +235,21 @@ def check_recording(replays, folder):
     """The verdict of one recording, and what is wrong with it if anything."""
     name = folder.name
     answer = replays.run(folder, name)
-    # A light recording holds no steps, and the program says so by its version.
-    version = words_of(folder)[0] & (1 << 48) - 1
-    refused = REFUSED.get(name) if version == 1 else f"the stream is of version {version}"
+    recorded = words_of(folder)
+    refused = REFUSED.get(name)
+    lacks = LACKS.get(name)
     wrong = None
-    if answer["verdict"] == matched_as(words_of(folder)):
-        differs = first_difference(words_of(folder), words_of(answer["out"] / "recording"))
-        if differs is not None:
-            wrong = f"called {answer['verdict']}, and word {differs} differs"
-        elif refused:
+    if answer["verdict"] == ("matched_incomplete" if lacks else matched_as(recorded)):
+        replayed = words_of(answer["out"] / "recording")
+        if version_of(recorded) == 1:
+            differs = first_difference(recorded, replayed)
+            wrong = differs is not None and f"called {answer['verdict']}, and word {differs} differs"
+        else:
+            wrong = what_a_light_replay_wrote(replays, folder, answer, replayed)
+        if not wrong and refused:
             wrong = "matched, and it is one that is refused"
+        if not wrong and lacks and lacks not in answer["why"]:
+            wrong = f"does not name what the recording lacks: {answer['why']}"
     elif answer["verdict"] == "refused" and name in MAY_BE_REFUSED and MAY_BE_REFUSED[name] in answer["why"]:
         pass
     elif answer["verdict"] != "refused" or not refused or refused not in answer["why"]:
@@ -198,6 +260,39 @@ def check_recording(replays, folder):
             shutil.copytree(answer["out"], replays.failures / name / "replayed", dirs_exist_ok=True)
     shutil.rmtree(answer["out"], ignore_errors=True)
     return name, answer, wrong
+
+
+def what_a_light_replay_wrote(replays, folder, answer, replayed):
+    """What is wrong with the complete stream a light recording's replay left, if anything."""
+    if version_of(replayed) != 1:
+        return f"the replay wrote a stream of version {version_of(replayed)}"
+    if not answer["light"]["call_places_compared"] and any(
+            kind == HOST_CALL for _, kind, _, _ in records(words_of(folder))):
+        return "no call place was compared"
+    twin = folder.with_name(folder.name.replace(LIGHT, TWIN))
+    answer["twin"] = twin.is_dir()
+    if answer["twin"]:
+        differs = first_difference(by_script_order(words_of(twin)), by_script_order(replayed))
+        if differs is not None:
+            return f"called {answer['verdict']}, and word {differs} of the replay is not that of {twin.name}"
+    # V8 settles the promises of the page's asynchronous WebAssembly calls itself.
+    # A light recording and its replay leave that out. A complete recording has it,
+    # and cannot be replayed without it.
+    if any(kind == HOST_READ and payload & 0xFF == WASM_CALL_WENT_ON
+           for _, kind, payload, _ in records(words_of(folder))):
+        return None
+    again = replays.run(answer["out"] / "recording", folder.name, global_file=folder / "global.json")
+    wrong = None
+    if again["verdict"] != matched_as(replayed):
+        wrong = f"its replay is {again['verdict']} when replayed: {again['why']} ({again.get('place')})"
+    else:
+        differs = first_difference(replayed, words_of(again["out"] / "recording"))
+        if differs is not None:
+            wrong = f"the replay of its replay has another word {differs}"
+    if wrong and replays.failures and again["out"].is_dir():
+        shutil.copytree(again["out"], replays.failures / folder.name / "replayed-again", dirs_exist_ok=True)
+    shutil.rmtree(again["out"], ignore_errors=True)
+    return wrong
 
 
 def check_altered(replays, folder, name, change, verdict, expect, **options):
@@ -215,7 +310,7 @@ def check_altered(replays, folder, name, change, verdict, expect, **options):
     print("  " + told, flush=True)
     assert answer["verdict"] == verdict, told
     assert expect(answer, at), told
-    if verdict == "left":
+    if verdict == "left" and version_of(recorded) == 1:
         # The place is the first word that differs, found here again from the files.
         differs = first_difference(altered, words_of(answer["out"] / "recording"))
         assert differs == answer["word"], (told, differs)
@@ -368,6 +463,77 @@ def check_broken(replays, folders, scratch):
     return checked
 
 
+def last_place(words):
+    """The words of the last place of a light recording that stands for a call."""
+    return [at for at, kind, _, count in records(words) if kind == HOST_PLACE and count == 3][-1]
+
+
+def another_instruction(words):
+    at = last_place(words)
+    words[at + 2] += 1 << 32
+    return at
+
+
+def another_function(words):
+    at = last_place(words)
+    words[at + 2] ^= 1
+    return at
+
+
+def drop_last_call(words):
+    """Takes out the last call of the browser that has nothing between it and its answer."""
+    found = list(records(words))
+    call = [index for index, record in enumerate(found) if record[1] == HOST_CALL
+            and found[index + 1][1] == HOST_RETURN][-1]
+    first, after = found[call][0], found[call + 2][0]
+    del words[first:after]
+    words[-1] = len(words) - 2
+    return first
+
+
+def a_version_to_come(words):
+    words[0] += 9
+    return 0
+
+
+def the_version_before(words):
+    words[0] += 2 - version_of(words)
+    return 0
+
+
+def check_light_broken(replays, folders):
+    """A light recording holds no step, so what does not fit shows in the next input or call."""
+    chosen = [next(iter(sorted(folders.glob(f"{LIGHT}{name}-*")))) for name in ("values", "random-1")]
+    checked = []
+
+    def after(answer, at):
+        return answer["word"] >= at
+
+    for folder in chosen:
+        for name, change, verdict, expect in (
+                ("an input", add_to_last_return(1), "left", after),
+                ("an input the recording does not hold", drop_last_return, "refused",
+                 lambda answer, at: "did not keep a value" in answer["why"]),
+                ("another instruction called", another_instruction, "left",
+                 lambda answer, at: "from another place" in answer["why"] and after(answer, at)),
+                ("another function called", another_function, "left",
+                 lambda answer, at: "from another place" in answer["why"] and after(answer, at)),
+                ("a call that is missing", drop_last_call, "left", after),
+                ("a script the recording does not hold", drop_script, "refused",
+                 lambda answer, _: "no text for script" in answer["why"]),
+                ("a version to come", a_version_to_come, "refused",
+                 lambda answer, _: "the stream is of version" in answer["why"]),
+                ("another V8", other_version, "refused",
+                 lambda answer, _: "was made by V8" in answer["why"])):
+            checked.append(check_altered(replays, folder, f"{folder.name}, {name}", change, verdict, expect))
+    # The recorder that wrote version 2 did not say which arrays were frozen, and
+    # no step is compared that would show it.
+    folder = next(iter(sorted(folders.glob(f"{LIGHT}objects-*"))))
+    checked.append(check_altered(replays, folder, f"{folder.name}, of version 2", the_version_before, "matched_incomplete",
+                                 lambda answer, _: "was frozen" in answer["recording_lacks"][0]))
+    return checked
+
+
 def first_buffer(words, inline):
     """The header of the first host_buffer record that holds bytes, inline or in a blob."""
     for at, kind, payload, count in records(words):
@@ -406,7 +572,7 @@ def check_crafted(replays, folders, scratch):
             if not (folder / "streams/1").is_dir() or folder.name in REFUSED:
                 continue
             words = words_of(folder)
-            at = first_buffer(words, inline) if words[0] & (1 << 48) - 1 == 1 else None
+            at = first_buffer(words, inline) if version_of(words) == 1 else None
             if at is None:
                 continue
 
@@ -517,7 +683,7 @@ def check_host_zone(replays, folders):
         if not any(kind == HOST_READ and payload & 0xFF == 6 for _, kind, payload, _ in records(words)):
             continue
         answer = replays.run(folder, folder.name, env=elsewhere)
-        if folder.name in REFUSED or words[0] & (1 << 48) - 1 != 1:
+        if folder.name in REFUSED:
             continue
         assert answer["verdict"] == matched_as(words), (folder.name, answer["verdict"], answer.get("why"))
         shutil.rmtree(answer["out"], ignore_errors=True)
@@ -583,14 +749,18 @@ def main():
                 tally[answer["verdict"]] += 1
                 told[name] = {key: answer.get(key) for key in (
                     "verdict", "why", "word", "place", "recorded_word", "replayed_word", "compared_words",
-                    "calls_answered", "records_played", "global")}
+                    "calls_answered", "records_played", "global", "light", "twin")}
                 if wrong:
                     failures.append(f"{name}: {wrong}")
                     print(f"FAIL {failures[-1]}", flush=True)
         print(f"{len(names)} recordings: {dict(tally)}", flush=True)
+        light = [answer for answer in told.values() if answer["light"] and answer["verdict"] == "matched"]
+        twins = sum(1 for answer in light if answer["twin"])
+        print(f"{len(light)} light recordings played, {twins} compared with a complete one", flush=True)
         extra = {}
         for label, check in (
             ("broken", lambda: check_broken(replays, folders, scratch)),
+            ("light broken", lambda: check_light_broken(replays, folders)),
             ("crafted", lambda: check_crafted(replays, folders, scratch)),
             ("not whole", lambda: check_not_whole(replays, folders, scratch)),
             ("stack machine", lambda: check_values(
@@ -621,7 +791,8 @@ def main():
                                            "failures": failures}, indent=1) + "\n")
     if failures:
         sys.exit(f"{len(failures)} checks of the replay program failed")
-    print(f"Every replay is the recording or is refused by name, and {len(extra['broken'])} broken inputs were found")
+    print(f"Every replay is the recording or is refused by name, "
+          f"and {len(extra['broken']) + len(extra['light broken'])} broken inputs were found")
 
 
 if __name__ == "__main__":

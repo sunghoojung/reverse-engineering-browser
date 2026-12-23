@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>WebAssembly behind a promise</title>
+<script src="answer.js"></script>
+<script>
+// (module (import "env" "bump" (func (param i32) (result i32)))
+//   (func (export "run") (param i32) (result i32) local.get 0 call 0 i32.const 3 i32.add))
+const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 6, 1, 96, 1, 127, 1, 127, 2, 12, 1, 3, 101, 110, 118,
+  4, 98, 117, 109, 112, 0, 0, 3, 2, 1, 0, 7, 7, 1, 3, 114, 117, 110, 0, 1, 10, 11, 1, 9, 0, 32, 0, 16, 0, 65, 3, 106, 11]);
+const env = { env: { bump: value => value + 1 } };
+(async () => {
+  let fixed = seed;
+  // One after the other: which of two at once ends first is V8's choice, and a
+  // complete recording does not say which it was.
+  let module;
+  for (let i = 0; i < 2; i += 1) {
+    module = await WebAssembly.compile(bytes);
+    const instance = await WebAssembly.instantiate(module, env);
+    fixed = step(fixed, instance.exports.run(fixed & 0xff));
+  }
+  const { instance } = await WebAssembly.instantiate(bytes, env);
+  fixed = step(fixed, instance.exports.run(5));
+  try {
+    await WebAssembly.compile(bytes.slice(0, 20));
+  } catch (error) {
+    fixed = step(fixed, error.name === "CompileError" ? 11 : 12);
+  }
+  try {
+    await WebAssembly.instantiate(module, {});
+  } catch (error) {
+    fixed = step(fixed, error.name.length);
+  }
+  answer(fixed, step(fixed, Math.floor(Math.random() * 1000)));
+})();
+</script>

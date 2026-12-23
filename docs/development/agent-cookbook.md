@@ -36,13 +36,15 @@ needed so the researcher can raise the level. Every Origin Trace feature and
 the operations behind it are in the
 [feature coverage table](agent-feature-coverage.md).
 
-Keep responses small. JSON over 128 KiB comes back from MCP as a structural
-summary (counts and shapes, no records) whose `lower_to_inline` names the
-parameters to lower, so filter first and use a `limit` around 20 to 50. Every
-filtered read returns `query`. Pass `query.next_before` as `before` for older
-matches and `query.next_after` as `after` for newer ones. `query.limited` means
-more matches exist past this page; `query.budget_exhausted` means the 64 MiB
-scan budget ended the page first.
+Keep responses small: filter first and use a `limit` around 20 to 50. One MCP
+result holds 128 KiB. A list returns the rows that fit, and `mcp_page.next` is
+the whole call for the next page, null at the last row. Any other large answer
+is cut to its start, and each cut value names the `part` that reads on. Every
+filtered read returns `query`. Pass
+`query.next_before` as `before` for older matches and `query.next_after` as
+`after` for newer ones. `query.limited` means more matches exist past this
+page; `query.budget_exhausted` means the 64 MiB scan budget ended the page
+first.
 
 ## 1. Confirm what you are connected to
 
@@ -345,11 +347,17 @@ get_vm_opcode_workspace {}
 get_vm_host_links {}
 ```
 
+Each waits 10 seconds for the analysis of the session, or `wait_ms`, up to
+60000. A long session can need longer. Then `status: running` says how far its
+first analysis is and holds no result, and `store_changed: true` marks an answer
+that lacks the records stored after `analyzed_up_to_ms`. In both cases the analysis goes on: send the same
+call again.
+
 `state: unknown` with `reason: dispatch-samples-unavailable` means no
 dispatch samples were retained, not an empty program. Below Full access an
 opcode seen in the page is returned without the byte position it was read at,
-since the two together are the bytecode. Large documents come back as
-structural summaries; the Origin Trace VM Lab view shows the full workspace.
+since the two together are the bytecode. A large workspace is cut to its start;
+read on with the `part` each cut value names.
 
 ## 14. Start a session with capture options
 
@@ -837,8 +845,8 @@ get_wasm_run_memory {"run_id": "<run_id>", "read": <observed.read>}
 ```
 
 `get_wasm_runs {"artifact_id": "9"}` returns the newest run whole. A record
-that echoes large memory writes returns a structural summary; its `run_id` and
-read digests are still there. Details: [WASM run v1](../../protocol/wasm-run-v1.md).
+that echoes large memory writes is cut, with its `run_id` and read digests; the
+`part` it names reads the writes. Details: [WASM run v1](../../protocol/wasm-run-v1.md).
 
 ## 28. Tell library code from custom code in a Wasm module
 
@@ -1173,9 +1181,15 @@ is there. `reasons` says what is not.
 `light_recording: true` is the other experiment, under the same rules for targets.
 It records only what came into the page from outside and leaves the compilers on,
 so the page runs much closer to its own speed. It holds no steps: a session gets
-one mode or the other, the step reads answer 409, and the steps can only come from a
-later replay, for which no tool ships yet. Use it to keep a run that may be
-replayed later, not to read what ran now.
+one mode or the other, and the step reads answer 409. The steps come from a later
+replay, which the researcher starts:
+[`tools/replay-recording.py`](../product/replay-tool-v1.md#beside-the-session) plays
+every thread offline and says for each whether it was the same run.
+`list_recording_streams` then lists it under `replays`, and `get_recording_steps`,
+`get_recording_functions`, `get_recording_site_executions`,
+`get_recording_dispatchers` and `get_recording_function_source` read it with
+`replay` and its number. Say in a report
+that such an answer comes from a replay, with its `verdict`.
 
 ## 35. Check that capture did not change what the page did
 

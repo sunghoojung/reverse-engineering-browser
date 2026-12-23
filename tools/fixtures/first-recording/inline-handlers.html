@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>handlers in attributes</title>
+<script src="answer.js"></script>
+<script>let fixed = seed; function note(value) { fixed = step(fixed, value); }
+function pressed(event) { note(event.type.length + 5); }</script>
+<body onload="finish(event)">
+<button id="press" onclick="pressed(event)">press</button>
+<img src="missing.png" alt="" onerror="note(9)">
+<form id="order" onsubmit="note(amount.value.length); return false">
+<input name="amount" value="12" onchange="note(form.elements.length + Number(value))">
+</form>
+<svg width="8" height="8"><circle id="dot" r="4" onclick="pressed(evt)"></circle></svg>
+<script>
+const button = document.getElementById("press");
+// The page may take the handler before the browser ever calls it.
+fixed = step(fixed, button.onclick.length + String(button.onclick).length);
+for (let i = 0; i < 3; i += 1) button.click();
+document.querySelector("input").dispatchEvent(new Event("change"));
+document.getElementById("order").requestSubmit();
+document.getElementById("dot").dispatchEvent(new Event("click"));
+function finish(event) { answer(step(fixed, event.type.length), step(fixed, Date.now() % 1000)); }
+</script>

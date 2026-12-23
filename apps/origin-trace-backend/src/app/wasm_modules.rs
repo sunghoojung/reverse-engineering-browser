@@ -5,15 +5,15 @@
 use super::{
     App, CancelOnDrop, Query,
     response::{etag_json, tagged_json_read_at},
+    streamed::Spool,
 };
 use crate::{
     error::{Error, Result},
-    request_har, validation, wasm, wasm_annotations, wasm_diff, wasm_graph, wasm_identification,
+    validation, wasm, wasm_annotations, wasm_diff, wasm_graph, wasm_identification,
     wasm_pseudocode, wasm_value_flow,
 };
 use axum::{
-    body::Body,
-    http::{HeaderMap, HeaderValue},
+    http::HeaderMap,
     response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
@@ -21,31 +21,26 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 impl App {
     /// The graph documents are built as text so one large function never holds
-    /// a parsed JSON tree in this process. A block graph is decoded before its
-    /// answer starts, so a malformed body is an ordinary error answer, and is
-    /// then streamed: the rows of the largest legal body never sit in memory
-    /// whole. A client that goes away stops the decode through the cancel
-    /// flag, or the stream at its next piece.
+    /// a parsed JSON tree in this process. A block graph is spooled before its
+    /// answer starts, so the rows of the largest legal body never sit in memory
+    /// whole and a client that reads slowly holds no reader slot. A client that
+    /// goes away stops the work through the cancel flag.
     pub(super) async fn wasm_graph_route(&self, path: &str, raw_query: &str) -> Result<Response> {
         let q = Query::new(raw_query);
-        if q.0
-            .keys()
-            .any(|key| !["artifact_id", "function"].contains(&key.as_str()))
-        {
-            return Err(Error::bad(
-                "WASM graph routes take artifact_id and, for the graph route, function",
-            ));
-        }
+        q.only(&["artifact_id", "function"], &["offset", "limit"])?;
+        let page = q.page()?;
         let id = q.required("artifact_id")?.to_owned();
         let root = self.options.artifacts.clone();
         let names = self.names_reader();
         if path == "/api/wasm/functions" {
             if q.one("function")?.is_some() {
-                return Err(Error::bad("The WASM function list takes only artifact_id"));
+                return Err(Error::bad(
+                    "The WASM function list takes artifact_id, offset and limit",
+                ));
             }
             let document = self
                 .cancellable(move |cancelled| {
-                    wasm_graph::function_index_named(&root, &id, Some(&names()), cancelled)
+                    wasm_graph::function_index_named(&root, &id, Some(&names()), page, cancelled)
                 })
                 .await?;
             return Ok(([("content-type", "application/json")], document).into_response());
@@ -54,51 +49,19 @@ impl App {
             .required("function")?
             .parse::<u32>()
             .map_err(|_| Error::bad("A WASM function index is an unsigned 32-bit integer"))?;
-        let permit = self
-            .io
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| Error::new(503, "Evidence reader is unavailable"))?;
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let _cancel = CancelOnDrop(cancelled.clone());
-        let (ready, answer) = tokio::sync::oneshot::channel::<Result<()>>();
-        let (sender, receiver) = tokio::sync::mpsc::channel(4);
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            let mut ready = Some(ready);
-            let written = wasm_graph::function_graph_to(
+        self.cancellable(move |cancelled| {
+            wasm_graph::function_graph_to(
                 &root,
                 &id,
                 function,
                 Some(&names()),
-                &cancelled,
-                || {
-                    if let Some(ready) = ready.take() {
-                        let _ = ready.send(Ok(()));
-                    }
-                    request_har::Sink::new(sender)
-                },
-            );
-            match written {
-                Ok(mut sink) => {
-                    sink.flush();
-                }
-                Err(error) => {
-                    if let Some(ready) = ready.take() {
-                        let _ = ready.send(Err(error));
-                    }
-                }
-            }
-        });
-        answer
-            .await
-            .map_err(|_| Error::new(500, "The WASM graph writer stopped before it answered"))??;
-        let mut response = Response::new(Body::from_stream(request_har::Chunks(receiver)));
-        response
-            .headers_mut()
-            .insert("content-type", HeaderValue::from_static("application/json"));
-        Ok(response)
+                page,
+                cancelled,
+                || Spool::new(cancelled),
+            )?
+            .finish("WASM block graph")
+        })
+        .await
     }
     /// Reads the researcher Wasm annotations on a blocking thread: a folder
     /// listing and one `stat` per annotated module while nothing changed.
@@ -195,21 +158,45 @@ impl App {
     /// recomputed per window so nothing retains a whole function's lines.
     pub(super) async fn wasm_pseudocode_route(&self, raw_query: &str) -> Result<Response> {
         let q = Query::new(raw_query);
-        if q.0.keys().any(|key| {
-            !["artifact_id", "function", "line_offset", "line_limit"].contains(&key.as_str())
-        }) {
-            return Err(Error::bad(
-                "The WASM readable view takes artifact_id and function with optional line_offset and line_limit",
-            ));
-        }
+        q.only(
+            &["artifact_id", "function"],
+            &["byte_offset", "line_offset", "line_limit", "view"],
+        )?;
         let id = q.required("artifact_id")?.to_owned();
-        let function = q
-            .required("function")?
-            .parse::<u32>()
-            .map_err(|_| Error::bad("A WASM function index is an unsigned 32-bit integer"))?;
-        let offset = q.number("line_offset", Some("0"), 32, false)? as usize;
+        let target = match (q.one("function")?, q.one("byte_offset")?) {
+            (Some(function), None) => {
+                wasm_pseudocode::Target::Function(function.parse::<u32>().map_err(|_| {
+                    Error::bad("A WASM function index is an unsigned 32-bit integer")
+                })?)
+            }
+            (None, Some(_)) => {
+                if q.one("line_offset")?.is_some() {
+                    return Err(Error::bad(
+                        "byte_offset finds the first line itself. Page on with function and line_offset",
+                    ));
+                }
+                wasm_pseudocode::Target::Byte(q.number("byte_offset", None, 32, false)? as usize)
+            }
+            _ => {
+                return Err(Error::bad(
+                    "The WASM readable view takes exactly one of function and byte_offset",
+                ));
+            }
+        };
+        let line_offset = match q.one("line_offset")? {
+            None => None,
+            Some(_) => Some(q.number("line_offset", None, 32, false)? as usize),
+        };
         let default = wasm_pseudocode::DEFAULT_LINE_LIMIT.to_string();
-        let limit = q.number("line_limit", Some(&default), 32, true)? as usize;
+        let window = wasm_pseudocode::Window {
+            line_offset,
+            line_limit: q.number("line_limit", Some(&default), 32, true)? as usize,
+            text_only: match q.one("view")? {
+                None => false,
+                Some("text") => true,
+                Some(_) => return Err(Error::bad("view must be text")),
+            },
+        };
         let root = self.options.artifacts.clone();
         let names = self.names_reader();
         let document = self
@@ -217,9 +204,8 @@ impl App {
                 wasm_pseudocode::pseudocode_named(
                     &root,
                     &id,
-                    function,
-                    offset,
-                    limit,
+                    target,
+                    window,
                     Some(&names()),
                     cancelled,
                 )
@@ -259,7 +245,7 @@ impl App {
     }
     pub(super) async fn wasm_runs_route(&self, raw_query: &str) -> Result<Response> {
         let q = Query::new(raw_query);
-        q.only(&["artifact_id", "limit"], &[])?;
+        q.only(&["artifact_id", "offset", "limit"], &[])?;
         let artifact = match q.one("artifact_id")? {
             Some(id) => {
                 validation::canonical(&json!(id), 64, true, "Artifact ID")?;
@@ -271,9 +257,12 @@ impl App {
         if limit > 64 {
             return Err(Error::bad("limit must be between 1 and 64"));
         }
+        let offset = q.number("offset", Some("0"), 32, false)? as usize;
         let root = self.options.artifacts.clone();
         let value = self
-            .blocking(move || crate::wasm_run::list(&root, artifact.as_deref(), limit as usize))
+            .blocking(move || {
+                crate::wasm_run::list(&root, artifact.as_deref(), offset, limit as usize)
+            })
             .await?;
         Ok(axum::Json(value).into_response())
     }

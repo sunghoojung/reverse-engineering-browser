@@ -137,7 +137,7 @@ function createNativeConsoleResults(ctx) {
           pageUnavailable = pageOffset > 0 && !result.more && result.properties.length === 0 && result.offset <= pageOffset;
           previous.textContent = pageUnavailable ? 'First properties' : 'Previous properties';
           retry.textContent = pageUnavailable ? 'Reload this page' : 'Retry inspection'; retry.hidden = !pageUnavailable;
-          status.textContent = pageUnavailable ? `This page is no longer available (${result.offset} properties remain). Return to the first page or reload this page if the object changes.` : result.properties.length ? `Properties ${pageOffset + 1}–${result.offset || result.properties.length}${pageOffset === 0 && result.properties.some(property => property.name === '[[Prototype]]') ? ' + prototype' : ''}` : 'No inspectable properties.';
+          status.textContent = pageUnavailable ? `This page is no longer available (${countText(result.offset, 'property', 'properties')} remain). Return to the first page or reload this page if the object changes.` : result.properties.length ? `Properties ${pageOffset + 1}–${result.offset || result.properties.length}${pageOffset === 0 && result.properties.some(property => property.name === '[[Prototype]]') ? ' + prototype' : ''}` : 'No inspectable properties.';
           previous.disabled = offset === 0; more.disabled = !result.more;
           pager.hidden = previous.disabled && more.disabled && retry.hidden;
         } catch (error) {
@@ -263,7 +263,7 @@ function createNativeConsoleResults(ctx) {
     if (!Array.isArray(value.messages) || !Number.isInteger(value.dropped) || value.dropped < 0 || value.more != null && typeof value.more !== 'boolean') throw new TypeError('Malformed console messages');
     if (value.messages.some(message => !message || !levels.includes(message.level) || typeof message.text !== 'string' || typeof message.time !== 'number' || !Number.isFinite(message.time) || Math.abs(message.time) > 8640000000000000 || message.stack != null && typeof message.stack !== 'string')) throw new TypeError('Malformed page message');
     if (epoch !== ctx.outputGeneration) return;
-    if (value.dropped) boundary(`${value.dropped} page messages dropped before delivery.`);
+    if (value.dropped) boundary(`${countText(value.dropped, 'page message')} dropped before delivery.`);
     for (const message of value.messages) {
       transcript.add({level: message.level, build: () => logRow(message),
         text: `${new Date(message.time).toLocaleTimeString()}${message.text}${locationText(message)}${message.stack ? `Stack${message.stack}` : ''}`});

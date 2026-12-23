@@ -59,7 +59,7 @@ function mountVmAnalysisPacks(root) {
     const searchText = rows.map(entry => (displayJson(entry, 0) || '').toLowerCase());
     let filtered = rows.map((_entry, index) => index), selected = rows.length ? 0 : null, page = 0, activeTab = 'row';
     results.append(node('h3', mode === 'apply' ? 'Ranking overlay' : 'Instruction-set comparison'));
-    results.append(node('p', `${rows.length} rows · ${mode === 'apply' ? 'Original evidence and generic scores unchanged' : 'Comparison hypotheses, not proven behavioral equivalence'}`, 'vm-tool-subtitle'));
+    results.append(node('p', `${countText(rows.length, 'row')} · ${mode === 'apply' ? 'Original evidence and generic scores unchanged' : 'Comparison hypotheses, not proven behavioral equivalence'}`, 'vm-tool-subtitle'));
     if (mode === 'compare') {
       const counts = new Map(); for (const row of rows) { const key = ['unchanged', 'moved', 'changed', 'ambiguous', 'unknown', 'contradicted', 'left-only', 'right-only'].includes(row?.status) ? row.status : 'unknown'; counts.set(key, (counts.get(key) || 0) + 1); }
       results.append(node('p', Array.from(counts, ([key, count]) => `${count} ${key}`).join(' · '), 'vm-tool-subtitle'));
@@ -118,7 +118,7 @@ function mountVmAnalysisPacks(root) {
     function renderListing(focus = false) {
       body.textContent = '';
       const start = page * pageSize, visible = filtered.slice(start, start + pageSize);
-      counter.textContent = `${filtered.length} of ${rows.length} rows · ${filtered.length ? `${start + 1}–${start + visible.length}` : '0'} shown`;
+      counter.textContent = `${filtered.length} of ${countText(rows.length, 'row')} · ${filtered.length ? `${start + 1}–${start + visible.length}` : '0'} shown`;
       noRows.textContent = filtered.length ? '' : rows.length ? 'No rows match this filter. The complete report is unchanged.' : 'No matching rows were returned. Unknowns remain in the complete report.';
       noRows.hidden = filtered.length > 0;
       for (const index of visible) {
@@ -188,7 +188,7 @@ function mountVmAnalysisPacks(root) {
       try {
         const text = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(await file.arrayBuffer());
         if (epoch !== epochs[key]) return;
-        inputs[key] = text; selected.textContent = `${file.name} · ${file.size} bytes`;
+        inputs[key] = text; selected.textContent = `${file.name} · ${countText(file.size, 'byte')}`;
         status.textContent = 'Inputs changed. Run an explicit analysis to validate these documents.';
       } catch (error) { if (epoch === epochs[key]) { selected.textContent = `Unavailable: ${error.message}`; status.textContent = `Import refused: ${error.message}`; } }
     });
@@ -229,7 +229,7 @@ function mountVmAnalysisPacks(root) {
       renderReport(report, mode); imports.open = false; reportText = text;
       reportView = jsonView(text, 'Analysis pack report', 'vm-pack-output'); output.replaceChildren(reportView.box);
       const count = mode === 'apply' ? report.rankings?.length : report.rows?.length;
-      status.textContent = `${mode === 'apply' ? 'Ranking overlay' : 'Build comparison'} ready · ${count ?? 'unknown'} rows. Original evidence retained. Report identity and limitations are below.`;
+      status.textContent = `${mode === 'apply' ? 'Ranking overlay' : 'Build comparison'} ready · ${countText(count ?? 'unknown', 'row')}. Original evidence retained. Report identity and limitations are below.`;
       download.disabled = false;
     } catch (error) {
       if (current === generation) status.textContent = error.name === 'AbortError' ? 'Request cancelled. No report accepted; retry explicitly.' : `Analysis refused: ${error.message}`;

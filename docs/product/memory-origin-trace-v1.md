@@ -1,5 +1,9 @@
 # Memory Origin Trace v1
 
+> **Retired.** Memory Origin Trace sampled heap snapshots at debugger pauses.
+> It was removed with authored CDP execution in `2a52287`.
+> This page is kept as a historical record.
+
 ## Purpose
 
 Memory Origin Trace finds the first sampled JavaScript function boundary whose

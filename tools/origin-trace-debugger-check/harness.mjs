@@ -7,6 +7,7 @@ import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {runInNewContext} from 'node:vm';
 import {readResearchUiApp} from '../research-ui-app.mjs';
+import {countTextSource} from '../count-text-source.mjs';
 
 const fieldsOnly = process.argv[2] === "--field-provenance-only";
 if (process.argv[2] && process.argv[2].startsWith('--') && !fieldsOnly) {
@@ -16,7 +17,7 @@ const root = process.argv[fieldsOnly ? 3 : 2] || new URL("../..", import.meta.ur
 
 // Other Sources checks share the Facts identity, reader and controller.
 const sourceFactsUI = runInNewContext(
-  (await readFile(join(root, 'apps/research-ui/source_facts.js'), 'utf8')) +
+  countTextSource + (await readFile(join(root, 'apps/research-ui/source_facts.js'), 'utf8')) +
   ';({sourceFactsFields,sourceFactsIdentity,sourceFactsUnavailable,sourceFactsReadBytes,sourceLoneSurrogates,sourceLoneSurrogateNote,createSourceFactsController})',
   {TextEncoder, TextDecoder, Uint8Array, AbortController, setTimeout, clearTimeout, fetch, crypto},
 );

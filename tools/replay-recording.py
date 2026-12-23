@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Replays one thread of a session's complete recording, offline, with reb-replay.
+"""Replays the threads of a session's recording, offline, with reb-replay.
 
   tools/replay-recording.py --session <session folder> --program <reb-replay> \\
       --confirm-offline-execution [--stream N] [--global DUMP.json[.gz]] \\
-      [--values RECIPE.json] [--v8-flags FLAGS] [--seconds N]
+      [--worker-global DUMP.json[.gz]] [--values RECIPE.json] [--v8-flags FLAGS] [--seconds N]
+
+A stream is the recording of one thread. Without --stream every stream is replayed,
+one after the other, and each gets a line: matched, or where and why not. A thread
+of a worker gets the dump of --worker-global when there is one.
 
 It runs the page's recorded code again, so it asks for that confirmation each
 time, and SAFETY.md says when it may be used. The program runs without a network
@@ -11,13 +15,15 @@ and, on macOS, reads and writes only what it needs; on Linux only the network is
 taken away. Where the network cannot be taken away nothing runs.
 
 Every run gets a new folder, <session>/recording-replays/<number>/, beside the
-recording and never in it. Its run.json says that a replay made the folder.
-Nothing reads it back into the captured evidence, evidence packages leave it out,
-and `capture clear` removes it with the recording.
+recording and never in it. Its run.json says that a replay made the folder, and the
+stream it holds keeps its number. The backend reads it when a request names that
+replay (`replay=<number>`), marks every such answer, and never takes it for the
+recording. Evidence packages leave it out, and `capture clear` removes it with the
+recording.
 
 The exit code is the program's: 0 matched, 3 left the recording, 4 refused,
 5 matched what a recording that is not whole holds, 2 could not start, and 1
-when the program failed or ran out of time.
+when the program failed or was stopped. Of several streams it is the worst one's.
 """
 import argparse
 import contextlib
@@ -38,10 +44,19 @@ LOCK = "recorder.lock"
 VERDICTS = {0: "matched", 3: "left", 4: "refused", 5: "matched_incomplete"}
 CANNOT_START = 2
 FAILED = 1
+# The exit codes from the worst to the best, for a run of several streams.
+WORST_FIRST = (FAILED, 3, 4, CANNOT_START, 5, 0)
+# The threads that have the global of a worker.
+WORKERS = (2, 3, 4)
+THREADS = {1: "main thread", 2: "dedicated worker", 3: "shared worker", 4: "service worker", 5: "worklet",
+           6: "audio worklet"}
 MIB = 1 << 20
-# A replay's stream is as long as the recording. The rest is the artifact
-# receiver's reserve, so that a replay never takes the disk a session needs.
+# The replay of a complete stream is as long as the stream, and that of a light one
+# as long as the steps it adds, which nothing tells beforehand. So the free disk is
+# looked at while the program runs. What stays free is the artifact receiver's
+# reserve: a replay never takes the disk a session needs.
 RESERVE = 4096 * MIB
+LOOK_EVERY = 0.2
 # The largest dump of a browser's global is under 6 MiB.
 MOST_REPORT = 16 * 1024 * 1024
 MOST_LOG = 1024 * 1024
@@ -50,6 +65,8 @@ ENDINGS = ("stream_end", "process_exit", "neither")
 # Enough for every reason reb-recording-verify has for what the browser said.
 MOST_REASONS = 8
 MOST_REASON = 300
+# What run.json repeats of the program's report.
+MOST_WHY = 2000
 
 
 class Refused(Exception):
@@ -190,8 +207,79 @@ def tail(log, most):
     return log.read(most).decode(errors="replace").strip()
 
 
-def recorded_bytes(recording):
-    return sum(path.stat().st_size for path in (recording / "streams").glob("*/*.rebr"))
+def recorded_bytes(recording, stream):
+    return sum(path.stat().st_size for path in (recording / "streams" / str(stream)).glob("*.rebr"))
+
+
+def streams_of(recording):
+    """The number of each stream there is, with the kind of its thread where the
+    recorder's manifest has it. The folders count: a recorder that was killed left
+    no manifest."""
+    kinds = {}
+    try:
+        with open(recording / "manifest.json", "rb") as file:
+            for stream in json.loads(file.read(MOST_INPUT))["streams"]:
+                kinds[stream["stream"]] = stream.get("thread_kind")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        pass
+    try:
+        found = sorted(int(entry.name) for entry in (recording / "streams").iterdir() if entry.name.isdecimal())
+    except OSError:
+        found = []
+    return {number: kinds.get(number) for number in found}
+
+
+def printable(text):
+    """What a program that ran recorded code says, without what moves a terminal."""
+    return "".join(letter if letter == "\n" or letter.isprintable() else " " for letter in text)
+
+
+def only_files(folder):
+    """Whether the replayed recording is made of its own files alone. The backend
+    reads them, so a link to a file the sandbox keeps from the program must not be
+    among them. The program has ended, so nothing changes them after this."""
+    recording = Path(folder) / "recording"
+    if not os.path.lexists(recording):
+        return True  # A replay that was refused at once wrote none.
+    try:
+        if not stat.S_ISDIR(os.lstat(recording).st_mode):
+            return False
+        for parent, folders, files in os.walk(recording, onerror=raise_it):
+            if any(not stat.S_ISDIR(os.lstat(os.path.join(parent, name)).st_mode) for name in folders):
+                return False
+            for name in files:
+                found = os.lstat(os.path.join(parent, name))
+                if not stat.S_ISREG(found.st_mode) or found.st_nlink != 1:
+                    return False
+    except OSError:
+        return False
+    return True
+
+
+def raise_it(error):
+    raise error
+
+
+def watched(run, log, folder, seconds):
+    """Runs the program to its end: (its exit code, why it was stopped)."""
+    # The page's own code is what runs, so it gets nothing of this process: no
+    # variable, no input, no open file.
+    program = subprocess.Popen(run, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                               env={"PATH": "/usr/bin:/bin"}, cwd=folder)
+    until = time.monotonic() + seconds
+    try:
+        while True:
+            try:
+                return program.wait(LOOK_EVERY), None
+            except subprocess.TimeoutExpired:
+                if time.monotonic() > until:
+                    return None, f"stopped after {seconds} seconds"
+                if shutil.disk_usage(folder).free < RESERVE:
+                    return None, f"stopped when less than {RESERVE // MIB} MiB of disk was free"
+    finally:
+        if program.poll() is None:
+            program.kill()
+            program.wait()
 
 
 def stored_words(recording):
@@ -225,91 +313,135 @@ def browser_reasons(session):
     return [f"step 1: {str(reason)[:MOST_REASON]}" for reason in said[:MOST_REASONS]]
 
 
-def replay(options):
-    session = options.session.resolve()
-    program = options.program.resolve()
-    if not program.is_file() or not os.access(program, os.X_OK):
-        raise Refused(f"{program} is no program")
-    recording = session / "recording"
-    private_folder(recording, "complete recording in this session")
-    inputs = {}
-    for name in ("global", "values"):
-        path = getattr(options, name)
-        if path is not None:
-            inputs[name] = input_bytes(path)
-    with held(recording):
-        needed = recorded_bytes(recording) + RESERVE
-        if shutil.disk_usage(session).free < needed:
-            raise Refused(f"a replay needs {needed // MIB} MiB of free disk, its reserve included")
-        # Asked for once before a folder is made, so that a refusal leaves none.
-        isolated([str(program)], recording, session)
-        folder = new_folder(session / FOLDER)
-        command = [str(program), "--recording", str(recording), "--out", str(folder),
-                   "--isolated-by-launcher", "yes"]
-        if options.stream is not None:
-            command += ["--stream", str(options.stream)]
-        for name, data in inputs.items():
-            path = folder / f"input-{name}.json"
-            write_new(path, data)
-            command += [f"--{name}", str(path)]
-        if options.v8_flags:
-            command += ["--v8-flags", options.v8_flags]
-        for reason in browser_reasons(session):
+class Run:
+    """What every replay of one call of this tool has in common."""
+
+    def __init__(self, options):
+        self.options = options
+        self.session = options.session.resolve()
+        self.recording = self.session / "recording"
+        self.program = options.program.resolve()
+        if not self.program.is_file() or not os.access(self.program, os.X_OK):
+            raise Refused(f"{self.program} is no program")
+        private_folder(self.recording, "recording in this session")
+        self.inputs = {name: input_bytes(path) for name in ("global", "worker_global", "values")
+                       if (path := getattr(options, name)) is not None}
+        self.program_sha256 = digest(self.program)
+        # Asked for before any stream, because the answer is the same for each, and
+        # before a folder is made, so that a refusal leaves none.
+        isolated([str(self.program)], self.recording, self.session)
+
+    def inputs_for(self, kind):
+        """The global the thread had, and the recipe."""
+        described = "worker_global" if kind in WORKERS and "worker_global" in self.inputs else "global"
+        chosen = {"global": self.inputs.get(described), "values": self.inputs.get("values")}
+        return {name: data for name, data in chosen.items() if data is not None}
+
+    def command(self, stream, inputs, folder):
+        command = [str(self.program), "--recording", str(self.recording), "--out", str(folder),
+                   "--isolated-by-launcher", "yes", "--stream", str(stream)]
+        for name in inputs:
+            command += [f"--{name}", str(folder / f"input-{name}.json")]
+        if self.options.v8_flags:
+            command += ["--v8-flags", self.options.v8_flags]
+        for reason in browser_reasons(self.session):
             command += ["--recording-lacks", reason]
-        run, isolation = isolated(command, recording, folder)
+        return command
+
+    def replay(self, stream, kind):
+        """Replays one stream into a folder of its own: (exit code, what the program
+        says, how it was isolated, the folder)."""
+        needed = recorded_bytes(self.recording, stream) + RESERVE
+        if shutil.disk_usage(self.session).free < needed:
+            raise Refused(f"a replay needs {needed // MIB} MiB of free disk, its reserve included")
+        folder = new_folder(self.session / FOLDER)
+        inputs = self.inputs_for(kind)
+        for name, data in inputs.items():
+            write_new(folder / f"input-{name}.json", data)
+        run, isolation = isolated(self.command(stream, inputs, folder), self.recording, folder)
         began = time.time()
-        problem = None
         # The folder is held from before the program runs, so that what is read
         # and written afterwards stays in it whatever the program does to its name.
         held_folder = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        with open(folder / "program.log", "x+b") as log:
-            try:
-                # The page's own code is what runs, so it gets nothing of this
-                # process: no variable, no input, no open file.
-                code = subprocess.run(run, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-                                      env={"PATH": "/usr/bin:/bin"}, cwd=folder, timeout=options.seconds,
-                                      check=False).returncode
-            except subprocess.TimeoutExpired:
-                code, problem = None, f"stopped after {options.seconds} seconds"
-            said = tail(log, MOST_LOG)
-        verdict = VERDICTS.get(code)
-        ended_by = None
-        if verdict is not None:
-            try:
-                report = json.loads(left_behind(held_folder, "replay.json"))
-                told = report["verdict"]
-                ended_by = report.get("ended_by")
-                ended_by = ended_by if ended_by in ENDINGS else None
-            except (OSError, ValueError, KeyError, TypeError, RecursionError):
-                told = None
-            if told != verdict:
-                verdict, problem = None, "the program's report and its exit code are not the same answer"
-        elif problem is None:
-            problem = f"the program ended with {code}: {said[-2000:]}"
-        manifest = recording / "manifest.json"
-        write_new("run.json", (json.dumps({
-            "schema": "reb-recording-replay-run-v1",
-            "derived": True,
-            "produced_by": "a replay of this session's recording; nothing here was captured from a page",
-            "verdict": verdict or "failed",
-            "problem": problem,
-            "ended_by": ended_by,
-            "exit_code": code,
-            "stream": options.stream,
-            "began": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(began)),
-            "seconds": round(time.time() - began, 1),
-            "isolation": isolation,
-            "program": {"sha256": digest(program)},
-            "recording_manifest_sha256": digest(manifest) if manifest.is_file() else None,
-            "inputs": {name: {"sha256": hashlib.sha256(data).hexdigest()} for name, data in inputs.items()},
-            "v8_flags": options.v8_flags,
-        }, indent=1) + "\n").encode(), held_folder)
-        os.close(held_folder)
-    if verdict is None:
-        print(f"The replay failed: {problem}\n{folder}")
-        return CANNOT_START if code == CANNOT_START else FAILED
+        try:
+            with open(folder / "program.log", "x+b") as log:
+                code, problem = watched(run, log, folder, self.options.seconds)
+                said = printable(tail(log, MOST_LOG))
+            verdict, report = VERDICTS.get(code), {}
+            if verdict is not None:
+                try:
+                    report = json.loads(left_behind(held_folder, "replay.json"))
+                    told = report["verdict"]
+                except (OSError, ValueError, KeyError, TypeError, RecursionError):
+                    report, told = {}, None
+                if told != verdict:
+                    verdict, problem = None, "the program's report and its exit code are not the same answer"
+                elif not only_files(folder):
+                    verdict, problem = None, "the program left something else than files in its recording"
+            elif problem is None:
+                problem = f"the program ended with {code}: {said[-2000:]}"
+            manifest = self.recording / "manifest.json"
+            word, why, place = (report.get(name) for name in ("word", "why", "place"))
+            write_new("run.json", (json.dumps({
+                "schema": "reb-recording-replay-run-v1",
+                "derived": True,
+                "produced_by": "a replay of this session's recording; nothing here was captured from a page",
+                "verdict": verdict or "failed",
+                "problem": problem,
+                # Up to this word of the recorded stream the two runs are the same.
+                "word": word if type(word) is int and word >= 0 else None,
+                "why": why[:MOST_WHY] if isinstance(why, str) else None,
+                "place": place[:MOST_WHY] if isinstance(place, str) else None,
+                "ended_by": report.get("ended_by") if report.get("ended_by") in ENDINGS else None,
+                "exit_code": code,
+                "stream": stream,
+                "thread_kind": kind,
+                "began": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(began)),
+                "seconds": round(time.time() - began, 1),
+                "isolation": isolation,
+                "program": {"sha256": self.program_sha256},
+                "recording_manifest_sha256": digest(manifest) if manifest.is_file() else None,
+                "inputs": {name: {"sha256": hashlib.sha256(data).hexdigest()} for name, data in inputs.items()},
+                "v8_flags": self.options.v8_flags,
+            }, indent=1) + "\n").encode(), held_folder)
+        finally:
+            os.close(held_folder)
+        if verdict is None:
+            code, said = CANNOT_START if code == CANNOT_START else FAILED, f"The replay failed: {problem}"
+        return code, said, isolation, folder
+
+
+def replay(options):
+    run = Run(options)
+    with held(run.recording):
+        streams = streams_of(run.recording)
+        if options.stream is None and streams:
+            return replay_all(run, streams)
+        if options.stream not in streams:
+            raise Refused(f"the recording has no stream {options.stream}: it has "
+                          f"{', '.join(map(str, streams))}" if streams else "the recording has no stream")
+        code, said, isolation, folder = run.replay(options.stream, streams[options.stream])
     print(f"{said}\nisolation: {isolation}\n{folder}")
     return code
+
+
+def replay_all(run, streams):
+    """One replay for each stream, whatever became of the one before."""
+    codes, isolation = [], "nothing ran"
+    for stream, kind in streams.items():
+        try:
+            code, said, isolation, folder = run.replay(stream, kind)
+        except (Refused, OSError) as why:
+            code, said, folder = CANNOT_START, f"Nothing was replayed: {why}", None
+        codes.append(code)
+        print(f"stream {stream} ({THREADS.get(kind, 'thread of unknown kind')}): {said}", flush=True)
+        if folder:
+            print(f"  {folder}", flush=True)
+    count = {name: codes.count(code) for code, name in [*VERDICTS.items(), (FAILED, "failed"), (CANNOT_START, "not run")]}
+    print(f"isolation: {isolation}")
+    print(f"{len(codes)} stream{'s' if len(codes) != 1 else ''}: "
+          + ", ".join(f"{number} {name}" for name, number in count.items() if number))
+    return min(codes, key=WORST_FIRST.index)
 
 
 def positive(text):
@@ -326,6 +458,7 @@ def main(arguments=None):
     parser.add_argument("--confirm-offline-execution", action="store_true")
     parser.add_argument("--stream", type=positive)
     parser.add_argument("--global", type=Path)
+    parser.add_argument("--worker-global", type=Path)
     parser.add_argument("--values", type=Path)
     parser.add_argument("--v8-flags")
     parser.add_argument("--seconds", type=positive, default=3600)

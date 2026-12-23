@@ -99,8 +99,9 @@
     }
 
     function bindWorkspaceShortcuts() {
-      // Cmd/Ctrl + 1-9 opens the sidebar workspace at that position, exactly as
-      // a click does. Digits follow the visible order, so the hints stay true.
+      // Cmd/Ctrl + 1-9 opens the sidebar workspace at that position and moves
+      // the keyboard into it. Digits follow the visible order, so the hints
+      // stay true.
       // Physical digit keys keep the shortcut stable across keyboard layouts;
       // a modal dialog keeps the keyboard.
       document.addEventListener('keydown', event => {
@@ -110,8 +111,7 @@
         const button = document.querySelectorAll('.primary-nav .nav-button[data-screen]')[Number(digit) - 1];
         if (!button || button.disabled) return;
         event.preventDefault();
-        button.click();
-        button.focus({ preventScroll: true });
+        openWorkspaceByKeyboard(button);
       });
     }
 
@@ -339,18 +339,8 @@
       // The status bar follows the caret and the selection in the mounted source text.
       function syncSourceSelection() {
         const editor = state.sourceEditorView, selection = globalThis.getSelection?.();
-        const point = (node, offset) => {
-          const text = (node?.nodeType === 1 ? node : node?.parentElement)?.closest?.('.source-text');
-          if (!editor || !text || !elements.sourceCode.contains(text)) return null;
-          const prefix = document.createRange();
-          prefix.setStart(text, 0);
-          prefix.setEnd(node, offset);
-          const row = text.closest('.source-line'), line = Number(row.dataset.localLine);
-          const column = Number(row.dataset.columnStart ?? 0) + prefix.toString().length, start = sourceDocumentOffset(editor.index, line);
-          return start === null ? null : {line, column, offset: start + column};
-        };
-        const anchor = selection?.rangeCount ? point(selection.anchorNode, selection.anchorOffset) : null;
-        const focus = anchor ? point(selection.focusNode, selection.focusOffset) : null;
+        const anchor = selection?.rangeCount ? sourceTextPoint(editor, selection.anchorNode, selection.anchorOffset) : null;
+        const focus = anchor ? sourceTextPoint(editor, selection.focusNode, selection.focusOffset) : null;
         const length = focus ? Math.abs(focus.offset - anchor.offset) : 0;
         elements.sourceSelection.hidden = !length;
         elements.sourceSelection.textContent = length ? `${length} selected` : '';
@@ -474,6 +464,11 @@
         if (source) state.sourceFormatChoices.set(sourceIdentity(source), state.sourceFormatted);
         if (state.sourceFormatted) sourceFormatClient.forget(source);
         renderSources();
+      });
+      elements.sourceCode.addEventListener('keydown', sourceGutterKeydown);
+      elements.sourceCode.addEventListener('focusin', event => {
+        const gutter = event.target.closest?.('.source-gutter');
+        if (gutter) setSourceGutterStop(Number(gutter.closest('.source-line').dataset.localLine));
       });
       // A click selects the formatted token, whose characters are its raw range; the status bar then names that range.
       elements.sourceCode.addEventListener('click', event => {
@@ -651,6 +646,7 @@
         analystElements.confirm, analystElements.confirmSensitive].forEach(field => field.addEventListener('change', () => {
           renderAnalystExecution();
         }));
+      analystElements.includeVm.addEventListener('change', () => followVmAnalysis(true));
       analystElements.cancel.addEventListener('click', cancelLocalAnalystScript);
       analystElements.clearHistory.addEventListener('click', () => {
         if (state.analystRunPending) return;
@@ -693,7 +689,7 @@
       };
       toolsElements.operation.addEventListener('change', () => { clearToolsError(); renderTools(); });
       for (const field of [toolsElements.jwtToken, toolsElements.jwtSecret, toolsElements.jwtPayload,
-        toolsElements.jwtExpiry, toolsElements.jwtCreateSecret]) field.addEventListener('input', clearToolsError);
+        toolsElements.jwtExpiry, toolsElements.jwtCreateSecret]) field.addEventListener('input', () => jwtInputChanged(field === toolsElements.jwtToken));
       toolsElements.useField.addEventListener('click', useSelectedFieldInDecoder);
       toolsElements.removeAfter.addEventListener('click', () => {
         const index = state.decoderSteps.findIndex(step => step.id === state.decoderSelectedStepId);
@@ -736,7 +732,7 @@
       toolsElements.jwtClear.addEventListener('click', () => {
         toolsElements.jwtToken.value = '';
         toolsElements.jwtSecret.value = '';
-        state.jwtResult = null;
+        state.jwtRevision += 1; state.jwtResult = null; state.jwtDropped = false;
         setToolsNotice(state.decoderEngine.available ? 'ready' : 'error', 'JWT input and ephemeral result cleared.');
         renderTools();
       });
@@ -747,6 +743,6 @@
       toolsElements.jwtAlgorithm.addEventListener('change', () => {
         toolsElements.jwtConfirmUnsigned.checked = false;
         toolsElements.jwtCreateSecret.value = '';
-        renderTools();
+        jwtInputChanged(false);
       });
     }

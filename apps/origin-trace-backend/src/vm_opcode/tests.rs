@@ -305,6 +305,30 @@ fn ranked_body_with_targets(targets: &[u32], default: u32, signals: bool) -> Vec
     body
 }
 
+/// The workspace of an analyzed artifact that no runtime record names.
+fn static_workspace(
+    root: &std::path::Path,
+    artifact: &Value,
+    bytes: &[u8],
+    result: &Value,
+    roles: Option<&vm::dispatch_shape::Roles>,
+    snapshots: &[Value],
+) -> Option<Value> {
+    let recovered = recover(bytes, result, roles)?;
+    let snapshots = SnapshotArtifacts::new(snapshots.to_vec());
+    facts::over(&[], |facts, again| {
+        let evidence = Evidence {
+            snapshots: &snapshots,
+            facts,
+            again,
+            quiet: None,
+            samples_recorded: false,
+        };
+        let workspace = workspace(root, artifact, bytes, result, roles, &recovered, evidence);
+        Some(workspace.unwrap())
+    })
+}
+
 /// The exact analysis-to-workspace path used by origin-trace-vm. The
 /// returned meter is the same allocation shared by both stages.
 fn pipeline_work(runtime: &str, bytes: &[u8]) -> (Value, Option<Value>, vm::dispatch_shape::Meter) {
@@ -312,18 +336,7 @@ fn pipeline_work(runtime: &str, bytes: &[u8]) -> (Value, Option<Value>, vm::disp
     let (mut result, roles) = vm::analyze_with_roles(&artifact, bytes, &[]);
     let roles = roles.expect("classification roles");
     let root = tempfile::tempdir().unwrap();
-    let mut workspace = workspace(
-        root.path(),
-        &artifact,
-        bytes,
-        Analysis {
-            result: &result,
-            roles: Some(&roles),
-        },
-        &[],
-        &[],
-        Losses::default(),
-    );
+    let mut workspace = static_workspace(root.path(), &artifact, bytes, &result, Some(&roles), &[]);
     vm::finish_classification(&mut result, workspace.as_mut(), &roles.meter);
     (result, workspace, roles.meter)
 }

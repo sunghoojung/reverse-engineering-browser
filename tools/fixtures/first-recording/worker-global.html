@@ -1,0 +1,10 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>a worker that uses its own global</title>
+<script src="answer.js"></script>
+<script>
+const worker = new Worker("worker-global.js");
+worker.onmessage = (event) => answer(event.data.fixed, event.data.mixed);
+worker.onerror = (event) => send({ error: event.message });
+worker.postMessage(seed);
+</script>

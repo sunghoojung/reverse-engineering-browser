@@ -25,9 +25,12 @@ fn assert_named_pages_fit(
         let text = pseudocode_named(
             directory.path(),
             "7",
-            function,
-            offset,
-            line_limit,
+            Target::Function(function),
+            Window {
+                line_offset: Some(offset),
+                line_limit,
+                text_only: false,
+            },
             analyst,
             &AtomicBool::new(false),
         )

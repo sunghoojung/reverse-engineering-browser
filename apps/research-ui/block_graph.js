@@ -286,4 +286,4 @@ function createBlockGraphRunner({script = 'block_graph_layout.js', local = null}
 }
 
 // The offline check reads the edge kinds and how failures are worded.
-if (typeof module === 'object' && module?.exports) module.exports = {BLOCK_GRAPH_KIND, blockGraphFailure, blockGraphClipSegment, blockGraphRowInView, graphBoundView};
+if (typeof module === 'object' && module?.exports) module.exports = {BLOCK_GRAPH_KIND, responseError, blockGraphFailure, blockGraphClipSegment, blockGraphRowInView, graphBoundView};

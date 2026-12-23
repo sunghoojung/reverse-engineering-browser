@@ -5,13 +5,14 @@ import {createRequire} from 'node:module';
 import {performance} from 'node:perf_hooks';
 import {runInNewContext} from 'node:vm';
 import {readResearchUiApp, researchUiAppAt} from './research-ui-app.mjs';
+import {countTextSource} from './count-text-source.mjs';
 
 // Deterministic production-controller/DOM-work checks, not rendered latency.
 // Layout getters below count requests for geometry; they do not simulate a browser.
 const app = await readResearchUiApp();
 const RebRequestTabs = createRequire(import.meta.url)('../apps/research-ui/request_tabs.js');
 const trafficParts = ['traffic_view.js', 'traffic_view_rows.js', 'traffic_view_coverage.js'];
-const traffic = (await Promise.all(trafficParts.map(name => readFile(new URL('../apps/research-ui/' + name, import.meta.url), 'utf8')))).join('') +
+const traffic = countTextSource + (await Promise.all(trafficParts.map(name => readFile(new URL('../apps/research-ui/' + name, import.meta.url), 'utf8')))).join('') +
   await readFile(new URL('../apps/research-ui/traffic_filter.js', import.meta.url), 'utf8') +
   await readFile(new URL('../apps/research-ui/traffic_index.js', import.meta.url), 'utf8');
 const part = (source, first, last) => {
@@ -131,7 +132,7 @@ function fixture(appSource = app, trafficSource = traffic, count = 5000, extra =
     renderRequestScopes = (...args) => { stats.scopes++; return scopes(...args); };
   `;
   const added = ['selectTrafficRow', 'loadTrafficRequest', 'rebuildTrafficRequests', 'renderIndexedRequests', 'trafficIndexActive', 'createTrafficIndex',
-    'trafficIndexChanged', 'trafficIndexUnchecked', 'trafficIndexRequest', 'revealTrafficRow', 'openBackendMapRow'];
+    'trafficIndexChanged', 'trafficIndexUnchecked', 'trafficIndexRequest', 'revealTrafficRow', 'openTrafficRow'];
   // rebuildTrafficRequests is followed by requestDomain in traffic_list.js and
   // by renderShellStatus in a baseline app.js from before the split.
   const rebuild = appSource.includes('      function rebuildTrafficRequests(') ? partToNearest(appSource, '      function rebuildTrafficRequests(', '      function requestDomain(', '      function renderShellStatus(') : '';
@@ -246,13 +247,13 @@ function fixture(appSource = app, trafficSource = traffic, count = 5000, extra =
   // A citation takes the keyboard along, so the arrows go on from its row.
   t.context.showScreen = () => {};
   const cited = [...t.state.trafficSearchMatches.keys()][500];
-  await t.api.openBackendMapRow(cited);
+  await t.api.openTrafficRow(cited);
   assert.equal(t.state.selectedRequestId, cited);
   assert(inView(mountedRow(cited)), 'the cited row is in view');
   assert.equal(t.document.activeElement, mountedRow(cited), 'and has the keyboard');
   // A row the filter hides has no place in the list, and the status line says so.
   list.scrollTop = 0; t.api.renderRequests();
-  await t.api.openBackendMapRow(t.state.requests[0].id);
+  await t.api.openTrafficRow(t.state.requests[0].id);
   assert.equal(list.scrollTop, 0);
   assert.match(t.nodes.get('#request-window-status').textContent, /Selection outside filter/);
   assert.equal(t.state.trafficRevealId, null, 'and is not looked for again');
@@ -369,7 +370,7 @@ const eventsOf = (id, records) => Array.from({length: records}, (_, sequence) =>
   t.context.showScreen = () => {};
   const list = t.elements.requestRows, id = 'request-90';
   assert(!t.rows().some(row => row.dataset.requestId === id));
-  const opening = t.api.openBackendMapRow(id);
+  const opening = t.api.openTrafficRow(id);
   await quiet();
   assert.equal(t.pending.length, 1, 'one read of the store');
   t.pending[0].gate.resolve(t.answer({events: eventsOf('90', 2), query: {limited: false, budget_exhausted: false, next_after: '9'}}));

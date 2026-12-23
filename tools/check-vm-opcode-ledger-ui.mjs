@@ -6,6 +6,7 @@ import {runInNewContext} from 'node:vm';
 import {webcrypto} from 'node:crypto';
 import model from '../apps/research-ui/vm_opcode_ledger.js';
 import {inspectLedger} from './vm-opcode-ledger.mjs';
+import {countTextSource} from './count-text-source.mjs';
 const definition = JSON.stringify({format: 'reb-vm-definition-v1', definition_id: 'owned', architecture: 'stack', opcode_bytes: 1,
   operand_endianness: 'little', register_count: 0, opcodes: [{code: '00', mnemonic: 'UNKNOWN', operands: [], semantics: {operation: 'unknown', args: []}, flow: {kind: 'unknown'}}]});
 const ledger = await model.createLedger(definition);
@@ -20,7 +21,7 @@ const context = {TextEncoder, crypto: webcrypto};
 const browserSource = await Promise.all(['captured_client_templates.js', 'captured_client.js', 'captured_export_dialog.js', 'vm_static.js', 'vm_opcode_ledger.js'].map(name => readFile(new URL('../apps/research-ui/' + name, import.meta.url), 'utf8')));
 const portable = runInNewContext(browserSource.join('\n') + ';vmOpcodeLedger', context);
 assert.deepEqual(JSON.parse(JSON.stringify(await portable.inspectLedger(text, definition))), inspectLedger(text, definition));
-const source = await readFile(new URL('../apps/research-ui/vm_opcode_ledger_view.js', import.meta.url), 'utf8');
+const source = countTextSource + await readFile(new URL('../apps/research-ui/vm_opcode_ledger_view.js', import.meta.url), 'utf8');
 const document = {activeElement: null};
 class Element {
   constructor(tag) { this.tagName = tag; this.children = []; this.events = {}; this.attributes = {}; this.style = {}; this.text = ''; this.value = ''; this.files = []; }

@@ -170,12 +170,13 @@
     return row.origin === 'live' && rowTabs(row).length === 0;
   }
 
-  // The tab's current page: the URL of its newest main-frame navigation, or null.
+  // The tab's current page: the URL of its newest main-frame navigation that
+  // was not a download, or null.
   function tabPage(requests) {
     let newest = null;
     for (const request of requests) {
       const start = (request.events ?? []).find(event => event.type === 'request_started');
-      if (start?.loader_kind === 1 && start.resource_type === 0 &&
+      if (request.mainFrame && start?.loader_kind === 1 &&
           (!newest || BigInt(start.monotonic_time_ns) > BigInt(newest.time))) {
         newest = {time: start.monotonic_time_ns, request};
       }

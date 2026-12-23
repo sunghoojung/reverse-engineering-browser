@@ -8,6 +8,7 @@
 use crate::{
     artifact_lookup,
     config::JsDispatchWorkers,
+    count_text::plural,
     error::Result,
     event_index::{self, Indexes},
     index_db::{self, Position, SqlResult},
@@ -342,18 +343,23 @@ pub fn build(
             (Some(meaning), _) => (
                 "info",
                 format!(
-                    "{count} records of buffers left out on purpose ({reason}): {meaning}. This is not a loss."
+                    "{} left out on purpose ({reason}): {meaning}. This is not a loss.",
+                    plural(*count, "record of buffers", "records of buffers")
                 ),
             ),
             (None, Some(meaning)) => (
                 "warning",
                 format!(
-                    "{count} artifact captures failed ({reason}): {meaning}. Those bytes are not stored."
+                    "{} failed ({reason}): {meaning}. Those bytes are not stored.",
+                    plural(*count, "artifact capture", "artifact captures")
                 ),
             ),
             (None, None) => (
                 "warning",
-                format!("{count} artifact captures failed ({reason}); those bytes are not stored."),
+                format!(
+                    "{} failed ({reason}); those bytes are not stored.",
+                    plural(*count, "artifact capture", "artifact captures")
+                ),
             ),
         };
         let mut item = check("artifact_capture_failed", severity, message);
@@ -370,8 +376,9 @@ pub fn build(
             "artifact_capture_failed",
             "warning",
             format!(
-                "{count} artifact captures failed for {} less frequent reasons; those bytes are not stored.",
-                rest.len()
+                "{} failed for {}; those bytes are not stored.",
+                plural(count, "artifact capture", "artifact captures"),
+                plural(rest.len(), "less frequent reason", "less frequent reasons")
             ),
         );
         item["reason"] = json!("other");
@@ -395,7 +402,9 @@ pub fn build(
             "network_headers_unattributed",
             "warning",
             format!(
-                "{blocks} network header blocks and {lists} cookie lists arrived for requests the capture no longer tracked (ended, or past 4,096 in flight), so they are on no row."
+                "{} and {} arrived for requests the capture no longer tracked (ended, or past 4,096 in flight), so they are on no row.",
+                plural(blocks, "network header block", "network header blocks"),
+                plural(lists, "cookie list", "cookie lists")
             ),
         );
         item["blocks"] = json!(blocks.to_string());
@@ -414,7 +423,10 @@ pub fn build(
         checks.push(check(
             "queue_drops",
             "warning",
-            format!("{drops} events were dropped by a full queue and are missing from this store."),
+            format!(
+                "{} dropped by a full queue and missing from this store.",
+                plural(drops, "event was", "events were")
+            ),
         ));
     }
     let holes = totals.sequence_gaps;
@@ -423,7 +435,8 @@ pub fn build(
             "sequence_gaps",
             "warning",
             format!(
-                "{holes} sequence numbers are absent inside the stored events. Browsers through v0.6.0 also skip one for each request body they read, and nothing is lost there."
+                "{} absent inside the stored events. Browsers through v0.6.0 also skip one for each request body they read, and nothing is lost there.",
+                plural(holes, "sequence number is", "sequence numbers are")
             ),
         ));
     }
@@ -468,7 +481,8 @@ pub fn build(
             "network_tab_unresolved",
             "error",
             format!(
-                "{unresolved} requests have no tab ({reasons}). This is a capture bug, not a property of the page; request_tabs lists them by process and request id, with their reason, for get_events."
+                "{} no tab ({reasons}). This is a capture bug, not a property of the page; request_tabs lists them by process and request id, with their reason, for get_events.",
+                plural(unresolved, "request has", "requests have")
             ),
         );
         item["count"] = json!(unresolved.to_string());
@@ -479,7 +493,8 @@ pub fn build(
             "network_tab_no_document",
             "warning",
             format!(
-                "{no_document} requests come from a context with no parent document, a shared storage worklet, which the renderer cannot name a tab for. The capture does not link them; request_tabs lists them with reason no_document."
+                "{} from a context with no parent document, a shared storage worklet, which the renderer cannot name a tab for. The capture does not link them; request_tabs lists them with reason no_document.",
+                plural(no_document, "request comes", "requests come")
             ),
         );
         item["count"] = json!(no_document.to_string());
@@ -496,7 +511,12 @@ pub fn build(
             "no_tab_traffic_excluded",
             "info",
             format!(
-                "{no_tab} requests no tab caused were not recorded (extension workers {}, DevTools loads {}, service workers no page used {}, browser prefetches with no page {}). These are named exclusions, not gaps.{}",
+                "{} not recorded (extension workers {}, DevTools loads {}, service workers no page used {}, browser prefetches with no page {}). These are named exclusions, not gaps.{}",
+                plural(
+                    no_tab,
+                    "request no tab caused was",
+                    "requests no tab caused were"
+                ),
                 count(65),
                 count(66),
                 count(68),
@@ -516,7 +536,8 @@ pub fn build(
             "memory_cache_reuse_not_recorded",
             "info",
             format!(
-                "{reuses} memory-cache reuses were counted, not recorded: renderers from an earlier build recorded at most 4,096 per capture configuration. This is a named exclusion, not a gap. Reuses in pages that are not ordinary (an SVG image's own document or a page popup), which no tab owns, are counted apart as non_ordinary_page_reuse."
+                "{} counted, not recorded: renderers from an earlier build recorded at most 4,096 per capture configuration. This is a named exclusion, not a gap. Reuses in pages that are not ordinary (an SVG image's own document or a page popup), which no tab owns, are counted apart as non_ordinary_page_reuse.",
+                plural(reuses, "memory-cache reuse was", "memory-cache reuses were")
             ),
         );
         item["count"] = json!(reuses.to_string());
@@ -539,12 +560,22 @@ pub fn build(
         let mut parts = Vec::new();
         if requests > 0 {
             parts.push(format!(
-                "{requests} browser-internal requests were not recorded ({by_class})"
+                "{} not recorded ({by_class})",
+                plural(
+                    requests,
+                    "browser-internal request was",
+                    "browser-internal requests were"
+                )
             ));
         }
         if renderers > 0 {
             parts.push(format!(
-                "{renderers} WebUI renderer processes were not admitted"
+                "{} not admitted",
+                plural(
+                    renderers,
+                    "WebUI renderer process was",
+                    "WebUI renderer processes were"
+                )
             ));
         }
         let mut item = check(
@@ -565,11 +596,7 @@ pub fn build(
             "warning",
             format!(
                 "{} of the event store {} not a valid event, so no count here includes {}: {}. The records around {} are read.",
-                if one {
-                    "1 line".to_owned()
-                } else {
-                    format!("{} lines", totals.malformed_lines)
-                },
+                plural(totals.malformed_lines, "line", "lines"),
                 if one { "is" } else { "are each" },
                 if one { "it" } else { "them" },
                 totals.unreadable.places(),
@@ -618,11 +645,7 @@ pub fn build(
             "warning",
             format!(
                 "{} of the artifact manifest {} not counted here: {}. Every other artifact is read as usual.",
-                if one {
-                    "1 line".to_owned()
-                } else {
-                    format!("{} lines", manifest.unreadable.lines)
-                },
+                plural(manifest.unreadable.lines, "line", "lines"),
                 if one { "is" } else { "are" },
                 manifest.unreadable.places()
             ),
@@ -815,7 +838,10 @@ pub fn add_response_bodies(summary: &mut Value, counts: std::result::Result<Valu
             "response_snapshots_withheld",
             "info",
             format!(
-                "{withheld} response bodies had a snapshot withheld while they arrived, so their newest snapshot is older than the schedule would make it. Each snapshot copies the body so far, and one body's snapshots together copy at most four times what it kept plus 64 MiB (protocol/native-network-v3.md); the body itself is retained whole when it ends."
+                "{} had a snapshot withheld while {} arrived, so {} newest snapshot is older than the schedule would make it. Each snapshot copies the body so far, and one body's snapshots together copy at most four times what it kept plus 64 MiB (protocol/native-network-v3.md); the body itself is retained whole when it ends.",
+                plural(withheld, "response body", "response bodies"),
+                if withheld == 1 { "it" } else { "they" },
+                if withheld == 1 { "its" } else { "their" }
             ),
         );
         item["count"] = json!(withheld.to_string());
@@ -828,8 +854,18 @@ pub fn add_response_bodies(summary: &mut Value, counts: std::result::Result<Valu
             "response_bodies_not_observed",
             "info",
             format!(
-                "{} responses never reached the browser proxy, so their bodies are not retained under their own request: {worker} served by a service worker, {reused} reused from the memory cache and {local} answered in the renderer. Traffic links a reuse to the request whose response it reused, and a service worker answer to the worker's own fetch of the same URL, when those were retained.",
-                worker + reused + local
+                "{} never reached the browser proxy, so {} not retained under {} own request: {worker} served by a service worker, {reused} reused from the memory cache and {local} answered in the renderer. Traffic links a reuse to the request whose response it reused, and a service worker answer to the worker's own fetch of the same URL, when those were retained.",
+                plural(worker + reused + local, "response", "responses"),
+                if worker + reused + local == 1 {
+                    "its body is"
+                } else {
+                    "their bodies are"
+                },
+                if worker + reused + local == 1 {
+                    "its"
+                } else {
+                    "their"
+                }
             ),
         );
         item["count"] = json!((worker + reused + local).to_string());

@@ -3,7 +3,7 @@
 
   tools/first-real-recording.py --brave-binary <Brave executable> \\
       [--replay-program <reb-replay>] [--replay-global DUMP.json] [--case NAME ...] \\
-      [--sessions-root DIR] [--light]
+      [--sessions-root DIR] [--light] [--site-shapes]
 
 It serves its own pages on 127.0.0.1 and opens nothing else. Each case runs in
 two sessions, started through `reb-api session start` with a fresh throwaway
@@ -12,13 +12,16 @@ and a complete recording. After the recorded session has ended and its verifier
 has finished, a backend reads the stored session: get_session_completeness and
 list_recording_streams. With --replay-program the page's streams are replayed by
 tools/replay-recording.py, which runs the recorded code of these owned pages
-again; giving the program is the confirmation that tool asks for.
+again; giving the program is the confirmation that tool asks for. The seven pages
+are run unless --site-shapes asks for the longer list of small pages, one for each
+thing that the pages of real sites do.
 
 A case passes only if the page answered in both sessions with the same fixed
 result, the recording is complete and every replay that was asked for matched.
 With --light the second session is a light recording, which holds the page's
 outside inputs and no steps. It passes when nothing failed and every input is
-held. No replay is tried: reb-replay does not play such a stream yet.
+held. Its replay compares the inputs and the place in the page each call was made
+from, and adds the steps. reb-replay plays a light stream from V8 patch 0045 on.
 Exit code 0: every selected case passed. 1: a case failed. 2: none failed, but a
 case could not run. The session folders of failed cases are kept.
 """
@@ -47,6 +50,7 @@ from urllib.parse import parse_qs, urlsplit
 TOOLS = Path(__file__).resolve().parent
 ROOT = TOOLS.parent
 sys.path.insert(0, str(TOOLS))
+from first_recording_bundle import make_bundle  # noqa: E402
 from live_acceptance.evidence import Api, ApiError  # noqa: E402
 
 PAGES = TOOLS / "fixtures" / "first-recording"
@@ -63,6 +67,15 @@ CASES = [
     ("worker", "worker.html", {1: 1, 2: 1}),
     ("iframe", "iframe.html", {1: 2}),
 ]
+# One page for each thing that real sites do and the pages above do not. They found
+# what a replay could not play (docs/product/replay-tool-v1.md).
+SITE_CASES = [(name, f"{name}.html", {1: 1}) for name in (
+    "frames", "empty-document", "clean-functions", "timers", "observers", "elements", "legacy-all",
+    "inline-handlers", "named-access", "events", "globals", "crypto", "storage", "streams", "rejections",
+    "modules", "overflow", "bundle", "streaming-wasm", "wasm-async", "unnamed", "canvas",
+    "canvas-pixels", "frozen", "listed-names")]
+SITE_CASES += [("other-site", "other-site.html", {1: 2}), ("blob-worker", "blob-worker.html", {1: 1, 2: 1}),
+               ("worker-global", "worker-global.html", {1: 1, 2: 1})]
 KINDS = {1: "main thread", 2: "dedicated worker"}
 CONTENT_TYPES = {".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm",
                  ".json": "application/json"}
@@ -122,6 +135,8 @@ class Handler(BaseHTTPRequestHandler):
             seed = int(parse_qs(path.query).get("seed", ["0"])[0])
             values = [random.Random(seed).randrange(1000) for _ in range(64)]
             return self.send(200, "application/json", json.dumps({"values": values}).encode())
+        if (folder, name) == ("first-recording", "bundle.js"):
+            return self.send(200, "text/javascript", make_bundle().encode())
         directory = {"first-recording": PAGES, "dispatch-shapes": SHAPES}.get(folder)
         found = directory / name if directory else None
         if not found or "/" in name or found.suffix not in CONTENT_TYPES or not found.is_file():
@@ -296,14 +311,16 @@ class Browser:
                 backend.kill()
                 backend.wait()
 
-    def replay(self, directory, stream):
+    def replay(self, directory, stream, kind):
         """One stream's replay: (its state, what it says). The state is the program's
         verdict, "failed" when it gave none, or "not run" when it never started."""
         command = [sys.executable, str(self.options.replay_tool), "--session", str(directory),
                    "--program", str(self.options.replay_program), "--stream", str(stream),
                    "--confirm-offline-execution"]
-        if self.options.replay_global:
-            command += ["--global", str(self.options.replay_global)]
+        described = self.options.replay_worker_global if kind != 1 else None
+        described = described or self.options.replay_global
+        if described:
+            command += ["--global", str(described)]
         done = subprocess.run(command, capture_output=True, text=True, check=False, timeout=3900)
         verdict = {0: "matched", 3: "left", 4: "refused", 5: "matched_incomplete"}.get(done.returncode)
         said = (done.stdout + done.stderr).strip()
@@ -454,7 +471,6 @@ def run_case(browser, server, name, page, expected, folder, options):
     return row
 
 
-LIGHT_NOT_PLAYED = "a light recording is not played yet"
 # A replay that fails is a finding like the others: its session is kept.
 REPLAY_PROBLEMS = {"left": "the replay left the recording", "refused": "the replay refused",
                    "failed": "the replay failed", "matched_incomplete": "the replay matched a recording that is not whole"}
@@ -462,9 +478,6 @@ REPLAY_PROBLEMS = {"left": "the replay left the recording", "refused": "the repl
 
 def replay_case(browser, directory, listing, expected, options, row, problems):
     """Fills row["replay"]; returns why an asked replay could not run."""
-    if options.light:
-        row["replay"]["reason"] = LIGHT_NOT_PLAYED
-        return None
     if not options.replay_program:
         row["replay"]["reason"] = "no --replay-program"
         return None
@@ -475,7 +488,8 @@ def replay_case(browser, directory, listing, expected, options, row, problems):
     if not streams:
         row["replay"]["reason"] = "the recording has no stream of the page"
         return "the recording has no stream of the page"
-    answers = [(stream, *browser.replay(directory, stream)) for stream in streams]
+    kinds = {stream["stream"]: stream.get("thread_kind") for stream in listing["streams"]}
+    answers = [(stream, *browser.replay(directory, stream, kinds[stream])) for stream in streams]
     for wanted in ("left", "refused", "failed", "matched_incomplete", "not run", "matched"):
         found = [(stream, said) for stream, verdict, said in answers if verdict == wanted]
         if found:
@@ -529,9 +543,7 @@ def report_text(rows, options):
         lines += ["", f"{', '.join(cases)}: {reason}"]
     passed = sum(row["status"] == "passed" for row in rows)
     lines += ["", f"{passed} of {len(rows)} selected cases passed."]
-    if options.light:
-        lines.append(f"Replay was NOT checked: {LIGHT_NOT_PLAYED}.")
-    elif not options.replay_program:
+    if not options.replay_program:
         lines.append("Replay was NOT checked: give --replay-program.")
     return "\n".join(lines)
 
@@ -547,7 +559,7 @@ def run(options, browser=None):
     root = options.sessions_root
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     folder = Path(tempfile.mkdtemp(prefix=time.strftime("%Y%m%d-%H%M%S-"), dir=root)).resolve()
-    selected = [case for case in CASES if not options.case or case[0] in options.case]
+    selected = chosen(options)
     blocked = None
     if browser is None:
         browser = Browser(options)
@@ -599,15 +611,23 @@ def run(options, browser=None):
     return exit_code(rows)
 
 
+def chosen(options):
+    if options.case:
+        return [case for case in CASES + SITE_CASES if case[0] in options.case]
+    return SITE_CASES if options.site_shapes else CASES
+
+
 def parse(arguments):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     target = ROOT / "apps" / "origin-trace-backend" / "target" / "debug"
     brave = os.environ.get("REB_BRAVE_BINARY")
     parser.add_argument("--brave-binary", type=Path, default=Path(brave) if brave else None, required=not brave)
     parser.add_argument("--sessions-root", type=Path, default=Path.home() / "reb-first-recording")
-    parser.add_argument("--case", action="append", choices=[case[0] for case in CASES])
+    parser.add_argument("--case", action="append", choices=[case[0] for case in CASES + SITE_CASES])
+    parser.add_argument("--site-shapes", action="store_true")
     parser.add_argument("--replay-program", type=Path)
     parser.add_argument("--replay-global", type=Path, help="a tools/global-shape dump of the browser under test")
+    parser.add_argument("--replay-worker-global", type=Path, help="the same of a worker, for the workers' streams")
     parser.add_argument("--light", action="store_true")
     parser.add_argument("--reb-api", type=Path, default=target / "reb-api")
     parser.add_argument("--backend", type=Path, help="default: origin-trace-backend beside --reb-api")
@@ -615,7 +635,7 @@ def parse(arguments):
     parser.add_argument("--end-timeout", type=int, default=1100, help="the verifier alone may take 15 minutes")
     parser.add_argument("--index-timeout", type=int, default=600)
     options = parser.parse_args(arguments)
-    for name in ("brave_binary", "sessions_root", "reb_api", "replay_program", "replay_global", "backend"):
+    for name in ("brave_binary", "sessions_root", "reb_api", "replay_program", "replay_global", "replay_worker_global", "backend"):
         value = getattr(options, name)
         if value is not None:
             setattr(options, name, value.expanduser().absolute())

@@ -142,7 +142,11 @@ async fn origin_trace_gap_markers_preserve_addressable_events_over_http() {
             }
             let count = case["marker_count"].as_u64().unwrap();
             assert!(
-                detail.contains(&format!("{count} native queue-drop markers")),
+                detail.contains(&if count == 1 {
+                    "contains 1 native queue-drop marker in".to_owned()
+                } else {
+                    format!("contains {count} native queue-drop markers in")
+                }),
                 "{name}"
             );
             assert!(detail.contains("Counts may overlap"), "{name}");

@@ -1,5 +1,9 @@
 # Request Value Test v2
 
+> **Retired.** This test ran inside [Runtime Hooks](./runtime-hooks-v1.md) and
+> was removed with it and authored CDP execution in `2a52287`.
+> This page is kept as a historical record.
+
 This is a reusable, opt-in hypothesis test for an observed HTTP request, not a
 universal code-provenance engine. It can observe one selected request value
 without a hook. When a suitable function exists, it can also ask whether

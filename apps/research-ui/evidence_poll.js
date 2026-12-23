@@ -227,12 +227,14 @@
         }
       }
 
-      // Signal profile, artifact and VM reads follow a valid poll as one chain.
-      // A later poll neither waits for a slow chain (a cold VM analysis can run
-      // for minutes, bounded by its worker deadline) nor restarts it, so the
-      // poll keeps the connection state current meanwhile.
+      // Signal profile and artifact reads follow a valid poll as one chain. A
+      // later poll neither waits for a slow chain nor restarts it, so the poll
+      // keeps the connection state current meanwhile. The VM analysis is read
+      // beside it, and only while something shows it.
       async function refreshPollDependents(eventsChanged) {
+        if (eventsChanged) state.evidenceRevision += 1;
         retryTrafficUnreadSelection();
+        followVmAnalysis();
         // Guarded for the checks that run this section alone.
         if (typeof refreshSessionWasmSampling === 'function') refreshSessionWasmSampling();
         if (state.refreshingDependents) {
@@ -244,7 +246,6 @@
           await refreshRequestSignalProfile();
           await refreshArtifacts();
           refreshSelectedRequestBody();
-          await refreshVmAnalysis();
           if (eventsChanged) renderVmLab();
         } finally {
           state.refreshingDependents = false;

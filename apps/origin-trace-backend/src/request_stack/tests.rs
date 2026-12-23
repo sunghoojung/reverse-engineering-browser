@@ -115,11 +115,10 @@ fn event_indexes(store: &Path) -> std::sync::Mutex<crate::event_index::Indexes> 
     std::sync::Mutex::new(indexes)
 }
 
-fn caught_up(index: &Mutex<RequestIndex>) {
+fn caught_up(index: &SharedIndex) {
     for _ in 0..4 {
         index
-            .blocking_lock()
-            .refresh(std::time::Duration::from_secs(60))
+            .with(|index| index.refresh(std::time::Duration::from_secs(60)))
             .unwrap();
     }
 }

@@ -252,6 +252,45 @@ assert.equal(cookiesPanel.hidden, false);
 assert.equal(headersPanel.hidden, true);
 assert.match(cookiesPanel.textContent, /This row has no native cookie record/);
 assert.doesNotMatch(cookiesPanel.textContent, /cdp-header-needle/);
+// Its "Show request" opens the row as every other link does: the list scrolls
+// to it, however far away. check-traffic-selection-work.mjs covers the focus.
+{
+  const rowsList = document.getElementById('request-rows');
+  const before = runInContext(`({requests: state.requests, id: state.selectedRequestId, detail: state.trafficDetailOpen, tab: state.inspectorTab,
+    filter: elements.requestFilter.value, indexActive: trafficIndexActive, cookies: renderTrafficCookies})`, context);
+  let scrollTop = 0;
+  Object.defineProperties(rowsList, {clientHeight: {configurable: true, value: 480},
+    scrollTop: {configurable: true, get: () => scrollTop, set: value => { scrollTop = value; }}});
+  rowsList.dataset.rowHeight = '24';
+  const open = target => runInContext(`(() => {
+    let given = null;
+    renderTrafficCookies = (panel, request, rerender, options) => { given = options; };
+    state.inspectorTab = 'cookies'; renderInspector();
+    return given.openRequest(${JSON.stringify(target)});
+  })()`, context);
+  const mounted = id => [...rowsList.querySelectorAll('.request-row')].find(row => row.dataset.requestId === id);
+  try {
+    runInContext(`trafficIndexActive = () => false; elements.requestFilter.value = '';
+      state.requests = Array.from({length: 600}, (_, index) => ({...state.requests[0], id: 'far-' + index, firstTimestamp: BigInt(index), time: index}));
+      showScreen('traffic'); selectRequest('far-0'); renderRequests();`, context);
+    const place = id => runInContext(`state.trafficRenderedView.positionOf(${JSON.stringify(id)})`, context);
+    const far = place('far-599') > place('far-0') ? 'far-599' : 'far-0', near = far === 'far-0' ? 'far-599' : 'far-0';
+    runInContext(`selectRequest(${JSON.stringify(near)})`, context);
+    scrollTop = 0; runInContext('renderRequests()', context);
+    assert(mounted(near) && !mounted(far), 'the far row is not drawn yet');
+    await open(far);
+    assert.equal(runInContext('state.selectedRequestId', context), far);
+    const top = place(far) * 24;
+    assert(mounted(far) && top >= scrollTop && top + 24 <= scrollTop + 480, 'Show request scrolls the list to its row');
+  } finally {
+    delete rowsList.clientHeight; delete rowsList.scrollTop; delete rowsList.dataset.rowHeight;
+    context.beforeCookies = before;
+    runInContext(`renderTrafficCookies = beforeCookies.cookies; trafficIndexActive = beforeCookies.indexActive; elements.requestFilter.value = beforeCookies.filter;
+      state.requests = beforeCookies.requests; state.selectedRequestId = beforeCookies.id; state.trafficDetailOpen = beforeCookies.detail;
+      state.inspectorTab = beforeCookies.tab; renderRequests(); renderInspector();`, context);
+    delete context.beforeCookies;
+  }
+}
 // The Traffic footer names header blocks and cookie lists not retained, late
 // blocks and requests without final headers, each with its reason.
 runInContext(`state.headerCoverage = trafficHeaderCoverage([{headerBlocks: [
@@ -296,10 +335,19 @@ runInContext(`state.captureExclusions = {serviceWorker: 2n};
 const footerStatus = document.getElementById('request-window-status');
 assert.deepEqual([...footerStatus.children].map(item => [item.className, item.textContent]), [['request-window-count', '98 / 98 requests · '],
   ['request-window-count', '98.0\u00a0kB transferred · '], ['request-window-count', '764\u00a0kB resources · '],
-  ['request-window-count', '3\u00a0browser-internal hidden · '], ['', '2\u00a0service worker requests no page caused not recorded · '],
+  ['request-window-count', '3\u00a0browser-internal hidden · '], ['', '2\u00a0service worker requests not recorded · '],
   ['', 'Selection outside filter']]);
 assert.equal(footerStatus.textContent, '98 / 98 requests · 98.0\u00a0kB transferred · 764\u00a0kB resources · 3\u00a0browser-internal hidden · ' +
-  '2\u00a0service worker requests no page caused not recorded · Selection outside filter');
+  '2\u00a0service worker requests not recorded · Selection outside filter');
+// The totals say how many sizes they leave out, after the counts.
+for (const [transferred, resources, text] of [[0, 0, null], [1, 1, '1\u00a0size unknown'], [1200, 1200, '1,200\u00a0sizes unknown'],
+  [3, 2, '3\u00a0transfer and 2\u00a0resource sizes unknown'], [0, 1, '1\u00a0resource size unknown']]) {
+  runInContext(`renderTrafficWindowStatus(4, 4, false, 'note', {sizes: {transferred: 10, resources: 20,
+    transferred_unknown: ${transferred}, resources_unknown: ${resources}}});`, context);
+  assert.equal(footerStatus.textContent, `4 / 4 requests · 10\u00a0B transferred · 20\u00a0B resources · ${text === null ? '' : `${text} · `}note`);
+  if (text !== null) assert.deepEqual([footerStatus.children[3].className, footerStatus.children[3].title],
+    ['', 'Left out of the totals: still open, or ended before the browser recorded a size.']);
+}
 // Payload reads the native body record and target only, never a CDP exchange.
 runInContext(`state.inspectorTab = 'payload'; renderInspector();`, context);
 const payload = document.getElementById('payload-inspector');

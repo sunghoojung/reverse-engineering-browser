@@ -440,7 +440,7 @@ function mountOwnedVmDebugger(root, options = {}) {
       session ? `${state} · PC ${session.current_snapshot ? ownedVmPC(session.current_snapshot) : 'unavailable'} · executed ${session.executed_count} · retained ${session.retained_count}${session.execution_state_known ? '' : state === 'starting' ? ' · awaiting initial snapshot' : ' · execution state unknown'}${pendingText ? ` · ${pendingText}` : ''}${visible && doc.visibilityState !== 'hidden' ? '' : ' · last observed; details hidden'}` : 'Available · no fixture created · Create starts paused.';
     if (notice.textContent !== model.notice) notice.textContent = model.notice;
     const announced = session && !['running', 'starting', 'pausing', 'stepping', 'stopping'].includes(state) ? `${scope}:${state}:${session.last_command?.command_id || ''}` : '';
-    if (announced && announced !== lastAnnouncement) { announcement.textContent = `Native fixture ${state}. ${session.executed_count} instructions confirmed.`; lastAnnouncement = announced; }
+    if (announced && announced !== lastAnnouncement) { announcement.textContent = `Native fixture ${state}. ${countText(session.executed_count, 'instruction')} confirmed.`; lastAnnouncement = announced; }
     initial.disabled = !session?.initial_snapshot; follow.disabled = !session; follow.setAttribute('aria-pressed', String(selection === 'live'));
     if (!session) {
       executionCursor.textContent = 'No execution cursor.'; historyStatus.textContent = 'Retained history is empty. Creation does not execute instruction zero.';

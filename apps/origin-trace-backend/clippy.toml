@@ -1,0 +1,11 @@
+# The lock order of the backend: async locks, then a reader slot, then the
+# request index (src/request_index/shared.rs) and the std locks. Work on a
+# blocking thread may hold a reader slot, so it must not wait for an async
+# lock, whose holder may be waiting for a slot.
+disallowed-methods = [
+  { path = "tokio::sync::Mutex::blocking_lock", reason = "a thread that holds a reader slot would wait for a lock whose holder may wait for a slot; see src/request_index/shared.rs" },
+  { path = "tokio::sync::Mutex::blocking_lock_owned", reason = "as blocking_lock" },
+  { path = "tokio::sync::RwLock::blocking_read", reason = "as Mutex::blocking_lock" },
+  { path = "tokio::sync::RwLock::blocking_write", reason = "as Mutex::blocking_lock" },
+  { path = "tokio::runtime::Handle::block_on", reason = "async work that waits for a slot would run under a slot or a lock" },
+]

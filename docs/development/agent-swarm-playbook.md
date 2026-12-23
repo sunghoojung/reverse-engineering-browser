@@ -165,7 +165,10 @@ There is no line for prose. If you cannot tell what a function does, write
 | Your entry is in `not_saved`, with the text saved now | Somebody was first. Read their text. Never write over it with a fresh `expected_comment` you did not think about |
 | 400, the text looks like a credential | Nothing was saved. Remove the value and cite its place. Do not reword it to get past the check, which knows only some shapes |
 | 400, a limit | 80 characters for a name, 4,096 bytes for a comment, 1,000 entries for a write. Split it |
-| A structural summary in place of the document | It was over 128 KiB. Ask again with a smaller `row_limit` or `limit` |
+| Fewer rows than you asked for, and `mcp_page.next` | One result holds 128 KiB. Call again with exactly those arguments, until `next` is null |
+| `mcp_projection: structural_summary` | One row, or an answer that is no list, was over 128 KiB. The start is in `document`; read on with the `part` each cut value names |
+| `status: running` | The analysis is long and goes on without you. Send the same call again |
+| `store_changed: true` | The findings hold up to `analyzed_up_to_ms`. Use them, and send the same call again for the newest |
 
 A claim of a worker that stopped blocks the others: they may all be waiting for
 it. The lead does not have to know who is alive. Each row of

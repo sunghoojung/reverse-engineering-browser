@@ -346,6 +346,7 @@
         if (screenName === 'analyst') {
           renderLocalAnalyst();
           refreshLocalAnalyst();
+          followVmAnalysis(true);
         }
         if (screenName === 'tools') {
           renderTools();
@@ -362,23 +363,40 @@
         if (screenName === 'vm') {
           if (trigger === elements.requestVmCandidates && typeof vmExecutionWorkspace !== 'undefined') vmExecutionWorkspace?.showWorkspace('findings');
           if (trigger?.id === 'nav-vm-workspace' && state.vmAnalysisRequestId !== null) refreshVmAnalysis(null);
+          else followVmAnalysis(true);
           renderVmLab();
         }
-        if (!trigger?.classList.contains('nav-button')) {
-          const revision = investigationRevision;
-          requestAnimationFrame(() => {
-            if (revision !== investigationRevision || investigationScreen() !== screenName) return;
-            if (screenName === 'traffic') {
-              // A citation already put the keyboard on the list.
-              if (elements.requestRows.contains(document.activeElement)) return;
-              const id = state.selectedRequestId;
-              if (id !== null && state.trafficRenderedView?.positionOf(id) !== null) holdRequestRowFocus(id);
-              else elements.requestFilter.focus({ preventScroll: true });
-              return;
-            }
-            document.querySelector(`#screen-${screenName} .back-button`)?.focus({ preventScroll: true });
-          });
-        }
+        if (!trigger?.classList.contains('nav-button')) focusScreen(screenName);
+      }
+
+      // Puts the keyboard in a screen that a link or a shortcut opened: on
+      // Traffic's selected row or its filter, elsewhere on the way back.
+      function focusScreen(screenName, otherwise = () => null) {
+        const revision = investigationRevision;
+        requestAnimationFrame(() => {
+          if (revision !== investigationRevision || investigationScreen() !== screenName) return;
+          if (screenName === 'traffic') {
+            // A citation already put the keyboard on the list.
+            if (elements.requestRows.contains(document.activeElement)) return;
+            const id = state.selectedRequestId;
+            if (id !== null && state.trafficRenderedView?.positionOf(id) !== null) holdRequestRowFocus(id);
+            else elements.requestFilter.focus({ preventScroll: true, focusVisible: true });
+            return;
+          }
+          (document.querySelector(`#screen-${screenName} .back-button`) ?? otherwise())?.focus({ preventScroll: true, focusVisible: true });
+        });
+      }
+
+      // A workspace chosen by its shortcut or in the command palette: what a
+      // click on its sidebar entry does, with the keyboard in the screen. A
+      // screen without a way back starts at its first control, and the screen
+      // that is already open keeps the focus it has.
+      function openWorkspaceByKeyboard(entry) {
+        const name = entry.dataset.screen, screen = document.querySelector(`#screen-${name}`), before = document.activeElement;
+        entry.click();
+        if (screen.contains(before) && before === document.activeElement) return;
+        focusScreen(name, () => [...screen.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex]')]
+          .find(node => node.tabIndex >= 0 && !node.disabled && node.getClientRects().length));
       }
 
       function enableTabKeyboardNavigation(selector) {
@@ -415,7 +433,9 @@ const sourceGraphPanel = createSourceGraphPanel({
   // Find carries into Graph, and a Find typed before a function is drawn runs once it is.
   findQuery: () => elements.sourceSearch.value,
   onFind: message => { if (elements.sourceSearch.value && message) elements.sourcePosition.textContent = message; },
-  onClosed: () => applySourceSearch(false, 0, {reveal: false})
+  onClosed: () => applySourceSearch(false, 0, {reveal: false}),
+  // The module's bytes may still be loading; Sources shows the function once it holds them.
+  onOpened: (source, offset) => { state.sourceReveal = {identity: sourceIdentity(source), byte: offset, beside: true}; renderSources(); }
 });
 // Run offline (wasm_runner.js): one function, only on an explicit confirmed run.
 const wasmRunDialog = typeof createWasmRunDialog === 'function'
@@ -432,7 +452,7 @@ const sourceReadablePanel = typeof createWasmReadablePanel === 'function' && doc
   })
   : null;
 const sourceFactsPanel = createSourceFactsPanel({
-  getSource: selectedSource, onNavigate: revealSourceFactRange,
+  getSource: selectedSource, onNavigate: revealSourceFactRange, isOpen: source => state.openArtifactIds.includes(source?.artifact_id),
   openSidebar() { state.sourceSidebarOpen = true; renderSourceSidebar(); }
 });
 const capturedExportPanel = installCapturedExportDialog({
@@ -483,7 +503,7 @@ const wasmIdentification = typeof createWasmIdentificationPanel === 'function' ?
 // Backend: the session's guessed backend (backend_map.js); its citations open Traffic rows.
 const backendMapPanel = typeof createBackendMapPanel === 'function' ? createBackendMapPanel({
   root: document.querySelector('#screen-backend'),
-  openRow: id => { if (typeof openBackendMapRow === 'function') openBackendMapRow(id); },
+  openRow: id => { if (typeof openTrafficRow === 'function') openTrafficRow(id); },
   openArtifact: id => {
     showScreen('sources');
     if (typeof selectArtifact === 'function' && selectArtifact(id) === false) {
@@ -774,7 +794,7 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
         const workspaces = {id: 'workspaces', group: 'Workspaces', empty: true, search: () =>
           [...document.querySelectorAll('.primary-nav .nav-button[data-screen]')].map((button, index) => ({
             title: button.getAttribute('aria-label'), detail: `Workspace · ⌘ / Ctrl + ${index + 1}`,
-            run() { button.click(); button.focus({preventScroll: true}); }
+            run() { openWorkspaceByKeyboard(button); }
           }))};
         const actions = {id: 'actions', group: 'Actions', empty: true, search: () => {
           const consoleOpen = document.querySelector('#native-console-toggle').getAttribute('aria-pressed') === 'true';
@@ -798,6 +818,7 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
           showScreen('traffic');
           if (!document.querySelector('#console-experiment-traffic').hidden) document.querySelector('#console-traffic-back').click();
           selectRequest(id);
+          revealTrafficRow(id);
           const revision = investigationRevision;
           requestAnimationFrame(() => {
             if (revision !== investigationRevision || investigationScreen() !== 'traffic' || state.selectedRequestId !== id) return;
@@ -839,7 +860,7 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
           const text = query.replace(/^(get|head|post|put|patch|delete|options)\s+(?=\S)/i, 'method:$1 ');
           const answer = requestIndex?.want(text, changed) ?? {status: 'unavailable', rows: [], error: 'this window has no request index'};
           if (answer.status === 'searching') return {items: newest, searching: true, notes: ['Searching every stored request…']};
-          if (answer.status !== 'ready') return {items: newest, notes: [`Only the newest ${state.requests.length.toLocaleString('en-US')} requests were searched: ${answer.error}.`]};
+          if (answer.status !== 'ready') return {items: newest, notes: [`Only the newest ${countText(state.requests.length, 'request')} ${countWord(state.requests.length, 'was', 'were')} searched: ${answer.error}.`]};
           // The index matches the method, URL and status. The newest requests also match by identifier.
           const filter = trafficParseFilter(text);
           const others = newest.filter((item, index) => !(trafficHaystack(state.requests[index]).includes(filter.text) && trafficFilterAdmits(filter, state.requests[index])));
@@ -868,12 +889,22 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
           requestAnimationFrame(() => { if (revision === investigationRevision && investigationScreen() === 'vm') row()?.focus({preventScroll: true}); });
           return true;
         }
-        const findings = {id: 'vm-findings', group: 'VM findings', search: () => state.vmFindings.map(finding => {
-          const id = finding.findingId;
-          return {title: finding.analysis ? 'VM patterns in source' : finding.label,
-            detail: `${finding.analysis ? 'Code analysis' : finding.kind} · finding ${id} · investigation ${finding.investigationId} · ${finding.hostRuntime} · ${finding.confidence}`,
-            run: () => openPaletteFinding(id)};
-        })};
+        // The first text typed after the palette opened reads the analysis, and
+        // the results, handler names included, are drawn again once it is there.
+        let findingsAsked = false, findingsChanged = null;
+        const findings = {id: 'vm-findings', group: 'VM findings', stop() { findingsAsked = false; findingsChanged = null; }, search: (query, {changed}) => {
+          findingsChanged = changed;
+          if (!findingsAsked) {
+            findingsAsked = true;
+            followVmAnalysis(true)?.then(() => findingsChanged?.());
+          }
+          return {searching: state.vmAnalysisReading !== null, items: state.vmFindings.map(finding => {
+            const id = finding.findingId;
+            return {title: finding.analysis ? 'VM patterns in source' : finding.label,
+              detail: `${finding.analysis ? 'Code analysis' : finding.kind} · finding ${id} · investigation ${finding.investigationId} · ${finding.hostRuntime} · ${finding.confidence}`,
+              run: () => openPaletteFinding(id)};
+          })};
+        }};
         // One entry that runs Search all files only when chosen; typing in
         // the palette never reads artifact bytes.
         const sourceText = {id: 'source-text', group: 'Search in sources', search: query => {

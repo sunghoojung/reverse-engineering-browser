@@ -7,7 +7,13 @@ use super::{
     javascript::{javascript_handler, javascript_site_json, native_js_site},
     plural,
 };
-use crate::vm::dispatch_shape::Role;
+use crate::{
+    vm::{
+        dispatch_shape::Role,
+        identity::{IdSet, Identity, id},
+    },
+    vm_opcode::Facts,
+};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 
@@ -23,52 +29,13 @@ fn buffer(row: &Value) -> (Value, Value, Value) {
     )
 }
 
-type Identity = (String, u64, u64);
-
-/// The retained renderer sequence numbers of each session and process, so a
-/// contiguous window costs two binary searches however long it is. Producers
-/// before 2.21.0 checked windows of at most 4096 and 65536 lookups in all,
-/// and called a longer window `nearest-retained`.
-struct Sequences {
-    present: HashMap<(String, u64), Vec<u64>>,
-    breaking: HashMap<(String, u64), Vec<u64>>,
-}
-
-impl Sequences {
-    /// `breaking` names the event types that end a contiguous window.
-    fn new(index: &HashMap<Identity, &Value>, breaking: &[&str]) -> Self {
-        let mut present = HashMap::<_, Vec<u64>>::new();
-        let mut ends = HashMap::<_, Vec<u64>>::new();
-        for ((session, process, seq), event) in index {
-            let key = (session.clone(), *process);
-            if event["type"]
-                .as_str()
-                .is_some_and(|kind| breaking.contains(&kind))
-            {
-                ends.entry(key.clone()).or_default().push(*seq);
-            }
-            present.entry(key).or_default().push(*seq);
-        }
-        for list in present.values_mut().chain(ends.values_mut()) {
-            list.sort_unstable();
-        }
-        Self {
-            present,
-            breaking: ends,
-        }
-    }
-
-    /// Every sequence number strictly between `start` and `end` is retained
-    /// and none of those events ends the window.
-    fn contiguous(&self, session: &str, process: u64, start: u64, end: u64) -> bool {
-        let key = (session.to_owned(), process);
-        let within = |list: Option<&Vec<u64>>| {
-            list.map_or(0, |list| {
-                list.partition_point(|seq| *seq < end) - list.partition_point(|seq| *seq <= start)
-            }) as u64
-        };
-        within(self.present.get(&key)) == end - start - 1 && within(self.breaking.get(&key)) == 0
-    }
+/// Every sequence number of `end`'s process strictly between `start` and
+/// `end` is retained and none of those records is in `breaking`, whose records
+/// end a window.
+fn contiguous(facts: &Facts, breaking: &IdSet, start: u64, end: Identity) -> bool {
+    let (session, process, end) = end;
+    facts.retained.between(session, process, start, end) == end - start - 1
+        && breaking.between(session, process, start, end) == 0
 }
 
 /// The row with the greatest sequence number below `before`, the last such
@@ -81,8 +48,8 @@ fn last_before<'r>(sorted: &[&'r Value], before: u64) -> Option<&'r Value> {
 
 fn identity(reference: &Value) -> Option<Identity> {
     Some((
-        reference["session_id"].as_str()?.to_owned(),
-        reference["process_id"].as_u64()?,
+        id(&reference["session_id"])?,
+        u32::try_from(reference["process_id"].as_u64()?).ok()?,
         sequence(reference)?,
     ))
 }
@@ -115,15 +82,7 @@ pub(super) fn nested(inputs: &Inputs<'_>, derived: &mut Derived) {
             })
             .push(row);
     }
-    let index = inputs
-        .events
-        .iter()
-        .filter_map(|event| {
-            let reference = json!({"session_id":event["session_id"],"process_id":event["process_id"],"sequence_number":event["sequence_number"]});
-            identity(&reference).map(|key| (key, event))
-        })
-        .collect::<HashMap<_, _>>();
-    let sequences = Sequences::new(&index, &["gap", "wasm_guest_dispatch"]);
+    let guest = &inputs.facts.guest;
     let by_sequence = groups
         .iter()
         .map(|(id, rows)| {
@@ -163,7 +122,7 @@ pub(super) fn nested(inputs: &Inputs<'_>, derived: &mut Derived) {
                 || child_key.0 != parent_key.0
                 || child_key.1 != parent_key.1
                 || parent_key.2 >= child_key.2
-                || index.get(&child_key)?["thread_id"] != index.get(&parent_key)?["thread_id"]
+                || guest.thread(child_key)? != guest.thread(parent_key)?
                 || !interpreter(inputs.roles, first["module_byte_offset"].as_u64()?)
                 || !interpreter(inputs.roles, parents[0]["module_byte_offset"].as_u64()?)
             {
@@ -174,7 +133,7 @@ pub(super) fn nested(inputs: &Inputs<'_>, derived: &mut Derived) {
             // must be that dispatch; a lost or contradicted one stays unproven
             // rather than falling back to the sequence-order guess.
             let outer = last_before(&by_sequence[parent], child_key.2)?;
-            let exact = super::super::native_guest::exact_parent_dispatch(index.get(&child_key)?);
+            let exact = guest.exact_parent_dispatch(child_key);
             if exact.is_some_and(|seq| sequence(&outer["event"]) != Some(seq)) {
                 return None;
             }
@@ -184,7 +143,7 @@ pub(super) fn nested(inputs: &Inputs<'_>, derived: &mut Derived) {
             let start = sequence(&outer["event"])?;
             let basis = if exact.is_some() {
                 "exact-parent-dispatch"
-            } else if sequences.contiguous(&child_key.0, child_key.1, start, child_key.2) {
+            } else if contiguous(inputs.facts, &guest.identities, start, child_key) {
                 "contiguous-sequence"
             } else {
                 "nearest-retained"
@@ -314,15 +273,6 @@ pub(super) fn javascript_nested(inputs: &Inputs<'_>, derived: &mut Derived) {
             Some((key, sequence(&read["event"])?))
         })
         .collect::<HashMap<_, _>>();
-    let index = inputs
-        .events
-        .iter()
-        .filter_map(|event| {
-            let reference = json!({"session_id":event["session_id"],"process_id":event["process_id"],"sequence_number":event["sequence_number"]});
-            identity(&reference).map(|key| (key, event))
-        })
-        .collect::<HashMap<_, _>>();
-    let sequences = Sequences::new(&index, &["gap", "js_dispatch_observation"]);
     let mut picked = 0u64;
     let mut unproven = 0u64;
     for key in &order {
@@ -358,8 +308,12 @@ pub(super) fn javascript_nested(inputs: &Inputs<'_>, derived: &mut Derived) {
                 picked += 1;
                 return Some(None);
             }
-            let start = sequence(&outer["event"])?;
-            let contiguous = sequences.contiguous(&child_key.0, child_key.1, start, child_key.2);
+            let contiguous = contiguous(
+                inputs.facts,
+                &inputs.facts.javascript.identities,
+                sequence(&outer["event"])?,
+                child_key,
+            );
             let mut opcodes = BTreeMap::<u64, u64>::new();
             for row in rows {
                 if let Some(opcode) = row["selector"].as_u64() {

@@ -55,7 +55,7 @@
         if (sampling.every_record) {
           parts.push('every record, with no per-second or per-function limit');
         } else {
-          parts.push(`up to ${count(sampling.records_per_window)} full records per stream ${period}`,
+          parts.push(`up to ${countText(sampling.records_per_window, 'full record')} per stream ${period}`,
             allowance(sampling.samples_per_function, 'function', 'no per-function limit', '64 per function (browser default)'));
         }
         if (sampling.streams.includes('call_indirect') && !sampling.every_record) {
@@ -206,6 +206,7 @@
           state.vmDefaultFindingId = null;
         }
         renderVmSessionStatus();
+        renderVmAnalysisScope();
         renderVmWasmSampling();
         const gapCount = shownSequenceGaps();
         const vmRefusals = namedGapsIn(shownBrokerRefusals(), vmGapCategories);
@@ -213,18 +214,18 @@
         const vmClasses = captureGapClasses({sequenceGaps: gapCount, namedGaps: namedGapsIn(shownNamedGaps(), vmGapCategories),
           brokerRefusals: vmRefusals});
         const failures = state.vmAnalysisStatus === 'ready' ? vmAnalysisFailureNotice(state.vmAnalysisDocument) : '';
+        const progress = vmAnalysisProgressText(state.vmAnalysisProgress);
         const withFailures = message => failures ? `${message} ${failures}` : message;
         if (state.broker === 'connecting') {
           setVmNotice('loading', 'Waiting for VM findings from the local evidence broker.');
         } else if (state.vmAnalysisStatus === 'loading' && state.vmAnalysisSelection) {
-          setVmNotice('loading', 'Loading candidates for this exact captured response body. Session-wide findings are excluded.');
+          setVmNotice('loading', `Loading candidates for this exact captured response body. Session-wide findings are excluded.${progress && ` The session is still being analyzed: ${progress}.`}`);
         } else if (state.vmAnalysisStatus === 'malformed') {
           setVmNotice('malformed', `Malformed or mismatched VM analysis was rejected. ${state.vmAnalysisSelection ? 'Only the last valid evidence for this exact request may remain visible.' : 'Valid timeline summaries remain visible.'}`);
         } else if (state.vmAnalysisStatus === 'unavailable') {
           setVmNotice('disconnected', `The cold analyzer is unavailable. ${state.vmAnalysisError ? `${state.vmAnalysisError} ` : ''}${state.vmFindings.length ? 'Last valid VM evidence remains visible.' : 'No VM evidence is available.'}`);
         } else if (pending) {
-          setVmNotice('loading', state.vmFindings.length ? 'Analyzing the stored session. More findings may appear.'
-            : 'Analyzing the stored session for VM patterns. A long session can take a minute.');
+          setVmNotice('loading', `Analyzing the stored session${progress && `: ${progress}`}. ${state.vmFindings.length ? 'More findings may appear.' : 'A long session can take a minute.'}`);
         } else if (state.broker === 'unavailable') {
           setVmNotice('disconnected', withFailures(state.vmFindings.length ? 'Broker disconnected. Last valid VM findings remain visible.' : 'Broker disconnected. No VM findings are available.'));
         } else if (state.malformedVmFindings > 0) {
@@ -233,7 +234,8 @@
           const omitted = state.vmAnalysisDocument?.results_view?.omitted_results ?? 0;
           const plain = omitted > 0 ? ` ${omitted.toLocaleString('en-US')} analyzed ${omitted === 1 ? 'artifact shows' : 'artifacts show'} no VM structure.` : '';
           const failed = failures ? ` ${failures}` : '';
-          const empty = state.vmAnalysisSelection ? `No VM candidates are linked to this exact captured response body.${plain}${failed} Unlinked, legacy and session-wide findings are not shown.` : `No VM findings yet.${plain}${failed} The lab waits for observed or explicitly inferred evidence.`;
+          const later = state.vmAnalysisDocument?.store_changed ? ' The newest records are still being analyzed.' : '';
+          const empty = state.vmAnalysisSelection ? `No VM candidates are linked to this exact captured response body.${later}${plain}${failed} Unlinked, legacy and session-wide findings are not shown.` : `No VM findings yet.${later}${plain}${failed} The lab waits for observed or explicitly inferred evidence.`;
           if (vmNamed.length) setVmChipNotice('gap', empty, vmNamed);
           else setVmNotice(failures ? 'gap' : 'empty', empty);
         } else if (vmClasses.length && !captureNoticeDismissed('vm', vmClasses.map(gapClass => gapClass.key))) {

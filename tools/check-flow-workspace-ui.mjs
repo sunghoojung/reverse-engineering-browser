@@ -9,6 +9,7 @@
 // flow graph's key takes focus with one section per heading. Layout, scrolling
 // and real focus are the rendered Flow test's, in tools/origin-trace-rendered-ui/.
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {runInContext} from 'node:vm';
 import {clearTimeout as stop, setTimeout as after} from 'node:timers';
@@ -77,7 +78,7 @@ const script = (id, name, extra) => ({id, kind: 'javascript', context: 0, status
   line: id + 1, column: 0, hits: 1, entries: 1, leaves: 0, ...extra});
 const sink = (id, name) => ({id, kind: 'request', context: 0, status: 'resolved', name, hits: 1, entries: 0, leaves: 1});
 const flowGraph = {schema: 'flow-graph-v2', session_id: '1', generation: '1', evidence: 'observed', complete: true, cursor: 0, next_cursor: null, node_count: 4, edge_count: 2,
-  coverage: {caught_up: true, artifacts_caught_up: true, folded_bytes: '64', store_end: '64', malformed_records: 0},
+  coverage: {caught_up: true, artifacts_caught_up: true, folded_bytes: '64', store_end: '64', malformed_records: 2},
   stacks: {records: {request_initiator_stack: 2}, not_walked: {}, distinct: 2, occurrences: 2, decoded: 2}, not_shown: [],
   contexts: [{id: 0, first_node: 0, process_id: 11, execution_context_id: '7', origin: 'https://app.test', origins: [], frame_ids: [], tab_ids: [], counts: {}}],
   nodes: [script(0, 'sendA'), script(1, 'sendOther'), sink(2, 'GET app.test'), sink(3, 'POST app.test')],
@@ -106,9 +107,12 @@ window.fetch = async input => {
 // The app: two listed requests, one of each renderer, and one the browser
 // itself made. The workspace reads it only through these callbacks.
 const requests = {
-  a: {id: 'a', label: 'GET /a #700', status: 200, renderer: {process: 11, request: '700'}},
-  b: {id: 'b', label: 'POST /b #900', status: 200, renderer: {process: 22, request: '900'}},
-  sw: {id: 'sw', label: 'GET /sw.js', status: 200, renderer: null, browserRequest: '41'}
+  a: {id: 'a', label: 'GET /a #700', status: 200, process: 11, renderer: {process: 11, request: '700'}},
+  b: {id: 'b', label: 'POST /b #900', status: 200, process: 22, renderer: {process: 22, request: '900'}},
+  b2: {id: 'b2', label: 'POST /b #902', status: 200, process: 22, renderer: {process: 22, request: '902'}},
+  // Its request_initiated record was lost: only the browser names its renderer.
+  far: {id: 'far', label: 'GET /far', status: 200, process: 77, renderer: null, browserRequest: '5'},
+  sw: {id: 'sw', label: 'GET /sw.js', status: 200, process: null, renderer: null, browserRequest: '41'}
 };
 let shown = null, revision = 0;
 // Each render reads the request again, as a new object of the same values.
@@ -122,11 +126,20 @@ const sync = () => workspace.sync({visible: true, session: '1', request: current
 const choose = async id => { selectRequest(id); await settle(); };
 const trail = () => [...$('#flow-trail').querySelectorAll('.flow-crumb')].map(node => node.textContent);
 const back = async () => { $('#flow-back').click(); sync(); await settle(); };
-const pick = async selector => { const node = $(selector); assert(node, `the timeline draws ${selector}`); node.click(); sync(); await settle(); };
+// An item of another renderer is reached through the renderer picker, as the
+// researcher reaches it.
+const showRenderer = process => { const picker = $('.flow-tl-process'); if (picker.value === process) return; picker.value = process; picker.dispatchEvent(new window.Event('change', {bubbles: true})); };
+const pick = async selector => {
+  const process = /data-key="\w+:(\d+):/.exec(selector)?.[1];
+  if (process) showRenderer(process);
+  const node = $(selector); assert(node, `the timeline draws ${selector}`); node.click(); sync(); await settle();
+};
+const renderer = () => / renderer (\d+) record order/.exec($('#flow-timeline-meta').textContent)?.[1];
 const inside = '[data-key="sample:11:11"]', outside = '[data-key="sample:11:15"]';
 
 selectRequest('b');
-await until(() => $(outside), 'the timeline is read');
+await until(() => renderer(), 'the timeline is read');
+assert.equal(renderer(), '22', 'the timeline opens on the renderer that made the request, not on the busiest');
 await until(() => /layout/i.test($('.flow-graph-engine')?.textContent ?? ''), 'the graph is laid out');
 assert.deepEqual(trail(), ['POST /b #900'], 'with nothing picked the trail is the app\u2019s request');
 
@@ -134,12 +147,16 @@ assert.deepEqual(trail(), ['POST /b #900'], 'with nothing picked the trail is th
 await pick(outside);
 assert.deepEqual(trail(), ['func 3', '+0x64 br_table', 'sample 2'], 'a sample in no tracked call has no request before it');
 assert.equal($('#flow-tabs [data-pane="lineage"] .flow-tab-meta').textContent, '#900', 'Lineage still holds the app\u2019s request');
+assert.equal(renderer(), '11', 'a renderer picked by hand stays while the request is the same');
 await back();
 assert.deepEqual(trail(), ['POST /b #900'], 'Back brings the request back');
 
 // The request was started inside the call the sample was taken in.
+await choose('b2');
+assert.equal(renderer(), '22', 'another request brings its own renderer');
 await choose('a');
 assert.deepEqual(trail(), ['GET /a #700']);
+assert.equal(renderer(), '11');
 await pick(inside);
 assert.deepEqual(trail(), ['GET /a #700', 'call #5', 'func 3', '+0x64 br_table', 'sample 1'], 'a call that started the request stands under it');
 await pick('[data-key="call:11:5"]');
@@ -154,6 +171,7 @@ await back();
 assert.deepEqual([trail(), shown.id], [['POST /b #900'], 'b']);
 await back();
 assert.deepEqual([trail(), shown.id], [['func 3', '+0x64 br_table', 'sample 2'], 'a'], 'an entry whose trail held no request still shows the one it showed');
+assert.deepEqual([renderer(), $('.flow-tl-sample[aria-pressed="true"]')?.dataset.key], ['11', 'sample:11:15'], 'and its sample, in the renderer it was taken in');
 
 // A chip is its own request; one the app does not list stands under none.
 await choose('b');
@@ -285,6 +303,39 @@ assert.equal(legend.getAttribute('tabindex'), '0');
 legend.dispatchEvent(Object.assign(new window.Event('keydown', {bubbles: true, cancelable: true}), {key: 'Escape'}));
 assert.equal($('.flow-graph-key-toggle').getAttribute('aria-expanded'), 'false');
 assert(document.lastFocused === $('.flow-graph-key-toggle'), 'and Escape returns it to the button');
+
+// A request of a renderer the timeline holds nothing of says so, and the
+// renderer on screen stays.
+await choose('far');
+assert.equal(renderer(), '11');
+assert.match($('.flow-tl-banner-text').textContent, /no call or sample of renderer 77, which made the chosen request; renderer 11 is shown\./);
+await choose('a');
+assert.doesNotMatch($('.flow-tl-banner-text').textContent, /renderer 77/);
+
+// What the graph is missing is said in full, in a row no width hides.
+assert.equal($('.flow-graph-limits').textContent, '2 malformed records were not folded.');
+assert(!$('.flow-graph-status').contains($('.flow-graph-limits')), 'the note does not share the status bar\u2019s row');
+assert.equal($('.flow-graph-evidence').title, '2 malformed records were not folded.', 'and the heading does not call the graph whole');
+const hiding = readFileSync(new URL('../apps/research-ui/flow_graph.css', import.meta.url), 'utf8').match(/[^{}]*flow-graph-limits[^{]*\{[^}]*(display: none|visibility: hidden|text-overflow)[^}]*\}/g) ?? [];
+assert.deepEqual(hiding.map(rule => rule.trim()), ['.flow-graph-limits:empty { display: none; }'], 'only an empty note takes no room');
+
+// The CFG opened for a pick is no choice to keep: the next session starts
+// without it, even when a divider saved the sizes meanwhile. The one the
+// researcher asked for stays.
+const cfgShown = () => $('.flow-body').dataset.cfg;
+const session = next => { shown = null; revision += 1; workspace.sync({visible: true, session: next, request: null, revision, stacks: 2}); };
+const resize = () => $('.flow-divider[data-size="lineage"]').dispatchEvent(Object.assign(new window.Event('keydown', {bubbles: true, cancelable: true}), {key: 'ArrowLeft'}));
+assert.equal(cfgShown(), 'on', 'the picks above opened the CFG');
+resize();
+session('8'); await settle();
+assert.equal(cfgShown(), 'off', 'a new session has no function to show');
+session('1'); await settle();
+assert.equal(cfgShown(), 'off', 'nor has the same session once its trail is gone');
+$('#flow-toggle-cfg').click();
+assert.equal(cfgShown(), 'on');
+session('9'); await settle();
+assert.equal(cfgShown(), 'on', 'a CFG the researcher asked for stays');
+$('#flow-toggle-cfg').click();
 
 // Following a sample whose blocks are still being read leaves the keyboard on
 // the CFG pane, which gives it to the canvas once they are drawn, unless the

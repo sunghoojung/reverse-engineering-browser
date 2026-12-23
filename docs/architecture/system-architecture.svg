@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="2048" height="1350" viewBox="0 0 2048 1350" role="img" aria-labelledby="title desc">
   <title id="title">Reverse Engineering Browser system architecture</title>
-  <desc id="desc">An icon-based architecture diagram in the original reference style. Native probes feed MPSC renderer queues and the browser bridge. Authenticated event and artifact channels persist evidence and immutable blobs for Origin Trace. A separate optional debugger path supports live inspection and disposable experiments.</desc>
+  <desc id="desc">An icon-based architecture diagram in the original reference style. Native probes feed MPSC renderer queues and the browser bridge. Authenticated event and artifact channels persist evidence and immutable blobs for Origin Trace. A separate optional path over user-only sockets supports the native Console and debugger; no DevTools endpoint is opened.</desc>
   <defs>
     <marker id="arrow" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#454545"/></marker>
     <marker id="artifact-arrow" markerWidth="10" markerHeight="10" refX="9" refY="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#7C3AED"/></marker>
@@ -133,13 +133,13 @@
   <path d="M174 805H350" class="edge"/>
   <text x="220" y="795" class="edge-label" text-anchor="start">tools and controls</text>
   <path d="M1866 481H1925V1078H871V1110" class="duplex"/>
-  <text x="1620" y="1068" class="edge-label" text-anchor="start">Brave CDP / loopback WebSocket</text>
+  <text x="1620" y="1068" class="edge-label" text-anchor="start">user-only Unix sockets</text>
   <path d="M907 1146H1115" class="duplex"/>
   <text x="973" y="1136" class="edge-label" text-anchor="start">private pipes</text>
   <path d="M1187 1146H1395" class="duplex"/>
   <text x="1240" y="1136" class="edge-label" text-anchor="start">live state / actions</text>
   <path d="M1187 1126H1318V1093H1696V1110" class="control"/>
-  <text x="1416" y="1089" class="edge-label" text-anchor="start">disposable BrowserContext</text>
+  <text x="1416" y="1089" class="edge-label" text-anchor="start">separate browser process</text>
   <path d="M525 1010V1024H1035V1168H1115" class="duplex"/>
   <text x="770" y="1019" class="edge-label" text-anchor="start">UI requests + results</text>
   <rect x="835" y="265" width="72" height="72" fill="#FB542B"/>
@@ -168,8 +168,8 @@
   <text x="1666" y="380" class="sub" text-anchor="middle">Separate bounded channel</text>
   <rect x="1804" y="450" width="62" height="62" fill="#2563EB"/>
   <use href="#icon-debugger" x="1804" y="450" width="62" height="62"/>
-  <text x="1835" y="540" class="label" text-anchor="middle">DevTools</text>
-  <text x="1835" y="560" class="sub" text-anchor="middle">Optional CDP</text>
+  <text x="1835" y="540" class="label" text-anchor="middle">Live Bridge</text>
+  <text x="1835" y="560" class="sub" text-anchor="middle">Live commands</text>
   <rect x="835" y="690" width="72" height="72" fill="#0F766E"/>
   <use href="#icon-ipc" x="835" y="690" width="72" height="72"/>
   <text x="871" y="790" class="label" text-anchor="middle">Local IPC</text>
@@ -216,25 +216,25 @@
   <text x="525" y="992" class="sub" text-anchor="middle">Scripts · collections</text>
   <rect x="611" y="880" width="64" height="64" fill="#F59E0B"/>
   <use href="#icon-lab" x="611" y="880" width="64" height="64"/>
-  <text x="643" y="972" class="label" text-anchor="middle">Experiments</text>
-  <text x="643" y="992" class="sub" text-anchor="middle">Disposable context</text>
+  <text x="643" y="972" class="label" text-anchor="middle">VM</text>
+  <text x="643" y="992" class="sub" text-anchor="middle">Opcode evidence</text>
   <rect x="835" y="1110" width="72" height="72" fill="#0F766E"/>
   <use href="#icon-ipc" x="835" y="1110" width="72" height="72"/>
-  <text x="871" y="1210" class="label" text-anchor="middle">C++ Transport</text>
-  <text x="871" y="1230" class="sub" text-anchor="middle">Bounded DevTools WebSocket</text>
+  <text x="871" y="1210" class="label" text-anchor="middle">Console Bridge</text>
+  <text x="871" y="1230" class="sub" text-anchor="middle">C++ helper, socket to pipes</text>
   <rect x="1115" y="1110" width="72" height="72" fill="#DC2626"/>
   <use href="#icon-shield" x="1115" y="1110" width="72" height="72"/>
   <text x="1151" y="1210" class="label" text-anchor="middle">Rust Backend</text>
-  <text x="1151" y="1230" class="sub" text-anchor="middle">Debugger state + action policy</text>
+  <text x="1151" y="1230" class="sub" text-anchor="middle">Live state + action policy</text>
   <rect x="1395" y="1110" width="72" height="72" fill="#2563EB"/>
   <use href="#icon-debugger" x="1395" y="1110" width="72" height="72"/>
   <text x="1431" y="1210" class="label" text-anchor="middle">Live Inspection</text>
-  <text x="1431" y="1230" class="sub" text-anchor="middle">Sources · debugger · memory</text>
+  <text x="1431" y="1230" class="sub" text-anchor="middle">Console · native debugger</text>
   <rect x="1660" y="1110" width="72" height="72" fill="#F59E0B"/>
   <use href="#icon-lab" x="1660" y="1110" width="72" height="72"/>
-  <text x="1696" y="1210" class="label" text-anchor="middle">Experiment Lab</text>
-  <text x="1696" y="1230" class="sub" text-anchor="middle">Repeater · hooks · objects · recipes</text>
-  <text x="1320" y="1255" class="sub" text-anchor="middle">Native quiet mode omits CDP; native evidence and captured Sources remain available.</text>
+  <text x="1696" y="1210" class="label" text-anchor="middle">Disposable Console</text>
+  <text x="1696" y="1230" class="sub" text-anchor="middle">Fresh private Brave profile</text>
+  <text x="1320" y="1255" class="sub" text-anchor="middle">No session opens a DevTools endpoint. The pausing debugger is an experiment that a session turns on.</text>
   <text x="350" y="1101" class="label" text-anchor="start">Implemented capture</text>
   <text x="350" y="1125" class="sub" text-anchor="start">Disabled by default · category scope · expiration</text>
   <text x="350" y="1147" class="sub" text-anchor="start">Bounded queues · explicit drops and failures</text>

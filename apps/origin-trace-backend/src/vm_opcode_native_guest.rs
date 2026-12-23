@@ -1,9 +1,15 @@
 //! Actual native runtime values, interpreted by a retained, digest-bound adapter.
 //! A caller's adapter is not proof of a recovered instruction set.
-use super::native_module::Module;
-use crate::evidence;
+use super::{native_module::Module, snapshots::SnapshotArtifacts};
+use crate::{
+    evidence,
+    vm::identity::{IdSet, Identity, Place, id, place, reference},
+};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::Path,
+};
 use wasmparser::ValType;
 
 // Match kNativeGuestAdapterLimit and kNativeGuestSnapshotLimit in
@@ -22,6 +28,100 @@ pub(super) struct Samples {
     pub invalid: u64,
     /// Samples for a module whose section structure did not decode.
     pub undecodable: u64,
+}
+/// A valid invocation marker.
+struct Marker {
+    place: Place,
+    artifact: u64,
+    thread: u64,
+    time: u64,
+    /// The marker names no parent event.
+    root: bool,
+    payload: [u8; 128],
+}
+/// A dispatch record whose own fields are valid. Whether it is accepted rests
+/// on its marker, adapter and snapshot, so each is kept, without its envelope.
+struct Dispatch {
+    place: Place,
+    event: Identity,
+    parent: u64,
+    thread: u64,
+    time: u64,
+    payload: [u8; 128],
+}
+#[derive(Default)]
+struct Named {
+    /// Records of the artifact that are invalid by themselves.
+    malformed: u64,
+    dispatches: Vec<Dispatch>,
+}
+/// Every guest record of the store: markers by identity, dispatches by the
+/// module they name.
+#[derive(Default)]
+pub(crate) struct Stream {
+    markers: HashMap<Identity, Marker>,
+    modules: HashMap<u64, Named>,
+    /// Every dispatch record's identity, for the windows between two of them.
+    pub(super) identities: IdSet,
+}
+impl Stream {
+    pub(crate) fn fold(&mut self, event: &Value, identity: Identity) {
+        if event["type"] == "wasm_guest_invocation" {
+            if let Some(marker) = marker(event) {
+                self.markers.insert(identity, marker);
+            }
+            return;
+        }
+        self.identities.insert(identity);
+        let Some(artifact) = id(&event["artifact_id"]) else {
+            return;
+        };
+        let named = self.modules.entry(artifact).or_default();
+        match dispatch(event, identity) {
+            Some(dispatch) => named.dispatches.push(dispatch),
+            None => named.malformed += 1,
+        }
+    }
+    /// The thread of an invocation marker.
+    pub(super) fn thread(&self, marker: Identity) -> Option<u64> {
+        self.markers.get(&marker).map(|marker| marker.thread)
+    }
+    /// The renderer sequence number of the parent dispatch that a version 2
+    /// invocation marker names exactly; `None` when it names no exact dispatch.
+    pub(super) fn exact_parent_dispatch(&self, marker: Identity) -> Option<u64> {
+        Some(le64(&self.markers.get(&marker)?.payload, 72)).filter(|seq| *seq != 0)
+    }
+}
+fn marker(event: &Value) -> Option<Marker> {
+    Some(Marker {
+        payload: invocation_payload(event)?.try_into().ok()?,
+        place: place(event)?,
+        artifact: id(&event["artifact_id"])?,
+        thread: event["thread_id"].as_u64()?,
+        time: id(&event["monotonic_time_ns"])?,
+        root: event["parent_event_id"] == "0",
+    })
+}
+fn dispatch(event: &Value, identity: Identity) -> Option<Dispatch> {
+    let p = payload(event, "wasm_guest_dispatch", &[1])?;
+    let length = le32(&p, 72);
+    if le64(&p, 24) == 0
+        || le64(&p, 32) == 0
+        || u64::from(le32(&p, 20)) >= SAMPLE_LIMIT_MAX
+        || length == 0
+        || length as usize > MAX_SNAPSHOT_BYTES
+        || le64(&p, 64).checked_add(length as u64).is_none()
+    {
+        return None;
+    }
+    Some(Dispatch {
+        place: place(event)?,
+        event: identity,
+        parent: id(&event["parent_event_id"])?,
+        thread: event["thread_id"].as_u64()?,
+        time: id(&event["monotonic_time_ns"])?,
+        payload: p.try_into().ok()?,
+    })
 }
 /// Per-workspace caches. Adapter recipes are keyed by adapter artifact id and
 /// hold only checks that do not depend on the sampled event.
@@ -103,21 +203,14 @@ fn invocation_payload(marker: &Value) -> Option<Vec<u8>> {
 fn site_index(m: &[u8]) -> usize {
     le32(m, 80) as usize
 }
-/// The renderer sequence number of the parent dispatch that a version 2
-/// invocation marker names exactly; `None` when it names no exact dispatch.
-pub(super) fn exact_parent_dispatch(marker: &Value) -> Option<u64> {
-    Some(le64(&invocation_payload(marker)?, 72)).filter(|seq| *seq != 0)
-}
-fn child<'a>(artifacts: &'a [Value], id: u64, module: &Value, kind: &str) -> Option<&'a Value> {
-    if id == 0 {
-        return None;
-    }
-    let mut found = artifacts
-        .iter()
-        .filter(|a| decimal(&a["artifact_id"]) == Some(id));
-    let a = found.next()?;
-    (found.next().is_none()
-        && a["kind"] == kind
+fn child<'a>(
+    artifacts: &'a SnapshotArtifacts,
+    id: u64,
+    module: &Value,
+    kind: &str,
+) -> Option<&'a Value> {
+    let a = artifacts.only(id).filter(|_| id != 0)?;
+    (a["kind"] == kind
         && a["parent_artifact_id"] == module["artifact_id"]
         && scope(a, module)
         && a["capture_origin"] == "native_wasm_guest"
@@ -275,67 +368,58 @@ fn resolve(
     root: &Path,
     module: &Value,
     wasm: &mut Module<'_>,
-    artifacts: &[Value],
-    event: &Value,
-    invocations: &BTreeMap<(String, u32, String), &Value>,
+    artifacts: &SnapshotArtifacts,
+    event: &Dispatch,
+    markers: &HashMap<Identity, Marker>,
     facts: &mut ModuleFacts,
 ) -> Option<Value> {
-    let p = payload(event, "wasm_guest_dispatch", &[1])?;
-    if !scope(event, module) || event["artifact_id"] != module["artifact_id"] {
+    let p = &event.payload;
+    if Some(event.place) != place(module) {
         return None;
     }
-    let function = le32(&p, 4);
-    let site = le32(&p, 8);
-    let selector = le32(&p, 12);
-    let count = le32(&p, 16);
-    let index = le32(&p, 20);
-    let instance = le64(&p, 24);
-    let invocation = le64(&p, 32);
-    let pc = le64(&p, 40);
-    let raw = le64(&p, 48);
-    let bytecode_id = le64(&p, 56);
-    let base = le64(&p, 64);
-    let length = le32(&p, 72);
-    let local = le32(&p, 76);
-    let adjustment = le64(&p, 80) as i64;
-    let memory = le32(&p, 88);
-    let opcode = le32(&p, 92);
+    let function = le32(p, 4);
+    let site = le32(p, 8);
+    let selector = le32(p, 12);
+    let count = le32(p, 16);
+    let index = le32(p, 20);
+    let instance = le64(p, 24);
+    let invocation = le64(p, 32);
+    let pc = le64(p, 40);
+    let raw = le64(p, 48);
+    let bytecode_id = le64(p, 56);
+    let base = le64(p, 64);
+    let length = le32(p, 72);
+    let local = le32(p, 76);
+    let adjustment = le64(p, 80) as i64;
+    let memory = le32(p, 88);
+    let opcode = le32(p, 92);
     let recipe_sha = hex::encode(&p[96..]);
-    if instance == 0
-        || invocation == 0
-        || u64::from(index) >= SAMPLE_LIMIT_MAX
-        || length == 0
-        || length as usize > MAX_SNAPSHOT_BYTES
-        || base.checked_add(length as u64).is_none()
-    {
-        return None;
-    }
-    let mut key = super::event_identity(event)?;
-    key.2 = event["parent_event_id"].as_str()?.to_owned();
-    let marker = *invocations.get(&key)?;
-    let m = invocation_payload(marker)?;
-    if !scope(marker, event)
-        || marker["artifact_id"] != module["artifact_id"]
-        || marker["thread_id"] != event["thread_id"]
-        || marker["parent_event_id"] != "0"
-        || le32(&m, 4) != function
-        || le64(&m, 8) != instance
-        || le64(&m, 16) != invocation
-        || le64(&m, 64) == invocation
+    let (session, process, sequence) = event.event;
+    let marker_event = (session, process, event.parent);
+    let marker = markers.get(&marker_event)?;
+    let m = &marker.payload;
+    if marker.place != event.place
+        || Some(marker.artifact) != id(&module["artifact_id"])
+        || marker.thread != event.thread
+        || !marker.root
+        || le32(m, 4) != function
+        || le64(m, 8) != instance
+        || le64(m, 16) != invocation
+        || le64(m, 64) == invocation
         || m[32..64] != p[96..]
-        || decimal(&marker["sequence_number"])? >= decimal(&event["sequence_number"])?
-        || decimal(&marker["monotonic_time_ns"])? > decimal(&event["monotonic_time_ns"])?
+        || event.parent >= sequence
+        || marker.time > event.time
     {
         return None;
     }
-    let adapter = child(artifacts, le64(&m, 24), module, "wasm_guest_adapter")?;
+    let adapter = child(artifacts, le64(m, 24), module, "wasm_guest_adapter")?;
     if adapter["sha256"] != recipe_sha {
         return None;
     }
     let recipe = adapter_recipe(root, adapter, module, wasm, &mut facts.adapters)?;
     // The marker names this activation's configured site; the dispatch must be
     // at exactly that site.
-    let site_recipe = &recipe["sites"][site_index(&m)];
+    let site_recipe = &recipe["sites"][site_index(m)];
     if uint(&site_recipe["function_index"]) != Some(function)
         || uint(&site_recipe["dispatch_module_offset"]) != Some(site)
     {
@@ -344,22 +428,21 @@ fn resolve(
     // A cached adapter belongs to the first retained invocation that created it,
     // not whichever activation happens to use its bytes later. That activation
     // may be at any site of the recipe.
-    let mut creator_key = super::event_identity(marker)?;
-    creator_key.2 = adapter["creator_event_id"].as_str()?.to_owned();
-    let creator = *invocations.get(&creator_key)?;
-    let creator_payload = invocation_payload(creator)?;
-    if !scope(creator, marker)
-        || creator["artifact_id"] != module["artifact_id"]
-        || creator["parent_event_id"] != "0"
-        || uint(&recipe["sites"][site_index(&creator_payload)]["function_index"])
-            != Some(le32(&creator_payload, 4))
-        || le64(&creator_payload, 8) == 0
-        || le64(&creator_payload, 16) == 0
-        || le64(&creator_payload, 64) == le64(&creator_payload, 16)
-        || le64(&creator_payload, 24) != le64(&m, 24)
+    let creator_event = id(&adapter["creator_event_id"])?;
+    let creator = markers.get(&(session, process, creator_event))?;
+    let creator_payload = &creator.payload;
+    if creator.place != marker.place
+        || creator.artifact != marker.artifact
+        || !creator.root
+        || uint(&recipe["sites"][site_index(creator_payload)]["function_index"])
+            != Some(le32(creator_payload, 4))
+        || le64(creator_payload, 8) == 0
+        || le64(creator_payload, 16) == 0
+        || le64(creator_payload, 64) == le64(creator_payload, 16)
+        || le64(creator_payload, 24) != le64(m, 24)
         || creator_payload[32..64] != m[32..64]
-        || decimal(&creator["sequence_number"])? > decimal(&marker["sequence_number"])?
-        || decimal(&creator["monotonic_time_ns"])? > decimal(&marker["monotonic_time_ns"])?
+        || creator_event > event.parent
+        || creator.time > marker.time
     {
         return None;
     }
@@ -426,8 +509,7 @@ fn resolve(
         return None;
     }
     let snapshot = child(artifacts, bytecode_id, module, "bytecode_buffer")?;
-    if snapshot["byte_size"] != length as u64
-        || snapshot["creator_event_id"] != event["sequence_number"]
+    if snapshot["byte_size"] != length as u64 || id(&snapshot["creator_event_id"]) != Some(sequence)
     {
         return None;
     }
@@ -474,10 +556,10 @@ fn resolve(
     if interpretation == "verified-dataflow" && selector != opcode {
         return None;
     }
-    let mut row = json!({"event":super::event_reference(event),"monotonic_time_ns":event["monotonic_time_ns"],"invocation_event":super::event_reference(marker),"invocation_id":invocation.to_string(),"instance_id":instance.to_string(),"parent_invocation_id":le64(&m,64).to_string(),"function_index":function,"module_byte_offset":site,"selector":selector,"table_count":count,"selected_arm":selector.min(count),"is_default":selector>=count,"sample_index":index,"instruction_pointer":pc,"instruction_pointer_units":"byte-offset","raw_pc_bits":raw.to_string(),"pc_local_index":local,"pc_adjustment":adjustment.to_string(),"pc_value_type":pc_recipe["value_type"],"pc_subtract_memory_base":pc_recipe["subtract_memory_base"],"memory_index":memory,"memory_base":base.to_string(),"memory_length":length,"opcode":opcode,"opcode_width":width,"opcode_endian":op_recipe["endian"],"adapter_artifact_id":adapter["artifact_id"],"adapter_sha256":recipe_sha,"bytecode_artifact_id":snapshot["artifact_id"],"bytecode_sha256":snapshot["sha256"],"interpretation":interpretation,"host_import_call_offsets":import_sites});
+    let mut row = json!({"event":reference(event.event),"monotonic_time_ns":event.time.to_string(),"invocation_event":reference(marker_event),"invocation_id":invocation.to_string(),"instance_id":instance.to_string(),"parent_invocation_id":le64(m,64).to_string(),"function_index":function,"module_byte_offset":site,"selector":selector,"table_count":count,"selected_arm":selector.min(count),"is_default":selector>=count,"sample_index":index,"instruction_pointer":pc,"instruction_pointer_units":"byte-offset","raw_pc_bits":raw.to_string(),"pc_local_index":local,"pc_adjustment":adjustment.to_string(),"pc_value_type":pc_recipe["value_type"],"pc_subtract_memory_base":pc_recipe["subtract_memory_base"],"memory_index":memory,"memory_base":base.to_string(),"memory_length":length,"opcode":opcode,"opcode_width":width,"opcode_endian":op_recipe["endian"],"adapter_artifact_id":adapter["artifact_id"],"adapter_sha256":recipe_sha,"bytecode_artifact_id":snapshot["artifact_id"],"bytecode_sha256":snapshot["sha256"],"interpretation":interpretation,"host_import_call_offsets":import_sites});
     // The JavaScript invocation the guest activation began in (marker v4).
     if m[0] >= 4 {
-        let (state, id) = crate::js_invocation::wasm_context(&m, 4, 84)?;
+        let (state, id) = crate::js_invocation::wasm_context(m, 4, 84)?;
         if let Some(context) = crate::js_invocation::context_row(state, id) {
             row["js_invocation"] = context;
         }
@@ -488,44 +570,40 @@ pub(super) fn collect(
     root: &Path,
     module: &Value,
     bytes: &[u8],
-    mut wasm: Option<&mut Module<'_>>,
-    artifacts: &[Value],
-    events: &[Value],
+    wasm: Option<&mut Module<'_>>,
+    artifacts: &SnapshotArtifacts,
+    stream: &Stream,
 ) -> Samples {
     let mut result = Samples::default();
     if module["kind"] != "wasm" {
         return result;
     }
+    let Some(named) = id(&module["artifact_id"]).and_then(|id| stream.modules.get(&id)) else {
+        return result;
+    };
+    // Without a module no record can be checked against its exact site.
+    let Some(wasm) = wasm else {
+        result.undecodable = named.malformed + named.dispatches.len() as u64;
+        return result;
+    };
+    result.invalid = named.malformed;
     let mut facts = ModuleFacts {
-        binding: None,
+        // The QuickJS binding walk runs only when guest samples exist.
+        binding: if named.dispatches.is_empty() {
+            None
+        } else {
+            crate::native_guest_binding::verify(bytes)
+        },
         adapters: BTreeMap::new(),
     };
-    let mut binding_checked = false;
-    let invocations = events
-        .iter()
-        .filter(|e| e["type"] == "wasm_guest_invocation")
-        .filter_map(|e| super::event_identity(e).map(|id| (id, e)))
-        .collect();
-    for event in events
-        .iter()
-        .filter(|e| e["type"] == "wasm_guest_dispatch" && e["artifact_id"] == module["artifact_id"])
-    {
-        let Some(wasm) = wasm.as_deref_mut() else {
-            result.undecodable += 1;
-            continue;
-        };
-        // The QuickJS binding walk runs only when guest samples exist.
-        if !binding_checked {
-            facts.binding = crate::native_guest_binding::verify(bytes);
-            binding_checked = true;
-        }
+    for event in &named.dispatches {
         if let Some(row) = resolve(
             root,
             module,
             wasm,
             artifacts,
             event,
-            &invocations,
+            &stream.markers,
             &mut facts,
         ) {
             result.count += 1;
@@ -540,23 +618,29 @@ pub(super) fn collect(
 }
 impl Samples {
     pub fn attach(&self, handlers: &mut [Value]) {
+        // Rows by dispatch offset and selector, none for the default arm.
+        let mut counts = HashMap::<(u64, Option<u64>), u64>::new();
+        for row in &self.rows {
+            let Some(offset) = row["module_byte_offset"].as_u64() else {
+                continue;
+            };
+            let arm = row["selector"]
+                .as_u64()
+                .filter(|_| row["is_default"] != true);
+            *counts.entry((offset, arm)).or_default() += 1;
+        }
         for handler in handlers {
-            let count = self
-                .rows
-                .iter()
-                .filter(|r| {
-                    r["module_byte_offset"] == handler["source"]["byte_offset"]
-                        && if r["is_default"] == true {
-                            handler["opcode"].is_null()
-                                && handler["label"].as_str().is_some_and(|s| {
-                                    s.starts_with("br_table ") && s.ends_with("default")
-                                })
-                        } else {
-                            handler["opcode"] == r["selector"]
-                        }
-                })
-                .count();
-            if count > 0 {
+            let Some(offset) = handler["source"]["byte_offset"].as_u64() else {
+                continue;
+            };
+            let default = handler["opcode"].is_null()
+                && handler["label"].as_str().is_some_and(|label| {
+                    label.starts_with("br_table ") && label.ends_with("default")
+                });
+            let arm = handler["opcode"].as_u64();
+            if (default || arm.is_some())
+                && let Some(count) = counts.get(&(offset, arm))
+            {
                 handler["native_guest_sample_count"] = json!(count);
                 handler["state"] = json!("observed");
             }

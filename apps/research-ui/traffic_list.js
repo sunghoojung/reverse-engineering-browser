@@ -61,6 +61,11 @@
         if (indexed.watch && (!request.watch || request.watch.ruleRead === false)) request.watch = indexed.watch;
         if (indexed.memoryCacheSourceRow) request.memoryCacheSourceRow = indexed.memoryCacheSourceRow;
         if (indexed.responseBodyIndex) request.responseBodyIndex = indexed.responseBodyIndex;
+        // A window row without its response_started cannot tell that a
+        // stopped request's zero lengths say nothing (requestSizes).
+        if ((indexed.failed || indexed.interrupted) && indexed.transferSize === null) {
+          Object.assign(request, {transferSize: null, resourceSize: indexed.resourceSize});
+        }
         // Tab sets and links have no request ID, so a store read lacks them;
         // window rows link their own from the window's tab records.
         if (request.tabsFromIndex) {
@@ -249,7 +254,7 @@
         if (chips.length > 1) {
           more.hidden = false;
           more.style.width = '';
-          more.replaceChildren(new Option(`+${chips.length - 1} tabs`, ''));
+          more.replaceChildren(new Option(`+${countText(chips.length - 1, 'tab')}`, ''));
           menuWidth = more.getBoundingClientRect().width;
         }
         // The strip at its narrowest: the selected tab whole and, beside other
@@ -419,20 +424,32 @@
           .finally(renderTrafficNotKept);
       }
 
+      // How many matching requests each total leaves out, or '' for none.
+      function trafficUnknownSizes(sizes) {
+        const transfer = sizes?.transferred_unknown ?? 0, resource = sizes?.resources_unknown ?? 0;
+        const named = (count, kind) => `${count.toLocaleString('en-US')}\u00a0${kind}`;
+        if (!transfer && !resource) return '';
+        const counts = transfer === resource ? named(transfer, 'size')
+          : [transfer && named(transfer, 'transfer'), resource && named(resource, 'resource')].filter(Boolean).join(' and ') + ' size';
+        return `${counts}${Math.max(transfer, resource) === 1 ? '' : 's'} unknown`;
+      }
+
       // A null visible count is a query the request index has not answered yet.
       // `totals`: the index's matching sizes, hidden browser-internal rows and rows without a tab.
       function renderTrafficWindowStatus(visibleCount, totalCount, outside, note = '', totals = null) {
         const bytes = value => trafficBytesLabel(value).replace(' ', '\u00a0');
-        // A count is [text, true]: it stays on one line. Other items may wrap.
+        // A count is [text, true]: it stays on one line. Other items may wrap, and one may have a tooltip.
         const items = [];
         // A null total is a session nothing has been read from yet: no counts, the note leads.
         if (totalCount !== null) {
-          items.push([`${visibleCount === null ? '' : `${visibleCount.toLocaleString('en-US')} / `}${totalCount.toLocaleString('en-US')} requests`, true]);
+          items.push([`${visibleCount === null ? '' : `${visibleCount.toLocaleString('en-US')} / `}${countText(totalCount, 'request')}`, true]);
           if (totals?.sizes) items.push([`${bytes(totals.sizes.transferred)} transferred`, true], [`${bytes(totals.sizes.resources)} resources`, true]);
           if (totals?.hiddenInternal) items.push([`${totals.hiddenInternal.toLocaleString('en-US')}\u00a0browser-internal hidden`, true]);
         }
+        const unknown = trafficUnknownSizes(totals?.sizes);
+        if (totalCount !== null && unknown) items.push([unknown, false, 'Left out of the totals: still open, or ended before the browser recorded a size.']);
         // An item's leading number stays on the line of the word it counts.
-        for (const item of globalThis.RebNetworkScope?.captureExclusionItems(state.captureExclusions) ?? []) items.push([item.replace(' ', '\u00a0'), false]);
+        for (const [text, why] of globalThis.RebNetworkScope?.captureExclusionItems(state.captureExclusions) ?? []) items.push([text.replace(' ', '\u00a0'), false, why]);
         if (outside) items.push(['Selection outside filter', false]);
         if (note) items.push([note, false]);
         if (totalCount === null && items.length) items[0][0] = items[0][0].replace(/^./, letter => letter.toUpperCase());
@@ -445,9 +462,10 @@
         const status = document.querySelector('#request-window-status');
         if (status.textContent !== items.map(([text]) => text).join(' · ')) {
           const lastCount = items.findLastIndex(([, count]) => count);
-          status.replaceChildren(...items.map(([text, count], index) => {
+          status.replaceChildren(...items.map(([text, count, title], index) => {
             const span = document.createElement('span');
             if (count) span.className = 'request-window-count';
+            if (title) span.title = title;
             const label = document.createElement('span');
             label.textContent = text;
             span.append(label);

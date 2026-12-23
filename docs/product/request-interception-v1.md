@@ -1,5 +1,9 @@
 # Request Interception v1
 
+> **Retired.** Request Interception was removed with authored CDP execution in
+> `2a52287`. No Origin Trace tool edits, blocks or replaces a request.
+> This page is kept as a historical record.
+
 Request Interception provides controlled network mutation without changing the
 authorized baseline page. A researcher creates a disposable experiment,
 configures one bounded rule, sends an explicit credential-free request, reviews

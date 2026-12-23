@@ -9,11 +9,12 @@ use sha2::{Digest, Sha256};
 /// A stream that has its `stream_begin` and `stream_end` and nothing else, in
 /// the one chunk the contract's container holds, with its manifest.
 pub(crate) fn write_recording(server: &Server) {
-    write_recording_of(server, 1, 3);
+    write_recording_of(server, "recording", 1, 3);
 }
 
-/// The same, with the version and the coverage its `stream_begin` names.
-fn write_recording_of(server: &Server, version: u64, coverage: u64) {
+/// The same in another folder, with the version and the coverage its
+/// `stream_begin` names.
+fn write_recording_of(server: &Server, folder: &str, version: u64, coverage: u64) {
     let header =
         |kind: u64, count: u64, payload: u64| 1u64 << 63 | kind << 56 | count << 48 | payload;
     let words = [
@@ -36,7 +37,7 @@ fn write_recording_of(server: &Server, version: u64, coverage: u64) {
     chunk.resize(64, 0);
     let body: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     chunk.extend_from_slice(&body);
-    server.file("recording/streams/1/0.rebr", &chunk);
+    server.file(&format!("{folder}/streams/1/0.rebr"), &chunk);
     let manifest = json!({
         "schema": "reb-recording-manifest-v1", "session_id": "42", "closed": true,
         "incomplete": [],
@@ -46,14 +47,21 @@ fn write_recording_of(server: &Server, version: u64, coverage: u64) {
             "chunks": [{"words": words.len(), "sha256": hex::encode(Sha256::digest(&body))}],
         }],
     });
-    server.file("recording/manifest.json", manifest.to_string().as_bytes());
+    server.file(
+        &format!("{folder}/manifest.json"),
+        manifest.to_string().as_bytes(),
+    );
 }
 
 /// The listing, read again until the background worker has indexed the stream
 /// far enough for a verdict: a request never waits for the index.
 pub(crate) async fn whole_listing(server: &Server) -> Value {
+    whole_listing_at(server, "/api/recording/streams").await
+}
+
+async fn whole_listing_at(server: &Server, path: &str) -> Value {
     for _ in 0..400 {
-        let response = server.get("/api/recording/streams").await;
+        let response = server.get(path).await;
         let bytes = assert_contract_response(response, "get", "/api/recording/streams", 200).await;
         let answer: Value = serde_json::from_slice(&bytes).unwrap();
         if answer["streams"][0]["verdict"]["verdict"] != "pending" {
@@ -138,7 +146,7 @@ async fn a_whole_stream_is_listed_with_its_verdict_and_unknown_streams_are_not_f
 #[tokio::test]
 async fn a_light_stream_is_inputs_complete_and_every_read_of_its_steps_is_refused() {
     let server = Server::start().await;
-    write_recording_of(&server, 2, 4);
+    write_recording_of(&server, "recording", 2, 4);
     let answer = whole_listing(&server).await;
     let stream = &answer["streams"][0]["verdict"];
     assert_eq!(stream["verdict"], "inputs_complete", "{stream:#}");
@@ -166,6 +174,48 @@ async fn a_light_stream_is_inputs_complete_and_every_read_of_its_steps_is_refuse
             "{route}: {text}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_replay_of_a_light_stream_is_read_when_it_is_named_and_the_answer_says_so() {
+    let server = Server::start().await;
+    write_recording_of(&server, "recording", 2, 4);
+    write_recording_of(&server, "recording-replays/1/recording", 1, 3);
+    server.file(
+        "recording-replays/1/run.json",
+        json!({
+            "schema": "reb-recording-replay-run-v1", "derived": true,
+            "verdict": "matched", "stream": 1, "word": 7,
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    let mark = json!({
+        "number": 1, "derived": true, "verdict": "matched",
+        "recorded_stream": 1, "agreed_to_word": 7,
+    });
+    let answer = whole_listing(&server).await;
+    let records = |answer: &Value| answer["streams"][0]["verdict"]["records"].clone();
+    assert_eq!(records(&answer), "inputs_only", "{answer:#}");
+    assert_eq!(answer["replays"], json!([mark]));
+    assert!(answer.get("replay").is_none(), "{answer:#}");
+
+    let get = async |path: &str, route: &str, status: u16| -> Value {
+        let response = server.get(path).await;
+        let bytes = assert_contract_response(response, "get", route, status).await;
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    let streams = "/api/recording/streams";
+    let replayed = whole_listing_at(&server, "/api/recording/streams?replay=1").await;
+    assert_eq!(replayed["replay"], mark, "{replayed:#}");
+    assert_eq!(records(&replayed), "steps_and_inputs", "{replayed:#}");
+    let steps = "/api/recording/steps";
+    get("/api/recording/steps?stream=1", steps, 409).await;
+    let replayed = get("/api/recording/steps?stream=1&replay=1", steps, 200).await;
+    assert_eq!(replayed["replay"], mark, "{replayed:#}");
+    get("/api/recording/streams?replay=2", streams, 404).await;
+    get("/api/recording/steps?stream=1&replay=2", steps, 404).await;
+    get("/api/recording/streams?replay=one", streams, 400).await;
 }
 
 /// A backend of a complete recording whose session folder holds a recording
@@ -243,7 +293,7 @@ async fn capture_clear_removes_the_recording_and_its_index() {
         .unwrap();
     assert_eq!(
         listed,
-        json!({"schema":"recording-streams-v1","recorded":false,"streams":[]})
+        json!({"schema":"recording-streams-v1","recorded":false,"streams":[],"replays":[]})
     );
     // No later read brings the index back.
     assert!(!index.exists());

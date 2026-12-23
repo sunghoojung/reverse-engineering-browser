@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {runInNewContext} from 'node:vm';
 import {readResearchUiApp} from './research-ui-app.mjs';
+import {countTextSource} from './count-text-source.mjs';
 
 // Just enough DOM for the palette and Search all files: a tree with text,
 // attributes, focus, bubbling events and modal dialogs. Text is never parsed
@@ -91,7 +92,7 @@ function loadPalette(source) {
   const trigger = create('button', 'command-palette-open');
   const errors = [];
   const context = {document, console: {error: (...values) => errors.push(values)}};
-  runInNewContext(source, context);
+  runInNewContext(countTextSource + source, context);
   return {palette: context.RebCommandPalette, document, fire, opener, field, editor, otherDialog, dialog, input, list, status, trigger, errors};
 }
 
@@ -288,14 +289,16 @@ async function checkPaletteProviders(root) {
     URL,
     document: {documentElement: {dataset: {}}, querySelector: selector => selector === '.screen:not([hidden])' ? {id: `screen-${screen}`} : controls[selector] ?? null,
       querySelectorAll: selector => { assert.equal(selector, '.primary-nav .nav-button[data-screen]'); return nav; }},
-    state: {requests: [], vmFindings: []},
+    state: {requests: [], vmFindings: [], vmAnalysisReading: null},
     elements: {vmList: {querySelectorAll: selector => { assert.equal(selector, '.vm-row'); return vmRows; }},
       requestRows: {querySelectorAll: selector => { assert.equal(selector, '.request-row'); return requestRows; }},
       requestFilter: {focus() { calls.push(['focus', 'request-filter']); }}},
     RebCommandPalette: {mount: options => { mounted = options; return {open() {}}; }},
     integerText: (value, field) => String(value[field]),
+    openWorkspaceByKeyboard: entry => calls.push(['openWorkspaceByKeyboard', entry.id]),
     showScreen: name => { calls.push(['showScreen', name]); screen = name; },
     selectRequest: id => { calls.push(['selectRequest', id]); context.state.selectedRequestId = id; },
+    revealTrafficRow: id => calls.push(['reveal', id]),
     selectArtifact: id => calls.push(['selectArtifact', id]),
     requestAnimationFrame: callback => calls.push(['frame', callback]),
     capturedSources: () => [{artifact_id: '300', session_id: '1', sha256: 'a'.repeat(64), byte_size: 396, kind: 'javascript', url: 'https://checkout.acme.test/assets/cart.js', mime_type: 'text/javascript'},
@@ -306,7 +309,7 @@ async function checkPaletteProviders(root) {
     sourceHexArtifact: source => source.kind === 'wasm',
     openSourceSearch: query => calls.push(['openSourceSearch', query])
   };
-  runInNewContext(`${traffic}\n${requestRoot}\n${navigation}\n${block}\n;investigationNavigation = {record: () => calls.push(['record'])};`, context);
+  runInNewContext(`${countTextSource}\n${traffic}\n${requestRoot}\n${navigation}\n${block}\n;investigationNavigation = {record: () => calls.push(['record'])};`, context);
   context.calls = calls;
   context.openInvestigation = link => { calls.push(['openInvestigation', link]); return true; };
   context.investigationNotice = (message, status) => calls.push(['notice', status, message]);
@@ -321,7 +324,7 @@ async function checkPaletteProviders(root) {
   const spaces = provider('workspaces').search('');
   assert.deepEqual(plain(spaces.map(value => value.title)), ['Traffic', 'Sources', 'VM']);
   assert.equal(spaces[1].detail, 'Workspace · ⌘ / Ctrl + 2');
-  calls.length = 0; spaces[1].run(); assert.deepEqual(calls, [['click', 'nav-sources'], ['focus', 'nav-sources']]);
+  calls.length = 0; spaces[1].run(); assert.deepEqual(calls, [['openWorkspaceByKeyboard', 'nav-sources']], 'A chosen workspace takes the keyboard, as its shortcut does');
   let actions = provider('actions').search('');
   assert.deepEqual(plain(actions.map(value => value.title)), ['Open Console', 'Open investigation notebook', 'Switch to light theme', 'Collapse sidebar']);
   context.document.documentElement.dataset.theme = 'light'; controls['#native-console-toggle'].attributes['aria-pressed'] = 'true';
@@ -346,11 +349,12 @@ async function checkPaletteProviders(root) {
   assert.deepEqual(plain(calls), [['openInvestigation', {kind: 'request', identity: {type: 'captured-request', session: '11', process: '17', sequence: '9', request: '91'}}]]);
   const frame = () => { const index = calls.findIndex(call => call[0] === 'frame'); assert(index >= 0, 'Focus waits for the next frame'); calls.splice(index, 1)[0][1](); };
   calls.length = 0; rows[1].run(); frame();
-  assert.deepEqual(plain(calls), [['showScreen', 'traffic'], ['selectRequest', 'demo-1'], ['focus', 'request-filter']], 'A row outside the window leaves focus on the filter, as Traffic does');
+  assert.deepEqual(plain(calls), [['showScreen', 'traffic'], ['selectRequest', 'demo-1'], ['reveal', 'demo-1'], ['focus', 'request-filter']],
+    'The list scrolls to the row; one the filter hides leaves focus on the filter, as Traffic does');
   requestRows.push({dataset: {requestId: 'demo-1'}, focus() { calls.push(['row focus', 'demo-1']); }});
   screen = 'traffic'; controls['#console-experiment-traffic'].hidden = false;
   calls.length = 0; rows[1].run(); frame();
-  assert.deepEqual(plain(calls), [['record'], ['showScreen', 'traffic'], ['click', 'console-traffic-back'], ['selectRequest', 'demo-1'], ['row focus', 'demo-1']],
+  assert.deepEqual(plain(calls), [['record'], ['showScreen', 'traffic'], ['click', 'console-traffic-back'], ['selectRequest', 'demo-1'], ['reveal', 'demo-1'], ['row focus', 'demo-1']],
     'Within Traffic the previous selection becomes a Back stop; a Console activity view gives way through its own Back button; the row takes focus');
   screen = 'vm';
   context.state.requests = [live, demo, {...demo}];
@@ -368,7 +372,26 @@ async function checkPaletteProviders(root) {
   // keep focus there after the workspace's own focus pass.
   context.state.vmFindings = [{findingId: '7', investigationId: '3', label: 'Dispatch loop', kind: 'dispatch_loop', hostRuntime: 'javascript', confidence: 'observed'},
     {findingId: 'analysis:abc:artifact:302', investigationId: '4', analysis: true, kind: 'x', hostRuntime: 'javascript', confidence: 'inferred'}];
-  const found = provider('vm-findings').search('dispatch');
+  // The first text typed in an open palette reads the analysis, and the
+  // results are drawn again once it is there. Closing it lets the next one ask.
+  const findingsProvider = provider('vm-findings');
+  let analysisRead = null, drawn = 0;
+  context.followVmAnalysis = now => { calls.push(['followVmAnalysis', now]); return new Promise(resolve => { analysisRead = resolve; context.state.vmAnalysisReading = {}; }); };
+  const typed = text => plain(findingsProvider.search(text, {changed: () => { drawn += 1; }}));
+  calls.length = 0;
+  assert.equal(typed('d').searching, true, 'A read in flight is a search still running');
+  typed('di'); typed('dis');
+  assert.deepEqual(calls, [['followVmAnalysis', true]], 'One read per opened palette, not one per key');
+  context.state.vmAnalysisReading = null; analysisRead(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(drawn, 1);
+  findingsProvider.stop(); typed('dispatch');
+  assert.equal(calls.length, 2);
+  context.state.vmAnalysisReading = null; findingsProvider.stop(); analysisRead(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(drawn, 1, 'A closed palette is not drawn again');
+  context.followVmAnalysis = () => null;
+  const answered = findingsProvider.search('dispatch', {changed() {}});
+  assert.equal(answered.searching, false);
+  const found = answered.items;
   assert.deepEqual(plain(found.map(value => value.title)), ['Dispatch loop', 'VM patterns in source']);
   assert.equal(found[1].detail, 'Code analysis · finding analysis:abc:artifact:302 · investigation 4 · javascript · inferred');
   vmRows.push({dataset: {findingId: '7'}, click() { calls.push(['row click', '7']); }, focus() { calls.push(['row focus', '7']); }});
@@ -448,7 +471,7 @@ async function checkPaletteRequestIndex(root) {
   };
   // traffic_view.js holds the type labels; the index module and the filter grammar are the ones Traffic uses.
   const sources = (await Promise.all(['traffic_view.js', 'traffic_view_rows.js', 'traffic_view_coverage.js', 'traffic_filter.js', 'traffic_index.js', 'investigation_navigation.js'].map(read))).join('\n');
-  runInNewContext(`${sources}\n${requestRoot}\n${block}\n;investigationNavigation = {record: () => {}};`, context);
+  runInNewContext(`${countTextSource}\n${sources}\n${requestRoot}\n${block}\n;investigationNavigation = {record: () => {}};`, context);
   context.openInvestigation = link => {calls.push(['openInvestigation', link.identity.sequence]); return true;};
   const provider = mounted.providers.find(value => value.id === 'requests');
   const newest = [request('new-1', 'GET', 'https://api.example.test/beacon?n=1', '901'), request('new-2', 'GET', 'https://api.example.test/other', '902')];

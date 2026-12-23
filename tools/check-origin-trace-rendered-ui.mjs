@@ -261,7 +261,7 @@ fetch("/getcaptcha");
   await chmod(failureBinary, 0o644);
   const failure = await fetch(`${failureURL}/api/analysis/vm`);
   assert.equal(failure.status, 503);
-  assert.match((await failure.json()).error, /analysis-worker-failed: spawn \(1 omitted artifacts\)/);
+  assert.match((await failure.json()).error, /analysis-worker-failed: spawn \(1 omitted artifact\)/);
 
   let flowURL = null;
   if (flowStores !== undefined) {

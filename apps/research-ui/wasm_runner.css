@@ -21,6 +21,8 @@
 .wasm-run-error { margin: 0; color: var(--state-danger); overflow-wrap: anywhere; }
 .wasm-run-error[hidden], .wasm-run-output[hidden] { display: none; }
 .wasm-run-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.wasm-run-stale { margin: 0; color: var(--amber); font-size: 12px; }
+.wasm-run-stale[hidden] { display: none; }
 .wasm-run-output { display: grid; gap: 6px; min-width: 0; padding-top: 10px; border-top: 1px solid var(--line-soft); }
 .wasm-run-outcome { margin: 0; font-weight: 600; }
 /* State colors: returned is ready, a limit is limited, a trap or failure is failed. */

@@ -169,11 +169,12 @@
         return `${name} was not opened: its records could not be read (${reason}).${previous ? ' The inspector still shows the request selected before it.' : ''} It opens when its records can be read.`;
       }
 
-      // A Backend map citation opens its Traffic row, located through the
-      // request index when the loaded page does not hold it.
-      let backendMapRowTicket = 0;
-      async function openBackendMapRow(id) {
-        const ticket = ++backendMapRowTicket;
+      // A request named outside the list (a Backend map citation, a cookie's
+      // "Show request") opens its Traffic row, located through the request
+      // index when the loaded page does not hold it.
+      let trafficRowTicket = 0;
+      async function openTrafficRow(id) {
+        const ticket = ++trafficRowTicket;
         showScreen('traffic');
         if (typeof setConsoleTrafficView === 'function') setConsoleTrafficView(false);
         // The keyboard goes with the citation.
@@ -192,7 +193,7 @@
         };
         // A row chosen while the lookup runs wins over this citation.
         const chosen = state.selectedRequestId, loadingId = state.trafficLoadingId;
-        const superseded = () => ticket !== backendMapRowTicket || state.selectedRequestId !== chosen || state.trafficLoadingId !== loadingId;
+        const superseded = () => ticket !== trafficRowTicket || state.selectedRequestId !== chosen || state.trafficLoadingId !== loadingId;
         try {
           const position = (await ask({offset: '0', locate: id})).located?.[id];
           if (superseded()) return;
@@ -383,6 +384,12 @@
         const initiated = request?.events?.find(event => event.type === 'request_initiated');
         const id = investigationId(initiated?.request_id);
         return id && id !== '0' ? {process: initiated.process_id, request: id} : null;
+      }
+
+      /** The renderer process that made a captured row. The browser's records
+       * name it too, for a row whose request_initiated record was lost. */
+      function rendererProcessOf(request) {
+        return rendererRequestOf(request)?.process ?? request?.events?.find(event => event.initiator_process_id > 0)?.initiator_process_id ?? null;
       }
 
       function requestSignalProfileSelection() {

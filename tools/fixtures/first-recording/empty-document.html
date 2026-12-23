@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>an iframe without an address</title>
+<script src="answer.js"></script>
+<script>
+// Such a frame has a global of its own at once, and no script ever runs in it.
+// Pages take clean functions from one, or only leave it there.
+const frame = document.createElement("iframe");
+frame.style.display = "none";
+document.documentElement.append(frame);
+let fixed = seed;
+for (let i = 0; i < 1000; i += 1) fixed = step(fixed, i);
+answer(fixed, step(fixed, Math.floor(Math.random() * 1000)));
+</script>

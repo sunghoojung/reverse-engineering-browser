@@ -105,8 +105,7 @@ impl Store {
             .ok()
             .and_then(parse_sites_file)
             .ok_or_else(|| {
-                Error::new(
-                    500,
+                Error::storage(
                     "The saved invocation site file is not a valid native-js-invocation-sites-v1 file. Clear the saved sites to start again.",
                 )
             })?;
@@ -160,7 +159,7 @@ impl Store {
             for path in [&self.path, &self.labels] {
                 match std::fs::remove_file(path) {
                     Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                        return Err(error.into());
+                        return Err(durable::refused(path, "removed", error));
                     }
                     _ => {}
                 }
@@ -176,7 +175,8 @@ impl Store {
             std::fs::DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
-                .create(parent)?;
+                .create(parent)
+                .map_err(|error| durable::refused(parent, "written", error))?;
         }
         let labels = json!({
             "sites": saved.iter().map(Saved::label_entry).collect::<Vec<_>>(),

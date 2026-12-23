@@ -1012,6 +1012,27 @@ lines that begin with `REB_LIGHT_WASM_COST`. In the x64 job a module of 32 MiB t
 it 0.44 ms instead of 0.34 ms. The patch needs no Chromium change and applies on
 top of `0043`.
 
+V8 patch `0045` lets `reb-replay` play a light recording. The program feeds the
+inputs, runs with every step recorded, and compares each outside input and the place
+of each call with the recording. What it writes is a complete stream. See
+[a light recording](../../../docs/product/replay-tool-v1.md#a-light-recording). In
+the V8 of a browser it adds one hook to the asynchronous WebAssembly functions,
+behind the pointer that only a replay sets. The tests of `0035` now leave each light
+recording with a complete recording of the same run, for `tools/check-native-replays.py`
+to compare. The patch needs no Chromium change and applies on top of `0044`.
+
+V8 patch `0046` lets `reb-replay` play what
+[pages of real sites](../../../docs/product/replay-tool-v1.md#pages-of-real-sites) do
+and the pages before it did not: several windows in one thread, those of other sites
+among them, `onclick` and the other handlers in attributes, `document.all`, modules
+that `import()` others, the names on a window listed, iterators of browser objects
+and objects of interfaces with no name on the global. In
+the V8 of a browser it changes the recorder of outside inputs in two places, for
+complete and light recordings alike. When a page gets an object of the browser's,
+what the browser put on it before is recorded, such as the `data` of an `ImageData`,
+and so is that an array was frozen, such as `navigator.languages`.
+`test-reb-host-inputs` holds both. The patch needs no Chromium change and applies on top of `0045`.
+
 V8 patch `0039` moves the replaying code of those tests into a library,
 `src/reb-replay/`, and adds the program `reb-replay`, which replays a recording
 folder. In V8 it changes three places a browser runs, each behind one pointer that

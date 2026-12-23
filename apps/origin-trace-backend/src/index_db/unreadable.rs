@@ -2,7 +2,7 @@
 //! the records before and after it are indexed, and what a reader could not
 //! see is named by its byte range, from the table `unreadable` every index has.
 use super::{Position, SqlResult};
-use crate::error::Result;
+use crate::{count_text::plural, error::Result};
 use rusqlite::{Connection, Transaction, params};
 
 /// Ranges an answer names; it counts the rest.
@@ -116,13 +116,12 @@ impl Unreadable {
 
     /// The lines as a sentence about `store`, or None when there are none.
     pub fn sentence(&self, store: &str) -> Option<String> {
-        let lines = match self.lines {
-            0 => return None,
-            1 => "1 line".to_owned(),
-            lines => format!("{lines} lines"),
-        };
+        if self.lines == 0 {
+            return None;
+        }
         Some(format!(
-            "{lines} of {store} cannot be read: {}",
+            "{} of {store} cannot be read: {}",
+            plural(self.lines, "line", "lines"),
             self.places()
         ))
     }

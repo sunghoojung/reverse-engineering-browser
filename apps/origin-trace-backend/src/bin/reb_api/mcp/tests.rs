@@ -6,13 +6,15 @@ use super::content::{Boundary, content_number_name, content_string_name, hidden_
 use super::fields::Field;
 use super::guide::instructions;
 use super::listing::tools;
-use super::paging::{oversized, pin_pages, shrunk_pages};
+use super::paging::{Pages, narrowing};
 use super::results::{
-    Inline, image_policy, project_completed, project_image, project_success_body,
+    image_policy, project_completed, project_document, project_image, project_part,
 };
-use super::session::START_TOOL;
+use super::schema::{client_schema, schema_violation};
+use super::session::{START_TOOL, session_start_tool};
+use super::summary::{CutCall, compact_len, read_part};
 use super::transport::{Frame, decode_request, read_frame};
-use super::{Admission, Connection, dispatch};
+use super::{Admission, CompletedExchange, Connection, dispatch};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::io::Cursor;
@@ -50,24 +52,12 @@ fn withheld(operation: &str, document: &serde_json::Value) -> serde_json::Value 
     Boundary::new(&spec, operation, definition, 200, 160).withhold(document)
 }
 
-/// `body` as a successful answer of an operation the contract does not
-/// describe, with content still in it, under an inline limit.
-fn inlined(body: &[u8], limit: usize) -> serde_json::Value {
-    let nothing = json!({});
-    let boundary = Boundary::new(&nothing, "undeclared", &nothing, 200, 160);
-    project_success_body(
-        body,
-        Inline {
-            limit,
-            string_chars: 160,
-            withhold: Some(&boundary),
-            lower: &["limit"],
-        },
-    )
-}
-
 /// Answers one request, then closes. Only used to prove what MCP returns.
 fn serve_once(body: serde_json::Value) -> String {
+    serve_status("200 OK", body)
+}
+
+fn serve_status(status: &'static str, body: serde_json::Value) -> String {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -78,7 +68,7 @@ fn serve_once(body: serde_json::Value) -> String {
         let body = body.to_string();
         write!(
             stream,
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         )
         .unwrap();
@@ -116,6 +106,9 @@ fn serve_recording(bodies: Vec<serde_json::Value>) -> (String, std::sync::mpsc::
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let (sender, receiver) = std::sync::mpsc::channel();
+    // Written out before the first request, so that a large body does not use up
+    // the client's timeout.
+    let bodies: Vec<String> = bodies.iter().map(ToString::to_string).collect();
     std::thread::spawn(move || {
         for body in bodies {
             let (mut stream, _) = listener.accept().unwrap();
@@ -123,13 +116,12 @@ fn serve_recording(bodies: Vec<serde_json::Value>) -> (String, std::sync::mpsc::
             let read = stream.read(&mut request).unwrap_or(0);
             let text = String::from_utf8_lossy(&request[..read]).into_owned();
             let _ = sender.send(text.lines().next().unwrap_or("").to_owned());
-            let body = body.to_string();
-            write!(
+            // A client that has read enough hangs up before the end of the body.
+            let _ = write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
-            )
-            .unwrap();
+            );
         }
     });
     (format!("http://{address}/"), receiver)

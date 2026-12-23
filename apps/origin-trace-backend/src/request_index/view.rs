@@ -1,6 +1,6 @@
 //! How a folded row reads in Traffic: its outcome, name, initiator, site,
 //! domain and response body case, ported from the Traffic model.
-use super::{BodyChild, Row, TYPES, UNIDENTIFIED, View, js_space, text};
+use super::{BodyChild, Row, TYPES, UNIDENTIFIED, View, clamp, js_space, text};
 use serde_json::{Value, json};
 
 /// What the page received: failed, interrupted, status code and error. A
@@ -157,6 +157,92 @@ pub(super) fn body_case(row: &Row) -> (&'static str, Option<&BodyChild>) {
     };
     (case, None)
 }
+/// The row's transferred and resource bytes, as far as they are known. A request
+/// stopped after its response began ends with both lengths zero whatever had
+/// arrived: nothing then says what the network carried, and only the response's
+/// body record how much was decoded. An answer Shields made itself is no such
+/// response. Port of `requestSizes`.
+pub(super) fn sizes(row: &Row) -> (Option<i64>, Option<i64>) {
+    let (failed, interrupted, _, _) = outcome(row);
+    let stopped = (failed || interrupted)
+        && row.response.is_some()
+        && row.shields.is_none()
+        && (row.transfer, row.decoded) == (Some(0), Some(0));
+    if !stopped {
+        return (row.transfer, row.decoded);
+    }
+    let arrived = body_case(row)
+        .1
+        .and_then(|body| body.record.as_ref())
+        // A refused body (state 9 and up) of no length may not have been counted.
+        .filter(|record| record.body_length > 0 || record.state < 9)
+        .map(|record| clamp(record.body_length));
+    // A cache or a service worker answers without the network.
+    ((row.cache || row.worker_served).then_some(0), arrived)
+}
+
+/// `application/` types Chromium shows, beside `+json`; it saves the others.
+/// `blink::IsSupportedMimeType`, its media types and the PDF viewer.
+const SHOWN_APPLICATION: [&str; 13] = [
+    "atom+xml",
+    "ecmascript",
+    "javascript",
+    "json",
+    "ogg",
+    "pdf",
+    "rss+xml",
+    "vnd.apple.mpegurl",
+    "x-ecmascript",
+    "x-javascript",
+    "x-mpegurl",
+    "xhtml+xml",
+    "xml",
+];
+/// `text/` types it saves: `kUnsupportedTextTypes` of its `mime_util.cc`.
+const SAVED_TEXT: [&str; 23] = [
+    "calendar",
+    "comma-separated-values",
+    "csv",
+    "directory",
+    "ldif",
+    "ofx",
+    "qif",
+    "rtf",
+    "tab-separated-values",
+    "tsv",
+    "vcalendar",
+    "vcard",
+    "vnd.sun.j2me.app-descriptor",
+    "x-calendar",
+    "x-csv",
+    "x-ms-contact",
+    "x-ms-iqy",
+    "x-ms-odc",
+    "x-ms-rqy",
+    "x-qif",
+    "x-vcalendar",
+    "x-vcard",
+    "x-vcf",
+];
+/// Whether a navigation to this type is saved to disk and leaves its tab on the
+/// page it was on. An image, sound or video of a format Chromium cannot show
+/// reads as shown.
+fn saved_type(mime: &str) -> bool {
+    match mime.split_once('/') {
+        None | Some(("image" | "audio" | "video" | "multipart" | "message", _)) => false,
+        Some(("text", name)) => SAVED_TEXT.contains(&name),
+        Some(("application", name)) => {
+            !name.ends_with("+json") && !SHOWN_APPLICATION.contains(&name)
+        }
+        Some(_) => true,
+    }
+}
+/// Whether the row is a document its tab showed: a main-frame navigation that
+/// did not turn into a download, as `mainFrame` of a `requestsFromEvents` row.
+pub(super) fn main_frame(row: &Row) -> bool {
+    row.main_frame && !row.mime.as_deref().is_some_and(saved_type)
+}
+
 /// Why a reuse's named source row is not its load. A renderer request ID names
 /// a row only within its process and session, so a process ID reused within
 /// the session can name another renderer's request: the source must have the

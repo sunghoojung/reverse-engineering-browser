@@ -2,13 +2,16 @@
 //! that the store does not hold, and how much of the store the scan read.
 use serde_json::{Value, json};
 
-use crate::session_completeness::files::SAMPLES_LEFT_TO_RECORDING;
+use crate::{count_text::plural, session_completeness::files::SAMPLES_LEFT_TO_RECORDING};
 
 use super::{
     PassFacts,
     plan::Plan,
     row::{gap, unsigned},
 };
+
+/// The `coverage.reason` of a read that its deadline stopped.
+pub(super) const SCAN_DEADLINE_REASON: &str = "scan-deadline";
 
 pub(super) fn gaps_for(plan: &Plan, facts: &PassFacts) -> [Vec<Value>; 2] {
     let mut gaps = [Vec::new(), Vec::new()];
@@ -154,7 +157,8 @@ pub(super) fn gaps_for(plan: &Plan, facts: &PassFacts) -> [Vec<Value>; 2] {
                     "dispatch-sample-retention-limit",
                     "Dispatch samples outnumber retained samples",
                     format!(
-                        "{sample_count} samples were accepted and {} are retained for this handler.",
+                        "{} accepted and {} retained for this handler.",
+                        plural(*sample_count, "sample was", "samples were"),
                         samples.len()
                     ),
                 ));
@@ -173,7 +177,7 @@ pub(super) fn coverage_document(facts: &PassFacts, snapshot: u64, unresolved_pla
         "malformed_records": facts.malformed,
     });
     if !complete {
-        coverage["reason"] = json!("scan-deadline");
+        coverage["reason"] = json!(SCAN_DEADLINE_REASON);
     }
     coverage
 }

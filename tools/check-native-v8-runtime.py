@@ -152,6 +152,7 @@ TEST_NAMES = [
     "test-reb-recording-cost/RebHostManyCallbacksKeepTheirNumbers",
     "test-reb-recording-cost/RebRecordingSameWordsForEveryRingSize",
     "test-reb-recording-cost/RebRecordingBlobEndsInZeros",
+    "test-reb-recording-cost/RebHostCostOfACallAmongManyObjectsIsPrinted",
     "test-reb-js-recording/RebJsBytecodeTableMatchesV8",
     "test-reb-js-recording/RebJsFlagsImplyIgnitionOnly",
     "test-reb-js-recording/RebJsCoverageBitNeedsIgnitionOnly",
@@ -644,7 +645,7 @@ def check_every_listed_test_file_runs():
         (("0037-skip-refused-wasm-dispatch.patch", "0041-shrink-wasm-capture-footprint.patch"),
          "wasm/test-reb-wasm-dispatch-skip", 8),
         (("0041-shrink-wasm-capture-footprint.patch",), "wasm/test-reb-wasm-footprint", 5),
-        (("0049-record-calls-at-one-cost-for-every-element.patch",), "test-reb-recording-cost", 7),
+        (("0049-record-calls-at-one-cost-for-every-element.patch",), "test-reb-recording-cost", 9),
     ):
         written = set()
         for patch_name in patch_names:

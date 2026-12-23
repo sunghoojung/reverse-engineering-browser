@@ -2179,7 +2179,7 @@ through rows that are not mounted yet, and a focused row scrolled away leaves
 focus on the list until it returns. A request selected on another screen, by a
 citation, a link or Flow, is scrolled to once when Traffic shows, unless the
 filter hides it. Counts, the
-`N / M requests` footer, tab chips, domain options, filters and search cover the
+footer, tab chips, domain options, filters and search cover the
 whole session. Newest requests come first; rows that arrive above a scrolled
 viewport do not move it or the selection. Selecting a row whose records are not
 all in the newest event window reads them with `get_events` from the row's first
@@ -2458,8 +2458,9 @@ again (Return or Space, or a click) and keeps focus; a set range keeps the strip
 shown. A list the open Console leaves under 300 px tall does the same.
 Clearing a range hides a strip the button had not opened and moves
 focus to the button; a strip the button opened stays shown with focus on it.
-The footer reads `N / M requests · X transferred
-· Y resources` for the matching requests of the whole session, and then
+The footer reads `M requests · X transferred · Y resources` for the whole
+session, or `N / M requests` with the totals of the N listed ones while a filter
+leaves some out, and then
 `N sizes unknown` when the totals leave requests out: ones still open, or
 stopped before the browser recorded a size. Each item
 stays whole: a count never breaks across lines, and a longer item, such as a
@@ -2480,7 +2481,7 @@ budgets instead, as `Older content budget: N bodies or URLs not kept by the
 browser that recorded this session. Current capture keeps every body whole.`
 
 - The counts are the whole session's, from `get_session_summary`'s
-  `request_content_not_retained` checks, like the `N / M requests` beside
+  `request_content_not_retained` checks, like the count of requests beside
   them. Traffic reads the summary once in every session, a stored one
   included, so a refusal outside the loaded rows still shows, and again at
   most every 30 s while it shows in a content session or while a refusal

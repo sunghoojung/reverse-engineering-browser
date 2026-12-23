@@ -339,9 +339,11 @@ pub fn write_replay(session: &Path, states: &File) {
         json!({"schema": "reb-recording-replay-run-v1", "derived": true, "verdict": "matched", "stream": 1, "word": 7}),
     );
     let follow = json!({"site": {"source_sha256": "ab", "anchor_offset": 5}, "follow": true});
+    let mut short = follow.clone();
+    short["follow"] = json!({"most_steps": 4096});
     file(
         "input-values.json",
-        json!({"schema": "reb-replay-values-v1", "javascript": [follow, follow]}),
+        json!({"schema": "reb-replay-values-v1", "javascript": [follow, short]}),
     );
     file(
         "replay.json",

@@ -5,6 +5,9 @@ use serde_json::{Value, json};
 
 #[path = "../support/vm_states.rs"]
 mod guests;
+#[allow(dead_code)]
+#[path = "../support/vm_known.rs"]
+mod known;
 
 struct Asker<'a>(&'a Server);
 
@@ -48,6 +51,10 @@ async fn a_machine_is_read_from_its_replay_by_contract() {
     let listed = ask.get("", "?wait_ms=50", 200).await;
     let sites = listed["replays"][0]["sites"].as_array().unwrap();
     assert_eq!((sites.len(), sites[0]["steps"].clone()), (2, json!(610)));
+    assert_eq!(
+        [&sites[0]["most_steps"], &sites[1]["most_steps"]],
+        [&Value::Null, &json!(4096)]
+    );
     assert_eq!(
         (sites[0]["problem"].clone(), sites[1]["problem"].clone()),
         (Value::Null, json!("the script never ran"))
@@ -214,6 +221,101 @@ async fn a_machine_in_webassembly_and_a_loop_that_is_none_are_read_by_contract()
             .contains("does not start as"),
         "{refused}"
     );
+}
+
+#[tokio::test]
+async fn several_programs_with_calls_are_read_by_contract() {
+    use known::{ADD, CALL, Code, END, GIVE, Guest, Holder, LESS, LOAD, Val, XOR};
+    let server = Server::start().await;
+    let ask = Asker(&server);
+    let program = |rounds: i64, first: i64| -> Vec<Code> {
+        let mut code: Vec<Code> = (0..8).map(|at| [LOAD, at, at * first + 3, 0]).collect();
+        code.extend([
+            [ADD, 1, 2, 3],
+            [CALL, 5, 1, 15],
+            [XOR, 2, 5, 1],
+            [30, 6, 2, 3],
+            [ADD, 0, 0, 4],
+            [LESS, 0, 7, 8],
+            [END, 0, 0, 0],
+            [LOAD, 3, 5, 0],
+            [XOR, 2, 0, 3],
+            [GIVE, 2, 0, 0],
+        ]);
+        (code[0][2], code[4][2], code[7][2]) = (0, 1, rounds);
+        code
+    };
+    let (first, second) = (program(40, 11), program(30, 7));
+    let guest = Guest {
+        registers: 8,
+        holder: Holder::List,
+        names_operation: true,
+        frames: false,
+        // What this one does cannot be found out.
+        other: Box::new(|_, run, _, _| Val::Whole((run * run * 7919 % 100_003) as i64)),
+    };
+    let (states, steps) = guest.run(&[&first, &second, &first]);
+    guests::write_replay(server.root.path(), &states);
+    let machine = ask.get("/machine", "?replay=1", 200).await;
+    assert_eq!(machine["verdict"], "vm", "{machine:#}");
+    assert_eq!(
+        [
+            &machine["operation_offset"],
+            &machine["other_offset"],
+            &machine["passed_over"]
+        ],
+        [&json!(0), &Value::Null, &Value::Null]
+    );
+    let codes = machine["codes"].as_array().unwrap();
+    assert_eq!(codes.len(), 2);
+    let step = codes[1]["first_step"].as_u64().unwrap();
+    assert_eq!(steps[step as usize].at, 0);
+    let listing = ask.get("/program", "?replay=1&code=1", 200).await;
+    assert_eq!(
+        [&listing["code"], &listing["codes"]],
+        [&json!(1), &json!(2)]
+    );
+    assert_eq!(listing["rows"][1]["does"], "regs[1] = 10");
+    let at = |query: &str| format!("?replay=1&at=4&limit=9{query}");
+    let both = ask.get("/steps", &at(""), 200).await;
+    let own = ask.get("/steps", &at("&code=1"), 200).await;
+    assert_eq!(
+        [&both["rows"], &own["rows"]].map(|rows| rows.as_array().unwrap().len()),
+        [3, 1]
+    );
+    assert_eq!(own["rows"][0]["code"], 1);
+    assert!(own["rows"][0]["checks"].as_u64().unwrap() > 1);
+    // Inside a call, what the caller held is another value.
+    let inside = steps.iter().position(|step| step.depth == 1).unwrap();
+    let state = ask
+        .get("/at", &format!("?replay=1&step={}", inside + 1), 200)
+        .await;
+    assert_eq!(state["call"]["from"], json!(inside));
+    let trace =
+        |cell: &str, step: usize, more: &str| format!("?replay=1&cell={cell}&step={step}{more}");
+    let given = ask
+        .get("/trace", &trace("2%5B0%5D", inside + 1, ""), 200)
+        .await;
+    assert_eq!(given["rows"][0]["end"], "call", "{given:#}");
+    let unread = steps.iter().position(|step| step.at == 11).unwrap();
+    let uses = trace("2%5B2%5D", unread, "&direction=forward");
+    let uses = ask.get("/trace", &uses, 200).await;
+    assert_eq!(uses["first_unread"], json!(unread), "{uses:#}");
+    // Someone who knows better says where the operation stands.
+    let chosen = "?replay=1&operation_offset=2";
+    let chosen = ask.get("/machine", chosen, 200).await;
+    assert_eq!(chosen["operation_offset"], 2);
+    for (route, query) in [
+        ("/machine", "?replay=1&operation_offset=65"),
+        ("/machine", "?replay=1&operation_offset=near"),
+        ("/program", "?replay=1&code=2"),
+        ("/steps", "?replay=1&code=1"),
+    ] {
+        ask.get(route, query, 400).await;
+    }
+    guests::write_replay(server.root.path(), &guests::register_machine(100).0);
+    ask.get("/machine", "?replay=1&operation_offset=1", 422)
+        .await;
 }
 
 #[tokio::test]

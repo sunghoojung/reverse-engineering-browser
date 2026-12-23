@@ -335,6 +335,7 @@ impl Open {
             let told = node.step.map(|step| self.model.told(&self.machine, step));
             json!({
                 "node": nth, "depth": node.depth, "step": node.step,
+                "code": node.step.map(|step| self.model.code(step)),
                 "at": node.step.and_then(|step| self.model.place(&self.machine, step)),
                 "cell": model::id(&self.machine, node.cell),
                 "name": self.model.name(&self.machine, node.cell, node.step.unwrap_or(0)),

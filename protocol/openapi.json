@@ -25055,14 +25055,18 @@
           },
           "api_calls": {
             "type": "object",
-            "description": "The API calls this backend is answering, other than health itself. A call counts as answered once its response starts, so a body that is still streaming is not listed, though it can hold a reader slot.",
+            "description": "The API calls this backend is answering, other than health itself. A call counts as answered once its response starts. A body that is still being sent never holds a reader slot; while it holds one of the export places it is counted in streaming.",
             "additionalProperties": false,
             "required": [
               "reader_slots",
               "free_reader_slots",
               "answered",
               "unanswered",
-              "oldest_unanswered"
+              "oldest_unanswered",
+              "export_places",
+              "free_export_places",
+              "streaming",
+              "oldest_streaming"
             ],
             "properties": {
               "reader_slots": {
@@ -25105,6 +25109,51 @@
                       "waiting_ms": {
                         "type": "integer",
                         "minimum": 0
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "export_places": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "How many request exports and backend maps run at once. A call past them answers 429."
+              },
+              "free_export_places": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "streaming": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Exports whose body is being sent and that hold an export place. One whose client takes nothing for two seconds gives its place up and is not counted until it goes on."
+              },
+              "oldest_streaming": {
+                "description": "The one of them that started first, or null.",
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "method",
+                      "path",
+                      "open_ms"
+                    ],
+                    "properties": {
+                      "method": {
+                        "type": "string"
+                      },
+                      "path": {
+                        "type": "string",
+                        "description": "The route, without its query."
+                      },
+                      "open_ms": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Time since its answer started."
                       }
                     }
                   },

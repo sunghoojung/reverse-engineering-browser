@@ -5,15 +5,15 @@
 use super::{
     App, CancelOnDrop, Query,
     response::{etag_json, tagged_json_read_at},
+    streamed::Spool,
 };
 use crate::{
     error::{Error, Result},
-    request_har, validation, wasm, wasm_annotations, wasm_diff, wasm_graph, wasm_identification,
+    validation, wasm, wasm_annotations, wasm_diff, wasm_graph, wasm_identification,
     wasm_pseudocode, wasm_value_flow,
 };
 use axum::{
-    body::Body,
-    http::{HeaderMap, HeaderValue},
+    http::HeaderMap,
     response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
@@ -21,11 +21,10 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 impl App {
     /// The graph documents are built as text so one large function never holds
-    /// a parsed JSON tree in this process. A block graph is decoded before its
-    /// answer starts, so a malformed body is an ordinary error answer, and is
-    /// then streamed: the rows of the largest legal body never sit in memory
-    /// whole. A client that goes away stops the decode through the cancel
-    /// flag, or the stream at its next piece.
+    /// a parsed JSON tree in this process. A block graph is spooled before its
+    /// answer starts, so the rows of the largest legal body never sit in memory
+    /// whole and a client that reads slowly holds no reader slot. A client that
+    /// goes away stops the work through the cancel flag.
     pub(super) async fn wasm_graph_route(&self, path: &str, raw_query: &str) -> Result<Response> {
         let q = Query::new(raw_query);
         if q.0
@@ -54,51 +53,13 @@ impl App {
             .required("function")?
             .parse::<u32>()
             .map_err(|_| Error::bad("A WASM function index is an unsigned 32-bit integer"))?;
-        let permit = self
-            .io
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| Error::new(503, "Evidence reader is unavailable"))?;
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let _cancel = CancelOnDrop(cancelled.clone());
-        let (ready, answer) = tokio::sync::oneshot::channel::<Result<()>>();
-        let (sender, receiver) = tokio::sync::mpsc::channel(4);
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            let mut ready = Some(ready);
-            let written = wasm_graph::function_graph_to(
-                &root,
-                &id,
-                function,
-                Some(&names()),
-                &cancelled,
-                || {
-                    if let Some(ready) = ready.take() {
-                        let _ = ready.send(Ok(()));
-                    }
-                    request_har::Sink::new(sender)
-                },
-            );
-            match written {
-                Ok(mut sink) => {
-                    sink.flush();
-                }
-                Err(error) => {
-                    if let Some(ready) = ready.take() {
-                        let _ = ready.send(Err(error));
-                    }
-                }
-            }
-        });
-        answer
-            .await
-            .map_err(|_| Error::new(500, "The WASM graph writer stopped before it answered"))??;
-        let mut response = Response::new(Body::from_stream(request_har::Chunks(receiver)));
-        response
-            .headers_mut()
-            .insert("content-type", HeaderValue::from_static("application/json"));
-        Ok(response)
+        self.cancellable(move |cancelled| {
+            wasm_graph::function_graph_to(&root, &id, function, Some(&names()), cancelled, || {
+                Spool::new(cancelled)
+            })?
+            .finish("WASM block graph")
+        })
+        .await
     }
     /// Reads the researcher Wasm annotations on a blocking thread: a folder
     /// listing and one `stat` per annotated module while nothing changed.

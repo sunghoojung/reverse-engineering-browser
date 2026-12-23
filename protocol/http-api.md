@@ -309,8 +309,11 @@ the stores and artifacts that run at once. Between two reads of health a busy
 backend answers more calls and a stuck one does not. Health takes no reader slot
 and waits for no read, so it answers while everything else waits. A call that
 waits on purpose, such as `wait_for_events`, is named only once it is past the
-wait it asked for, and an answer that streams its body counts as answered when
-the stream starts, though it can hold a slot until it ends.
+wait it asked for. An answer counts as answered when its body starts to be sent.
+No body holds a reader slot while it is sent, however slowly its client reads.
+A request export holds one of the `export_places` instead: `streaming` counts
+those that do, `oldest_streaming` names the first (`method`, `path`, `open_ms`),
+and with no `free_export_places` the next export or backend map answers 429.
 
 The last call stops capture. A server without configured live services still
 exposes stored-evidence operations and returns explicit unavailable state or 409
@@ -1844,12 +1847,14 @@ workspace answers it through the bundled backend.
 1.2 archive (format `reb-request-har-v1` in `log._reb`). It takes the same
 filter and sort parameters and no page, or `rows` with the exact row IDs to
 export in their order (Traffic's selected request); `limit`, `offset`,
-`since` and `locate` are refused. The rows are fixed when
-the export starts. The archive is streamed while each batch of 64 rows and
-then each row's byte range of the event store is read, and a body is read from
-its artifact in 96 KiB pieces while it is written. So memory holds one batch, one
-row's records and one piece of a body, however long the session and however
-large the body is. At most two exports run at once; a third is refused with 429.
+`since` and `locate` are refused. The rows are fixed when the export starts. The
+archive is streamed while each batch of 64 rows and then each row's byte range
+of the event store is read, and a body is read from its artifact in 96 KiB
+pieces while it is written. So memory holds one batch, one row's records and one
+piece of a body, however long the session and however large the body is. At most
+two exports run at once; a third is refused with 429. An export whose client
+takes nothing for two seconds gives its place up, and waits for one when its
+client reads on.
 
 - Each hop is one entry. A redirect keeps its own entry with the redirect
   status and `redirectURL`, the next hop's URL. A request that failed, was

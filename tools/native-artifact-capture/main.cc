@@ -495,9 +495,9 @@ void Lifecycle(reb::ArtifactReceiver& receiver) {
 
 #include "guest_dependencies_test.h"
 #include "probe_host_test.h"
-#include "service_worker_answers_test.h"
 #include "websocket_test.h"
 
+#include "service_worker_answers_test.h"
 #include "websocket_fixture.h"
 #include "websocket_pump_test.h"
 }  // namespace

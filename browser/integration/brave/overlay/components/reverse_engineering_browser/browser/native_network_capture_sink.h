@@ -203,10 +203,13 @@ class NativeNetworkCaptureSink final {
   void RecordServiceWorkerAnswer(const NativeAnsweredRequest& asked,
                                  NativeNetworkAnswer answer) noexcept;
   // The renderer's own end of a request with such an answer, which says
-  // whether its body arrived whole.
+  // whether its body arrived whole. It can be read before the answer is.
   void EndServiceWorkerAnswer(std::uint32_t process_id,
                               std::uint32_t request_id,
                               std::int32_t error_code) noexcept;
+  // The sinks took the last of the copy of the answer whose records have `id`,
+  // or gave it up.
+  void WorkerAnswerClosed(std::uint64_t id) noexcept;
   // The process ended, so no such end follows: a script or module still waiting
   // for one is not known to be whole.
   void ForgetServiceWorkerAnswers(std::uint32_t process_id) noexcept;
@@ -436,11 +439,23 @@ class NativeNetworkCaptureSink final {
   std::uint64_t preflights_ = 0;
   // Open requests that can still send a preflight nothing reports.
   std::map<std::uint64_t, UnreportedCors> unreported_cors_;
-  // Answers with a body whose request has not ended, by its process and renderer
-  // request ID: the ID and frame of their records. A process has at most
+  // The answers of one renderer process whose copy is still open. It has at most
   // kNativeHeaderTrackedRequests; the body of one past them is named not kept.
-  std::map<std::uint32_t, std::map<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>>>
-      open_answers_;
+  struct AnsweredProcess final {
+    struct End final {
+      std::uint32_t request_id = 0;
+      std::int32_t error_code = 0;
+    };
+    std::size_t open = 0;
+    // Those whose request has not ended, by its ID: the ID and frame of the
+    // answer's records.
+    std::map<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>> awaiting;
+    // Ends that found no open answer, oldest first.
+    std::deque<End> ends;
+  };
+  std::map<std::uint32_t, AnsweredProcess> answered_processes_;
+  // The process and renderer request of every open one, by the ID of its records.
+  std::map<std::uint64_t, std::pair<std::uint32_t, std::uint32_t>> open_answers_;
   std::uint64_t worker_answers_ = 0;
   // Pending navigation links, newest kept.
   struct NavigationInitiator final {

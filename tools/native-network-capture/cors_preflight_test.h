@@ -64,7 +64,12 @@ struct NetworkService {
       : request(std::move(asked)), observer(factory_observer && request.devtools_request_id) {
     Hop();
   }
+  // CorsURLLoader::FollowRedirect, which nothing calls in another mode: `error`
+  // fails the request, and `manual` hands the redirect to the page.
   void Redirect(const GURL& url, const std::string& method) {
+    if (request.redirect_mode != network::mojom::RedirectMode::kFollow) {
+      return;
+    }
     request.url = url;
     request.method = method;
     Hop();
@@ -169,6 +174,16 @@ void UnreportedCorsPreflights() {
     assert(page.second.sent == 3 && seen() == (Seen{0, 0}));
     sink.RecordRequestCompleted(page.first, 6, 42, 0, 5, 11, 12,
                                 network::URLLoaderCompletionStatus());
+    // A redirect the page does not follow asks nothing.
+    for (const auto mode :
+         {network::mojom::RedirectMode::kManual, network::mojom::RedirectMode::kError}) {
+      auto request = put("api.test");
+      request.redirect_mode = mode;
+      auto stays = ask(request);
+      assert(stays.second.sent == 1 && seen() == (content ? Seen{1, 0} : Seen{0, 1}));
+      redirect(stays, "third.test", "PUT");
+      assert(stays.second.sent == 1 && seen() == (Seen{0, 0}));
+    }
     // Its own origin asks nothing, until a redirect leaves it.
     for (const auto kind : {Loader::kDocumentSubresource, Loader::kWorkerSubresource}) {
       const bool shared = kind == Loader::kWorkerSubresource;

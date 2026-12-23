@@ -19,7 +19,9 @@
 #include "brave/components/reverse_engineering_browser/browser/native_artifact_capture_sink.h"
 #include "brave/components/reverse_engineering_browser/browser/native_artifact_socket_client.h"
 #include "brave/components/reverse_engineering_browser/browser/native_artifact_url.h"
+#include "brave/components/reverse_engineering_browser/browser/native_network_capture_sink.h"
 #include "brave/components/reverse_engineering_browser/browser/native_probe_session.h"
+#include "brave/components/reverse_engineering_browser/common/native_request_namespace.h"
 #include "net/http/http_response_headers.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
@@ -28,8 +30,6 @@
 namespace reb {
 namespace {
 
-// A body whose loader never reports completion is retained after this wait.
-constexpr std::int64_t kCompletionWaitNs = 10'000'000'000;
 constexpr std::size_t kDigestLimit = 16'384;
 // net::ERR_ABORTED at the pin: the page or the browser stopped the request.
 constexpr int kErrorAborted = -3;
@@ -315,7 +315,7 @@ void NativeResponseBodyCapture::OnEnd(const Key key,
       FROM_HERE,
       base::BindOnce([](Key body, std::uint64_t id) { Get().OnCompletionTimeout(body, id); }, key,
                      capture_id),
-      base::Nanoseconds(kCompletionWaitNs));
+      base::Nanoseconds(kNativeCompletionWaitNs));
 }
 
 void NativeResponseBodyCapture::OnBlocked(const std::uint64_t request_id,
@@ -362,6 +362,9 @@ void NativeResponseBodyCapture::OnCompletionTimeout(const Key key, const std::ui
 void NativeResponseBodyCapture::Finish(const std::map<Key, Body>::iterator found) {
   Body body = std::move(found->second);
   bodies_.erase(found);
+  if (IsNativeWorkerAnswerRequest(body.parent.request_id)) {
+    NativeNetworkCaptureSink::Get().WorkerAnswerClosed(body.parent.request_id);
+  }
   NativeArtifactStream& stream = body.stream;
   NativeResponseBodySummary summary = body.summary;
   summary.body_length = stream.observed();

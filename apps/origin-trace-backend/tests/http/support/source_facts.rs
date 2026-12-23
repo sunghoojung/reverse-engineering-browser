@@ -66,15 +66,12 @@ pub(crate) fn put_source_facts_artifact(server: &Server, bytes: &[u8], kind: &st
 // a loaded machine.
 #[cfg(unix)]
 pub(crate) fn source_facts_worker(directory: &Path, tail: &str) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let worker = directory.join("source-facts-worker");
-    std::fs::write(
+    super::program(
         &worker,
-        format!(
-            "#!/bin/sh\nrequest=$(/bin/cat)\ncase \"$request\" in *'\"operation\":\"source_facts\"'*) ;; *) exit 2;; esac\n{tail}\n"
+        &format!(
+            "request=$(/bin/cat)\ncase \"$request\" in *'\"operation\":\"source_facts\"'*) ;; *) exit 2;; esac\n{tail}\n"
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o700)).unwrap();
+    );
     worker
 }

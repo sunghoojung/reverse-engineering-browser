@@ -1033,6 +1033,17 @@ what the browser put on it before is recorded, such as the `data` of an `ImageDa
 and so is that an array was frozen, such as `navigator.languages`.
 `test-reb-host-inputs` holds both. The patch needs no Chromium change and applies on top of `0045`.
 
+V8 patch `0050` corrects the recorder where a real browser found it wrong. V8 asks the
+browser whether an object may be accessed (`host_callback` kind 16) also in places
+where nothing may be allocated on its heap: it looks for the name of an object's
+constructor there, after the window of another site refused a page. The recorder gave a
+new object its number with an allocation, and a build with V8's debug checks stopped
+the page's process. While that question is open the recorder now allocates nothing on
+the heap, and a number given there goes into its table with the next object that
+crosses. `RebHostAccessCheckOfANewObjectAllocatesNothing` asks the question on that
+path, and a debug check stands where any hook gives a number. The patch needs no
+Chromium change and applies on top of `0046`.
+
 V8 patch `0039` moves the replaying code of those tests into a library,
 `src/reb-replay/`, and adds the program `reb-replay`, which replays a recording
 folder. In V8 it changes three places a browser runs, each behind one pointer that

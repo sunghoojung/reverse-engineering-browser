@@ -1,0 +1,343 @@
+diff --git a/src/execution/isolate.cc b/src/execution/isolate.cc
+index 4ce19738..cff6bf50 100644
+--- a/src/execution/isolate.cc
++++ b/src/execution/isolate.cc
+@@ -2735,7 +2735,7 @@ bool Isolate::MayAccess(DirectHandle<NativeContext> accessing_context,
+     // The answer decides what the page may read (error.stack, the keys of an
+     // object, a lookup), so it is a record: host_callback kind 16, the object
+     // asked about and the answer.
+-    RebHostCallbackScope reb_scope(this, 16);
++    RebHostCallbackScope reb_scope(this, RebHostCallbackScope::kMayAccess);
+     reb_scope.AddValue(receiver);
+     const bool allowed =
+         callback(v8::Utils::ToLocal(accessing_context),
+diff --git a/src/execution/reb-host-call.h b/src/execution/reb-host-call.h
+index 0d450c26..f720c9b4 100644
+--- a/src/execution/reb-host-call.h
++++ b/src/execution/reb-host-call.h
+@@ -105,6 +105,11 @@ class V8_EXPORT_PRIVATE RebHostSideScope final {
+ // the page's objects. Inert unless the isolate records.
+ class V8_EXPORT_PRIVATE RebHostCallbackScope final {
+  public:
++  // The one question V8 also asks where it may not allocate on its heap
++  // (RebHostInputs::CloseHeap). Every other one is asked where page code may
++  // run.
++  static constexpr uint32_t kMayAccess = 16;
++
+   RebHostCallbackScope(Isolate* isolate, uint32_t kind);
+   ~RebHostCallbackScope();
+   RebHostCallbackScope(const RebHostCallbackScope&) = delete;
+diff --git a/src/execution/reb-host-inputs.cc b/src/execution/reb-host-inputs.cc
+index a2cc82c9..a8ec6ad0 100644
+--- a/src/execution/reb-host-inputs.cc
++++ b/src/execution/reb-host-inputs.cc
+@@ -262,6 +262,7 @@ RebHostInputs::~RebHostInputs() {
+     if (item.put != nullptr) GlobalHandles::Destroy(item.put);
+   }
+   buffers_.clear();
++  for (const Unlisted& entry : unlisted_) GlobalHandles::Destroy(entry.slot);
+   if (weak_map_ != nullptr) GlobalHandles::Destroy(weak_map_);
+ }
+ 
+@@ -487,6 +488,9 @@ void RebHostInputs::NoteCompiledScript(
+ // --- Identity --------------------------------------------------------------
+ 
+ RebHostInputs::Identity RebHostInputs::EntityOf(Handle<HeapObject> object) {
++  // Whatever crosses may be new, so this holds for all that does: a test finds a
++  // hook that stands in the wrong place without having to bring a new object.
++  DCHECK(heap_closed() || AllowGarbageCollection::IsAllowed());
+   Identity identity;
+   if (IsSymbol(*object) && !Object::CanBeHeldWeakly(*object)) {
+     // A registered symbol cannot be a weak key; its name identifies it.
+@@ -511,26 +515,57 @@ RebHostInputs::Identity RebHostInputs::EntityOf(Handle<HeapObject> object) {
+     registered_symbols_.emplace(std::move(key), identity.number);
+     return identity;
+   }
+-  Tagged<Object> found = EntityTable()->Lookup(object);
+-  if (IsNumber(found)) {
+-    const double packed = Object::NumberValue(found);
+-    const uint64_t value = static_cast<uint64_t>(packed);
+-    identity.kind = static_cast<EntityKind>(value >> 40);
+-    identity.number = value & ((uint64_t{1} << 40) - 1);
++  if (const uint64_t packed = FindEntity(object); packed != 0) {
++    identity.kind = static_cast<EntityKind>(packed >> 40);
++    identity.number = packed & ((uint64_t{1} << 40) - 1);
+     return identity;
+   }
+-  if (!IsTheHole(found)) {
+-    identity.put = handle(Cast<OrderedHashSet>(found), isolate_);
+-  }
+   identity.kind = Classify(object);
+   identity.number = next_entity_++;
+   identity.created = true;
+-  const double packed = static_cast<double>(
+-      (static_cast<uint64_t>(identity.kind) << 40) | identity.number);
+-  PutInEntityTable(object, isolate_->factory()->NewNumber(packed));
++  const uint64_t packed =
++      (static_cast<uint64_t>(identity.kind) << 40) | identity.number;
++  if (heap_closed()) {
++    unlisted_.push_back(
++        {isolate_->global_handles()->Create(*object).location(), packed});
++    return identity;
++  }
++  ListEntities();
++  Tagged<Object> put = EntityTable()->Lookup(object);
++  if (!IsTheHole(put)) {
++    identity.put = handle(Cast<OrderedHashSet>(put), isolate_);
++  }
++  PutInEntityTable(object,
++                   isolate_->factory()->NewNumber(static_cast<double>(packed)));
+   return identity;
+ }
+ 
++uint64_t RebHostInputs::FindEntity(Handle<HeapObject> object) {
++  Tagged<Object> found = EntityTable()->Lookup(object);
++  if (IsNumber(found)) return static_cast<uint64_t>(Object::NumberValue(found));
++  for (const Unlisted& entry : unlisted_) {
++    if (*entry.slot == object->ptr()) return entry.packed;
++  }
++  return 0;
++}
++
++void RebHostInputs::ListEntities() {
++  if (unlisted_.empty()) return;
++  std::vector<Unlisted> entries;
++  entries.swap(unlisted_);
++  for (const Unlisted& entry : entries) {
++    PutInEntityTable(Handle<HeapObject>(entry.slot),
++                     isolate_->factory()->NewNumber(
++                         static_cast<double>(entry.packed)));
++    GlobalHandles::Destroy(entry.slot);
++  }
++}
++
++bool RebHostInputs::FitsClosedHeap(Handle<HeapObject> object) {
++  return IsJSObject(*object) &&
++         Cast<JSObject>(*object)->map()->is_access_check_needed();
++}
++
+ void RebHostInputs::PutInEntityTable(Handle<HeapObject> object,
+                                      Handle<Object> value) {
+   Handle<EphemeronHashTable> table = EntityTable();
+@@ -652,6 +687,13 @@ void RebHostInputs::AddCell(Handle<Object> value, Direction direction,
+     return;
+   }
+   if (IsJSReceiver(heap_object) || IsSymbol(heap_object)) {
++    if (heap_closed() && FindEntity(Cast<HeapObject>(value)) == 0 &&
++        !FitsClosedHeap(Cast<HeapObject>(value))) {
++      // Only the embedder's own calls of the API could bring one here.
++      NoteLostCrossing();
++      cells->push_back(NotKept(NotKeptReason::kInternal, 0));
++      return;
++    }
+     if (++items_ > static_cast<uint64_t>(v8_flags.reb_recording_max_items)) {
+       cells->push_back(NotKept(NotKeptReason::kBudget, 0));
+       return;
+@@ -682,6 +724,11 @@ void RebHostInputs::AddLatin1(const uint8_t* bytes, size_t length,
+ }
+ 
+ void RebHostInputs::AddString(Handle<String> string, Words* cells) {
++  if (heap_closed() && !string->IsFlat()) {
++    NoteLostCrossing();
++    cells->push_back(NotKept(NotKeptReason::kInternal, 0));
++    return;
++  }
+   Handle<String> flat = String::Flatten(isolate_, string);
+   const size_t length = flat->length();
+   DisallowGarbageCollection no_gc;
+@@ -2052,7 +2099,7 @@ bool RebHostInputs::IsEntity(Handle<Object> object) {
+   if (!IsJSReceiver(*object) && !IsSymbol(*object)) return false;
+   if (IsSymbol(*object) && !Object::CanBeHeldWeakly(*object)) return true;
+   // An object that did not cross can have an entry too (NotePutBeforeCrossing).
+-  return IsNumber(EntityTable()->Lookup(Cast<HeapObject>(object)));
++  return FindEntity(Cast<HeapObject>(object)) != 0;
+ }
+ 
+ bool RebHostInputs::RecordWrite(uint32_t kind, Handle<Object> target,
+@@ -2716,6 +2763,7 @@ RebHostCallbackScope::RebHostCallbackScope(Isolate* isolate, uint32_t kind) {
+   state_->kind = kind;
+   state_->previous_side = inputs->side();
+   inputs->SetSide(RebSide::kEmbedder);
++  if (kind == kMayAccess) inputs->CloseHeap();
+ }
+ 
+ void RebHostCallbackScope::AddValue(DirectHandle<Object> value,
+@@ -2795,13 +2843,15 @@ RebHostCallbackScope::~RebHostCallbackScope() {
+     state->words.push_back(reb_input::MakeCell(reb_input::Tag::kUndefined));
+   }
+   state->inputs->SetSide(state->previous_side);
+-  if (!isolate->reb_recorder().recording()) return;
+-  if (isolate->has_exception() && !isolate->is_execution_terminating()) {
+-    Isolate::ExceptionScope exception_scope(isolate);
+-    state->inputs->RecordCallback(state->kind, state->words);
+-  } else {
+-    state->inputs->RecordCallback(state->kind, state->words);
++  if (isolate->reb_recorder().recording()) {
++    if (isolate->has_exception() && !isolate->is_execution_terminating()) {
++      Isolate::ExceptionScope exception_scope(isolate);
++      state->inputs->RecordCallback(state->kind, state->words);
++    } else {
++      state->inputs->RecordCallback(state->kind, state->words);
++    }
+   }
++  if (state->kind == kMayAccess) state->inputs->OpenHeap();
+ }
+ 
+ RebApiScope::RebApiScope(Isolate* isolate, const char* name)
+diff --git a/src/execution/reb-host-inputs.h b/src/execution/reb-host-inputs.h
+index 03e19938..b12fb2ca 100644
+--- a/src/execution/reb-host-inputs.h
++++ b/src/execution/reb-host-inputs.h
+@@ -180,6 +180,16 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+   void EnterApiWrite() { ++api_write_depth_; }
+   void LeaveApiWrite() { --api_write_depth_; }
+ 
++  // V8 asks the embedder whether an object may be accessed (host_callback kind
++  // 16) in places where nothing may be allocated on its heap: as it looks for
++  // the name of an object's constructor, for one, or prints an error. A release
++  // build does not know when it is in one. So while the question is open the
++  // recorder never allocates there, wherever it is asked. An object that needs
++  // a number gets it, and goes in the weak table with the next one that crosses.
++  void CloseHeap() { ++closed_heap_; }
++  void OpenHeap() { --closed_heap_; }
++  bool heap_closed() const { return closed_heap_ > 0; }
++
+   // --- Values -------------------------------------------------------------
+ 
+   // Appends the cell of |value| to |cells|. Entities seen for the first time
+@@ -326,6 +336,13 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+   };
+ 
+   Identity EntityOf(Handle<HeapObject> object);
++  // Whether |object| can be named and defined without the heap. Every object V8
++  // asks about can: it has an access check, so its record holds nothing of it.
++  bool FitsClosedHeap(Handle<HeapObject> object);
++  // The number and the kind of |object| as the weak table holds them, or 0.
++  uint64_t FindEntity(Handle<HeapObject> object);
++  // Puts what was numbered while the heap was closed in the weak table.
++  void ListEntities();
+   Handle<EphemeronHashTable> EntityTable();
+   void PutInEntityTable(Handle<HeapObject> object, Handle<Object> value);
+   reb_input::EntityKind Classify(Handle<HeapObject> object);
+@@ -414,6 +431,13 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+   bool configuration_written_ = false;
+   int automatic_microtasks_ = 0;
+   int api_write_depth_ = 0;
++  int closed_heap_ = 0;
++  // Entities the weak table does not have yet, each held by a global handle.
++  struct Unlisted {
++    Address* slot;
++    uint64_t packed;
++  };
++  std::vector<Unlisted> unlisted_;
+   v8::NativeInputSource* source_ = nullptr;
+ 
+   // The weak table from an object to its entity: kind and number. A global
+diff --git a/src/reb-replay/replayer.h b/src/reb-replay/replayer.h
+index 3bc40577..8f166d79 100644
+--- a/src/reb-replay/replayer.h
++++ b/src/reb-replay/replayer.h
+@@ -22,6 +22,7 @@
+ #include <memory>
+ #include <set>
+ #include <string>
++#include <unordered_map>
+ #include <utility>
+ #include <vector>
+ 
+diff --git a/test/cctest/test-reb-host-inputs.cc b/test/cctest/test-reb-host-inputs.cc
+index 42fb6eb3..26be3287 100644
+--- a/test/cctest/test-reb-host-inputs.cc
++++ b/test/cctest/test-reb-host-inputs.cc
+@@ -3526,6 +3526,36 @@ void HostGuarded(const Info& info) {
+       object->NewInstance(isolate->GetCurrentContext()).ToLocalChecked());
+ }
+ 
++// The window of a frame of another site, which has its page in another process:
++// whether one of its names may be read is asked, and the embedder's own getter then
++// refuses the page with an error. Behind the window stands an object that never
++// reaches the page, with an access check as well.
++bool OtherSiteCheck(v8::Local<v8::Context>, v8::Local<v8::Object>,
++                    v8::Local<v8::Value>) {
++  g_host->counter++;
++  return false;
++}
++
++v8::Intercepted OtherSiteName(v8::Local<v8::Name>,
++                              const v8::PropertyCallbackInfo<v8::Value>& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  isolate->ThrowException(v8::Exception::TypeError(Str(isolate, "refused")));
++  return v8::Intercepted::kYes;
++}
++
++void HostOtherSite(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::ObjectTemplate> window = v8::ObjectTemplate::New(isolate);
++  window->SetAccessCheckCallbackAndHandler(
++      OtherSiteCheck, v8::NamedPropertyHandlerConfiguration(OtherSiteName),
++      v8::IndexedPropertyHandlerConfiguration());
++  info.GetReturnValue().Set(
++      v8::Context::NewRemoteContext(isolate, window).ToLocalChecked());
++}
++
++// As a browser that adds the name of the function to what the page is told.
++void NotePropagation(v8::ExceptionPropagationMessage) {}
++
+ size_t g_limit_calls = 0;
+ 
+ size_t RaiseLimit(void*, size_t current, size_t) {
+@@ -3570,6 +3600,54 @@ UNINITIALIZED_TEST(RebHostAccessChecksAreAskedAndAnswered) {
+   host.DumpRecording(__func__);
+ }
+ 
++// V8 looks for the name of an object's constructor where nothing may be
++// allocated on its heap, and asks on the way whether objects may be accessed that
++// the recording has never met. A debug build stops at any allocation there.
++UNINITIALIZED_TEST(RebHostAccessCheckOfANewObjectAllocatesNothing) {
++  RebHost host(true, nullptr, 1 << 16);
++  CurrentHost current(&host);
++  std::vector<NamedCallback> functions = CommonFunctions();
++  functions.push_back({"hostOtherSite", HostOtherSite});
++  host.Open(functions);
++  host.isolate()->SetExceptionPropagationCallback(NotePropagation);
++  // The second read asks about the same object, now known, and so does the third
++  // after an object that crossed made the recorder put it in its table.
++  CHECK_EQ(std::string("refused,refused,refused"),
++           host.Run("var w = hostOtherSite();\n"
++                    "function read() {\n"
++                    "  try { return w.secret; } catch (e) { return e.message; }\n"
++                    "}\n"
++                    "var first = read(), second = read();\n"
++                    "var other = {};\n"
++                    "hostEcho(other);\n"
++                    "[first, second, read()].join()"));
++  const Stream stream = host.Decode();
++  std::vector<std::string> asked;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordCallback)) {
++    if ((record->payload & 0xffff) != 16) continue;
++    const std::vector<std::string> cells = Cells(stream, *record);
++    CHECK_EQ(2, cells.size());
++    CHECK_EQ(std::string("0"), cells[1]);
++    asked.push_back(cells[0]);
++  }
++  CHECK_SHOWING(stream, static_cast<size_t>(g_host->counter) == asked.size());
++  // Every read asks about the object behind the window, which the page never got,
++  // and it has one number.
++  CHECK_SHOWING(stream, asked.size() >= 3 && asked.size() % 3 == 0);
++  CHECK_SHOWING(
++      stream, std::set<std::string>(asked.begin(), asked.end()).size() == 1);
++  CHECK_NE(Cells(stream, *OfKind(stream, reb::kRecordReturn)[0])[0], asked[0]);
++  // No two objects share a number, and nothing was left out.
++  std::set<uint64_t> numbers;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordEntity)) {
++    CHECK(numbers.insert(record->payload).second);
++  }
++  for (const HostRecord* record : OfKind(stream, reb::kRecordRead)) {
++    CHECK_NE(11u, record->payload & 0xff);
++  }
++  host.DumpRecording(__func__);
++}
++
+ UNINITIALIZED_TEST(RebHostNearHeapLimitAnswerIsRecorded) {
+   g_limit_calls = 0;
+   RebHost host(true, nullptr, 1 << 14, size_t{32} << 20);

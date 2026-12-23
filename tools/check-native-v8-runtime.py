@@ -233,6 +233,7 @@ TEST_NAMES = [
     "test-reb-host-inputs/RebHostEachOfTheSevenFlagsBreaksTheCoverageClaim",
     "test-reb-host-inputs/RebHostInterceptedWriteAnswersTrueUnlessTheCallbackSaysNot",
     "test-reb-host-inputs/RebHostAccessChecksAreAskedAndAnswered",
+    "test-reb-host-inputs/RebHostAccessCheckOfANewObjectAllocatesNothing",
     "test-reb-host-inputs/RebHostNearHeapLimitAnswerIsRecorded",
     "test-reb-host-inputs/RebHostACrossingWhileTheRecorderWritesIsCounted",
     "test-reb-host-inputs/RebHostStackOverflowIsRecordedWhenTheStackIsNearlyGone",
@@ -622,7 +623,8 @@ def check_every_listed_test_file_runs():
     # A later patch may add tests to a file an earlier one made.
     for patch_names, test_file, least in (
         (("0031-record-outside-inputs.patch", "0042-name-wrappers-as-host-objects.patch",
-          "0044-name-wasm-modules-in-light-recordings.patch", "0046-play-what-pages-of-real-sites-do.patch"),
+          "0044-name-wasm-modules-in-light-recordings.patch", "0046-play-what-pages-of-real-sites-do.patch",
+          "0050-fix-recording-in-a-real-browser.patch"),
          "test-reb-host-inputs", 43),
         (("0032-record-interpreter-shapes.patch",), "test-reb-dispatch", 3),
         (("0033-read-values-during-a-replay.patch",), "test-reb-replay-values", 5),

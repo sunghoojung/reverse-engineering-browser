@@ -730,7 +730,7 @@ agent session.
 | `shields_lists` | `REB_BRAVE_COMPONENTS` | Shields' filter lists, from the folder of this name under `~/.config/origin-trace/shields-lists`. A name of 1 to 64 letters, digits, `.`, `_` or `-` that starts with a letter or digit, never a path, so that a start can only use lists the researcher put there; the folder must not be a link. The launcher refuses one without the catalog, the default list, or a catalog that enables it. Not with `localhost_only`. With lists, blocked scripts do not run and Brave runs scripts of its own in pages ([filter lists](../docs/development/brave-filter-lists.md)). |
 | `native_debugger` | `REB_NATIVE_DEBUGGER=1` | The pausing debugger experiment: Brave gets `--reb-native-debugger` with a socket in a fresh 0700 directory and the backend `--native-debugger-socket`. Arms nothing: a document can stop only after a confirmed `select_document`, and `native_debugger_action` still needs `--allow-effects`. Pausing changes the page's timing and the page can detect it. Never for passive observation ([SAFETY.md](../SAFETY.md)). |
 | `complete_recording` | `REB_COMPLETE_RECORDING=1` | The complete recording experiment: Brave gets `--reb-complete-recording`, and the session keeps request content, request stacks and every step, and lets a page wait for room instead of dropping a record. It takes no Wasm dispatch samples, because its stream holds every branch (`wasm_sampling` is then `null`); `wasm_dispatch`, `wasm_call_indirect` or `wasm_every_record` set `true` samples as well, keeping every record. It sets `request_content` and `request_stacks`, so asking for it beside one of them `false`, beside sampling with `wasm_every_record` `false`, beside a Wasm count, filter or module allowlist, or beside a `category_mask` other than 4095, is refused with the contradicting name. It needs the consent (`confirm_sensitive_capture`), and a Brave without the recorder (it does not define `--reb-recorder-socket`) refuses the start with a message saying a newer build is needed. The page runs much slower, a script can notice that, and a busy page can fill the disk. Only for a target the researcher owns or is authorized to test, never for passive observation of public pages ([SAFETY.md](../SAFETY.md)). Off unless named; an inherited `REB_COMPLETE_RECORDING` never reaches an agent session. |
-| `light_recording` | `REB_LIGHT_RECORDING=1` | The light recording experiment: the recorder of `complete_recording` stores only what came into the page from outside (V8 flag `--reb-recording-inputs`), so the compilers stay on and no step is written. The recording says which inputs the page got, not what it ran; a later replay is the way to steps, and no replay tool ships yet. It keeps request content, so asking for it beside `request_content: false`, beside `complete_recording`, beside either Wasm sampling switch `true` (sampling keeps Wasm out of the optimizing compiler) or beside a `category_mask` other than 4095 is refused with the contradicting name; left unset, both Wasm sampling switches are off. The same consent, browser requirement, owned-target rule and inheritance rule as `complete_recording` apply, and a Brave whose V8 lacks the flag refuses the start. |
+| `light_recording` | `REB_LIGHT_RECORDING=1` | The light recording experiment: the recorder of `complete_recording` stores only what came into the page from outside (V8 flag `--reb-recording-inputs`), so the compilers stay on and no step is written. The recording says which inputs the page got, not what it ran; [a later replay](../docs/product/replay-tool-v1.md#a-light-recording) is the way to steps. It keeps request content, so asking for it beside `request_content: false`, beside `complete_recording`, beside either Wasm sampling switch `true` (sampling keeps Wasm out of the optimizing compiler) or beside a `category_mask` other than 4095 is refused with the contradicting name; left unset, both Wasm sampling switches are off. The same consent, browser requirement, owned-target rule and inheritance rule as `complete_recording` apply, and a Brave whose V8 lacks the flag refuses the start. |
 | `js_invocation_sites` | `REB_NATIVE_JS_INVOCATION_SITES` | Absolute path of a `native-js-invocation-sites-v1` file. Checked, then armed from a private copy under the agent session directory. Needs category bit 512. |
 | `js_invocation_saved_sites` | `REB_NATIVE_JS_INVOCATION_SITES` | Arms the agent sessions' own saved set, `~/.config/origin-trace/agent-sessions/js-invocation-sites-v1.json`, which `js_invocation_site_action` edits in an agent session, and follows it while the session runs: an empty set starts with nothing armed. Never the app's set. Not with `js_invocation_sites`. |
 | `js_invocation_digests` | `REB_NATIVE_JS_INVOCATION_DIGESTS=1` | Sensitive: needs named sites and the consent; on by default with both and request content. |
@@ -2036,6 +2036,16 @@ five operations below that read steps or counts of steps
 first word on, never with an empty list: "no steps" would read as "nothing ran".
 The message names a replay of the recording as the way to get them.
 
+`tools/replay-recording.py` leaves such a [replay](../docs/product/replay-tool-v1.md#beside-the-session)
+in `recording-replays/<n>/` beside `recording/`. Every operation below but
+`locate_recording_event` takes `replay=<n>` and then reads the stream that replay
+wrote, which has every step, in place of the recording. The answer has `replay`: `number`, `derived` (always true:
+nothing in the answer was captured from the page), `verdict`, `recorded_stream` and
+`agreed_to_word`, the word of the recorded stream up to which the replay agreed with
+it. An answer without `replay` is about the recording. The stream of a replay keeps
+the recorded number, and its words and steps are counted anew. A replay that `failed`
+or is `unfinished` answers 404, and nothing starts a replay from here.
+
 - `GET /api/recording/streams` (`list_recording_streams`): `recording`, the
   verdict of the recording as a whole, and `streams`, each stream with the
   manifest state and the verdict of the five conditions of a whole stream, each
@@ -2044,7 +2054,10 @@ The message names a replay of the recording as the way to get them.
   clears the JavaScript bit from the first one on, which fails condition 3 at
   that word); counts of outside input records, crossings left open and values
   the recording did not keep, no value; and `inputs`, the verdict of the
-  outside inputs, apart from `whole` (below). `recorded: false` for a session without a recording. A reason
+  outside inputs, apart from `whole` (below). `recorded: false` for a session without a recording. `replays` lists every
+  replay beside the recording (`verdict` is `matched`, `matched_incomplete`, `left`,
+  `refused`, `failed` or `unfinished`); why and where one stopped can name what the
+  page held, so that stays in its files. A reason
   a stream is not whole names the place. A kind or sub-kind of record this
   reader does not decode is a failure of condition 5 ("this reader is older than
   the recording"), never a skip, and so is a reserved field that is not 0, a second `stream_end`, any word after it, a return bit of 1, and a

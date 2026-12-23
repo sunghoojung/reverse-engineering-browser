@@ -3582,6 +3582,15 @@
               "maximum": 60000,
               "default": 0
             }
+          },
+          {
+            "name": "replay",
+            "in": "query",
+            "required": false,
+            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
           }
         ],
         "responses": {
@@ -3741,6 +3750,15 @@
               "type": "string",
               "pattern": "^[1-9][0-9]*$"
             }
+          },
+          {
+            "name": "replay",
+            "in": "query",
+            "required": false,
+            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
           }
         ],
         "responses": {
@@ -3782,7 +3800,7 @@
             }
           },
           "409": {
-            "description": "The stream is a light recording, which holds no step: a replay with full recording on is the way to get them.",
+            "description": "The stream is a light recording, which holds no step: a replay of it (tools/replay-recording.py) has them, read with replay.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3944,6 +3962,15 @@
               "type": "string",
               "pattern": "^[1-9][0-9]*$"
             }
+          },
+          {
+            "name": "replay",
+            "in": "query",
+            "required": false,
+            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
           }
         ],
         "responses": {
@@ -3978,7 +4005,7 @@
             }
           },
           "409": {
-            "description": "The stream is a light recording, which holds no step: a replay with full recording on is the way to get them.",
+            "description": "The stream is a light recording, which holds no step: a replay of it (tools/replay-recording.py) has them, read with replay.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4130,6 +4157,15 @@
               "type": "string",
               "pattern": "^[1-9][0-9]*$"
             }
+          },
+          {
+            "name": "replay",
+            "in": "query",
+            "required": false,
+            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
           }
         ],
         "responses": {
@@ -4164,7 +4200,7 @@
             }
           },
           "409": {
-            "description": "The stream is a light recording, which holds no step: a replay with full recording on is the way to get them.",
+            "description": "The stream is a light recording, which holds no step: a replay of it (tools/replay-recording.py) has them, read with replay.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4350,6 +4386,15 @@
               "maximum": 60000,
               "default": 0
             }
+          },
+          {
+            "name": "replay",
+            "in": "query",
+            "required": false,
+            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
           }
         ],
         "responses": {
@@ -4391,7 +4436,7 @@
             }
           },
           "409": {
-            "description": "The place chooses between other handlers now than when the cursor's page was read: more of the recording is indexed. Or: The stream is a light recording, which holds no step: a replay with full recording on is the way to get them.",
+            "description": "The place chooses between other handlers now than when the cursor's page was read: more of the recording is indexed. Or: The stream is a light recording, which holds no step: a replay of it (tools/replay-recording.py) has them, read with replay.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4535,6 +4580,15 @@
               "type": "string",
               "pattern": "^[1-9][0-9]*$"
             }
+          },
+          {
+            "name": "replay",
+            "in": "query",
+            "required": false,
+            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
           }
         ],
         "responses": {
@@ -4569,7 +4623,7 @@
             }
           },
           "409": {
-            "description": "The stream is a light recording, which holds no step.",
+            "description": "The stream is a light recording, which holds no step: a replay of it (tools/replay-recording.py) has them, read with replay.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4706,7 +4760,7 @@
             }
           },
           "409": {
-            "description": "The stream is a light recording, which holds no step: a replay with full recording on is the way to get them.",
+            "description": "The stream is a light recording, which holds no step. A replay of it has the steps and no copy of an event.",
             "content": {
               "application/json": {
                 "schema": {
@@ -30763,7 +30817,7 @@
               "not_complete",
               "pending"
             ],
-            "description": "inputs_complete: nothing failed, and at least one stream is light, so the outside inputs are all held and the steps are not recorded. complete is false then: a replay with full recording on is the way to get the steps."
+            "description": "inputs_complete: nothing failed, and at least one stream is light, so the outside inputs are all held and the steps are not recorded. complete is false then: a replay (tools/replay-recording.py) is the way to get the steps."
           },
           "complete": {
             "type": "boolean"
@@ -30874,6 +30928,62 @@
           }
         }
       },
+      "RecordingReplay": {
+        "type": "object",
+        "description": "A replay of a recording (tools/replay-recording.py). In an answer it says that what was read was written by the replay and not captured from the page.",
+        "additionalProperties": false,
+        "required": [
+          "number",
+          "derived",
+          "verdict",
+          "recorded_stream",
+          "agreed_to_word"
+        ],
+        "properties": {
+          "number": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "derived": {
+            "const": true
+          },
+          "verdict": {
+            "description": "matched; matched_incomplete, a match with a recording that is not whole; left, where the replay took another way than the recording; refused, where it could not go on; failed and unfinished, which are listed and never read.",
+            "enum": [
+              "matched",
+              "matched_incomplete",
+              "left",
+              "refused",
+              "failed",
+              "unfinished"
+            ]
+          },
+          "recorded_stream": {
+            "description": "The stream of the recording that was played.",
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "agreed_to_word": {
+            "description": "The word of that stream up to which the replay agreed with it. What a replay that left or was refused ran after it is its own.",
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "RecordingStreams": {
         "type": "object",
         "additionalProperties": false,
@@ -30883,6 +30993,16 @@
           "streams"
         ],
         "properties": {
+          "replay": {
+            "$ref": "#/components/schemas/RecordingReplay"
+          },
+          "replays": {
+            "type": "array",
+            "description": "Every replay of the recording that the session folder holds, oldest first. Absent in the answer about a replay.",
+            "items": {
+              "$ref": "#/components/schemas/RecordingReplay"
+            }
+          },
           "schema": {
             "const": "recording-streams-v1"
           },
@@ -31039,6 +31159,9 @@
           "index"
         ],
         "properties": {
+          "replay": {
+            "$ref": "#/components/schemas/RecordingReplay"
+          },
           "schema": {
             "const": "recording-functions-v1"
           },
@@ -31110,6 +31233,9 @@
           "index"
         ],
         "properties": {
+          "replay": {
+            "$ref": "#/components/schemas/RecordingReplay"
+          },
           "schema": {
             "const": "recording-function-summary-v1"
           },
@@ -31285,6 +31411,9 @@
           "index"
         ],
         "properties": {
+          "replay": {
+            "$ref": "#/components/schemas/RecordingReplay"
+          },
           "schema": {
             "const": "recording-steps-v1"
           },
@@ -31483,6 +31612,9 @@
           "index"
         ],
         "properties": {
+          "replay": {
+            "$ref": "#/components/schemas/RecordingReplay"
+          },
           "schema": {
             "const": "recording-site-v1"
           },
@@ -31590,6 +31722,9 @@
           "index"
         ],
         "properties": {
+          "replay": {
+            "$ref": "#/components/schemas/RecordingReplay"
+          },
           "schema": {
             "const": "recording-dispatchers-v1"
           },
@@ -31827,6 +31962,9 @@
           "budget_exhausted"
         ],
         "properties": {
+          "replay": {
+            "$ref": "#/components/schemas/RecordingReplay"
+          },
           "schema": {
             "const": "recording-dispatch-sequence-v1"
           },
@@ -32123,6 +32261,9 @@
           "index"
         ],
         "properties": {
+          "replay": {
+            "$ref": "#/components/schemas/RecordingReplay"
+          },
           "incomplete": {
             "x-reb-content": false,
             "type": "string",

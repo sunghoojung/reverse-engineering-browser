@@ -355,19 +355,20 @@ of a browser without `0038` may be replayed by a program with it, since `0038`
 leaves the full stream as it was (only the flag hash differs, which is reported
 and not compared); the pair has not been tried.
 
-Describe the global of the browser that recorded, pick the stream of the page's
-main thread (the manifest lists each stream's thread and size), and replay it:
+Describe the global of the browser that recorded and replay the session. Every
+stream is played, and each gets a line and a folder of its own. `--stream` plays one
+alone (the manifest lists each stream's thread and size), and a page with workers
+needs `--worker-global` as well:
 
 ```sh
 cd "$REPO"
 node tools/global-shape/collect.mjs --browser "$REB_BRAVE_BINARY" --out "$HOME/reb-shape" --constants
-python3 -c 'import json,sys; [print(s["stream"], s.get("thread_kind"), s["words"]) for s in json.load(open(sys.argv[1]))["streams"]]' "$SESSION/recording/manifest.json"
-python3 tools/replay-recording.py --session "$SESSION" --stream 1 \
+python3 tools/replay-recording.py --session "$SESSION" \
   --program "$SIDE/src/out/Replay/reb-replay" \
   --global "$HOME/reb-shape/bare.json" --confirm-offline-execution
 ```
 
-Write down, from the `replay.json` the last line names:
+Write down, from the `replay.json` in the folder of the page's main thread:
 
 1. `verdict` and `ended_by`. A browser that is closed with its page ends the
    main stream with its process (`process_exit`), and a whole one can be

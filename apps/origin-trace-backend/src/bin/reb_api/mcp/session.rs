@@ -5,6 +5,7 @@ use super::arguments::{accepted, refusal};
 use super::compact;
 use super::results::tool_message;
 use super::schema::client_schema;
+use origin_trace_backend::home_path::shown;
 use serde_json::{Value, json};
 
 pub(super) const START_TOOL: &str = "start_live_session";
@@ -107,14 +108,6 @@ pub(super) async fn start_session(
         }
         // Launcher diagnostics can name local files; show the home folder as ~.
         Err(error) => (tool_message(shown(&error), true), None),
-    }
-}
-
-/// A local path as an agent is shown it: the home folder names the user.
-fn shown(text: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(home) if home.len() > 1 => text.replace(&home, "~"),
-        _ => text.to_owned(),
     }
 }
 

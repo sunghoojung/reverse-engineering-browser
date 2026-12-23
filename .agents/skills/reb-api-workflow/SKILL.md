@@ -54,8 +54,11 @@ Tool names are OpenAPI operation IDs. The same names work with
 | Track calls to one function | `resolve_js_invocation_site`, `js_invocation_site_action` `add`, then a new session with `js_invocation_saved_sites` |
 
 Filtered reads return a `query` object. Page with `query.next_before` (older)
-or `query.next_after` (newer). JSON over 128 KiB comes back as a structural
-summary, so filter and keep `limit` small instead of reading the whole tail.
+or `query.next_after` (newer). One result holds 128 KiB. A list returns the rows
+that fit, and `mcp_page.next` is the whole arguments of the next page, null at
+the last row. Any other large answer is cut to its start, and each cut place
+names a `part`: send the same arguments with that `part`, then with each
+`next_part` until it is null. Filter before you read a whole tail.
 The default tool list is read-only. `--allow-effects` lists the other
 operations and is not authorization, redaction, or permission to send captured
 data to a provider. Without `--allow-content` captured content is withheld from

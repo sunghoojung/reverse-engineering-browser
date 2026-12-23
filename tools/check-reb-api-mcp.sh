@@ -199,6 +199,18 @@ if grep -q -F -- "${root}/10/" "$log"; then
   fail "session-dir consulted another session: $(cat "$log")"
 fi
 
+# The tools show a session's folder with ~ for the home folder.
+mkdir -p "${home}/shown/2"
+printf '%s\n' 'http://127.0.0.1:9' >"${home}/shown/2/research-ui.endpoint"
+for named in "--session-dir ~/shown/2" "--endpoint-file ~/shown/2/research-ui.endpoint" \
+  "--session-id 2 --sessions-root ~/shown"; do
+  read -r -a named_args <<<"$named"
+  run_launcher "${named_args[@]}"
+  assert_status 0
+  grep -q -F -- "--endpoint-file ${home}/shown/2/research-ui.endpoint" "$log" ||
+    fail "${named}: $(cat "$log")"
+done
+
 run_launcher --session-id 11 --sessions-root "$root"
 assert_status 2
 assert_log_absent

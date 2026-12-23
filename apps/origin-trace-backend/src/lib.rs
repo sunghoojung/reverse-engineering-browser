@@ -33,6 +33,7 @@ pub mod float32;
 mod flow_graph;
 mod gap_tally;
 mod graph_layout;
+pub mod home_path;
 mod index_db;
 mod js_dispatch_quiet;
 mod js_invocation;

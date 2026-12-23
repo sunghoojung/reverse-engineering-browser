@@ -2,6 +2,7 @@
 //! that refuse an unsafe or incomplete combination, and the options a session
 //! reports it ran with.
 
+use crate::home_path::home_path;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -167,7 +168,7 @@ impl StartOptions {
     pub fn from_json(value: &Value) -> Self {
         let flag = |key: &str| value[key].as_bool().unwrap_or(false);
         let switch = |key: &str| value[key].as_bool();
-        let path = |key: &str| value[key].as_str().map(PathBuf::from);
+        let path = |key: &str| value[key].as_str().map(home_path);
         let mut wasm_budget_malformed = false;
         let cap = |key: &str, malformed: &mut bool| match &value[key] {
             Value::Null => None,

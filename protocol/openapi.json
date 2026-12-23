@@ -226,7 +226,7 @@
         "start"
       ],
       "title": "Start a live capture session",
-      "description": "Starts a new visibly labeled live capture session with named capture options: the capture browser, an Origin Trace window and every helper. When it is ready this connection moves to that session; other endpoint changes still retire the connection. Starting again first ends the session this connection started. An option left unset takes the Origin Trace app's default, false turns a default off, and none is inherited from the environment. On by default: request_content, canvas_images, request_stacks (the call stack that started each renderer request, get_request_stack), wasm_dispatch, wasm_call_indirect (both off with complete_recording, whose stream holds every branch), quiet, document_start (permits document-start Console scripts; arming is a separate Console action), and js_invocation_digests with armed sites. Off by default: browser_internal, extension_traffic, fresh_profile and shields_lists (Shields' filter lists, by the name of a prepared folder). Allowing this tool is the researcher's consent to that sensitive capture, so a start needs no confirm_sensitive_capture. Agent sessions share one browser profile of their own, so a sign-in carries over; fresh_profile starts signed out in a new profile. The session runs until it is ended; duration_seconds sets a limit. request_content keeps request paths, queries and bodies, request and response headers including Cookie, Set-Cookie and Authorization, each request's cookies, and every response body, media and fonts included, each kept whole. js_invocation_sites (a site file) or js_invocation_saved_sites (the agent sessions' own saved set) arm invocation sites. wasm_samples_per_function, wasm_samples_per_indirect_site, wasm_function_allow, wasm_function_deny and wasm_module_allowlist restrict the Wasm sample windows (1024 full records per stream per second, 64 per function by default) and require wasm_dispatch or wasm_call_indirect; wasm_every_record keeps every record the filters admit instead. The result options and get_session_context capture_options show what the session runs with. With url, the result reports capture_observed; false means nothing was recorded, so end the session. Next: get_session_context, then get_session_summary; get_native_console for the Console. Start only for an authorized target. session_action, listed with this tool, acts only on a session this connection started. reset_wasm_sample_budgets opens a new Wasm sample window at once without a new session.",
+      "description": "Starts a new visibly labeled live capture session with named capture options: the capture browser, an Origin Trace window and every helper. When it is ready this connection moves to that session; other endpoint changes still retire the connection. Starting again first ends the session this connection started. An option left unset takes the Origin Trace app's default, false turns a default off, and none is inherited from the environment. On by default: request_content, canvas_images, request_stacks (the call stack that started each renderer request, get_request_stack), wasm_dispatch, wasm_call_indirect (both off with complete_recording, whose stream holds every branch), quiet, document_start (permits document-start Console scripts; arming is a separate Console action), and js_invocation_digests with armed sites. Off by default: browser_internal, extension_traffic, fresh_profile and shields_lists (Shields' filter lists, by the name of a prepared folder). Allowing this tool is the researcher's consent to that sensitive capture, so a start needs no confirm_sensitive_capture. Agent sessions share one browser profile of their own, so a sign-in carries over; fresh_profile starts signed out in a new profile. The session runs until it is ended; duration_seconds sets a limit. request_content keeps request paths, queries and bodies, request and response headers including Cookie, Set-Cookie and Authorization, each request's cookies, and every response body, media and fonts included, each kept whole. js_invocation_sites (a site file) or js_invocation_saved_sites (the agent sessions' own saved set) arm invocation sites. wasm_samples_per_function, wasm_samples_per_indirect_site, wasm_function_allow, wasm_function_deny and wasm_module_allowlist restrict the Wasm sample windows (1024 full records per stream per second, 64 per function by default) and require wasm_dispatch or wasm_call_indirect; wasm_every_record keeps every record the filters admit instead. The result options and get_session_context capture_options show what the session runs with. stores in the result names the files its Wasm names, comments, saved requests and saved sites go to, which every session of one session root shares. With url, the result reports capture_observed; false means nothing was recorded, so end the session. Next: get_session_context, then get_session_summary; get_native_console for the Console. Start only for an authorized target. session_action, listed with this tool, acts only on a session this connection started. reset_wasm_sample_budgets opens a new Wasm sample window at once without a new session.",
       "input": {
         "$ref": "#/components/schemas/LiveSessionStart"
       },
@@ -28193,7 +28193,8 @@
             ]
           },
           "url": {
-            "type": "string"
+            "type": "string",
+            "description": "Where the browser had it from: the own URL of a script or a body. A Wasm module compiled from a response stream has the URL of that response, one compiled from bytes in memory the URL of the page, so match such a module to its file by sha256."
           },
           "mime_type": {
             "type": "string"
@@ -57157,7 +57158,7 @@
               "beforeunload",
               "browser"
             ],
-            "description": "alert, confirm and prompt are the page's script dialogs, beforeunload the question before leaving or reloading it. browser is a dialog of the browser's own, such as a permission request, a sign-in or the question where to save a download, which answer_dialog refuses."
+            "description": "alert, confirm and prompt are the page's script dialogs, beforeunload the question before leaving or reloading it. browser is a dialog of the browser's own, such as a permission request, a sign-in or the question where to save a download, or a macOS alert over the browser, which answer_dialog refuses; message says what it asks."
           },
           "title": {
             "type": "string",
@@ -57173,7 +57174,7 @@
             "x-reb-content": true,
             "type": "string",
             "maxLength": 8000,
-            "description": "What the page says in it. Page text, so only get_browser_snapshot with page_text returns it."
+            "description": "What it says, the page or the browser. It can hold page text, so only get_browser_snapshot with page_text returns it."
           },
           "message_truncated": {
             "const": true,
@@ -58348,7 +58349,7 @@
           },
           "session_dir": {
             "type": "string",
-            "description": "The folder that keeps this session's evidence, also after it ends. The MCP tool writes the home folder as ~."
+            "description": "The folder that keeps this session's evidence, also after it ends. The MCP tool writes the home folder as ~, and reb-api takes such a path back."
           },
           "endpoint_file": {
             "type": "string",

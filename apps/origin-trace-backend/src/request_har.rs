@@ -810,12 +810,12 @@ pub struct Export<'a> {
 }
 
 /// Writes the whole archive of `rows`, in their order, with one row's records
-/// and one piece of a body in memory at a time. The archive is valid JSON however it ends: a failure
-/// after the first byte closes it with `_reb.complete` false and the error,
-/// since the status line has already been sent. `_reb.complete` is also false
-/// when an entry misses something, counted by part and reason in
-/// `_reb.missing`, or when the index had not read the whole store or found
-/// records in it that it could not read.
+/// and one piece of a body in memory at a time. The archive is valid JSON
+/// however it ends: a failure after the first byte closes it with
+/// `_reb.complete` false and the error, since the status line has already been
+/// sent. `_reb.complete` is also false when an entry misses something, counted
+/// by part and reason in `_reb.missing`, or when the index had not read the
+/// whole store or found records in it that it could not read.
 pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
     let header = json!({"name": "Origin Trace", "version": env!("CARGO_PKG_VERSION")});
     let opening = format!(

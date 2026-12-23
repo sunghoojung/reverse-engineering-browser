@@ -149,16 +149,27 @@ void NavigationLinks() {
   assert(reb::NotifyNativeNavigationInitiator("5E1F00D", 41, 10));
   sink.RecordRequestStarted(302, 0, 0, 4, 5, 11, 12, request);
   assert(CountType(reb::NativeProbeType::kNavigationInitiatorLink) == 1);
+  // A navigation DevTools gave no ID has the loader's own, "reb-" and a token of
+  // 32 digits, which the sink keeps.
+  const std::string own = "reb-5E1F00D5E1F00D5E1F00D5E1F00D5E1F";
+  request.devtools_request_id = own;
+  assert(reb::NotifyNativeNavigationInitiator(own, 41, 12));
+  sink.RecordRequestStarted(304, 0, 0, 4, 5, 11, 12, request, navigation);
+  assert(CountType(reb::NativeProbeType::kNavigationInitiatorLink) == 2 &&
+         Last(reb::NativeProbeType::kNavigationInitiatorLink).header.request_id == 304 &&
+         request.devtools_request_id == own);
+  request.devtools_request_id = "5E1F00D";
   // A new configuration forgets noted stacks; Network off observes nothing.
   sink.SetEmitter(Emit, 24, reb::NativeProbeCategoryMask(reb::NativeProbeCategory::kNetwork), 200);
   sink.RecordRequestStarted(303, 0, 0, 4, 5, 11, 12, request, navigation);
-  assert(CountType(reb::NativeProbeType::kNavigationInitiatorLink) == 1);
+  assert(CountType(reb::NativeProbeType::kNavigationInitiatorLink) == 2);
   sink.SetEmitter(Emit, 24, 1, 200);
   assert(!reb::NotifyNativeNavigationInitiator("5E1F00D", 41, 11));
   sink.SetEmitter(nullptr, 0, 0, 0);
   assert(!reb::NotifyNativeNavigationInitiator("5E1F00D", 41, 11));
   std::cout << "PASS native navigation links: disabled, malformed notes, one link per noted "
-               "navigation start, never a subresource, configuration reset, Network off\n";
+               "navigation start, never a subresource, an ID of the loader's own, configuration "
+               "reset, Network off\n";
 }
 }  // namespace
 // protocol/native-network-v3.md "Request owners and tabs": what a proxy factory

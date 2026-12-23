@@ -1239,8 +1239,9 @@ request says that it was never asked for:
   `request_redirected`, and its status and target are those of the `network`
   response block of that hop. Chromium reports no block for the first two, so
   Chromium patch `0083` has the network service report it to the capture alone,
-  which it knows by the `reb-` ID; a request that DevTools gave an ID stays
-  without one.
+  which it knows by the `reb-` ID. A navigation the page started has the ID its
+  stack was noted under, which begins with `reb-` too. A request that DevTools
+  gave an ID stays without one.
 - A target of a scheme a page may not be sent to (`file:`, `data:`, `chrome:`) is
   refused by the proxy with -311. Since patch `0032` its redirect is recorded first.
 
@@ -3388,11 +3389,12 @@ state 1, 4 or 5 and its stack artifact, creator this record. Then:
 The renderer's sequence travels in `BeginNavigationParams`
 (`[MinVersion=1] reb_initiator_stack_sequence`). The navigation loader passes
 it, with the initiator's OS process ID, to `common/native_navigation_initiator_hook.h`
-keyed by the navigation's DevTools ID, which it then assigns to the request
-when DevTools has not. When the browser records that navigation's
-`request_started`, it emits this child: same session, process, thread, tab,
-frame, request ID, BrowserContext and initiator fields, `parent_event_id` the
-start's sequence. Payload 128 bytes:
+keyed by the request's DevTools ID. When DevTools gave none, the loader makes one,
+`reb-` and the navigation's DevTools token (Chromium patch `0083`; the token alone
+before v0.6.2), and assigns it to the request. When the browser records that
+navigation's `request_started`, it emits this child: same session, process,
+thread, tab, frame, request ID, BrowserContext and initiator fields,
+`parent_event_id` the start's sequence. Payload 128 bytes:
 
 | Offset | Size | Field |
 | ---: | ---: | --- |

@@ -294,6 +294,20 @@ void HeaderBlocks() {
          Headers(events[0]).status_code == 0 &&
          Headers(events[0]).source == static_cast<std::uint8_t>(reb::HeaderSource::kNetwork));
 
+  // So is the ID the navigation loader gives a navigation DevTools gave none:
+  // "reb-" and a token of 32 digits, longer than the sink's own.
+  request.devtools_request_id = "reb-5E1F00D5E1F00D5E1F00D5E1F00D5E1F";
+  start(504);
+  assert(request.devtools_request_id == "reb-5E1F00D5E1F00D5E1F00D5E1F00D5E1F");
+  events.clear();
+  reb::NotifyNativeNetworkHeaders(kRaw, *request.devtools_request_id, Raw({{"host", "echo.test"}}));
+  reb::NotifyNativeNetworkHeaders(reb::NativeNetworkHeadersKind::kRawResponse,
+                                  *request.devtools_request_id,
+                                  Raw({{"location", "https://exa mple/"}}), {}, 302);
+  assert(events.size() == 2 && AllValid() && events[0].header.request_id == 504 &&
+         events[1].header.request_id == 504 && Headers(events[1]).status_code == 302);
+  request.devtools_request_id = "1234.5";
+
   // A block past version 1's 320 KiB limit is retained whole.
   const std::string huge_value(1024U * 1024U, 'h');
   head.headers->lines = {{"X-Huge", huge_value}};

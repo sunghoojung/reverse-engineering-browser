@@ -1,6 +1,6 @@
 //! One segment of a message log, as WebSocketLogReader of
 //! include/reb/websocket.hpp walks it.
-use super::records::{u32_at, u64_at};
+use super::records::{Range, u32_at, u64_at};
 
 const MAGIC: &[u8; 8] = b"REBWSLOG";
 const HEADER: usize = 32;
@@ -133,4 +133,26 @@ impl Iterator for Entries<'_> {
         self.at = entry.at + entry.held;
         Some(entry)
     }
+}
+
+/// The message entries of a segment whose record counts `ranges`. One that
+/// starts a message has the message's place among those that start in the
+/// segment. A message past what the record counts is damage and left out, since
+/// its place is that of one in the next segment.
+pub(super) fn messages(
+    segment: &[u8],
+    ranges: [Range; 2],
+) -> impl Iterator<Item = (Entry, Option<u64>)> + '_ {
+    let (mut found, mut counted) = ([0u64; 2], [true; 2]);
+    Entries::new(segment)
+        .filter(|entry| entry.kind == MESSAGE)
+        .filter_map(move |entry| {
+            let d = entry.direction;
+            let place = entry.first().then_some(found[0] + found[1]);
+            if entry.first() {
+                counted[d] = found[d] < ranges[d].started;
+                found[d] += u64::from(counted[d]);
+            }
+            counted[d].then_some((entry, place))
+        })
 }

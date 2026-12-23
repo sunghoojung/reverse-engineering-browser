@@ -805,6 +805,42 @@ fn searches_that_overlap_never_go_back() {
     });
 }
 
+/// A record that counts fewer messages than its segment holds gives no place to
+/// two messages: the one it leaves out is missing, and the next has its own.
+#[test]
+fn a_message_its_record_leaves_out_takes_no_place() {
+    let (session, connection, mut parts) = made(&[(1, &[Text(0), Text(1)]), (2, &[Text(2)])]);
+    (parts[0].ranges[1].started, parts[0].ranges[1].finished) = (1, 1);
+    let mut gap = parts[0].clone();
+    (gap.ranges[1].first, gap.lost) = (1, Some(store::RECORD_MISSING.into()));
+    parts.insert(1, gap);
+    let (root, cancelled) = (session.artifacts(), AtomicBool::new(false));
+    let mut log = Log::new(&root, connection, parts, &cancelled);
+    let filter = Filter {
+        text: Some("text".into()),
+        ..Filter::default()
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let found = Scans::default()
+        .find("store", &mut log, &filter, deadline, &cancelled)
+        .unwrap();
+    let places: Vec<_> = found.matches.from(0).collect();
+    assert_eq!((places, found.unjudged), (vec![(0, 1), (2, 3)], 1));
+    assert_eq!(log.message(1, 2).unwrap().unwrap().position, 2);
+    assert_eq!(log.message(1, 1).unwrap().unwrap_err(), "record_missing");
+    let items = pages(&mut log, 10);
+    let [
+        Item::Message(first),
+        Item::Lost { reason, .. },
+        Item::Message(last),
+    ] = &items[..]
+    else {
+        panic!("a message, a hole and a message");
+    };
+    assert_eq!((first.number, last.number), (0, 2));
+    assert_eq!(reason, "record_missing");
+}
+
 /// The sizes on the wire of the messages of a log made of `segments`.
 fn wire_sizes(segments: &[(u64, &[Made<'_>])]) -> Vec<Option<u64>> {
     let (session, connection, parts) = made(segments);

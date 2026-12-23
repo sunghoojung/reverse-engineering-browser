@@ -4,7 +4,7 @@
 //! names its segment without reading the ones before it. A message whose
 //! segment is not stored keeps its place and is said to be missing.
 use super::{
-    log::{DROPPED, Entries, FAILED, MESSAGE, PAGE_CLOSE, SERVER_CLOSE, header},
+    log::{self, DROPPED, Entries, FAILED, MESSAGE, PAGE_CLOSE, SERVER_CLOSE, header},
     sizes::Wanted,
     store::{Connection, Part, RECORD_MISSING},
 };
@@ -487,9 +487,9 @@ impl<'a> Log<'a> {
         let part = self.parts[at].clone();
         let place = match self.open(at)? {
             Err(reason) => return Ok(Err(reason)),
-            Ok(bytes) => Entries::new(bytes)
-                .filter(|entry| entry.kind == MESSAGE && entry.first())
-                .position(|entry| entry.direction == direction && entry.message == number),
+            Ok(bytes) => log::messages(bytes, part.ranges).find_map(|(entry, place)| {
+                place.filter(|_| entry.direction == direction && entry.message == number)
+            }),
         };
         let Some(place) = place else {
             let reason = if part.cut {
@@ -500,7 +500,6 @@ impl<'a> Log<'a> {
             return Ok(Err(reason.into()));
         };
         let mut items = Vec::new();
-        let place = place as u64;
         self.items(at, &[(place, place + 1)], 1, 0, &mut items)?;
         self.finish(&mut items)?;
         match items.pop() {
@@ -652,10 +651,9 @@ fn messages(
 ) -> (Vec<Message>, [u64; 2]) {
     let mut messages: Vec<Message> = Vec::new();
     let (mut found, mut current) = ([0u64; 2], [None::<usize>; 2]);
-    for entry in Entries::new(bytes).filter(|entry| entry.kind == MESSAGE) {
+    for (entry, place) in log::messages(bytes, part.ranges) {
         let d = entry.direction;
-        if entry.first() {
-            let place = found[0] + found[1];
+        if let Some(place) = place {
             found[d] += 1;
             current[d] = None;
             while wanted.first().is_some_and(|run| run.1 <= place) {

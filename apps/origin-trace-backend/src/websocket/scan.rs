@@ -3,7 +3,7 @@
 //! the next call, so a page of a filtered list never starts over and a list
 //! of an open connection grows with it.
 use super::{
-    log::{Entries, MESSAGE},
+    log,
     positions::Positions,
     read::{Log, NOT_IN_STORE, WHAT},
     store::Part,
@@ -295,14 +295,14 @@ impl Scan {
     fn stored(&mut self, part: &Part, bytes: &[u8], filter: &Filter, pattern: Option<&Regex>) {
         let mut found = [0u64; 2];
         let overlap = filter.text.as_ref().map_or(0, |text| text.len() * 4);
-        for entry in Entries::new(bytes).filter(|entry| entry.kind == MESSAGE) {
+        for (entry, place) in log::messages(bytes, part.ranges) {
             let direction = entry.direction;
-            if entry.first() {
+            if let Some(place) = place {
                 if let Some(open) = self.open[direction].take() {
                     self.judge(direction, &open, filter);
                 }
                 self.open[direction] = Some(Open {
-                    position: part.position() + found[0] + found[1],
+                    position: part.position() + place,
                     number: entry.message,
                     opcode: entry.opcode,
                     time_ns: entry.time_ns,

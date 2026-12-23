@@ -511,6 +511,8 @@ const vmExecutionWorkspace=typeof document==='undefined'?null:(()=>{
   const packAnalysis=packsRoot&&typeof mountVmAnalysisPacks==='function'?mountVmAnalysisPacks(packsRoot):null;
   const ledgerButton=document.querySelector('#vm-show-ledger'),ledgerRoot=document.querySelector('#vm-ledger-workspace');
   const opcodeLedger=ledgerRoot&&typeof RebVmOpcodeLedgerView!=='undefined'?RebVmOpcodeLedgerView.mount(ledgerRoot):null;
+  const statesButton=document.querySelector('#vm-show-states'),statesRoot=document.querySelector('#vm-states-workspace');
+  const vmStates=statesRoot&&typeof RebVmStates!=='undefined'?RebVmStates.mount(statesRoot):null;
   let mode='findings',screenVisible=false,hasSession=false,owned=null;
   const sync=()=>{
     root.hidden=mode!=='execution';if(findings)findings.hidden=mode!=='findings';
@@ -520,9 +522,11 @@ const vmExecutionWorkspace=typeof document==='undefined'?null:(()=>{
     if(contextualRoot)contextualRoot.hidden=mode!=='contextual';
     if(packsRoot)packsRoot.hidden=mode!=='packs';
     if(ledgerRoot)ledgerRoot.hidden=mode!=='ledger';
+    if(statesRoot)statesRoot.hidden=mode!=='states';
+    vmStates?.setVisible(screenVisible&&mode==='states');
     if(controls){
       const hide=mode!=='owned'&&!hasSession;
-      if(hide&&controls.contains(document.activeElement))(mode==='packs'?packsButton:mode==='ledger'?ledgerButton:mode==='contextual'?contextualButton:mode==='static'?staticButton:mode==='execution'?executionButton:findingsButton)?.focus({preventScroll:true});
+      if(hide&&controls.contains(document.activeElement))(mode==='states'?statesButton:mode==='packs'?packsButton:mode==='ledger'?ledgerButton:mode==='contextual'?contextualButton:mode==='static'?staticButton:mode==='execution'?executionButton:findingsButton)?.focus({preventScroll:true});
       controls.hidden=hide;
     }
     findingsButton?.setAttribute('aria-pressed',String(mode==='findings'));
@@ -532,6 +536,7 @@ const vmExecutionWorkspace=typeof document==='undefined'?null:(()=>{
     contextualButton?.setAttribute('aria-pressed',String(mode==='contextual'));
     packsButton?.setAttribute('aria-pressed',String(mode==='packs'));
     ledgerButton?.setAttribute('aria-pressed',String(mode==='ledger'));
+    statesButton?.setAttribute('aria-pressed',String(mode==='states'));
     owned?.setVisible(screenVisible&&(mode==='owned'||hasSession));
     if(owned)owned.panes.hidden=mode!=='owned';
   };
@@ -539,12 +544,13 @@ const vmExecutionWorkspace=typeof document==='undefined'?null:(()=>{
     owned=mountOwnedVmDebugger(ownedRoot,{onState:view=>{hasSession=!!view.session;if(navigationEntry){const label=view.session?'VM · '+view.session.state:'VM',key=navigationEntry.getAttribute('aria-keyshortcuts')?.match(/Meta\+(\d)/)?.[1];navigationEntry.setAttribute('aria-label',label);navigationEntry.setAttribute('title',key?`${label} (⌘ / Ctrl + ${key})`:label);}sync();}});
     if(controls)controls.append(owned.toolbar);
   }
-  const showWorkspace=next=>{mode=['findings','execution','owned',...(staticAnalysis?['static']:[]),...(contextualAnalysis?['contextual']:[]),...(packAnalysis?['packs']:[]),...(opcodeLedger?['ledger']:[])].includes(next)?next:'findings';sync();};
+  const showWorkspace=next=>{mode=['findings','execution','owned',...(staticAnalysis?['static']:[]),...(contextualAnalysis?['contextual']:[]),...(packAnalysis?['packs']:[]),...(opcodeLedger?['ledger']:[]),...(vmStates?['states']:[])].includes(next)?next:'findings';sync();};
   findingsButton?.addEventListener('click',()=>showWorkspace('findings'));executionButton?.addEventListener('click',()=>showWorkspace('execution'));ownedButton?.addEventListener('click',()=>showWorkspace('owned'));
   staticButton?.addEventListener('click',()=>showWorkspace('static'));
   contextualButton?.addEventListener('click',()=>showWorkspace('contextual'));
   packsButton?.addEventListener('click',()=>showWorkspace('packs'));
   ledgerButton?.addEventListener('click',()=>showWorkspace('ledger'));
+  statesButton?.addEventListener('click',()=>showWorkspace('states'));
   sync();
-  return {execution,owned,staticAnalysis,contextualAnalysis,packAnalysis,opcodeLedger,showWorkspace,setVisible:visible=>{screenVisible=!!visible;sync();}};
+  return {execution,owned,staticAnalysis,contextualAnalysis,packAnalysis,opcodeLedger,vmStates,showWorkspace,setVisible:visible=>{screenVisible=!!visible;sync();}};
 })();

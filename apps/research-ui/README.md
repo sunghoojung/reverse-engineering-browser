@@ -73,7 +73,7 @@ that takes the VM analysis waits for such an answer too.
 
 The compact Analysis, Navigation, Search and Window menus invoke the existing
 workspaces and handler navigation. Escape closes a menu and returns focus to its
-trigger; the toolbar keeps all seven workspace modes directly accessible.
+trigger; the toolbar keeps all eight workspace modes directly accessible.
 
 The Findings view uses compact CodeBrowser-style docks: Program Trees holds
 captured findings, Symbol Tree lists the selected finding's retained handlers,
@@ -100,6 +100,48 @@ Selecting a retained dispatch site or a Symbol Tree entry opens compact analysis
 and reveals its handler at the evidence pane, without a clipped tree fragment.
 These docks expose existing evidence, not a native-code decompiler or editable
 Ghidra project. The deterministic fixture remains explicitly opt-in.
+
+### States
+
+**States** shows what the guest VMs of a recorded page held at every step of
+their runs, JavaScript and WebAssembly ones alike, and which value is the
+position, the program, the registers, the stack and so on. How that is found,
+and where it stops, is in
+[the states of a guest VM](../../docs/product/vm-states-v1.md); the screen reads
+`/api/recording/states` and works nothing out by itself.
+
+It needs an ended session with a [light or complete
+recording](../../docs/product/replay-tool-v1.md#a-light-recording). **Find the
+VMs** plays the recording again, offline, which runs the page's recorded code:
+nothing starts before that click, and the words beside it say so. The screen then
+shows how far the job is, with **Stop**. When there is nothing to show it names
+the reason: no recording, a session still running, a missing `reb-replay`, a job
+that failed, or a page without a VM. In the last case it lists every place that
+was looked at and why it is none, and any of them can be followed anyway.
+
+The bar picks the VM and says whether the replay matched the recording. A replay
+that left it has a warning above everything else. Three views share that VM:
+
+- **Values** lists what the VM holds by role, with a picture of the whole run,
+  how sure the role is, and why it was given. **This is the position** and
+  **This is the program** overrule it; everything else is then worked out from
+  that choice, until **Undo**. An example step shows an instruction and the value
+  before and after it.
+- **Program** lists the instructions by their place in the program, how often
+  each ran, what it does, and the jumps between them. Choosing one lists each
+  time it ran, with the values it read and wrote.
+- **Steps** shows one step: what the VM held before the instruction there, with
+  what is new marked against the step before, the last time at this place, or a
+  pinned step. The chosen value can be followed back to where it came from and
+  forward to where it goes. The arrow keys ← and → move a step, ⇧← and ⇧→ go to
+  the last and next change of the chosen value, Home and End to the ends. **Copy
+  state** puts the whole state on the clipboard as JSON.
+
+An instruction whose rule was not worked out says so, or says only what the value
+became (`gets`). Lists hold runs of any length: only the rows in view are in the
+page, and only the pages of steps around them are read.
+`node tools/check-vm-states-ui.mjs` checks the screen over a small guest it runs
+itself.
 
 ## Traffic identity and resource filters
 
@@ -2523,6 +2565,10 @@ capture, fetch anything or change a row.
 | `origin_trace_view.js` | The selected request's origin trace, the lookups the Flow workspace asks for and the Backtrace list |
 | `source_catalog.js`, `source_window.js`, `source_content.js`, `source_deobfuscation.js`, `source_loading.js` | Sources' application side: the catalog and selection, the paged editor window and Find, drawing the code, static cleanup, and loading a source |
 | `vm_lab_sections.js`, `vm_lab_workspace.js`, `vm_lab.js` | The VM screen: its reads and finding sections, the opcode workspace, and the top level with `renderVmLab` |
+| `vm_states.js`, `vm_states.css` | The VM screen's [States](#states) workspace: the job, the choice of the VM and the views; its parts load before it in the order below |
+| `vm_states_model.js` | The reads of `/api/recording/states`, the pages and states kept of one guest VM, and the words for its roles, without DOM |
+| `vm_states_draw.js` | Small nodes, pictures of a run on a canvas, and the list that mounts only the rows in view, at any length |
+| `vm_states_values.js`, `vm_states_program.js`, `vm_states_time.js`, `vm_states_steps.js` | The Values and Program views, the timeline of the values that change nearby, and the Steps view |
 | `api_collection.js` | The API Collection screen and its local document |
 | `local_analyst.js`, `local_analyst_view.js`, `local_analyst_actions.js` | The Analyst: its workspace model, the screen, and its folder, file and run actions |
 | `decoder_tools.js` | The Tools screen: the native Decoder, JWT inspection and creation, and the Float32 tab |

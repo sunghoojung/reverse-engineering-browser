@@ -14,7 +14,8 @@ steps, happens later and offline.
 
 1. Record a page you own or are authorized to test, with `light_recording` (or
    `complete_recording`), and end the session.
-2. Start the job: "Find the VMs" in the VM workspace, or `vm_state_action` `start`.
+2. Start the job: "Find the VMs" under
+   [States](../../apps/research-ui/README.md#states) in the VM workspace, or `vm_state_action` `start`.
    It plays the recording again through
    [`tools/replay-recording.py`](../../tools/replay-recording.py), which takes the
    network and the rest of the machine away from the recorded code.
@@ -145,3 +146,4 @@ why no job can start.
   `listing`, `trace`, `picture`).
 - `apps/origin-trace-backend/src/vm_replay/`: the job, and the machines kept open.
 - `apps/origin-trace-backend/src/app/vm_states.rs`: the routes.
+- `apps/research-ui/vm_states*.js`: the screen.

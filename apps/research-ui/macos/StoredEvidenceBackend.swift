@@ -12,8 +12,10 @@ final class StoredEvidenceBackend {
     "/api/wasm/graph", "/api/wasm/identification", "/api/wasm/pseudocode", "/api/wasm/value-flow", "/api/wasm/call-sites", "/api/wasm/diff",
     "/api/wasm/annotations",
     "/api/artifacts/search", "/api/backend-map", "/api/session/summary", "/api/session/completeness",
+    "/api/recording/states", "/api/recording/states/machine", "/api/recording/states/program", "/api/recording/states/steps",
+    "/api/recording/states/at", "/api/recording/states/value", "/api/recording/states/trace", "/api/recording/states/pictures",
   ]
-  static let postRoutes: Set<String> = ["/api/native-debugger/actions", "/api/wasm/annotations/actions"]
+  static let postRoutes: Set<String> = ["/api/native-debugger/actions", "/api/wasm/annotations/actions", "/api/recording/states/actions"]
   static let maximumBodyBytes = 64 * 1024
   static let startSeconds = 15.0
   static let retrySeconds = 10.0

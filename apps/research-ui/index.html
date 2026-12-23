@@ -17,6 +17,7 @@
     <link rel="stylesheet" href="evidence_notebook.css">
     <link rel="stylesheet" href="vm_workspace.css">
     <link rel="stylesheet" href="vm_workbench.css">
+    <link rel="stylesheet" href="vm_states.css">
     <link rel="stylesheet" href="screen_polish.css">
     <link rel="stylesheet" href="workbench_polish.css">
     <link rel="stylesheet" href="control_system.css">
@@ -394,12 +395,12 @@
                 <details class="vm-menu"><summary>Analysis</summary><div class="vm-menu-items"><button type="button" data-vm-command="vm-show-contextual">Contextual analysis</button><button type="button" data-vm-command="vm-show-packs">Analysis packs</button><button type="button" data-vm-command="vm-show-ledger">Opcode ledger</button></div></details>
                 <details class="vm-menu"><summary>Navigation</summary><div class="vm-menu-items"><button type="button" data-vm-command="vm-handler-previous">Previous retained row</button><button type="button" data-vm-command="vm-handler-next">Next retained row</button><button type="button" data-vm-command="vm-return-traffic">Return to Traffic</button></div></details>
                 <details class="vm-menu"><summary>Search</summary><div class="vm-menu-items"><button type="button" data-vm-command="vm-handler-filter">Filter current listing</button></div></details>
-                <details class="vm-menu"><summary>Window</summary><div class="vm-menu-items"><button type="button" data-vm-command="vm-show-findings">Findings</button><button type="button" data-vm-command="vm-show-execution">Execution</button><button type="button" data-vm-command="vm-show-owned">Live fixture</button><button type="button" data-vm-command="vm-show-static">Static bytecode</button><button type="button" data-vm-command="native-console-toggle">Console</button></div></details>
+                <details class="vm-menu"><summary>Window</summary><div class="vm-menu-items"><button type="button" data-vm-command="vm-show-findings">Findings</button><button type="button" data-vm-command="vm-show-execution">Execution</button><button type="button" data-vm-command="vm-show-states">States</button><button type="button" data-vm-command="vm-show-owned">Live fixture</button><button type="button" data-vm-command="vm-show-static">Static bytecode</button><button type="button" data-vm-command="native-console-toggle">Console</button></div></details>
               </nav>
               <span id="vm-analysis-scope" class="vm-analysis-scope" hidden></span>
               <button class="back-button" type="button" data-screen="traffic" aria-label="Back to Traffic" title="Back to Traffic">←</button>
               <div class="vm-window-title"><h1>VM</h1></div>
-              <nav class="vm-workspace-switch" aria-label="VM workspace"><button id="vm-show-findings" class="secondary-button" type="button" aria-pressed="true" aria-controls="vm-findings-workspace">Findings</button><button id="vm-show-execution" class="secondary-button" type="button" aria-pressed="false" aria-controls="vm-semantics-workflow">Execution</button><button id="vm-show-owned" class="secondary-button" type="button" aria-pressed="false" aria-controls="vm-owned-debugger">Live fixture</button><button id="vm-show-static" class="secondary-button" type="button" aria-pressed="false" aria-controls="vm-static-workspace">Static bytecode</button><button id="vm-show-contextual" class="secondary-button" type="button" aria-pressed="false" aria-controls="vm-contextual-workspace">Contextual</button><button id="vm-show-packs" class="secondary-button" type="button" aria-pressed="false" aria-controls="vm-packs-workspace">Analysis packs</button><button id="vm-show-ledger" class="secondary-button" type="button" aria-pressed="false" aria-controls="vm-ledger-workspace">Opcode ledger</button></nav>
+              <nav class="vm-workspace-switch" aria-label="VM workspace"><button id="vm-show-findings" class="secondary-button" type="button" aria-pressed="true" aria-controls="vm-findings-workspace">Findings</button><button id="vm-show-execution" class="secondary-button" type="button" aria-pressed="false" aria-controls="vm-semantics-workflow">Execution</button><button id="vm-show-states" class="secondary-button" type="button" aria-pressed="false" aria-controls="vm-states-workspace">States</button><button id="vm-show-owned" class="secondary-button" type="button" aria-pressed="false" aria-controls="vm-owned-debugger">Live fixture</button><button id="vm-show-static" class="secondary-button" type="button" aria-pressed="false" aria-controls="vm-static-workspace">Static bytecode</button><button id="vm-show-contextual" class="secondary-button" type="button" aria-pressed="false" aria-controls="vm-contextual-workspace">Contextual</button><button id="vm-show-packs" class="secondary-button" type="button" aria-pressed="false" aria-controls="vm-packs-workspace">Analysis packs</button><button id="vm-show-ledger" class="secondary-button" type="button" aria-pressed="false" aria-controls="vm-ledger-workspace">Opcode ledger</button></nav>
               <div id="vm-session-status" class="vm-session-status" role="status" aria-live="polite"></div>
             </header>
             <div id="vm-owned-controls" hidden></div>
@@ -422,6 +423,7 @@
             <section id="vm-contextual-workspace" class="vm-contextual-workspace" aria-label="Per-build contextual VM analysis" hidden></section>
             <section id="vm-packs-workspace" class="vm-static-workspace" aria-label="Analysis packs" hidden></section>
             <section id="vm-ledger-workspace" class="vm-static-workspace" aria-label="Opcode ledger" hidden></section>
+            <section id="vm-states-workspace" aria-label="States of a guest VM" hidden></section>
             <section id="vm-static-workspace" class="vm-static-workspace" aria-label="Static bytecode analysis" hidden></section>
             <section id="vm-semantics-workflow" class="vm-semantics-workflow" aria-label="VM execution workspace" hidden></section>
           </section>
@@ -1075,6 +1077,13 @@
     <script src="vm_analysis_packs.js"></script>
     <script src="vm_opcode_ledger.js"></script>
     <script src="vm_opcode_ledger_view.js"></script>
+    <script src="vm_states_model.js"></script>
+    <script src="vm_states_draw.js"></script>
+    <script src="vm_states_values.js"></script>
+    <script src="vm_states_program.js"></script>
+    <script src="vm_states_time.js"></script>
+    <script src="vm_states_steps.js"></script>
+    <script src="vm_states.js"></script>
     <script src="vm_semantics.js"></script>
     <script src="pane_layout.js"></script>
     <script src="native_console_completion.js"></script>

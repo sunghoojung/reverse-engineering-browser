@@ -177,6 +177,8 @@ pub struct Told {
     pub right: Option<String>,
     pub writes: Option<Cell>,
     pub reads: Vec<Cell>,
+    /// The number of its rule that shows nowhere, as the program cannot be read.
+    pub number: Option<u32>,
     /// Another rule that fits every run as well.
     pub other: Option<String>,
     /// Runs that what is said was right on, and whether it is more than a guess.

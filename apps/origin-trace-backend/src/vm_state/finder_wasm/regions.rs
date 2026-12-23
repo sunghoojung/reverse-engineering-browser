@@ -632,7 +632,20 @@ impl<'a> Regions<'a> {
                 .insert(*at);
         }
         let mut by_place: Map<i64, i64> = Map::default();
-        for places in places.values() {
+        for places in places.values_mut() {
+            // Of several words, the one that it writes wherever it stands is where the
+            // handler keeps what it worked with.
+            if places.values().any(|slots| slots.len() > 1) {
+                let mut seen: Map<i64, usize> = Map::default();
+                for at in places.values().flatten() {
+                    *seen.entry(*at).or_default() += 1;
+                }
+                let count = places.len();
+                places.retain(|_, slots| {
+                    slots.retain(|at| seen[at] * 2 <= count);
+                    !slots.is_empty()
+                });
+            }
             let slots: HashSet<&BTreeSet<i64>> = places.values().collect();
             if slots.len() >= 2 && slots.iter().all(|slot| slot.len() == 1) {
                 by_place.extend(

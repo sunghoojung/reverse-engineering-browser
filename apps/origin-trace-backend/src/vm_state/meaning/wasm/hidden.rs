@@ -25,6 +25,16 @@ pub(super) enum Hidden {
     With(Source, Operator, u32),
 }
 
+impl Hidden {
+    /// The number that is worked with and does not show.
+    pub(super) fn number(self) -> Option<u32> {
+        match self {
+            Self::With(_, _, number) => Some(number),
+            Self::Value(_) | Self::Slot(..) => None,
+        }
+    }
+}
+
 /// Runs of one place, with what each stored.
 type Goals = Vec<(u32, Raw)>;
 

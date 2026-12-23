@@ -358,6 +358,28 @@ fn a_stack_in_webassembly_is_read_whichever_way_it_grows() {
     }
 }
 
+/// What the handlers leave behind of a program that cannot be read is theirs, though
+/// the number of it shows nowhere else, and one run of a store shows nothing at all.
+#[test]
+fn a_stack_of_a_program_that_cannot_be_read_is_understood() {
+    let mut count = Count::default();
+    for seed in SEEDS {
+        let (file, truth) = shapes_wasm::stack_machine(shapes_wasm::Pile::Sealed, (8, 0), seed);
+        let open = open(&file);
+        assert_eq!(sure(&open), "likely");
+        assert_eq!(open.overview(0)["sealed"], true);
+        for op in [3, 10, 11] {
+            let mut steps = (0..truth.len()).filter(|step| truth[*step].op == op);
+            assert!(
+                steps.any(|step| row(&open, step)["understood"] == true),
+                "{op}"
+            );
+        }
+        count.add(&open, &truth);
+    }
+    count.holds(70);
+}
+
 #[test]
 fn a_jump_is_not_denied_where_no_program_was_found() {
     let open = open(&shapes::many_lists((2, 40), 1, 400));

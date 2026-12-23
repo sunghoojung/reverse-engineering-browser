@@ -210,6 +210,10 @@ pub enum Pile {
     Down,
     /// Up, and both are in the memory, where they are written more often than anything.
     Kept,
+    /// Up, with a program that is decrypted a byte at a time and shows nowhere. The
+    /// handlers leave in the memory what they took off the stack and what stood behind
+    /// their operation.
+    Sealed,
 }
 
 /// A stack machine whose operations are bytes, with four bytes behind the one that
@@ -217,6 +221,7 @@ pub enum Pile {
 /// two values and a few more, and `deep` ones that have up to six on the stack.
 pub fn stack_machine(pile: Pile, (flat, deep): (usize, usize), seed: u64) -> (File, Vec<Truth>) {
     let is_down = pile == Pile::Down;
+    let is_sealed = pile == Pile::Sealed;
     let mut random = Random::new(seed);
     let mut any = |most: u64| random.below(most);
     let mut code: Vec<u8> = Vec::new();
@@ -227,6 +232,11 @@ pub fn stack_machine(pile: Pile, (flat, deep): (usize, usize), seed: u64) -> (Fi
     for variable in 0..6 {
         number(&mut code, any(5000) + 3);
         code.extend([3, variable]);
+    }
+    if is_sealed {
+        // It had this value before, so that nothing shows of it.
+        number(&mut code, 0);
+        code.extend([3, 6]);
     }
     number(&mut code, 25);
     code.extend([3, 7]);
@@ -247,6 +257,10 @@ pub fn stack_machine(pile: Pile, (flat, deep): (usize, usize), seed: u64) -> (Fi
         for _ in 0..any(3) {
             code.extend([2, any(6) as u8, 4 + any(4) as u8]);
         }
+        if is_sealed {
+            code.push(10 + any(2) as u8);
+            code.extend((any(9000) as i32 + 1).to_le_bytes());
+        }
         code.extend([4 + any(4) as u8, 3, any(6) as u8]);
     }
     code.extend([2, 7]);
@@ -256,7 +270,9 @@ pub fn stack_machine(pile: Pile, (flat, deep): (usize, usize), seed: u64) -> (Fi
     code.push(9);
 
     let is_kept = pile == Pile::Kept;
-    let mut run = Run::new(if is_kept { 1 } else { 2 }, &code);
+    let key = |at: usize| if is_sealed { (at * 37 + 91) as u8 } else { 0 };
+    let shown: Vec<u8> = (0..).zip(&code).map(|(at, one)| one ^ key(at)).collect();
+    let mut run = Run::new(if is_kept { 1 } else { 2 }, &shown);
     let slot = |nth: usize| {
         if is_down {
             STACK - 4 * (nth + 1)
@@ -284,8 +300,15 @@ pub fn stack_machine(pile: Pile, (flat, deep): (usize, usize), seed: u64) -> (Fi
             run.step(op, &[here, pointer]);
         }
         let operand = || code[at + 1];
+        let whole = || i32::from_le_bytes(code[at + 1..at + 5].try_into().unwrap());
+        let mut leave = |nth: usize, value: i32| {
+            if is_sealed {
+                run.put(OWN + 16 + 4 * nth, &value.to_le_bytes());
+            }
+        };
         let mut two = |operator: &str, of: fn(i32, i32) -> i32| {
             let (b, a) = (stack.pop().unwrap(), stack.pop().unwrap());
+            leave(0, b);
             stack.push(of(a, b));
             let mut words = vec![format!("top = next {operator} top")];
             if operator != "-" {
@@ -295,7 +318,7 @@ pub fn stack_machine(pile: Pile, (flat, deep): (usize, usize), seed: u64) -> (Fi
         };
         let (long, words) = match op {
             1 => {
-                let value = i32::from_le_bytes(code[at + 1..at + 5].try_into().unwrap());
+                let value = whole();
                 stack.push(value);
                 (5, vec![format!("top = {value}")])
             }
@@ -308,7 +331,9 @@ pub fn stack_machine(pile: Pile, (flat, deep): (usize, usize), seed: u64) -> (Fi
             }
             3 => {
                 let variable = operand();
-                variables[usize::from(variable)] = stack.pop().unwrap();
+                let value = stack.pop().unwrap();
+                variables[usize::from(variable)] = value;
+                leave(1, value);
                 let words = ["registers", "variables"];
                 let words = words.map(|name| format!("{name}[{variable}] = top"));
                 (2, words.to_vec())
@@ -317,6 +342,16 @@ pub fn stack_machine(pile: Pile, (flat, deep): (usize, usize), seed: u64) -> (Fi
             5 => two("-", i32::wrapping_sub),
             6 => two("^", |a, b| a ^ b),
             7 => two("*", i32::wrapping_mul),
+            10 | 11 => {
+                let (number, value) = (whole(), stack.pop().unwrap());
+                let (operator, value) = match op {
+                    10 => ("^", value ^ number),
+                    _ => ("+", value.wrapping_add(number)),
+                };
+                stack.push(value);
+                leave(0, number);
+                (5, vec![format!("top = top {operator} {number}")])
+            }
             8 => {
                 let to = usize::from(u16::from_le_bytes([code[at + 1], code[at + 2]]));
                 let words =

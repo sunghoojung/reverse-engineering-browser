@@ -91,9 +91,10 @@ part of the question. Where a second distance fits nearly as well, the answer is
 and names it, and every role that rests on it is unsure too. That is so for a program
 without a single jump, where nothing tells the operation from what stands beside it.
 
-A machine is never surer than what is understood of it. In JavaScript it is strong only
-when half of its steps are understood, and unsure below one in ten. In WebAssembly the
-dispatcher is seen to read the program, so below one in ten it is likely. `note` says so.
+A machine is never surer than what is known of its instructions. In JavaScript it is
+strong only when a rule is certain for half of its steps, and unsure below one in ten. In
+WebAssembly the dispatcher is seen to read the program, so below one in ten it is likely.
+`note` says so.
 
 A kind of place that this reader does not know (a newer replay program may write one) is
 passed over with everything below it, and `passed_over` says how much that was.
@@ -176,8 +177,9 @@ that the other reads need.
 - A value set and used up inside one instruction is not seen: the state is read once
   for each step, at the dispatcher.
 - A program whose operations stand nowhere in the clear, such as one with a key that
-  rolls on, has no operation to show. In WebAssembly it is `sealed`, and its operations
-  are numbered by the handler the dispatcher picked. In JavaScript the machine is unsure,
+  rolls on, has no operation to show. In WebAssembly it is `sealed`: its operations are
+  numbered by the handler the dispatcher picked, and the numbers and slots that stand
+  behind them are worked out from what each place of the program did. In JavaScript the machine is unsure,
   and `note` says that the program may be decrypted as it runs and that the operation
   shown is then the wrong one. What each step changed is right all the same, but nothing
   says which list is the registers.

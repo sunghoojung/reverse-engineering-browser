@@ -177,6 +177,7 @@ impl Reader<'_> {
                 .other
                 .map(|other| self.hidden_words(other, region, step));
             told.reads = self.hidden_reads(claim.rule, step);
+            told.number = claim.rule.number();
             (told.checks, told.sure) = (claim.checks, claim.sure);
         } else {
             told.blank = true;

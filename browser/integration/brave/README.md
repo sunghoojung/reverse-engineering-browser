@@ -198,7 +198,11 @@ The V8 tests in CI run with debug checks on, and the release browser is built
 without them. The `standalone-runtime-arm64` job therefore also compiles the
 object of every `.cc` and `.tq` file the V8 patches touch with debug checks off
 and ICU and Temporal on, without linking or running anything
-(`tools/check-native-v8-runtime.py`). It takes the list from the patches and
+(`tools/check-native-v8-runtime.py`). It does that with the Clang that V8's
+`DEPS` pins, which is the browser's, and with its plugins on: they refuse code
+that every other Clang takes, such as a field of a stack-allocated class. The
+tests themselves are built with an official LLVM release that has no plugins.
+The pass takes the list from the patches and
 fails on a file that no object is compiled from. It leaves out `test/` and
 `src/wasm/interpreter/`, which the browser does not compile. Temporal is
 compiled against the C++ headers of its Rust library, which itself is not
@@ -1157,29 +1161,48 @@ modules of JSON, and what the console reads of the page's objects. Where the rec
 page code is played to its end, and a match says what of the page's run the recording
 does not hold.
 
-The patch also changes the recorder in five places, and the browser with it:
+The patch also changes the recorder in seven places, and the browser with it:
 
 - A plain object that has a getter among its functions, such as `window.CSS`, is written
   whole. Before, the getter was marked as not kept, and no replay could go on.
 - Memory that the page itself lets go of, as a WebAssembly memory does when it grows, is no
   longer marked as unreadable, unless the browser still holds it.
+- A buffer of which the page hands over a part, as `socket.send(bytes.subarray(0, n))`
+  does, is no longer marked as not watched when only the browser's own object for that buffer
+  has the memory. When anything else in the browser gets it, the mark stands, also when that
+  happens in a call that was not given the buffer.
 - What a module of JSON, text or a style sheet exports is recorded, as the contract always
   said.
 - A buffer that the browser gives a detach key before the page has it, as WebGPU does with
   the memory it maps, is written with its bytes. Before, it stood there as one the page had
   made, without them.
+- An error that the browser made is written with the message V8 made it with, when that is not
+  the one the page sees. V8 makes the first line of `stack` from it, and
+  [no older recording says it](../../../docs/product/replay-tool-v1.md#the-first-line-of-a-stack).
 - The `stack` of an error is made one piece before its first line is compared. Before, a build
   with V8's debug checks could crash there.
 
-None of them changes the format of
-[the recording](../../../protocol/native-recording-stream-v1.md). Older recordings play as
-before, but for one with a mapped buffer of WebGPU, which leaves there.
+The message is one more cell of the error's record in
+[the recording](../../../protocol/native-recording-stream-v1.md), and the other places do
+not change the format. Older recordings play as before, but for one with a mapped buffer of
+WebGPU, which leaves there, and one whose page read a stack with an unknown first line, which
+is `matched_incomplete`.
 `test-reb-replay-pages`, `test-reb-replay-page-objects`, `test-reb-replay-page-modules` and
-`test-reb-replay-page-memory` record such pages complete and light, and replay them. Three
+`test-reb-replay-page-memory` record such pages complete and light, and replay them. Four
 more places of V8 ask whether a replay runs, and do in a browser what they did before: the
 result of an asynchronous WebAssembly call, which a replay gives in the order of the
-recording, and the timer and the wake-up task of `Atomics.waitAsync`. The patch needs no
+recording, the timer and the wake-up task of `Atomics.waitAsync`, and the text of a stack
+as it is made. The patch needs no
 Chromium change and applies on top of `0052`.
+
+V8 patch `0056` names the sources a build was made of. The build runs
+`tools/reb-sources-digest.py` of the patch over V8's sources, the recorder writes the
+digest in the
+[first record of a stream](../../../protocol/native-recording-stream-v1.md#the-digest-of-the-sources),
+and `reb-replay` compares it with its own: a replay that left or was refused then says when
+the program was not built with the browser. Nothing is lost by a difference alone, and a
+replay that matched says nothing of it. The patch needs no Chromium change and applies on
+top of `0055`.
 
 V8 patch `0039` moves the replaying code of those tests into a library,
 `src/reb-replay/`, and adds the program `reb-replay`, which replays a recording

@@ -33580,7 +33580,7 @@
             "const": true
           },
           "verdict": {
-            "description": "matched; matched_incomplete, a match with a recording that is not whole; left, where the replay took another way than the recording; refused, where it could not go on; failed and unfinished, which are listed and never read.",
+            "description": "matched; matched_incomplete, a match with a recording that is not whole or does not say something the page read; left, where the replay took another way than the recording; refused, where it could not go on; failed and unfinished, which are listed and never read.",
             "enum": [
               "matched",
               "matched_incomplete",
@@ -35110,7 +35110,7 @@
                 },
                 "agreed": {
                   "type": "boolean",
-                  "description": "Whether all that the replay and the recording wrote before this row is the same. Only a replay that matched proves the values: an input that differs shows at the next decision, call or input it changes."
+                  "description": "Whether all that the replay and the recording wrote before this row is the same, and the page had read nothing that the recording does not say. Only a replay that matched proves the values: an input that differs shows at the next decision, call or input it changes."
                 },
                 "values": {
                   "type": [

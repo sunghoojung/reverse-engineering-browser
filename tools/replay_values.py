@@ -403,12 +403,16 @@ def answers(sites, report):
 
 
 def agreed(report):
-    """How many states stand before anything in which the replay and the recording differ."""
-    if report.get("verdict") in ("matched", "matched_incomplete"):
+    """How many states stand before anything in which the replay and the recording differ, and before
+    the page read something that the recording does not say."""
+    verdict = report.get("verdict")
+    if verdict == "matched":
         return math.inf
     told = report.get("values")
     told = told.get("states_agreed") if isinstance(told, dict) else None
-    return told if type(told) is int else 0
+    if type(told) is int:
+        return told
+    return math.inf if verdict == "matched_incomplete" else 0
 
 
 class Lines:

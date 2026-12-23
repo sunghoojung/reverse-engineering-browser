@@ -38,6 +38,12 @@ gives the cadence and the check to run after a build.
    errors, resource types and others as Chromium's own numbers, and Chromium
    renumbers them; `make lint` fails until the names are those of the pin. A
    value the tool does not know stops it: say there what it is called.
+6. Read again where Blink takes the whole buffer of a view a page gave it
+   (`grep -rnE '(view|data)[A-Za-z_]*->buffer\(\)|BufferBase\(\)' third_party/blink/renderer`).
+   V8 patch `0053` watches the range of the view alone when nothing but Blink's own
+   object for the buffer has the memory. A new use that writes outside the view
+   would be a write no recording has: its range then has to be given to the
+   recorder too.
 
 Brave initialization installs its own Chromium/V8 modifications and dependencies.
 Record that known baseline before applying REB's patches. Brave's `sync` and

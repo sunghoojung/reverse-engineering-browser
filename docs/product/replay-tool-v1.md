@@ -30,7 +30,12 @@ on every recording the cctests write.
 
 A replay needs the V8 revision, patches and flags that recorded, so the program
 is built by the browser build, from the same checkout and arguments. It is not a
-second product with its own V8.
+second product with its own V8. A program of another build can still play a recording,
+and a match is a match. When it left or refused one, `why` says that the program was not
+built from the sources of the browser that made the recording: look for the `reb-replay` of
+that build before anything else. `sources` in `replay.json` has the two
+[digests](../../protocol/native-recording-stream-v1.md#the-digest-of-the-sources), the
+recording's `null` when its browser wrote none.
 
 ## Command line
 
@@ -85,7 +90,7 @@ counted in `replay.json`:
 | `matched` | 0 | The same run. The values are the live run's |
 | `left` | 3 | A word differs. The verdict names the first one, the record it is in and the page code that was running. [What was read](#the-lines) is kept, and each state says whether all before it agreed |
 | `refused` | 4 | The replay cannot go on, or cannot start, and says at which word and why |
-| `matched_incomplete` | 5 | Every word the recording holds matched, and the stream is not whole: [see below](#when-a-match-is-whole). `recording_lacks` says why |
+| `matched_incomplete` | 5 | Every word the recording holds matched, and the stream is not whole, or the page read [something it does not say](#the-first-line-of-a-stack): [see below](#when-a-match-is-whole). `recording_lacks` says why |
 | usage error | 2 | A bad argument, an unreadable file, no `manifest.json`, or a recording whose chunks do not fit it |
 
 ### When a match is whole
@@ -326,8 +331,10 @@ the browser chose. V8's own tests alone have shown that.
 The other 95 pages are larger: each stands for a group of pages, such as a bundled
 application, a form, a map or a challenge. Development browsers with the patches up to `0043`
 and up to `0046` recorded them, complete and light. The `reb-replay` of the second one matched 10
-of the first 43. With `0053` it matches all 95 but five, which need a recording of a browser with
-patches `0051` and `0053`: `loaders`, `scheduler`, `challenge`, `codec` and `traced`.
+of the first 43. With `0053` it matches all 95 but six, which need a recording of a browser with
+patches `0051` and `0053`: `loaders`, `scheduler`, `challenge`, `codec`, `traced`, and
+`requests`, which is `matched_incomplete` for the
+[first line of a stack](#the-first-line-of-a-stack).
 
 The first 43:
 
@@ -393,11 +400,28 @@ In the order in which a page is likely to meet it:
 6. A page whose time zone, locale or ICU data changed while it was recorded, or that
    the browser ended in the middle of a step.
 7. In a recording of a browser without patch `0051`, a page that uses the `stack` of a
-   `DOMException`, such as the reason of an aborted signal. In one without `0053`, a page
+   `DOMException`, such as the reason of an aborted signal. In a newer one it plays, also
+   where the page aborted the signal itself and reads the reason in another function. In one without `0053`, a page
    that reads all properties of an object the browser made with a getter among them,
    such as `window.CSS`.
 8. A worker that the page ended in the middle of a loop, in a light recording, is
    `matched_incomplete`: nothing says how far the loop had come.
+
+### The first line of a stack
+
+V8 writes the first line of an error's `stack` when the page asks for it, from the
+message the error was made with. For many errors of the browser that is not the
+`message` the page sees: `new URL('::')` throws `Failed to construct 'URL': Invalid URL`,
+and its stack starts with `TypeError: Invalid URL`. The errors of
+`document.createElement()`, `fetch()` and `Response.json()` are like it.
+
+From patch `0053` on the recording says that message, and the replay makes the error with
+it. A recording of an older browser does not. When its page reads such a stack, the replay
+gives the page the text it makes from `message`, which has the right frames and most likely the
+wrong first line. The verdict is then `matched_incomplete` at best, `recording_lacks` says
+"the text of the stack of an error the browser made" and how many, and every
+state from there on says `"agreed": false`. A page that never reads such a stack is `matched`
+as before.
 
 ## Values
 
@@ -474,7 +498,7 @@ Each other line is a state:
 | --- | --- |
 | `step` | The number of the state in `states.bin`, from 0. Places that `follow` count too and have no line |
 | `word`, `bits` | Where it stands in the stream the replay wrote |
-| `agreed` | Whether all that the two runs wrote before this state is the same. After `matched` it is true for each. Only `matched` proves the values: an input that differs shows at the next decision, call or input it changes, and not before |
+| `agreed` | Whether all that the two runs wrote before this state is the same, and the page had read nothing that [the recording does not say](#the-first-line-of-a-stack). After `matched` it is true for each. Only `matched` proves the values: an input that differs shows at the next decision, call or input it changes, and not before |
 | `values` | One for each of `names` |
 
 A last line `{"cut": "...", "states": 5000}` stands there when the file does not hold

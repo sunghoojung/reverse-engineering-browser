@@ -73,14 +73,16 @@ pub struct CaseReport {
 /// The light cases that lose an input: a program that passes a value V8 does
 /// not keep, an error whose text reads as the lines of frames, Wasm bytes that
 /// came on a thread the recorder does not see, and memory that the page let go
-/// of while the browser still holds it.
-const LIGHT_CASES_WITH_A_MARK: [&str; 6] = [
+/// of, or sent a part of, while the browser still holds it.
+const LIGHT_CASES_WITH_A_MARK: [&str; 8] = [
     "host-inputs-Light-paths-1",
     "host-inputs-Light-Errors",
     "host-inputs-Light-WasmBytesOfAnotherThread",
     "host-inputs-Light-PageGrownHeld",
     "host-inputs-Light-PageGrownHeldAndRead",
     "host-inputs-Light-PageMemoryStillHeld",
+    "host-inputs-Light-PageSentPartKept",
+    "host-inputs-Light-PageSentPartKeptAgain",
 ];
 
 /// The light cases that lost an input and may not have.

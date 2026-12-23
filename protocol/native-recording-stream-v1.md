@@ -84,7 +84,7 @@ branch word at index `word`. Other evidence names a place by stream and word.
 
 | Kind | Name | Payload | Words |
 | --- | --- | --- | --- |
-| `0x01` | `stream_begin` | version: 1, or 2 or 3 for a [light stream](#the-light-stream) | `t`; V8 version (`major<<48 \| minor<<32 \| build<<16 \| patch`); V8 flag hash; coverage |
+| `0x01` | `stream_begin` | version: 1, or 2 or 3 for a [light stream](#the-light-stream) | `t`; V8 version (`major<<48 \| minor<<32 \| build<<16 \| patch`); V8 flag hash in bits 31 to 0 and the [digest of the recorder's sources](#the-digest-of-the-sources) in bits 63 to 32; coverage |
 | `0x02` | `time` | 0 | `t` |
 | `0x03` | `event` | 0 | the 40 words of one 320-byte native event record |
 | `0x04` | `blob_begin` | blob kind | blob number, byte length |
@@ -127,6 +127,18 @@ computes a blob's SHA-256; the stream carries no digest of its own.
 | 8 | finalization registry cleanup |
 | 9 | console or inspector evaluation |
 | 10 | interrupt callback |
+
+### The digest of the sources
+
+What a recorder writes and what a replay does change together, without a new version
+of this format. A program that replays recordings is built from the sources of the
+browser that made them, and one that was left from an earlier build takes what is new
+in a recording for an error of the page. So both carry a digest of those sources, and
+the program compares the two. It is the first 32 bits of a SHA-256 over every file of
+V8's `src/` and `include/` that names the recorder
+(`tools/reb-sources-digest.py` of V8 patch `0056`, which the build runs), and never 0.
+A reader compares it with another one and reads nothing else in it. It is 0 in
+recordings of a browser without that patch.
 
 ## JavaScript
 
@@ -741,15 +753,20 @@ number the stream has no record for), and other cells in a
 [light stream](#webassembly-in-a-light-stream); for
 a regular expression (kind 15), three cells: its source as `source` gives it,
 its flags as `flags` gives them (a string cell) and `lastIndex`; for a boxed
-primitive (kind 16), one cell, the primitive it holds; none for anything else.
+primitive (kind 16), one cell, the primitive it holds; for an error (kind 5), from V8
+patch `0053` on, one cell, the message it was made with where that is another one than
+`message` now is, and else `undefined`; none for anything else.
 **Which extra words stand depends on flag bit 3, content not recorded.** The
 extra words of a function, a view and a callback are not content, they say what
 the entity is, and stand whatever the flags are (bit 3 is always set for them).
-The time value of a `Date`, the three cells of a regular expression and the cell
-of a boxed primitive are content: they stand when bit 3 is clear, and when bit 3
+The time value of a `Date`, the three cells of a regular expression, the cell
+of a boxed primitive and the cell of an error are content: they stand when bit 3 is
+clear, and when bit 3
 is set (the entity first crossed from the page, which made it and replays it)
 the record ends after the name cell and has none of them. A reader demands the
-cells when bit 3 is clear and refuses a record that has them when it is set. An
+cells when bit 3 is clear and refuses a record that has them when it is set. Only the
+cell of an error can be missing: a stream of before `0053` does not say which message
+the error was made with. An
 object of kind 10 that is neither a `Date` nor a Wasm module or instance carries
 nothing after the name, and has
 bit 6 set when its content would have been recorded: a reader reads a time value
@@ -782,8 +799,11 @@ what V8 captured, and no code runs:
 
 - the lines of the stack frames as V8 writes them, each starting with a newline
   and `    at `, and none for an error made outside every function. The first line
-  is left out, because V8 makes it from the error's name and message when the
-  page asks;
+  is left out, because V8 makes it when the page asks, from the error's name and the
+  message it was made with. That is not always the `message` the page sees: Blink makes
+  the error of `new URL('::')` with `Invalid URL` and then puts
+  `Failed to construct 'URL': ` before it. The cell behind the name of the error says
+  the first one. A stream without that cell does not say what the page read;
 - or the whole text where the error came with one, as an error another agent
   posted does. A whole text that is empty or starts like the lines of frames
   would read as those, so it stays `not kept`.
@@ -794,7 +814,10 @@ page's code, whatever the page did to their prototypes. **Content is recorded
 the first time an entity crosses towards the page** (a result, a settled value,
 an argument of an entry). An entity that crosses first from the page (an
 argument of a call) has flag bit 3 and no content: the page made it and the page
-replays it. Flag bit 3 is also set whatever way they cross for a host object
+replays it. An object of the page can also cross towards it first: the embedder found it
+inside a value it was given and asks a getter of it, as `structuredClone()` and
+`postMessage()` do. It is the receiver of that entry and has its content like any other,
+and nothing in the stream says whose it is. Flag bit 3 is also set whatever way they cross for a host object
 (the embedder made it and replays it), a function (it is its script or its
 callback), a view (it is its buffer and a range), a symbol (it is its
 description), a promise and a proxy (the page made them).
@@ -833,11 +856,21 @@ It compares those of shared memory, which another agent can write as the page
 runs, when a call begins as well. It writes each block that changed since the
 last look, so the record stands where the stream saw the change, not where it was
 made. The block holds what the embedder wrote and also what the page wrote itself,
-which the page's code writes again in a replay. The embedder can write the rest of
-that memory with no call that was given it, and no crossing says when: where the
-stream starts to watch such a buffer it writes one `host_buffer` record of flag 2,
-reason 10, offset 0 and the length of the buffer, and the rest is not watched. A
+which the page's code writes again in a replay. A
 range given later is added to the ones watched, and joins them when they touch.
+
+Whoever has such a reference can write the rest of that memory with no call that was
+given it, and no crossing says when. So the first time the stream finds one and does
+not watch the whole buffer, it writes one `host_buffer` record of flag 2, reason 10,
+offset 0 and the length of the buffer: with the end of a call that was given the
+buffer, or where it compares when the reference came about elsewhere. The object the
+embedder keeps for the buffer itself (`v8::Object::Wrap`; Blink makes a
+`DOMArrayBuffer` when a page hands over a buffer or a view) is no such holder. It has
+a reference for as long as the buffer lives, but the embedder reaches the memory
+through it by the views the page gives, and their ranges are watched. A page that
+sends `buffer.subarray(0, n)` therefore has no such record. Before V8 patch `0053` it
+stood for every buffer of which a part was given first, also when only that object had
+the memory, and for no reference that came about later.
 
 Before V8 patch `0050` the stream looked where a call begins and where the embedder
 enters, and not where a call ends. In such a stream a `host_buffer` record with no

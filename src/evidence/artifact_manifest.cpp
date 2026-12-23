@@ -116,7 +116,8 @@ bool ParseManifestRecord(const std::string_view line,
         capture_origin != "webassembly_streaming" &&
         capture_origin != "webassembly_embedder_compile" &&
         capture_origin != "webassembly_imported" && capture_origin != "webassembly_deserialized" &&
-        capture_origin != "webassembly_validate" && capture_origin != "shields_injected") {
+        capture_origin != "webassembly_validate" && capture_origin != "shields_injected" &&
+        capture_origin != "websocket") {
       return false;
     }
     position = origin_end + std::string_view("\",\"kind\":\"").size();
@@ -133,7 +134,7 @@ bool ParseManifestRecord(const std::string_view line,
       kind != "canvas_data_url" && kind != "bytecode_buffer" && kind != "wasm_guest_adapter" &&
       kind != "request_body" && kind != "request_target" && kind != "request_headers" &&
       kind != "response_headers" && kind != "cookie_list" && kind != "stack" &&
-      kind != "wasm_error") {
+      kind != "wasm_error" && kind != "websocket_messages") {
     return false;
   }
   // Request content and header blocks are created by one browser network record
@@ -145,8 +146,14 @@ bool ParseManifestRecord(const std::string_view line,
       (capture_origin == "network_request" && (execution_context_id != 0 || !creator_event_id))) {
     return false;
   }
+  // A log of WebSocket messages is the browser's too.
+  const bool websocket = kind == "websocket_messages";
+  if (websocket != (capture_origin == "websocket") ||
+      (websocket && (execution_context_id != 0 || !creator_event_id))) {
+    return false;
+  }
   if ((!capture_origin.empty() && capture_origin != "unknown" &&
-       capture_origin != "network_response" && capture_origin != "network_request" &&
+       capture_origin != "network_response" && capture_origin != "network_request" && !websocket &&
        execution_context_id == 0) ||
       ((capture_origin == "dynamic_javascript" || capture_origin == "runtime_allocating_script" ||
         capture_origin == "stack_script" || capture_origin == "compiled_script" ||
@@ -197,7 +204,9 @@ bool ParseManifestRecord(const std::string_view line,
   } else {
     return false;
   }
-  if (sensitive != (kind == "response_body" || kind == "canvas_data_url" || network_request) ||
+  // Only a content session's log holds what the messages said.
+  if ((!websocket &&
+       sensitive != (kind == "response_body" || kind == "canvas_data_url" || network_request)) ||
       !ConsumePrefix(line, position, ",\"content_path\":\"blobs/") ||
       line.substr(position, digest.size()) != digest) {
     return false;

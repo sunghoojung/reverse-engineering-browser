@@ -362,8 +362,8 @@ is how a live session ends its browser, never gets there: Chromium answers it
 with `chrome::SessionEnding()`, which ends the process inside that function.
 `0028-flush-native-capture-at-session-end` therefore calls the same flush after
 `EndSession()` in `BraveBrowserProcessImpl`. The flush first asks each page
-process of a session with the `vm` category for the counts it still holds and
-waits up to 250 ms for them
+process of the session for the counts and reasons it still holds and waits up to
+250 ms for them
 ([the last counts](../../../protocol/native-stream-end-v1.md#the-last-counts)),
 then stops the session, which closes and drains every page process's queue and
 writes each stream's end record, then sends the ring and the spill, writes the
@@ -633,6 +633,37 @@ dedicated worker message handlers to it. `REB_NATIVE_PROMISE_STACKS=1` adds
 delegate beside the inspector's (null removes it), and Chromium `0048`
 installs it on every isolate.
 See [Native network v3](../../../protocol/native-network-v3.md).
+
+## WebSockets
+
+Every WebSocket a page or a worker opens is recorded while the Network category
+is on, with its messages when Artifact is on too
+([native WebSocket records](../../../protocol/native-websocket-v1.md)). Three
+places work together:
+
+- Chromium `0077` gives `NetworkContext::CreateWebSocket` an optional
+  `WebSocketObserver`. The network service tells it the handshake's real headers
+  and answer, the size of each message on the wire and the number of ping and
+  pong frames. Every caller but the connector passes none, and then nothing is
+  counted.
+- Chromium `0078` records in Blink that a script opened the connection, with its
+  stack, or that the page's own rules refused it, and passes that record's
+  number to `WebSocketConnectorImpl`. There
+  `common/native_websocket_hook.h` offers the attempt to the session. It also
+  tells the browser which service worker a connection belongs to, lets a script's
+  own close be told from a page that went away, and counts WebTransport sessions
+  and WebRTC peer connections.
+- Brave `0030` names Shields as the reason when its lists refuse a connection.
+
+An attempt the session takes goes through `browser/native_websocket_relay.cc`,
+which stands between the page and the network service with a pipe on each side.
+`browser/native_websocket_pump.cc` moves one direction: it records each part
+before it passes it on, in order, and reads no further while the other side or
+the recorder has no room. `browser/native_websocket_capture.cc` writes the records and the
+message log. With no capture the hook is one atomic load, and connections never
+pass through any of this. The pump and the capture run in
+`make native-artifact-capture-check` against the real receiver; the relay itself
+needs a browser.
 
 ## Debugger observations
 
@@ -1043,6 +1074,19 @@ V8 patch `0048` lets `reb-replay`
 it reads everything the dispatcher reaches at every pause and writes what changed to
 `states.bin`. It changes `src/reb-replay/` and its test file alone, so the V8 of a
 browser stays the same. It applies on top of `0047`.
+
+V8 patch `0049` makes a recorded call of the browser cost the same however many
+elements a page has. The browser makes the elements of one interface by cloning one
+object, V8 gave each clone the identity hash of its source, and the recorder looks
+objects up by that hash, so all `div`s of a page shared one chain. Now a clone has no
+hash until something asks for one, with or without a recording. A page cannot tell: the
+hash is only a hint where to look in a table, V8 never says it, and objects that are not
+cloned from a hashed one are as before. The patch also takes the allocations out of a
+recorded call: short records are built in place, and room and lookups are used again.
+No word of a stream changes. `test-reb-recording-cost` holds all of this and prints
+`REB_RECORDING_COST`, the cost of a call among 100, 2,000 and 40,000 objects. The patch
+needs no Chromium change and applies on top of `0048`. What a real page pays is in
+[twin runs](../../../tools/twin_runs/README.md#measure-what-a-call-into-the-browser-costs).
 
 V8 patch `0050` corrects the recorder where a real browser found it wrong. V8 asks the
 browser whether an object may be accessed (`host_callback` kind 16) also in places

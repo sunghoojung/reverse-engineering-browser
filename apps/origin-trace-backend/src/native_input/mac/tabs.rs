@@ -2,7 +2,7 @@
 //! the history menu commands, and the two halves of opening a page.
 use super::dialog::open_dialog;
 use super::*;
-use crate::browser_page::{Entry, Open, PageState, Sight, Titles, View, read_window};
+use crate::browser_page::{Entry, History, Open, PageState, Sight, Titles, View, read_window};
 use crate::count_text::plural;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -395,9 +395,16 @@ pub fn close_tab(pid: i32, index: Option<usize>, until: Instant) -> Result<Value
     Ok(result)
 }
 
-pub fn history(pid: i32, command: crate::browser_page::History, until: Instant) -> Result<Value> {
+pub fn history(pid: i32, command: History, until: Instant) -> Result<Value> {
     ready()?;
     let (app, window) = browser(pid)?;
+    // Under an alert the menu takes the press and does nothing with it, and
+    // under a box on the window it is disabled for another reason than the page.
+    if let Some((dialog, on)) = open_dialog(&app, &window)
+        && let Some(held) = held_by(&dialog, None, on.same(&window))
+    {
+        return Err(held);
+    }
     let _lock = InputLock::acquire_until(until)?;
     // A menu command acts on the key window, so the capture browser is
     // brought to the front first, as for input.
@@ -416,19 +423,22 @@ pub fn history(pid: i32, command: crate::browser_page::History, until: Instant) 
         ))
         .with_code(Code::DependencyUnavailable));
     };
-    let enabled = item.enabled();
-    let status = item.perform("AXPress");
-    if status != AX_SUCCESS {
-        return Err(Error::conflict(format!(
-            "The browser refused the {} command{}. Nothing changed.",
+    // A disabled item can take the press, and then nothing happens.
+    if item.enabled() == Some(false) {
+        return Err(lost(format!(
+            "The browser's {} command is disabled{}, so nothing was pressed.",
             command.name(),
-            if enabled == Some(false) {
-                ": there may be no page to go to"
-            } else {
-                ""
+            match command {
+                History::Back | History::Forward => ": there is no page to go to",
+                History::Reload => "",
             }
-        ))
-        .with_code(Code::TargetUnavailable));
+        )));
+    }
+    if item.perform("AXPress") != AX_SUCCESS {
+        return Err(lost(format!(
+            "The browser refused the {} command. Nothing changed.",
+            command.name()
+        )));
     }
     Ok(json!({"ok": true, "action": command.name(), "pressed": true}))
 }

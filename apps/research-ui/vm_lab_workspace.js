@@ -18,7 +18,7 @@
         const fixture = references[workspace.source_artifact_sha256];
         const candidates = workspace.handlers.flatMap(h => [2,7].includes(h.opcode) ? h.effects.filter(e =>
           ['inferred','observed'].includes(e.evidence_class) && e.operation === (h.opcode === 2 ? 'add_modulo_2_64' : 'branch_nonzero')).map(e=>({opcode:h.opcode,effect:e})) : []);
-        if (!fixture || candidates.length === 0) { section.append(textElement('p', '', 'Unavailable: an exact owned reference source and supported effect declaration are required.')); return section; }
+        if (!fixture || candidates.length === 0) { section.dataset.vmEmpty = 'true'; section.append(textElement('p', '', 'Unavailable: an exact owned reference source and supported effect declaration are required.')); return section; }
         const key = `${state.vmOpcodeWorkspace.document_digest}:${workspace.source_artifact_sha256}:${workspace.interpreter_artifact_id}`;
         const workspaceDigest = state.vmOpcodeWorkspace.document_digest;
         let draft = ownedExperimentDrafts.get(key);
@@ -185,6 +185,7 @@
         const guestCount = vmNativeAcceptedCount(workspace.native_guest_sample_count, guestRows.length);
         if (guestCount > guestRows.length) panel.append(textElement('p', 'vm-workspace-notice',
           `${countText(guestCount - guestRows.length, 'accepted guest sample is', 'accepted guest samples are')} outside the retained window.`));
+        if (!physicalCount && !indirectCount && !guestCount) panel.dataset.vmEmpty = 'true';
         return panel;
       }
 
@@ -365,8 +366,8 @@
       }
 
       // An instance without samples whose bytes ran as another artifact: names
-      // the best-sampled ones and opens them. All of them are listed first in
-      // Program Trees.
+      // the best-sampled ones and opens them. They come first among the copies of
+      // the finding.
       function vmSiblingSampleNotice(workspace) {
         if (!workspace || vmRuntimeSamples(workspace).total > 0 ||
             workspace.coverage?.omissions?.some(row => row?.reason === 'caller-samples-unverified')) return null;
@@ -383,9 +384,7 @@
           const finding = state.vmFindings.find(item => item.sourceArtifactId === artifactId && vmOpcodeWorkspaceForFinding(state.vmOpcodeWorkspace, item));
           if (!finding) continue;
           const open = textElement('button', 'secondary-button', `Show artifact ${artifactId}`); open.type = 'button';
-          open.addEventListener('click', () => {
-            [...elements.vmList.querySelectorAll('.vm-row')].find(row => row.dataset.findingId === finding.findingId)?.click();
-          });
+          open.addEventListener('click', () => selectVmFinding(finding.findingId));
           notice.append(open);
         }
         return notice;
@@ -481,13 +480,19 @@
           ['host-links', 'Host links', renderVmHostLinks],
           ['sources', 'Sources', renderVmSessionSources]
         ];
-        const active = definitions.some(([key]) => key === state.vmWorkspacePanel) ? state.vmWorkspacePanel : 'effects';
-        const entries = definitions.map(([key, label, renderPanel]) => {
+        const rendered = definitions.map(([key, label, renderPanel]) => {
+          const panel = renderPanel(workspace); panel.dataset.vmPanelContent = key;
+          return {key, label, panel, empty: panel.dataset.vmEmpty === 'true'};
+        });
+        // The panel the researcher chose stays. Until then the dock opens on the
+        // first one that holds something for this finding.
+        const active = (rendered.find(entry => entry.key === state.vmWorkspacePanel) ?? rendered.find(entry => !entry.empty) ?? rendered[0]).key;
+        const entries = rendered.map(({key, label, panel, empty}) => {
           const button = textElement('button', 'secondary-button', label); button.type = 'button';
           button.dataset.vmPanel = key;
           button.setAttribute('aria-pressed', String(key === active));
-          const panel = renderPanel(workspace); panel.hidden = key !== active;
-          panel.dataset.vmPanelContent = key;
+          if (empty) { button.dataset.empty = 'true'; button.title = 'Nothing here for this finding'; }
+          panel.hidden = key !== active;
           button.addEventListener('click', () => {
             state.vmWorkspacePanel = key;
             entries.forEach(entry => { entry.panel.hidden = entry.key !== key; entry.button.setAttribute('aria-pressed', String(entry.key === key)); });
@@ -562,11 +567,15 @@
             return node;
           })();
         host.replaceChildren(...(selected ? [renderVmOpcodeWorkspace(selected)] : []));
+        fitVmEvidence(selected);
         updateVmNavigationMenus();
         const symbols = document.querySelector('#vm-symbol-list');
         if (symbols) {
           const workspace = selected && vmOpcodeWorkspaceForFinding(state.vmOpcodeWorkspace, selected);
           const rows = workspace ? vmOpcodeRows(workspace) : [];
+          // An empty tree leaves its half of the column to the findings.
+          const tree = document.querySelector('#vm-analysis-tree');
+          if (tree) tree.dataset.handlers = rows.length ? 'some' : 'none';
           symbols.replaceChildren();
           const names = globalThis.RebEvidenceNames?.controller?.() ?? null;
           for (const row of rows) {
@@ -598,14 +607,29 @@
         }
       }
 
+      // Without handlers to show, the evidence is what there is: it opens and
+      // takes the room the workspace would have had. A researcher's own opening
+      // or closing stays for the finding.
+      function fitVmEvidence(selected) {
+        const evidence = [...elements.vmDetail.querySelectorAll('.vm-finding-provenance')][0];
+        if (!evidence) return;
+        const alone = Boolean(selected?.analysis) && state.vmOpcodeWorkspaceStatus !== 'loading' &&
+          !vmOpcodeWorkspaceForFinding(state.vmOpcodeWorkspace, selected);
+        evidence.dataset.alone = String(alone);
+        if (evidence.dataset.chosen !== 'true') evidence.open = alone;
+      }
+
       function renderVmDetail() {
         const selected = state.vmFindings.find(finding => finding.findingId === state.selectedVmFindingId);
         if (!selected) {
+          const tree = document.querySelector('#vm-analysis-tree');
+          if (tree) tree.dataset.handlers = 'none';
           const symbols = document.querySelector('#vm-symbol-list');
-          symbols?.replaceChildren(textElement('p', '', vmAnalysisPending() ? 'Handlers appear with the findings.'
+          symbols?.replaceChildren(textElement('p', '', vmAnalysisPending() || !state.vmFindings.length ? 'Handlers appear with the findings.'
             : 'Select a finding to browse its retained handlers.'));
           symbols?.setAttribute('aria-busy', String(vmAnalysisPending()));
-          elements.vmDetail.replaceChildren(textElement('div', 'vm-empty', vmNoFindingText()));
+          const {weak} = vmFindingGroups(state.vmFindings, state.vmOpcodeWorkspace);
+          elements.vmDetail.replaceChildren(weak.length ? vmOnlyWeakNotice(weak) : textElement('div', 'vm-empty', vmNoFindingText()));
           return;
         }
         if (selected.analysis) {
@@ -624,9 +648,14 @@
           const card = document.createElement('article'); card.className = 'vm-detail-card';
           const head = document.createElement('header'); head.className = 'vm-detail-head';
           const title = document.createElement('div');
-          title.append(textElement('h2', '', 'VM patterns in source'), textElement('p', '', `${selected.hostRuntime} · code analysis · artifact ${selected.sourceArtifactId}`));
+          const samples = vmRuntimeSamples(vmOpcodeWorkspaceForFinding(state.vmOpcodeWorkspace, selected)).text;
+          const strength = vmStrengthText(selected, samples);
+          title.append(textElement('h2', '', vmFindingNames([selected])(selected).name),
+            textElement('p', '', `${selected.hostRuntime} · code analysis · artifact ${selected.sourceArtifactId}`));
           const actions = document.createElement('div'); actions.className = 'vm-detail-actions';
-          actions.append(textElement('span', 'vm-confidence', selected.confidence));
+          actions.append(textElement('span', 'vm-confidence', strength));
+          const copyPicker = vmCopyPicker(selected);
+          if (copyPicker) actions.append(copyPicker);
           const sourceArtifact = vmSourceArtifactForFinding(state.artifacts, selected, state.vmAnalysisSelection);
           if (sourceArtifact) {
             const openSource = textElement('button', 'secondary-button', 'Open in Sources'); openSource.type = 'button';
@@ -671,11 +700,15 @@
             evidence.append(row);
           });
           const provenance = document.createElement('details'); provenance.className = 'vm-finding-provenance';
-          provenance.append(textElement('summary', '', 'Detection evidence & provenance'), fields, evidence);
+          const opener = textElement('summary', '', 'Detection evidence & provenance');
+          opener.addEventListener('click', () => { provenance.dataset.chosen = 'true'; });
+          const body = document.createElement('div'); body.className = 'vm-provenance-body'; body.append(evidence, fields);
+          provenance.append(opener, body);
           card.append(head);
-          elements.vmDetail.replaceChildren(card, summary);
+          if (strength === 'Weak') card.append(textElement('p', 'vm-finding-why', `Weak: ${vmWeakReason(result)}. No runtime samples.`));
+          const host = document.createElement('div'); host.className = 'vm-workspace-host';
+          elements.vmDetail.replaceChildren(card, summary, host, provenance);
           renderVmOpcodeWorkspaceInPlace(selected);
-          elements.vmDetail.append(provenance);
           return;
         }
         const investigation = state.vmFindings.filter(finding => finding.investigationId === selected.investigationId);
@@ -735,4 +768,24 @@
         elements.vmDetail.replaceChildren(card, summary);
         renderVmOpcodeWorkspaceInPlace(selected);
         elements.vmDetail.append(provenance);
+      }
+
+      // Copies with the same bytes, best sampled first, for the selected finding.
+      function vmCopyPicker(selected) {
+        const copies = vmFindingCopies(state.vmFindings, selected);
+        if (copies.length < 2) return null;
+        const label = textElement('label', 'vm-copy-picker', 'Copy'); label.title = `The same bytes were loaded ${countText(copies.length, 'time')}`;
+        const picker = document.createElement('select'); picker.setAttribute('aria-label', 'Copy with the same bytes');
+        copies.forEach((copy, index) => {
+          const samples = vmRuntimeSamples(vmOpcodeWorkspaceForFinding(state.vmOpcodeWorkspace, copy)).text;
+          const option = textElement('option', '', `${index + 1} of ${copies.length.toLocaleString('en-US')} · artifact ${copy.sourceArtifactId}${samples ? ` · ${samples}` : ''}`);
+          option.value = copy.findingId; picker.append(option);
+        });
+        picker.value = selected.findingId;
+        picker.addEventListener('change', () => {
+          selectVmFinding(picker.value);
+          [...elements.vmDetail.querySelectorAll('.vm-copy-picker')][0]?.children[0].focus();
+        });
+        label.append(picker);
+        return label;
       }

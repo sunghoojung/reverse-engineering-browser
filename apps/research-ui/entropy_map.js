@@ -74,9 +74,9 @@ function entropyMapHex(value) { return `0x${value.toString(16)}`; }
 
 function entropyMapBytes(value) {
   if (value < 1024) return `${value} B`;
-  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
-  if (value < 1024 * 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} MB`;
-  return `${(value / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KiB`;
+  if (value < 1024 * 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} MiB`;
+  return `${(value / (1024 * 1024 * 1024)).toFixed(2)} GiB`;
 }
 
 // Line and column of a UTF-8 byte offset in decoded text, or null past its end.
@@ -124,6 +124,7 @@ function revealSourceByteOffset(source, offset, leaveMap) {
     renderSources();
     const line = Math.floor(offset / 16);
     moveSourceWindow(line);
+    noteSourceByte(line, offset, false);
     const row = elements.sourceCode.querySelector(`[data-local-line="${line}"]`);
     if (row) { row.tabIndex = -1; row.focus({preventScroll: true}); row.scrollIntoView({block: 'center'}); }
     elements.sourcePosition.textContent = `${label} · hex row ${entropyMapHex(line * 16)}`;

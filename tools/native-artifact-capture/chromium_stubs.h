@@ -286,11 +286,20 @@ class HttpResponseHeaders {
  public:
   int code = 200;
   std::optional<std::string> content_encoding;
+  std::vector<std::pair<std::string, std::string>> lines;
   int response_code() const { return code; }
   std::optional<std::string> GetNormalizedHeader(std::string_view name) const {
     return name == "Content-Encoding" ? content_encoding : std::nullopt;
   }
-  bool EnumerateHeaderLines(std::size_t*, std::string*, std::string*) const { return false; }
+  bool EnumerateHeaderLines(std::size_t* iterator, std::string* name, std::string* value) const {
+    if (*iterator >= lines.size()) {
+      return false;
+    }
+    *name = lines[*iterator].first;
+    *value = lines[*iterator].second;
+    ++*iterator;
+    return true;
+  }
 };
 struct RedirectInfo {
   std::string new_method = "GET";
@@ -658,6 +667,8 @@ class NativeProbeSession {
   }
   // A native uint64 sequence beyond JS safe-integer range, never rewritten later.
   std::uint64_t NextBrowserSequence() { return ++sequence_; }
+  // A stored session whose numbers a reader checks for gaps starts at 1.
+  void StartSequenceAt(std::uint64_t first) { sequence_ = first - 1; }
   bool IsActive() const { return active; }
   std::uint64_t session_id() const { return id; }
   std::uint64_t category_mask() const { return mask; }

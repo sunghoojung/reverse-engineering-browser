@@ -194,6 +194,75 @@ changes what such a page does. If only the times are good and a verdict is
 `differ`, read the difference it names before blaming capture. The limits are in
 milliseconds because the fixed costs above are a large ratio of 0.1 ms.
 
+## Measure what a call into the browser costs
+
+```sh
+make broker artifact-receiver decoder recorder recording-verify origin-trace-backend
+python3 tools/measure-dom-cost.py --brave "$REB_BRAVE_BINARY" --runs 5 --output /absolute/new/directory
+```
+
+Every read of `element.id` leaves the page's JavaScript and calls the browser, and a
+recording stores what comes back. This times such calls on two owned pages of
+[`dom.py`](dom.py), in four states: no session, an ordinary one, a light recording and
+a complete one. `/twin/dom.html` times single calls among 100, 2,000 and 40,000
+elements of one kind. `/twin/whole.html` times work as a whole. Give `--brave
+before=PATH --brave after=PATH` to compare two builds: the runs take turns, so a busy
+minute touches all of them. The command prints medians and their ratio to the first
+column, and exits 1 when a run failed or a page computed something else under capture. A
+complete recording takes some gigabytes for a moment; each session is deleted after its
+run, unless `--keep` is given.
+
+### Measured before and after V8 patch 0049
+
+2026-12-23, component builds of the v0.6.2 sources without and with the patch, on an Apple
+silicon Mac that was busy with other work, which no measure here is free of. Medians of
+five runs of the calls and four of the work as a whole. Microseconds for one call, among
+100 / 2,000 / 40,000 elements:
+
+| Call | No session | Ordinary session | Light before | Light now | Complete before | Complete now |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `textContent` | 0.092 / 0.11 / 15 | 0.071 / 0.074 / 14.7 | 0.78 / 5.13 / 91.3 | 0.26 / 0.27 / 10.7 | 0.82 / 5.39 / 92.7 | 0.27 / 0.29 / 11.1 |
+| `id` | 0.032 / 0.048 / 0.40 | 0.028 / 0.033 / 0.27 | 0.79 / 5.22 / 84.9 | 0.21 / 0.25 / 1.05 | 0.88 / 5.09 / 82.8 | 0.23 / 0.27 / 1.04 |
+| `dataset.x` | 0.23 / 0.26 / 0.77 | 0.18 / 0.19 / 0.46 | 2.08 / 24.4 / 138 | 0.58 / 0.62 / 1.26 | 2.64 / 23.6 / 118 | 0.58 / 0.62 / 1.42 |
+| `nextElementSibling` | 0.053 / 0.064 / 0.22 | 0.043 / 0.044 / 0.11 | 1.06 / 9.73 / 209 | 0.24 / 0.26 / 0.40 | 1.17 / 9.50 / 163 | 0.27 / 0.28 / 0.41 |
+| `getAttribute` | 0.13 / 0.13 / 0.38 | 0.11 / 0.098 / 0.25 | 0.85 / 5.14 / 103 | 0.35 / 0.33 / 0.60 | 0.88 / 5.25 / 81.7 | 0.35 / 0.37 / 0.65 |
+| `classList.contains` | 0.078 / 0.087 / 0.32 | 0.062 / 0.063 / 0.16 | 2.07 / 33.2 / 146 | 0.49 / 0.48 / 1.01 | 2.00 / 31.8 / 116 | 0.49 / 0.49 / 1.01 |
+| `className =` | 0.067 / 0.074 / 0.40 | 0.062 / 0.065 / 0.28 | 0.77 / 5.08 / 84.3 | 0.26 / 0.26 / 0.53 | 0.78 / 5.15 / 81.5 | 0.26 / 0.27 / 0.57 |
+| `setAttribute` | 1.32 / 1.32 / 2.24 | 1.14 / 1.16 / 1.62 | 2.04 / 6.48 / 86.8 | 1.44 / 1.46 / 1.86 | 2.05 / 6.51 / 82.3 | 1.44 / 1.39 / 1.98 |
+| `createElement` | 0.46 / 0.47 / 0.45 | 0.31 / 0.36 / 0.34 | 31.6 / 60.2 / 417 | 1.12 / 0.96 / 1.78 | 30.1 / 69.9 / 425 | 1.12 / 0.98 / 1.09 |
+| `WeakMap.get` | 0.014 / 0.014 / 0.029 | 0.01 / 0.011 / 0.019 | 0.062 / 0.84 / 16.5 | 0.015 / 0.016 / 0.023 | 0.094 / 0.85 / 18.1 | 0.049 / 0.047 / 0.057 |
+
+The work as a whole, and the median of the ratios to no session within each run:
+
+| Work | No session | Ordinary session | Light before | Light now | Complete before | Complete now |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| build 20,000 elements | 69.3 ms | 66.6 ms (x0.94) | 10,968 ms (x130) | 157 ms (x1.72) | 11,180 ms (x133) | 177 ms (x1.82) |
+| read those | 261 ms | 261 ms (x0.96) | 6,257 ms (x21) | 368 ms (x1.15) | 6,480 ms (x22) | 385 ms (x1.18) |
+| a VM as a `switch` | 6.17 ms | 6.01 ms (x0.97) | 7.78 ms (x1.50) | 8.53 ms (x1.15) | 17 ms (x2.49) | 21.2 ms (x3.82) |
+| a VM as a table of handlers | 5.34 ms | 5.94 ms (x1.15) | 5.82 ms (x0.95) | 3.85 ms (x0.81) | 72.6 ms (x16) | 84.4 ms (x16) |
+| a 2.5 MB obfuscated bundle | 1,128 ms | 1,290 ms (x1.10) | 16,886 ms (x12) | 1,489 ms (x1.00) | 17,308 ms (x12) | 2,139 ms (x1.44) |
+
+- Before the patch a recorded call cost more the more elements of its kind the page had,
+  and making an element most of all. Now it adds about 0.2 microseconds to a read (0.4
+  to `dataset.x` and `classList.contains`, which are two calls) and 0.5 to 0.8 to a new
+  element, among 100 elements or 2,000. Among 40,000 the elements no longer fit the
+  processor's caches: calls without a recording take longer too, and a recorded one adds
+  up to 1.4.
+- A complete recording costs what a light one does for each call. What it adds is the steps
+  of the page's own code, so both VMs are as slow in it as before.
+- An ordinary session costs these pages next to nothing. Compared within each run, the
+  median ratios to no session are 0.85 to 1.06 for everything but `className =`, which
+  takes 1.13 to 1.17 times as long among 100 and 2,000 elements.
+- Building elements is where a recording still shows most: each of the 20,000 is made,
+  named and appended by some seven calls that do little else, and the page takes twice as
+  long. Five more runs of the patched browser alone, on a busier Mac, gave x2.05 for
+  building, x1.19 for reading and x1.10 for the bundle in a light recording, and x2.15,
+  x1.11 and x1.12 in a complete one.
+- The VMs run for a few milliseconds here, and that time varied by a factor of three and
+  more between runs of one state. These rows show no difference below that.
+- `textContent` among 40,000 elements is slow without a session as well. Each call returns
+  a new string, and most of the time goes into their memory.
+
 ## Checks without a browser
 
 `check-twin-runs-test.py` (part of `make lint`) runs the page in Node.js against

@@ -114,6 +114,12 @@ enum class EventType : std::uint16_t {
   // numbers it issued and the drops it counted. See
   // protocol/capture-completeness-v1.md.
   kCaptureStreamEnd = 54,
+  // WebSocket connections and their messages; see
+  // protocol/native-websocket-v1.md.
+  kWebSocketRecorder = 55,
+  kWebSocketOpened = 56,
+  kWebSocketMessages = 57,
+  kWebSocketClosed = 58,
   // The pausing debugger acted; never what it saw. Numbers 70 to 75 stay
   // reserved for it. See protocol/native-debugger-pause-v1.md.
   kDebuggerAttached = 66,

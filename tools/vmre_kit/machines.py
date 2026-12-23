@@ -25,7 +25,7 @@ class Handler:
     split: dict = field(default_factory=dict)       # slot to how often, when it has several
     code: str | None = None     # None: this level withholds it
     note: str = ""              # why there is no code, or what the code leaves out
-    calls: list = field(default_factory=list)       # helpers it calls, by key
+    calls: list = field(default_factory=list)       # functions it calls that are no handlers, by key
 
 
 @dataclass
@@ -70,9 +70,11 @@ class Machine:
     known: dict = field(default_factory=dict)       # number in the program to handler key
     rest: object = None         # the handler of every other number: the `default` of a switch
     view: View | None = field(default_factory=View)     # None: the number is read in a way no buffer can be tried with
+    unread: str = ""            # why, then
     words: int = 1              # bytes of a unit, when the code loads whole words
     fields: dict = field(default_factory=dict)      # handler key to the bit fields its code takes from the unit
     calls: dict = field(default_factory=dict)       # handler key to (runs, {function: calls}), from a recording
+    began: dict = field(default_factory=dict)       # handler key to (stream, step, its name there) of its first run
     constants: frozenset = frozenset()              # numbers that stand in the handlers' code
 
     def handler(self, key: object) -> Handler | None:

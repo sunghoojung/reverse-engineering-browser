@@ -305,12 +305,17 @@ async function checkGutterStop() {
   });
 }
 
+// The layout worker's module, with the two scripts it imports as globals, which load once.
+let layoutModel = null;
+function graphLayoutModel() {
+  if (!layoutModel) for (const name of ['graph_layout_client.js', 'block_graph_model.js']) runInThisContext(readFileSync(new URL(`../apps/research-ui/${name}`, import.meta.url), 'utf8'));
+  return layoutModel ??= createRequire(import.meta.url)('../apps/research-ui/block_graph_layout.js');
+}
+
 // A function opened from Compare shows beside its graph in the hex pane, also
 // when the module's bytes arrive after the graph, and Graph keeps the focus.
 async function checkOpenedFunction() {
-  const file = name => readFileSync(new URL(`../apps/research-ui/${name}`, import.meta.url), 'utf8');
-  runInThisContext(file('graph_layout_client.js')); runInThisContext(file('block_graph_model.js'));
-  const layout = createRequire(import.meta.url)('../apps/research-ui/block_graph_layout.js'), rows = '540 i32.const 1\n542 end\n';
+  const layout = graphLayoutModel(), rows = '540 i32.const 1\n542 end\n';
   const graph = {count: 1, offsets: Float64Array.of(0x540), ends: Float64Array.of(0x543), firstRow: new Uint32Array(1), rowCount: Uint32Array.of(2), instructionCount: Uint32Array.of(2), flags: Uint32Array.of(2),
     from: new Int32Array(0), to: new Int32Array(0), kind: new Uint8Array(0), labels: [], rows, roots: [0], title: 'func 1', status: 'decoded', instructions: 2, omissions: [], evidence: 'declared', functionIndex: 1, byteOffset: 0x540, comments: null};
   const starts = layout.rowStarts(rows), bytes = new Uint8Array(4096), sha = createHash('sha256').update(bytes).digest('hex');
@@ -332,6 +337,64 @@ async function checkOpenedFunction() {
     // Choosing another function in Graph leaves the hex pane to the researcher.
     assert(value('moveSourceWindow(3, 0, {focus: false})')); $('#source-graph-host [aria-label="Previous function"]').click(); await new Promise(resolve => setTimeout(resolve, 20));
     assert.equal(value('state.sourceEditorView.window.line'), 3);
+  });
+}
+
+// Graph and Readable open on the function that holds the selected byte, on the
+// one the other view showed, or else on the largest, and say which it was.
+async function checkFunctionChoice() {
+  const layout = graphLayoutModel(), bytes = new Uint8Array(4096);
+  const functions = [[0, 0x40, 0x48, 0], [1, 0x48, 0x60, 0], [2, 0x100, 0x200, 0]];
+  const drawn = index => {
+    const at = functions[index][1], rows = `${at.toString(16)} i32.const 1\n${(at + 4).toString(16)} end\n`, starts = layout.rowStarts(rows);
+    const graph = {count: 1, offsets: Float64Array.of(at), ends: Float64Array.of(functions[index][2]), firstRow: new Uint32Array(1), rowCount: Uint32Array.of(2), instructionCount: Uint32Array.of(2), flags: Uint32Array.of(2),
+      from: new Int32Array(0), to: new Int32Array(0), kind: new Uint8Array(0), labels: [], rows, roots: [0], title: `func ${index}`, status: 'decoded', instructions: 2, omissions: [], evidence: 'declared', functionIndex: index, byteOffset: at, comments: null};
+    return {graph, starts, layout: {...layout.layoutGraph(graph, layout.nodeSizes(graph, starts, layout.METRICS), layout.METRICS), engine: {name: 'layered'}}};
+  };
+  const lifted = index => { const [, start, end] = functions[index], text = `func ${index}\n  first\n  second\n`;
+    return {schema: 'wasm-pseudocode-v1', artifact_id: '30', function_index: index, name: `func_${index}`, byte_size: 4096, status: 'complete', line_count: 3, instruction_count: 2, fallback_count: 0, spill_count: 0,
+      window: {line_offset: 0, next_line_offset: null}, text, lines: [[0, 0, 0, [[start, start + 1]]], [1, 1, 1, [[start + 1, start + 4]]], [1, 1, 1, [[start + 4, end]]]], omissions: []}; };
+  const module = artifact('30', '', {kind: 'wasm', url: 'https://fixture.invalid/a.wasm', mime_type: 'application/wasm', byte_size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex')});
+  delete module.content;
+  await withSources([artifact('13', 'const a = 1;\n'), module], async ({window, context, value, $, until}) => {
+    const noop = new Proxy({}, {get: (_, name) => name === 'measureText' ? () => ({width: 8}) : () => noop, set: () => true});
+    window.HTMLCanvasElement.prototype.getContext = () => noop; window.Path2D ??= class { rect() {} moveTo() {} lineTo() {} arcTo() {} closePath() {} };
+    context.drawn = drawn;
+    value('loadWasmFunctionGraph = async ({functionIndex}) => drawn(functionIndex);');
+    plainRows(value);
+    const json = body => new Response(JSON.stringify(body), {status: 200, headers: {'Content-Type': 'application/json'}});
+    window.fetch = async url => {
+      if (/^\/api\/artifacts\/30\/content/.test(url)) return new Response(bytes, {headers: {'X-Artifact-Total-Bytes': '4096', 'X-Artifact-Offset': '0', 'X-Artifact-Truncated': 'false'}});
+      if (/^\/api\/wasm\/functions\?/.test(url)) return json({schema: 'wasm-function-index-v1', artifact_id: '30', functions, names: [], status: 'decoded', omissions: []});
+      const index = /^\/api\/wasm\/pseudocode\?.*&function=(\d)/.exec(url)?.[1];
+      if (index) return json(lifted(Number(index)));
+      throw new Error('Offline fixture');
+    };
+    value("selectArtifact('30')"); await until(() => value('Boolean(state.sourceEditorView?.view.hex)'), 'The hex rows are shown');
+    const graph = () => `${$('#source-graph-host .block-graph-title').textContent} | ${$('#source-graph-host .block-graph-stats').textContent}`;
+    const readable = () => `${$('.wasm-readable-title').textContent} | ${$('.wasm-readable-stats').textContent}`;
+    const shows = async (button, text, words) => { $(button).click(); await until(() => (button === '#source-graph' ? graph() : readable()).startsWith(words), `${text}: ${words}, not ${graph()} / ${readable()}`); };
+    const close = button => $(button).click();
+    await shows('#source-graph', 'A file that was only opened', 'func 2 | largest function · 1 block');
+    // Readable replaces Graph and stays on its function.
+    $('#source-graph-host [aria-label="Previous function"]').click(); await until(() => graph().startsWith('func 1 | 1 block'), 'A function the researcher picked needs no reason');
+    await shows('#source-readable', 'Readable after Graph', 'func_1 (func 1) | shown last in Graph · 3 lines');
+    close('#source-readable');
+    // A byte the rows are moved to, as by Go to line, and one a view moved them to.
+    const at = (line, byte) => value(`moveSourceWindow(${line}, ${10 + (byte % 16) * 3}, {focus: false})`);
+    assert(at(4, 0x4c)); assert.equal(value('sourceSelectedByte(selectedSource()).byte'), 0x4c, $('#source-position').textContent);
+    assert.match($('#source-position').textContent, /byte 0x4c$/);
+    await shows('#source-readable', 'The selected byte', 'func_1 (func 1) | holds byte 0x4c · 3 lines');
+    assert.equal($('.wasm-readable-line[aria-selected="true"] .wasm-readable-text').textContent, '  second', 'Its line is selected');
+    close('#source-readable');
+    assert(at(4, 0x41)); await shows('#source-graph', 'Another byte of the same row', 'func 0 | holds byte 0x41 · 1 block');
+    assert.match($('#source-graph-host .block-graph-selection').textContent, /^loc_40 /, 'Its block is selected');
+    // Graph shows the next function's first byte in the rows: that row starts in this function.
+    value('sourceGraphPanel.openFunction(1)'); await until(() => value('sourceSelectedByte(selectedSource())?.byte') === 0x48, 'The rows moved to the function');
+    assert.equal(value('sourceSelectedByte(selectedSource()).beside'), true);
+    await shows('#source-readable', 'Rows a view moved choose nothing', 'func_1 (func 1) | shown last in Graph');
+    close('#source-readable');
+    assert(at(0, 3)); await shows('#source-readable', 'A byte outside every function', 'func_2 (func 2) | largest function; none holds byte 0x3 · 3 lines');
   });
 }
 
@@ -381,8 +444,9 @@ export async function checkSourcesControls() {
   await checkReadingPlace();
   await checkGutterStop();
   await checkOpenedFunction();
+  await checkFunctionChoice();
   await checkFactsKept();
-  console.log("PASS Sources controls in the shipped scripts: Show original returns to the captured bytes, pretty print and cleanup keep the reader's place, Next change moves the code, Go to line drops a waiting Find, one Tab stop for the line numbers, a function opened from Compare in the hex pane, Facts kept per open source, rewritten code is named and keeps its own size and digest, the map keeps the captured ones, an original range leaves the controls usable, Open file by keyboard and every way to close it, a match in view keeps the line numbers, focus back on More after its items, Graph's Linear state, Find and focus around it (offline DOM model; not rendered QA)");
+  console.log("PASS Sources controls in the shipped scripts: Show original returns to the captured bytes, pretty print and cleanup keep the reader's place, Next change moves the code, Go to line drops a waiting Find, one Tab stop for the line numbers, a function opened from Compare in the hex pane, Graph and Readable on the function that holds the selected byte with the reason named, Facts kept per open source, rewritten code is named and keeps its own size and digest, the map keeps the captured ones, an original range leaves the controls usable, Open file by keyboard and every way to close it, a match in view keeps the line numbers, focus back on More after its items, Graph's Linear state, Find and focus around it (offline DOM model; not rendered QA)");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await checkSourcesControls();

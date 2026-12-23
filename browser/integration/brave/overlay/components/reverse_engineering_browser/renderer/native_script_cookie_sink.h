@@ -54,8 +54,17 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeScriptCookieSink final {
   // gate to that configuration and, when it is on, allocates the read table.
   void Configure(bool capture_content, FrameProvider provider) noexcept;
   // Transport sequence, before the configuration's emitters change: records
-  // each read key's remainder into it, then disables and frees the table.
+  // each read key's remainder into it, then disables and frees the table. A
+  // browser that ends a capture has closed the queue by then, so this keeps
+  // nothing that WriteRemainders did not write before.
   void Flush() noexcept;
+  // Any thread, while the queue of `generation` is open: records each read key's
+  // remainder and keeps the table. Never waits for a thread that holds the
+  // table. False when that thread or a full ring left a remainder: the caller
+  // tries again. From `name_after_ns` on, or right before the time limit, a
+  // table that is still held has its loss named by one gap instead.
+  [[nodiscard]] bool WriteRemainders(std::uint64_t generation,
+                                     std::uint64_t name_after_ns) noexcept;
   [[nodiscard]] static bool IsEnabled() noexcept {
     return generation_.load(std::memory_order_acquire) != 0;
   }
@@ -89,6 +98,9 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeScriptCookieSink final {
     std::uint32_t string_length = 0;
     std::uint32_t reads = 0;
     std::uint32_t unreported = 0;
+    // The thread of the latest read, which a remainder names: another thread
+    // can write it.
+    std::uint32_t thread_id = 0;
     // The document.cookie read that last counted this key, so a name the
     // jar returns twice (other path or domain) counts once per read.
     std::uint64_t last_read = 0;
@@ -114,13 +126,21 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeScriptCookieSink final {
   // Called with reads_lock_ held.
   [[nodiscard]] ReadEntry* FindOrInsert(const ReadKey& key) noexcept;
   // Counts one read of `entry`; true when its count is due as a record.
-  [[nodiscard]] static bool CountRead(ReadEntry& entry, std::uint32_t string_length) noexcept;
+  [[nodiscard]] bool CountRead(ReadEntry& entry,
+                               std::uint32_t string_length,
+                               std::uint32_t thread_id) noexcept;
+  // The reads of `entry` that no record counts, which one now does.
+  std::uint32_t TakeUnreported(ReadEntry& entry) noexcept;
+  bool EmitRemainder(const ReadEntry& entry, std::uint64_t generation) noexcept;
+  // Whether the gap for reads that could not be written is stored.
+  bool NameUnwrittenReads(std::uint64_t generation) noexcept;
   // The frame a record names: a worker's context ID on a worker, else
   // `frame_id` when Blink passed one, else the calling document's.
   [[nodiscard]] static std::uint64_t CallingFrameId(std::uint64_t frame_id) noexcept;
   bool Emit(const NativeScriptCookieSummary& summary,
             std::uint64_t frame_id,
             std::uint64_t generation,
+            std::uint32_t thread_id,
             std::uint64_t sequence = 0) noexcept;
 
   // The NativeProbeSink generation the gate belongs to, or 0 when disabled.
@@ -132,6 +152,11 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeScriptCookieSink final {
   // service workers.
   base::Lock reads_lock_;
   std::unique_ptr<ReadTable> reads_;
+  // The sum of every entry's `unreported`, changed under the lock and read
+  // without it.
+  std::atomic<std::uint64_t> unreported_reads_{0};
+  // The configuration whose unwritten reads have their gap.
+  std::atomic<std::uint64_t> named_generation_{0};
 };
 
 }  // namespace reb

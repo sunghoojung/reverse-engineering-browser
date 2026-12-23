@@ -15,7 +15,7 @@ def valid_capture_exclusion(event: dict, payload: bytes) -> bool:
             and all(event[key] == "0" for key in zero) and event["process_id"] != 0
             and event["tab_id"] == 0 and event["status_code"] == 0 and event["error_code"] == 0
             and event["resource_type"] == 0 and event["initiator_request_id"] == 0
-            and (payload[4] not in (64, 66, 67, 69) or event["initiator_process_id"] == 0)
+            and (payload[4] not in (64, 66, 67, 69, 73, 74) or event["initiator_process_id"] == 0)
             and (payload[4] not in (70, 71) or event["initiator_process_id"] != 0))
 
 

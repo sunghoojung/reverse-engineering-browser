@@ -39,7 +39,7 @@ else
 $(error REB_RUST_TEST_RUNNER must be cargo or nextest, not $(REB_RUST_TEST_RUNNER))
 endif
 
-check: native-wasm-golden-check wasm-readable-values-check wasm-flow-check native-js-golden-check network-request-wire-check request-index-check request-stack-wire-check debugger-observation-wire-check network-scope-wire-check tab-link-wire-check dispatch-shape-check all native-artifact-capture-check native-request-identity-check wire-decoder-check magic-decoder-check native-vm-recorder-check owned-vm-helper-check native-probe-compile native-probe-admission-check native-recorder-check native-transport-loss-check native-network-capture-check native-tab-registry-check native-debugger-pause-compile native-proxy-policy-check native-build-test native-tests workspace-check deob-benchmark vm-lab-check native-only-check compiled-script-validators-check agent-swarm-check overlay-unsafe-buffer-check vm-benchmark-check
+check: native-wasm-golden-check wasm-readable-values-check wasm-flow-check native-js-golden-check network-request-wire-check request-index-check request-stack-wire-check debugger-observation-wire-check network-scope-wire-check tab-link-wire-check websocket-wire-check dispatch-shape-check all native-artifact-capture-check native-request-identity-check wire-decoder-check magic-decoder-check native-vm-recorder-check owned-vm-helper-check native-probe-compile native-probe-admission-check native-recorder-check native-transport-loss-check native-network-capture-check native-tab-registry-check native-debugger-pause-compile native-proxy-policy-check native-build-test native-tests workspace-check deob-benchmark vm-lab-check native-only-check compiled-script-validators-check agent-swarm-check overlay-unsafe-buffer-check vm-benchmark-check
 	$(RUST_SUITE) apps/origin-trace-backend/Cargo.toml
 	$(if $(RUST_DOCTESTS),$(RUST_DOCTESTS) apps/origin-trace-backend/Cargo.toml)
 	$(RUST_SUITE) apps/deobfuscator-worker/Cargo.toml
@@ -103,6 +103,8 @@ vm-benchmark-check:
 agent-swarm-check: origin-trace-backend
 	python3 tools/check-agent-swarm-test.py
 	python3 tools/check-vmre-machines-test.py
+	python3 tools/check-vmre-wasm-test.py
+	python3 tools/check-open-session-test.py
 	python3 tools/check-vmre-test.py
 
 agent-swarm-stress:
@@ -297,6 +299,11 @@ network-scope-wire-check: $(NETWORK_SCOPE_TEST)
 .PHONY: tab-link-wire-check
 tab-link-wire-check: $(TAB_LINK_TEST)
 	REB_TAB_LINK_TEST="$(abspath $(TAB_LINK_TEST))" node tools/check-tab-link-wire.mjs
+
+# C++ WebSocket record verdicts against the Python validator and the UI.
+.PHONY: websocket-wire-check
+websocket-wire-check: $(WEBSOCKET_TEST)
+	REB_WEBSOCKET_TEST="$(abspath $(WEBSOCKET_TEST))" node tools/check-websocket-wire.mjs
 
 .PHONY: request-stack-wire-check
 request-stack-wire-check: $(REQUEST_STACK_TEST) $(UI_STARTUP_DEPS)

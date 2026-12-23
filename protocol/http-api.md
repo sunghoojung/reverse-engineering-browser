@@ -2208,7 +2208,10 @@ replay does not hold answers 404 and names the replay that does.
   replay beside the recording (`verdict` is `matched`, `matched_incomplete`, `left`,
   `refused`, `failed` or `unfinished`); why and where one stopped can name what the
   page held, so that stays in its files. A reason
-  a stream is not whole names the place. A kind or sub-kind of record this
+  a stream is not whole names the place. What is wrong with the recording is wrong
+  with each of its streams, so condition 1 names the first of the manifest's
+  reasons and how many more `recording.incomplete` holds, and `recording.reasons`
+  says a reason that streams share once, with their numbers. A kind or sub-kind of record this
   reader does not decode is a failure of condition 5 ("this reader is older than
   the recording"), never a skip, and so is a reserved field that is not 0, a second `stream_end`, any word after it, a return bit of 1, and a
   `wasm_suspend` or `wasm_unwind` that does not match the stacks the stream has

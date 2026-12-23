@@ -114,6 +114,59 @@ fn a_reason_the_manifest_lists_makes_the_recording_incomplete_even_when_every_st
     assert_eq!(summary(&disk).verdict, "not_complete");
 }
 
+/// What is wrong with the recording is wrong with every stream, and a recording
+/// of many tabs has many of both, so the list says each reason once.
+#[test]
+fn a_reason_that_many_streams_share_is_said_once() {
+    let disk = Disk::new();
+    let streams: Vec<_> = (1..=20)
+        .map(|n| disk.write_stream(&whole_stream(n)))
+        .collect();
+    let why: Vec<String> = (1..=30)
+        .map(|owner| format!("page process {owner} has no stream"))
+        .collect();
+    let why: Vec<&str> = why.iter().map(String::as_str).collect();
+    disk.write_manifest_incomplete(streams.into(), true, &why);
+    let service = Service::new();
+    let listing = service.list(disk.session()).unwrap().unwrap();
+    let all = serde_json::to_string(&listing).unwrap();
+    for reason in &why[1..] {
+        // In `incomplete` and in `reasons`.
+        assert_eq!(all.matches(&format!("{reason}\"")).count(), 2, "{reason}");
+    }
+    let first = "the recording says it is incomplete: page process 1 has no stream \
+                 (and 29 more in recording.incomplete)";
+    for stream in &listing.streams {
+        let verdict = stream.verdict.as_ref().unwrap();
+        assert_eq!(verdict.first_failure.as_ref().unwrap().message, first);
+    }
+    let reasons = &listing.recording.reasons;
+    assert_eq!(reasons.len(), 31, "{reasons:#?}");
+    let numbers: Vec<_> = (1..=20).map(|n: u64| n.to_string()).collect();
+    assert_eq!(
+        reasons[30],
+        format!("streams {} are not whole: {first}", numbers.join(", "))
+    );
+}
+
+/// A browser prepares stream folders for threads that may never come.
+#[test]
+fn many_folders_the_manifest_does_not_list_are_counted_and_listed_once() {
+    let disk = Disk::new();
+    let one = disk.write_stream(&whole_stream(1));
+    for stream in 2..=40 {
+        disk.write_stream(&whole_stream(stream));
+    }
+    disk.write_manifest(vec![one].into(), true);
+    let s = summary(&disk);
+    assert_eq!(s.unlisted_streams, (2..=40).collect::<Vec<u64>>());
+    let said = "39 stream folders are not in the manifest: see recording.unlisted_streams";
+    assert_eq!(
+        s.reasons,
+        [said.into(), format!("stream 1 is not whole: {said}")]
+    );
+}
+
 #[test]
 fn a_stream_folder_the_manifest_does_not_list_decides_a_closed_recording() {
     let disk = Disk::new();

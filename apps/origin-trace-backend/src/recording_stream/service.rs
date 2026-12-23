@@ -12,7 +12,7 @@ use super::{
     replay_point::agreed_in_replay,
     replays::{self, Replay},
     source::Recording,
-    verify::Verdict,
+    verify::{Verdict, not_in_the_manifest},
 };
 use crate::count_text::plural;
 use crate::index_db;
@@ -125,6 +125,48 @@ pub struct Listing {
     pub streams: Vec<StreamSummary>,
 }
 
+/// One reason and the streams it holds for. What is wrong with the recording is
+/// wrong with each of its streams, and a recording can have hundreds, so what
+/// they share is said once.
+struct Said {
+    streams: Vec<u64>,
+    /// What the streams are for it, or nothing.
+    are: &'static str,
+    why: String,
+}
+
+impl Said {
+    fn text(&self) -> String {
+        let (who, is) = match &self.streams[..] {
+            [one] => (format!("stream {one}"), "is"),
+            many => {
+                let numbers: Vec<_> = many.iter().map(u64::to_string).collect();
+                (format!("streams {}", numbers.join(", ")), "are")
+            }
+        };
+        let mut text = match self.are {
+            "" => who,
+            are => format!("{who} {is} {are}"),
+        };
+        if !self.why.is_empty() {
+            text += ": ";
+            text += &self.why;
+        }
+        text
+    }
+}
+
+fn say(said: &mut Vec<Said>, stream: u64, are: &'static str, why: String) {
+    match said.iter_mut().find(|s| s.are == are && s.why == why) {
+        Some(same) => same.streams.push(stream),
+        None => said.push(Said {
+            streams: vec![stream],
+            are,
+            why,
+        }),
+    }
+}
+
 fn summarize(recording: &Recording, streams: &[StreamSummary]) -> RecordingSummary {
     let manifest = recording.manifest.as_ref();
     let closed = manifest.is_some_and(|m| m.closed);
@@ -170,14 +212,7 @@ fn summarize(recording: &Recording, streams: &[StreamSummary]) -> RecordingSumma
         } else {
             undecided = true;
         }
-        reasons.push(format!(
-            "stream folder {} is not in the manifest",
-            unlisted
-                .iter()
-                .map(u64::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
+        reasons.push(not_in_the_manifest(&unlisted));
     }
     if manifest.is_some_and(|m| m.streams.is_empty()) {
         if closed {
@@ -188,7 +223,7 @@ fn summarize(recording: &Recording, streams: &[StreamSummary]) -> RecordingSumma
     // Whatever failed in the manifest could have lost an input record, so the
     // inputs cannot be held either; the streams add their own findings.
     let (mut inputs_failed, mut inputs_undecided) = (failed, undecided);
-    let mut input_reasons = Vec::new();
+    let (mut stream_reasons, mut input_reasons) = (Vec::new(), Vec::new());
     let (mut marked, mut by_reason, mut streams_held) = (0u64, ByReason::default(), 0u64);
     for stream in &listed {
         match stream.verdict.as_ref().map(|v| (v.inputs.state, &v.inputs)) {
@@ -202,7 +237,7 @@ fn summarize(recording: &Recording, streams: &[StreamSummary]) -> RecordingSumma
                 marked = marked.saturating_add(inputs.marked);
                 by_reason = by_reason.plus(inputs.marks_by_reason);
                 for why in &inputs.reasons {
-                    input_reasons.push(format!("stream {}: {why}", stream.stream));
+                    say(&mut input_reasons, stream.stream, "", why.clone());
                 }
             }
             None => inputs_undecided = true,
@@ -214,23 +249,25 @@ fn summarize(recording: &Recording, streams: &[StreamSummary]) -> RecordingSumma
                 let why = v
                     .first_failure
                     .as_ref()
-                    .map_or_else(String::new, |f| format!(": {}", f.message));
-                reasons.push(format!("stream {} is not whole{why}", stream.stream));
+                    .map_or_else(String::new, |f| f.message.clone());
+                say(&mut stream_reasons, stream.stream, "not whole", why);
             }
             _ => {
                 undecided = true;
-                reasons.push(match &stream.progress {
+                let why = match &stream.progress {
                     Some(p) if !p.complete => format!(
-                        "stream {} is not decided yet: the decoder (condition 5) has read {} of {}",
-                        stream.stream,
+                        "the decoder (condition 5) has read {} of {}",
                         p.indexed_words,
                         plural(p.words, "word", "words")
                     ),
-                    _ => format!("stream {} is not decided yet", stream.stream),
-                });
+                    _ => String::new(),
+                };
+                say(&mut stream_reasons, stream.stream, "not decided yet", why);
             }
         }
     }
+    reasons.extend(stream_reasons.iter().map(Said::text));
+    let mut input_reasons: Vec<String> = input_reasons.iter().map(Said::text).collect();
     let kept = !failed && !undecided && manifest.is_some_and(|m| !m.streams.is_empty());
     let complete = kept && inputs_complete == 0;
     if inputs_complete > 0 {

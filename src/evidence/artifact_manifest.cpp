@@ -145,9 +145,11 @@ bool ParseManifestRecord(const std::string_view line,
       (capture_origin == "network_request" && (execution_context_id != 0 || !creator_event_id))) {
     return false;
   }
+  // The origins that IsValidArtifactHeader takes without a context: a record it
+  // let in must be readable again. A canvas readback names its record alone.
   if ((!capture_origin.empty() && capture_origin != "unknown" &&
        capture_origin != "network_response" && capture_origin != "network_request" &&
-       execution_context_id == 0) ||
+       capture_origin != "canvas_to_data_url" && execution_context_id == 0) ||
       ((capture_origin == "dynamic_javascript" || capture_origin == "runtime_allocating_script" ||
         capture_origin == "stack_script" || capture_origin == "compiled_script" ||
         capture_origin == "shields_injected") &&

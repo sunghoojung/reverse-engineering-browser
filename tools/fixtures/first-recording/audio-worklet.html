@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>sound made in a worklet</title>
+<script src="answer.js"></script>
+<script>
+(async () => {
+  let fixed = seed;
+  const context = new OfflineAudioContext(1, 4096, 44100);
+  await context.audioWorklet.addModule("audio-worklet.js");
+  const node = new AudioWorkletNode(context, "stairs", { numberOfInputs: 0, processorOptions: { seed },
+    parameterData: { height: 0.5 } });
+  const told = new Promise((resolve) => { node.port.onmessage = ({ data }) => resolve(data); });
+  node.port.postMessage("start");
+  node.connect(context.destination);
+  const samples = (await context.startRendering()).getChannelData(0);
+  for (let i = 0; i < samples.length; i += 64) fixed = step(fixed, Math.round(samples[i] * 4096));
+  fixed = step(fixed, (await told).rate / 100);
+  answer(fixed, step(fixed, Math.floor(performance.now())));
+})();
+</script>

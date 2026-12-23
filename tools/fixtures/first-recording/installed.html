@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>a site that works without a network</title>
+<script src="answer.js"></script>
+<script type="module">
+let fixed = seed;
+const note = (value) => { fixed = step(fixed, Number(value)); }, heard = [], waitFor = async (test) => { for (let i = 0; i < 400 && !test(); i += 1) await new Promise((go) => setTimeout(go, 5)); return test(); };
+const container = navigator.serviceWorker, changed = new Promise((go) => container.addEventListener("controllerchange", go, { once: true })), room = new BroadcastChannel("own"); room.onmessage = ({ data }) => heard.push(data);
+container.onmessage = ({ data, ports: [port] }) => { heard.push(data.about); port?.postMessage(data.about.length); };
+const registration = await container.register("installed-worker.js?seed=" + seed, { scope: "./", type: "module", updateViaCache: "none" }); note(registration.scope.endsWith("/")); note(registration.updateViaCache.length); await changed; note(container.controller.state.length > 5); note((await container.ready) === registration);
+note(await waitFor(() => registration.active?.state === "activated") === true); note((await container.getRegistrations()).length); note(await container.getRegistration("/elsewhere") === undefined);
+// What it answers itself, what it kept, what it takes from the network and what it changes on the way.
+note(await (await fetch("kept.txt")).text().then((text) => text.length)); note((await (await fetch("made.json", { method: "PUT", body: "own" })).json()).sum); const passed = await fetch("data.json?seed=" + seed); note((await passed.json()).values.length); note(passed.headers.get("x-worker")?.length ?? 0);
+const streamed = await fetch("streamed"); let size = 0, parts = 0; for (const reader = streamed.body.getReader();;) { const { value, done } = await reader.read(); if (done) break; size += value.length; parts += 1; } note(size); note(parts > 0); note(await fetch("refused").then(() => 1, (error) => error.name.length)); note((await fetch("moved", { redirect: "follow" })).redirected);
+// Questions with an answer on a port of its own.
+const ask = (question, ...more) => new Promise((go) => { const channel = new MessageChannel(); channel.port1.onmessage = ({ data }) => { channel.port1.close(); go(data); }; registration.active.postMessage({ question, more }, [channel.port2]); }); note(await ask("caches")); note(await ask("clients")); note((await ask("sum", 1, 2, seed)).total); note(await ask("tell")); note(await waitFor(() => heard.length > 1)); note(heard.sort().join().length);
+const keys = await caches.keys(); note(keys.length); const kept = await caches.open(keys[0]); note((await kept.keys()).length); note(await (await caches.match("kept.txt")).text().then((text) => text.length)); note(registration.navigationPreload ? (await registration.navigationPreload.getState()).headerValue.length : 4); note(registration.sync ? (await registration.sync.getTags().catch(() => [])).length : 0);
+note(await registration.update().then((same) => same === registration)); note(await caches.delete(keys[0])); note(await registration.unregister()); room.close();
+answer(fixed, step(fixed, Math.floor(performance.now())));
+</script>

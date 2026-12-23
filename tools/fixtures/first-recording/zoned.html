@@ -1,0 +1,48 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>a script that follows every task through functions of the browser it replaced</title>
+<script src="answer.js"></script>
+<p id="target">text</p>
+<script>
+// As the zones of an application framework do it, and the agents that measure one.
+(function (global) {
+  const tasks = [], native = global.Promise;
+  let current = { name: "root", tasks: 0, parent: null };
+  const mark = (name) => "__own_" + name;
+  const run = (zone, call, that, given) => { const before = current; current = zone; try { return call.apply(that, given); } finally { current = before; } };
+  const wrap = (call) => { if (typeof call !== "function" || call[mark("of")]) return call; const zone = current; zone.tasks += 1; const made = function () { tasks.push(zone.name); return run(zone, call, this, arguments); }; made[mark("of")] = call; return made; };
+  for (const name of ["setTimeout", "setInterval", "requestAnimationFrame", "queueMicrotask", "requestIdleCallback"]) {
+    const own = global[name]; global[mark(name)] = own;
+    global[name] = function (call, ...rest) { return own.call(this === undefined ? global : this, wrap(call), ...rest); };
+    Object.defineProperty(global[name], "name", { value: name }); global[name].toString = () => own.toString();
+  }
+  const target = EventTarget.prototype, add = target.addEventListener, remove = target.removeEventListener, kept = new WeakMap();
+  target.addEventListener = function (type, call, options) { if (!call) return add.apply(this, arguments); let mine = kept.get(call); if (!mine) kept.set(call, mine = wrap(typeof call === "function" ? call : function (event) { return call.handleEvent(event); })); return add.call(this, type, mine, options); };
+  target.removeEventListener = function (type, call, options) { return remove.call(this, type, kept.get(call) || call, options); };
+  for (const holder of [HTMLElement.prototype, XMLHttpRequest.prototype]) for (const name of ["onclick", "onload", "onreadystatechange"]) {
+    const found = Object.getOwnPropertyDescriptor(holder, name); if (!found || !found.configurable) continue;
+    Object.defineProperty(holder, name, { get() { return this[mark(name)] || null; }, set(call) { this[mark(name)] = call; found.set.call(this, call && wrap(call)); }, configurable: true, enumerable: true });
+  }
+  const then = native.prototype.then; native.prototype[mark("then")] = then;
+  native.prototype.then = function (good, bad) { return then.call(this, wrap(good), wrap(bad)); };
+  class Watched extends native { static get [Symbol.species]() { return native; } constructor(start) { super((go, stop) => start(wrap(go), wrap(stop))); } }
+  Object.defineProperty(global, "Promise", { value: Watched, configurable: true, writable: true });
+  global.Zone = { fork: (name) => ({ name, tasks: 0, parent: current, run(call, that, given) { return run(this, call, that, given); } }), get current() { return current; }, tasks };
+})(window);
+let fixed = seed;
+const note = (value) => { fixed = step(fixed, value); };
+const zone = Zone.fork("application");
+zone.run(async () => {
+  note(Zone.current.name.length);
+  await new Promise((go) => setTimeout(go, 1)); note(Zone.current.name.length);
+  await Promise.all([new Promise((go) => queueMicrotask(go)), new Promise((go) => requestAnimationFrame(go)), fetch("data.json?seed=3").then((answer) => answer.json()).then((all) => note(all.values.length))]);
+  const target = document.getElementById("target"), heard = [], object = { handleEvent(event) { heard.push(event.type, this === object); } };
+  target.addEventListener("own", object); target.addEventListener("own", object); target.onclick = function () { heard.push(this.id); };
+  target.dispatchEvent(new CustomEvent("own", { detail: 4 })); target.click(); target.removeEventListener("own", object); target.dispatchEvent(new Event("own")); note(heard.join().length); note(typeof target.onclick === "function" ? 1 : 2); target.onclick = null; target.click(); note(heard.length);
+  await new Promise((go) => { const request = new XMLHttpRequest(); request.open("GET", "data.json?seed=4"); request.onload = () => { note(request.response.length); go(); }; request.send(); });
+  let turns = 0; await new Promise((go) => { const id = setInterval(() => { if ((turns += 1) === 3) { clearInterval(id); go(); } }, 1); }); note(turns);
+  await Promise.reject(new Error("own")).catch((error) => note(error.message.length)).finally(() => note(7)); note(Promise.name.length + setTimeout.name.length + (String(setTimeout).includes("native") ? 1 : 2));
+  note(new Set(Zone.tasks).size); note((await Promise.allSettled([1, Promise.reject(2), fetch("no-such-file")])).map((one) => one.status[0]).join("").length);
+  answer(fixed, step(fixed, Math.floor(performance.now()) + Zone.tasks.length));
+});
+</script>

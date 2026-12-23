@@ -27,14 +27,21 @@ const { values: options } = parseArgs({ options: {
   session: { type: 'string' }, isolated: { type: 'boolean' }, insecure: { type: 'boolean' },
   constants: { type: 'boolean' },
 } });
-const expected = { bare: ['bare'], full: ['full', 'frame', 'blank', 'worker', 'late', 'facts'] }[options.page];
+const expected = { bare: ['bare'], full: ['full', 'frame', 'blank', 'worker', 'shared-worker', 'service-worker',
+  'audio-worklet', 'late', 'facts'] }[options.page];
+if (options.insecure && options.page === 'full') {
+  // A service worker and an audio worklet need a secure context.
+  for (const name of ['service-worker', 'audio-worklet']) expected.splice(expected.indexOf(name), 1);
+}
 if (!options.browser || !options.out || !expected || (options.session && !['low', 'default'].includes(options.session)) ||
     (options.session && options.insecure)) {
   console.error('Usage: see the first lines of tools/global-shape/collect.mjs');
   process.exit(2);
 }
-const pages = { '/walk.js': 'walk.js', '/report.js': 'pages/report.js', '/worker.js': 'pages/worker.js',
-  '/bare.html': 'pages/bare.html', '/full.html': 'pages/full.html', '/frame.html': 'pages/frame.html' };
+// Each address and the files its answer is made of.
+const pages = { '/walk.js': ['walk.js'], '/report.js': ['pages/report.js'], '/worker.js': ['pages/worker.js'],
+  '/audio-worklet.js': ['walk.js', 'pages/report.js', 'pages/audio-worklet.js'],
+  '/bare.html': ['pages/bare.html'], '/full.html': ['pages/full.html'], '/frame.html': ['pages/frame.html'] };
 const largestDump = 64 * 1024 * 1024;
 
 mkdirSync(options.out, { recursive: true });
@@ -68,8 +75,8 @@ const server = createServer((request, response) => {
     });
   } else if (request.method === 'GET' && path in pages) {
     response.setHeader('Content-Type', path.endsWith('.js') ? 'text/javascript' : 'text/html; charset=utf-8');
-    const text = readFileSync(join(folder, pages[path]), 'utf8');
-    response.end(options.constants && path === '/report.js'
+    const text = pages[path].map((name) => readFileSync(join(folder, name), 'utf8')).join('');
+    response.end(options.constants
       ? text.replace('const forReplay = false;', 'const forReplay = true;') : text);
   } else {
     response.statusCode = 404;

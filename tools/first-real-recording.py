@@ -28,6 +28,7 @@ case could not run. The session folders of failed cases are kept.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -76,9 +77,26 @@ SITE_CASES = [(name, f"{name}.html", {1: 1}) for name in (
     "canvas-pixels", "frozen", "listed-names")]
 SITE_CASES += [("other-site", "other-site.html", {1: 2}), ("blob-worker", "blob-worker.html", {1: 1, 2: 1}),
                ("worker-global", "worker-global.html", {1: 1, 2: 1})]
-KINDS = {1: "main thread", 2: "dedicated worker"}
+SITE_CASES += [(name, f"{name}.html", {1: 1}) for name in (
+    "new-elements", "records", "errors", "option-getters", "navigate", "back", "second-frame", "pipes",
+    "bundler", "hydration", "analytics", "consent", "components", "library", "live-news", "written",
+    "router", "editor", "database", "scheduler", "motion", "media", "policy", "requests", "reactive", "glue",
+    "forms", "wrapped", "loaders", "old-requests", "tree", "files", "dates", "tiles", "peers")]
+SITE_CASES += [(name, f"{name}.html", {1: 1, kind: 1}) for name, kind in (
+    ("challenge", 2), ("transfers", 2), ("probe", 2), ("shared-worker", 3), ("service-worker", 4), ("audio-worklet", 6))]
+SITE_CASES += [("widgets", "widgets.html", {1: 2}), ("pool", "pool.html", {1: 1, 2: 4})]
+SITE_CASES += [(name, f"{name}.html", {1: 1}) for name in (
+    "socket", "chart", "codec", "device", "feed", "game", "guarded", "language", "packed", "polyfilled",
+    "sandboxed", "signin", "slots", "wasm-new", "scoped", "endless", "doubled", "disclosed", "zoned", "drawn",
+    "addressed", "shaded", "measured", "advert", "grid", "linked", "observed", "uploaded", "caret", "staged", "filmed",
+    "proof", "templated", "traced", "windows", "tabs", "sounds", "bulk", "detected", "older", "wired", "shop",
+    "watched", "guided", "signed")]
+SITE_CASES += [(name, f"{name}.html", {1: 1, kind: 1}) for name, kind in (
+    ("remote", 2), ("cycles", 2), ("exchanged", 2), ("installed", 4), ("forgotten", 2), ("offline", 2))]
+SITE_CASES += [("threads", "threads.html", {1: 1, 2: 3})]
+KINDS = {1: "main thread", 2: "dedicated worker", 3: "shared worker", 4: "service worker", 6: "audio worklet"}
 CONTENT_TYPES = {".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm",
-                 ".json": "application/json"}
+                 ".json": "application/json", ".events": "text/event-stream"}
 SETTINGS_KEPT = re.compile(r"REB_.*_BINARY|REB_ORIGIN_TRACE_BACKEND|REB_VM_ANALYZER|REB_DEOBFUSCATOR_WORKER")
 
 
@@ -126,11 +144,46 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except ConnectionError:  # the page stopped reading
+            self.close_connection = True
+
+    def echo(self):
+        """A WebSocket that sends back what it gets, and ends when it gets `end`."""
+        accept = hashlib.sha1((self.headers["Sec-WebSocket-Key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode())
+        lines = ["HTTP/1.1 101 Switching Protocols", "Upgrade: websocket", "Connection: Upgrade",
+                 "Sec-WebSocket-Accept: " + base64.b64encode(accept.digest()).decode()]
+        if asked := self.headers.get("Sec-WebSocket-Protocol"):
+            lines.append("Sec-WebSocket-Protocol: " + asked.split(",")[0])
+        self.wfile.write(("\r\n".join(lines) + "\r\n\r\n").encode())
+        self.close_connection = True
+        while len(head := self.rfile.read(2)) == 2:
+            size = head[1] & 127
+            if size > 125:
+                size = int.from_bytes(self.rfile.read(2 if size == 126 else 8), "big")
+            mask = self.rfile.read(4)
+            body = bytes(byte ^ mask[i % 4] for i, byte in enumerate(self.rfile.read(size)))
+            asked = head[0] & 15 == 8
+            ends = asked or body == b"end"
+            if ends and not asked:
+                body = (1000).to_bytes(2, "big") + b"the server ends it"
+            length = bytes([len(body)]) if len(body) < 126 else b"\x7e" + len(body).to_bytes(2, "big")
+            self.wfile.write(bytes([0x88 if ends else head[0]]) + length + body)
+            if ends:
+                return None if asked else self.rfile.read(8)  # the page's own close
+        return None
 
     def do_GET(self):
         path = urlsplit(self.path)
         folder, _, name = path.path.strip("/").partition("/")
+        if (folder, name) == ("first-recording", "echo") and "Sec-WebSocket-Key" in self.headers:
+            return self.echo()
+        if (folder, name) == ("first-recording", "moved.js"):
+            self.send_response(302)
+            self.send_header("Location", "module-b.js")
+            self.send_header("Content-Length", "0")
+            return self.end_headers()
         if (folder, name) == ("first-recording", "data.json"):
             seed = int(parse_qs(path.query).get("seed", ["0"])[0])
             values = [random.Random(seed).randrange(1000) for _ in range(64)]
@@ -146,10 +199,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlsplit(self.path)
         length = int(self.headers.get("Content-Length") or 0)
+        # Read in any case: to a browser, a body that nobody reads is a broken connection.
+        sent = self.rfile.read(length)
         if path.path != "/answer" or length > 65536:
             return self.send(404, "text/plain")
         try:
-            body = json.loads(self.rfile.read(length))
+            body = json.loads(sent)
         except ValueError:
             body = {"error": "the answer is not JSON"}
         with self.server.arrived:
@@ -317,10 +372,11 @@ class Browser:
         command = [sys.executable, str(self.options.replay_tool), "--session", str(directory),
                    "--program", str(self.options.replay_program), "--stream", str(stream),
                    "--confirm-offline-execution"]
-        described = self.options.replay_worker_global if kind != 1 else None
-        described = described or self.options.replay_global
-        if described:
-            command += ["--global", str(described)]
+        # The tool picks the one of this thread's kind.
+        if self.options.replay_global:
+            command += ["--global", str(self.options.replay_global)]
+        for described in self.options.replay_worker_global:
+            command += ["--worker-global", str(described)]
         done = subprocess.run(command, capture_output=True, text=True, check=False, timeout=3900)
         verdict = {0: "matched", 3: "left", 4: "refused", 5: "matched_incomplete"}.get(done.returncode)
         said = (done.stdout + done.stderr).strip()
@@ -627,7 +683,8 @@ def parse(arguments):
     parser.add_argument("--site-shapes", action="store_true")
     parser.add_argument("--replay-program", type=Path)
     parser.add_argument("--replay-global", type=Path, help="a tools/global-shape dump of the browser under test")
-    parser.add_argument("--replay-worker-global", type=Path, help="the same of a worker, for the workers' streams")
+    parser.add_argument("--replay-worker-global", type=Path, action="append", default=[],
+                        help="the same of a worker, once for each kind of worker")
     parser.add_argument("--light", action="store_true")
     parser.add_argument("--reb-api", type=Path, default=target / "reb-api")
     parser.add_argument("--backend", type=Path, help="default: origin-trace-backend beside --reb-api")
@@ -635,7 +692,8 @@ def parse(arguments):
     parser.add_argument("--end-timeout", type=int, default=1100, help="the verifier alone may take 15 minutes")
     parser.add_argument("--index-timeout", type=int, default=600)
     options = parser.parse_args(arguments)
-    for name in ("brave_binary", "sessions_root", "reb_api", "replay_program", "replay_global", "replay_worker_global", "backend"):
+    options.replay_worker_global = [path.expanduser().absolute() for path in options.replay_worker_global]
+    for name in ("brave_binary", "sessions_root", "reb_api", "replay_program", "replay_global", "backend"):
         value = getattr(options, name)
         if value is not None:
             setattr(options, name, value.expanduser().absolute())

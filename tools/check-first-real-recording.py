@@ -215,13 +215,13 @@ def check_replay_tool_answers(root):
     tool.write_text("import sys\nprint('The replay failed: Debug check failed')\nprint('frame\\n' * 500)\nsys.exit(1)\n")
     state, said = browser.replay(root, 1, 1)
     assert state == "failed" and "Debug check failed" in said, said
-    # A worker's stream is replayed with the worker's description when there is one.
-    tool.write_text("import sys\nprint('The replay failed: ' + sys.argv[sys.argv.index('--global') + 1])\nsys.exit(1)\n")
-    for given, kind, used in [((), 2, "page.json"), (("--replay-worker-global", "/worker.json"), 2, "worker.json"),
-                              (("--replay-worker-global", "/worker.json"), 1, "page.json")]:
-        browser.options = options_for(root, "--replay-program", "/bin/true", "--replay-global", "/page.json", *given)
-        browser.options.replay_tool = tool
-        assert used in browser.replay(root, 1, kind)[1]
+    # The replay tool gets every description there is, and picks the thread's own.
+    tool.write_text("import sys\nprint('The replay failed: ' + ' '.join(sys.argv[1:]))\nsys.exit(1)\n")
+    browser.options = options_for(root, "--replay-program", "/bin/true", "--replay-global", "/page.json",
+                                  "--replay-worker-global", "/worker.json", "--replay-worker-global", "/shared.json")
+    browser.options.replay_tool = tool
+    given = "--global /page.json --worker-global /worker.json --worker-global /shared.json"
+    assert given in browser.replay(root, 1, 2)[1]
 
 
 def check_run_and_report(root):
@@ -292,6 +292,12 @@ def wait(process, seconds):
     return True
 
 
+# Names a page uses that the server does not have: ones that must fail, ones a service worker
+# answers, one the page's policy refuses, and the names of an import map.
+NOT_SERVED = {"missing.png", "made-up.json", "own.png", "bare", "plain", "own/module-b.js", "library", "/part",
+              "kept.txt", "made.json", "streamed", "refused", "moved"}
+
+
 def check_server():
     server = frr.Server()
     try:
@@ -300,8 +306,9 @@ def check_server():
             with frr.urlopen_local(f"{base}/first-recording/{page}") as response:
                 text = response.read().decode()
             assert "<!doctype html>" in text
-            # The one address that must not be there starts the page's error handler.
-            for name in set(re.findall(r'(?:src=|fetch\(|import\(|from |src = )"([^"?#:]+)["?#]', text)) - {"missing.png"}:
+            for name in re.findall(r'(?:src=|fetch\(|import\(|from |src = )"([^"?#:]+)["?#]', text):
+                if name in NOT_SERVED or "no-such" in name:
+                    continue
                 with frr.urlopen_local(urllib.parse.urljoin(f"{base}/first-recording/", name)) as response:
                     assert response.read(), (page, name)
         with frr.urlopen_local(f"{base}/first-recording/bundle.js") as response:

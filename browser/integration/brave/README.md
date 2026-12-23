@@ -1129,6 +1129,42 @@ The program writes
 `states.bin` for both kinds of site, and `tools/replay_values.py` makes `values.jsonl`
 of it. The patch needs no Chromium change and applies on top of `0051`.
 
+V8 patch `0053` lets `reb-replay` play what
+[ordinary pages](../../../docs/product/replay-tool-v1.md#pages-of-real-sites) do and it
+could not: an error nobody catches, options with getters, `isTrusted` of an event,
+`new Image()`, records such as the headers of a `fetch`, a stream piped through
+another, a second window, the documents that follow in a process after a navigation,
+errors and dates the browser made before the page got them, lists the browser watches,
+modules of JSON, and what the console reads of the page's objects. Where the recording
+[leaves a choice](../../../docs/product/replay-tool-v1.md#where-the-recording-leaves-a-choice),
+`replay.json` says what was chosen. A recording that ends in the middle of
+page code is played to its end, and a match says what of the page's run the recording
+does not hold.
+
+The patch also changes the recorder in five places, and the browser with it:
+
+- A plain object that has a getter among its functions, such as `window.CSS`, is written
+  whole. Before, the getter was marked as not kept, and no replay could go on.
+- Memory that the page itself lets go of, as a WebAssembly memory does when it grows, is no
+  longer marked as unreadable, unless the browser still holds it.
+- What a module of JSON, text or a style sheet exports is recorded, as the contract always
+  said.
+- A buffer that the browser gives a detach key before the page has it, as WebGPU does with
+  the memory it maps, is written with its bytes. Before, it stood there as one the page had
+  made, without them.
+- The `stack` of an error is made one piece before its first line is compared. Before, a build
+  with V8's debug checks could crash there.
+
+None of them changes the format of
+[the recording](../../../protocol/native-recording-stream-v1.md). Older recordings play as
+before, but for one with a mapped buffer of WebGPU, which leaves there.
+`test-reb-replay-pages`, `test-reb-replay-page-objects`, `test-reb-replay-page-modules` and
+`test-reb-replay-page-memory` record such pages complete and light, and replay them. Three
+more places of V8 ask whether a replay runs, and do in a browser what they did before: the
+result of an asynchronous WebAssembly call, which a replay gives in the order of the
+recording, and the timer and the wake-up task of `Atomics.waitAsync`. The patch needs no
+Chromium change and applies on top of `0052`.
+
 V8 patch `0039` moves the replaying code of those tests into a library,
 `src/reb-replay/`, and adds the program `reb-replay`, which replays a recording
 folder. In V8 it changes three places a browser runs, each behind one pointer that

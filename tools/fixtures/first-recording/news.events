@@ -1,0 +1,15 @@
+retry: 100000
+
+event: price
+id: 1
+data: {"now": 12}
+
+data: first line
+data: second
+
+event: price
+id: 22
+data: {"now": 15}
+
+data: last
+

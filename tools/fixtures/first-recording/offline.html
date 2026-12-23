@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>an application that works without a network</title>
+<script src="answer.js"></script>
+<body>
+<iframe id="other" srcdoc="<script>onstorage = (event) => parent.heard.push([event.key, event.oldValue, event.newValue, event.storageArea === localStorage]);</script>"></iframe>
+<script>
+var heard = [];
+(async () => {
+  let fixed = seed; const name = "own-" + seed;
+  const note = (value) => { fixed = step(fixed, Number(value)); }, wait = (ms) => new Promise((go) => setTimeout(go, ms)), done = (request) => new Promise((go, no) => { request.onsuccess = () => go(request.result); request.onerror = () => no(request.error); });
+  // A database with its versions, indexes, cursors and a transaction that is given up.
+  await done(indexedDB.deleteDatabase(name)); let open = indexedDB.open(name, 1); open.onupgradeneeded = ({ oldVersion }) => { note(oldVersion); open.result.createObjectStore("notes", { keyPath: "id", autoIncrement: true }); }; let base = await done(open); note(base.version); base.onversionchange = () => { note(3); base.close(); };
+  open = indexedDB.open(name, 2); open.onupgradeneeded = () => { const store = open.transaction.objectStore("notes"); store.createIndex("by tag", "tags", { multiEntry: true }); store.createIndex("by day", ["day", "id"]); open.result.createObjectStore("waiting"); }; base = await done(open); note(base.objectStoreNames.length);
+  const all = base.transaction(["notes", "waiting"], "readwrite", { durability: "relaxed" }), notes = all.objectStore("notes"); for (let at = 0; at < 20; at += 1) notes.add({ day: at % 4, tags: ["t" + (at % 3), "u"], body: "x".repeat(at), when: new Date(at), deep: new Map([[at, new Set([at])]]) }); all.objectStore("waiting").put(new Blob(["waits"]), [1, "a"]); await new Promise((go) => { all.oncomplete = go; });
+  const store = () => base.transaction("notes").objectStore("notes"); note(await done(store().count())); note((await done(store().index("by tag").getAll("t1"))).length); note((await done(store().index("by day").getAllKeys(IDBKeyRange.bound([1], [2, []])))).join().length); note((await done(store().get(7))).deep.get(6).has(6)); note((await done(store().index("by day").getKey([3, 4]))) === 4);
+  let sum = 0; await new Promise((go) => { const walk = store().openCursor(IDBKeyRange.lowerBound(5, true), "prev"); walk.onsuccess = () => { const cursor = walk.result; if (!cursor) return go(); sum += cursor.value.body.length; if (cursor.key === 15) cursor.advance(3); else cursor.continue(); }; }); note(sum);
+  const change = base.transaction("notes", "readwrite"); change.objectStore("notes").delete(IDBKeyRange.upperBound(3)); change.objectStore("notes").openCursor().onsuccess = (event) => { event.target.result.update({ ...event.target.result.value, day: 99 }); }; await new Promise((go) => { change.oncomplete = go; }); note((await done(store().get(4))).day);
+  const given = base.transaction("notes", "readwrite"); given.objectStore("notes").clear(); const twice = given.objectStore("notes").add({ id: 9 }); twice.onerror = null; given.objectStore("notes").add({ id: 9 }).onerror = (event) => { note(event.target.error.name.length); }; await new Promise((go) => { given.onabort = go; }); note(await done(store().count())); note(await (await done(base.transaction("waiting").objectStore("waiting").get([1, "a"]))).text() === "waits");
+  // The same storage, seen by a frame and by a worker.
+  localStorage.setItem(name, "1"); localStorage[name] = "2"; note(name in localStorage); localStorage.removeItem(name); for (let at = 0; heard.length < 3 && at < 200; at += 1) await wait(5); note(heard.length); note(heard.map((one) => one.map(String).join("-")).join().length); note(await new Promise((go) => { try { localStorage.setItem(name, "x".repeat(6e6)); } catch (error) { go(error.name.length); } }));
+  const worker = new Worker("offline-worker.js"); worker.postMessage({ blob: new Blob(["to be read at once ", new Uint8Array(3)]), name }); const told = await new Promise((go) => { worker.onmessage = ({ data }) => go(data); }); note(told.length); told.forEach(note);
+  // What waits for the network, sent when it is there again.
+  const cache = await caches.open(name); await cache.put("one", new Response("kept", { headers: { "x-own": "1" } })); await cache.add("data.json?seed=3"); note((await cache.keys()).length); note((await (await cache.match("one")).text()).length); note((await (await caches.match("data.json?seed=4", { ignoreSearch: true })).json()).values.length); note(await caches.delete(name)); note((await navigator.storage.estimate()).quota > 1000); note(typeof (await navigator.storage.persisted()) === "boolean");
+  dispatchEvent(new Event("offline")); note(navigator.onLine); base.close(); note((await done(indexedDB.deleteDatabase(name))) === undefined);
+  answer(fixed, step(fixed, Math.floor(performance.now())));
+})();
+</script>

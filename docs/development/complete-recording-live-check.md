@@ -75,28 +75,36 @@ and only the sessions of failed cases are kept there.
 | `--site-shapes` | Run the [site shapes](#the-site-shapes) instead of the seven |
 | `--replay-program PATH` | Replay the page's streams with `tools/replay-recording.py` and this `reb-replay`. It runs the recorded code of these owned pages again. Without it, replay is not checked |
 | `--replay-global PATH` | The `tools/global-shape` dump of the browser under test, passed to the replay |
-| `--replay-worker-global PATH` | The dump of a worker's global, for the streams of workers. Without it they get the other dump |
+| `--replay-worker-global PATH` | The dump of a worker's global, for the streams of its kind of worker, repeatable. Without any they get the other dump |
 | `--light` | A light recording instead ([below](#the-light-recording)). A case passes when nothing failed and every outside input is held; it shows as `inputs held`, never `complete`. With `--replay-program` the replay is checked too; the program must have V8 patch `0045` |
 
 ### The site shapes
 
-`--site-shapes` runs 28 small pages, one for each thing that pages of real sites do
-and the seven do not: frames of the same and of another site, an empty frame that lends its
-functions, timers, observers, custom elements, handlers in attributes, modules with
-`import()`, streams, storage, canvas and WebGL reads, 2.5 MB of obfuscated code, and
-more. Run them after the seven, with `--replay-program` and both dumps, once complete
-and once with `--light`. The program must have V8 patch `0050`. Make the dumps with
-this checkout, or `unnamed`, `canvas` and `worker-global` do not match:
+`--site-shapes` runs 123 small pages, one for each thing that pages of real sites do
+and the seven do not. The first 28 do one thing each: frames of the same and of
+another site, timers, observers, custom elements, modules with `import()`, streams,
+storage, canvas and WebGL reads, 2.5 MB of obfuscated code, and more. The other 95
+stand for groups of pages: a bundled application, hydration, analytics, a consent
+dialog, forms, players, maps, a challenge of our own
+([the list](../product/replay-tool-v1.md#pages-of-real-sites)). Run them after the
+seven, with `--replay-program` and the dumps, once complete and once with `--light`.
+The program must have V8 patch `0053`. Make the dumps with this checkout, or
+`unnamed`, `canvas`, `probe` and `worker-global` do not match:
 
 ```sh
 node tools/global-shape/collect.mjs --browser "$REB_BRAVE_BINARY" --out "$HOME/reb-shape" --constants
 node tools/global-shape/collect.mjs --browser "$REB_BRAVE_BINARY" --out "$HOME/reb-shape-full" --page full --constants
-# --replay-global "$HOME/reb-shape/bare.json" --replay-worker-global "$HOME/reb-shape-full/worker.json"
+# --replay-global "$HOME/reb-shape/bare.json", and --replay-worker-global once for each kind of worker:
+# worker.json, shared-worker.json, service-worker.json and audio-worklet.json in "$HOME/reb-shape-full"
 ```
 
-The browser must have V8 patches `0044`, `0046` and `0050` for all of them to pass.
-Without `0050` a build with V8's debug checks crashes on `other-site` as it records.
-With v0.6.1 these fail, by what its recorder leaves out:
+The browser must have V8 patches `0044`, `0046`, `0050`, `0051` and `0053` for all of
+them to pass. Without `0050` a build with V8's debug checks crashes on `other-site` as
+it records. Without `0051` the replays of `challenge`, `scheduler`, `codec` and `traced` leave their
+recordings, and without `0053` the one of `loaders` is refused, the inputs of
+`challenge`, `motion` and `probe` are not held, and a build with V8's debug checks
+crashes on `traced` as it records. With v0.6.1 these of the first 28
+fail, by what its recorder leaves out:
 
 | Page | With v0.6.1 |
 | --- | --- |
@@ -107,8 +115,8 @@ With v0.6.1 these fail, by what its recorder leaves out:
 
 In a light recording of v0.6.1, `matched_incomplete` with `whether an array of the
 browser was frozen` is also right for any other page that got an array from the
-browser. The command counts it as failed, so with that browser 25 of the 28 pages
-pass complete and 14 pass light.
+browser. The command counts it as failed, so with that browser 25 of the first 28
+pages pass complete and 14 pass light.
 
 The time column is the page's own clock from its script's start to its answer. The
 pages are small, so read the ratio as a rough size of the slowdown, not a
@@ -359,7 +367,7 @@ and not compared); the pair has not been tried.
 Describe the global of the browser that recorded and replay the session. Every
 stream is played, and each gets a line and a folder of its own. `--stream` plays one
 alone (the manifest lists each stream's thread and size), and a page with workers
-needs `--worker-global` as well:
+needs `--worker-global` as well, once for each kind of worker:
 
 ```sh
 cd "$REPO"

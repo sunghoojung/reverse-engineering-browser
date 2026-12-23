@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>a worker that pages share</title>
+<script src="answer.js"></script>
+<script>
+const worker = new SharedWorker("shared-worker.js", { name: "shared by all" });
+worker.onerror = (event) => send({ error: String(event.message) });
+let left = 3, fixed = seed;
+worker.port.onmessage = ({ data }) => {
+  fixed = step(fixed, data.fixed);
+  if ((left -= 1) > 0) worker.port.postMessage(left);
+  else answer(fixed, step(fixed, data.mixed));
+};
+worker.port.postMessage(seed);
+</script>

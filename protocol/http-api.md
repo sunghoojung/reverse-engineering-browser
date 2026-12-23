@@ -273,8 +273,8 @@ to an answer that has changed. A call with effects is never repeated, so its cut
 result has no parts. An `incomplete` sentence of the answer stays whole beside
 `document`.
 
-A VM analysis of a long session takes longer than one call may. When its
-`wait_ms` runs out, each of its three reads says so in the answer: see
+A VM analysis or a [backend map](#backend-map) of a long session takes longer
+than one call may. When its `wait_ms` runs out, the answer says so: see
 [VM analysis runs](#vm-analysis-runs).
 
 Each tool `inputSchema` is a closed JSON Schema. Component `$ref` values are
@@ -1990,7 +1990,15 @@ selection as the HAR export (filters and sort with no page, or `rows`) and
 reads the rows through the same exact joins, one row's records at a time. It
 shares the export's two permits, so a third export or map is refused with 429.
 A reader that goes away stops the walk and frees its permit; a stopped map is
-not kept.
+not kept. The first map of a long session reads every row and every script,
+which can take a minute, so a request can bound its wait with `wait_ms` as one of
+the [VM analysis](#vm-analysis-runs) does: it answers 202 with `status: running`
+and `progress` (`request_index`, `requests`, `scripts`), and the map goes on and is
+kept for the next request with the same selection, once, with `store_changed: true`
+and `analyzed_up_to_ms` when the session has recorded more since. Such a map first
+reads the request index on to the end of the store, so it is of the whole
+session; one without `wait_ms` is of what the index has read (`coverage`).
+`reb-api mcp` passes 10,000.
 It sends no request and looks nothing up. The map is kept by the read's ETag,
 so an unchanged session answers 304 to `If-None-Match` and a repeated read
 reuses it. Design and rule review: [Backend map v1](../docs/product/backend-map-v1.md).

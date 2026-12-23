@@ -3299,7 +3299,7 @@
       "get": {
         "operationId": "get_backend_map",
         "summary": "Guess the site's backend from its captured traffic",
-        "description": "Reads every Traffic row the query selects, through the same exact joins as export_requests_har, and matches each hop against a reviewed, embedded rule set (reb-backend-signatures-v1) to guess the backend: hosting and platform, CDN and edge, proxy, web server, framework, language, API layer, backend services, auth, storage and third-party services (protocol/http-api.md, Backend map). It sends no request and looks nothing up; remote addresses are attributed only with the provider ranges bundled with it. Each technology gives a capped additive confidence, whether it was seen directly or only implied, its hosts and party, and every signal with the first and last row and hop it matched, the header name for a header signal. Credential header values and cookie values never reach a rule, cookies match by name only, and a rule returns at most a short plain token it captured, such as an edge region or a version. hosts lists each host's role, methods, statuses, protocols, remote addresses with their ranges, route templates with identifiers collapsed and query names without values, and static asset prefixes. coverage says how many entries had response headers, URLs and bodies, so a Metadata-only session reads as such. Takes the get_requests filter and sort parameters with no page, or rows. Repeated reads of an unchanged session reuse the map.",
+        "description": "Reads every Traffic row the query selects, through the same exact joins as export_requests_har, and matches each hop against a reviewed, embedded rule set (reb-backend-signatures-v1) to guess the backend: hosting and platform, CDN and edge, proxy, web server, framework, language, API layer, backend services, auth, storage and third-party services (protocol/http-api.md, Backend map). It sends no request and looks nothing up; remote addresses are attributed only with the provider ranges bundled with it. Each technology gives a capped additive confidence, whether it was seen directly or only implied, its hosts and party, and every signal with the first and last row and hop it matched, the header name for a header signal. Credential header values and cookie values never reach a rule, cookies match by name only, and a rule returns at most a short plain token it captured, such as an edge region or a version. hosts lists each host's role, methods, statuses, protocols, remote addresses with their ranges, route templates with identifiers collapsed and query names without values, and static asset prefixes. coverage says how many entries had response headers, URLs and bodies, so a Metadata-only session reads as such. Takes the get_requests filter and sort parameters with no page, or rows. Repeated reads of an unchanged session reuse the map. The first map of a long session reads every row's records and every script, which can take a minute: with wait_ms such a read answers 202 with its progress and is repeated until the map is done, and the map first reads the request index on to the end of the store.",
         "tags": [
           "events"
         ],
@@ -3494,8 +3494,21 @@
               "type": "string",
               "minLength": 1
             }
+          },
+          {
+            "name": "wait_ms",
+            "in": "query",
+            "required": false,
+            "description": "Longest wait in milliseconds, at most 60000. A map that takes longer answers 202 with how far it is, goes on, and is kept for the next request with the same selection. Without it the request waits until the map of what the request index has read is done, and stops it by leaving.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000
+            }
           }
         ],
+        "x-reb-wait-parameter": "wait_ms",
+        "x-reb-mcp-defaults": {"wait_ms": 10000},
         "responses": {
           "200": {
             "description": "The backend map.",
@@ -3516,6 +3529,16 @@
               "ETag": {
                 "schema": {
                   "type": "string"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The map is still being made and goes on without this request. Only a request with wait_ms gets this answer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackendMapRunning"
                 }
               }
             }
@@ -3610,6 +3633,10 @@
             {
               "path": "apps/origin-trace-backend/src/request_har.rs",
               "symbol": "visit_rows"
+            },
+            {
+              "path": "apps/origin-trace-backend/src/app/backend_maps.rs",
+              "symbol": "bounded_backend_map"
             }
           ]
         },
@@ -15193,6 +15220,15 @@
           "format": {
             "const": "reb-backend-map-v1"
           },
+          "store_changed": {
+            "const": true,
+            "description": "Present when the event store or the artifact manifest changed after this map read them. Only a request with wait_ms is given such an answer; send it again to start a map of the stores as they are."
+          },
+          "analyzed_up_to_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "With store_changed: this map holds every record stored before this Unix time in milliseconds."
+          },
           "mode": {
             "const": "offline-passive"
           },
@@ -16161,6 +16197,74 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "BackendMapRunning": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status",
+          "progress",
+          "next_step"
+        ],
+        "properties": {
+          "status": {
+            "const": "running"
+          },
+          "progress": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "phase",
+              "phases",
+              "unit",
+              "done",
+              "total",
+              "elapsed_ms"
+            ],
+            "properties": {
+              "phase": {
+                "enum": [
+                  "request_index",
+                  "requests",
+                  "scripts"
+                ],
+                "description": "The part that runs now. request_index reads the request index on to the end of the event store, requests the records of each selected row, and scripts the captured JavaScript of the hosts found."
+              },
+              "phases": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Every part, in order."
+              },
+              "unit": {
+                "enum": [
+                  "bytes",
+                  "requests",
+                  "scripts"
+                ],
+                "description": "What done and total of this part count."
+              },
+              "done": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "total": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "elapsed_ms": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Since the map started, whichever request started it."
+              }
+            }
+          },
+          "next_step": {
+            "type": "string",
+            "x-reb-content": false
           }
         }
       },

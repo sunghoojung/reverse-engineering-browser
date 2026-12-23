@@ -11,6 +11,9 @@
 //! those behind the content permission. A request answers from what is indexed
 //! and says how much that is, while one background worker goes on; one with
 //! `wait_ms` waits for that worker first.
+//!
+//! With `replay`, a route reads what a replay of the recording wrote in place of
+//! the recording, and its answer carries `replay`, which says so.
 
 use super::{App, Query};
 use crate::{
@@ -22,6 +25,7 @@ use crate::{
         error::{Reason, StreamError},
         query::MAX_PAGE,
         reader::{Place, Progress, StreamReader},
+        replays,
         script_text::SourceRange,
         service::{Listing, Service},
         source_read,
@@ -144,16 +148,51 @@ impl App {
             .ok_or_else(|| Error::new(404, "This backend has no session folder"))
     }
 
+    /// The replay a request about a recording names with `replay`, for its
+    /// answer to carry: what is read there was not captured from the page.
+    pub(super) async fn recording_replay(&self, path: &str, q: &Query) -> Result<Option<Value>> {
+        if !path.starts_with("/api/recording/") || q.one("replay")?.is_none() {
+            return Ok(None);
+        }
+        let number = q.number("replay", None, 64, false)?;
+        let session = self.session_folder()?;
+        self.blocking(move || {
+            let (_, replay) = replays::open(&session, number).map_err(failure)?;
+            Ok(Some(json!(replay)))
+        })
+        .await
+    }
+
+    /// The folder whose `recording/` a request reads: the session's, or that of
+    /// the replay it names.
+    async fn recording_folder(&self, q: &Query) -> Result<PathBuf> {
+        let session = self.session_folder()?;
+        if q.one("replay")?.is_none() {
+            return Ok(session);
+        }
+        let number = q.number("replay", None, 64, false)?;
+        self.blocking(move || {
+            let (folder, _) = replays::open(&session, number).map_err(failure)?;
+            Ok(folder)
+        })
+        .await
+    }
+
     /// The reader of the stream a request about steps names. A light stream is
     /// refused: every route that comes through here reads steps.
     async fn recording_reader(&self, q: &Query) -> Result<(u64, Arc<StreamReader>)> {
         let stream = q.number("stream", None, 64, false)?;
-        let (folder, service) = (self.session_folder()?, self.recordings.clone());
+        let (folder, service) = (self.recording_folder(q).await?, self.recordings.clone());
+        let whose = if q.one("replay")?.is_some() {
+            "This replay"
+        } else {
+            "This session"
+        };
         let reader = self
             .blocking(move || {
                 let recording = service.recording(&folder).map_err(failure)?;
                 let Some(recording) = recording else {
-                    return Err(Error::new(404, "This session has no recording"));
+                    return Err(Error::new(404, format!("{whose} has no recording")));
                 };
                 if !recording.stream_numbers().contains(&stream) {
                     // A recording that cannot be read is damage, not a wrong
@@ -176,12 +215,13 @@ impl App {
     }
 
     pub(super) async fn recording_streams_route(&self, q: Query) -> Result<Value> {
-        q.only(&["wait_ms"], &[])?;
+        q.only(&["wait_ms", "replay"], &[])?;
         let wait = wait_of(&q)?;
         let began = Instant::now();
         let _waiter = self.recording_waiter(wait)?;
+        let folder = self.recording_folder(&q).await?;
         let listed = loop {
-            let (folder, service) = (self.session_folder()?, self.recordings.clone());
+            let (folder, service) = (folder.clone(), self.recordings.clone());
             let listed = self
                 .blocking(move || service.list(&folder).map_err(failure))
                 .await?;
@@ -195,15 +235,25 @@ impl App {
             }
             tokio::time::sleep(WAIT_POLL).await;
         };
-        let Some(listing) = listed else {
-            return Ok(json!({"schema": "recording-streams-v1", "recorded": false, "streams": []}));
+        let mut answer = match listed {
+            None => json!({"schema": "recording-streams-v1", "recorded": false, "streams": []}),
+            Some(listing) => {
+                let mut answer = json!({
+                    "schema": "recording-streams-v1", "recorded": true,
+                    "recording": listing.recording, "streams": listing.streams,
+                    "index": index_summary(&listing),
+                });
+                note_wait(&mut answer, wait, began);
+                answer
+            }
         };
-        let mut answer = json!({
-            "schema": "recording-streams-v1", "recorded": true,
-            "recording": listing.recording, "streams": listing.streams,
-            "index": index_summary(&listing),
-        });
-        note_wait(&mut answer, wait, began);
+        // Those of the session: a replay has none of its own.
+        if q.one("replay")?.is_none() {
+            let replays = self
+                .blocking(move || replays::list(&folder).map_err(failure))
+                .await?;
+            answer["replays"] = json!(replays);
+        }
         Ok(answer)
     }
 
@@ -247,7 +297,7 @@ impl App {
     pub(super) async fn recording_functions_route(&self, q: Query) -> Result<Value> {
         q.only(
             &["stream", "kind", "id", "function", "cursor", "limit"],
-            &[],
+            &["replay"],
         )?;
         let (stream, reader) = self.recording_reader(&q).await?;
         let kind = optional_kind(&q)?;
@@ -358,7 +408,7 @@ impl App {
                 "limit",
                 "budget_ms",
             ],
-            &[],
+            &["replay"],
         )?;
         let (stream, reader) = self.recording_reader(&q).await?;
         let detail = match q.one("detail")? {
@@ -430,7 +480,7 @@ impl App {
                 "limit",
                 "budget_ms",
             ],
-            &[],
+            &["replay"],
         )?;
         let (stream, reader) = self.recording_reader(&q).await?;
         let key = required_function(&q)?;
@@ -469,7 +519,7 @@ impl App {
                 "format",
                 "wait_ms",
             ],
-            &[],
+            &["replay"],
         )?;
         let compact = match q.one("format")? {
             None | Some("full") => false,
@@ -575,7 +625,10 @@ impl App {
     /// The source text of one recorded JavaScript function, or of every
     /// handler of one dispatcher, in pages. Captured content.
     pub(super) async fn recording_source_route(&self, q: Query) -> Result<Value> {
-        q.only(&["stream", "kind", "id", "offset", "cursor", "limit"], &[])?;
+        q.only(
+            &["stream", "kind", "id", "offset", "cursor", "limit"],
+            &["replay"],
+        )?;
         if optional_kind(&q)? == Some(true) {
             return Err(Error::bad(
                 "A Wasm function has no source text: read it with get_wasm_pseudocode or inspect_wasm",

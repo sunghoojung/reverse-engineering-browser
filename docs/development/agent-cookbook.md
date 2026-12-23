@@ -1176,9 +1176,15 @@ is there. `reasons` says what is not.
 `light_recording: true` is the other experiment, under the same rules for targets.
 It records only what came into the page from outside and leaves the compilers on,
 so the page runs much closer to its own speed. It holds no steps: a session gets
-one mode or the other, the step reads answer 409, and the steps can only come from a
-later replay, for which no tool ships yet. Use it to keep a run that may be
-replayed later, not to read what ran now.
+one mode or the other, and the step reads answer 409. The steps come from a later
+replay, which the researcher starts:
+[`tools/replay-recording.py`](../product/replay-tool-v1.md#beside-the-session) plays
+every thread offline and says for each whether it was the same run.
+`list_recording_streams` then lists it under `replays`, and `get_recording_steps`,
+`get_recording_functions`, `get_recording_site_executions`,
+`get_recording_dispatchers` and `get_recording_function_source` read it with
+`replay` and its number. Say in a report
+that such an answer comes from a replay, with its `verdict`.
 
 ## 35. Check that capture did not change what the page did
 

@@ -299,10 +299,38 @@ sits in a copy of the bytecode, so the stream does not change.
 
 ## Beside the session
 
-`tools/replay-recording.py` runs the program on a session's recording and stores
-the result under `<session>/recording-replays/<n>/`, never under `recording/` or
-in the event store. Every folder has a `replay.json` that says it was produced by
-a replay and from which recording.
+`tools/replay-recording.py` runs the program on a session's recording: on every
+stream, one after the other, or on the one `--stream` names.
+
+```sh
+python3 tools/replay-recording.py --session "$SESSION" --program "$REPLAY" \
+  --global window.json --worker-global worker.json --confirm-offline-execution
+```
+
+It prints one line for each stream, with the folder of that replay below it, and
+then the count: `matched`, or the verdict with the place and the reason. A stream
+the program cannot play does not stop the next one. The exit code is that of the
+worst stream. `--worker-global` is the dump for the streams of workers, whose
+global is another than the page's.
+
+Each replay is stored under `<session>/recording-replays/<n>/`, never under
+`recording/` or in the event store. `replay.json` is the program's report, and
+`run.json` the launcher's: the stream, the verdict, the place and what the program
+was isolated from.
+
+**Reading one.** The backend finds the folders. `list_recording_streams` lists them
+under `replays`, each with its number, the stream it played and its verdict. The
+same read, `get_recording_functions`, `get_recording_steps`,
+`get_recording_site_executions`, `get_recording_dispatchers` and
+`get_recording_function_source` take
+`replay=<n>` and answer from the stream that replay wrote. That is how the steps of
+a page that was recorded light are read. Such an answer always has `replay`, with
+`derived: true` and the verdict: nothing in it was captured from the page. Below a
+verdict other than `matched`, only what comes before `agreed_to_word` (a word of the
+recording) is known to be what the page did. A replay without a verdict is listed
+and never read. The stream keeps the number it has in the recording; its words and
+steps are counted anew. `locate_recording_event` takes no `replay`: the browser's
+copies of events are in the recording alone.
 
 ## A light recording
 

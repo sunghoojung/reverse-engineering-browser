@@ -9,6 +9,7 @@ use super::{
     error::Result,
     inputs::ByReason,
     reader::{Progress, StreamReader},
+    replays,
     source::Recording,
     verify::Verdict,
 };
@@ -388,13 +389,14 @@ impl Service {
             .ok();
     }
 
-    /// Drops every reader of a session, so its files can be removed.
+    /// Drops every reader of a session and of the replays beside its
+    /// recording, so their files can be removed.
     pub fn forget(&self, session: &Path) {
         self.inner
             .readers
             .lock()
             .unwrap()
-            .retain(|(path, _), _| path != session);
+            .retain(|(path, _), _| !path.starts_with(session));
     }
 
     /// What `capture clear` does to what was made from the recording: the index
@@ -410,7 +412,7 @@ impl Service {
     pub fn clear_derived(&self, session: &Path) -> std::io::Result<()> {
         let _opening = self.inner.opening.lock().unwrap();
         self.forget(session);
-        for name in ["recording-index", "recording-replays"] {
+        for name in ["recording-index", replays::FOLDER] {
             let path = session.join(name);
             match std::fs::symlink_metadata(&path) {
                 Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&path)?,

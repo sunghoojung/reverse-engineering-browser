@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {join} from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
-import {POLL, check, chooseKind, click, createStore, key, mount, root, settle, until} from './harness.mjs';
+import {POLL, check, chooseKind, click, createStore, key, mount, record, root, settle, until} from './harness.mjs';
 
 // Traffic's watched request opens its observation: the kind is listed and the
 // record chosen once a read holds it, or the list says that read lacks it.
@@ -50,6 +50,24 @@ await check('showObservation chooses the record Traffic names', async () => {
   assert.doesNotMatch(ui.text('.debugger-observation-notes'), /Observation #7/, 'an abandoned request names nothing');
   assert.equal(list().querySelector('[aria-selected="true"]'), null, 'and chooses nothing');
   store.delay = 0;
+  ui.close();
+});
+
+// The details count one frame as one frame.
+await check('stack depth reads as a count', async () => {
+  const stack = depth => ({state: 'captured', total_depth: depth, recorded: depth, async_frames: 0, digest: null, innermost: null});
+  const store = createStore(0);
+  store.records.push(record(0, {stack: stack(1)}), record(1, {stack: stack(2)}));
+  const ui = mount({store});
+  ui.open();
+  await until(() => ui.rows('#debugger-observations').length === 2, 'rows');
+  const said = [];
+  for (const sequence of ['1', '2']) {
+    click(ui, [...ui.rows('#debugger-observations')].find(row => row.dataset.key === `1:42:${sequence}`));
+    await until(() => ui.text('.debugger-detail')?.includes(`sequence ${sequence}`), 'details');
+    said.push(ui.text('.debugger-detail').match(/, (\d+ frames?)/)?.[1]);
+  }
+  assert.deepEqual(said, ['1 frame', '2 frames']);
   ui.close();
 });
 

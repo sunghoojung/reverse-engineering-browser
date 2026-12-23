@@ -235,6 +235,11 @@ api.renderTrafficHeaders(panel, {id: 'm', origin: 'live', method: 'GET', path: '
 assert.match(panel.textContent, /recorded only in content capture sessions/);
 api.renderTrafficHeaders(panel, {id: 'l', origin: 'sample', method: 'GET', path: 'x', status: 200}, () => {});
 assert.match(panel.textContent, /no native header record/);
+// A request that failed before a response has no status code, but it has a reason.
+api.renderTrafficHeaders(panel, {id: 'f', origin: 'live', method: 'GET', path: 'https://echo.test/', status: 'failed', failed: true,
+  errorCode: -102, headerBlocks: [block('request', 'browser', 'Accept: */*\r\n')]}, () => {});
+await settle();
+assert.match(panel.textContent, /Status codeFailed: the server refused the connection · net::ERR_CONNECTION_REFUSED \(-102\)/);
 // A partial store read must not state that nothing was retained.
 api.renderTrafficHeaders(panel, {id: 'p', origin: 'live', method: 'GET', path: 'https://echo.test/a', status: 200, hostOnly: false, headerBlocks: [], recordsPartial: true}, () => {});
 assert.match(panel.textContent, /unknown rather than missing/);

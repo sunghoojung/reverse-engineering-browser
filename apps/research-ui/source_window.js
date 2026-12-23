@@ -103,8 +103,8 @@
         // The displayed {line, column, length} of a match, or null when another page shows it.
         const place = match => {
           if (hex) {
-            const line = Math.floor(match.offset / hex.rowUnits);
-            return sourceDocumentLine(editor.index, line) ? {line, column: match.offset % hex.rowUnits, length: match.length} : null;
+            const [part, ...rest] = sourceFindHexParts(search.document, match);
+            return sourceDocumentLine(editor.index, part.line) ? {...part, rest} : null;
           }
           if (!layout) return {...sourceDocumentPosition(editor.index, match.offset), length: match.length};
           if (match.offset < layout.base || match.offset >= layoutEnd) return null;
@@ -116,6 +116,9 @@
         const markRows = () => {
           let lines;
           if (layout) lines = new Set(sourceFindBetween(search, layout.base, layoutEnd).map(place).filter(Boolean).map(at => at.line));
+          // A byte string marks every row it runs over, from the page before too.
+          else if (search.tail) lines = new Set(sourceFindBetween(search, Math.max(0, (editor.window.start - search.tail) * hex.rowUnits), editor.window.end * hex.rowUnits)
+            .flatMap(match => sourceFindHexParts(search.document, match)).map(part => part.line));
           else {
             const rows = editor.window.rows;
             const marks = sourceFindMarks(search, rows.map(row => hex ? [row.line * hex.rowUnits, (row.line + 1) * hex.rowUnits - 1] : [row.offset, row.offset + row.fullLength]));
@@ -138,7 +141,7 @@
         const moved = reset ? 0 : state.sourceSearchIndex + direction;
         state.sourceSearchIndex = running ? Math.max(0, Math.min(search.total - 1, moved)) : (moved + search.total) % search.total;
         const rank = state.sourceSearchIndex, match = sourceFindMatch(search, rank);
-        const count = `${(rank + 1).toLocaleString()} of ${search.total.toLocaleString()}${running ? '+' : ''} matches`;
+        const count = `${(rank + 1).toLocaleString()} of ${search.total.toLocaleString()}${running ? '+' : ''} ${search.total === 1 && !running ? 'match' : 'matches'}`;
         const at = place(match);
         if (!at) {
           if (reveal) {
@@ -149,7 +152,8 @@
             if (!state.sourcePagedFind) return;
           }
           const original = originalIndex ? sourceDocumentPosition(originalIndex, match.offset) : null;
-          elements.sourcePosition.textContent = `${count} · ${original ? `original ${original.line + 1}:${original.column + 1} · reading its part of the layout…` : `row ${(pageLine(match) + 1).toLocaleString()}`}${progress}`;
+          const where = original ? `original ${original.line + 1}:${original.column + 1}` : `row ${(pageLine(match) + 1).toLocaleString()}`;
+          elements.sourcePosition.textContent = `${sourceFindElsewhere(editor, query, count, where, original ? 'reading its part of the layout…' : 'reading its rows…')}${progress}`;
           markRows();
           return;
         }
@@ -161,8 +165,17 @@
         }
         markRows();
         elements.sourcePosition.textContent = `${count} · ${sourcePositionText(editor, at.line, at.column)}${progress}`;
-        if (!markSourceMatch(at.line, at.column, at.length) || !reveal) return;
+        if (!markSourceMatch(at.line, at.column, at.length, at.rest) || !reveal) return;
         revealSourceColumn(elements.sourceCode.querySelector(`[data-line="${at.line + 1}"]`), at.column);
+      }
+
+      // The position while the current match is on another page. Its page is
+      // being read only when Find asked for it; after Go to line or a move to
+      // other lines, the lines shown have the position and the match its place.
+      function sourceFindElsewhere(editor, query, count, where, reading) {
+        const find = state.sourcePagedFind;
+        return find?.identity === editor.identity && find.query === query ? `${count} · ${where} · ${reading}`
+          : `${sourcePositionText(editor, editor.window.line, editor.window.column)} · ${count}, at ${where}`;
       }
 
       // Inspect holds one page of rows, so Find counts every row's matches on
@@ -205,7 +218,7 @@
           return;
         }
         state.sourceSearchIndex = (state.sourceSearchIndex + direction + search.total) % search.total;
-        const rank = state.sourceSearchIndex, count = `${(rank + 1).toLocaleString()} of ${search.total.toLocaleString()} matches`;
+        const rank = state.sourceSearchIndex, count = `${(rank + 1).toLocaleString()} of ${search.total.toLocaleString()} ${search.total === 1 ? 'match' : 'matches'}`;
         const match = wasmInspection.match(source, query, rank);
         if (!match) {wait(`${count} · reading its place…`); return;}
         state.sourceWasmFind = null;
@@ -218,7 +231,7 @@
             moveSourceWindow(match.row, 0, {focus: false});
             if (!state.sourcePagedFind) return;
           }
-          elements.sourcePosition.textContent = `${count} · inspection row ${(match.row + 1).toLocaleString()} · reading its page…`;
+          elements.sourcePosition.textContent = sourceFindElsewhere(editor, query, count, `inspection row ${(match.row + 1).toLocaleString()}`, 'reading its page…');
           status(coverage);
           markRows();
           return;
@@ -248,8 +261,15 @@
         const visible = Math.min(offset, text.textContent.length - 1);
         const range = sourceOccurrenceRange(text, {column: visible, length: 1});
         if (!range) return;
-        const bounds = range.getBoundingClientRect(), viewport = elements.sourceCodeWrap.getBoundingClientRect();
-        elements.sourceCodeWrap.scrollLeft += bounds.left - viewport.left - Math.min(120, viewport.width / 4);
+        revealSourceBounds(range.getBoundingClientRect());
+      }
+
+      // Code scrolls sideways only to a column out of view, so a match that is
+      // already in view keeps the line numbers and the start of its line.
+      function revealSourceBounds(bounds) {
+        const viewport = elements.sourceCodeWrap.getBoundingClientRect(), inset = Math.min(120, viewport.width / 4);
+        const left = bounds.left - viewport.left;
+        if (left < 0 || left > viewport.width - inset) elements.sourceCodeWrap.scrollLeft += left - inset;
       }
 
       function renderSourceWindowControls(editor = state.sourceEditorView) {
@@ -411,7 +431,7 @@
           // Every byte, as rows formatted one 1,000-row page at a time.
           const page = sourceHexView(source, sourceWantedLine(source));
           return {content: page.text, lineMap: null, hex: page, page, pageLoadingLine: null,
-            searchCoverage: 'Every byte of the verified artifact, as its hex rows', searchIncomplete: false};
+            searchCoverage: 'Every byte of the verified artifact, as its hex rows; two or more bytes are found with or without spaces, across rows too', searchIncomplete: false};
         }
         const verifiedOriginal = sourceFactsPanel.original(source);
         const preview = source.content ?? '';

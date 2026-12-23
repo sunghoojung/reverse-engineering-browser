@@ -34,6 +34,30 @@ extension OriginTraceRenderedUITests {
       "\(context): the list cuts off its footer: \(footer)")
   }
 
+  // The time overview sits above the column header and the footer is whole
+  // inside the list, with the Console open as with it closed. A list the
+  // Console leaves short, for its width, puts the overview behind the footer's
+  // Time range.
+  @MainActor
+  func assertTrafficListInOrder(_ ui: Harness, _ context: String, compact: Bool) async throws {
+    try await ui.settle()
+    let list = try await ui.json("""
+      (() => { const box = selector => { const node = document.querySelector(selector); if (!node?.getClientRects().length) return null;
+          const rect = node.getBoundingClientRect(); return {top: rect.top, bottom: rect.bottom}; };
+        const pane = box('#screen-traffic .request-pane'), overview = box('#request-overview'), head = box('#screen-traffic .request-head'),
+          rows = box('#request-rows'), footer = box('#screen-traffic .request-window');
+        return {overviewShown: Boolean(overview), rangeButton: Boolean(box('#request-overview-toggle')),
+          overviewAbove: !overview || overview.bottom <= head.top + 1, rowsBelowHead: head.bottom <= rows.top + 1,
+          footerInside: rows.bottom <= footer.top + 1 && footer.bottom <= pane.bottom + 1, pane, overview, head, rows, footer}; })()
+      """)
+    print("RENDERED_UI_TRAFFIC_ORDER \(context) \(list)")
+    XCTAssertEqual(list["overviewShown"] as? Bool, !compact, "\(context): the overview is \(compact ? "behind Time range" : "shown"): \(list)")
+    XCTAssertEqual(list["rangeButton"] as? Bool, compact, "\(context): Time range stands in for the overview only when it is folded: \(list)")
+    XCTAssertEqual(list["overviewAbove"] as? Bool, true, "\(context): the overview is above the column header: \(list)")
+    XCTAssertEqual(list["rowsBelowHead"] as? Bool, true, "\(context): the rows are below the column header: \(list)")
+    XCTAssertEqual(list["footerInside"] as? Bool, true, "\(context): the footer is whole below the rows: \(list)")
+  }
+
   // A list stacked above an open request keeps whole rows in view, whether
   // the window or a dock stacked it (#551): the short split compacts the
   // list's chrome and gives it the larger share.
@@ -266,6 +290,15 @@ extension OriginTraceRenderedUITests {
       try await assertLayout(ui, "#screen-traffic .detail-pane", "\(size.name) traffic general")
       try await ui.screenshot("traffic-general-\(size.name)")
 
+      // The trace actions leave the signal rows room to be read at every width.
+      try await ui.click("#inspector-tab-signals")
+      try await ui.waitUntil("document.querySelector('#inspector-tab-signals').getAttribute('aria-selected') === 'true' && !document.querySelector('#request-inspector').hidden", "\(size.name): Signals did not open")
+      let signals = try await ui.json("({tree: Math.round(document.querySelector('#field-tree').getBoundingClientRect().width), pane: document.querySelector('#screen-traffic .detail-pane').clientWidth})")
+      XCTAssertGreaterThanOrEqual(signals["tree"] as? Int ?? 0, 320, "\(size.name): the trace actions squeeze the signal rows: \(signals)")
+      try await assertLayout(ui, "#screen-traffic .detail-pane", "\(size.name) traffic signals")
+      try await ui.screenshot("traffic-signals-\(size.name)")
+      try await ui.click("#inspector-tab-general")
+
       try await ui.click("#open-captured-export")
       try await ui.waitUntil("document.querySelector('#captured-export-dialog').open", "export dialog did not open")
       let exportState = try await ui.json("""
@@ -421,7 +454,11 @@ extension OriginTraceRenderedUITests {
       let har = try JSONSerialization.jsonObject(with: Data((pasteboard.string(forType: .string) ?? "").utf8)) as? [String: Any]
       let log = har?["log"] as? [String: Any]
       let entries = log?["entries"] as? [[String: Any]] ?? []
-      XCTAssertEqual((log?["_reb"] as? [String: Any])?["complete"] as? Bool, true, "\(size.name): \(String(describing: log?["_reb"]))")
+      // The archive is whole, and says that no record names a response body.
+      let facts = log?["_reb"] as? [String: Any] ?? [:]
+      XCTAssertTrue(facts["error"] is NSNull, "\(size.name): \(facts)")
+      XCTAssertEqual(facts["complete"] as? Bool, false, "\(size.name): \(facts)")
+      XCTAssertEqual((facts["missing"] as? [[String: Any]])?.map { $0["part"] as? String }, ["response_body"], "\(size.name): \(facts)")
       XCTAssertEqual(entries.count, 1, "\(size.name): one hop, one entry")
       XCTAssertEqual((entries.first?["request"] as? [String: Any])?["method"] as? String, "POST")
       try await ui.key(53, "\u{1B}")

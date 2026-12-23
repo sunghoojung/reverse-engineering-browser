@@ -147,7 +147,7 @@ function debuggerObservationsSection() {
     add('Identity', `session ${record.session_id} · process ${record.process_id} · sequence ${record.sequence_number}`);
     if (record.parent_event_id !== '0') add('Parent', `sequence ${record.parent_event_id}`);
     if (record.request_id !== '0') add('Request', `request ${record.request_id}`);
-    add('Stack', `${DEBUGGER_STACK_STATES[record.stack.state] ?? record.stack.state}${record.stack.total_depth ? `, ${record.stack.total_depth} frames` : ''}`);
+    add('Stack', `${DEBUGGER_STACK_STATES[record.stack.state] ?? record.stack.state}${record.stack.total_depth ? `, ${record.stack.total_depth} ${record.stack.total_depth === 1 ? 'frame' : 'frames'}` : ''}`);
     const nodes = [heading, fields];
     if (!listed) nodes.push(debuggerNote('This record is no longer in the list above; its details stay until another row is chosen.', 'warning'));
     const actions = debuggerNode('div', 'debugger-detail-actions');
@@ -175,7 +175,7 @@ function debuggerObservationsSection() {
           else row.textContent = frameText(item);
           stack.append(row);
         }
-        if (frames.length > 64) stack.append(debuggerNode('li', 'debugger-stack-frame debugger-off', `${frames.length - 64} more frames; the request Initiator tab lists them all.`));
+        if (frames.length > 64) stack.append(debuggerNode('li', 'debugger-stack-frame debugger-off', `${frames.length - 64} more ${frames.length === 65 ? 'frame' : 'frames'}; the request Initiator tab lists every frame.`));
         nodes.push(stack);
       }
     }

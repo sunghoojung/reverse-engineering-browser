@@ -168,10 +168,26 @@ const navigation = (sequence, time, host) => Object.assign(golden('browser loade
   browser_context_id_high: '3', browser_context_id_low: '4'});
 const page = [navigation(20, 5000, 'newtab'), navigation(21, 9000, 'example.test'), navigation(22, 7000, 'older.test')];
 rows = tabs.attachRequestTabs(model.requestsFromEvents(page, 'live'), page);
-const domain = row => String(row.path).split('/')[0];
-assert.equal(tabs.tabPageLabel(rows, domain), 'example.test');
+assert.equal(tabs.tabPage(rows), 'example.test');
+assert.equal(tabs.tabPage([]), null);
+
+// Tabs on different hosts are named by host; on one host, by what differs.
+const domainOf = row => row.path.replace(/^https?:\/\//, '').split('/')[0];
+const lastPart = path => path.split('/').filter(Boolean).at(-1) ?? '';
+const names = pages => tabs.tabNames(pages.map((page, index) => ({id: String(index + 1), domains: ['a.test'], ...page})), domainOf, lastPart);
+const labels = pages => names(pages).map(name => name.label);
+assert.deepEqual(labels([{page: 'https://a.test/x/index.html'}, {page: 'https://b.test/x/index.html'}]), ['a.test', 'b.test']);
+assert.deepEqual(labels([{page: 'https://a.test/'}, {page: 'https://a.test/one'}, {page: 'https://a.test/x/index.html'}, {page: 'https://a.test/y/index.html'}]),
+  ['a.test/', 'one', '/x/index.html', '/y/index.html']);
+assert.deepEqual(labels([{page: 'https://a.test/one'}, {page: 'https://a.test/one'}, {page: null}]), ['1 · one', '2 · one', '3 · a.test'],
+  'two tabs on one page, and one without a document, keep their tab ID');
+assert.deepEqual(labels([{page: null, domains: ['unknown']}, {page: null, domains: []}]), ['Tab 1', 'Tab 2']);
+assert.deepEqual(labels([{page: 'https://a.test/one', title: 'T'.repeat(50)}, {id: `extension:${'a'.repeat(32)}`}, {page: 'https://a.test/one'}])[0].length, 42);
+assert.deepEqual(names([{page: 'https://a.test/one'}, {page: 'https://a.test/one'}]).map(name => name.menu), ['a.test/one · tab 1', 'a.test/one · tab 2']);
+assert(names([{page: `https://a.test/${'p'.repeat(200)}`}])[0].menu.length < 110, 'a long page is cut in the menu only');
+assert.equal(names([{page: `https://a.test/${'p'.repeat(200)}`}])[0].full.length, 207);
 
 console.log(`PASS tab link wire: ${cases.length} C++ golden records agree with Python and the UI readers; ` +
   'worker rows appear in every linked tab once, incomplete sets say so, browser records, registrants, worklets and ' +
   'extension traffic link, ' +
-  'unlinked rows are errors and tabs are named by their page');
+  'unlinked rows are errors, tabs are named by their page and tabs on one host by what differs');

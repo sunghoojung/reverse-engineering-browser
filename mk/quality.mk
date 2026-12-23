@@ -100,6 +100,7 @@ vm-benchmark-check:
 .PHONY: agent-swarm-check agent-swarm-stress
 agent-swarm-check: origin-trace-backend
 	python3 tools/check-agent-swarm-test.py
+	python3 tools/check-vmre-machines-test.py
 	python3 tools/check-vmre-test.py
 
 agent-swarm-stress:
@@ -210,10 +211,12 @@ native-only-check: $(UI_STARTUP_DEPS)
 	node tools/check-agent-panel.mjs
 	node tools/check-session-panel.mjs
 	node tools/check-source-search.mjs
+	node tools/check-sources-controls.mjs
 	node tools/check-invocation-sites-ui.mjs
 	node tools/check-wasm-runner-ui.mjs
 	node tools/check-wasm-identification-ui.mjs
 	node tools/check-backend-map-ui.mjs
+	node tools/check-flow-workspace-ui.mjs
 	node tools/check-value-flow-ui.mjs
 	node tools/check-debugger-pause-ui.mjs
 	node tools/check-native-only-startup.cjs
@@ -425,6 +428,7 @@ javascript-check: capture-completeness-check $(UI_STARTUP_DEPS)
 	node tools/check-traffic-selection-work.mjs
 	node tools/check-event-window.mjs
 	node tools/check-completeness-footer.mjs
+	node tools/check-fingerprint-vm-session.mjs
 	node tools/check-event-poll-states.mjs
 	node tools/check-traffic-capture-qa.mjs
 	node tools/check-captured-client-project.mjs

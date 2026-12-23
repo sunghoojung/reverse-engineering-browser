@@ -36,7 +36,13 @@ const bytes = text => new TextEncoder().encode(text);
 const file = text => ({size: bytes(text).length, arrayBuffer: async () => bytes(text).buffer});
 const deferred = () => { let resolve; const promise = new Promise(done => resolve = done); return {resolve, promise}; };
 assert.equal(ui.exportText(), null);
-await ui.importFile('definition', file(definition)); await ui.create();
+// Nothing loaded is not a malformed file: each action names what it still needs.
+await ui.validate(); assert.equal(ui.notice.textContent, 'Load a definition and a ledger first.');
+await ui.create(); assert.equal(ui.notice.textContent, 'Load a definition first.');
+await ui.importFile('definition', file(definition)); await ui.validate();
+assert.equal(ui.notice.textContent, 'Load a ledger first, or create an empty one.');
+assert.equal(ui.exportText(), null); assert.equal(ui.getReport(), null);
+await ui.create();
 assert.deepEqual(JSON.parse(ui.editors.ledger.value).entries, []);
 await ui.validate(); assert.equal(ui.getReport().coverage.counts.missing_entries, 1);
 await ui.importFile('ledger', file(text)); await ui.validate();

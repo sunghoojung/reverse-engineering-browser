@@ -10,7 +10,6 @@
 
   const ROW = 44, GROUP = 30, OVERSCAN = 6, PAGE_SIZE = 128, KEEP_PAGES = 1;
   const SELECTION_DEBOUNCE_MS = 120, FILTER_DEBOUNCE_MS = 180, PAGE_DEBOUNCE_MS = 50, SETTLE_MS = 800;
-  const FINGERPRINT_CATEGORIES = new Set(['canvas', 'webgl', 'web_audio', 'navigator', 'permissions', 'storage', 'webrtc', 'runtime']);
   const KIND_LABELS = {request_initiator: 'initiator', reused_response: 'reused', parent_event: 'parent', host_link: 'host link', request_event: 'lifecycle', child_event: 'child',
     response_artifact: 'response', call: 'call', read: 'read', artifact_creator: 'creator', artifact_capture: 'capture', parent_artifact: 'parent',
     child_artifact: 'child', wasm_import: 'import', wasm_export: 'export', wasm_call: 'call', direct_caller: 'caller', indirect_call: 'indirect',
@@ -34,6 +33,10 @@
     pending: {in: null, out: null}, active: {in: true, out: true}, selected: null, coverage: null, pageError: ''});
   let view = emptyView(), open = false, selectionTimer = 0, settleTimer = 0, filterTimer = 0, pageTimer = 0, frame = 0, returnFocus = null, pageNeeds = [];
   let wasmRow = null;
+  // Evidence opened from here keeps the selection its reference belongs to.
+  let held = null;
+  // The reference being opened, and what the dock says about it.
+  let opening = null, openNotice = '';
 
   const node = (tag, className, text) => {const element = document.createElement(tag); if (className) element.className = className; if (text !== undefined) element.textContent = String(text); return element;};
   const dockAvailable = () => location.protocol === 'http:' || location.protocol === 'https:';
@@ -43,8 +46,11 @@
   // read here, and nothing here rebuilds that view.
   function currentSelection() {
     const screen = investigationScreen();
-    if (screen === 'traffic') {
-      if (state.selectedRequestId === null) return {key: 'traffic:none', empty: 'Select a request to see what points at it.'};
+    if (screen !== 'evidence') held = null;
+    else if (held) return held;
+    // Evidence describes the request selected in Traffic.
+    if (screen === 'traffic' || screen === 'evidence') {
+      if (state.selectedRequestId === null) return {key: 'traffic:none', empty: `Select a request${screen === 'evidence' ? ' in Traffic' : ''} to see what points at it.`};
       const candidates = state.requests.filter(request => request.id === state.selectedRequestId);
       const request = candidates[0];
       const identity = candidates.length === 1 ? investigationRequestIdentity(request) : null;
@@ -98,6 +104,7 @@
   }
 
   function resetView(selection) {
+    openNotice = '';
     view.controller?.abort();
     for (const direction of directions) view.pending[direction]?.controller.abort();
     const active = view.active;
@@ -445,7 +452,7 @@
     delete status.dataset.kind;
     if (view.status === 'error' || view.pageError) {
       status.hidden = false; status.dataset.kind = 'error';
-      status.append(document.createTextNode(`${view.status === 'error' ? view.error : view.pageError} `));
+      status.append(document.createTextNode(`${openNotice ? `${openNotice} ` : ''}${view.status === 'error' ? view.error : view.pageError} `));
       const retry = node('button', '', 'Retry');
       retry.type = 'button';
       retry.addEventListener('click', () => {
@@ -459,10 +466,10 @@
     }
     const coverage = view.coverage;
     if (!coverage || view.status !== 'ready') return;
-    const notes = [];
+    const notes = openNotice ? [openNotice] : [];
     if (coverage.status === 'partial') notes.push(`Scan stopped after ${counted(Math.round(Number(coverage.scanned_bytes) / 1048576))} MiB of ${counted(Math.round(Number(coverage.snapshot_bytes) / 1048576))} MiB. Later evidence is not listed.`);
     if (coverage.malformed_records > 0) notes.push(`${counted(coverage.malformed_records)} malformed records skipped.`);
-    if (notes.length) { status.hidden = false; status.dataset.kind = coverage.status === 'partial' ? 'cut' : ''; status.textContent = notes.join(' '); }
+    if (notes.length) { status.hidden = false; status.dataset.kind = coverage.status === 'partial' || openNotice && !opening ? 'cut' : ''; status.textContent = notes.join(' '); }
   }
 
   function moveSelection(next) {
@@ -484,6 +491,8 @@
 
   function openRow(row) {
     if (!row) return;
+    opening = null;
+    if (openNotice) { openNotice = ''; renderStatus(); }
     const evidence = row.evidence;
     const notice = 'Opened from Cross-references. This is the exact retained record; nothing was inferred.';
     if (evidence.type === 'artifact') {
@@ -503,8 +512,9 @@
       });
       if (requests.length === 1) { openInvestigation({kind: 'request', identity: investigationRequestIdentity(requests[0]), relation: notice}); return; }
     }
-    if (FINGERPRINT_CATEGORIES.has(evidence.category)) {
-      state.selectedSignalEventKey = `S${evidence.session_id}:P${evidence.process_id}:E${evidence.sequence_number}`;
+    const signal = `S${evidence.session_id}:P${evidence.process_id}:E${evidence.sequence_number}`;
+    if (fingerprintLists(signal)) {
+      state.selectedSignalEventKey = signal;
       state.signalDetailOpen = true;
       showScreen('signals');
       renderFingerprintActivity();
@@ -512,10 +522,25 @@
       document.querySelector('#signal-rows')?.querySelector('[aria-selected="true"]')?.focus({preventScroll: true});
       return;
     }
-    showScreen('evidence');
-    if (!evidenceWorkspace.openRecord({session_id: evidence.session_id, process_id: evidence.process_id, sequence_number: evidence.sequence_number})) {
-      investigationNotice(`Event ${evidence.sequence_number} is outside the retained Evidence window. Its identity stays visible in Cross-references.`, 'unavailable');
-    }
+    void openInEvidence(evidence, notice);
+  }
+
+  // The record can be anywhere in the stored session, so it is found before the
+  // screen changes. One that cannot be opened leaves the workspace and this
+  // dock as they are, and the dock says why.
+  async function openInEvidence(evidence, notice) {
+    const owner = opening = {}, selection = view.selection, screen = investigationScreen();
+    openNotice = `Finding event ${evidence.sequence_number} in the stored session…`;
+    renderStatus();
+    const opened = await evidenceWorkspace.openRecord({session_id: evidence.session_id, process_id: evidence.process_id, sequence_number: evidence.sequence_number}, {
+      still: () => opening === owner && open && view.selection?.key === selection?.key && investigationScreen() === screen,
+      reveal() { held = selection; showScreen('evidence'); }
+    });
+    if (opening !== owner) return;
+    opening = null;
+    openNotice = opened.message ? `${opened.message} Nothing was opened.` : '';
+    renderStatus();
+    if (opened.status === 'opened') investigationNotice(notice);
   }
 
   function setOpen(value, focusList = true) {
@@ -543,7 +568,8 @@
       if (frame) { cancelAnimationFrame(frame); frame = 0; }
       const active = view.active;
       view = {...emptyView(), active};
-      wasmRow = null;
+      wasmRow = held = opening = null;
+      openNotice = '';
       elements.space.replaceChildren();
       elements.detail.hidden = true;
       elements.detail.replaceChildren();

@@ -317,7 +317,7 @@
         evidenceWorkspace.setVisible(screenName === 'evidence');
         if (typeof backendMapPanel !== 'undefined' && backendMapPanel) backendMapPanel.setVisible(screenName === 'backend');
         if (screenName !== 'backtrace' && typeof flowWorkspace !== 'undefined') flowWorkspace.sync({visible: false});
-        if (screenName !== 'sources') sourceFactsPanel.cancel();
+        if (screenName !== 'sources') { sourceFactsPanel.cancel(); if (typeof closeQuickOpen === 'function') closeQuickOpen(); }
         if (typeof entropyMap !== 'undefined') entropyMap.setVisible(screenName === 'sources');
         if (screenName !== 'tools') float32Panel.cancel();
 
@@ -369,9 +369,11 @@
           requestAnimationFrame(() => {
             if (revision !== investigationRevision || investigationScreen() !== screenName) return;
             if (screenName === 'traffic') {
-              const selectedRow = [...elements.requestRows.querySelectorAll('.request-row')]
-                .find(row => row.dataset.requestId === state.selectedRequestId);
-              (selectedRow ?? elements.requestFilter).focus({ preventScroll: true });
+              // A citation already put the keyboard on the list.
+              if (elements.requestRows.contains(document.activeElement)) return;
+              const id = state.selectedRequestId;
+              if (id !== null && state.trafficRenderedView?.positionOf(id) !== null) holdRequestRowFocus(id);
+              else elements.requestFilter.focus({ preventScroll: true });
               return;
             }
             document.querySelector(`#screen-${screenName} .back-button`)?.focus({ preventScroll: true });
@@ -412,7 +414,8 @@ const sourceGraphPanel = createSourceGraphPanel({
   revealOffset: offset => revealGraphByteOffset(offset),
   // Find carries into Graph, and a Find typed before a function is drawn runs once it is.
   findQuery: () => elements.sourceSearch.value,
-  onFind: message => { if (elements.sourceSearch.value && message) elements.sourcePosition.textContent = message; }
+  onFind: message => { if (elements.sourceSearch.value && message) elements.sourcePosition.textContent = message; },
+  onClosed: () => applySourceSearch(false, 0, {reveal: false})
 });
 // Run offline (wasm_runner.js): one function, only on an explicit confirmed run.
 const wasmRunDialog = typeof createWasmRunDialog === 'function'
@@ -433,7 +436,6 @@ const sourceFactsPanel = createSourceFactsPanel({
   openSidebar() { state.sourceSidebarOpen = true; renderSourceSidebar(); }
 });
 const capturedExportPanel = installCapturedExportDialog({
-  getRun: () => null, contextKey: () => null, getRunCapture: () => null,
   getTrafficExport: id => trafficExportSnapshot(id),
   notice: message => investigationNotice(message)
 });
@@ -465,7 +467,8 @@ const entropyMap = createEntropyMap({
   button: document.querySelector('#source-map'), root: document.querySelector('#source-map-view'),
   codeWrap: elements.sourceCodeWrap, viewKind: elements.sourceViewKind,
   toolbar: document.querySelector('.source-editor-toolbar'),
-  getSource: selectedSource, identityOf: sourceIdentity, reveal: revealSourceByteOffset
+  getSource: selectedSource, identityOf: sourceIdentity, reveal: revealSourceByteOffset,
+  onToggle: () => { const source = selectedSource(); syncSourceDigest(source, state.sourceEditorView?.identity === sourceIdentity(source) ? state.sourceEditorView.view : null); }
 });
 // Library identification for the Wasm module open in Inspect
 // (wasm_identification.js); its chips reveal evidence bytes as the map does.
@@ -494,11 +497,12 @@ const backendMapPanel = typeof createBackendMapPanel === 'function' ? createBack
 const wasmDiffPanel = typeof createWasmDiffPanel === 'function' && document.querySelector('#source-diff-view') ? createWasmDiffPanel({
   button: document.querySelector('#source-wasm-diff'), root: document.querySelector('#source-diff-view'),
   split: document.querySelector('#source-view-split'),
-  exclusive: [document.querySelector('#source-graph'), document.querySelector('#source-map')],
-  closeOn: [document.querySelector('#source-graph'), document.querySelector('#source-map'), document.querySelector('#source-wasm')],
+  exclusive: [document.querySelector('#source-graph'), document.querySelector('#source-readable'), document.querySelector('#source-map')],
+  closeOn: [document.querySelector('#source-graph'), document.querySelector('#source-readable'), document.querySelector('#source-map'), document.querySelector('#source-wasm')],
   getSource: selectedSource, nameOf: sourceDisplayName,
+  researcherOf: module => globalThis.RebEvidenceNames?.controller?.()?.nameFor('artifact', module) ?? null,
   listModules: () => state.artifacts.filter(artifact => artifact.kind === 'wasm' && isSourceArtifact(artifact))
-    .map(artifact => ({artifact_id: artifact.artifact_id, sha256: artifact.sha256, url: artifact.url, name: sourceDisplayName(artifact)})),
+    .map(artifact => ({...artifact, name: sourceDisplayName(artifact)})),
   openFunction: (artifactId, functionIndex) => openWasmFunction(artifactId, functionIndex)
 }) : null;
 // The Flow workspace: Graph, CFG, Lineage and Timeline share one selection
@@ -664,7 +668,7 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
           return state.trafficIndex.search({from_ns: String(request.firstTimestamp ?? 0n), to_ns: String(request.lastTimestamp ?? 0n),
             sort: 'start', limit: '500'}, AbortSignal.timeout(10000));
         },
-        open: id => selectTrafficRow(id)});
+        open: async id => { await selectTrafficRow(id); revealTrafficRow(id); }});
       const requestStackPanel = createRequestStackPanel({
         refresh: () => { if (state.inspectorTab === 'initiator') renderInspector(); },
         open: frame => openResolvedFrame(frame.resolution)
@@ -801,17 +805,50 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
           });
           return true;
         }
+        // A request the newest records do not hold whole is read from the store, as its Traffic row is.
+        function openPaletteStoredRequest(row) {
+          const retained = state.requests.find(request => request.id === row.id);
+          if (retained && trafficRecordCount(retained) >= row.indexRow.records) return openPaletteRequest(row.id, investigationRequestIdentity(retained));
+          if (investigationScreen() === 'traffic') investigationNavigation?.record();
+          showScreen('traffic');
+          if (!document.querySelector('#console-experiment-traffic').hidden) document.querySelector('#console-traffic-back').click();
+          loadTrafficRequest(row, true);
+          return true;
+        }
+        const requestItem = (request, identity, run) => ({
+          // The host and full captured path, without the scheme.
+          title: `${request.method} ${String(request.path ?? '').trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')}${request.urlTruncated ? '…' : ''}`,
+          detail: [request.status, trafficTypeLabel(request.type), request.hostOnly ? 'host only' : '',
+            identity ? `request ${identity.request} · session ${identity.session} · process ${identity.process} · sequence ${identity.sequence}` : 'no exact retained identity'].filter(Boolean).join(' · '),
+          run});
         let requestItems = {requests: null, items: []};
-        const requests = {id: 'requests', group: 'Requests', search: () => {
+        // The requests of the newest records, matched here by text and identifiers.
+        function newestRequestItems() {
           if (requestItems.requests !== state.requests) requestItems = {requests: state.requests, items: state.requests.map(request => {
             const id = request.id, identity = investigationRequestIdentity(request);
-            // The host and full captured path, without the scheme.
-            return {title: `${request.method} ${String(request.path ?? '').trim().replace(/^[a-z][a-z0-9+.-]*:\/\//i, '')}${request.urlTruncated ? '…' : ''}`,
-              detail: [request.status, trafficTypeLabel(request.type), request.hostOnly ? 'host only' : '',
-                identity ? `request ${identity.request} · session ${identity.session} · process ${identity.process} · sequence ${identity.sequence}` : 'no exact retained identity'].filter(Boolean).join(' · '),
-              run: () => openPaletteRequest(id, identity)};
+            return requestItem(request, identity, () => openPaletteRequest(id, identity));
           })};
           return requestItems.items;
+        }
+        const requestIndex = typeof createTrafficIndexSearch === 'function' ? createTrafficIndexSearch({getIndex: () => state.trafficIndex, limit: 50}) : null;
+        const requests = {id: 'requests', group: 'Requests', stop: () => requestIndex?.stop(), search: (query, {changed} = {}) => {
+          const newest = newestRequestItems();
+          // While the newest records are the whole session, nothing else is there to search.
+          if (!state.eventNextBefore) return newest;
+          // Titles leave the scheme out, so a leading method is searched as one.
+          const text = query.replace(/^(get|head|post|put|patch|delete|options)\s+(?=\S)/i, 'method:$1 ');
+          const answer = requestIndex?.want(text, changed) ?? {status: 'unavailable', rows: [], error: 'this window has no request index'};
+          if (answer.status === 'searching') return {items: newest, searching: true, notes: ['Searching every stored request…']};
+          if (answer.status !== 'ready') return {items: newest, notes: [`Only the newest ${state.requests.length.toLocaleString('en-US')} requests were searched: ${answer.error}.`]};
+          // The index matches the method, URL and status. The newest requests also match by identifier.
+          const filter = trafficParseFilter(text);
+          const others = newest.filter((item, index) => !(trafficHaystack(state.requests[index]).includes(filter.text) && trafficFilterAdmits(filter, state.requests[index])));
+          return {items: [...answer.rows.map(row => {
+            const root = row.indexRow.root;
+            return {...requestItem(row, {request: root.request_id, session: root.session_id, process: root.process_id, sequence: root.sequence_number},
+              () => openPaletteStoredRequest(row)), matched: true};
+          }), ...others], more: answer.matching - answer.rows.length,
+            notes: /^\d+$/.test(query) ? ['Request and process numbers are searched in the newest records only.'] : []};
         }};
         const files = {id: 'files', group: 'Files', search: () => capturedSources().map(source => {
           const id = source.artifact_id, identity = investigationArtifactIdentity(source);
@@ -885,7 +922,9 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
           if (path === '/api/local-analyst/actions' && response.ok) queueMicrotask(() => refreshLocalAnalyst());
           return response;
         },
-        getContext: () => ({events: state.events, artifacts: state.artifacts}),
+        getContext: () => ({events: state.events, artifacts: state.artifacts,
+          readRecord: async (reference, signal) => (await readEvidenceRecord({session_id: reference.session, process_id: Number(reference.process),
+            sequence_number: reference.sequence}, {whole: true, fetcher: (input, init) => fetch(input, init), signal})).found.map(item => item.event)}),
         getSelection: () => {
           if (investigationScreen() === 'sources') {
             const artifact = selectedSource();
@@ -896,21 +935,16 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
           }
           let event = investigationScreen() === 'evidence' ? evidenceWorkspace.selectedEvent() : null;
           if (investigationScreen() === 'traffic') event = requestTraceRoot(state.requests.find(item => item.id === state.selectedRequestId));
-          if (!event) return null;
-          const identity = investigationEventIdentity(event);
-          const retained = state.events.filter(value => investigationSame(identity, investigationEventIdentity(value)));
-          return retained.length === 1 ? {kind: 'event', event} : null;
+          // The notebook checks it against the newest window or the stored record itself.
+          return event ? {kind: 'event', event} : null;
         },
-        openReference: (reference, token) => {
+        openReference: async (reference, token, still) => {
           if (reference.type === 'captured-artifact') return openInvestigation({kind: 'artifact', identity: reference,
             range: reference.range, relation: 'Opened a saved exact artifact reference. The note is researcher interpretation.'});
-          const matches = state.events.filter(event => String(event.session_id) === reference.session &&
-            String(event.process_id) === reference.process && String(event.sequence_number) === reference.sequence);
-          if (matches.length !== 1) return false;
-          try {if (RebInvestigationNotebook.eventCanonical(matches[0]) !== token) return false;} catch {return false;}
-          const key = `${reference.session}:${reference.process}:${reference.sequence}`;
-          showScreen('evidence');
-          return evidenceWorkspace.openEvent(key);
+          const same = event => {try {return RebInvestigationNotebook.eventCanonical(event) === token;} catch {return false;}};
+          const opened = await evidenceWorkspace.openRecord({session_id: reference.session, process_id: Number(reference.process), sequence_number: reference.sequence},
+            {accept: same, still, reveal: () => showScreen('evidence'), saved: true});
+          return opened.status === 'opened';
         }
       });
       initializePaneLayout();

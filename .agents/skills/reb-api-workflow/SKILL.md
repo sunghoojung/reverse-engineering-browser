@@ -39,7 +39,7 @@ Tool names are OpenAPI operation IDs. The same names work with
 | Find a literal in every retained file | `search_artifact_text` with `q` (needs `--permission full` or `--allow-content`) |
 | Wait until the browser produces something | `wait_for_events` |
 | What is behind the site: hosting, CDN, framework, backend services, API routes? | `get_backend_map` (optionally with Traffic filters such as `domain` or `q`); each technology cites rows to read with `get_request_headers` |
-| A complete recording (`complete_recording`): is it whole, what ran, where did this event happen? | `list_recording_streams` (verdict per stream, first failing place), `get_recording_functions` (counts, branch outcomes, loops, callers), `get_recording_steps` (call, branch or instruction detail from any step, both directions), `get_recording_site_executions`, `get_recording_dispatchers` (which place dispatches an interpreter, and the order of its handlers), `locate_recording_event`; Wasm functions join to `get_artifacts` by `module_sha256`, JavaScript by source range |
+| A complete recording (`complete_recording`): is it whole, what ran, where did this event happen? | `list_recording_streams` (verdict per stream, first failing place), `get_recording_functions` (counts, branch outcomes, loops, callers), `get_recording_steps` (call, branch or instruction detail from any step, both directions), `get_recording_site_executions`, `get_recording_dispatchers` (which place dispatches an interpreter, the order of its handlers, and where each handler's source stands; pass `wait_ms` to wait for the index), `get_recording_function_source` (the text of those functions; Full access), `locate_recording_event`; Wasm functions join to `get_artifacts` by `module_sha256`, JavaScript by source range |
 | A light recording (`light_recording`): did it keep every input? | `get_session_completeness` (names what was not kept and where) or `list_recording_streams` (`inputs_complete`, decoded). It holds no steps: the step reads answer 409, which means not recorded, never that nothing ran |
 | How did a native request come about? | `get_origin_trace`, `get_request_signal_profile`, `get_request_stack` (the JavaScript and Wasm stack and async tasks that started it; `navigation_sequence` for a script navigation) |
 | VM analysis of retained samples | `get_vm_analysis`, `get_vm_opcode_workspace`, `get_vm_host_links` (need `--allow-effects`: they write a derived cache) |
@@ -224,7 +224,12 @@ pages uses the narrower setup below.
    with `ref`, `text`, `clear` and `submit`, `scroll` with `ref` for an
    element that is not `visible`, `navigate` or `new_tab` with a URL inside
    the authorization, `back`, `forward`, `reload`, `switch_tab` or
-   `close_tab` with an index from `get_browser_tabs`.
+   `close_tab` with an index from `get_browser_tabs`. `confirmed` true means
+   the effect was seen, `unconfirmed` says why it was not, and `ok` false
+   means it did not work. `dialog` names an alert, confirm, prompt or
+   beforeunload dialog the page opened; read its message in the snapshot and
+   answer it with `answer_dialog` (`accept`, `text` for a prompt), since
+   everything else is refused with `dialog_open` until then.
 4. `browser_action {"body": {"action": "wait", "until": "load"}}` (or the
    default `network_idle`); `settled` false means the timeout came first.
 5. `get_events {"after": "<events_after of step 3>", "category": "network"}`

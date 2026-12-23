@@ -247,7 +247,7 @@
         const request = flowSelectedRequest();
         if (!request) return null;
         const renderer = rendererRequestOf(request);
-        return {id: request.id, status: request.status ?? null, renderer, label: `${flowRequestLabel(request)}${renderer ? ` #${renderer.request}` : ''}`};
+        return {id: request.id, status: request.status ?? null, renderer, browserRequest: renderer ? null : requestTraceRoot(request)?.request_id ?? null, label: `${flowRequestLabel(request)}${renderer ? ` #${renderer.request}` : ''}`};
       }
       function flowWorkspaceSelectRequest(id) {
         if (state.selectedRequestId === id || !state.requests.some(candidate => candidate.id === id)) return;
@@ -288,13 +288,28 @@
         const choiceKey = JSON.stringify([Boolean(state.selectedRequestId), choices.map(candidate => [candidate.id, candidate.method, candidate.path])]);
         if (elements.traceRequest.dataset.choices !== choiceKey) {
           const labelOf = candidate => `${candidate.method} ${candidate.path}${requestTraceRoot(candidate) ? '' : candidate.origin === 'sample' ? ' (sample, no predecessor evidence)' : candidate.origin === 'demo' ? ' (demo, no predecessor evidence)' : ' (no request identifier)'}`;
-          // Requests to one target read alike; their renderer request ID tells them apart.
-          const repeats = new Map();
-          for (const candidate of choices) repeats.set(labelOf(candidate), (repeats.get(labelOf(candidate)) ?? 0) + 1);
-          const options = choices.map(candidate => {
+          // Requests to one target read alike. Their renderer request ID tells
+          // them apart, or their browser request ID when no renderer made
+          // them; two that still read alike add the record they start at.
+          const tellers = [candidate => {
+            const renderer = rendererRequestOf(candidate)?.request, root = requestTraceRoot(candidate);
+            return renderer ? `#${renderer}` : root ? `browser request ${root.request_id}` : null;
+          }, candidate => {
+            const root = requestTraceRoot(candidate);
+            return root ? `record ${root.process_id}:${root.sequence_number}` : candidate.id;
+          }];
+          let texts = choices.map(labelOf);
+          for (const tell of tellers) {
+            const repeats = new Map();
+            for (const text of texts) repeats.set(text, (repeats.get(text) ?? 0) + 1);
+            texts = texts.map((text, index) => {
+              const told = repeats.get(text) > 1 ? tell(choices[index]) : null;
+              return told ? `${text} · ${told}` : text;
+            });
+          }
+          const options = choices.map((candidate, index) => {
             const option = document.createElement('option'); option.value = candidate.id;
-            const label = labelOf(candidate), renderer = rendererRequestOf(candidate)?.request;
-            option.textContent = repeats.get(label) > 1 && renderer ? `${label} · #${renderer}` : label;
+            option.textContent = texts[index];
             option.selected = candidate.id === state.selectedRequestId;
             return option;
           });
@@ -309,9 +324,8 @@
         elements.traceRequest.disabled = !choices.length;
         elements.traceLoad.disabled = !selection || state.originTraceStatus === 'loading';
         elements.traceLoad.textContent = state.originTrace ? 'Refresh trace' : 'Load trace';
-        elements.backtraceSubtitle.textContent = selection
-          ? `${request.method} ${request.path}`
-          : 'Request events and their recorded predecessors';
+        elements.backtraceSubtitle.textContent = request ? `${request.method} ${request.path}` : 'No request selected';
+        elements.backtraceSubtitle.title = request ? elements.backtraceSubtitle.textContent : '';
         const trace = selection && state.originTraceKey === selection.key ? state.originTrace : null;
         const hasSteps = Boolean(trace?.steps.length);
         elements.traceContent.hidden = !hasSteps;

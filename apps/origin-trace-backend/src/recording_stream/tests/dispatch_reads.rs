@@ -14,9 +14,9 @@ use crate::recording_stream::{
     dispatch::{Choice, Dispatcher, From, PageCursor},
     error::{Reason, Result},
     index::Index,
-    query::Item,
     reader::StreamReader,
     source::{MemorySource, WordSource},
+    steps::Item,
     walk::FuncKey,
 };
 use std::{
@@ -71,7 +71,11 @@ pub fn stands(all: &[Item], d: &Dispatcher, choices: &[Choice], tail: bool) {
             assert_eq!(first.function.id, d.function.id);
         } else {
             let id = match first.function.kind {
-                "wasm" => format!("wasm:{}:{}", first.function.id, first.function.function),
+                "wasm" => format!(
+                    "wasm:{}:{}",
+                    first.function.id,
+                    first.function.function.unwrap()
+                ),
                 _ => format!("js:{}", first.function.id),
             };
             assert_eq!(id, *handler, "{choice:?}");

@@ -4,7 +4,9 @@
 //! never followed through a symlink, and bounded, so a folder someone else
 //! wrote cannot make the read large.
 use super::artifact_store::{self, Store};
+use super::derived_stores::{self, Derived};
 use super::recording::{self, RecordingFiles};
+use super::recording_files::{self, Stored};
 use crate::index_db::sidecar_path;
 use serde_json::Value;
 use std::{
@@ -72,6 +74,19 @@ pub struct Files {
     pub artifact_store: Store,
     /// The complete recording and the verifier's report of it, beside the store.
     pub recording: RecordingFiles,
+    /// The files that recording is made of.
+    pub recording_files: Stored,
+    /// The trace and the signal store, which the broker derives from the events.
+    pub derived: Derived,
+}
+
+/// The stores of one session.
+#[derive(Clone, Copy, Debug)]
+pub struct Stores<'a> {
+    pub events: &'a Path,
+    pub trace: &'a Path,
+    pub signals: &'a Path,
+    pub artifacts: &'a Path,
 }
 
 /// Reads at most `limit` bytes of a regular file without following a symlink.
@@ -216,14 +231,17 @@ pub fn samples_left_to_recording(store: &Path) -> bool {
         && configuration["captures"]["wasm_call_indirect"] == false
 }
 
-/// The folder of `store`, with the artifact store at `artifacts`. The store's
-/// manifest is read until `deadline`, and the blobs it names are read back
+/// The folder of the session's `stores`. The artifact manifest is read until
+/// `deadline`, and the blobs it names and the recording's chunks are read back
 /// as well when `verify` is set.
-pub fn read(store: &Path, artifacts: &Path, verify: bool, deadline: Instant) -> Files {
+pub fn read(stores: &Stores<'_>, verify: bool, deadline: Instant) -> Files {
+    let (store, artifacts) = (stores.events, stores.artifacts);
     let lock = |path: &Path, name: &str| writer_active(&path.join(name));
     let mut broker_lock = store.as_os_str().to_owned();
     broker_lock.push(LOCK_SUFFIX);
     let directory = store.parent().unwrap_or(Path::new("."));
+    let broker_active = writer_active(Path::new(&broker_lock));
+    let recording = recording::read(directory);
     Files {
         broker_stop: json_record(&sidecar_path(store, BROKER_STOP_SUFFIX), STOP_RECORD_BYTES),
         receiver_stop: json_record(&artifacts.join(RECEIVER_STOP_FILE), STOP_RECORD_BYTES),
@@ -233,11 +251,23 @@ pub fn read(store: &Path, artifacts: &Path, verify: bool, deadline: Instant) -> 
             .ok()
             .filter(|metadata| metadata.is_file())
             .map(|metadata| metadata.len()),
-        broker_active: writer_active(Path::new(&broker_lock)),
+        broker_active,
         receiver_active: lock(artifacts, RECEIVER_LOCK_FILE),
         partial_streams: partial_streams(artifacts),
         artifact_store: artifact_store::read(artifacts, verify, deadline),
-        recording: recording::read(directory),
+        recording_files: recording_files::read(
+            directory,
+            recording.recorder_active == Some(true),
+            verify,
+            deadline,
+        ),
+        recording,
+        derived: derived_stores::read(
+            stores.trace,
+            stores.signals,
+            broker_active == Some(true),
+            deadline,
+        ),
     }
 }
 
@@ -339,10 +369,15 @@ mod tests {
         let artifacts = directory.path().join("artifacts");
         std::fs::create_dir(&artifacts).unwrap();
         std::fs::write(&store, b"").unwrap();
+        let stores = Stores {
+            events: &store,
+            trace: &directory.path().join("origin-trace.jsonl"),
+            signals: &directory.path().join("request-signals.jsonl"),
+            artifacts: &artifacts,
+        };
         let broker = hold(&directory.path().join("events.jsonl.reb-lock-v1"));
         let files = read(
-            &store,
-            &artifacts,
+            &stores,
             false,
             Instant::now() + std::time::Duration::from_secs(5),
         );
@@ -350,8 +385,7 @@ mod tests {
         assert_eq!(files.receiver_active, None);
         let receiver = hold(&artifacts.join("evidence.reb-lock-v1"));
         let files = read(
-            &store,
-            &artifacts,
+            &stores,
             false,
             Instant::now() + std::time::Duration::from_secs(5),
         );
@@ -361,8 +395,7 @@ mod tests {
         );
         drop((broker, receiver));
         let files = read(
-            &store,
-            &artifacts,
+            &stores,
             false,
             Instant::now() + std::time::Duration::from_secs(5),
         );

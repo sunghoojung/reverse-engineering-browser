@@ -66,7 +66,7 @@ fn openapi_references_and_native_only_operations_are_consistent() {
             assert!(ids.insert(id), "Duplicate operation ID: {id}");
         }
     }
-    assert_eq!(ids.len(), 86, "Review route coverage when the API changes");
+    assert_eq!(ids.len(), 87, "Review route coverage when the API changes");
     assert!(ids.contains("get_wasm_run_memory"));
     assert!(ids.contains("export_requests_har"));
     assert!(ids.contains("get_backend_map"));
@@ -77,6 +77,7 @@ fn openapi_references_and_native_only_operations_are_consistent() {
         "get_recording_site_executions",
         "get_recording_dispatchers",
         "locate_recording_event",
+        "get_recording_function_source",
     ] {
         assert!(ids.contains(id), "{id}");
     }
@@ -179,7 +180,7 @@ fn execution_metadata_covers_operations_actions_and_dispatch_without_safe_defaul
             operation_count += 1;
         }
     }
-    assert_eq!(operation_count, 86);
+    assert_eq!(operation_count, 87);
     let schemas = &spec["components"]["schemas"];
     let mut action_count = 0;
     for name in [
@@ -255,11 +256,11 @@ fn execution_metadata_covers_operations_actions_and_dispatch_without_safe_defaul
     // write of one researcher Wasm name. interrupt is the NativeConsoleAction
     // that stops a running command, and add_document_start and
     // remove_document_start change an armed set without replacing it. The
-    // twelve BrowserAction variants are click, type, press, scroll,
-    // navigate, new_tab, back, forward, reload, switch_tab, close_tab and
-    // wait. The two WasmAnnotationAction variants are set_wasm_annotations and
+    // thirteen BrowserAction variants are click, type, press, scroll,
+    // navigate, new_tab, back, forward, reload, switch_tab, close_tab,
+    // answer_dialog and wait. The two WasmAnnotationAction variants are set_wasm_annotations and
     // carry_wasm_annotations.
-    assert_eq!(action_count, 58);
+    assert_eq!(action_count, 59);
     // Source checks intentionally follow the dispatch syntax. If it changes,
     // audit the new handler before updating this narrow test helper.
     fn arms<'a>(source: &'a str, start: &str, end: &str, indent: usize) -> BTreeSet<&'a str> {

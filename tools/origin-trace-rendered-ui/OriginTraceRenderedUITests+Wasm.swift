@@ -298,6 +298,23 @@ extension OriginTraceRenderedUITests {
       try await clickSourceTool(ui, "#source-graph")
       try await ui.waitUntil("document.querySelector('#source-readable-host').hidden", "opening Graph closes Readable")
       try await clickSourceTool(ui, "#source-graph")
+      // Over Inspect, the notice, the identification summary and Trace value
+      // step aside, so the function keeps the height it has over Hex.
+      try await clickSourceTool(ui, "#source-wasm")
+      try await ui.waitUntil("!document.querySelector('#value-flow').hidden && !document.querySelector('#wasm-identification').hidden", timeout: 30, "\(size.name): Inspect did not reopen")
+      try await clickSourceTool(ui, "#source-readable")
+      try await ui.waitUntil("(document.querySelector('#source-readable-host .wasm-readable-lines')?.textContent ?? '').includes('loop L1 {')", timeout: 30, "the readable lines did not load over Inspect")
+      let inspected = try await ui.json("""
+        (() => { const shown = selector => document.querySelector(selector).getClientRects().length > 0;
+          return {height: document.querySelector('#source-readable-host').getBoundingClientRect().height,
+            lines: document.querySelector('#source-readable-host .wasm-readable-lines').getBoundingClientRect().height,
+            above: ['#source-limit-notice', '#wasm-identification', '#value-flow'].filter(shown)}; })()
+        """)
+      XCTAssertEqual(inspected["above"] as? [String], [], "\(size.name): Inspect's rows step aside for Readable: \(inspected)")
+      XCTAssertGreaterThanOrEqual(inspected["height"] as? Double ?? 0, (view["height"] as? Double ?? 0) - 1, "\(size.name): Readable is as tall over Inspect as over Hex: \(inspected)")
+      try await ui.screenshot("wasm-readable-inspect-\(size.name)")
+      try await clickSourceTool(ui, "#source-readable")
+      try await clickSourceTool(ui, "#source-wasm")
     }
   }
 
@@ -419,7 +436,7 @@ extension OriginTraceRenderedUITests {
       try await ui.click("#value-flow-run")
       try await ui.waitUntil("document.querySelectorAll('#value-flow-list .value-flow-row').length > 10", timeout: 30, "the slice did not load")
       let status = try await ui.value("document.querySelector('#value-flow-status').textContent") as? String ?? ""
-      XCTAssertTrue(status.range(of: #"\d+ joins"#, options: .regularExpression) != nil && status.contains("not observed"), "\(size.name): the status names joins and static evidence: \(status)")
+      XCTAssertTrue(status.range(of: #"\d+ joins?\b"#, options: .regularExpression) != nil && status.contains("not observed"), "\(size.name): the status names joins and static evidence: \(status)")
       let slice = try await ui.json("""
         (() => { const rows = [...document.querySelectorAll('#value-flow-list .value-flow-row')];
           const kind = rows[0]?.querySelector('.value-flow-kind');

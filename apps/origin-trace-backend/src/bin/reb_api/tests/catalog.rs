@@ -28,6 +28,7 @@ fn read_only_classification_uses_effects_not_the_http_verb() {
         "get_recording_site_executions",
         "get_recording_dispatchers",
         "locate_recording_event",
+        "get_recording_function_source",
         "validate_evidence_package",
         "export_evidence_package",
         "compare_evidence_packages",

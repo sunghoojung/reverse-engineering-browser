@@ -1,58 +1,138 @@
 # vmre: a short path through a virtual machine in a page
 
-`tools/vmre.py` answers the first questions about an interpreter in a captured
-page with a few commands, over the same `reb-api mcp` an agent uses. It is for
-pages you own or are authorized to take apart.
+`tools/vmre.py` goes from "this page runs an interpreter" to "here are its
+handlers and its program" with a few commands and no code of your own, over the
+same `reb-api mcp` an agent uses. The interpreter may be written in JavaScript
+or compiled to Wasm. It is for pages you own or are authorized to take apart.
 
 ```sh
 FILE=<session folder>/research-ui.endpoint
-python3 tools/vmre.py scan    --endpoint-file "$FILE"
-python3 tools/vmre.py recipe  --endpoint-file "$FILE" --permission full
-python3 tools/vmre.py program --endpoint-file "$FILE" --permission full
-python3 tools/vmre.py program --endpoint-file "$FILE" --permission full --function 575 --at 179936
-python3 tools/vmre.py handlers --endpoint-file "$FILE" --permission full --out handlers.txt
-python3 tools/vmre.py trace   --endpoint-file "$FILE" --out trace.txt
-python3 tools/vmre.py inputs  --endpoint-file "$FILE" --permission full --confirm-page-code
-python3 tools/vmre.py builds  --endpoint-file "$FILE" --permission auto
+python3 tools/vmre.py scan     --endpoint-file "$FILE" --permission full   # which code interprets
+python3 tools/vmre.py handlers --endpoint-file "$FILE" --permission full   # what each opcode does
+python3 tools/vmre.py program  --endpoint-file "$FILE" --permission full   # what the page's program is
+python3 tools/vmre.py trace    --endpoint-file "$FILE" --permission full   # every step in order
 ```
+
+Do them in this order. All but `scan` take the first interpreter that `scan`
+lists, or the one you name: `--function js:57 --at 222` for JavaScript,
+`--function 575 --at 179936` for Wasm. The best session to start from is one with
+a complete recording
+([cookbook recipe 34](../../docs/development/agent-cookbook.md#34-record-a-page-completely-experiment)):
+it holds every choice of every interpreter, whatever the source looks like.
 
 | Verb | Gives | Operations it stands on |
 | --- | --- | --- |
-| `scan` | Requests that send data, the code they came from, the likeliest interpreters | `get_requests`, `get_request_stack`, `get_recording_dispatchers`, dispatch samples from `get_events` |
-| `recipe` | The `guest_adapter` file with which the next session saves the program's bytes | `get_wasm_pseudocode` |
-| `program` | The interpreter's steps folded into loops, with saved names, and the saved bytecode | `get_recording_dispatchers`, `get_wasm_annotations`, `get_artifact_text` |
-| `handlers` | Every table slot or `br_table` arm of a dispatcher in one file: function, how often it was chosen, whether it never was, and its code | `inspect_wasm`, `get_wasm_pseudocode`, `get_wasm_function_graph`, samples or `get_recording_dispatchers` |
-| `trace` | Slot and function of every choice, in order, in a file | dispatch samples from `get_events`, or `get_recording_dispatchers` |
+| `scan` | Requests that send data, the code they came from, the likeliest interpreters, and what to run next | `get_requests`, `get_request_stack`, `get_recording_dispatchers`, samples from `get_events` |
+| `handlers` | One row for each handler: the numbers that select it, where its code stands, how often it ran or that it never did. A file has the code of all of them, then of the functions they call, each with the handlers that call it | `get_artifact_text`, `inspect_wasm`, `get_wasm_pseudocode`, `get_recording_functions` |
+| `program` | The guest program: position, opcode, handler, operands, jumps, how often each instruction ran and which never did. Then every other saved buffer | `get_recording_dispatchers`, `get_recording_site_executions`, `get_artifact_text` |
+| `trace` | The number and handler of every choice, one a line, in a file | the same, or samples from `get_events` |
+| `rerun` | The program of a Wasm machine that decrypts it as it runs. Runs the captured module offline, so it needs `full` and `--confirm-offline-execution` | `run_wasm_function` with `observe` |
+| `recipe` | The `guest_adapter` file with which the next session saves the program's bytes, for one shape of Wasm machine | `get_wasm_pseudocode` |
 | `inputs` | Browser properties the page reads. Reloads the page and runs code in it, so it needs `full` | `native_console_action` |
 | `builds` | Which modules are builds of one another, and which names would move. `--carry` copies them | `get_wasm_module_diff`, `wasm_annotation_action` |
 
-A complete recording comes first and counts every step. Samples are used when
-there is none, and the output says which it was and whether steps are missing.
-Samples are of a `br_table` choosing an arm or a `call_indirect` choosing a
-function. With neither a recording nor samples, `scan` judges nothing and lists
-what it looked at and what the session holds that could contain an interpreter.
+## Exit status
 
-`scan` ranks candidates. `program` prints the ordered steps of the first, or of
-`--function N [--at BYTE]`. A count covers every program that ran through the
-function. The steps of a `br_table` are its raw selectors: compiled code often
-subtracts the lowest case first, and `program` says what the code switches on.
-It does not convert them, and where the value comes through a table in memory no
-fixed offset exists.
+| Status | Means |
+| --- | --- |
+| 0 | The answer is whole |
+| 3 | Something is missing. Each `NOT READ:` line says what and why |
+| 1 | The verb has no answer. The message says what to do |
+| 2 | It could not start |
 
-**Handlers and order.** Both take `--function N [--at BYTE]` like `program`, print
-a short summary and write the long text to `--out` (default under `build/vmre`).
-Slots that share a function are one row. A handler that was not seen is `never
-chosen` only when nothing is missing, otherwise `not sampled`. `trace` marks each
-place where a sample was lost (a hole in the sample numbers), refused or gapped,
-and its first line says whether the order is whole; an order with marks is not
-the program's full path. In a `br_table`, an arm is a handler only when it calls
-exactly one function, and reading the arms needs `full`.
+A count or an order is called whole only when the recording, or the sampler's own
+numbering, proves that nothing was lost. `never chosen` is said only then;
+otherwise it is `not sampled` or `not seen so far`.
+
+## How to read `program`
+
+```text
+the program is the 38 numbers at line 1 column 14 of script artifact 1
+  steps 1 to 42 of 42 stand at 25 instructions; they foretell the order by 53 bits, where a chance fit stays under 32
+  which number selects which handler is what the code says
+  a jump goes to the operand itself
+  never chosen: 35-36
+      12     3  js:2  4  x1
+      14     5  js:3  x4
+      15     8  js:5  3  x4
+      17     7  js:4  x4
+      18    11  js:6  14  -> 14 or 20  x4
+```
+
+The columns are the position in the program, the opcode, the handler as
+`handlers` names it, its operands, where it went when that was not the next
+instruction, and how often it ran.
+
+A recording has the order of the handlers and no value, so it does not say where
+in the program a step was. The numbers of the program are often captured too: in
+a saved buffer, a number list or an encoded text of a script, or a response. The
+kit lays the order over each of them and keeps the one walk that gives it. It
+says how strong that is in bits, and a fit that chance could explain is no answer.
+Everything that follows comes from the fit: how long instructions are, what a
+jump adds or XORs to its operand, and which numbers select which handler where
+the source hides them.
+
+- Steps before the program are another program that ran first, such as the setup
+  of a library. They are named, and their order is above.
+- `never chosen` instructions are decoded from the lengths seen elsewhere. Other
+  input would run them.
+- Bytes of the buffer that are no instruction, where constants and names often
+  stand, are in the file.
+
+## What it looks for
+
+- **JavaScript.** Functions in a table or an object, closures handed to the
+  dispatcher, a `switch`, or a ladder of `if`s. The recording says which ran; the
+  script's text says which number selects each and which others exist. Without a
+  recording it reads `js_dispatch_observation` records of sites that were armed
+  before the session ([contract](../../protocol/native-js-dispatch-v1.md)).
+- **Wasm.** Functions in a table behind a `call_indirect`, or the arms of a
+  `br_table` with the code of each, shared code included. When the number comes
+  out of a byte, some bits of a word, or a table in the module's data, the
+  row has both the slot and the opcode, and `program` splits a word into the bit
+  fields its handler takes.
+
+`scan` puts what only looks like an interpreter last and says why: a place that
+calls into Wasm, or the switch with which V8 resumes an async function.
+
+## When something is missing
+
+| It says | Do |
+| --- | --- |
+| `there is nothing to judge by` | Record the page completely, or arm the JavaScript sites that `scan` names |
+| `the index is still being built` | Run it again. It waits `--wait` seconds, 900 unless you say otherwise |
+| `sampling left records out`, `N records lost` | Record completely. Samples cannot prove an order whole |
+| `no captured numbers were there to try` | The numbers are made at run time, or were not saved. For Wasm see `recipe`; for JavaScript read in `handlers` where the program variable is filled |
+| `the order takes only N different steps` | The program is too short to prove which numbers it came from. The candidates are listed: compare them by eye |
+| `its handlers choose the next one themselves` | The machine has no one dispatcher. Read each place it names |
+| `the machine makes each word as it runs` | Use `rerun` |
+| `this permission level ...` | Ask for that level, or go on without |
+
+**`rerun`** runs the module once more in the backend's interpreter, with every
+import stubbed and no page, network or clock. Give it what the page put in the
+module's memory, as the page's script says:
+
+```sh
+python3 tools/vmre.py rerun --endpoint-file "$FILE" --permission full --confirm-offline-execution \
+  --words 4096=25:1:18 --write 128=9 --text 256=hello
+```
+
+`--words ADDRESS=ARTIFACT:LINE:COLUMN` takes a list of numbers from a script, 4
+bytes each, and `--bytes` one byte each or a saved buffer; `program` prints the
+lists there are. `--write` is one 4-byte number and `--text` a text. `--call` and
+`--arg i32:5` name the function and its arguments, and `--import env.now=5` what
+an import returns. It compares the run with the recorded order, so it can say
+whether these inputs are the page's. With another input it shows branches the
+page never took. It knows one shape: a counter and a last-read word at fixed
+places in memory. For another shape name the places yourself with `observe`
+([contract](../../protocol/wasm-run-v1.md#observed-instructions)).
+
+## Rules
 
 **Permission.** The default is `read-only`. The kit never asks for more than you
-gave it: each thing it could not read is a `NOT READ:` line with the reason, and
-the exit status is then 3. `recipe` needs `full`, because it reads code. Full
-access prints or writes captured content, so an agent that runs it sends that content to
-its model provider.
+gave it. `trace` is whole at every level; `handlers` has no code and `program` no
+operands below `full`. Full access prints or writes captured content, so an agent
+that runs it sends that content to its model provider.
 
 **Scope.** A session with requests to any machine but this one is refused until
 each host is named with `--authorized HOST`. That is your statement that you may
@@ -60,15 +140,16 @@ read it. It is not authorization by itself. `inputs` also checks the open page's
 address: before it runs anything there, and again after the reload. A page that moved
 to a host you did not name is left alone.
 
-**Lists.** `scan` reads up to 2,000 requests of each method and prints 8 rows a list. When it
-leaves something out it says how much; `--requests N` and `--rows N` give more. It
-also says when the recording is still being indexed, which is not the same as none.
+**Output.** Each verb prints a short answer and names the file with the whole one,
+under `build/vmre` unless you pass `--out`. When a list is cut it says by how
+much: `--rows`, `--characters`, `--steps` and `--requests` give more.
 
 **Limits.** `recipe` knows one shape: a `br_table` on one byte, at a counter kept
 in the function's frame. It assumes that the program's length is the field after
 its address, and says so. `--opcodes` takes a header of
 `DEF(name, size, pops, pushes, format)` lines, as QuickJS has; the kit ships none.
-To look at the page itself use `get_browser_snapshot` and `get_browser_screenshot`
-on the connection that started the session.
+A handler's word is yours to find: the kit shows its code and never guesses what
+it is for. To look at the page itself use `get_browser_snapshot` and
+`get_browser_screenshot` on the connection that started the session.
 
-It needs Python 3.9 or newer. `make agent-swarm-check` runs the kit on owned modules.
+It needs Python 3.9 or newer. `make agent-swarm-check` runs the kit on owned machines.

@@ -193,5 +193,26 @@ extension OriginTraceRenderedUITests {
     // The tools float over the canvas by design; the probe covers them alone.
     try await lightScreenshot(ui, "flow-graph-fit", name, scope: "#flow-graph-host .flow-graph-tools")
     try await assertInert(ui, "\(name) flow graph")
+    // The key opens inside the pane from its first line with the keyboard on
+    // it, End reaches its last line, and Escape closes it.
+    let legend = "document.querySelector('#flow-graph-host .flow-graph-legend')"
+    try await ui.click("#flow-graph-host .flow-graph-key-toggle")
+    try await ui.settle()
+    let key = try await ui.json("""
+      (() => { const legend = \(legend), box = legend.getBoundingClientRect(), pane = document.querySelector('#flow-graph-host').getBoundingClientRect();
+        const first = legend.querySelector('h4').getBoundingClientRect(), hit = document.elementFromPoint(first.left + 4, first.top + first.height / 2);
+        return {inside: box.top >= pane.top - 0.5 && box.bottom <= pane.bottom + 0.5 && box.left >= pane.left - 0.5 && box.right <= pane.right + 0.5,
+          first: legend.contains(hit), focused: document.activeElement === legend, cut: legend.scrollWidth > legend.clientWidth + 0.5,
+          box: [box.top, box.bottom], pane: [pane.top, pane.bottom]}; })()
+      """)
+    XCTAssertEqual(key["inside"] as? Bool, true, "\(name): the key leaves the Graph pane: \(key)")
+    XCTAssertEqual(key["first"] as? Bool, true, "\(name): the key's first heading is covered: \(key)")
+    XCTAssertEqual(key["focused"] as? Bool, true, "\(name): the key did not take the keyboard: \(key)")
+    XCTAssertEqual(key["cut"] as? Bool, false, "\(name): the key is cut at its side: \(key)")
+    try await ui.screenshot("flow-graph-key-\(name)")
+    try await ui.key(119, "\u{F72B}", modifiers: [.function])
+    try await ui.waitUntil("\(legend).scrollTop + \(legend).clientHeight >= \(legend).scrollHeight - 1", "\(name): End did not reach the key's last line")
+    try await ui.key(53, "\u{1B}")
+    try await ui.waitUntil("(() => { const toggle = document.querySelector('#flow-graph-host .flow-graph-key-toggle'); return toggle.getAttribute('aria-expanded') === 'false' && document.activeElement === toggle; })()", "\(name): Escape did not close the key and return to its button")
   }
 }

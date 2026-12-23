@@ -16,6 +16,7 @@
 #![allow(dead_code)]
 
 pub mod build;
+pub mod chunk_check;
 pub mod code_cache;
 pub mod cursor;
 pub mod dispatch;
@@ -27,9 +28,12 @@ pub mod js_code;
 pub mod query;
 pub mod reader;
 pub mod registry;
+pub mod script_text;
 pub mod service;
 pub mod source;
+pub mod source_read;
 pub mod stats;
+pub mod steps;
 pub mod verify;
 pub mod walk;
 mod walk_call;

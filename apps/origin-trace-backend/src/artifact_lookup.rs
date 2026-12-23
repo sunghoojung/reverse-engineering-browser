@@ -25,14 +25,18 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod responses;
+pub use responses::response_sources;
+
 pub const SUFFIX: &str = ".lookup-v1";
 /// The second layout adds the summary's counts and manifest order, the
 /// third JavaScript artifacts by digest and URL, the fourth Wasm modules.
 /// The fifth folds records of any URL length, which the fourth recorded as
 /// damage past 8 KiB, the sixth adds the flow graph's content by SHA-256, and
 /// the seventh the retained response bodies, which the compiled script join
-/// reads.
-const FORMAT: &str = "reb-artifact-lookup-v1/7";
+/// reads, and the eighth the scripts and modules by the response that created
+/// them, which the HAR export reads.
+const FORMAT: &str = "reb-artifact-lookup-v1/8";
 const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS artifacts(id INTEGER PRIMARY KEY, start INTEGER NOT NULL, end INTEGER NOT NULL, parent INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS artifacts_parent ON artifacts(parent) WHERE parent != 0;
@@ -47,7 +51,11 @@ const SCHEMA: &str = "
     -- artifacts, 2 scripts and modules), as the flow graph reads them.
     CREATE TABLE IF NOT EXISTS digests(session INTEGER NOT NULL, content INTEGER NOT NULL,
         sha256 BLOB NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL,
-        PRIMARY KEY(session, content, sha256)) WITHOUT ROWID;";
+        PRIMARY KEY(session, content, sha256)) WITHOUT ROWID;
+    -- Scripts and modules a network response created, by its response_started.
+    CREATE TABLE IF NOT EXISTS responses(session INTEGER NOT NULL, creator INTEGER NOT NULL,
+        start INTEGER NOT NULL, end INTEGER NOT NULL,
+        PRIMARY KEY(session, creator, start)) WITHOUT ROWID;";
 /// A manifest line, its newline included, as the receiver writes it: one
 /// with a URL as long as Chromium carries, 2 MiB, fits.
 pub const RECORD_BYTES: usize = crate::artifact_query::MANIFEST_RECORD_BYTES;
@@ -196,6 +204,7 @@ impl ArtifactIndex {
                     return damage(tx, "The artifact manifest contains a duplicate artifact ID");
                 }
                 digest(tx, &value, start, end)?;
+                responses::fold(tx, &value, start, end)?;
                 count(tx, &value)
             })?;
             if position.indexed_to == before || Instant::now() >= deadline {

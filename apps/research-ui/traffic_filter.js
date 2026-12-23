@@ -116,6 +116,13 @@ function trafficTokenMatches(token, request) {
   return request.mimeType === token.value;
 }
 
+// The search text's exclusions and tokens, without its plain words.
+const trafficHaystack = request => `${request.method} ${request.path} ${request.status}`.toLowerCase();
+function trafficFilterAdmits(filter, request) {
+  const haystack = trafficHaystack(request);
+  return filter.exclude.every(text => !haystack.includes(text)) && filter.tokens.every(token => trafficTokenMatches(token, request) !== token.negated);
+}
+
 function trafficTimeline(requests) {
   let first = null, last = null;
   const timed = requests.filter(request => typeof request.firstTimestamp === 'bigint' && typeof request.lastTimestamp === 'bigint');
@@ -140,9 +147,7 @@ function trafficApplyFilter(scoped, textMatches, filter, {flags = {}, range = nu
   let hiddenInternal = 0, transferred = 0, resources = 0;
   for (const request of scoped) {
     if ((flags.failed && !trafficRequestFailed(request)) || (thirdParty && !thirdParty.has(request.id))) continue;
-    const haystack = `${request.method} ${request.path} ${request.status}`.toLowerCase();
-    const found = textMatches.has(request.id) && filter.exclude.every(text => !haystack.includes(text)) &&
-      filter.tokens.every(token => trafficTokenMatches(token, request) !== token.negated);
+    const found = textMatches.has(request.id) && trafficFilterAdmits(filter, request);
     if (found === Boolean(flags.invert && filter.active)) continue;
     const inRange = !range || (request.firstTimestamp <= range.to && request.lastTimestamp >= range.from);
     if (flags.hideInternal && trafficBrowserInternal(request)) {

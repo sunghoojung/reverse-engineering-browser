@@ -87,7 +87,11 @@
       const sameName = (left, right) => Boolean(left && right) && RebEvidenceNames.keyOf(left) === RebEvidenceNames.keyOf(right);
       // Return focus to the control that started the rename while it remains in
       // the document, otherwise to the surface's Rename button.
-      const nameRestore = (invoker, fallback) => () => (invoker?.isConnected && invoker !== document.body && !invoker.disabled ? invoker : null) ?? document.querySelector(fallback);
+      const nameRestore = (invoker, fallback) => () => {
+        const target = (invoker?.isConnected && invoker !== document.body && !invoker.disabled ? invoker : null) ?? document.querySelector(fallback);
+        // An item of a menu that has closed cannot take focus; the menu's own button can.
+        return target?.closest?.('details:not([open])')?.querySelector('summary') ?? target;
+      };
 
       function renderEvidenceNames() {
         renderRequests();

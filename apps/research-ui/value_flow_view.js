@@ -37,8 +37,8 @@
   panel.innerHTML = `<div class="value-flow-head">
       <strong class="value-flow-title">Trace value</strong>
       <span id="value-flow-target" class="value-flow-target">Select an instruction row</span>
-      <label class="value-flow-field"><span class="value-flow-field-name">Operand</span> <select id="value-flow-operand" aria-label="Operand to trace"><option value="">Whole instruction</option></select></label>
-      <label class="value-flow-field"><span class="value-flow-field-name">Direction</span> <select id="value-flow-direction" aria-label="Trace direction"><option value="both">Both</option><option value="backward">Backward</option><option value="forward">Forward</option></select></label>
+      <label class="value-flow-field" title="Operand to trace"><span class="value-flow-field-name">Operand</span> <select id="value-flow-operand" aria-label="Operand to trace"><option value="">Whole instruction</option></select></label>
+      <label class="value-flow-field" title="Trace direction: where the value comes from, where it goes, or both"><span class="value-flow-field-name">Direction</span> <select id="value-flow-direction" aria-label="Trace direction"><option value="both">Both</option><option value="backward">Backward</option><option value="forward">Forward</option></select></label>
       <label class="value-flow-check" title="Follow control edges backward: the decisions behind each join"><input id="value-flow-control" type="checkbox"> <span>Decisions</span></label>
       <label class="value-flow-check" title="Enter the functions calls name"><input id="value-flow-calls" type="checkbox" checked> <span>Calls</span></label>
       <button id="value-flow-run" class="source-tool" type="button" disabled>Trace value</button>
@@ -58,13 +58,15 @@
   let readers = new Set();
   const hex = value => `0x${Number(value).toString(16)}`;
   const node = (tag, className, text) => {const element = document.createElement(tag); if (className) element.className = className; if (text !== undefined) element.textContent = String(text); return element;};
+  const counted = (count, noun) => `${count} ${noun}${count === 1 ? '' : 's'}`;
   const clip = text => {const value = String(text ?? ''); return value.length > MAX_TEXT ? `${value.slice(0, MAX_TEXT)}…` : value;};
   const currentSource = () => typeof selectedSource === 'function' ? selectedSource() : null;
   // The Inspect page mounted in Sources; its row(line) reads one row.
   const inspectRows = () => (typeof state !== 'undefined' && state.sourceWasm) ? state.sourceEditorView?.view?.wasm ?? null : null;
   const keyOf = source => source ? `${source.artifact_id}:${source.sha256 ?? ''}` : null;
   const editor = split.closest('.sources-editor');
-  const graphOpen = () => Boolean(editor?.hasAttribute?.('data-graph'));
+  // Graph and Readable put their own view above the listing.
+  const paneTaken = () => Boolean(editor?.hasAttribute?.('data-graph') || editor?.hasAttribute?.('data-readable'));
   // Backend offsets in omissions are written as hex; older messages said
   // "byte 123" and read as hex here too, as the listing shows them.
   const hexed = text => String(text).replace(/\bbyte (\d+)\b/g, (_, digits) => `byte ${hex(digits)}`);
@@ -150,11 +152,12 @@
     elements.operand.value = [...elements.operand.options].some(option => option.value === keep) ? keep : '';
   }
 
-  // Follows the page: hides off Inspect and while the block graph is open
-  // (the graph owns that pane), and a different module drops the trace.
+  // Follows the page: hides off Inspect and while the block graph or the
+  // readable view is open (it owns that pane), and a different module drops
+  // the trace.
   function sync() {
     const traceable = available();
-    const show = traceable && !graphOpen();
+    const show = traceable && !paneTaken();
     if (panel.hidden === show) panel.hidden = !show;
     const key = traceable ? keyOf(currentSource()) : null;
     if (key !== sourceKey) {
@@ -484,7 +487,7 @@
       }
       case 'section': {
         const {section} = row;
-        const label = `${section.label} · ${section.count} ${section.side === 'backward' ? 'sources' : 'sinks'}`;
+        const label = `${section.label} · ${counted(section.count, section.side === 'backward' ? 'source' : 'sink')}`;
         entry.classList.add('is-section');
         entry.setAttribute('aria-expanded', String(section.expanded));
         entry.append(toggle(label, section.expanded, () => { section.expanded = !section.expanded; render(); }, 'value-flow-section'));
@@ -540,7 +543,7 @@
         const {callers} = trace;
         entry.classList.add('is-section');
         entry.setAttribute('aria-expanded', String(callers.expanded));
-        entry.append(toggle(`Callers · ${callers.count} direct call sites of function ${functionIndex}${callers.indirect ? ' · also reachable indirectly' : ''}`, callers.expanded, () => {
+        entry.append(toggle(`Callers · ${counted(callers.count, 'direct call site')} of function ${functionIndex}${callers.indirect ? ' · also reachable indirectly' : ''}`, callers.expanded, () => {
           callers.expanded = !callers.expanded;
           render();
         }, 'value-flow-section'));
@@ -656,13 +659,13 @@
     elements.clear.hidden = false;
     delete panel.dataset.empty;
     const flow = trace.document;
-    const counts = `${flow.node_count} nodes · ${flow.source_count} sources · ${flow.sink_count} sinks · ${flow.join_count} joins · ${flow.functions.length} ${flow.functions.length === 1 ? 'function' : 'functions'}`;
+    const counts = [[flow.node_count, 'node'], [flow.source_count, 'source'], [flow.sink_count, 'sink'], [flow.join_count, 'join'], [flow.functions.length, 'function']].map(([count, noun]) => counted(count, noun)).join(' · ');
     const partial = flow.status === 'partial' ? ' · partial' : '';
     setStatus(`${hex(trace.target.offset)} in function ${flow.function_index} · ${counts}${partial}. Declared static flow, not observed.`, flow.status);
     const omissions = flow.omissions ?? [];
     elements.omissions.hidden = omissions.length === 0;
     if (omissions.length) {
-      elements.omissions.querySelector('summary').textContent = `${omissions.length} ${omissions.length === 1 ? 'omission' : 'omissions'}: what the slice could not follow`;
+      elements.omissions.querySelector('summary').textContent = `${counted(omissions.length, 'omission')}: what the slice could not follow`;
       elements.omissions.querySelector('ul').replaceChildren(...omissions.map(text => node('li', '', hexed(text))));
     }
     // Marks for every node read so far, by role; the seed wins its row.
@@ -733,7 +736,7 @@
   const schedule = () => { if (!pending) pending = requestAnimationFrame(() => { pending = 0; sync(); }); };
   if (typeof MutationObserver === 'function') {
     new MutationObserver(schedule).observe(code, {childList: true});
-    if (editor) new MutationObserver(schedule).observe(editor, {attributes: true, attributeFilter: ['data-graph']});
+    if (editor) new MutationObserver(schedule).observe(editor, {attributes: true, attributeFilter: ['data-graph', 'data-readable']});
   }
   document.querySelector('#source-wasm')?.addEventListener('click', () => setTimeout(schedule, 0));
   sync();

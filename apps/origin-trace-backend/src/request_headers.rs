@@ -10,6 +10,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::error::Code;
 use crate::evidence;
 
 mod lifecycle;
@@ -377,6 +378,9 @@ fn describe(
             }
         }
         Ok(_) => value["artifact"] = json!("mismatch"),
+        Err(error) if error.reason.code == Code::ArtifactIntegrity => {
+            value["artifact"] = json!("mismatch");
+        }
         Err(_) => value["artifact"] = json!("unreadable"),
     }
     value

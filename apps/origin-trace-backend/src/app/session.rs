@@ -7,6 +7,7 @@ use crate::{
     capture::{self, StopRefusal},
     config::CaptureMode,
     error::{Code, Error, Result},
+    session_completeness::files::Stores,
     session_context, session_summary,
 };
 use axum::{http::HeaderMap, response::Response};
@@ -99,7 +100,6 @@ impl App {
             .await?;
         let indexes = self.indexes.clone();
         let artifacts = self.options.artifacts.clone();
-        let store = self.options.store.clone();
         let instance = self.instance_id.clone();
         let left_out = self.options.session_js_dispatch_left_out;
         let workers = self.options.session_js_dispatch_workers;
@@ -113,7 +113,6 @@ impl App {
                     &artifacts,
                     &session_summary::CaptureState {
                         instance_id: &instance,
-                        store: &store,
                         capture_mode: state.0,
                         broker_connected: state.1,
                         capture_stopped: state.2,
@@ -151,10 +150,22 @@ impl App {
         };
         let broker_connected = self.capture_view().state.broker_running();
         let indexes = self.indexes.clone();
-        let (store, artifacts) = (self.options.store.clone(), self.options.artifacts.clone());
+        let options = &self.options;
+        let (events, trace, signals, artifacts) = (
+            options.store.clone(),
+            options.trace_store.clone(),
+            options.signal_store.clone(),
+            options.artifacts.clone(),
+        );
         let verdict = self
             .blocking(move || {
-                let files = session_summary::completeness_files(&store, &artifacts, verify);
+                let stores = Stores {
+                    events: &events,
+                    trace: &trace,
+                    signals: &signals,
+                    artifacts: &artifacts,
+                };
+                let files = session_summary::completeness_files(&stores, verify);
                 let mut indexes = indexes
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());

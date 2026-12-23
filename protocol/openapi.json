@@ -165,7 +165,8 @@
         "get_wasm_runs",
         "get_wasm_run_memory",
         "export_requests_har",
-        "get_browser_screenshot"
+        "get_browser_screenshot",
+        "get_recording_function_source"
       ],
       "description": "Operations whose purpose is captured content (source, bytecode, disassembly and request and response bodies) are listed only with --allow-content. With it, get_source_format also lays out request and response bodies, and no result has content fields omitted below the inline limit. Larger documents still return a structural summary, so content is read in pages: get_artifact_text, get_source_format with start_line and line_count, inspect_wasm with row_offset or byte_offset and row_limit, get_wasm_pseudocode with line_offset and line_limit, and get_wasm_run_memory with start and length. Binary responses are still refused. An analyst_action run_local_analyst_script that names a selected_artifact reads that stored artifact whole, so without --allow-content it is refused before any request."
     },
@@ -473,7 +474,7 @@
       "get": {
         "operationId": "get_session_completeness",
         "summary": "Say whether the stored session holds everything its capture produced",
-        "description": "Decides once, from the files on disk, whether this session is complete (every record that could prove it is present and agrees), complete_with_named_exclusions (everything that was captured is here and the captures switched off are named), unproven (nothing is proven lost, but a record needed to show completeness is missing or disagrees) or incomplete (evidence is proven lost). Each cause names its certainty (loss: evidence proven absent; unproven: a record needed to show completeness is missing, so nothing can be claimed; exclusion: left out on purpose), a count, the process or stream, and the evidence it touches. It reads the broker's and the artifact receiver's stop records (a killed service leaves the running record it started with), the launcher's capture configuration, the clear journal, a lock probe for a writer still running, the store's size against what the broker wrote, a torn last record, and the browser's capture_stream_end records. Every end record of a stream is checked, not only the last: the ledger issued = stored + queue_drops + burned + refused + unpublished + excluded must close exactly for each span, so it sees loss at the start or end of a stream, which the sequence gaps in get_session_summary cannot, and a sum that is too high is as suspect as one that is too low. Numbers the browser left out by a session rule (excluded_events) are a named exclusion when the session holds an exclusion record for that process and unproven when it does not. Overlapping or missing spans and stored events outside every span are causes, and so is a stream whose last span says it was reconfigured and went on with no later record that closes it, or an end record that did not take the number after its last one. The receiver's stop record is checked against the store: the manifest's length and entries against what the receiver accepted, and every blob the manifest names must be there with the size it names (a short or missing manifest or a missing blob is a loss, an unreadable or damaged manifest is unproven). The blobs' contents are read back only on request: verify=contents hashes every blob and compares it with its name and the manifest's digest, and until that has been done an answer that would read complete or complete_with_named_exclusions carries the qualifier \"stored files present, contents not checked\". A read that runs out of time reports how far it got and the next request carries on from there. The broker's records read must equal the records it accepted, refused, rejected or expired, and its stop record must be for the session the store holds. A burned number cannot be told from a lost event, so any burned number (the one each request body burns in browsers through v0.6.0) leaves the session unproven (burned_numbers_unverified). A stop record that lacks a group or field, or a broker that stopped before it had drained the browser's connection to its end, is never complete, nor is a session with a capture limit: sample counts, function or module lists and the time limit are named exclusions. A stream the browser never reported the end of is unproven (browser_end_missing), never complete, unless capture was stopped on purpose while the browser kept running (stop capture, or the session's deadline) and the stream starts at sequence number 1 with no hole: that is a named exclusion (browser_running_at_stop, and streams_open_at_stop with the highest number it is whole up to), while a stream with a hole or a later start stays unproven. A capture the browser was asked for but does not report supporting is a named exclusion when it says it lacks it (captures_unsupported) and unproven when the configuration does not confirm it (capture_support_unconfirmed). A session recorded before these records existed is unproven with causes that say so, not an error. Events must agree with the stores: every artifact id an event names must be in the manifest or be explained (artifact_ids_unaccounted), the store's lines must equal the broker's count of lines it wrote (store_lines_missing), a record identity that appears twice is never complete (duplicate_event_identity), and while the event index is behind nothing computed from the events is reported (index_behind). A capture configuration is read whole: a missing or mistyped key is configuration_unreadable, never an empty list of limits. A session whose configuration says complete_recording is judged by its recording as well, from the verification report the launcher stores beside the recording folder (recording-verification.json, written by reb-recording-verify): a report that says the recording is complete adds no cause, only a qualifier (the verifier does not run the decoder); a report that says it is not complete, a recording that holds no stream, or a recording gap event of the browser (recording_rings_unavailable, recording_ring_limit_reached, recording_process_without_probe) is one loss, recording_incomplete, that lists the report's reasons and counts and the events together; a report that is missing (recording_report_missing), unreadable (recording_report_unreadable), of another session (recording_of_another_session) or not the report of the recording on disk (recording_report_stale) leaves the session unproven; while the session or its recorder runs the recording is not judged yet (recording_not_judged_yet), never a loss; the browser's own pages, which get no ring, are a named exclusion (recording_renderers_excluded); and a recording folder or report beside a configuration that says there was none is configuration_contradicts_store. Counts, identifiers and reasons only: no payloads. Next: get_session_summary for the counts behind a cause, get_events with type capture_stream_end for the browser's own records.",
+        "description": "Decides once, from the files on disk, whether this session is complete (every record that could prove it is present and agrees), complete_with_named_exclusions (everything that was captured is here and the captures switched off are named), unproven (nothing is proven lost, but a record needed to show completeness is missing or disagrees) or incomplete (evidence is proven lost). Each cause names its certainty (loss: evidence proven absent; unproven: a record needed to show completeness is missing, so nothing can be claimed; exclusion: left out on purpose), a count, the process or stream, and the evidence it touches. It reads the broker's and the artifact receiver's stop records (a killed service leaves the running record it started with), the launcher's capture configuration, the clear journal, a lock probe for a writer still running, the store's size against what the broker wrote, a torn last record, and the browser's capture_stream_end records. Every end record of a stream is checked, not only the last: the ledger issued = stored + queue_drops + burned + refused + unpublished + excluded must close exactly for each span, so it sees loss at the start or end of a stream, which the sequence gaps in get_session_summary cannot, and a sum that is too high is as suspect as one that is too low. Numbers the browser left out by a session rule (excluded_events) are a named exclusion when the session holds an exclusion record for that process and unproven when it does not. Overlapping or missing spans and stored events outside every span are causes, and so is a stream whose last span says it was reconfigured and went on with no later record that closes it, or an end record that did not take the number after its last one. The receiver's stop record is checked against the store: the manifest's length and entries against what the receiver accepted, and every blob the manifest names must be there with the size it names (a short or missing manifest or a missing blob is a loss, an unreadable or damaged manifest is unproven, and so is one with a line no reader takes for an artifact record or an artifact id listed twice, since no artifact can then be read by its id). The blobs' contents are read back only on request: verify=contents hashes every blob and compares it with its name and the manifest's digest, and every chunk file of a recording with the recording manifest's, and until that has been done an answer that would read complete or complete_with_named_exclusions carries the qualifier \"stored files present, contents not checked\". A read that runs out of time reports how far it got and the next request carries on from there. The broker's records read must equal the records it accepted, refused, rejected or expired, and its stop record must be for the session the store holds. A burned number cannot be told from a lost event, so any burned number (the one each request body burns in browsers through v0.6.0) leaves the session unproven (burned_numbers_unverified). A stop record that lacks a group or field, or a broker that stopped before it had drained the browser's connection to its end, is never complete, nor is a session with a capture limit: sample counts, function or module lists and the time limit are named exclusions. A stream the browser never reported the end of is unproven (browser_end_missing), never complete, unless capture was stopped on purpose while the browser kept running (stop capture, or the session's deadline) and the stream starts at sequence number 1 with no hole: that is a named exclusion (browser_running_at_stop, and streams_open_at_stop with the highest number it is whole up to), while a stream with a hole or a later start stays unproven. A capture the browser was asked for but does not report supporting is a named exclusion when it says it lacks it (captures_unsupported) and unproven when the configuration does not confirm it (capture_support_unconfirmed). A session recorded before these records existed is unproven with causes that say so, not an error. Events must agree with the stores: every artifact id an event names must be in the manifest or be explained (artifact_ids_unaccounted), the store's lines must equal the broker's count of lines it wrote (store_lines_missing), a record identity that appears twice is never complete (duplicate_event_identity), and while the event index is behind nothing computed from the events is reported (index_behind). A capture configuration is read whole: a missing or mistyped key is configuration_unreadable, never an empty list of limits. A session whose configuration says complete_recording is judged by its recording as well, from the verification report the launcher stores beside the recording folder (recording-verification.json, written by reb-recording-verify): a report that says the recording is complete adds no cause, only a qualifier (the verifier does not run the decoder); a report that says it is not complete, a recording that holds no stream, or a recording gap event of the browser (recording_rings_unavailable, recording_ring_limit_reached, recording_process_without_probe) is one loss, recording_incomplete, that lists the report's reasons and counts and the events together; a report that is missing (recording_report_missing), unreadable (recording_report_unreadable), of another session (recording_of_another_session) or not the report of the recording on disk (recording_report_stale) leaves the session unproven; while the session or its recorder runs the recording is not judged yet (recording_not_judged_yet), never a loss; the browser's own pages, which get no ring, are a named exclusion (recording_renderers_excluded); the report says what the recording was when the session ended, so the files are compared with the recording manifest in every answer, and one that is gone (recording_files_missing) or is not what the manifest lists (recording_files_damaged) is a loss named by its path, whatever the report says; and a recording folder or report beside a configuration that says there was none is configuration_contradicts_store. An event store that is gone while the broker's stop record says it was written is a loss (store_missing). origin-trace.jsonl and request-signals.jsonl hold no evidence of their own, so one that is gone or not what the broker wrote (derived_store_missing, derived_store_damaged) leaves the session unproven: without it traces and signal profiles read as if there were none. A named gap says in unit what its count counts: records, or for Wasm sampling the windows. Counts, identifiers and reasons only: no payloads. Next: get_session_summary for the counts behind a cause, get_events with type capture_stream_end for the browser's own records.",
         "tags": [
           "health"
         ],
@@ -483,7 +484,7 @@
             "name": "verify",
             "in": "query",
             "required": false,
-            "description": "contents reads every stored blob back and checks its SHA-256 against its name and the manifest, within about eight seconds. A store too large for that reports how far it got (receiver.artifact_store.contents) and the next request carries on; a blob already proven is not read twice while its size, modification time and inode are unchanged. Omitted, only the manifest and the blobs' sizes are checked.",
+            "description": "contents reads every stored blob back and checks its SHA-256 against its name and the manifest, and every chunk file of a recording against the recording manifest, within about eight seconds. A store too large for that reports how far it got (receiver.artifact_store.contents, recording.files.read_back) and the next request carries on; a file already proven is not read twice while its size, modification time and inode are unchanged. Omitted, only the manifests, the files' sizes and the chunk files that changed after the recording was verified are checked.",
             "schema": {
               "type": "string",
               "enum": [
@@ -601,7 +602,7 @@
       "post": {
         "operationId": "session_action",
         "summary": "Open a URL in, send input to, reset Wasm sample budgets, or end this live capture session",
-        "description": "Drives the live session this backend belongs to. open_url opens a page in a new tab of the session's capture browser while its capture broker runs, and reports capture_observed. list_inputs, click, type, press and scroll send trusted macOS input to the capture browser's page, including cross-origin frames; they need Accessibility for the app that started the session. reset_wasm_sample_budgets closes the current one-second Wasm sample window of both streams at once, without closing the browser or starting a new capture configuration; sample indexes keep counting. The browser notices the reset file on its writer wake, about 250ms later. end closes the capture browser and stops the session; it stays available after capture expires; stop any Console connection first so armed document-start scripts are cleared and confirmed. Take a wait_for_events cursor before open_url or input, then wait. For refs, screenshots, tabs, navigation and waiting, use get_browser_snapshot, get_browser_screenshot, get_browser_tabs and browser_action; these input actions keep working. To run JavaScript in the page or one of its frames, use get_native_console and native_console_action. Through MCP it is listed only with --allow-session-start and acts only on a session started by that connection with start_live_session.",
+        "description": "Drives the live session this backend belongs to. open_url opens a page in a new tab of the session's capture browser while its capture broker runs, and reports capture_observed. list_inputs, click, type, press and scroll send trusted macOS input to the capture browser's page, including cross-origin frames; they need Accessibility for the app that started the session, and each says in confirmed whether its effect was seen. reset_wasm_sample_budgets closes the current one-second Wasm sample window of both streams at once, without closing the browser or starting a new capture configuration; sample indexes keep counting. The browser notices the reset file on its writer wake, about 250ms later. end closes the capture browser and stops the session; it stays available after capture expires; stop any Console connection first so armed document-start scripts are cleared and confirmed. Take a wait_for_events cursor before open_url or input, then wait. For refs, screenshots, tabs, navigation and waiting, use get_browser_snapshot, get_browser_screenshot, get_browser_tabs and browser_action; these input actions keep working. To run JavaScript in the page or one of its frames, use get_native_console and native_console_action. Through MCP it is listed only with --allow-session-start and acts only on a session started by that connection with start_live_session.",
         "tags": [
           "capture"
         ],
@@ -668,7 +669,7 @@
             }
           },
           "409": {
-            "description": "Not a live capture, capture not recording, capture browser not running or not frontmost, no matching control, Accessibility not granted, or launcher gone. Nothing was changed, except that a relay stopped at its deadline (command_outcome_unknown) may still have opened the page.",
+            "description": "Not a live capture, capture not recording, capture browser not running or not frontmost, no matching control, a dialog of the page that waits for an answer (dialog_open), Accessibility not granted, or launcher gone. Nothing was changed, except that a relay stopped at its deadline (command_outcome_unknown) may still have opened the page.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2785,6 +2786,15 @@
             }
           },
           {
+            "name": "sequence_number",
+            "in": "query",
+            "required": false,
+            "description": "Keep events whose sequence_number is this value. With session_id and process_id it names one record; a gap marker repeats the number of the record before it.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
             "name": "since_ns",
             "in": "query",
             "required": false,
@@ -3547,11 +3557,24 @@
       "get": {
         "operationId": "list_recording_streams",
         "summary": "List the recording streams of the session with their verdicts",
-        "description": "Every stream of the session's recording with the manifest's state and the verdict of the contract's five conditions of a whole stream, each with its state and the first failing place by word and bit, and `recording`, the verdict of the recording as a whole (complete only when the manifest is readable, closed and lists no incomplete reason, no stream folder is unlisted, there is at least one stream and every stream is whole: the same answer as reb-recording-verify). A light stream (records inputs_only) holds the outside inputs and no step: with every input held it is inputs_complete and never whole, and a recording with one is inputs_complete at best, never complete. A stream whose index is older than its stream, or was built from another stream, is rebuilt and never answers whole from the old index. Coverage says whether JavaScript, Wasm and outside inputs are covered; whole needs the first two. outside_inputs counts the outside input records, crossings left open and values the recording could have kept and did not, and carries no value. inputs is the verdict of the outside inputs, apart from whole (the control flow): all inputs are held when the coverage has bit 2, no cell names a reason, no entity has content of a kind the contract does not describe and no buffer is shared with a second agent; control flow can be whole while inputs are not, and the marks are counted by reason. The recording's inputs is held when every stream holds all its inputs and nothing in the manifest could have lost a record. A session without a recording answers recorded false. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on.",
+        "description": "Every stream of the session's recording with the manifest's state and the verdict of the contract's five conditions of a whole stream, each with its state and the first failing place by word and bit, and `recording`, the verdict of the recording as a whole (complete only when the manifest is readable, closed and lists no incomplete reason, no stream folder is unlisted, there is at least one stream and every stream is whole: the same answer as reb-recording-verify). A light stream (records inputs_only) holds the outside inputs and no step: with every input held it is inputs_complete and never whole, and a recording with one is inputs_complete at best, never complete. A stream whose index is older than its stream, or was built from another stream, is rebuilt and never answers whole from the old index. Every answer looks at the size and times of the stream's files, and a file that changed is hashed again before its stream is whole: until then condition 2 is pending. Coverage says whether JavaScript, Wasm and outside inputs are covered; whole needs the first two. outside_inputs counts the outside input records, crossings left open and values the recording could have kept and did not, and carries no value. inputs is the verdict of the outside inputs, apart from whole (the control flow): all inputs are held when the coverage has bit 2, no cell names a reason, no entity has content of a kind the contract does not describe and no buffer is shared with a second agent; control flow can be whole while inputs are not, and the marks are counted by reason. The recording's inputs is held when every stream holds all its inputs and nothing in the manifest could have lost a record. A session without a recording answers recorded false. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Without wait_ms nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. index says how far the index is over all streams; a verdict that is pending on the decoder names the words it has read. Pass wait_ms (30000 is a good value) to wait for it. recording.verdict_rests_on names the checks behind the verdict.",
         "tags": [
           "recording"
         ],
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "wait_ms",
+            "in": "query",
+            "required": false,
+            "description": "Milliseconds to wait, 0..60000, for the index to cover every word the stream holds, before answering. Default 0 answers from what is indexed. index.wait says whether it got there. At most eight waiting reads run at once, the event waits included.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000,
+              "default": 0
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "The streams and their verdicts.",
@@ -3604,7 +3627,7 @@
             }
           },
           "503": {
-            "description": "The evidence reader is unavailable.",
+            "description": "Too many waiting reads; retry.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3638,14 +3661,15 @@
         },
         "x-reb-execution-schema": {
           "$ref": "#/components/schemas/RebExecutionMetadata"
-        }
+        },
+        "x-reb-wait-parameter": "wait_ms"
       }
     },
     "/api/recording/functions": {
       "get": {
         "operationId": "get_recording_functions",
         "summary": "List the functions a recording stream ran, or summarize one",
-        "description": "Without function, the functions the stream ran in key order (JavaScript first) with how many times each was entered and how many steps it ran, paged by next_cursor, filtered by kind and id. With kind wasm, id (the module) and function, or kind js and id, one function's summary: times entered, steps, every branch site with how many times each outcome was taken (a loop's back edge count is its iterations), and its callers and callees with counts, null for the host or the top of the stack. The counts cover the stream up to index.indexed_words. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. A JavaScript function read here also says where its script's text is stored, as text_location: the blob number and SHA-256 of the whole source and of the name or URL, never the text; a script with flag 8 (V8 had no source) says missing true, and its stream is not whole in its JavaScript. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409.",
+        "description": "Without function, the functions the stream ran in key order (JavaScript first) with how many times each was entered and how many steps it ran, paged by next_cursor, filtered by kind and id. With kind wasm, id (the module) and function, or kind js and id, one function's summary: times entered, steps, every branch site with how many times each outcome was taken (a loop's back edge count is its iterations, and outcome none is a switch that had no case for its value; a return is no branch), and its callers and callees with counts, null for the host or the top of the stack. The counts cover the stream up to index.indexed_words. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. A JavaScript function read here also says where its script's text is stored, as text_location: the blob number and SHA-256 of the whole source and of the name or URL, never the text, and where the function stands in it, as source_range, with the name the source gives it; a script with flag 8 (V8 had no source) says missing true, and its stream is not whole in its JavaScript. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409.",
         "tags": [
           "recording"
         ],
@@ -3684,7 +3708,7 @@
             "name": "function",
             "in": "query",
             "required": false,
-            "description": "Wasm function index; with kind wasm and id it asks for that function's summary.",
+            "description": "Wasm function index; with kind wasm and id it asks for that function's summary. A JavaScript function has none: 0 is accepted and ignored.",
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
             }
@@ -3820,7 +3844,7 @@
       "get": {
         "operationId": "get_recording_steps",
         "summary": "Read the steps a recording stream executed, from any place",
-        "description": "The execution the stream records, decoded against the stored code: at call detail the calls and returns, at branch detail also each decision with its outcome, at instruction detail every instruction. Each item names its function (module hash and function index, or JavaScript function), the Wasm instance, the module or bytecode offset, the JavaScript source position, and the stack depth. Start anywhere with from_step or from_word and continue with the cursor in next (a step and how many of its items were returned), or read before a place with before_step and before_skip and continue with previous. A place deep in a multi-gigabyte stream opens from the nearest checkpoint after reading at most one stretch. A page the time budget cut short says budget_exhausted and next continues it. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409.",
+        "description": "The execution the stream records, decoded against the stored code: at call detail the calls and returns (kind call, return, unwind, tail_call), at branch detail those and each decision (kind branch) with its outcome, at instruction detail every instruction with its outcome, and no call or return items. An outcome is none when a switch had no case for its value. function_names gives the JavaScript functions of the page the names their source does. Each item names its function (module hash and function index, or JavaScript function), the Wasm instance, the module or bytecode offset, the JavaScript source position, and the stack depth. Start anywhere with from_step or from_word and continue with the cursor in next (a step and how many of its items were returned), or read before a place with before_step and before_skip: every page, forward or backward, says in previous where the one before it ends. A place deep in a multi-gigabyte stream opens from the nearest checkpoint after reading at most one stretch. A page the time budget cut short says budget_exhausted and next continues it. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409.",
         "tags": [
           "recording"
         ],
@@ -3838,7 +3862,7 @@
             "name": "detail",
             "in": "query",
             "required": false,
-            "description": "call, branch or instruction (default call).",
+            "description": "call, branch (calls, returns and decisions) or instruction (default call).",
             "schema": {
               "enum": [
                 "call",
@@ -4002,7 +4026,7 @@
           "notes": "Reads the recording and the index beside it ({session}/recording-index/, private to the user) and writes only that index, which can be rebuilt from the stream. Stored events, artifacts and the recording are never changed, no network request is made and no browser mutation is requested.",
           "sources": [
             {
-              "path": "apps/origin-trace-backend/src/recording_stream/query.rs",
+              "path": "apps/origin-trace-backend/src/recording_stream/steps.rs",
               "symbol": "steps"
             }
           ]
@@ -4202,7 +4226,7 @@
       "get": {
         "operationId": "get_recording_dispatchers",
         "summary": "Rank the places that chose between many handlers, or read what one chose",
-        "description": "Without offset, the places of the program that ran often and went on in many different ways, the likeliest interpreter dispatcher first: a call that entered many functions (form call), or a br_table, a switch or tests that decide on one value together (form branch), each with its handlers and how often each was chosen. A ranking, not a verdict: a tokenizer's switch has the same form as an interpreter's, and so has the switch V8 puts at the start of a generator or async function to resume it. The counts are of one moment of the index; complete says whether they are the whole stream's, and index.error names the first place a damaged stream cannot be read. With kind, id, function (Wasm) and offset from one of them, what that place chose each time, in order, with the stack depth: handler is an identifier of the listed handlers (js:<function number>, wasm:<module>:<function index> or at:<offset> in the dispatcher's own function), or null when the call entered no function the stream records. exhausted says every stretch the function ran in was read; otherwise pass next_cursor back as cursor. While the recording is still being written, a call at its very end whose entry has not arrived is left out, not shown as null: read on from the last step with after_step. A call counts once each time it runs, by the first function it enters, and a tail call is a choice of its own instruction. What a place chooses between is read from what ran so far, so it can change while the index grows: a cursor whose pages were read another way is refused with 409, and the sequence is read again from the start. Two bytecode numbers that run one handler are one handler here, and handlers that each choose the next from a place of their own have no one dispatcher. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409.",
+        "description": "Without offset, the places of the program that ran often and went on in many different ways, the likeliest interpreter dispatcher first: a call that entered many functions (form call), or a br_table, a switch or tests that decide on one value together (form branch), each with its handlers and how often each was chosen. A ranking, not a verdict: a tokenizer's switch has the same form as an interpreter's, and so has the switch V8 puts at the start of a generator or async function to resume it. The counts are of one moment of the index; complete says whether they are the whole stream's, and index.error names the first place a damaged stream cannot be read. With kind, id, function (Wasm) and offset from one of them, what that place chose each time, in order, with the stack depth: handler is an identifier of the listed handlers (js:<function number>, wasm:<module>:<function index> or at:<offset> in the dispatcher's own function), or null when the call entered no function the stream records. exhausted says every stretch the function ran in was read; otherwise pass next_cursor back as cursor. While the recording is still being written, a call at its very end whose entry has not arrived is left out, not shown as null: read on from the last step with after_step. A call counts once each time it runs, by the first function it enters, and a tail call is a choice of its own instruction. What a place chooses between is read from what ran so far, so it can change while the index grows: a cursor whose pages were read another way is refused with 409, and the sequence is read again from the start. Two bytecode numbers that run one handler are one handler here, and handlers that each choose the next from a place of their own have no one dispatcher. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Without wait_ms nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409. Each ranked row carries sequence_call and, for JavaScript, source_call, the arguments of the next calls; a JavaScript function has no function index, and 0 is accepted and ignored. A JavaScript handler has source_range (artifact, byte range, name); get_recording_function_source reads the text. handler_keys says what is known of the key behind each handler: selected_by gives it for a br_table or switch, and for anything else the recording does not prove it. A ranking or a page read from part of a stream says so in incomplete. A sequence says total_choices; format=compact returns it as columns with limit up to 10000.",
         "tags": [
           "recording"
         ],
@@ -4241,7 +4265,7 @@
             "name": "function",
             "in": "query",
             "required": false,
-            "description": "Wasm function index (with offset; required for wasm, not allowed for js).",
+            "description": "Wasm function index (with offset; required for wasm). Leave it out for js; 0 is accepted and ignored.",
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
             }
@@ -4278,7 +4302,7 @@
             "name": "limit",
             "in": "query",
             "required": false,
-            "description": "Ranking: candidates wanted, 1 to 20 (default 5). Sequence: choices wanted, 1 to 1000 (default 100).",
+            "description": "Ranking: candidates wanted, 1 to 20 (default 5). Sequence: choices wanted, 1 to 1000 (default 100), or with format=compact 1 to 10000 (default 1000).",
             "schema": {
               "type": "string",
               "pattern": "^[1-9][0-9]*$"
@@ -4292,6 +4316,30 @@
             "schema": {
               "type": "string",
               "pattern": "^[1-9][0-9]*$"
+            }
+          },
+          {
+            "name": "format",
+            "in": "query",
+            "required": false,
+            "description": "full (default) or compact, with offset: the choices as columns.",
+            "schema": {
+              "enum": [
+                "full",
+                "compact"
+              ]
+            }
+          },
+          {
+            "name": "wait_ms",
+            "in": "query",
+            "required": false,
+            "description": "Milliseconds to wait, 0..60000, for the index to cover every word the stream holds, before answering. Default 0 answers from what is indexed. index.wait says whether it got there. At most eight waiting reads run at once, the event waits included.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000,
+              "default": 0
             }
           }
         ],
@@ -4364,7 +4412,7 @@
             }
           },
           "503": {
-            "description": "The evidence reader is unavailable.",
+            "description": "The evidence reader is unavailable, or too many reads are waiting.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4397,6 +4445,180 @@
             {
               "path": "apps/origin-trace-backend/src/recording_stream/dispatch.rs",
               "symbol": "dispatch_sequence"
+            }
+          ]
+        },
+        "x-reb-execution-schema": {
+          "$ref": "#/components/schemas/RebExecutionMetadata"
+        },
+        "x-reb-wait-parameter": "wait_ms",
+        "x-reb-mcp-page": {
+          "parameters": [
+            "limit"
+          ]
+        }
+      }
+    },
+    "/api/recording/source": {
+      "get": {
+        "operationId": "get_recording_function_source",
+        "summary": "Read the source text of recorded JavaScript functions",
+        "description": "Captured content: the source text of one JavaScript function of a recording stream by its number (id), or, with offset, of every function the dispatcher at that offset of function id chose, ordered by number, the dispatcher itself included (role dispatcher) when some handlers are at: places inside it. Text comes in pages of at most limit bytes as JSON writes them; a function longer than a page goes on in the next one, and next_cursor is null at the end. total_functions counts the functions the request names. Each has the same source_range as get_recording_dispatchers, which stays available below this level. While the index grows a dispatcher can gain handlers with a lower number than the cursor: read again once complete. A Wasm function has no source text (400): read it with get_wasm_pseudocode or inspect_wasm. A light recording is refused with 409. The MCP projection lists this operation only with --allow-content (--permission full), because its result is captured content that goes to the model provider.",
+        "tags": [
+          "recording"
+        ],
+        "parameters": [
+          {
+            "name": "stream",
+            "in": "query",
+            "required": true,
+            "description": "The stream number, as listed by list_recording_streams.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": true,
+            "description": "js.",
+            "schema": {
+              "enum": [
+                "js",
+                "wasm"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "required": true,
+            "description": "The function number.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "The offset of a listed dispatcher of that function: read all its handlers.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "next_cursor of the page before.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9]+\\.[0-9]+$"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Bytes of text, as JSON writes them, 1024 to 98304. Default 65536.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of source text.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingFunctionSource"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing, repeated, unknown or out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session has no recording, the stream or function is not in it, or nothing at that offset chooses between handlers.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The stream is a light recording, which holds no step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The stream cannot be decoded: the message names the first place and the reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The recording or its index could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The evidence reader is unavailable, or too many reads are waiting.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-reb-execution": {
+          "kind": "operation",
+          "effects": [
+            "analysis"
+          ],
+          "state_dependent_effects": [],
+          "uncertainties": [],
+          "prerequisites": [
+            {
+              "id": "local-request",
+              "condition": "Host must name the exact loopback listening port; cross-site Sec-Fetch-Site is rejected; an optional Origin must pass App::trusted."
+            }
+          ],
+          "confirmations": [],
+          "notes": "Reads the recording and the index beside it ({session}/recording-index/, private to the user) and writes only that index, which can be rebuilt from the stream. Stored events, artifacts and the recording are never changed, no network request is made and no browser mutation is requested.",
+          "sources": [
+            {
+              "path": "apps/origin-trace-backend/src/recording_stream/source_read.rs",
+              "symbol": "source_page"
             }
           ]
         },
@@ -4546,7 +4768,7 @@
       "get": {
         "operationId": "export_requests_har",
         "summary": "Export the selected Traffic rows as one HAR archive",
-        "description": "Every Traffic row the query selects, in list order with no row limit, as one HAR 1.2 archive (protocol/http-api.md, Request HAR export). It is streamed with one batch of rows and one row's records in memory, so a session of any length exports whole. Each hop is one entry: a redirect keeps its own entry with its status and redirectURL, and a request that failed, was interrupted or is still open keeps its entry with status 0. Each entry's _reb names its row, hop and outcome (redirect, failed, incomplete, pending, complete or unlinked) and which header block it wrote, and in _reb.shields whether Brave Shields refused the request (blocked) or answered it in the server's place (replaced); the log's _reb gives the row and entry counts, the outcomes, the index state the rows came from, and complete false with the error when the export stopped after it began. Headers come from the hop's header blocks, the sent (network) block over the browser's provisional one. The request body and the final response body are written when their artifacts were retained whole and verify; a response body that is not UTF-8 is base64 (content.encoding) and a request body that is not is in postData._reb_base64. Native capture keeps a monotonic clock only: startedDateTime is that clock written as an offset from the Unix epoch, exact in order and spacing and not a calendar date. Takes the get_requests filter and sort parameters, with no page, or rows with the exact row IDs to export in their order. Through MCP it is a content read, listed only with --allow-content, and a large archive returns a structural summary.",
+        "description": "Every Traffic row the query selects, in list order with no row limit, as one HAR 1.2 archive (protocol/http-api.md, Request HAR export). It is streamed with one batch of rows and one row's records in memory, so a session of any length exports whole. Each hop is one entry: a redirect keeps its own entry with its status and redirectURL, and a request that failed, was interrupted or is still open keeps its entry with status 0. Each entry's _reb names its row, hop and outcome (redirect, failed, incomplete, pending, complete or unlinked) and which header block it wrote, and in _reb.shields whether Brave Shields refused the request (blocked) or answered it in the server's place (replaced); the log's _reb gives the row and entry counts, the outcomes, the index state the rows came from, what entries miss by part and reason (missing, incomplete_entries), the error when the export stopped after it began, and complete, true only when nothing is missing, no error ended it and the index had read the whole store. Headers come from the hop's header blocks, the sent (network) block over the browser's provisional one. The request body and the final response body are written when their artifacts were retained whole and verify, a script or Wasm response from the source artifact it created; each entry's _reb.request_body and response_body give the body's state, so no body reads apart from a body that was not captured, and _reb.missing names every part the entry lacks and why. A response body that is not UTF-8 is base64 (content.encoding) and a request body that is not is in postData._reb_base64. Native capture keeps a monotonic clock only: startedDateTime is that clock written as an offset from the Unix epoch, exact in order and spacing and not a calendar date. Takes the get_requests filter and sort parameters, with no page, or rows with the exact row IDs to export in their order. Through MCP it is a content read, listed only with --allow-content, and a large archive returns a structural summary.",
         "tags": [
           "events"
         ],
@@ -4981,6 +5203,15 @@
             "in": "query",
             "required": false,
             "description": "Keep events whose parent_event_id is this value.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "sequence_number",
+            "in": "query",
+            "required": false,
+            "description": "Keep events whose sequence_number is this value. With session_id and process_id it names one record; a gap marker repeats the number of the record before it.",
             "schema": {
               "$ref": "#/components/schemas/Uint64String"
             }
@@ -8283,7 +8514,7 @@
       "post": {
         "operationId": "run_wasm_function",
         "summary": "Run one function of a captured Wasm module offline",
-        "description": "Explicit, confirmed offline execution of one exported or indexed function of a hash-verified captured core Wasm module in wasmi 2.0.0, a pure-Rust interpreter with fuel metering and no JIT, inside the local backend. Every import is a stub: a function import returns the results the request supplies (results, or one sequence entry per call) and otherwise traps with outcome import_trap; imported memories and tables are fresh and empty, imported globals are zero. No filesystem, network, clock, randomness, browser or page is reachable, so supply every nondeterministic import. Data and element segments initialize as usual; the start function runs only with run_start. memory_writes apply after instantiation (and the start function) and before the call; memory_reads are taken after it, whatever the outcome. Every limit (fuel, memory_pages, table_elements, call_depth, deadline_ms) and every trap is a named outcome.status, with outcome.phase and outcome.trap_kind; wasmi does not report trap byte offsets. Every import call is recorded with every argument and result; the first 256 are kept and import_calls_total counts them all. memory_writes and memory_reads take any number of regions of any size within memory 0; the bytes the reads cover are stored once beside the record and read in pages with get_wasm_run_memory. The memory and table limits are totals across every memory and table of the run. expect compares results and reads exactly, with at most one expected entry per read. The result carries module_sha256, inputs_digest, the interpreter and the limits, and is stored as a derived experiment record, never captured evidence. Running captured code is a content read: through reb-api mcp this tool is listed only at Full access (--allow-content, with --allow-effects), because the outcome, fuel, import calls, timing and repeated expectations of a run can each disclose values the code computed. Requires confirm_offline_execution true; nothing runs without it.",
+        "description": "Explicit, confirmed offline execution of one exported or indexed function of a hash-verified captured core Wasm module in wasmi 2.0.0, a pure-Rust interpreter with fuel metering and no JIT, inside the local backend. Every import is a stub: a function import returns the results the request supplies (results, or one sequence entry per call) and otherwise traps with outcome import_trap; imported memories and tables are fresh and empty, imported globals are zero. No filesystem, network, clock, randomness, browser or page is reachable, so supply every nondeterministic import. Data and element segments initialize as usual; the start function runs only with run_start. memory_writes apply after instantiation (and the start function) and before the call; memory_reads are taken after it, whatever the outcome. Every limit (fuel, memory_pages, table_elements, call_depth, deadline_ms) and every trap is a named outcome.status, with outcome.phase and outcome.trap_kind; wasmi does not report trap byte offsets. Every import call is recorded with every argument and result; the first 256 are kept and import_calls_total counts them all. memory_writes and memory_reads take any number of regions of any size within memory 0; the bytes the reads cover are stored once beside the record and read in pages with get_wasm_run_memory. The memory and table limits are totals across every memory and table of the run. expect compares results and reads exactly, with at most one expected entry per read. observe names instructions by module byte offset: each time the run reaches one, the number it is about to choose by and chosen memory regions are kept as a row, which shows the opcodes and words of an interpreter whose program is decrypted as it runs; a run that keeps 64 MiB of rows ends as observation_limit. The result carries module_sha256, inputs_digest, the interpreter and the limits, and is stored as a derived experiment record, never captured evidence. Running captured code is a content read: through reb-api mcp this tool is listed only at Full access (--allow-content, with --allow-effects), because the outcome, fuel, import calls, timing and repeated expectations of a run can each disclose values the code computed. Requires confirm_offline_execution true; nothing runs without it.",
         "tags": [
           "artifacts"
         ],
@@ -8453,7 +8684,7 @@
             "name": "read",
             "in": "query",
             "required": true,
-            "description": "Index into the run's memory_reads.",
+            "description": "Index into the run's memory_reads, or the observed.read of a run that observed instructions.",
             "schema": {
               "type": "integer",
               "minimum": 0
@@ -10316,7 +10547,7 @@
       "get": {
         "operationId": "get_browser_snapshot",
         "summary": "Read the active page as an accessibility snapshot with element refs",
-        "description": "A bounded snapshot of the active tab's web page from the browser's accessibility tree, including cross-origin frames: links with their URLs, form controls with role, name, checked, disabled and focused state, frames, and with page_text headings, text and field values. Every node has a ref (e1, e2, ...) that browser_action click, type and scroll accept, and an element keeps its ref across later snapshots while it exists. Positions are viewport points. Password fields are reported as masked and their values are never read. At most 2000 links, controls and frames are kept per snapshot, with up to 2000 headings, texts and images apart from them, and 10,000 nodes visited; truncated and truncation say a limit was reached. Pages continue with snapshot_id and next_offset and are served from the stored snapshot, so they agree with each other. Nothing is clicked and no page JavaScript runs. Through MCP it is listed only with --allow-session-start (--permission full) and acts only on a session started by that connection with start_live_session.",
+        "description": "A bounded snapshot of the active tab's web page from the browser's accessibility tree, including cross-origin frames: links with their URLs, form controls with role, name and checked, selected, expanded, disabled and focused state, the options of an open select or a list box, frames, and with page_text headings, text and field values. Every node has a ref (e1, e2, ...) that browser_action click, type and scroll accept, and an element keeps its ref across later snapshots while it exists. Positions are viewport points. Password fields are reported as masked and their values are never read. At most 2000 links, controls and frames are kept per snapshot, with up to 2000 headings, texts and images apart from them, and 10,000 nodes visited; truncated and truncation say a limit was reached. Pages continue with snapshot_id and next_offset and are served from the stored snapshot, so they agree with each other. An open alert, confirm, prompt or beforeunload dialog, or one of the browser's own, is named under dialog, with its message when page_text is set. Nothing is clicked and no page JavaScript runs. Through MCP it is listed only with --allow-session-start (--permission full) and acts only on a session started by that connection with start_live_session.",
         "tags": [
           "capture"
         ],
@@ -10481,7 +10712,7 @@
       "get": {
         "operationId": "get_browser_screenshot",
         "summary": "Screenshot of the active page, optionally with element refs drawn",
-        "description": "An image of the active tab's web content area only, cropped from the window of the process holding the session profile: no browser chrome, desktop or other app. Scaled to max_width and encoded as JPEG or PNG of at most 1 MiB, returned base64 in image.base64; reb-api mcp returns it as an MCP image. With refs=1 the latest snapshot's visible refs are drawn on it, so a model can match what it sees to get_browser_snapshot nodes. The pixels are captured content: it is a content read, never offered in passive observation. macOS must grant Screen Recording to the app that started the session; without it the request is refused with dependency_unavailable naming that app. Through MCP it is listed only with --allow-session-start (--permission full) and acts only on a session started by that connection with start_live_session.",
+        "description": "An image of the active tab's web content area only, cropped from the window of the process holding the session profile: no browser chrome, desktop or other app. Scaled to max_width and encoded as JPEG or PNG of at most 1 MiB, returned base64 in image.base64; reb-api mcp returns it as an MCP image. With refs=1 the latest snapshot's visible refs are drawn on it, each number beside its control and off its text where there is room, so a model can match what it sees to get_browser_snapshot nodes. An open dialog is a window of its own and not in the image; dialog names it. The pixels are captured content: it is a content read, never offered in passive observation. macOS must grant Screen Recording to the app that started the session; without it the request is refused with dependency_unavailable naming that app. Through MCP it is listed only with --allow-session-start (--permission full) and acts only on a session started by that connection with start_live_session.",
         "tags": [
           "capture"
         ],
@@ -10635,7 +10866,7 @@
       "post": {
         "operationId": "browser_action",
         "summary": "Click, type, navigate or manage tabs in the capture browser, then wait for it to settle",
-        "description": "Drives this live session's capture browser the way a person does. click, type and scroll take a ref from get_browser_snapshot (or x and y); type can clear the field first and press Enter after. press sends one named key. navigate opens an HTTP(S) URL in place of the active tab: the page opens in a new tab through the same relay as session_action open_url and the replaced tab is closed with its own close button, so the new page has no back history. new_tab opens a URL beside the others. back, forward and reload press the browser's own menu commands. switch_tab and close_tab take an index from get_browser_tabs; the last tab is never closed. wait returns once the page settles: until network_idle (default) waits for quiet_ms without a new network record, until load also waits for the page to report it loaded, at most timeout_ms. Every action answers within 25 seconds, below reb-api's default 30-second client timeout, and reports what it got done by then. Every result carries events_after, the event store position before the action: pass it as after to get_events or wait_for_events to read the records stored since the action started, which can include other tabs, timers and late records of earlier actions. Nothing types into the address bar, no page JavaScript runs and no DevTools protocol is used. Refused while capture is stopped. Through MCP it is listed only with --allow-session-start (--permission full) and acts only on a session started by that connection with start_live_session.",
+        "description": "Drives this live session's capture browser the way a person does. click, type and scroll take a ref from get_browser_snapshot (or x and y); type can clear the field first and press Enter after, and reads the field back. press sends one named key. Each of the four says in confirmed whether its effect was seen, and in unconfirmed why not. answer_dialog accepts or dismisses the alert, confirm, prompt or beforeunload dialog the page has open; until then the page takes no input and the other actions that need it are refused with dialog_open. Every result names an open dialog under dialog. navigate opens an HTTP(S) URL in place of the active tab: the page opens in a new tab through the same relay as session_action open_url and the replaced tab is closed with its own close button, so the new page has no back history. new_tab opens a URL beside the others. back, forward and reload press the browser's own menu commands. switch_tab and close_tab take an index from get_browser_tabs; the last tab is never closed. wait returns once the page settles: until network_idle (default) waits for quiet_ms without a new network record, until load also waits for the page to report it loaded, at most timeout_ms. Every action answers within 25 seconds, below reb-api's default 30-second client timeout, and reports what it got done by then. Every result carries events_after, the event store position before the action: pass it as after to get_events or wait_for_events to read the records stored since the action started, which can include other tabs, timers and late records of earlier actions. Nothing types into the address bar, no page JavaScript runs and no DevTools protocol is used. Refused while capture is stopped. Through MCP it is listed only with --allow-session-start (--permission full) and acts only on a session started by that connection with start_live_session.",
         "tags": [
           "capture"
         ],
@@ -10689,7 +10920,7 @@
             }
           },
           "409": {
-            "description": "Not a live capture (idle_backend), capture not running (native_capture_unavailable), capture browser not running, not frontmost or no matching element (target_unavailable), Accessibility not granted or not macOS (dependency_unavailable), a stale ref or closing the last tab (state_conflict). Nothing was changed, except that a relay or tab selection that stopped at its deadline (command_outcome_unknown) may still have acted.",
+            "description": "Not a live capture (idle_backend), capture not running (native_capture_unavailable), capture browser not running, not frontmost or no matching element (target_unavailable), Accessibility not granted or not macOS (dependency_unavailable), a stale ref or closing the last tab (state_conflict), or a dialog of the page that waits for an answer (dialog_open). Nothing was changed, except that a relay or tab selection that stopped at its deadline (command_outcome_unknown) may still have acted.",
             "content": {
               "application/json": {
                 "schema": {
@@ -25847,7 +26078,7 @@
               "string",
               "null"
             ],
-            "description": "The negotiated ALPN protocol, such as h2."
+            "description": "The negotiated ALPN protocol, such as h2; null when none was negotiated, as over plain HTTP."
           },
           "response_time_ns": {
             "oneOf": [
@@ -25959,6 +26190,8 @@
                   "entries",
                   "outcomes",
                   "index",
+                  "incomplete_entries",
+                  "missing",
                   "credential_values"
                 ],
                 "properties": {
@@ -25966,13 +26199,45 @@
                     "const": "reb-request-har-v1"
                   },
                   "complete": {
-                    "type": "boolean"
+                    "type": "boolean",
+                    "description": "Nothing is missing: every selected row was written, no entry lacks anything and the index had read the whole store."
                   },
                   "error": {
                     "type": [
                       "string",
                       "null"
-                    ]
+                    ],
+                    "description": "Why the export stopped before its last row, else null."
+                  },
+                  "incomplete_entries": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Entries whose _reb.missing is not empty."
+                  },
+                  "missing": {
+                    "type": "array",
+                    "description": "Entries that lack a part, counted by part and reason.",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "part",
+                        "reason",
+                        "entries"
+                      ],
+                      "properties": {
+                        "part": {
+                          "$ref": "#/components/schemas/RequestHarPart"
+                        },
+                        "reason": {
+                          "type": "string"
+                        },
+                        "entries": {
+                          "type": "integer",
+                          "minimum": 1
+                        }
+                      }
+                    }
                   },
                   "rows": {
                     "type": "integer",
@@ -26020,6 +26285,15 @@
             }
           }
         }
+      },
+      "RequestHarPart": {
+        "enum": [
+          "url",
+          "request_headers",
+          "request_body",
+          "response_headers",
+          "response_body"
+        ]
       },
       "RequestHarEntry": {
         "type": "object",
@@ -26268,6 +26542,10 @@
                   },
                   "encoding": {
                     "const": "base64"
+                  },
+                  "comment": {
+                    "type": "string",
+                    "description": "Why the text is absent or stops early."
                   }
                 }
               },
@@ -26312,7 +26590,12 @@
               "hops",
               "outcome",
               "monotonic_time_ns",
-              "url_complete"
+              "url_complete",
+              "request_body",
+              "request_body_artifact_id",
+              "response_body",
+              "response_body_artifact_id",
+              "missing"
             ],
             "properties": {
               "row_id": {
@@ -26342,6 +26625,71 @@
               "url_complete": {
                 "type": "boolean",
                 "description": "false when the URL is a host or a target prefix: the session kept no request content, or no verified full-target artifact."
+              },
+              "request_body": {
+                "enum": [
+                  "no_body",
+                  "empty",
+                  "metadata_only",
+                  "captured",
+                  "captured_truncated",
+                  "not_captured_body_kind",
+                  "not_captured_artifact_unavailable",
+                  "not_captured_transfer_refused",
+                  "not_captured_url",
+                  "not_captured_session_budget",
+                  "not_captured_credential_form",
+                  "not_captured_read_incomplete",
+                  "not_captured_disk_reserve",
+                  "no_record",
+                  "malformed"
+                ],
+                "description": "The request body's state: its request_body record's, no_record without one, or malformed. A hop whose redirect dropped the body has no_body."
+              },
+              "request_body_hop": {
+                "const": 0,
+                "description": "On a later hop that sent the body again: the hop whose record it is."
+              },
+              "request_body_artifact_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "response_body": {
+                "type": "string",
+                "description": "The final response's body case, as in get_requests; redirected on a redirect hop, whose body the network stack discards."
+              },
+              "response_body_artifact_id": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The response_body artifact, or the source artifact of a script or Wasm response."
+              },
+              "missing": {
+                "type": "array",
+                "description": "What the entry does not hold as it was on the wire (protocol/http-api.md, Request HAR export). Empty when nothing is missing.",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "part",
+                    "reason"
+                  ],
+                  "properties": {
+                    "part": {
+                      "$ref": "#/components/schemas/RequestHarPart"
+                    },
+                    "reason": {
+                      "type": "string"
+                    },
+                    "artifact_id": {
+                      "type": "string",
+                      "description": "The artifact with what was kept of the part."
+                    }
+                  }
+                }
               },
               "credential_values": {
                 "enum": [
@@ -26524,7 +26872,8 @@
                     "count",
                     "first_time_ns",
                     "domains",
-                    "domains_truncated"
+                    "domains_truncated",
+                    "page"
                   ],
                   "additionalProperties": false,
                   "properties": {
@@ -26550,6 +26899,13 @@
                     "domains_truncated": {
                       "type": "boolean",
                       "description": "The tab has more domains than the eight its preview names; the domain facet with this tab_id lists every one."
+                    },
+                    "page": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "The path field of the tab's newest main_frame row in the snapshot; null when no document of the tab was recorded."
                     }
                   }
                 }
@@ -29519,7 +29875,6 @@
         "required": [
           "kind",
           "id",
-          "function",
           "module_sha256",
           "script_id",
           "literal_id",
@@ -29539,7 +29894,8 @@
           },
           "function": {
             "type": "integer",
-            "minimum": 0
+            "minimum": 0,
+            "description": "Wasm function index. Absent for JavaScript, whose functions are named by id alone."
           },
           "module_sha256": {
             "anyOf": [
@@ -29691,7 +30047,7 @@
       },
       "RecordingIndex": {
         "type": "object",
-        "description": "How much of the stream the index covers. complete says it will not grow: it covers every word the stream holds, or every word before error, the first place the stream cannot be read.",
+        "description": "How much of the stream the index covers. complete says it will not grow: it covers every word the stream holds, or every word before error, the first place the stream cannot be read. A chunk file that is gone, shorter than it was or no longer hashes to its digest is an error too, with reason container: the steps before it are still served and are only what the index read.",
         "additionalProperties": false,
         "required": [
           "words",
@@ -29767,8 +30123,47 @@
                 "type": "null"
               }
             ]
+          },
+          "wait": {
+            "$ref": "#/components/schemas/RecordingIndexWait"
           }
         }
+      },
+      "RecordingIndexWait": {
+        "type": "object",
+        "description": "Present when wait_ms was above 0: whether the index covered the stream before the wait ran out.",
+        "additionalProperties": false,
+        "required": [
+          "timed_out",
+          "timeout_ms",
+          "waited_ms"
+        ],
+        "properties": {
+          "timed_out": {
+            "type": "boolean"
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 60000
+          },
+          "waited_ms": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "RecordingOutcome": {
+        "description": "The decision a branch took: 0 or 1, the index of a br_table or a switch, or none for a switch whose value has no case, which goes on to the code after it. A return takes no decision.",
+        "anyOf": [
+          {
+            "type": "integer",
+            "minimum": 0
+          },
+          {
+            "const": "none"
+          }
+        ]
       },
       "RecordingVerdict": {
         "type": "object",
@@ -30223,7 +30618,8 @@
           "whole_streams",
           "inputs_complete_streams",
           "reasons",
-          "inputs"
+          "inputs",
+          "verdict_rests_on"
         ],
         "properties": {
           "verdict": {
@@ -30332,6 +30728,10 @@
                 }
               }
             }
+          },
+          "verdict_rests_on": {
+            "type": "string",
+            "description": "The checks this verdict is made of: conditions 1 to 5 of each stream, where get_session_completeness rests on 1 to 4."
           }
         }
       },
@@ -30453,6 +30853,38 @@
                 }
               }
             }
+          },
+          "index": {
+            "type": "object",
+            "description": "How far the index is over all streams; present with recorded true.",
+            "additionalProperties": false,
+            "required": [
+              "words",
+              "indexed_words",
+              "percent",
+              "complete"
+            ],
+            "properties": {
+              "words": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "indexed_words": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "percent": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 100
+              },
+              "complete": {
+                "type": "boolean"
+              },
+              "wait": {
+                "$ref": "#/components/schemas/RecordingIndexWait"
+              }
+            }
           }
         }
       },
@@ -30495,6 +30927,13 @@
                 "steps": {
                   "type": "integer",
                   "minimum": 0
+                },
+                "source_range": {
+                  "$ref": "#/components/schemas/RecordingSourceRange"
+                },
+                "source_unavailable": {
+                  "type": "string",
+                  "description": "Why a JavaScript function has no source_range."
                 }
               }
             }
@@ -30512,6 +30951,10 @@
           },
           "index": {
             "$ref": "#/components/schemas/RecordingIndex"
+          },
+          "artifact_lookup_error": {
+            "type": "string",
+            "description": "Why the artifact manifest could not be asked: artifact_id is then null."
           }
         }
       },
@@ -30578,8 +31021,7 @@
                         "type": "array",
                         "prefixItems": [
                           {
-                            "type": "integer",
-                            "minimum": 0
+                            "$ref": "#/components/schemas/RecordingOutcome"
                           },
                           {
                             "type": "integer",
@@ -30664,11 +31106,22 @@
               "indexed_words": {
                 "type": "integer",
                 "minimum": 0
+              },
+              "source_range": {
+                "$ref": "#/components/schemas/RecordingSourceRange"
+              },
+              "source_unavailable": {
+                "type": "string",
+                "description": "Why a JavaScript function has no source_range."
               }
             }
           },
           "index": {
             "$ref": "#/components/schemas/RecordingIndex"
+          },
+          "artifact_lookup_error": {
+            "type": "string",
+            "description": "Why the artifact manifest could not be asked: artifact_id is then null."
           }
         }
       },
@@ -30680,6 +31133,7 @@
           "stream",
           "detail",
           "items",
+          "function_names",
           "next",
           "previous",
           "at_end",
@@ -30722,7 +31176,8 @@
               "properties": {
                 "step": {
                   "type": "integer",
-                  "minimum": 0
+                  "minimum": 0,
+                  "description": "The step of the instruction; for a call, return, unwind or tail_call the step of the instruction that runs next. offset is then the instruction that called or left, which for a direct call or a return ran at step - 1: that is the step get_recording_site_executions gives for the offset."
                 },
                 "word": {
                   "type": "integer",
@@ -30785,8 +31240,7 @@
                 "outcome": {
                   "anyOf": [
                     {
-                      "type": "integer",
-                      "minimum": 0
+                      "$ref": "#/components/schemas/RecordingOutcome"
                     },
                     {
                       "type": "null"
@@ -30804,6 +31258,13 @@
                   ]
                 }
               }
+            }
+          },
+          "function_names": {
+            "type": "object",
+            "description": "The name the source gives each JavaScript function on this page, by js:<function id>. A function without one is left out.",
+            "additionalProperties": {
+              "type": "string"
             }
           },
           "next": {
@@ -30832,6 +31293,7 @@
             ]
           },
           "previous": {
+            "description": "Where the page before this one ends, forward pages included: pass step and skip as before_step and before_skip. Null at the start of the stream.",
             "anyOf": [
               {
                 "type": "object",
@@ -30935,8 +31397,7 @@
                     "outcome": {
                       "anyOf": [
                         {
-                          "type": "integer",
-                          "minimum": 0
+                          "$ref": "#/components/schemas/RecordingOutcome"
                         },
                         {
                           "type": "null"
@@ -31008,7 +31469,9 @@
                 "effective_handlers",
                 "score",
                 "handlers",
-                "handlers_truncated"
+                "handlers_truncated",
+                "handler_keys",
+                "sequence_call"
               ],
               "properties": {
                 "function": {
@@ -31080,12 +31543,95 @@
                       "source_position": {
                         "type": "integer",
                         "minimum": 0
+                      },
+                      "source_range": {
+                        "$ref": "#/components/schemas/RecordingSourceRange"
+                      },
+                      "source_unavailable": {
+                        "type": "string"
+                      },
+                      "selected_by": {
+                        "type": "object",
+                        "description": "The recorded key that led to this place: br_table indexes, switch case values or generator resume points. Absent when the recording holds none.",
+                        "additionalProperties": false,
+                        "required": [
+                          "kind",
+                          "values"
+                        ],
+                        "properties": {
+                          "kind": {
+                            "enum": [
+                              "br_table_index",
+                              "switch_case",
+                              "generator_resume_point"
+                            ]
+                          },
+                          "values": {
+                            "type": "array",
+                            "items": {
+                              "type": "integer"
+                            }
+                          },
+                          "default": {
+                            "type": "boolean"
+                          }
+                        }
                       }
                     }
                   }
                 },
                 "handlers_truncated": {
                   "type": "boolean"
+                },
+                "handler_keys": {
+                  "type": "string",
+                  "description": "What is known of the key that selected each handler, and how."
+                },
+                "source_range": {
+                  "$ref": "#/components/schemas/RecordingSourceRange"
+                },
+                "source_unavailable": {
+                  "type": "string"
+                },
+                "sequence_call": {
+                  "type": "object",
+                  "description": "The tool and arguments of the next call, as it accepts them.",
+                  "additionalProperties": false,
+                  "required": [
+                    "tool",
+                    "arguments"
+                  ],
+                  "properties": {
+                    "tool": {
+                      "type": "string"
+                    },
+                    "arguments": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "source_call": {
+                  "type": "object",
+                  "description": "The tool and arguments of the next call, as it accepts them.",
+                  "additionalProperties": false,
+                  "required": [
+                    "tool",
+                    "arguments"
+                  ],
+                  "properties": {
+                    "tool": {
+                      "type": "string"
+                    },
+                    "arguments": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    }
+                  }
                 }
               }
             }
@@ -31107,6 +31653,14 @@
           },
           "index": {
             "$ref": "#/components/schemas/RecordingIndex"
+          },
+          "incomplete": {
+            "type": "string",
+            "description": "Present only while the index does not cover the whole stream: how much is indexed. Counts and rankings will change."
+          },
+          "artifact_lookup_error": {
+            "type": "string",
+            "description": "Why the artifact manifest could not be asked: artifact_id is then null."
           }
         }
       },
@@ -31118,7 +31672,10 @@
           "schema",
           "stream",
           "sequence",
-          "index"
+          "index",
+          "returned",
+          "total_choices",
+          "budget_exhausted"
         ],
         "properties": {
           "schema": {
@@ -31129,86 +31686,368 @@
             "minimum": 0
           },
           "sequence": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "function",
-              "offset",
-              "form",
-              "choices",
-              "next_cursor",
-              "exhausted",
-              "index_complete"
-            ],
-            "properties": {
-              "function": {
-                "$ref": "#/components/schemas/RecordingFunction"
-              },
-              "offset": {
-                "type": "integer",
-                "minimum": 0
-              },
-              "form": {
-                "enum": [
-                  "call",
-                  "branch"
-                ]
-              },
-              "choices": {
-                "type": "array",
-                "maxItems": 1000,
-                "items": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": [
-                    "step",
-                    "depth",
-                    "handler"
-                  ],
-                  "properties": {
-                    "step": {
-                      "type": "integer",
-                      "minimum": 0
-                    },
-                    "depth": {
-                      "type": "integer",
-                      "minimum": 0
-                    },
-                    "handler": {
-                      "anyOf": [
-                        {
-                          "type": "string",
-                          "pattern": "^(js:[0-9]+|wasm:[0-9]+:[0-9]+|at:([0-9]+|return))$"
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "function",
+                  "offset",
+                  "form",
+                  "choices",
+                  "next_cursor",
+                  "exhausted",
+                  "index_complete"
+                ],
+                "properties": {
+                  "function": {
+                    "$ref": "#/components/schemas/RecordingFunction"
+                  },
+                  "offset": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "form": {
+                    "enum": [
+                      "call",
+                      "branch"
+                    ]
+                  },
+                  "choices": {
+                    "type": "array",
+                    "maxItems": 1000,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "step",
+                        "depth",
+                        "handler"
+                      ],
+                      "properties": {
+                        "step": {
+                          "type": "integer",
+                          "minimum": 0
                         },
-                        {
-                          "type": "null"
+                        "depth": {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        "handler": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^(js:[0-9]+|wasm:[0-9]+:[0-9]+|at:([0-9]+|return))$"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
-                      ]
+                      }
                     }
+                  },
+                  "next_cursor": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]+\\.[0-9a-f]{16}$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "exhausted": {
+                    "type": "boolean"
+                  },
+                  "index_complete": {
+                    "type": "boolean"
                   }
                 }
               },
-              "next_cursor": {
-                "anyOf": [
-                  {
-                    "type": "string",
-                    "pattern": "^[0-9]+\\.[0-9a-f]{16}$"
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "function",
+                  "offset",
+                  "form",
+                  "choices",
+                  "next_cursor",
+                  "exhausted",
+                  "index_complete",
+                  "handlers",
+                  "step_deltas",
+                  "depth"
+                ],
+                "properties": {
+                  "function": {
+                    "$ref": "#/components/schemas/RecordingFunction"
                   },
-                  {
-                    "type": "null"
+                  "offset": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "form": {
+                    "enum": [
+                      "call",
+                      "branch"
+                    ]
+                  },
+                  "choices": {
+                    "type": "array",
+                    "maxItems": 10000,
+                    "items": {
+                      "type": "integer",
+                      "minimum": -1
+                    }
+                  },
+                  "next_cursor": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^[0-9]+\\.[0-9a-f]{16}$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "exhausted": {
+                    "type": "boolean"
+                  },
+                  "index_complete": {
+                    "type": "boolean"
+                  },
+                  "handlers": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^(js:[0-9]+|wasm:[0-9]+:[0-9]+|at:([0-9]+|return))$"
+                    }
+                  },
+                  "step_deltas": {
+                    "type": "array",
+                    "maxItems": 10000,
+                    "items": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  },
+                  "depth": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      }
+                    ]
                   }
-                ]
-              },
-              "exhausted": {
-                "type": "boolean"
-              },
-              "index_complete": {
-                "type": "boolean"
+                },
+                "description": "format=compact: the same page as columns. choices[i] is an index into handlers, or -1 for a null handler; step_deltas[0] is the first step and each later one is added to the step before it; depth is one number when all choices have it, otherwise one per choice."
               }
-            }
+            ]
           },
           "index": {
             "$ref": "#/components/schemas/RecordingIndex"
+          },
+          "incomplete": {
+            "type": "string",
+            "description": "Present only while the index does not cover the whole stream: how much is indexed. Counts and rankings will change."
+          },
+          "returned": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total_choices": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Choices of the whole stream that reached a handler, as the index counts them now. A call that entered no recorded function is listed as null and not counted."
+          },
+          "budget_exhausted": {
+            "type": "boolean",
+            "description": "The page ended at budget_ms, before its limit and before the end: a larger limit does not make it longer."
+          },
+          "more": {
+            "type": "string",
+            "description": "Only when the page does not reach the end: what ended it and how to get the rest."
+          }
+        }
+      },
+      "RecordingSourceRange": {
+        "type": "object",
+        "description": "Where a JavaScript function's text stands: bytes of the script whose SHA-256 is sha256, which is also the stored artifact artifact_id (null when the session holds none). name is read from the parsed source only (the function's own name, or the property, variable or member it is written as); written_at is where the source writes it in an array or object literal, which is not proof of the key a running program used.",
+        "additionalProperties": false,
+        "required": [
+          "sha256",
+          "start_byte",
+          "end_byte",
+          "artifact_id",
+          "name",
+          "name_from"
+        ],
+        "properties": {
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "start_byte": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "end_byte": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "artifact_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "written_at": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "array": {
+                "type": "string"
+              },
+              "index": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "object": {
+                "type": "string"
+              },
+              "property": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "RecordingFunctionSource": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "stream",
+          "functions",
+          "total_functions",
+          "next_cursor",
+          "index"
+        ],
+        "properties": {
+          "incomplete": {
+            "type": "string",
+            "description": "Present only while the index does not cover the whole stream: how much is indexed. Counts and rankings will change."
+          },
+          "schema": {
+            "const": "recording-function-source-v1"
+          },
+          "stream": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "functions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "role",
+                "complete"
+              ],
+              "properties": {
+                "id": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "role": {
+                  "enum": [
+                    "function",
+                    "handler",
+                    "dispatcher"
+                  ]
+                },
+                "source_range": {
+                  "$ref": "#/components/schemas/RecordingSourceRange"
+                },
+                "source_unavailable": {
+                  "type": "string"
+                },
+                "from_byte": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "source_text": {
+                  "type": "string"
+                },
+                "complete": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "total_functions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "not_javascript": {
+            "type": "string",
+            "description": "Only when some handlers of the dispatcher are Wasm functions, which have no source text: how many."
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]+\\.[0-9]+$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "index": {
+            "$ref": "#/components/schemas/RecordingIndex"
+          },
+          "artifact_lookup_error": {
+            "type": "string"
           }
         }
       },
@@ -35822,6 +36661,48 @@
               }
             }
           },
+          "observe": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "sites"
+            ],
+            "description": "Instructions to observe. Each time the run reaches one, before it executes, a row is kept: the index of the site, the number a br_table, br_if, if or call_indirect there is about to choose by (0 for another instruction), both 32-bit little-endian, and then the bytes of every memory region. The record's observed describes the rows; get_wasm_run_memory reads them as the read with index observed.read. Observing adds fuel and changes nothing the module can see.",
+            "properties": {
+              "sites": {
+                "type": "array",
+                "minItems": 1,
+                "description": "Module byte offsets at which an instruction begins, each once.",
+                "items": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "memory": {
+                "type": "array",
+                "default": [],
+                "description": "Regions of memory 0 to keep in every row, in this order. Each must fit the memory the module begins with.",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "offset",
+                    "length"
+                  ],
+                  "properties": {
+                    "offset": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "length": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                }
+              }
+            }
+          },
           "confirm_offline_execution": {
             "const": true,
             "description": "Required. Confirms that captured code runs offline in the local sandbox."
@@ -35899,6 +36780,7 @@
                   "call_depth_exceeded",
                   "memory_limit",
                   "table_limit",
+                  "observation_limit",
                   "instantiation_failed",
                   "memory_write_out_of_bounds"
                 ]
@@ -36121,7 +37003,7 @@
               "byte_size",
               "ranges"
             ],
-            "description": "The bytes the reads cover, stored once as the merged ranges of memory 0 they span, so overlapping and repeated reads cost their memory once. Null when no read was in bounds. Absent from records stored before snapshots.",
+            "description": "The bytes the reads cover, stored once as the merged ranges of memory 0 they span, so overlapping and repeated reads cost their memory once. The observed rows follow them. Null when there was neither. Absent from records stored before snapshots.",
             "properties": {
               "sha256": {
                 "type": "string",
@@ -36133,7 +37015,7 @@
               },
               "ranges": {
                 "type": "array",
-                "minItems": 1,
+                "description": "Empty when the run kept only observed rows.",
                 "items": {
                   "type": "object",
                   "additionalProperties": false,
@@ -36156,6 +37038,88 @@
                       "type": "integer",
                       "minimum": 0,
                       "description": "Where the range starts in the stored snapshot."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "observed": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "required": [
+              "read",
+              "at",
+              "rows",
+              "row_bytes",
+              "length",
+              "sha256",
+              "complete",
+              "sites"
+            ],
+            "description": "The rows of the instructions the request observed, in the order the run reached them. Null when it observed none. Absent from records stored before this.",
+            "properties": {
+              "read": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "The read index with which get_wasm_run_memory returns the rows: one past the request's memory_reads."
+              },
+              "at": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Where the rows start in the stored snapshot."
+              },
+              "rows": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "row_bytes": {
+                "type": "integer",
+                "minimum": 8,
+                "description": "8 bytes for the site and the number it chose by, then the regions."
+              },
+              "length": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Bytes of all rows."
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "complete": {
+                "type": "boolean",
+                "description": "False when the run ended as observation_limit, because it kept no more rows."
+              },
+              "sites": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "byte_offset",
+                    "function_index",
+                    "operator",
+                    "chooses"
+                  ],
+                  "properties": {
+                    "byte_offset": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "function_index": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "operator": {
+                      "type": "string"
+                    },
+                    "chooses": {
+                      "type": "boolean",
+                      "description": "Whether the instruction takes the number of a choice, so the rows of this site hold it."
                     }
                   }
                 }
@@ -42753,9 +43717,10 @@
           "native_capture_unavailable",
           "debugger_unavailable",
           "artifact_integrity",
-          "confirmation_required"
+          "confirmation_required",
+          "dialog_open"
         ],
-        "description": "Stable bounded application reason. artifact_integrity means retained bytes no longer match the size or SHA-256 in their manifest record, so reading them again cannot help. confirmation_required means the stored state behind the request, such as a sensitive selected artifact, needs the confirmation that details.confirmation names; nothing was read or run, and a retry needs the researcher's confirmation, never a default. invalid_request/state_conflict/protocol_error are coarse classifications; precise reasons are only supplied by migrated source paths. application_failed does not imply rollback or no side effects. A command-exchange timeout or lost/malformed reply uses command_outcome_unknown, not a confirmed-no-op claim. This can include interrupted queued or partial writes and does not prove a send completed."
+        "description": "Stable bounded application reason. artifact_integrity means retained bytes no longer match the size or SHA-256 in their manifest record, so reading them again cannot help. confirmation_required means the stored state behind the request, such as a sensitive selected artifact, needs the confirmation that details.confirmation names; nothing was read or run, and a retry needs the researcher's confirmation, never a default. dialog_open means a dialog of the page is open, so nothing was sent; answer it with browser_action answer_dialog. invalid_request/state_conflict/protocol_error are coarse classifications; precise reasons are only supplied by migrated source paths. application_failed does not imply rollback or no side effects. A command-exchange timeout or lost/malformed reply uses command_outcome_unknown, not a confirmed-no-op claim. This can include interrupted queued or partial writes and does not prove a send completed."
       },
       "ErrorDetails": {
         "type": "object",
@@ -51137,11 +52102,11 @@
           "certainty",
           "message"
         ],
-        "description": "One reason the verdict is not complete. Further members depend on the code: streams (process_id and session_id of each stream, at most 16, with streams_omitted), reasons, category, kind, captures, indexed_to, file_end; for recording_incomplete also events (the browser's recording gap events with their counts), streams_not_whole (the streams the verifier finds not whole, at most 16, with streams_not_whole_omitted) and the report's streams and whole_streams.",
+        "description": "One reason the verdict is not complete. Further members depend on the code: streams (process_id and session_id of each stream, at most 16, with streams_omitted), reasons, category, kind, captures, indexed_to, file_end; for recording_files_ causes files (paths in the session folder, at most 16, with files_omitted), for artifact_manifest_damaged and derived_store_ causes file, for named_gap unit (records, sampling_windows, guest_adapter_configurations or evicted_answers: what count counts); for recording_incomplete also events (the browser's recording gap events with their counts), streams_not_whole (the streams the verifier finds not whole, at most 16, with streams_not_whole_omitted) and the report's streams and whole_streams.",
         "properties": {
           "code": {
             "type": "string",
-            "description": "Stable name of the cause, for example capture_running, broker_stop_missing, broker_not_stopped, store_write_failed, torn_last_record, store_truncated, evidence_cleared, browser_end_missing, stream_records_missing, queue_drops, receiver_not_stopped, artifact_streams_lost, captures_disabled. protocol/capture-completeness-v1.md lists them all."
+            "description": "Stable name of the cause, for example capture_running, broker_stop_missing, broker_not_stopped, store_write_failed, torn_last_record, store_missing, store_truncated, evidence_cleared, browser_end_missing, stream_records_missing, queue_drops, receiver_not_stopped, artifact_streams_lost, captures_disabled. protocol/capture-completeness-v1.md lists them all."
           },
           "certainty": {
             "type": "string",
@@ -51203,7 +52168,7 @@
               "string",
               "null"
             ],
-            "description": "Set when the verdict is complete or complete_with_named_exclusions and the stored artifact files were looked at but not read back: \"stored files present, contents not checked\". verify=contents reads them back; null once it has, and when nothing is stored. A complete recording whose verification report says it is complete adds \"recording checked by conditions 1 to 4 of its contract, not by the decoder\", joined by a semicolon: the verifier does not run the decoder (condition 5)."
+            "description": "Set when the verdict is complete or complete_with_named_exclusions and the stored artifact files were looked at but not read back: \"stored files present, contents not checked\". verify=contents reads them back; null once it has, and when nothing is stored. A complete recording whose verification report says it is complete adds \"recording checked by conditions 1 to 4 of its contract, not by the decoder\", joined by a semicolon: the verifier does not run the decoder (condition 5). verify=contents that could not read every chunk file of a recording back in its time adds how many it did."
           },
           "capture": {
             "type": "string",
@@ -51295,7 +52260,7 @@
             "required": [
               "complete_recording"
             ],
-            "description": "The recording of a session whose configuration says complete_recording or light_recording, as far as the verdict judges it. Absent only for a session with no event store. Only complete_recording is present unless one of the two is true.",
+            "description": "The recording of a session whose configuration says complete_recording or light_recording, as far as the verdict judges it. Absent only for a session with no event store and no broker stop record. Only complete_recording is present unless one of the two is true.",
             "properties": {
               "complete_recording": {
                 "type": [
@@ -51355,6 +52320,10 @@
                 "$ref": "#/components/schemas/Uint64String",
                 "description": "Words the recording's streams hold. Present only when state is judged."
               },
+              "verdict_rests_on": {
+                "type": "string",
+                "description": "Which checks the verdict rests on: the verifier's conditions 1 to 4; list_recording_streams also checks condition 5, the decoder. Present only when state is judged."
+              },
               "conditions_checked": {
                 "type": "string",
                 "enum": [
@@ -51391,6 +52360,52 @@
               "excluded_renderers": {
                 "$ref": "#/components/schemas/Uint64String",
                 "description": "Renderer processes of the browser's own pages the browser counted as left out on purpose; they get no ring."
+              },
+              "files": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "listed",
+                  "missing",
+                  "damaged",
+                  "unlisted",
+                  "unchecked",
+                  "read_back"
+                ],
+                "description": "The recording's chunk files as they are now, against the recording manifest. Absent while the session runs. The recording_files_ causes name them by path.",
+                "properties": {
+                  "listed": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/Uint64String"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Chunk files the manifest lists; null when there is no manifest to read."
+                  },
+                  "missing": {
+                    "$ref": "#/components/schemas/Uint64String",
+                    "description": "Files that are gone: chunk files the manifest lists, or the manifest or the folder itself."
+                  },
+                  "damaged": {
+                    "$ref": "#/components/schemas/Uint64String",
+                    "description": "Chunk files whose header, size or digest is not what the manifest lists."
+                  },
+                  "unlisted": {
+                    "$ref": "#/components/schemas/Uint64String",
+                    "description": "Stream folders and chunk files the manifest does not list."
+                  },
+                  "unchecked": {
+                    "$ref": "#/components/schemas/Uint64String",
+                    "description": "Chunk files that changed after the recording was verified and are not hashed again yet. Ask again."
+                  },
+                  "read_back": {
+                    "$ref": "#/components/schemas/Uint64String",
+                    "description": "Chunk files whose words were read and hash to the manifest's digest."
+                  }
+                }
               }
             }
           },
@@ -52427,6 +53442,11 @@
                     "network_tab_no_document",
                     "malformed_lines",
                     "events_unreadable",
+                    "store_missing",
+                    "derived_store_missing",
+                    "derived_store_damaged",
+                    "recording_files_missing",
+                    "recording_files_damaged",
                     "artifact_manifest_unreadable",
                     "artifact_manifest_damaged",
                     "summary_indexing",
@@ -52516,6 +53536,7 @@
                   "textarea",
                   "popup",
                   "combobox",
+                  "option",
                   "menuitem",
                   "menubutton",
                   "slider",
@@ -52565,7 +53586,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Left-clicks the center of the element named by ref (scrolled into view first when it is off screen), a point given by x and y, or a control matched by role and name. Exactly one of the three is given. Sends real macOS mouse or keyboard events, so pages see trusted input; it brings the capture browser to the front and moves the real pointer. A ref resolves to the element of the latest snapshot and is refused as stale (state_conflict) when that element left the page. A click is sent only when a hit test just before it finds this browser's page, and the element, under the point. One lock serializes input across every session on the machine.",
+              "notes": "Left-clicks the center of the element named by ref (scrolled into view first when it is off screen), a point given by x and y, or a control matched by role and name. Exactly one of the three is given. Sends real macOS mouse or keyboard events, so pages see trusted input; it brings the capture browser to the front and moves the real pointer. A ref resolves to the element of the latest snapshot and is refused as stale (state_conflict) when that element left the page. A click is sent only when a hit test just before it finds this browser's page, and the element, under the point. An option of an open select is chosen through accessibility instead, since macOS draws that list apart from the page; the page gets the same input and change events. An option of a closed select is refused: click the select, take a new snapshot, then click the option. The result says whether the effect was seen (confirmed). No action holds or sends Command, Shift, Option or Control, and nothing stays pressed when an action fails. One lock serializes input across every session on the machine.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",
@@ -52604,12 +53625,12 @@
               "clear": {
                 "type": "boolean",
                 "default": false,
-                "description": "Select the field's text and delete it before typing. Refused unless the focus is in a text field of the page."
+                "description": "Select the field's text and delete it before typing. Refused unless the focus is in a text field of the page, and nothing is typed when the field is not empty afterwards."
               },
               "submit": {
                 "type": "boolean",
                 "default": false,
-                "description": "Press Enter after typing."
+                "description": "Press Enter after typing. Not pressed when the field was read back and does not hold the text."
               }
             },
             "x-reb-execution": {
@@ -52632,7 +53653,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Types text as key events, rechecking before each character that the focus is still in the page. Typing that cannot finish within the action's 25 seconds stops with 408 timeout and says how many characters were sent and whether the field was already clicked or cleared. Sends real macOS mouse or keyboard events, so pages see trusted input; it brings the capture browser to the front and moves the real pointer. A ref resolves to the element of the latest snapshot and is refused as stale (state_conflict) when that element left the page. A click is sent only when a hit test just before it finds this browser's page, and the element, under the point. One lock serializes input across every session on the machine.",
+              "notes": "Types text as key events, rechecking before each character that the focus is still in the page. Typing that cannot finish within the action's 25 seconds stops with 408 timeout and says how many characters were sent and whether the field was already clicked or cleared. The field is then read back: field_characters is its length, and ok is false when it does not hold the text. Its content is never returned. clear selects the text through accessibility and presses Backspace, with no key combination. No action holds or sends Command, Shift, Option or Control, and nothing stays pressed when an action fails. Sends real macOS mouse or keyboard events, so pages see trusted input; it brings the capture browser to the front and moves the real pointer. A ref resolves to the element of the latest snapshot and is refused as stale (state_conflict) when that element left the page. A click is sent only when a hit test just before it finds this browser's page, and the element, under the point. One lock serializes input across every session on the machine.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",
@@ -52696,7 +53717,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Presses one named key while the keyboard focus is in the page (Escape only needs the browser in front). Sends real macOS mouse or keyboard events, so pages see trusted input; it brings the capture browser to the front and moves the real pointer. A ref resolves to the element of the latest snapshot and is refused as stale (state_conflict) when that element left the page. A click is sent only when a hit test just before it finds this browser's page, and the element, under the point. One lock serializes input across every session on the machine.",
+              "notes": "Presses one named key while the keyboard focus is in the page (Escape only needs the browser in front). The result says whether the effect was seen (confirmed). No action holds or sends Command, Shift, Option or Control, and nothing stays pressed when an action fails. Sends real macOS mouse or keyboard events, so pages see trusted input; it brings the capture browser to the front and moves the real pointer. A ref resolves to the element of the latest snapshot and is refused as stale (state_conflict) when that element left the page. A click is sent only when a hit test just before it finds this browser's page, and the element, under the point. One lock serializes input across every session on the machine.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",
@@ -52757,7 +53778,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Scrolls the page by points with the pointer over the page center, or asks the browser to scroll the element named by ref into view, which sends no input event. Sends real macOS mouse or keyboard events, so pages see trusted input; it brings the capture browser to the front and moves the real pointer. A ref resolves to the element of the latest snapshot and is refused as stale (state_conflict) when that element left the page. A click is sent only when a hit test just before it finds this browser's page, and the element, under the point. One lock serializes input across every session on the machine.",
+              "notes": "Scrolls the page by points with the pointer over the page center, or asks the browser to scroll the element named by ref into view, which sends no input event. The result says whether the effect was seen (confirmed). Sends real macOS mouse or keyboard events, so pages see trusted input; it brings the capture browser to the front and moves the real pointer. A ref resolves to the element of the latest snapshot and is refused as stale (state_conflict) when that element left the page. A click is sent only when a hit test just before it finds this browser's page, and the element, under the point. One lock serializes input across every session on the machine.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",
@@ -53105,6 +54126,61 @@
             "type": "object",
             "additionalProperties": false,
             "required": [
+              "action",
+              "accept"
+            ],
+            "properties": {
+              "action": {
+                "const": "answer_dialog",
+                "type": "string"
+              },
+              "accept": {
+                "type": "boolean",
+                "description": "True presses OK, or Leave or Reload. False presses Cancel; an alert has only OK, which closes it either way."
+              },
+              "text": {
+                "type": "string",
+                "maxLength": 200,
+                "description": "The answer to a prompt, without line breaks or control characters. Needs accept true. Without it the prompt's proposed text stands."
+              }
+            },
+            "x-reb-execution": {
+              "kind": "action",
+              "effects": [
+                "browser-control",
+                "live-target-mutation",
+                "network-access"
+              ],
+              "state_dependent_effects": [],
+              "uncertainties": [],
+              "prerequisites": [
+                {
+                  "id": "live-capture-session",
+                  "condition": "capture_mode is live and a live process holds the session's --brave-profile. Browser actions also need capture running, so driving the browser always leaves evidence."
+                },
+                {
+                  "id": "macos-accessibility",
+                  "condition": "macOS grants Accessibility to the app that started the session: Origin Trace for app sessions, or the terminal or T3 Code app for sessions started from reb-api. Other platforms refuse."
+                }
+              ],
+              "confirmations": [],
+              "notes": "Presses a button of the alert, confirm, prompt or beforeunload dialog the page has open, through accessibility, and waits for the dialog to close. Refused with target_unavailable when no dialog is open or the open one is the browser's own (a permission request, a sign-in, a request to open another app), and with state_conflict when text is given for a dialog that is not a prompt; nothing is pressed then. confirm and prompt return to the page's script what the button says; beforeunload with accept true leaves or reloads the page. Another dialog the page opens at once is named under dialog.",
+              "sources": [
+                {
+                  "path": "apps/origin-trace-backend/src/live_browser.rs",
+                  "symbol": "LiveBrowser::browser_action"
+                },
+                {
+                  "path": "apps/origin-trace-backend/src/native_input.rs",
+                  "symbol": "answer_dialog"
+                }
+              ]
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
               "action"
             ],
             "properties": {
@@ -53148,7 +54224,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Polls this session's event store every 100 ms for network records after the request arrived, and for until load the active page's loaded state through the accessibility tree (which needs Accessibility). settled false means timeout_ms passed first. It answers within timeout_ms, its last poll included. Sends no input.",
+              "notes": "Polls this session's event store every 100 ms for network records after the request arrived, and for until load the active page's loaded state through the accessibility tree (which needs Accessibility). settled false means timeout_ms passed first. It answers within timeout_ms, its last poll included, plus one look for an open dialog, which is why a page may not settle. Sends no input.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",
@@ -53173,12 +54249,12 @@
               "action",
               "x",
               "y",
+              "confirmed",
               "events_after"
             ],
             "properties": {
               "ok": {
-                "const": true,
-                "type": "boolean"
+                "$ref": "#/components/schemas/InputOk"
               },
               "action": {
                 "const": "click",
@@ -53216,6 +54292,39 @@
                   }
                 ]
               },
+              "checked": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "For a checkbox, switch, radio, tab or checkable menu item. False with mixed when partly checked, null when the browser did not say."
+              },
+              "mixed": {
+                "const": true,
+                "type": "boolean",
+                "description": "Partly checked."
+              },
+              "selected": {
+                "type": "boolean",
+                "description": "For an option or a tab."
+              },
+              "expanded": {
+                "type": "boolean",
+                "description": "Whether what the control opens is open. Absent when it opens nothing."
+              },
+              "disabled": {
+                "const": true,
+                "type": "boolean"
+              },
+              "confirmed": {
+                "$ref": "#/components/schemas/InputConfirmed"
+              },
+              "unconfirmed": {
+                "$ref": "#/components/schemas/InputUnconfirmed"
+              },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
+              },
               "events_after": {
                 "type": "string",
                 "pattern": "^(0|[1-9][0-9]*)$",
@@ -53230,12 +54339,12 @@
               "ok",
               "action",
               "characters",
+              "confirmed",
               "events_after"
             ],
             "properties": {
               "ok": {
-                "const": true,
-                "type": "boolean"
+                "$ref": "#/components/schemas/InputOk"
               },
               "action": {
                 "const": "type",
@@ -53254,8 +54363,22 @@
                 "type": "boolean"
               },
               "submitted": {
-                "const": true,
-                "type": "boolean"
+                "type": "boolean",
+                "description": "Whether Enter was pressed. False when the field does not hold the text."
+              },
+              "field_characters": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "How many characters the field holds now. Absent when no text field had the focus."
+              },
+              "confirmed": {
+                "$ref": "#/components/schemas/InputConfirmed"
+              },
+              "unconfirmed": {
+                "$ref": "#/components/schemas/InputUnconfirmed"
+              },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
               },
               "events_after": {
                 "type": "string",
@@ -53271,12 +54394,12 @@
               "ok",
               "action",
               "key",
+              "confirmed",
               "events_after"
             ],
             "properties": {
               "ok": {
-                "const": true,
-                "type": "boolean"
+                "$ref": "#/components/schemas/InputOk"
               },
               "action": {
                 "const": "press",
@@ -53300,6 +54423,15 @@
                   "End"
                 ]
               },
+              "confirmed": {
+                "$ref": "#/components/schemas/InputConfirmed"
+              },
+              "unconfirmed": {
+                "$ref": "#/components/schemas/InputUnconfirmed"
+              },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
+              },
               "events_after": {
                 "type": "string",
                 "pattern": "^(0|[1-9][0-9]*)$",
@@ -53313,12 +54445,12 @@
             "required": [
               "ok",
               "action",
+              "confirmed",
               "events_after"
             ],
             "properties": {
               "ok": {
-                "const": true,
-                "type": "boolean"
+                "$ref": "#/components/schemas/InputOk"
               },
               "action": {
                 "const": "scroll",
@@ -53336,6 +54468,15 @@
               "visible": {
                 "type": "boolean",
                 "description": "The element's center is inside the viewport after scrolling."
+              },
+              "confirmed": {
+                "$ref": "#/components/schemas/InputConfirmed"
+              },
+              "unconfirmed": {
+                "$ref": "#/components/schemas/InputUnconfirmed"
+              },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
               },
               "events_after": {
                 "type": "string",
@@ -53403,6 +54544,9 @@
                 "type": "integer",
                 "minimum": 0
               },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
+              },
               "events_after": {
                 "type": "string",
                 "pattern": "^(0|[1-9][0-9]*)$",
@@ -53437,6 +54581,9 @@
                 "type": "boolean",
                 "description": "True once a new record reached this session's store within 10 seconds of opening the page, or before the action's 25 seconds ran out if that came first. False means nothing was recorded by then: treat the page as unrecorded."
               },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
+              },
               "events_after": {
                 "type": "string",
                 "pattern": "^(0|[1-9][0-9]*)$",
@@ -53469,6 +54616,9 @@
               "pressed": {
                 "const": true,
                 "type": "boolean"
+              },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
               },
               "events_after": {
                 "type": "string",
@@ -53507,6 +54657,9 @@
               },
               "already_active": {
                 "type": "boolean"
+              },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
               },
               "events_after": {
                 "type": "string",
@@ -53551,6 +54704,57 @@
               "tab_count": {
                 "type": "integer",
                 "minimum": 0
+              },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
+              },
+              "events_after": {
+                "type": "string",
+                "pattern": "^(0|[1-9][0-9]*)$",
+                "description": "The event store position before the action. Pass it as after to get_events or wait_for_events to read the records stored since the action started. Other tabs, timers and late records of earlier actions can be among them."
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "ok",
+              "action",
+              "kind",
+              "accepted",
+              "confirmed",
+              "events_after"
+            ],
+            "properties": {
+              "ok": {
+                "type": "boolean",
+                "description": "Whether the dialog closed."
+              },
+              "action": {
+                "const": "answer_dialog",
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "alert",
+                  "confirm",
+                  "prompt",
+                  "beforeunload"
+                ]
+              },
+              "accepted": {
+                "type": "boolean"
+              },
+              "confirmed": {
+                "$ref": "#/components/schemas/InputConfirmed"
+              },
+              "unconfirmed": {
+                "$ref": "#/components/schemas/InputUnconfirmed"
+              },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
               },
               "events_after": {
                 "type": "string",
@@ -53614,6 +54818,9 @@
                   "null"
                 ],
                 "description": "For until load: whether the active tab's page reported it finished loading; null when the active tab shows no web page."
+              },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
               },
               "events_after": {
                 "type": "string",
@@ -53701,6 +54908,9 @@
               "null"
             ],
             "description": "Whether the active page finished loading, or null when unknown."
+          },
+          "dialog": {
+            "$ref": "#/components/schemas/BrowserDialog"
           }
         }
       },
@@ -53794,6 +55004,7 @@
                     "textarea",
                     "popup",
                     "combobox",
+                    "option",
                     "menuitem",
                     "menubutton",
                     "slider",
@@ -53841,7 +55052,24 @@
                   "maximum": 9
                 },
                 "checked": {
-                  "type": "boolean"
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "For a checkbox, switch, radio, tab or checkable menu item. False with mixed when partly checked, null when the browser did not say."
+                },
+                "mixed": {
+                  "const": true,
+                  "type": "boolean",
+                  "description": "Partly checked."
+                },
+                "selected": {
+                  "type": "boolean",
+                  "description": "For an option or a tab."
+                },
+                "expanded": {
+                  "type": "boolean",
+                  "description": "Whether what the control opens is open. Absent when it opens nothing."
                 },
                 "disabled": {
                   "const": true,
@@ -53917,6 +55145,9 @@
               }
             ],
             "description": "Which limit applied: nodes (2000 links, controls and frames kept, or 10,000 visited), depth (96 levels) or time (the 6 second deadline) stopped the walk, or text (past 2000 headings, texts and images, more were left out while every link and control was still kept; reported only with page_text=1)."
+          },
+          "dialog": {
+            "$ref": "#/components/schemas/BrowserDialog"
           }
         }
       },
@@ -54020,8 +55251,64 @@
                 "maxLength": 1398104
               }
             }
+          },
+          "dialog": {
+            "$ref": "#/components/schemas/BrowserDialog"
           }
         }
+      },
+      "BrowserDialog": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "alert",
+              "confirm",
+              "prompt",
+              "beforeunload",
+              "browser"
+            ],
+            "description": "alert, confirm and prompt are the page's script dialogs, beforeunload the question before leaving or reloading it. browser is a dialog of the browser's own, such as a permission request or a sign-in, which answer_dialog refuses."
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 480,
+            "description": "The dialog's own heading, which names the page or frame that opened it. Absent for beforeunload."
+          },
+          "message": {
+            "type": "string",
+            "maxLength": 8000,
+            "description": "What the page says in it. Page text, so only get_browser_snapshot with page_text returns it."
+          },
+          "message_truncated": {
+            "const": true,
+            "type": "boolean"
+          },
+          "default_text": {
+            "type": "string",
+            "maxLength": 1600,
+            "description": "A prompt's proposed answer. Only get_browser_snapshot with page_text returns it."
+          }
+        },
+        "description": "The dialog that is open now. While one of the page's is open the page stands still and takes no input. The field is absent when none is open."
+      },
+      "InputOk": {
+        "type": "boolean",
+        "description": "False when the action was sent and is seen not to have worked, such as a field that does not hold the typed text or a checkbox that stayed as it was. True with confirmed false means it was sent and nothing speaks against it, not that it worked."
+      },
+      "InputConfirmed": {
+        "type": "boolean",
+        "description": "The effect was seen: the field holds the text, the control's state changed, a text field took the focus, the page moved, or a dialog opened. False comes with unconfirmed, which says why."
+      },
+      "InputUnconfirmed": {
+        "type": "string",
+        "maxLength": 400,
+        "description": "Only when confirmed is false: what is known instead, in plain words."
       },
       "SessionAction": {
         "oneOf": [
@@ -54149,7 +55436,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Lists up to 200 controls of the tab's HTTP(S) page, including inside cross-origin frames, with role, accessible name, viewport rectangle, visibility clipped by enclosing frames, frame depth and checked state. Names are page text bounded to 120 characters. Field values are not read directly, but an accessible name can include label text that embeds one. It turns on the browser's accessibility tree but sends no input and does not change focus.",
+              "notes": "Lists up to 200 controls of the tab's HTTP(S) page, including inside cross-origin frames, with role, accessible name, viewport rectangle, visibility clipped by enclosing frames, frame depth and checked, selected, expanded and disabled state. Names are page text bounded to 120 characters. Field values are not read directly, but an accessible name can include label text that embeds one. It turns on the browser's accessibility tree but sends no input and does not change focus.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/native_input.rs",
@@ -54196,6 +55483,7 @@
                   "textarea",
                   "popup",
                   "combobox",
+                  "option",
                   "menuitem",
                   "menubutton",
                   "slider",
@@ -54244,7 +55532,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Clicks a point (x and y) or the center of one visible control matched by role and name. Sends real macOS mouse or keyboard events, the way a person does, so pages see trusted input. It brings the capture browser to the front and moves the real pointer. The page is the tab's largest HTTP(S) web area, never DevTools, side panels or browser pages. A click is sent only when a hit test just before it finds this browser's page, and the named control, under the point; only left clicks exist. A key is sent only while the keyboard focus is inside the page (Escape only needs the browser in front). One lock serializes input across every session on the machine. Nothing is sent without Accessibility; no DevTools protocol or page JavaScript is used.",
+              "notes": "Clicks a point (x and y) or the center of one visible control matched by role and name. An option of an open select is chosen through accessibility. The result says whether the effect was seen (confirmed). No action holds or sends Command, Shift, Option or Control, and nothing stays pressed when an action fails. Sends real macOS mouse or keyboard events, the way a person does, so pages see trusted input. It brings the capture browser to the front and moves the real pointer. The page is the tab's largest HTTP(S) web area, never DevTools, side panels or browser pages. A click is sent only when a hit test just before it finds this browser's page, and the named control, under the point; only left clicks exist. A key is sent only while the keyboard focus is inside the page (Escape only needs the browser in front). One lock serializes input across every session on the machine. Nothing is sent without Accessibility; no DevTools protocol or page JavaScript is used.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/native_input.rs",
@@ -54292,7 +55580,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Types text as key events, rechecking before each character that the focus is still in the page. Typing that cannot finish within the action's 25 seconds stops with 408 timeout and says how many characters were sent and whether the field was already clicked or cleared. Sends real macOS mouse or keyboard events, the way a person does, so pages see trusted input. It brings the capture browser to the front and moves the real pointer. The page is the tab's largest HTTP(S) web area, never DevTools, side panels or browser pages. A click is sent only when a hit test just before it finds this browser's page, and the named control, under the point; only left clicks exist. A key is sent only while the keyboard focus is inside the page (Escape only needs the browser in front). One lock serializes input across every session on the machine. Nothing is sent without Accessibility; no DevTools protocol or page JavaScript is used.",
+              "notes": "Types text as key events, rechecking before each character that the focus is still in the page. Typing that cannot finish within the action's 25 seconds stops with 408 timeout and says how many characters were sent and whether the field was already clicked or cleared. The field is then read back: field_characters is its length, and ok is false when it does not hold the text. No action holds or sends Command, Shift, Option or Control, and nothing stays pressed when an action fails. Sends real macOS mouse or keyboard events, the way a person does, so pages see trusted input. It brings the capture browser to the front and moves the real pointer. The page is the tab's largest HTTP(S) web area, never DevTools, side panels or browser pages. A click is sent only when a hit test just before it finds this browser's page, and the named control, under the point; only left clicks exist. A key is sent only while the keyboard focus is inside the page (Escape only needs the browser in front). One lock serializes input across every session on the machine. Nothing is sent without Accessibility; no DevTools protocol or page JavaScript is used.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/native_input.rs",
@@ -54352,7 +55640,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Presses one named key. Sends real macOS mouse or keyboard events, the way a person does, so pages see trusted input. It brings the capture browser to the front and moves the real pointer. The page is the tab's largest HTTP(S) web area, never DevTools, side panels or browser pages. A click is sent only when a hit test just before it finds this browser's page, and the named control, under the point; only left clicks exist. A key is sent only while the keyboard focus is inside the page (Escape only needs the browser in front). One lock serializes input across every session on the machine. Nothing is sent without Accessibility; no DevTools protocol or page JavaScript is used.",
+              "notes": "Presses one named key. The result says whether the effect was seen (confirmed). No action holds or sends Command, Shift, Option or Control, and nothing stays pressed when an action fails. Sends real macOS mouse or keyboard events, the way a person does, so pages see trusted input. It brings the capture browser to the front and moves the real pointer. The page is the tab's largest HTTP(S) web area, never DevTools, side panels or browser pages. A click is sent only when a hit test just before it finds this browser's page, and the named control, under the point; only left clicks exist. A key is sent only while the keyboard focus is inside the page (Escape only needs the browser in front). One lock serializes input across every session on the machine. Nothing is sent without Accessibility; no DevTools protocol or page JavaScript is used.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/native_input.rs",
@@ -54404,7 +55692,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Scrolls the page by points, with the pointer over the page center after a hit test there. Sends real macOS mouse or keyboard events, the way a person does, so pages see trusted input. It brings the capture browser to the front and moves the real pointer. The page is the tab's largest HTTP(S) web area, never DevTools, side panels or browser pages. A click is sent only when a hit test just before it finds this browser's page, and the named control, under the point; only left clicks exist. A key is sent only while the keyboard focus is inside the page (Escape only needs the browser in front). One lock serializes input across every session on the machine. Nothing is sent without Accessibility; no DevTools protocol or page JavaScript is used.",
+              "notes": "Scrolls the page by points, with the pointer over the page center after a hit test there. The result says whether the effect was seen (confirmed). Sends real macOS mouse or keyboard events, the way a person does, so pages see trusted input. It brings the capture browser to the front and moves the real pointer. The page is the tab's largest HTTP(S) web area, never DevTools, side panels or browser pages. A click is sent only when a hit test just before it finds this browser's page, and the named control, under the point; only left clicks exist. A key is sent only while the keyboard focus is inside the page (Escape only needs the browser in front). One lock serializes input across every session on the machine. Nothing is sent without Accessibility; no DevTools protocol or page JavaScript is used.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/native_input.rs",
@@ -54578,6 +55866,7 @@
                         "textarea",
                         "popup",
                         "combobox",
+                        "option",
                         "menuitem",
                         "menubutton",
                         "slider",
@@ -54608,6 +55897,27 @@
                       "minimum": 0
                     },
                     "checked": {
+                      "type": [
+                        "boolean",
+                        "null"
+                      ],
+                      "description": "For a checkbox, switch, radio, tab or checkable menu item. False with mixed when partly checked, null when the browser did not say."
+                    },
+                    "mixed": {
+                      "const": true,
+                      "type": "boolean",
+                      "description": "Partly checked."
+                    },
+                    "selected": {
+                      "type": "boolean",
+                      "description": "For an option or a tab."
+                    },
+                    "expanded": {
+                      "type": "boolean",
+                      "description": "Whether what the control opens is open. Absent when it opens nothing."
+                    },
+                    "disabled": {
+                      "const": true,
                       "type": "boolean"
                     }
                   }
@@ -54615,6 +55925,9 @@
               },
               "truncated": {
                 "type": "boolean"
+              },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
               }
             }
           },
@@ -54626,12 +55939,12 @@
               "action",
               "x",
               "y",
-              "target"
+              "target",
+              "confirmed"
             ],
             "properties": {
               "ok": {
-                "const": true,
-                "type": "boolean"
+                "$ref": "#/components/schemas/InputOk"
               },
               "action": {
                 "const": "click",
@@ -54665,6 +55978,39 @@
                     }
                   }
                 ]
+              },
+              "checked": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "For a checkbox, switch, radio, tab or checkable menu item. False with mixed when partly checked, null when the browser did not say."
+              },
+              "mixed": {
+                "const": true,
+                "type": "boolean",
+                "description": "Partly checked."
+              },
+              "selected": {
+                "type": "boolean",
+                "description": "For an option or a tab."
+              },
+              "expanded": {
+                "type": "boolean",
+                "description": "Whether what the control opens is open. Absent when it opens nothing."
+              },
+              "disabled": {
+                "const": true,
+                "type": "boolean"
+              },
+              "confirmed": {
+                "$ref": "#/components/schemas/InputConfirmed"
+              },
+              "unconfirmed": {
+                "$ref": "#/components/schemas/InputUnconfirmed"
+              },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
               }
             }
           },
@@ -54674,12 +56020,12 @@
             "required": [
               "ok",
               "action",
-              "characters"
+              "characters",
+              "confirmed"
             ],
             "properties": {
               "ok": {
-                "const": true,
-                "type": "boolean"
+                "$ref": "#/components/schemas/InputOk"
               },
               "action": {
                 "const": "type",
@@ -54689,6 +56035,20 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 200
+              },
+              "field_characters": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "How many characters the field holds now. Absent when no text field had the focus."
+              },
+              "confirmed": {
+                "$ref": "#/components/schemas/InputConfirmed"
+              },
+              "unconfirmed": {
+                "$ref": "#/components/schemas/InputUnconfirmed"
+              },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
               }
             }
           },
@@ -54698,12 +56058,12 @@
             "required": [
               "ok",
               "action",
-              "key"
+              "key",
+              "confirmed"
             ],
             "properties": {
               "ok": {
-                "const": true,
-                "type": "boolean"
+                "$ref": "#/components/schemas/InputOk"
               },
               "action": {
                 "const": "press",
@@ -54726,6 +56086,15 @@
                   "Home",
                   "End"
                 ]
+              },
+              "confirmed": {
+                "$ref": "#/components/schemas/InputConfirmed"
+              },
+              "unconfirmed": {
+                "$ref": "#/components/schemas/InputUnconfirmed"
+              },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
               }
             }
           },
@@ -54736,12 +56105,12 @@
               "ok",
               "action",
               "dx",
-              "dy"
+              "dy",
+              "confirmed"
             ],
             "properties": {
               "ok": {
-                "const": true,
-                "type": "boolean"
+                "$ref": "#/components/schemas/InputOk"
               },
               "action": {
                 "const": "scroll",
@@ -54752,6 +56121,15 @@
               },
               "dy": {
                 "type": "integer"
+              },
+              "confirmed": {
+                "$ref": "#/components/schemas/InputConfirmed"
+              },
+              "unconfirmed": {
+                "$ref": "#/components/schemas/InputUnconfirmed"
+              },
+              "dialog": {
+                "$ref": "#/components/schemas/BrowserDialog"
               }
             }
           },

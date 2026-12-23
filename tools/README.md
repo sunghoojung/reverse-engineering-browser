@@ -30,7 +30,9 @@ the [backend map](../docs/product/backend-map-v1.md) attributes remote addresses
 with. It downloads the Cloudflare, Fastly, AWS and Google lists, so run it only
 as maintenance and review the diff; `--input-dir` reads saved copies instead.
 The map itself never touches the network. `node tools/check-backend-map-ui.mjs`
-drives the Backend screen offline.
+drives the Backend screen offline. `node tools/check-flow-workspace-ui.mjs`
+drives the Flow workspace the same way: what its trail keeps, and that every
+pane counts one selection alike.
 
 Run `python3 tools/validate-evidence-store.py path/to/events.jsonl` to validate
 normalized protocol v2 or v3 evidence, including runtime fingerprint operations
@@ -125,8 +127,9 @@ and on differing evidence. Its test cases live in `live_acceptance_tests/`.
 
 ## Many agents, and one virtual machine
 
-`vmre.py VERB --endpoint-file FILE` answers the first questions about a virtual
-machine in a captured page over `reb-api mcp`, at the permission level you give:
+`vmre.py VERB --endpoint-file FILE` takes a virtual machine in a captured page
+apart, in JavaScript or Wasm: which code interprets, what each handler is, and
+the guest program. It works over `reb-api mcp`, at the permission level you give:
 [vmre](vmre_kit/README.md). `agent-swarm.py` puts many agents on one owned
 session, as a load test and as a scripted run of the
 [swarm playbook](../docs/development/agent-swarm-playbook.md):

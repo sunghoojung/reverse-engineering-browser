@@ -53,7 +53,7 @@ Rows also carry what the lifecycle records hold beyond the row model:
 | `end_lost` | A `gap` with payload `service_worker_end_lost` names the row by `initiator_process_id` and `initiator_request_id`; a row with no response and no end then has status `incomplete` instead of `pending` |
 | `response_body` | Why the row's response body is or is not retained, as `responseBodyCase` in `apps/research-ui/traffic_response.js` decides ([bodies the proxy never sees](native-network-v3.md#bodies-the-proxy-never-sees)): `case` is the state of the newest `response_body` record whose parent is the row's newest `response_started` (or `malformed`), else why there is none; with a record, its artifact, lengths, partial index, `shared`, digest, sequence and time; and the final `response_started` (session, process, sequence), the creator of the row's script, Wasm or response body artifact. When that record names no bytes (a refusal or a malformed record), `earlier_snapshot` names the newest retained `partial` of the same response (artifact, lengths, partial index, digest, sequence, time), else null. The index keeps the newest record of each parent, and each one's newest retained snapshot |
 | `memory_cache_source` | For a version 2 `memory_cache_reuse` that names the request whose response Blink reused, that row's `id`, and `found` only when that row exists, was requested from the reuse's web host and started before the reuse; else `reason` is `not_recorded`, `host_differs` or `started_after` ([bodies the proxy never sees](native-network-v3.md#bodies-the-proxy-never-sees)). A found source adds its method, path, type, MIME type and `response_body` as above. Else null |
-| `mime_type`, `protocol` | The latest `response_started` payload, `mime; protocol=alpn` or `synthetic_shields; mime`: the MIME essence lowercased, and the ALPN token |
+| `mime_type`, `protocol` | The latest `response_started` payload, `mime; protocol=alpn` or `synthetic_shields; mime`: the MIME essence lowercased, and the ALPN token. Chromium writes `unknown` for a connection that negotiated none, such as plain HTTP; `protocol` is then null |
 | `response_time_ns` | The first `response_started` record's time |
 | `error_code` | The last non-zero `error_code` |
 | `loader_observed` | Any lifecycle record other than `request_initiated` and `memory_cache_reuse` |
@@ -222,8 +222,8 @@ labels, or three when the last is two letters and the one before at most three.
 There is no public suffix list, so this is an approximation.
 
 The answer has exact `total`, `matching` and `through`, `failed` (failed
-requests in the snapshot), `facets.tabs` (count, first time and up to 8 domains
-per tab, a linked row counted in each of its tabs, extension traffic under
+requests in the snapshot), `facets.tabs` (count, first time, up to 8 domains and
+`page`, the `path` of the newest `main_frame` row or null, per tab, a linked row counted in each of its tabs, extension traffic under
 `extension:<id>` and a row with no owner under tab `0`) and `facets.domains` (every domain within the `tab_id` filter with its count), `sizes` (the
 matching rows' summed `transfer_size` and `resource_size`), `hidden_internal`
 (rows `hide_internal` removed that every other filter admitted), `timeline`

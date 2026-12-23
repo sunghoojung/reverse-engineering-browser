@@ -1,24 +1,24 @@
-"""Every handler of one dispatcher, and the order in which they were chosen.
+"""An interpreter in Wasm: its handlers and the order in which they were chosen.
 
-A handler is a function: a slot of the table a `call_indirect` goes through, or the one function a
-`br_table` arm calls. Long text goes to a file; what is printed is short.
-"""
+A handler is a function in a slot of the table a `call_indirect` goes through, or an arm of a `br_table`: a piece
+of the interpreter's own code."""
 
 from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from pathlib import Path
-import re
 
-from .machine import Site, choices
-from .mcp import Refused, omitted
+from . import wasmcode
+from .machine import RUN_GAP_NS, Site, choices, outcomes
+from .machines import Handler, Helper, Machine, Run, Step
+from .mcp import Refused
+from .place import View
 from .session import Session
 
 
 @dataclass
 class Sampled:
-    """What the samples of one dispatcher hold. `lines` is `(slot, function)` in order, and text between them
+    """What the samples of one dispatcher hold. `lines` is `(slot, function, how)` in order, and text between them
     where choices are missing."""
 
     lines: list = field(default_factory=list)
@@ -27,6 +27,7 @@ class Sampled:
     gaps: Counter = field(default_factory=Counter)  # named reasons the sampler gave
     restarted: bool = False                         # one renderer used a sample number twice
     threads: list = field(default_factory=list)     # of each choice, in order
+    times: list = field(default_factory=list)       # and when it was
 
     def holes(self, site: Site) -> str | None:
         """Why these are not all the choices, or None."""
@@ -40,8 +41,8 @@ class Sampled:
         return "; ".join(parts) or None
 
 
-def samples(session: Session, site: Site, arms: dict[int, list[int]]) -> Sampled:
-    """One dispatcher's samples in record order. A `br_table` sample names a selector, so `arms` says what it calls."""
+def samples(session: Session, site: Site) -> Sampled:
+    """One dispatcher's samples in record order. A `br_table` sample names the slot only."""
     stream = "indirect" if site.indirect else "dispatch"
     events = session.pages("the dispatch order", "get_events", "events",
                            type=f"wasm_{stream}_observation,wasm_{stream}_overflow,gap")
@@ -88,61 +89,13 @@ def samples(session: Session, site: Site, arms: dict[int, list[int]]) -> Sampled
             out.lines.append(f"another renderer: session {key[0]}, process {key[1]}")
         renderer = key
         out.threads.append(event.get("thread_id"))
+        out.times.append(int(event["monotonic_time_ns"]))
         if site.indirect:
             function = sample["callee_function_index"] if sample["resolution"] == "resolved" else None
             out.lines.append((sample["slot"], function, sample["resolution"]))
         else:
-            called = arms.get(sample["selector"], arms.get(-1, []))
-            out.lines.append((sample["selector"], called[0] if len(called) == 1 else None, "arm"))
+            out.lines.append((sample["selector"], None, "arm"))
     return out
-
-
-def br_table_arms(session: Session, site: Site) -> dict[int, list[int]]:
-    """The functions each arm of the `br_table` calls before it branches on; -1 is the default."""
-    graph = session.read("the arms of the br_table", "get_wasm_function_graph", artifact_id=site.artifact,
-                         function=site.function)
-    if graph is None:
-        return {}
-    if omitted(graph["rows"]):
-        session.miss("the arms of the br_table", "this permission level omits captured content")
-        return {}
-    fields, kinds = graph["block_fields"], graph["edge_kinds"]
-    blocks = [dict(zip(fields, block)) for block in graph["blocks"]]
-    rows = graph["rows"].split("\n")
-    source = next((at for at, block in enumerate(blocks)
-                   if block["byte_offset"] <= site.offset < block["byte_end"]), None)
-    arms = {}
-    for start, end, kind, label in graph["edges"]:
-        if start == source and kinds[kind] in ("table", "table_default"):
-            block = blocks[end]
-            text = rows[block["first_row"]:block["first_row"] + block["row_count"]]
-            arms[-1 if kinds[kind] == "table_default" else int(label)] = [
-                int(match[1]) for row in text if (match := re.search(r"\bcall (\d+)", row))]
-    return arms
-
-
-def _code(session: Session, artifact: str, function: int) -> str | None:
-    """One function's whole readable code, or None at a level that withholds it."""
-    offset, limit, parts = 0, 2000, []
-    while offset is not None:
-        try:
-            page = session.client.call("get_wasm_pseudocode", artifact_id=artifact, function=function,
-                                       line_offset=offset, line_limit=limit)
-        except Refused as error:
-            if error.kind == "oversized" and limit > 1:
-                limit //= 2
-                continue
-            raise
-        if omitted(page["text"]):
-            return None
-        parts.append(page["text"])
-        offset = page["window"]["next_line_offset"]
-    return "\n".join(parts)
-
-
-def _write(path: Path, lines: list[str]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines) + "\n")
 
 
 def _table(tables: dict, functions: set[int]) -> dict[int, int | None]:
@@ -151,146 +104,213 @@ def _table(tables: dict, functions: set[int]) -> dict[int, int | None]:
     return dict(best) if set(best.values()) & functions else {}
 
 
-def _same(found: list[Site], site: Site) -> list[Site]:
+def same(found: list[Site], site: Site) -> list[Site]:
     """This dispatcher in every recorded thread."""
-    return [other for other in found if other.stream
-            and (other.sha256, other.function, other.offset) == (site.sha256, site.function, site.offset)]
+    return [other for other in found if other.stream and other.key == site.key]
 
 
-def handlers(session: Session, site: Site, found: list[Site], path: Path, shown: int) -> None:
+def _index(handler: str) -> int:
+    return int(handler.rsplit(":", 1)[1])
+
+
+def _text(session: Session, artifact: str, functions: list[int], what: str) -> dict[int, tuple[str | None, str]]:
+    """The code of functions, each with why there is none."""
+    out: dict[int, tuple[str | None, str]] = {}
+    for function in functions:
+        try:
+            rows = session.read_code(artifact, function)
+        except Refused as error:
+            out[function] = None, session.why(error)
+            continue
+        out[function] = ("\n".join(row.text for row in rows), "") if rows is not None else (None, "")
+    if any(code is None and not why for code, why in out.values()):
+        session.miss(f"the code of {what}", "this permission level omits captured content")
+    failed = sum(1 for code, why in out.values() if code is None and why)
+    if failed:
+        session.miss(f"the code of {failed} {what.removeprefix('the ')}", "the file says why at each")
+    return out
+
+
+def _helpers(session: Session, site: Site, machine: Machine, own: set[int]) -> None:
+    """What the handlers call and is no handler, each once."""
+    for handler in machine.handlers:
+        handler.calls = [function for function in wasmcode.called(handler.code or "") if function not in own]
+    named = session.names(site.artifact)
+    wanted = sorted({function for handler in machine.handlers for function in handler.calls}
+                    | {function for _, code in machine.shared for function in wasmcode.called(code) if function not in own})
+    for function, (code, why) in _text(session, site.artifact, wanted, "the helper functions").items():
+        machine.helpers[function] = Helper(f"f{function}" + (f" {named[function]}" if function in named else ""), code, why)
+
+
+def build(session: Session, site: Site, found: list[Site], limit: int, code: bool = True) -> Machine:
+    """The interpreter at a site. `limit` is how many choices to read of a recording; `code` asks for the handlers' code."""
     if not site.artifact:
-        raise ValueError(f"the module of {site.label} was not stored")
-    tables, unplaced = session.elements(site.artifact)
-    arms = br_table_arms(session, site) if site.stream is None and not site.indirect else {}
+        code = False
+        session.miss("the code of the handlers", "the module was not stored")
+    if site.indirect or site.stream and (site.form == "call" or any(key.startswith("wasm:") for key in site.counts)):
+        return _table_machine(session, site, found, limit, code)
+    return _arm_machine(session, site, found, limit, code)
+
+
+def _incomplete(site: Site, runs: list[Run]) -> str | None:
+    if not all(run.whole for run in runs):
+        return "the order read is not all of it; raise --steps"
+    return None if site.whole else "the recording is not whole"
+
+
+def _sampled_runs(site: Site, sampled: Sampled, key) -> list[Run]:
+    """The samples in order, cut where the machine stood still, with the thread of each when there are several."""
+    mixed, whole = len(set(sampled.threads)) > 1, sampled.holes(site) is None
+    runs, choice, before = [Run("", [], whole)], zip(sampled.threads, sampled.times), None
+    if mixed:
+        runs[0].steps.append(f"{len(set(sampled.threads))} threads are mixed here; the last column says which")
+    for line in sampled.lines:
+        if isinstance(line, str):
+            runs[-1].steps.append(line)
+            continue
+        thread, time = next(choice)
+        if before is not None and time - before > RUN_GAP_NS:
+            runs.append(Run("", [], whole))
+        before = time
+        runs[-1].steps.append(Step(key(*line), 0, line[0], thread if mixed else None))
+    for number, run in enumerate(runs, 1):
+        run.title = f"run {number}, more than a second after the one before" if number > 1 else ""
+    return runs
+
+
+# Functions in a table
+
+def _table_machine(session: Session, site: Site, found: list[Site], limit: int, code: bool) -> Machine:
+    tables, unplaced = session.elements(site.artifact) if site.artifact else ({}, 0)
+    names = session.names(site.artifact) if site.artifact else {}
     by_slot: Counter = Counter()
-    by_function: Counter = Counter()
     observed: dict[int, set] = defaultdict(set)     # slot to what a sample saw it call, None for nothing
-    holes = None
     if site.stream is None:
-        if not site.indirect and not arms:
-            raise ValueError("what the arms of this br_table call could not be read; it needs --permission full")
-        sampled = samples(session, site, arms)
-        holes = sampled.holes(site)
+        sampled = samples(session, site)
         for line in sampled.lines:
-            if isinstance(line, tuple):
-                slot, function, _ = line
-                by_slot[slot] += 1
-                observed[slot].add(function)
-                if function is not None:
-                    by_function[function] += 1
-        if site.indirect:
-            slots = dict(tables.get(site.table, {}))
-        else:
-            slots = {arm: called[0] if len(called) == 1 else None for arm, called in arms.items() if arm >= 0}
+            if not isinstance(line, str):
+                by_slot[line[0]] += 1
+                observed[line[0]].add(line[1])
+        runs = _sampled_runs(site, sampled, lambda slot, function, how: how if function is None else function)
+        holes, slots = sampled.holes(site), dict(tables.get(site.table, {}))
     else:
-        same = _same(found, site)
-        for other in same:
-            for handler, count in other.counts.items():
-                if handler.startswith("wasm:"):
-                    by_function[int(handler.rsplit(":", 1)[1])] += count
-        if not all(other.whole and other.listed_all for other in same):
-            holes = "the recording is not whole, or lists only the most frequent handlers"
-        if not by_function:
-            raise ValueError(f"{site.label} chooses places in its own code, not functions")
-        slots = _table(tables, set(by_function))
-    if holes:
-        session.miss("some choices", holes)
+        runs = []
+        for other in same(found, site):
+            order, whole = choices(session, other, limit)
+            runs.append(Run(f"stream {other.stream['stream']}", [
+                Step(_index(key) if key.startswith("wasm:") else key, depth) for key, depth in order], whole))
+        holes = _incomplete(site, runs)
+        slots = _table(tables, {step.key for run in runs for step in run.steps if isinstance(step.key, int)})
+    machine = Machine(site, [], runs, holes=holes)
+    counts = machine.counted()
     at: dict[int | None, set] = defaultdict(set)
     for slot, function in slots.items():
         at[function].add(slot)
     for slot, seen in observed.items():
         for function in seen:           # the table may have changed after the module filled it
             at[function].add(slot)
-    for function in by_function:
-        at.setdefault(function, set())
-    empty = sorted(at.pop(None, set()) - {slot for function, held in at.items() for slot in held})
-    never = "never chosen" if holes is None else "not sampled"
-    names = session.names(site.artifact)
-    order = sorted(at, key=lambda function: (min(at[function], default=1 << 32), function))
-    rows = []
-    for function in order:
+    for function in counts:
+        if isinstance(function, int):
+            at.setdefault(function, set())
+    machine.empty = sorted(at.pop(None, set()) - {slot for held in at.values() for slot in held})
+    machine.chosen_empty = sum(by_slot[slot] for slot in machine.empty)
+    for function in sorted(at, key=lambda function: (min(at[function], default=1 << 32), function)):
         held = sorted(at[function])
-        count = by_function[function]
-        note = f"{count}x" if count else never
-        if len(held) > 1 and site.stream is None:
-            note += " (" + ", ".join(f"slot {slot}: {by_slot[slot]}" for slot in held) + ")"
-        rows.append(f"slot {'/'.join(map(str, held)) or '?'} | f{function}"
-                    + (f" {names[function]}" if function in names else "") + f" | {note}")
-    if empty:
-        what = "no function" if site.indirect or site.stream else "no single call in the arm"
-        rows.append(f"slot {'/'.join(map(str, empty))} | {what}"
-                    + (f" | chosen {sum(by_slot[slot] for slot in empty)}x" if any(by_slot[s] for s in empty) else ""))
-    head = (f"{site.label} of artifact {site.artifact}, from {site.source}: {len(at)} handler functions, "
-            f"{sum(1 for function in at if by_function[function])} chosen, "
-            f"{sum(1 for function in at if not by_function[function])} {never}, {len(empty)} slots without a function")
-    text, withheld, failed = [head, *rows], False, 0
-    for function in order:
-        try:
-            code = None if withheld else _code(session, site.artifact, function)
-        except Refused as error:
-            failed += 1
-            text += [f"\n== f{function} ==", f"not read: {error.message}"]
-            continue
-        withheld = code is None
-        if not withheld:
-            text += [f"\n== f{function}, slot {'/'.join(map(str, sorted(at[function]))) or '?'} ==", code]
-    if withheld:
-        session.miss("the code of the handlers", "this permission level omits captured content")
-    if failed:
-        session.miss(f"the code of {failed} handlers", "see the file")
+        title = f"f{function}, slot {'/'.join(map(str, held)) or '?'}"
+        machine.handlers.append(Handler(function, f"f{function}" + (f" {names[function]}" if function in names else ""),
+                                        title, held, count=counts[function], split={slot: by_slot[slot] for slot in held}
+                                        if len(held) > 1 and by_slot else {}))
     if unplaced:
         session.miss(f"{unplaced} table items", "their slot cannot be read from the module's bytes")
-    _write(path, text)
-    print(head)
-    for row in sorted(rows, key=lambda row: -by_function[int(match[1])] if (match := re.search(r"\| f(\d+)", row))
-                      else 1)[:shown]:
-        print("  " + row)
-    print(f"  {len(rows)} rows" + (" and their code" if not withheld else ", without code") + f" in {path}")
-
-
-def trace(session: Session, site: Site, found: list[Site], path: Path, limit: int) -> None:
-    lines, total, incomplete = [], 0, []
-    tables, _ = session.elements(site.artifact) if site.artifact else ({}, 0)
-    if site.stream is None:
-        arms = {} if site.indirect or not site.artifact else br_table_arms(session, site)
-        sampled = samples(session, site, arms)
-        mixed = len(set(sampled.threads)) > 1
-        for line in sampled.lines:
-            if isinstance(line, str):
-                lines.append("# " + line)
-                continue
-            slot, function, resolution = line
-            thread = f"\tthread {sampled.threads[total]}" if mixed else ""
-            total += 1
-            lines.append(f"{slot}\t" + (f"f{function}" if function is not None else
-                                        "-" if resolution == "arm" else resolution) + thread)
-        if mixed:
-            lines.insert(0, f"# {len(set(sampled.threads))} threads are mixed here; the third column says which")
-        if holes := sampled.holes(site):
-            incomplete.append(holes)
+    if code:
+        for function, (text, why) in _text(session, site.artifact, list(at), "the handlers").items():
+            handler = machine.handler(function)
+            handler.code, handler.note = text, why
+        _helpers(session, site, machine, set(at))
+    rows = session.read_code(site.artifact, site.function) if code else None
+    if rows:
+        by_function = {slot: handler.key for handler in machine.handlers for slot in handler.slots}
+        bits = wasmcode.opcode_field(rows, site.offset, set(by_function), wasmcode.Memory(session, site.artifact))
+        _number(machine, bits, by_function)
+        text = wasmcode.choice(rows, site.offset)[1]
+        machine.selected = f"the slot is `{text}`" if text else ""
     else:
-        for other in _same(found, site):
-            order, whole = choices(session, other, limit - total)
-            total += len(order)
-            lines.append(f"# stream {other.stream['stream']}")
-            chosen = {int(handler.rsplit(":", 1)[1]) for handler in order if handler.startswith("wasm:")}
-            at: dict[int, list] = defaultdict(list)
-            for slot, function in sorted(_table(tables, chosen).items()):
-                at[function].append(str(slot))
-            for handler in order:
-                if handler.startswith("wasm:"):
-                    index = int(handler.rsplit(":", 1)[1])
-                    lines.append(f"{'/'.join(at.get(index, [])) or '-'}\tf{index}")
-                else:
-                    lines.append(f"-\t{handler}")
-            if not whole:
-                incomplete.append(f"stream {other.stream['stream']} is not all there (raise --steps)")
-    verdict = ("NOT the whole order: " + "; ".join(incomplete)) if incomplete else \
-        "the whole order: no sample was lost, refused or gapped" if site.stream is None else "the whole recorded order"
-    if incomplete:
-        session.miss("some of the order", "; ".join(incomplete))
-    head = f"{site.label}: {total} choices from {site.source}; {verdict}"
-    _write(path, [f"# {head}", "# slot<tab>function", *lines])
-    print(head)
-    print("  first: " + " ".join(line.replace('\t', ':') for line in lines if not line.startswith('#'))[:300])
-    print(f"  in {path}")
+        machine.view = None
+    return machine
+
+
+def _number(machine: Machine, bits: wasmcode.Field | None, handlers: dict) -> None:
+    """How the program's number is read, and which handler each number selects."""
+    machine.view = None
+    if bits is None:
+        return
+    machine.known = {number: handlers[slot] for number, slot in bits.slots.items() if slot in handlers}
+    whole = bits.mask == (1 << 8 * bits.width) - 1
+    if bits.shift == 0 and (whole or bits.mask < 256):
+        # A whole number is one unit of the program. A few low bits of a word are the low bits of its first byte.
+        machine.words = bits.width if whole else 1
+        machine.view = View() if whole else View(bits.mask, bits.width)
+    for handler in machine.handlers:
+        handler.opcodes = sorted(number for number, key in machine.known.items() if key == handler.key)
+
+
+# Arms of a br_table
+
+def _arm_machine(session: Session, site: Site, found: list[Site], limit: int, code: bool) -> Machine:
+    rows = session.code(site.artifact, site.function) if code else None
+    switch = wasmcode.switch(rows, site.offset) if rows else None
+    if rows and not switch:
+        session.miss("the arms of the br_table", f"the readable code of function {site.function} shows none at byte {site.offset}")
+    arms = {slot: arm for arm in (switch.arms if switch else []) for slot in arm.slots}
+
+    def key(slot: int) -> object:
+        arm = arms.get(slot, arms.get(wasmcode.DEFAULT))
+        return f"at:{arm.piece.at}" if arm and arm.piece else arm.leaves if arm else slot
+    if site.stream is None:
+        sampled = samples(session, site)
+        runs, holes = _sampled_runs(site, sampled, lambda slot, *_: key(slot)), sampled.holes(site)
+    else:
+        runs = []
+        for other in same(found, site):
+            order, whole = outcomes(session, other, limit)
+            runs.append(Run(f"stream {other.stream['stream']}", [Step(key(slot), depth, slot) for slot, depth in order], whole))
+        holes = _incomplete(site, runs)
+    machine = Machine(site, [], runs, "arms", holes=holes)
+    given = Counter(step.slot for run in runs for step in run.steps if isinstance(step, Step))
+    if not switch:
+        machine.unit, machine.view = "slots", None
+        machine.handlers = [Handler(slot, "its code was not read", f"slot {slot}", [slot], count=count)
+                            for slot, count in sorted(given.items())]
+        return machine
+    bits = wasmcode.opcode_field(rows, site.offset, set(arms) - {wasmcode.DEFAULT}, wasmcode.Memory(session, site.artifact))
+    names = session.names(site.artifact)
+    for arm in switch.arms:
+        slots = [slot for slot in arm.slots if slot != wasmcode.DEFAULT]
+        own = [f"slot {wasmcode.ranges(slots)}"] if slots else []
+        own += ["any other slot"] if wasmcode.DEFAULT in arm.slots else []
+        count = sum(times for slot, times in given.items() if arms.get(slot, arms.get(wasmcode.DEFAULT)) is arm)
+        name = key(arm.slots[0])
+        if arm.piece:
+            called = [f"f{one}" + (f" {names[one]}" if one in names else "") for one in arm.piece.calls]
+            what = f"code at {arm.piece.at} to {arm.piece.end}" + (f", calls {', '.join(called)}" if called else "")
+        else:
+            what = f"`{arm.leaves}`"
+        machine.handlers.append(Handler(name, what, " or ".join(own), slots, count=count, code=arm.piece.text if arm.piece else "",
+                                        split={slot: given[slot] for slot in slots} if len(slots) > 1 else {}))
+    _number(machine, bits, {slot: key(slot) for slot in [*arms, wasmcode.DEFAULT] if slot in arms})
+    machine.selected = f"the br_table is given `{switch.tested}`"
+    if bits:
+        where = "the loaded number" if bits.mask >= 1 << 16 else \
+            f"bits {bits.shift} to {bits.shift + bits.mask.bit_length() - 1} of the {bits.width}-byte word" if bits.width > 1 else "one byte"
+        machine.selected += f"; the program's number is {where}" + (
+            ", looked up in a table of the module's data" if bits.table else "")
+        for handler in machine.handlers:
+            fields = wasmcode.operands(handler.code or "", bits.names)
+            if fields and bits.width > 1:
+                machine.fields[handler.key] = fields
+    for label, piece in sorted(switch.shared.items()):
+        users = [handler.title for handler, arm in zip(machine.handlers, switch.arms) if arm.piece and label in arm.piece.next]
+        machine.shared.append((f"L{label}, code at {piece.at} to {piece.end}, where "
+                               + (", ".join(users) if users else "other shared code") + " can go on", piece.text))
+    _helpers(session, site, machine, set())
+    return machine

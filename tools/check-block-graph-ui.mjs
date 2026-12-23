@@ -501,7 +501,8 @@ ${await readFile(new URL('../apps/research-ui/block_graph_panels.js', import.met
 globalThis.create = createBlockGraphView;`, context);
   const host = document.querySelector('#host');
   host.getBoundingClientRect = () => rect;
-  const view = context.create(host, {runner: {run: async () => null, skip() {}, cancel() {}}});
+  const picked = [];
+  const view = context.create(host, {runner: {run: async () => null, skip() {}, cancel() {}}, onSelect: (offset, block) => picked.push(block)});
   for (const element of host.querySelectorAll('*')) element.getBoundingClientRect = () => (element.matches('.block-graph-stage, .block-graph-canvas') ? rect : {left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0});
   view.activate();
   const graph = fixture(4, [[0, 1], [1, -1, KIND.unresolved, 'throw'], [2, 3], [3, 1, KIND.exception, 'catch 0']], {title: 'func 1', status: 'decoded', instructions: 4, omissions: [], evidence: 'declared'});
@@ -514,6 +515,15 @@ globalThis.create = createBlockGraphView;`, context);
   const canvas = host.querySelector('.block-graph-canvas');
   // linkedom has no :focus-visible; a pointer press never selects through it.
   canvas.focus = () => {};
+  // Keyboard focus starts at the entry block and tells the host of no pick.
+  const matches = canvas.matches;
+  canvas.matches = () => true;
+  canvas.dispatchEvent(new Event('focus'));
+  canvas.matches = matches;
+  assert.match(host.querySelector('.block-graph-selection').textContent, /^loc_0 /, 'keyboard focus shows the entry block');
+  assert.deepEqual(picked, [], 'and is no pick of it');
+  canvas.dispatchEvent(Object.assign(new Event('keydown'), {key: ']'}));
+  assert.deepEqual(picked, [1], 'a key that moves is one');
   const click = (gx, gy) => {
     canvas.dispatchEvent(Object.assign(new Event('pointerdown'), {clientX: gx - ox, clientY: gy - oy, pointerId: 1}));
     canvas.dispatchEvent(Object.assign(new Event('pointerup'), {clientX: gx - ox, clientY: gy - oy, pointerId: 1}));
@@ -843,6 +853,7 @@ globalThis.create = createFlowGraphPanel;`, context);
 globalThis.laidOut = [];
 const layered = flowGraphLayout.layered;
 flowGraphLayout.layered = (...args) => { const result = layered(...args); laidOut.push(result.layout); return result; };
+globalThis.keyOf = flowGraphNodeKey;
 globalThis.create = createFlowGraphPanel;`, context);
   const settle = () => new Promise(resolve => setTimeout(resolve, 0));
   const host = document.querySelector('#flow');
@@ -899,6 +910,28 @@ globalThis.create = createFlowGraphPanel;`, context);
   at = await drawn();
   near(at.x, W - rect.width / at.z, 'a small drawing pushed left stays whole at the right edge');
   near(at.y, H - rect.height / at.z, 'and pushed up, whole at the bottom');
+  // The selected card stays in view when a pane opens beside or under the
+  // stage: the timeline's dock takes its bottom half, the CFG its right.
+  rect = {left: 0, top: 0, width: 1000, height: 700, right: 1000, bottom: 700};
+  window.dispatchEvent(new Event('resize'));
+  // Nothing folds here, so a card's place in the layout is its function's.
+  const last = count - 1, layout = context.laidOut.at(-1);
+  assert.equal(flow.select(context.keyOf(nodes[last]))?.function_index, last, 'the last card of the bottom row is selected');
+  while ((at = await drawn()).z < 1) host.querySelector('button[aria-label="Zoom in"]').click();
+  const inside = (view, stage) => { const x = (layout.x[last] - view.x) * view.z, y = (layout.y[last] - view.y) * view.z;
+    return x >= 0 && y >= 0 && x + layout.w[last] * view.z <= stage.width && y + layout.h[last] * view.z <= stage.height; };
+  // It starts at the stage's bottom right, where both panes would cover it.
+  canvas.dispatchEvent(Object.assign(new Event('wheel', {cancelable: true}), {deltaX: (layout.x[last] + layout.w[last] - at.x) * at.z - 960, deltaY: (layout.y[last] + layout.h[last] - at.y) * at.z - 660, ctrlKey: false, metaKey: false}));
+  at = await drawn();
+  assert(inside(at, rect) && !inside(at, {width: 1000, height: 420}) && !inside(at, {width: 560, height: 700}), `the card stands at the bottom right: ${JSON.stringify(at)}`);
+  rect = {left: 0, top: 0, width: 1000, height: 420, right: 1000, bottom: 420};
+  window.dispatchEvent(new Event('resize'));
+  at = await drawn();
+  assert(inside(at, rect), `a pane opening under the stage keeps the selected card in view: ${JSON.stringify(at)}`);
+  rect = {left: 0, top: 0, width: 560, height: 420, right: 560, bottom: 420};
+  window.dispatchEvent(new Event('resize'));
+  at = await drawn();
+  assert(inside(at, rect), `and one opening beside it: ${JSON.stringify(at)}`);
   flow.hide();
 }
 console.log('PASS block graph model and layout (offline; rendered acceptance is the packaged-app gate)');

@@ -16,8 +16,8 @@ use super::{
 };
 use crate::recording_stream::{
     dispatch::{Choice, From, PageCursor},
-    query::Detail,
     reader::StreamReader,
+    steps::Detail,
     words::{Word, classify, kind},
 };
 

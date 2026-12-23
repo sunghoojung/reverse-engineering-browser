@@ -4,8 +4,8 @@ extension OriginTraceRenderedUITests {
   // Backend opens from the sidebar at both sizes, reads the session's map once,
   // and lays out its tabs, lists and detail without clipping. Arrow keys move
   // between the tabs and between hosts, and the selection follows; captured
-  // host names stay text. The rail keeps every workspace and action inside the
-  // minimum window.
+  // host names stay text. A citation opens Traffic with its row in view. The
+  // rail keeps every workspace and action inside the minimum window.
   @MainActor
   func test46BackendMap() async throws {
     for size in windowSizes {
@@ -45,6 +45,23 @@ extension OriginTraceRenderedUITests {
       try await assertInert(ui, "\(size.name) backend hosts")
       try await ui.screenshot("backend-hosts-\(size.name)")
       try await lightScreenshot(ui, "backend-hosts", size.name, scope: "#screen-backend")
+      // A citation opens Traffic with its row in view and the keyboard on it.
+      let cited = try await ui.value("""
+        (() => { for (const host of document.querySelectorAll('#screen-backend .backend-map-host-list .backend-map-item')) {
+            host.click();
+            const row = [...document.querySelectorAll('#screen-backend .backend-map-host-detail .backend-map-evidence')].at(-1);
+            if (row) { row.click(); return row.textContent; } }
+          return ''; })()
+        """) as? String ?? ""
+      XCTAssertNotEqual(cited, "", "\(size.name): no route of a host cites a Traffic row")
+      try await ui.waitUntil("""
+        document.activeElement?.matches('#screen-traffic .request-row[aria-selected="true"]') === true
+        """, "\(size.name): the citation \(cited) did not put the keyboard on its Traffic row")
+      let row = try await ui.value("document.activeElement.dataset.requestId") as? String ?? ""
+      // A route's citation leaves the session number to its tooltip.
+      XCTAssertTrue(cited.hasPrefix("row ") && row.hasSuffix(String(cited.dropFirst(4))), "\(size.name): the citation \(cited) opened another row, \(row)")
+      try await assertFullyVisible(ui, "#screen-traffic .request-row[aria-selected=\"true\"]", "\(size.name) cited Traffic row")
+      try await ui.screenshot("backend-citation-\(size.name)")
     }
   }
 }

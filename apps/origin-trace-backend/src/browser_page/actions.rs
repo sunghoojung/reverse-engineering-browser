@@ -37,6 +37,12 @@ pub enum Action {
     History(History),
     SwitchTab(usize),
     CloseTab(Option<usize>),
+    /// Presses a button of the dialog the page has open, after writing
+    /// `text` into a prompt.
+    AnswerDialog {
+        accept: bool,
+        text: Option<String>,
+    },
     Wait {
         until: Until,
         quiet_ms: u64,
@@ -120,6 +126,20 @@ pub fn parse_action(request: &Value) -> Result<Action> {
                 None => Ok(Action::CloseTab(None)),
                 Some(value) => tab_index(value).map(|index| Action::CloseTab(Some(index))),
             }
+        }
+        Some("answer_dialog") => {
+            only(request, &["action", "accept", "text"])?;
+            let accept = request["accept"]
+                .as_bool()
+                .ok_or_else(|| Error::bad("accept must be true or false"))?;
+            let text = request
+                .get("text")
+                .map(|text| native_input::parse_text(text, 0))
+                .transpose()?;
+            if text.is_some() && !accept {
+                return Err(Error::bad("text answers a prompt, so it needs accept true"));
+            }
+            Ok(Action::AnswerDialog { accept, text })
         }
         Some("wait") => {
             only(request, &["action", "until", "quiet_ms", "timeout_ms"])?;

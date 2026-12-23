@@ -35,6 +35,8 @@ pub enum Code {
     /// state shows, such as a sensitive artifact. `details.confirmation`
     /// names the field the researcher must set to true before a retry.
     ConfirmationRequired,
+    /// A dialog the page opened waits for an answer and blocks the page.
+    DialogOpen,
 }
 #[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -191,6 +193,11 @@ impl Error {
         self.reason = reason;
         self
     }
+    /// The same failure with one more fact at the end of its message.
+    pub fn with_note(mut self, note: &str) -> Self {
+        self.message.push_str(note);
+        self
+    }
     pub fn bad(message: impl Into<String>) -> Self {
         Self::new(400, message).with_code(Code::InvalidRequest)
     }
@@ -266,6 +273,7 @@ mod tests {
             Code::DebuggerUnavailable,
             Code::ArtifactIntegrity,
             Code::ConfirmationRequired,
+            Code::DialogOpen,
         ];
         assert_eq!(
             serde_json::to_value(codes).unwrap(),

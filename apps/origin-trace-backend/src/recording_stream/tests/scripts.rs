@@ -386,7 +386,7 @@ fn a_function_says_where_the_text_of_its_script_is() {
         .steps(
             crate::recording_stream::reader::Place::Step(0),
             0,
-            crate::recording_stream::query::Detail::Call,
+            crate::recording_stream::steps::Detail::Call,
             10,
             std::time::Duration::from_secs(5),
         )

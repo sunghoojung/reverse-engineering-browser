@@ -37,8 +37,9 @@ function observationFixtureContext() {
   const artifacts = [{protocol_version:1,session_id:'7',artifact_id:'9',navigation_id:'101',frame_id:'301',parent_artifact_id:'0',creator_event_id:'95',execution_context_id:'23',capture_origin:'network_response',kind:'javascript',url:'https://fixture.invalid/assets/collector.js',mime_type:'text/javascript',byte_size:observationSourceBytes.length,sha256:observationSourceHash,sensitive:false}];
   return {events,artifacts,request:{id:'evidence-investigation-request',origin:'live',method:'POST',path:'telemetry.fixture.invalid',hostOnly:true,events:events.filter(event=>event.category==='network')},eventsLimited:false};
 }
-const observationCode = (await readFile(join(root,'apps/research-ui/evidence_chips.js'),'utf8')) + '\n' + evidenceModelsSource(root) + '\n' + packageSource;
-const observationUI = runInNewContext(observationCode + ';({evidenceObservationModel,evidenceRequestKey,evidenceArtifactReference,isBrokerResponse,isArtifactResponse})', {TextDecoder, Uint8Array});
+const observationCode = (await readFile(join(root,'apps/research-ui/evidence_chips.js'),'utf8')) + '\n' + evidenceModelsSource(root) + '\n' + packageSource + '\n' +
+  (await readFile(join(root,'apps/research-ui/evidence_observations.js'),'utf8')) + '\n' + (await readFile(join(root,'apps/research-ui/evidence_records.js'),'utf8'));
+const observationUI = runInNewContext(observationCode + ';({evidenceObservationModel,evidenceRequestKey,evidenceArtifactReference,evidenceLinkedCounts,isBrokerResponse,isArtifactResponse})', {TextDecoder, Uint8Array});
 const nativeNetworkProjection = runInNewContext(observationCode + ';({requestsFromEvents,evidenceObservationOutcome,evidenceObservationLabel,evidencePayload})', {TextDecoder, Uint8Array});
 for (const disposition of ['proxy_destroyed', 'redirect_handoff']) {
   const interrupted = observationEvent(109, 'network', 'request_failed', disposition, {request_id:'19', error_code:-3});
@@ -140,7 +141,7 @@ function observationPanelFixture(narrow = false, options = {}) {
   let comparisonFetch=options.fetcher || (async()=>Response.json(comparisonResult));
   nodes['evidence-package-mode'].append(nodes['evidence-package-panel'],nodes['evidence-comparison-section']);
   nodes['evidence-comparison-section'].append(nodes['evidence-comparison-close'],nodes['evidence-comparison-unavailable'],nodes['evidence-comparison-panel']);
-  const create=runInNewContext(observationCode+'\n'+comparisonSource+';createEvidenceWorkspace',{document,Node:ObservationNode,TextEncoder,TextDecoder,Uint8Array,AbortController,setTimeout,clearTimeout,setInterval,clearInterval,fetch:(...args)=>comparisonFetch(...args),location:{protocol:options.protocol||'http:'},window:{matchMedia:()=>({matches:narrow})}});
+  const create=runInNewContext(observationCode+'\n'+comparisonSource+';createEvidenceWorkspace',{document,Node:ObservationNode,TextEncoder,TextDecoder,Uint8Array,AbortController,AbortSignal,URLSearchParams,setTimeout,clearTimeout,setInterval,clearInterval,requestAnimationFrame:callback=>setTimeout(callback,0),fetch:(...args)=>comparisonFetch(...args),location:{protocol:options.protocol||'http:'},window:{matchMedia:()=>({matches:narrow})}});
   const panel=create({getContext:()=>context,packagePanel:{sync(){},setVisible(value){packageVisible=value;if(!value)packageCancels++;},setRange(events){packageRanges.push(events&&events.map(event=>event.sequence_number));}},onTrace(){},onRequest(){},onSource(){sourceCalls++;return true;},canOpenSource:()=>true,
     ...(options.rangeFetch?{fetcher:(...args)=>options.rangeFetch(...args)}:{})});
   panel.setVisible(true);
@@ -208,7 +209,9 @@ console.log('PASS Evidence production reconciliation: stable inspector/focus/scr
   // The request's lifecycle records were read by ID, so they stay in view with the older page.
   assert.deepEqual(rows().filter(key=>['7:42:103','7:42:106'].includes(key)),['7:42:103','7:42:106']);
   assert(rows().includes('7:42:20')&&rows().includes('7:42:21'));assert(!rows().includes('7:42:100'),'records of the newest window are not in an older range');
-  assert.equal(nodes['evidence-count'].textContent,'4 observations in view');
+  // So do the parents those records name, which the newest window still holds.
+  assert.deepEqual(rows().filter(key=>['7:42:101','7:42:102'].includes(key)),['7:42:101','7:42:102']);
+  assert.equal(nodes['evidence-count'].textContent,'6 observations in view');
   assert.match(nodes['evidence-gap-details'].textContent,/^These counts cover the records in view; Oldest, Earlier and Later read the rest/);
   assert.match(nodes['evidence-gap-details'].textContent,/0 absent sequence IDs between retained stream endpoints/,'records joined from the request index make no sequence holes');
   ranged.context={...ranged.context,events:[...live.events,observationEvent(300,'runtime','api_call','Date.now')]};ranged.panel.sync();
@@ -479,4 +482,4 @@ for(const phase of ['service','file']){
 }
 console.log('PASS final linked Evidence comparison: actual shared snapshot/restore preserves newer filters, selected record, stable entry focus, independent scroll and file drafts, while cancelling late service/file work without replay or history payloads');
 
-export {observationFixtureContext, observationSourceBytes};
+export {observationEvent, observationFixtureContext, observationPanelFixture, observationSourceBytes, observationUI};

@@ -168,10 +168,9 @@ fn world(p: Plan, tail: Tail, via_z: bool) -> World {
 }
 
 /// Which frame took each decision, in the order the decisions were taken,
-/// written by hand from the plan. A JavaScript return leaves one decision of
-/// its own, always 0, and the reader reports it as the JavaScript frame's.
-/// The bit a Wasm caller reads after a call returns is not a decision of the
-/// callee's and is not reported.
+/// written by hand from the plan. The bit a JavaScript return leaves, always 0,
+/// and the bit a Wasm caller reads after a call returns are no decisions, and
+/// neither is reported: one with the wrong value is refused.
 fn decisions(p: Plan, tail: Tail, via_z: bool) -> Vec<(Owner, u32)> {
     let (a, b, z, js) = (Owner::Wasm(A), Owner::Wasm(B), Owner::Wasm(Z), Owner::Js);
     let v = |x: bool| x as u32;
@@ -186,7 +185,7 @@ fn decisions(p: Plan, tail: Tail, via_z: bool) -> Vec<(Owner, u32)> {
         (js, v(p.js_after)),
     ]);
     match tail {
-        Tail::Returns | Tail::CatchesTrap => out.extend([(js, 0), (a, v(p.a_after))]),
+        Tail::Returns | Tail::CatchesTrap => out.push((a, v(p.a_after))),
         // A is gone. Z's `try_table` took its first clause.
         Tail::Throws if via_z => out.push((z, 0)),
         Tail::Throws => {}

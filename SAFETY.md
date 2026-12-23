@@ -352,10 +352,11 @@ it.
   the browser to take a script's text, for the same bounded times. A script can
   notice slower calls into the browser, and that no `WeakRef` target is released
   and no finalization callback runs while the recording runs. It is turned on
-  for one session by `REB_LIGHT_RECORDING=1` for `make live`, or
+  for one session by **Light recording (experiment)** in the start panel's
+  Advanced options, by `REB_LIGHT_RECORDING=1` for `make live`, or by
   `light_recording` for an agent's `start_live_session` or
-  `reb-api session start`, and is never inherited there.
-  The start panel does not offer it. The title bar says **Light recording**, and
+  `reb-api session start`. The app and an agent's start never inherit it, and
+  the panel never saves it. The title bar says **Light recording**, and
   `get_session_context` reports it. A browser without the recorder or the V8
   flag refuses the start.
 - Enable sensitive capture only when the authorization for that session
@@ -616,16 +617,18 @@ it.
   What the launcher does (not the program):
   - It runs only with `--confirm-offline-execution`. It takes `--session`,
     `--program`, `--stream`, `--global`, `--worker-global`, `--values`,
-    `--v8-flags` and `--seconds`, and hands the recorded code no environment and
-    no input.
+    `--v8-flags`, `--seconds`, `--owner-pid` and `--discard-failed`, and hands the
+    recorded code no environment and no input.
   - It takes the network away, and runs nothing where it cannot. On macOS the
-    sandbox also lets the program read only itself and what lies beside it, the
-    recording, its own output folder and the system's libraries, write only that
-    folder, and signal only itself. On Linux only the network is taken away: the
+    sandbox also lets the program read only itself, the two files of V8's data
+    beside it, the recording, its own output folder and the system's libraries,
+    write only that folder, and signal only itself. On Linux only the network is taken away: the
     program can read, write and signal whatever the user can, and the launcher
     says so.
   - It puts each run in a new folder of the session's `recording-replays/`,
     user-only, beside the recording and never in it.
+  - It ends a run after an hour (`--seconds`), and when less than 4 GiB of disk is
+    free. The memory of the program has no limit but V8's own.
 
   What the values come from. An outside input the code asks for is answered from
   the recording, and the run ends where it leaves the recording or asks for
@@ -637,8 +640,13 @@ it.
 
   What it writes is a derived record, never captured evidence. It is as sensitive
   as the recording, goes with it on `capture clear` and is never in an evidence
-  package. No API operation or MCP tool starts a replay, and nothing starts one
-  from analysis or on a schedule.
+  package. One API operation and MCP tool starts a replay, `vm_state_action`
+  (the VM workspace's "Find the VMs" button), which runs it through this launcher to
+  read [what a guest VM held](docs/product/vm-states-v1.md). It refuses a request
+  without `confirm_offline_execution: true` before it reads anything, refuses a
+  session that has not ended, and through `reb-api mcp` is listed only at Full access,
+  as every read of those states is. Nothing starts a replay from analysis or on a
+  schedule.
 
 - The native Console defaults to a separate disposable browser profile. Explicit
   Live capture mode additionally requires a specifically selected native document

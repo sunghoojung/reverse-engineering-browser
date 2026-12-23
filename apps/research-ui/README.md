@@ -74,7 +74,7 @@ that takes the VM analysis waits for such an answer too.
 The compact Analysis, Navigation, Search and Window menus invoke the existing
 workspaces and handler navigation. An open menu, here and in Sources, takes the
 arrow keys, Home and End, and Down on its closed trigger opens it. Escape closes
-it and returns focus to the trigger. The toolbar keeps all seven workspace modes
+it and returns focus to the trigger. The toolbar keeps all eight workspace modes
 directly accessible.
 
 The Findings view uses compact docks: **Findings** holds what the analysis
@@ -123,6 +123,58 @@ Selecting a retained dispatch site or an entry of Handlers opens compact analysi
 and reveals its handler at the evidence pane, without a clipped list fragment.
 These docks expose existing evidence, not a native-code decompiler or editable
 Ghidra project. The deterministic fixture remains explicitly opt-in.
+
+### States
+
+**States** shows what the guest VMs of a recorded page held at every step of
+their runs, JavaScript and WebAssembly ones alike, and which value is the
+position, the program, the registers, the stack and so on. How that is found,
+and where it stops, is in
+[the states of a guest VM](../../docs/product/vm-states-v1.md); the screen reads
+`/api/recording/states` and works nothing out by itself.
+
+It needs an ended session with a [light or complete
+recording](../../docs/product/replay-tool-v1.md#a-light-recording), and `reb-replay`, which
+is built with the browser and is not part of the app
+([setting it up](../../docs/product/vm-states-v1.md#setting-it-up)). Without the dump of the
+browser's global beside it, the screen says so before a start. **Find the
+VMs** plays the recording again, offline, which runs the page's recorded code:
+nothing starts before that click, and the words beside it say so. The screen then
+shows how far the job is, with **Stop**. When there is nothing to show it names
+the reason: no recording, a session still running, a missing `reb-replay`, a job
+that failed, or a page without a VM. In the last case, which it only says when every
+thread was searched, it lists every place that was looked at and why it is none, and any
+of them can be followed anyway. When a VM is already there, **Find again** leaves it on the screen: a line above it says how a
+search without a new VM ended, and a new VM opens by itself, also when the search ended
+while another screen was open.
+
+The bar picks the VM and says whether the replay matched the recording. A replay
+that left it has a warning above everything else, and so has a VM of which only the
+first steps were kept, with **Keep every step**. Three views share that VM:
+
+- **Values** lists what the VM holds by role, with a picture of the whole run,
+  how sure the role is, and why it was given. **This is the position** and
+  **This is the program** overrule it; everything else is then worked out from
+  that choice, until **Undo**. When the operation can be read at another place as
+  well, **Read it the other way** does that. An example step shows an instruction
+  and the value before and after it.
+- **Program** lists the instructions by their place in the program, how often
+  each ran, what it does, and the jumps between them. An interpreter that ran
+  several programs has a choice of them. Choosing an instruction lists each
+  time it ran, with the values it read and wrote, and how many runs its rule was
+  checked on.
+- **Steps** shows one step: what the VM held before the instruction there, with
+  what is new marked against the step before, the last time at this place, or a
+  pinned step. The chosen value can be followed back to where it came from and
+  forward to where it goes. The arrow keys ← and → move a step, ⇧← and ⇧→ go to
+  the last and next change of the chosen value, Home and End to the ends. **Copy
+  state** puts the whole state on the clipboard as JSON.
+
+An instruction whose rule was not worked out says so, or says only what the value
+became (`gets`), and one whose rule may fit by chance says `maybe`. Lists hold runs of any length: only the rows in view are in the
+page, and only the pages of steps around them are read.
+`node tools/check-vm-states-ui.mjs` checks the screen over a small guest it runs
+itself.
 
 ## Traffic identity and resource filters
 
@@ -1700,9 +1752,9 @@ environment variables. Each starts from its default, or from a saved choice.
 An environment variable set to `0` or `1` holds it for that app run: the panel
 shows it held (still reachable by Tab, with a note that names no variable),
 Start keeps the held value, it is never saved, and Settings names the
-variable. The pausing debugger and complete recording have no such variable:
-an inherited `REB_NATIVE_DEBUGGER` or `REB_COMPLETE_RECORDING` never turns
-either on in the app, only in `make live`.
+variable. The pausing debugger and the two recordings have no such variable:
+an inherited `REB_NATIVE_DEBUGGER`, `REB_LIGHT_RECORDING` or
+`REB_COMPLETE_RECORDING` never turns one on in the app, only in `make live`.
 
 | Option | Default | Environment variable |
 | --- | --- | --- |
@@ -1719,6 +1771,7 @@ either on in the app, only in `make live`.
 | **Browser-internal traffic** | Off | `REB_CAPTURE_BROWSER_INTERNAL` |
 | **Extension traffic** | Off | `REB_CAPTURE_EXTENSION_TRAFFIC` |
 | **Pausing debugger (experiment)** | Off | None (never read from the app's environment) |
+| **Light recording (experiment)** (Content only; arms no Wasm sampling, never beside a complete recording) | Off | None (never read from the app's environment) |
 | **Complete recording (experiment)** (Content only; turns on request stacks, and arms no Wasm sampling) | Off | None (never read from the app's environment) |
 
 A switch whose capture categories the session's mask lacks stays off, as the
@@ -1755,9 +1808,17 @@ refuses the start and the failed panel says a newer build is needed. While the
 session runs the title bar shows **Complete recording**, read from
 `/api/session/context` (`capture_options.complete_recording`, asked again up
 to four times at 2 second intervals if the read fails, and nothing shown
-before or when the session does not have it). A light recording has no row here:
-only `make live` and `reb-api` start one, an inherited `REB_LIGHT_RECORDING` never
-reaches an app session, and its title bar shows **Light recording**.
+before or when the session does not have it).
+
+**Light recording (experiment)** keeps request content and what comes into the
+page's code from outside, and none of the steps the code takes, so the page stays
+close to its own speed. A [replay](../../docs/product/replay-tool-v1.md) adds the
+steps later, and [States](#states) in the VM workspace starts one. The same rules
+hold as for complete recording: only a page the researcher owns or may test, for
+one session, Content capture only, never saved. Choosing one of the two turns the
+other off. Samples would slow the page, so **Wasm dispatch sampling** and **Every
+Wasm record** read off beside it and say why; turning it off brings their choices
+back. The title bar shows **Light recording** while the session runs.
 
 By default every app session also enables quiet mode and native Wasm
 `br_table` and `call_indirect` dispatch capture; Wasm dispatch forces
@@ -2632,6 +2693,10 @@ capture, fetch anything or change a row.
 | `origin_trace_view.js` | The selected request's origin trace, the lookups the Flow workspace asks for and the Backtrace list |
 | `source_catalog.js`, `source_window.js`, `source_content.js`, `source_deobfuscation.js`, `source_loading.js` | Sources' application side: the catalog and selection, the paged editor window and Find, drawing the code, static cleanup, and loading a source |
 | `vm_lab_sections.js`, `vm_lab_workspace.js`, `vm_lab.js` | The VM screen: its reads and finding sections, the opcode workspace, and the top level with `renderVmLab` |
+| `vm_states.js`, `vm_states.css` | The VM screen's [States](#states) workspace: the job, the choice of the VM and the views; its parts load before it in the order below |
+| `vm_states_model.js` | The reads of `/api/recording/states`, the pages and states kept of one guest VM, and the words for its roles, without DOM |
+| `vm_states_draw.js` | Small nodes, pictures of a run on a canvas, and the list that mounts only the rows in view, at any length |
+| `vm_states_values.js`, `vm_states_program.js`, `vm_states_time.js`, `vm_states_steps.js` | The Values and Program views, the timeline of the values that change nearby, and the Steps view |
 | `api_collection.js` | The API Collection screen and its local document |
 | `local_analyst.js`, `local_analyst_view.js`, `local_analyst_actions.js` | The Analyst: its workspace model, the screen, and its folder, file and run actions |
 | `decoder_tools.js` | The Tools screen: the native Decoder, JWT inspection and creation, and the Float32 tab |

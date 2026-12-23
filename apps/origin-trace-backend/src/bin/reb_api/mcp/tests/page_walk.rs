@@ -341,6 +341,10 @@ async fn walk_rule(
         if rule["given"][name.as_str()] == true {
             first.insert((*name).clone(), json!("0"));
         }
+        // One that every call has to name starts at the first row here.
+        if property["type"] == "integer" && first.contains_key(name.as_str()) {
+            first.insert((*name).clone(), json!(0));
+        }
     }
     let book = Arc::new(Book {
         rule: rule.clone(),

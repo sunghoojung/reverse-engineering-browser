@@ -321,6 +321,57 @@ const layoutCases = {
       }
     } finally { vmVisibleFindings = refresh; }
     return {faults: [...faults], looked: `${looks} lists`};
+  },
+
+  // The states of a guest VM with slot numbers of three digits and long values, as
+  // the backend would serve them: at every step each slot can be told from the next,
+  // and both ways to follow a value are whole.
+  async 'vm-states'() {
+    const faults = [], asked = window.fetch, STEPS = 24000;
+    let looks = 0;
+    const slot = (list, nth, step) => ({id: `4@${4096 + nth * 8}`, name: `${list}[${nth}]`, value: String(3987654321 - nth * step), changed: nth % 3 === 0, was: String(1234567890 + nth), set_by: step ? step - 1 : null, next_change: step + 4});
+    const row = step => ({step, code: 0, at: 1100 + step % 40 * 4, op: '17', does: `registers[161] = registers[162] + registers[${160 + step % 9}]`, understood: true, checks: 900, wrote: [{cell: '4@5384', name: 'registers[161]', value: '3987654321'}],
+      wrote_more: 0, interpreter_changes: 2, reads: [{cell: '4@5392', name: 'registers[162]', value: '-2147483648'}], went_to: null, jumped: null, depth: 0, stream_word: step, stream_bits: 0});
+    const role = (id, name, what, more) => ({id, name, role: what, sure: 'strong', why: 'The instruction names the slot that changes.', ...more});
+    const ROLES = [role('2', 'pc', 'position', {holds: 'value'}), role('4', 'memory', 'program', {holds: 'bytes', from: 1024, length: 900}),
+      role('slots0', 'registers', 'registers', {holds: 'slots', from: 4096, slot_bytes: 8, length: 200}), role('slots1', 'variables', 'variables', {holds: 'slots', from: 9000, slot_bytes: 8, length: 60})];
+    const replay = {number: 3, recorded_stream: 1, derived: true, verdict: 'matched', agreed_to_word: 90210};
+    const dispatcher = {form: 'br_table', executions: STEPS, handlers: 41, kind: 'wasm', function: 7, id: 2, module_sha256: 'ab', offset: 1204, source_position: null, source_range: null};
+    const answers = {
+      '': () => ({tools: {ready: true, missing: null, browser_global: true, worker_global: true}, recording: 'ready', job: null, replays: [{replay, states_bytes: 9000, sites: [{site: 0, language: 'webassembly', found: true, offset: 1204, steps: STEPS, followed: STEPS, left_out: 0, most_steps: null, problem: null, dispatcher, verdict: 'vm', sure: 'strong', note: '', sha256: 'ab'}]}]}),
+      '/machine': () => ({language: 'webassembly', steps: STEPS, dispatcher: {sha256: 'ab', paused_at: 1204}, whole: true, left_out: 0, verdict: 'vm', sure: 'strong', note: null, looked_at: {from: 0, steps: 4096}, sealed: false, position: '2', operation_offset: 0, other_offset: null, passed_over: null, codes: [],
+        roles: ROLES, constants: [], operations: {total: 41, known: 39, places: 40, steps_unread: 12, rows: [{op: '17', does: row(0).does, runs: 9000, places: 12, first_step: 0}]}}),
+      '/steps': q => { const from = Number(q.get('step') ?? 0), to = Math.min(STEPS, from + Number(q.get('limit') ?? 100)); return {total_steps: STEPS, rows: Array.from({length: to - from}, (_, nth) => row(from + nth)), next_step: to < STEPS ? to : null}; },
+      '/program': () => ({code: 0, codes: 1, total: 1, next_at: null, rows: [{at: 1100, op: '17', does: row(0).does, runs: 9000, first_step: 0, next: [1104], more_next: false}]}),
+      '/at': q => { const step = Number(q.get('step')); return {step, steps: STEPS, compared_with: Math.max(0, step - 1), instruction: row(step), before: step ? row(step - 1) : null, last_here: step >= 40 ? step - 40 : null, call: null,
+        rows: [{...slot('pc', 0, step), id: '2', name: 'pc', role: 'position'}, ...[['slots0', 'registers', 'registers', 200, 157], ['slots1', 'variables', 'variables', 60, -28]].map(([id, name, what, length, first]) => ({id, name, role: what, length, items_left: length - 12, top: null, items: Array.from({length: 12}, (_, nth) => slot(name, first + nth, step))}))]}; },
+      '/value': q => ({cell: q.get('cell'), step: Number(q.get('step')), kind: 'bytes', name: 'registers[161]', value: '3987654321', bytes: '1a'.repeat(64), from: 5384, total: 65536, next: 5448}),
+      '/trace': q => ({of: {cell: q.get('cell'), step: 9, name: 'registers[161]', value: '3987654321'}, direction: 'back', unfinished: 0, rows: [{node: 0, depth: 0, step: 7, code: 0, at: 1100, cell: '4@5384', name: 'registers[161]', value: '3987654321', sure: true, does: row(0).does, from: [], end: null}]}),
+      '/pictures': q => ({from: 0, to: STEPS - 1, columns: Number(q.get('columns')), rows: q.get('cells').split(',').map(id => ({id, name: id, kind: 'line', low: [], high: []}))}),
+    };
+    window.fetch = (url, more) => {
+      const at = new URL(url, location.href), path = at.pathname.replace('/api/recording/states', '');
+      if (path === at.pathname || !answers[path]) return asked(url, more);
+      return Promise.resolve(new Response(JSON.stringify({schema: 'vm-states-v1', replay, site: 0, ...answers[path](at.searchParams)}), {headers: {'content-type': 'application/json'}}));
+    };
+    const root = one('#vm-states-workspace'), button = name => all('button', root).find(node => node.getClientRects().length && node.textContent.trim() === name);
+    try {
+      await show('vm'); one('#vm-show-states').click();
+      await until(() => button('Steps') && !button('Steps').disabled, 'the VM');
+      for (const theme of ['dark', 'light']) for (const [width, height] of [...SIZES, [1180, 790], [900, 640]]) {
+        globalThis.RebAppearance.set(theme); await resize(width, height);
+        for (const view of ['Values', 'Program', 'Steps']) {
+          button(view).click(); await settle(); looks += 1;
+          faults.push(...flaws('#vm-states-workspace').map(flaw => `${width}x${height} ${theme} ${view}: ${flaw}`));
+        }
+        const names = await until(() => { const found = all('.vs-cell-name', root).filter(node => node.getClientRects().length); return found.length > 12 && found; }, 'the slots');
+        const cut = names.filter(node => node.scrollWidth > node.clientWidth);
+        if (cut.length) faults.push(`${width}x${height} ${theme}: ${cut.length} names of slots are cut off, as "${cut[0].title}" to ${cut[0].clientWidth} of ${cut[0].scrollWidth} px`);
+        const pane = one('.vs-pane-value .vs-pane-body').getBoundingClientRect(), ways = await until(() => { const found = all('.vs-way > .vs-choice button', root); return found.length === 2 && found; }, 'the ways to follow a value');
+        for (const way of ways) if (way.getBoundingClientRect().right > pane.right || way.scrollWidth > way.clientWidth) faults.push(`${width}x${height} ${theme}: "${way.textContent}" is cut off`);
+      }
+    } finally { window.fetch = asked; }
+    return {faults, looked: `${looks} views`};
   }
 };
 

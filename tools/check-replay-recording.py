@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -173,7 +174,6 @@ def refused(done, session, why):
 def check(scratch):
     compiler = shutil.which("cc") or shutil.which("clang")
     assert compiler, "no C compiler"
-    # The program may read what lies beside it, so it lies alone.
     (scratch / "bin").mkdir()
     program = scratch / "bin/stand in"
     subprocess.run([compiler, "-x", "c", "-", "-o", str(program)], input=STAND_IN, text=True, check=True)
@@ -189,7 +189,8 @@ def check(scratch):
                    capture_output=True)
     assert json.loads((loose / "replay.json").read_text())["network"] is True
 
-    private = scratch / "a file of the user's"
+    # It stands beside the program, as one among a user's downloads does.
+    private = scratch / "bin/a file of the user's"
     private.write_text("x")
     refused(run(session, program, confirm=False), session, "--confirm-offline-execution")
     done = run(session, program, "--seconds", "20")
@@ -197,6 +198,7 @@ def check(scratch):
         refused(done, session, "without a network")
         server.close()
         return False
+    assert done.returncode == 0, (done.stdout, done.stderr)
     shutil.rmtree(session / "recording-replays")
     before = snapshot(session)
     dump = scratch / "dump.json.gz"
@@ -232,6 +234,12 @@ def check(scratch):
         assert "no network ONLY" in done.stdout, done.stdout
     victim.kill()
     victim.wait()
+    # V8's own data, which the program reads beside itself.
+    data = scratch / "bin/snapshot_blob.bin"
+    data.write_text("x")
+    other = make_session(scratch, "with data", f"matched 0 {port} {victim.pid} {data}")
+    assert run(other, program).returncode == 0
+    assert json.loads((other / "recording-replays/1/replay.json").read_text())["read"] is True
 
     # A second run is beside the first, and each verdict keeps its exit code.
     for verdict, code in (("left", 3), ("refused", 4), ("matched_incomplete", 5)):
@@ -290,6 +298,8 @@ def check(scratch):
     (session / "recording/script").write_text(f"sleep 0 {port}")
     done = run(session, program, "--seconds", "1")
     assert done.returncode == 1 and "stopped after 1 seconds" in done.stdout, done
+
+    check_stopped(session, program, port)
 
     # What the program leaves is not followed: a link to a file of the user's in
     # place of its report or its log, and a FIFO that would never be written.
@@ -562,6 +572,56 @@ def loaded_tool():
     tool = importlib.util.module_from_spec(found)
     found.loader.exec_module(tool)
     return tool
+
+
+def check_stopped(session, program, port):
+    """A program that asks for a replay and keeps none that nothing can be read from:
+    nothing is left of one that failed, was refused or stopped, or lost that program."""
+    replays = session / "recording-replays"
+    before = {path.name for path in replays.iterdir()}
+    done = run(session, program, "--seconds", "1", "--discard-failed")
+    assert done.returncode == 1 and "stopped after 1 seconds" in done.stdout, done
+    assert str(replays) not in done.stdout, done.stdout
+
+    command = [sys.executable, "-I", str(TOOL), "--session", str(session), "--program", str(program),
+               "--confirm-offline-execution", "--discard-failed"]
+
+    def new():
+        return {path.name for path in replays.iterdir()} - before
+
+    def until(is_so, what):
+        end = time.monotonic() + 30
+        while not is_so():
+            assert time.monotonic() < end, what
+            time.sleep(0.05)
+
+    asked = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    until(new, "it started")
+    asked.send_signal(signal.SIGINT)
+    assert asked.wait(30) != 0 and not new(), new()
+
+    # Its parent is killed, which can end nothing itself.
+    parent = subprocess.Popen(
+        [sys.executable, "-I", "-c", "import os, subprocess, sys\n"
+         "subprocess.run(sys.argv[1:] + ['--owner-pid', str(os.getpid())])", *command],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    until(new, "it started")
+    parent.kill()
+    parent.wait()
+    until(lambda: not new(), "the replay ends with the program that asked for it")
+
+    # A refusal is an answer, but holds nothing of the page's run.
+    (session / "recording/script").write_text(f"refused 4 {port}")
+    done = run(session, program, "--discard-failed")
+    assert done.returncode == 4 and "refused" in done.stdout and not new(), (done, new())
+
+    # One with another verdict stays. Whoever asked for it knows its folder first.
+    (session / "recording/script").write_text(f"left 3 {port}")
+    done = run(session, program, "--stream", "1", "--discard-failed", "--owner-pid", str(os.getpid()))
+    assert done.returncode == 3 and len(new()) == 1, done
+    folder = f"{replays}/{''.join(new())}"
+    lines = done.stdout.splitlines()
+    assert lines[0] == folder and lines[-1] == folder, lines
 
 
 def check_no_isolation(scratch):

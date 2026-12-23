@@ -214,7 +214,16 @@
         "get_browser_screenshot",
         "get_recording_function_source",
         "get_websocket_message",
-        "get_recording_values"
+        "get_recording_values",
+        "get_vm_states",
+        "get_vm_machine",
+        "get_vm_program",
+        "get_vm_steps",
+        "get_vm_state",
+        "get_vm_value",
+        "trace_vm_value",
+        "get_vm_pictures",
+        "vm_state_action"
       ],
       "description": "Operations whose purpose is captured content (source, bytecode, disassembly, request and response bodies and WebSocket messages) are listed only with --allow-content. With it, get_source_format also lays out request and response bodies, and no result has content fields omitted. Larger content is read in pages: get_artifact_text, get_source_format with start_line and line_count, inspect_wasm with row_offset or byte_offset and row_limit, get_wasm_pseudocode with line_offset and line_limit (view=text for the text alone), and get_wasm_run_memory with start and length. Binary responses are still refused. An analyst_action run_local_analyst_script that names a selected_artifact reads that stored artifact whole, and a compare_float32 source of type artifact returns its bytes as numbers, so without --allow-content each is refused before any request. compare_float32 on words or bytes the caller sends works at every level. A parameter marked x-reb-content searches captured content, such as q of get_websocket_messages, and is refused in the same way."
     },
@@ -262,7 +271,7 @@
           }
         ],
         "confirmations": [],
-        "notes": "Runs the same launcher as make live, detached from this process, so the session outlives the MCP connection until it is ended (session_action end) or Brave is closed, or until duration_seconds when that is set.",
+        "notes": "Runs the same launcher as make live, detached from this process, so the session outlives the MCP connection until it is ended (session_action end) or Brave is closed, or until duration_seconds when that is set. After that the connection reads what the session stored, through an idle backend over its folder that ends with the connection; one that was opened on another session goes back there, after a session with a recording only at a second session_action end.",
         "sources": [
           {
             "path": "apps/origin-trace-backend/src/session_launch.rs",
@@ -329,6 +338,46 @@
         "get_vm_analysis.root_process_id": "8b0cbfa40e2c",
         "get_vm_analysis.root_sequence_number": "2a2512b0d8c2",
         "get_vm_analysis.session_id": "07abcb0d0f26",
+        "get_vm_machine": "fbc6a1e38160",
+        "get_vm_machine.operation_offset": "160038987ecd",
+        "get_vm_machine.position": "fbcc6ed7233b",
+        "get_vm_machine.program": "d2676ab3b7b0",
+        "get_vm_machine.replay": "654f95984993",
+        "get_vm_machine.site": "b678f108b03d",
+        "get_vm_pictures": "f79b9ca02c64",
+        "get_vm_pictures.operation_offset": "160038987ecd",
+        "get_vm_pictures.position": "fbcc6ed7233b",
+        "get_vm_pictures.program": "d2676ab3b7b0",
+        "get_vm_pictures.replay": "654f95984993",
+        "get_vm_pictures.site": "b678f108b03d",
+        "get_vm_program": "8fab11267849",
+        "get_vm_program.code": "68e8ee7d45b6",
+        "get_vm_program.operation_offset": "160038987ecd",
+        "get_vm_program.position": "fbcc6ed7233b",
+        "get_vm_program.program": "d2676ab3b7b0",
+        "get_vm_program.replay": "654f95984993",
+        "get_vm_program.site": "b678f108b03d",
+        "get_vm_state": "cc5aa11f04e3",
+        "get_vm_state.operation_offset": "160038987ecd",
+        "get_vm_state.position": "fbcc6ed7233b",
+        "get_vm_state.program": "d2676ab3b7b0",
+        "get_vm_state.replay": "654f95984993",
+        "get_vm_state.site": "b678f108b03d",
+        "get_vm_states": "fe77ec2cec03",
+        "get_vm_states.wait_ms": "24c658f59a52",
+        "get_vm_steps": "24c353547773",
+        "get_vm_steps.code": "a9cdba29c252",
+        "get_vm_steps.operation_offset": "160038987ecd",
+        "get_vm_steps.position": "fbcc6ed7233b",
+        "get_vm_steps.program": "d2676ab3b7b0",
+        "get_vm_steps.replay": "654f95984993",
+        "get_vm_steps.site": "b678f108b03d",
+        "get_vm_value": "c0ef284e54ef",
+        "get_vm_value.operation_offset": "160038987ecd",
+        "get_vm_value.position": "fbcc6ed7233b",
+        "get_vm_value.program": "d2676ab3b7b0",
+        "get_vm_value.replay": "654f95984993",
+        "get_vm_value.site": "b678f108b03d",
         "get_wasm_function_graph": "f3297199746e",
         "get_wasm_identification": "f5d8b6b383f6",
         "get_wasm_module_diff": "8cbf0150addd",
@@ -383,7 +432,14 @@
         "start_live_session.wasm_module_allowlist": "e3b0c44298fc",
         "start_live_session.wasm_samples_per_function": "e3b0c44298fc",
         "start_live_session.wasm_samples_per_indirect_site": "e3b0c44298fc",
+        "trace_vm_value": "9722b47f3b3c",
+        "trace_vm_value.operation_offset": "160038987ecd",
+        "trace_vm_value.position": "fbcc6ed7233b",
+        "trace_vm_value.program": "d2676ab3b7b0",
+        "trace_vm_value.replay": "654f95984993",
+        "trace_vm_value.site": "b678f108b03d",
         "validate_evidence_package": "86e9ec17a4e7",
+        "vm_state_action": "633f73c6a361",
         "wait_for_events": "5a9c71308722",
         "wait_for_events.category": "b16dd8825bf5",
         "wait_for_events.type": "567d1373a172"
@@ -439,7 +495,16 @@
         "get_xrefs": "What points at a selection and what it points at, from links the stores already hold: parent events, request initiators and lifecycle, host links of dispatch samples, artifact creators, and Wasm imports, exports and direct calls. A link that was not recorded is listed under gaps, and no caller is inferred. Rows come oldest first and are counted over the whole store; pass the snapshot of the first answer on later pages. A scan that passes 30 seconds answers coverage.status partial. A vm_handler selection needs a VM analysis this backend has already made and otherwise answers analysis-not-ready: call get_vm_analysis first.",
         "search_wasm_inspection": "Captured content: every case-insensitive occurrence of one line of text in the rows of inspect_wasm, with the same sections. total_matches is exact; match_offset and next_offset page. Each match names its row (a row_offset of inspect_wasm), the byte_offset of that row, and its UTF-16 column and length. Researcher names and raw bytes are not searched.",
         "get_session_context": "Read this first. live_admission ready means a live capture with its broker connected; it is availability, not authorization. capture_options says what the capture browser was started with, such as request_content, request_stacks, document_start and js_invocation. The 16 newest Wasm artifacts are listed with a count of the rest, which get_artifacts with kind=wasm pages. mcp_admission is what this connection may list and call. Next: get_session_summary.",
-        "start_live_session": "Starts a visibly labeled live capture session: the capture browser, an Origin Trace window and every helper. Only for an authorized target. When it is ready this connection moves to that session, and starting again ends the one this connection started, once the new options are accepted. An option left out takes its default, and false turns a default off. Allowing this tool is the researcher's consent to its sensitive defaults: request_content keeps paths, queries, bodies and headers with their cookies and credentials, and canvas_images keeps Canvas pictures. The session runs until session_action end, until its browser is closed or for duration_seconds. With url the result reports capture_observed: false means nothing was recorded, so end the session. Next: get_session_context, then get_session_summary; get_native_console for the Console."
+        "start_live_session": "Starts a visibly labeled live capture session: the capture browser, an Origin Trace window and every helper. Only for an authorized target. When it is ready this connection moves to that session, and starting again ends the one this connection started, once the new options are accepted. An option left out takes its default, and false turns a default off. Allowing this tool is the researcher's consent to its sensitive defaults: request_content keeps paths, queries, bodies and headers with their cookies and credentials, and canvas_images keeps Canvas pictures. The session runs until session_action end, until its browser is closed or for duration_seconds. With url the result reports capture_observed: false means nothing was recorded, so end the session. Next: get_session_context, then get_session_summary; get_native_console for the Console.",
+        "get_vm_states": "The replays that hold states, each with its VMs (site), a verdict on each and what its search came to (search), and the job of vm_state_action: doing says what it does, outcome is followed when there are states to read (job.replay and job.site), no_machine, no_dispatcher, not_reached, stopped or failed (error says why; a replay it names has the first steps). looked_at lists what it looked at. tools.missing says why no job can start here. The reads of one VM take replay and site from here. Their position, program (each an id of get_vm_machine) and operation_offset (its other_offset) correct a VM that was read wrong, for that answer only.",
+        "get_vm_machine": "Position, program, registers, variables, stack, memory and so on, found by how each behaves, with how sure that is and why. operations: each kind of instruction, how often it ran and what it does (top is the top of the stack, next the value below; maybe marks what only fits). note says what was not told apart; codes lists the programs when it ran several.",
+        "get_vm_program": "In the order they stand: place, operation, what it did, how often it ran, the first step that ran it, and the places it went on to. Go on with next_at as from.",
+        "get_vm_steps": "A row for each step: place, operation, what it did, and what it read and changed, with the values. Narrow it with operation, at (a place) or writes (a cell). understood true: all it did is known and was checked at this step, by a rule right on so many runs (checks). false: does says what changed, or maybe and what fits. Go on with next_step as step.",
+        "get_vm_state": "What the VM held before the instruction of a step ran: each value that has a role, with the step that set it (set_by) and the one that changes it next. changed and was compare with the step before, or with compare_with. call is the guest's own call the step is in, last_here the step before at the same place. items_left counts list items not shown; get_vm_value reads any.",
+        "get_vm_value": "A page at a time: a text, the items of a list, the names of an object, the slots of a region, or the bytes of a memory in hex. Go on with next as offset.",
+        "trace_vm_value": "direction back gives the instructions that made what a cell holds at a step, the last one first; from names the rows a row was made of, and end says why a branch stops: constant, start (there before the first step), call (a call or its return put it there), unknown (its rule is not known) or not_followed (limit was reached). forward gives the instructions that read the value until it is written over; steps_unread counts those on the way that may read it too.",
+        "get_vm_pictures": "For each cell or role, as many numbers as a picture has columns: low and high of a number or of a stack's height, how often it changed, which slots changed, or how often each part of the program ran.",
+        "vm_state_action": "start runs the recorded code again, one thread at a time, offline and in a sandbox, and keeps what each guest VM in it held at each step; get_vm_states with wait_ms follows it. The session must have ended, with a light or complete recording, of a target its authorization covers running again. A search that finds a VM replaces the older ones of the same places."
       },
       "fields": {
         "list_recording_streams": {
@@ -509,6 +574,60 @@
           "session_id": "With request_id: its session.",
           "root_process_id": "With request_id: the process of its root event.",
           "root_sequence_number": "With request_id: the sequence number of its root event."
+        },
+        "get_vm_states": {
+          "wait_ms": "Wait so long for a running job to end, one of at most eight waiting reads."
+        },
+        "get_vm_machine": {
+          "replay": "From get_vm_states.",
+          "site": "Which VM of it.",
+          "position": "Another position.",
+          "program": "Another program.",
+          "operation_offset": "Another distance."
+        },
+        "get_vm_program": {
+          "replay": "From get_vm_states.",
+          "site": "Which VM of it.",
+          "position": "Another position.",
+          "program": "Another program.",
+          "operation_offset": "Another distance.",
+          "code": "Which program, by codes of get_vm_machine."
+        },
+        "get_vm_steps": {
+          "replay": "From get_vm_states.",
+          "site": "Which VM of it.",
+          "position": "Another position.",
+          "program": "Another program.",
+          "operation_offset": "Another distance.",
+          "code": "With at: only of this program."
+        },
+        "get_vm_state": {
+          "replay": "From get_vm_states.",
+          "site": "Which VM of it.",
+          "position": "Another position.",
+          "program": "Another program.",
+          "operation_offset": "Another distance."
+        },
+        "get_vm_value": {
+          "replay": "From get_vm_states.",
+          "site": "Which VM of it.",
+          "position": "Another position.",
+          "program": "Another program.",
+          "operation_offset": "Another distance."
+        },
+        "trace_vm_value": {
+          "replay": "From get_vm_states.",
+          "site": "Which VM of it.",
+          "position": "Another position.",
+          "program": "Another program.",
+          "operation_offset": "Another distance."
+        },
+        "get_vm_pictures": {
+          "replay": "From get_vm_states.",
+          "site": "Which VM of it.",
+          "position": "Another position.",
+          "program": "Another program.",
+          "operation_offset": "Another distance."
         },
         "get_recording_values": {
           "wait_ms": "Milliseconds to wait, 0..60000 (default 0), for the index to cover the whole stream. index.wait says whether it did."
@@ -6081,6 +6200,1597 @@
             {
               "path": "apps/origin-trace-backend/src/recording_stream/source_read.rs",
               "symbol": "source_page"
+            }
+          ]
+        },
+        "x-reb-execution-schema": {
+          "$ref": "#/components/schemas/RebExecutionMetadata"
+        }
+      }
+    },
+    "/api/recording/states": {
+      "get": {
+        "operationId": "get_vm_states",
+        "summary": "List the guest VMs whose states can be read, and the job that finds them",
+        "description": "Lists the replays of this session's recording that followed the dispatcher of a guest VM, and says how far the job is that vm_state_action start began. A guest VM is an interpreter that a page brings along, in JavaScript or in WebAssembly, with a program, registers and a stack of its own. Reads a replay of the session's recording (protocol/vm-states-v1.md), which holds everything the dispatcher of such a VM can reach at each of its steps. Everything here was seen in a replay and not in the page: replay.verdict says whether that replay ran as the recording did. A step is one instruction of the guest VM, counted from 0. The state at a step is what the VM held before that instruction ran, and what the instruction did shows at the next step. Reading starts nothing and changes nothing. With no replays listed, record a session with a light recording, end it, and start the job. job.doing says what it does now, job.outcome is followed when there are states to read (job.replay names them), no_machine when nothing the page runs keeps registers or a stack as an interpreter does, no_dispatcher when no place of the code chooses between many handlers, not_reached when the replay did not come to the dispatcher that was named, stopped, or failed. A search that found nothing is failed, and not no_machine, when a thread could not be searched or its replay left the recording, because a guest VM can still be in that thread: job.error says which and why. A job that failed or was stopped can still name a replay, with the first steps of a guest VM: most_steps of its site says how many. looked_at lists each dispatcher the job looked at with its verdict. tools.missing says why no job can be started here. Then get_vm_machine says what each value of the VM is for. The reads of one VM take replay and site from here, and three parameters that correct a VM that was read wrong, for that answer only: position and program name another value by the id it has in get_vm_machine, and operation_offset another distance between the position and the operation (its other_offset). A search that found a VM removes the older replays that such searches made for the same places, and a read of one that is gone says which replay took its place. A replay that a person made with the command is never removed. Every value is captured content, so through reb-api mcp this read is listed only at Full access (--allow-content).",
+        "tags": [
+          "recording"
+        ],
+        "parameters": [
+          {
+            "name": "wait_ms",
+            "in": "query",
+            "required": false,
+            "description": "Milliseconds to wait, 0..60000, for a running job to end, before answering. Default 0 answers at once. At most eight waiting reads run at once, the event waits included.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000,
+              "default": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The replays with states, and the job.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VmStates"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing, repeated, unknown or out of range, or names a step or cell the machine does not have.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session has no such replay, or it followed no dispatcher.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The states of this replay cannot be read: the message says where.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The replay could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The evidence reader is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-reb-wait-parameter": "wait_ms",
+        "x-reb-execution": {
+          "kind": "operation",
+          "effects": [
+            "analysis"
+          ],
+          "state_dependent_effects": [],
+          "uncertainties": [],
+          "prerequisites": [
+            {
+              "id": "local-request",
+              "condition": "Host must name the exact loopback listening port; cross-site Sec-Fetch-Site is rejected; an optional Origin must pass App::trusted."
+            }
+          ],
+          "confirmations": [],
+          "notes": "Reads states.bin of one replay ({session}/recording-replays/<number>/, private to the user) and keeps the machines read last in memory. Writes nothing, runs no recorded code, makes no network request and requests no browser mutation.",
+          "sources": [
+            {
+              "path": "apps/origin-trace-backend/src/app/vm_states.rs",
+              "symbol": "vm_state_list"
+            }
+          ]
+        },
+        "x-reb-execution-schema": {
+          "$ref": "#/components/schemas/RebExecutionMetadata"
+        }
+      }
+    },
+    "/api/recording/states/machine": {
+      "get": {
+        "operationId": "get_vm_machine",
+        "summary": "Say what each value of a guest VM is for",
+        "description": "Whether the dispatcher is that of a guest VM, and which of the values it reaches is its position in the program, the program, the registers, the stack, the memory and so on, each with how sure that is and why. They are found by how they behave over the run, so names in the source do not matter. Registers that are variables of their own are found by which one each instruction names. verdict none means that this search found no guest VM, which is no proof that there is none. operations lists each kind of instruction with how often it ran and what it does, worked out from what the instructions left behind: top is the top of the stack and next the value below it. known counts the operations whose rule is certain. What is not certain says so: sure is unsure when the operation can be read in more than one way or when hardly any instruction is understood, and does says maybe. Read note first: it says what could not be told apart and what was left out for its size. A guest VM is an interpreter that a page brings along, in JavaScript or in WebAssembly, with a program, registers and a stack of its own. Reads a replay of the session's recording (protocol/vm-states-v1.md), which holds everything the dispatcher of such a VM can reach at each of its steps. Everything here was seen in a replay and not in the page: replay.verdict says whether that replay ran as the recording did. A step is one instruction of the guest VM, counted from 0. The state at a step is what the VM held before that instruction ran, and what the instruction did shows at the next step. Reading starts nothing and changes nothing. Every value is captured content, so through reb-api mcp this read is listed only at Full access (--allow-content).",
+        "tags": [
+          "recording"
+        ],
+        "parameters": [
+          {
+            "name": "replay",
+            "in": "query",
+            "required": true,
+            "description": "The replay the states are read from: a number from replays in get_vm_states.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "site",
+            "in": "query",
+            "required": false,
+            "description": "Which dispatcher of that replay, by the site number get_vm_states lists. Default 0.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "position",
+            "in": "query",
+            "required": false,
+            "description": "Say what the position is when the search named the wrong value: the id of a role or cell. Changes this answer only.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "program",
+            "in": "query",
+            "required": false,
+            "description": "Say which list or memory is the program, by its id. Changes this answer only.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "operation_offset",
+            "in": "query",
+            "required": false,
+            "description": "Say how far from the position the operation of an instruction stands, from -64 to 64, when the search took the wrong number: get_vm_machine names the other one in other_offset. For an interpreter in JavaScript. Changes this answer only.",
+            "schema": {
+              "type": "integer",
+              "minimum": -64,
+              "maximum": 64
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Operations to list, those that ran most first.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 1000
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The machine and its operations.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VmMachine"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing, repeated, unknown or out of range, or names a step or cell the machine does not have.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session has no such replay, or it followed no dispatcher.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The states of this replay cannot be read: the message says where.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The replay could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The evidence reader is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-reb-execution": {
+          "kind": "operation",
+          "effects": [
+            "analysis"
+          ],
+          "state_dependent_effects": [],
+          "uncertainties": [],
+          "prerequisites": [
+            {
+              "id": "local-request",
+              "condition": "Host must name the exact loopback listening port; cross-site Sec-Fetch-Site is rejected; an optional Origin must pass App::trusted."
+            }
+          ],
+          "confirmations": [],
+          "notes": "Reads states.bin of one replay ({session}/recording-replays/<number>/, private to the user) and keeps the machines read last in memory. Writes nothing, runs no recorded code, makes no network request and requests no browser mutation.",
+          "sources": [
+            {
+              "path": "apps/origin-trace-backend/src/app/vm_states.rs",
+              "symbol": "vm_states_route"
+            }
+          ]
+        },
+        "x-reb-execution-schema": {
+          "$ref": "#/components/schemas/RebExecutionMetadata"
+        }
+      }
+    },
+    "/api/recording/states/program": {
+      "get": {
+        "operationId": "get_vm_program",
+        "summary": "Read the program of a guest VM as it ran, instruction by instruction",
+        "description": "The instructions of one program of the guest VM in the order they stand in it, each with its place, its operation, what it did in the words of get_vm_machine, how often it ran, the first step that ran it, and the places the program went on to. An interpreter that runs several programs has a listing for each: code picks one. Only what ran is here. A program that changes itself can have more than one instruction at a place. A guest VM is an interpreter that a page brings along, in JavaScript or in WebAssembly, with a program, registers and a stack of its own. Reads a replay of the session's recording (protocol/vm-states-v1.md), which holds everything the dispatcher of such a VM can reach at each of its steps. Everything here was seen in a replay and not in the page: replay.verdict says whether that replay ran as the recording did. A step is one instruction of the guest VM, counted from 0. The state at a step is what the VM held before that instruction ran, and what the instruction did shows at the next step. Reading starts nothing and changes nothing. Every value is captured content, so through reb-api mcp this read is listed only at Full access (--allow-content).",
+        "tags": [
+          "recording"
+        ],
+        "parameters": [
+          {
+            "name": "replay",
+            "in": "query",
+            "required": true,
+            "description": "The replay the states are read from: a number from replays in get_vm_states.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "site",
+            "in": "query",
+            "required": false,
+            "description": "Which dispatcher of that replay, by the site number get_vm_states lists. Default 0.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "position",
+            "in": "query",
+            "required": false,
+            "description": "Say what the position is when the search named the wrong value: the id of a role or cell. Changes this answer only.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "program",
+            "in": "query",
+            "required": false,
+            "description": "Say which list or memory is the program, by its id. Changes this answer only.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "operation_offset",
+            "in": "query",
+            "required": false,
+            "description": "Say how far from the position the operation of an instruction stands, from -64 to 64, when the search took the wrong number: get_vm_machine names the other one in other_offset. For an interpreter in JavaScript. Changes this answer only.",
+            "schema": {
+              "type": "integer",
+              "minimum": -64,
+              "maximum": 64
+            }
+          },
+          {
+            "name": "code",
+            "in": "query",
+            "required": false,
+            "description": "Which of the programs the interpreter ran, by code in codes of get_vm_machine. Default 0.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "Start at this place of the program. Copy next_at.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Instructions wanted.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of the program.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VmProgram"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing, repeated, unknown or out of range, or names a step or cell the machine does not have.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session has no such replay, or it followed no dispatcher.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The states of this replay cannot be read: the message says where.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The replay could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The evidence reader is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-reb-mcp-page": {
+          "parameters": [
+            "limit"
+          ],
+          "next": [
+            {
+              "cursor": {
+                "from": "/next_at"
+              }
+            }
+          ]
+        },
+        "x-reb-execution": {
+          "kind": "operation",
+          "effects": [
+            "analysis"
+          ],
+          "state_dependent_effects": [],
+          "uncertainties": [],
+          "prerequisites": [
+            {
+              "id": "local-request",
+              "condition": "Host must name the exact loopback listening port; cross-site Sec-Fetch-Site is rejected; an optional Origin must pass App::trusted."
+            }
+          ],
+          "confirmations": [],
+          "notes": "Reads states.bin of one replay ({session}/recording-replays/<number>/, private to the user) and keeps the machines read last in memory. Writes nothing, runs no recorded code, makes no network request and requests no browser mutation.",
+          "sources": [
+            {
+              "path": "apps/origin-trace-backend/src/app/vm_states.rs",
+              "symbol": "vm_states_route"
+            }
+          ]
+        },
+        "x-reb-execution-schema": {
+          "$ref": "#/components/schemas/RebExecutionMetadata"
+        }
+      }
+    },
+    "/api/recording/states/steps": {
+      "get": {
+        "operationId": "get_vm_steps",
+        "summary": "Read the steps a guest VM ran, with what each read and wrote",
+        "description": "The run of the guest VM, one row for each instruction: its place in the program, its operation, what it did, what it read and what it left changed, with the values. Narrow it with one of operation, at (a place in the program) and writes (a cell, a list, a slots region or a memory: only the instructions that changed something in it). understood true means that all the instruction did is known and was checked at this step, and that nothing else of the program's values changed; checks says on how many runs the rule was right. When false, does says what changed, or maybe and what fits: both rules when a second one fits every run as well, such as a copy and a product with what was always 1. stream_word and stream_bits are the place of the step in the replay's stream, for get_recording_steps with from_word. next_step continues; a filtered read looks at 2,000,000 steps at a time. A guest VM is an interpreter that a page brings along, in JavaScript or in WebAssembly, with a program, registers and a stack of its own. Reads a replay of the session's recording (protocol/vm-states-v1.md), which holds everything the dispatcher of such a VM can reach at each of its steps. Everything here was seen in a replay and not in the page: replay.verdict says whether that replay ran as the recording did. A step is one instruction of the guest VM, counted from 0. The state at a step is what the VM held before that instruction ran, and what the instruction did shows at the next step. Reading starts nothing and changes nothing. A cell is one thing that can change: 12 is what stands at place 12, 12.length the length of its list, 12[7] an item of it, and 12@4096 the four bytes at address 4096 of a memory. Copy the ids from an answer. Every value is captured content, so through reb-api mcp this read is listed only at Full access (--allow-content).",
+        "tags": [
+          "recording"
+        ],
+        "parameters": [
+          {
+            "name": "replay",
+            "in": "query",
+            "required": true,
+            "description": "The replay the states are read from: a number from replays in get_vm_states.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "site",
+            "in": "query",
+            "required": false,
+            "description": "Which dispatcher of that replay, by the site number get_vm_states lists. Default 0.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "position",
+            "in": "query",
+            "required": false,
+            "description": "Say what the position is when the search named the wrong value: the id of a role or cell. Changes this answer only.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "program",
+            "in": "query",
+            "required": false,
+            "description": "Say which list or memory is the program, by its id. Changes this answer only.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "operation_offset",
+            "in": "query",
+            "required": false,
+            "description": "Say how far from the position the operation of an instruction stands, from -64 to 64, when the search took the wrong number: get_vm_machine names the other one in other_offset. For an interpreter in JavaScript. Changes this answer only.",
+            "schema": {
+              "type": "integer",
+              "minimum": -64,
+              "maximum": 64
+            }
+          },
+          {
+            "name": "step",
+            "in": "query",
+            "required": false,
+            "description": "First step to look at. Copy next_step.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Steps wanted.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 100
+            }
+          },
+          {
+            "name": "operation",
+            "in": "query",
+            "required": false,
+            "description": "Only steps that ran this operation, as op names it.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "at",
+            "in": "query",
+            "required": false,
+            "description": "Only steps at this place of the program.",
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "code",
+            "in": "query",
+            "required": false,
+            "description": "With at: only steps of this program, by code in codes of get_vm_machine.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "writes",
+            "in": "query",
+            "required": false,
+            "description": "Only steps whose instruction changed this cell, or something in this list, slots region or memory.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of steps.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VmSteps"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing, repeated, unknown or out of range, or names a step or cell the machine does not have.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session has no such replay, or it followed no dispatcher.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The states of this replay cannot be read: the message says where.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The replay could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The evidence reader is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-reb-mcp-page": {
+          "parameters": [
+            "limit"
+          ],
+          "next": [
+            {
+              "cursor": {
+                "step": "/next_step"
+              }
+            }
+          ]
+        },
+        "x-reb-execution": {
+          "kind": "operation",
+          "effects": [
+            "analysis"
+          ],
+          "state_dependent_effects": [],
+          "uncertainties": [],
+          "prerequisites": [
+            {
+              "id": "local-request",
+              "condition": "Host must name the exact loopback listening port; cross-site Sec-Fetch-Site is rejected; an optional Origin must pass App::trusted."
+            }
+          ],
+          "confirmations": [],
+          "notes": "Reads states.bin of one replay ({session}/recording-replays/<number>/, private to the user) and keeps the machines read last in memory. Writes nothing, runs no recorded code, makes no network request and requests no browser mutation.",
+          "sources": [
+            {
+              "path": "apps/origin-trace-backend/src/app/vm_states.rs",
+              "symbol": "vm_states_route"
+            }
+          ]
+        },
+        "x-reb-execution-schema": {
+          "$ref": "#/components/schemas/RebExecutionMetadata"
+        }
+      }
+    },
+    "/api/recording/states/at": {
+      "get": {
+        "operationId": "get_vm_state",
+        "summary": "Read everything a guest VM held at one step",
+        "description": "The registers, the stack, the variables and every other value that has a role, at one step, each with the step whose instruction set it and the one that changes it next. changed marks what is new since the step compared with (the step before, or compare_with), and was is what it held then. instruction is what runs at this step, and last_here the step before at which the program was at the same place. call says which call of the guest's own the step is in; set_by and next_change stay in it. Of a long list the items that changed last are shown and items_left counts the others; get_vm_value reads any of them. The items of a stack stand with the one that was put there first in front. In WebAssembly a slot of eight bytes is shown the way the rules of the machine take it: as one whole number, as a number with its kind, or as a floating one, and as 0x with its digits when no rule tells. A guest VM is an interpreter that a page brings along, in JavaScript or in WebAssembly, with a program, registers and a stack of its own. Reads a replay of the session's recording (protocol/vm-states-v1.md), which holds everything the dispatcher of such a VM can reach at each of its steps. Everything here was seen in a replay and not in the page: replay.verdict says whether that replay ran as the recording did. A step is one instruction of the guest VM, counted from 0. The state at a step is what the VM held before that instruction ran, and what the instruction did shows at the next step. Reading starts nothing and changes nothing. A cell is one thing that can change: 12 is what stands at place 12, 12.length the length of its list, 12[7] an item of it, and 12@4096 the four bytes at address 4096 of a memory. Copy the ids from an answer. Every value is captured content, so through reb-api mcp this read is listed only at Full access (--allow-content).",
+        "tags": [
+          "recording"
+        ],
+        "parameters": [
+          {
+            "name": "replay",
+            "in": "query",
+            "required": true,
+            "description": "The replay the states are read from: a number from replays in get_vm_states.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "site",
+            "in": "query",
+            "required": false,
+            "description": "Which dispatcher of that replay, by the site number get_vm_states lists. Default 0.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "position",
+            "in": "query",
+            "required": false,
+            "description": "Say what the position is when the search named the wrong value: the id of a role or cell. Changes this answer only.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "program",
+            "in": "query",
+            "required": false,
+            "description": "Say which list or memory is the program, by its id. Changes this answer only.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "operation_offset",
+            "in": "query",
+            "required": false,
+            "description": "Say how far from the position the operation of an instruction stands, from -64 to 64, when the search took the wrong number: get_vm_machine names the other one in other_offset. For an interpreter in JavaScript. Changes this answer only.",
+            "schema": {
+              "type": "integer",
+              "minimum": -64,
+              "maximum": 64
+            }
+          },
+          {
+            "name": "step",
+            "in": "query",
+            "required": true,
+            "description": "The step, counted from 0.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "compare_with",
+            "in": "query",
+            "required": false,
+            "description": "Mark what changed since this step, earlier or later. Default: the step before.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "items",
+            "in": "query",
+            "required": false,
+            "description": "Items shown of each list.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 256,
+              "default": 64
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The state at the step.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VmState"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing, repeated, unknown or out of range, or names a step or cell the machine does not have.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session has no such replay, or it followed no dispatcher.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The states of this replay cannot be read: the message says where.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The replay could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The evidence reader is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-reb-execution": {
+          "kind": "operation",
+          "effects": [
+            "analysis"
+          ],
+          "state_dependent_effects": [],
+          "uncertainties": [],
+          "prerequisites": [
+            {
+              "id": "local-request",
+              "condition": "Host must name the exact loopback listening port; cross-site Sec-Fetch-Site is rejected; an optional Origin must pass App::trusted."
+            }
+          ],
+          "confirmations": [],
+          "notes": "Reads states.bin of one replay ({session}/recording-replays/<number>/, private to the user) and keeps the machines read last in memory. Writes nothing, runs no recorded code, makes no network request and requests no browser mutation.",
+          "sources": [
+            {
+              "path": "apps/origin-trace-backend/src/app/vm_states.rs",
+              "symbol": "vm_states_route"
+            }
+          ]
+        },
+        "x-reb-execution-schema": {
+          "$ref": "#/components/schemas/RebExecutionMetadata"
+        }
+      }
+    },
+    "/api/recording/states/value": {
+      "get": {
+        "operationId": "get_vm_value",
+        "summary": "Read one value of a guest VM in full at one step",
+        "description": "What stands at a cell at a step: a text in full, the items of a list, the names of an object, the slots of a region, or the bytes of a memory in hex, a page at a time. An object that also stands elsewhere is read from there, and stands_at says where. Any id works that another answer names, and the cells named inside an answer lead further in. A guest VM is an interpreter that a page brings along, in JavaScript or in WebAssembly, with a program, registers and a stack of its own. Reads a replay of the session's recording (protocol/vm-states-v1.md), which holds everything the dispatcher of such a VM can reach at each of its steps. Everything here was seen in a replay and not in the page: replay.verdict says whether that replay ran as the recording did. A step is one instruction of the guest VM, counted from 0. The state at a step is what the VM held before that instruction ran, and what the instruction did shows at the next step. Reading starts nothing and changes nothing. A cell is one thing that can change: 12 is what stands at place 12, 12.length the length of its list, 12[7] an item of it, and 12@4096 the four bytes at address 4096 of a memory. Copy the ids from an answer. Every value is captured content, so through reb-api mcp this read is listed only at Full access (--allow-content).",
+        "tags": [
+          "recording"
+        ],
+        "parameters": [
+          {
+            "name": "replay",
+            "in": "query",
+            "required": true,
+            "description": "The replay the states are read from: a number from replays in get_vm_states.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "site",
+            "in": "query",
+            "required": false,
+            "description": "Which dispatcher of that replay, by the site number get_vm_states lists. Default 0.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "position",
+            "in": "query",
+            "required": false,
+            "description": "Say what the position is when the search named the wrong value: the id of a role or cell. Changes this answer only.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "program",
+            "in": "query",
+            "required": false,
+            "description": "Say which list or memory is the program, by its id. Changes this answer only.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "operation_offset",
+            "in": "query",
+            "required": false,
+            "description": "Say how far from the position the operation of an instruction stands, from -64 to 64, when the search took the wrong number: get_vm_machine names the other one in other_offset. For an interpreter in JavaScript. Changes this answer only.",
+            "schema": {
+              "type": "integer",
+              "minimum": -64,
+              "maximum": 64
+            }
+          },
+          {
+            "name": "cell",
+            "in": "query",
+            "required": true,
+            "description": "The cell, or the id of a role.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "step",
+            "in": "query",
+            "required": true,
+            "description": "The step, counted from 0.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "First of them. Copy next.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Characters, items, names, slots or bytes wanted.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65536,
+              "default": 256
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of the value.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VmValue"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing, repeated, unknown or out of range, or names a step or cell the machine does not have.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session has no such replay, or it followed no dispatcher.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The states of this replay cannot be read: the message says where.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The replay could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The evidence reader is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-reb-mcp-page": {
+          "parameters": [
+            "limit"
+          ],
+          "next": [
+            {
+              "cursor": {
+                "offset": "/next"
+              }
+            }
+          ]
+        },
+        "x-reb-execution": {
+          "kind": "operation",
+          "effects": [
+            "analysis"
+          ],
+          "state_dependent_effects": [],
+          "uncertainties": [],
+          "prerequisites": [
+            {
+              "id": "local-request",
+              "condition": "Host must name the exact loopback listening port; cross-site Sec-Fetch-Site is rejected; an optional Origin must pass App::trusted."
+            }
+          ],
+          "confirmations": [],
+          "notes": "Reads states.bin of one replay ({session}/recording-replays/<number>/, private to the user) and keeps the machines read last in memory. Writes nothing, runs no recorded code, makes no network request and requests no browser mutation.",
+          "sources": [
+            {
+              "path": "apps/origin-trace-backend/src/app/vm_states.rs",
+              "symbol": "vm_states_route"
+            }
+          ]
+        },
+        "x-reb-execution-schema": {
+          "$ref": "#/components/schemas/RebExecutionMetadata"
+        }
+      }
+    },
+    "/api/recording/states/trace": {
+      "get": {
+        "operationId": "trace_vm_value",
+        "summary": "Follow a value of a guest VM back to where it came from, or on to where it is used",
+        "description": "With direction back, the instructions that made what a cell holds at a step, the last one first: each row is one value with the instruction that wrote it, and from names the rows it was made of. end says why a branch stops: constant is a number the program has, start what was there before the first step, unknown an instruction whose rule is not known, so what it read is not known either, and call a value that a call or its return put there. not_followed marks the values not gone on from because limit was reached, and unfinished counts them. With direction forward, the instructions that read the value until it is written over (written_over_by). Only instructions whose rule is known are found; steps_unread counts the steps on the way that are not understood, so that they may read it too, and first_unread is the first. A value is followed inside its own call. A guest VM is an interpreter that a page brings along, in JavaScript or in WebAssembly, with a program, registers and a stack of its own. Reads a replay of the session's recording (protocol/vm-states-v1.md), which holds everything the dispatcher of such a VM can reach at each of its steps. Everything here was seen in a replay and not in the page: replay.verdict says whether that replay ran as the recording did. A step is one instruction of the guest VM, counted from 0. The state at a step is what the VM held before that instruction ran, and what the instruction did shows at the next step. Reading starts nothing and changes nothing. A cell is one thing that can change: 12 is what stands at place 12, 12.length the length of its list, 12[7] an item of it, and 12@4096 the four bytes at address 4096 of a memory. Copy the ids from an answer. Every value is captured content, so through reb-api mcp this read is listed only at Full access (--allow-content).",
+        "tags": [
+          "recording"
+        ],
+        "parameters": [
+          {
+            "name": "replay",
+            "in": "query",
+            "required": true,
+            "description": "The replay the states are read from: a number from replays in get_vm_states.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "site",
+            "in": "query",
+            "required": false,
+            "description": "Which dispatcher of that replay, by the site number get_vm_states lists. Default 0.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "position",
+            "in": "query",
+            "required": false,
+            "description": "Say what the position is when the search named the wrong value: the id of a role or cell. Changes this answer only.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "program",
+            "in": "query",
+            "required": false,
+            "description": "Say which list or memory is the program, by its id. Changes this answer only.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "operation_offset",
+            "in": "query",
+            "required": false,
+            "description": "Say how far from the position the operation of an instruction stands, from -64 to 64, when the search took the wrong number: get_vm_machine names the other one in other_offset. For an interpreter in JavaScript. Changes this answer only.",
+            "schema": {
+              "type": "integer",
+              "minimum": -64,
+              "maximum": 64
+            }
+          },
+          {
+            "name": "cell",
+            "in": "query",
+            "required": true,
+            "description": "The cell whose value is followed.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "step",
+            "in": "query",
+            "required": true,
+            "description": "The step, counted from 0.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "direction",
+            "in": "query",
+            "required": false,
+            "description": "back (default) or forward.",
+            "schema": {
+              "enum": [
+                "back",
+                "forward"
+              ],
+              "default": "back"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Values, or instructions, wanted.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The way of the value.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VmTrace"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing, repeated, unknown or out of range, or names a step or cell the machine does not have.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session has no such replay, or it followed no dispatcher.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The states of this replay cannot be read: the message says where.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The replay could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The evidence reader is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-reb-mcp-page": {
+          "parameters": [
+            "limit"
+          ],
+          "next": [
+            {
+              "cursor": {
+                "step": "/next_step"
+              }
+            }
+          ]
+        },
+        "x-reb-execution": {
+          "kind": "operation",
+          "effects": [
+            "analysis"
+          ],
+          "state_dependent_effects": [],
+          "uncertainties": [],
+          "prerequisites": [
+            {
+              "id": "local-request",
+              "condition": "Host must name the exact loopback listening port; cross-site Sec-Fetch-Site is rejected; an optional Origin must pass App::trusted."
+            }
+          ],
+          "confirmations": [],
+          "notes": "Reads states.bin of one replay ({session}/recording-replays/<number>/, private to the user) and keeps the machines read last in memory. Writes nothing, runs no recorded code, makes no network request and requests no browser mutation.",
+          "sources": [
+            {
+              "path": "apps/origin-trace-backend/src/app/vm_states.rs",
+              "symbol": "vm_states_route"
+            }
+          ]
+        },
+        "x-reb-execution-schema": {
+          "$ref": "#/components/schemas/RebExecutionMetadata"
+        }
+      }
+    },
+    "/api/recording/states/pictures": {
+      "get": {
+        "operationId": "get_vm_pictures",
+        "summary": "Read how values of a guest VM behave over many steps",
+        "description": "For each cell or role, its course over a range of steps in as few numbers as a picture has columns: the lowest and highest number of each column (line, and height for a stack), how often something changed in it (changes), which slots changed (slots: points are pairs of a column and a row), or how often each part of a program ran (cover). Made for the pictures of the VM state view. A guest VM is an interpreter that a page brings along, in JavaScript or in WebAssembly, with a program, registers and a stack of its own. Reads a replay of the session's recording (protocol/vm-states-v1.md), which holds everything the dispatcher of such a VM can reach at each of its steps. Everything here was seen in a replay and not in the page: replay.verdict says whether that replay ran as the recording did. A step is one instruction of the guest VM, counted from 0. The state at a step is what the VM held before that instruction ran, and what the instruction did shows at the next step. Reading starts nothing and changes nothing. A cell is one thing that can change: 12 is what stands at place 12, 12.length the length of its list, 12[7] an item of it, and 12@4096 the four bytes at address 4096 of a memory. Copy the ids from an answer. Every value is captured content, so through reb-api mcp this read is listed only at Full access (--allow-content).",
+        "tags": [
+          "recording"
+        ],
+        "parameters": [
+          {
+            "name": "replay",
+            "in": "query",
+            "required": true,
+            "description": "The replay the states are read from: a number from replays in get_vm_states.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "site",
+            "in": "query",
+            "required": false,
+            "description": "Which dispatcher of that replay, by the site number get_vm_states lists. Default 0.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "position",
+            "in": "query",
+            "required": false,
+            "description": "Say what the position is when the search named the wrong value: the id of a role or cell. Changes this answer only.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "program",
+            "in": "query",
+            "required": false,
+            "description": "Say which list or memory is the program, by its id. Changes this answer only.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "operation_offset",
+            "in": "query",
+            "required": false,
+            "description": "Say how far from the position the operation of an instruction stands, from -64 to 64, when the search took the wrong number: get_vm_machine names the other one in other_offset. For an interpreter in JavaScript. Changes this answer only.",
+            "schema": {
+              "type": "integer",
+              "minimum": -64,
+              "maximum": 64
+            }
+          },
+          {
+            "name": "cells",
+            "in": "query",
+            "required": true,
+            "description": "Cells or ids of roles, at most 64, with commas between.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "First step. Default 0.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "description": "Last step. Default: the last of the run.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "columns",
+            "in": "query",
+            "required": false,
+            "description": "A range with fewer steps has a column for each.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2000,
+              "default": 240
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One picture for each cell.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VmPictures"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing, repeated, unknown or out of range, or names a step or cell the machine does not have.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session has no such replay, or it followed no dispatcher.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The states of this replay cannot be read: the message says where.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The replay could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The evidence reader is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-reb-execution": {
+          "kind": "operation",
+          "effects": [
+            "analysis"
+          ],
+          "state_dependent_effects": [],
+          "uncertainties": [],
+          "prerequisites": [
+            {
+              "id": "local-request",
+              "condition": "Host must name the exact loopback listening port; cross-site Sec-Fetch-Site is rejected; an optional Origin must pass App::trusted."
+            }
+          ],
+          "confirmations": [],
+          "notes": "Reads states.bin of one replay ({session}/recording-replays/<number>/, private to the user) and keeps the machines read last in memory. Writes nothing, runs no recorded code, makes no network request and requests no browser mutation.",
+          "sources": [
+            {
+              "path": "apps/origin-trace-backend/src/app/vm_states.rs",
+              "symbol": "vm_states_route"
+            }
+          ]
+        },
+        "x-reb-execution-schema": {
+          "$ref": "#/components/schemas/RebExecutionMetadata"
+        }
+      }
+    },
+    "/api/recording/states/actions": {
+      "post": {
+        "operationId": "vm_state_action",
+        "summary": "Find the guest VMs of a recording and replay it to keep their states, or stop that",
+        "description": "start runs the recorded code of this session again, one thread at a time and offline: reb-replay runs it in V8 from the recording alone, started by tools/replay-recording.py, which takes the network, every other program and every file it does not need away from it. The job finds the places of the code that choose between many handlers, has a short look at the likeliest (thirty at most, and not_looked_at counts the others), goes on to the next thread when none of them is a guest VM, and then replays the recording once more and keeps everything that each guest VM among them held at each of its steps. Only one job of a session runs at a time, whichever backend started it. It ends by itself; get_vm_states with wait_ms says how far it is and which replay to read. Only for a recording of a target the session's authorization covers running again, so it requires confirm_offline_execution true. The session must have ended, with a light or complete recording: until then the answer is 409. stop ends the job that runs and the program it started. dispatcher follows one place from get_recording_dispatchers whatever it looks like, and needs stream when the recording has more than one thread, because its ID belongs to one. A search that found a VM removes the older replays that such searches made for the same places of that thread, and a read of one that is gone says which replay took its place. A replay that a person made with the command is never removed. All of them go with the session's folder. Running captured code is a content read: through reb-api mcp this tool is listed only at Full access (--allow-content, with --allow-effects).",
+        "tags": [
+          "recording"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VmStateAction"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The job that was started, or is being stopped.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VmStateActionResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is malformed or not confirmed. Nothing ran.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Local origin rejected.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "This backend has no session folder.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The bounded request-body read deadline expired.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A job is running already, here or in another backend on this session, the session still records or has no recording, or the replay program is not installed here. Nothing was started.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The job could not be started.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The evidence reader is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-max-body-bytes": 65536,
+        "x-source": "apps/origin-trace-backend/src/vm_replay.rs",
+        "x-reb-execution": {
+          "kind": "action-dependent",
+          "effects": null,
+          "state_dependent_effects": [],
+          "uncertainties": [],
+          "prerequisites": [
+            {
+              "id": "local-request",
+              "condition": "Host must name the exact loopback listening port; cross-site Sec-Fetch-Site is rejected; an optional Origin must pass App::trusted."
+            },
+            {
+              "id": "bounded-json-object",
+              "condition": "POST requires one valid Content-Length, no Transfer-Encoding, and a JSON object within x-max-body-bytes and the body deadline."
+            }
+          ],
+          "confirmations": [],
+          "notes": "Resolve the exact request action and combine its prerequisites with these common operation guards. No action inherits a default effect classification.",
+          "sources": [
+            {
+              "path": "apps/origin-trace-backend/src/app/vm_states.rs",
+              "symbol": "App::vm_state_action"
             }
           ]
         },
@@ -35297,6 +37007,2326 @@
           "artifact_lookup_error": {
             "x-reb-content": false,
             "type": "string"
+          }
+        }
+      },
+      "VmStateJob": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "stream",
+          "running",
+          "doing",
+          "done",
+          "states_bytes",
+          "seconds",
+          "outcome",
+          "error",
+          "replay",
+          "site",
+          "looked_at",
+          "not_looked_at",
+          "threads"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "stream": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "doing": {
+            "type": "string",
+            "x-reb-content": false,
+            "description": "What it does now, in words."
+          },
+          "done": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "states_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "seconds": {
+            "type": "number",
+            "minimum": 0
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "enum": [
+                  "followed",
+                  "no_machine",
+                  "no_dispatcher",
+                  "not_reached",
+                  "stopped",
+                  "failed"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "no_machine and no_dispatcher: every thread was searched and none has a guest VM. failed: something went wrong, also when no VM was found and a thread could not be searched or its replay left the recording, as one can still be there. not_reached: no state could be kept at the dispatcher that was named, mostly as the replay did not come to it. failed and stopped can have a replay all the same: a VM was found, and the first steps of it are there."
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string",
+                "x-reb-content": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Why it failed or was not reached, with the threads that could not be searched. It can hold what the replay program printed while it ran the captured code."
+          },
+          "replay": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The replay with the states."
+          },
+          "site": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The likeliest guest VM in that replay."
+          },
+          "looked_at": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "site",
+                "dispatcher",
+                "verdict",
+                "sure",
+                "steps"
+              ],
+              "properties": {
+                "site": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Its number in that replay, null when it was not kept."
+                },
+                "dispatcher": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "form": {
+                      "enum": [
+                        "call",
+                        "branch"
+                      ]
+                    },
+                    "executions": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "handlers": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "kind": {
+                      "enum": [
+                        "js",
+                        "wasm"
+                      ]
+                    },
+                    "function": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "id": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "module_sha256": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "offset": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "source_position": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "source_range": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/RecordingSourceRange"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  },
+                  "description": "The dispatcher as get_recording_dispatchers names it, when this backend had it followed."
+                },
+                "verdict": {
+                  "enum": [
+                    "vm",
+                    "none"
+                  ]
+                },
+                "sure": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "strong",
+                        "likely",
+                        "unsure"
+                      ]
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "steps": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "note": {
+                  "type": "string",
+                  "x-reb-content": false
+                }
+              }
+            }
+          },
+          "not_looked_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Places that choose between handlers too, were less likely and were not looked at. dispatcher of vm_state_action follows any of them."
+          },
+          "threads": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "stream",
+                "outcome",
+                "error"
+              ],
+              "properties": {
+                "stream": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "outcome": {
+                  "enum": [
+                    "followed",
+                    "no_machine",
+                    "no_dispatcher",
+                    "not_reached",
+                    "failed"
+                  ]
+                },
+                "error": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "x-reb-content": true
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "The threads that are done, in the order they were looked at. stream, looked_at and replay are about the one with a guest VM, or about the first."
+          }
+        }
+      },
+      "VmStates": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "tools",
+          "recording",
+          "job",
+          "replays"
+        ],
+        "properties": {
+          "schema": {
+            "const": "vm-states-v1"
+          },
+          "tools": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "ready",
+              "missing",
+              "browser_global",
+              "worker_global"
+            ],
+            "properties": {
+              "ready": {
+                "type": "boolean"
+              },
+              "missing": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "x-reb-content": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why no replay can be started here."
+              },
+              "browser_global": {
+                "type": "boolean",
+                "description": "The dump of a document's global is there. The recording of a page leaves its replay without it."
+              },
+              "worker_global": {
+                "type": "boolean",
+                "description": "The dump of the global of at least one kind of worker is there. When there are dumps and none is of a thread's kind, that thread is not replayed, and the job says which one is missing."
+              }
+            }
+          },
+          "recording": {
+            "enum": [
+              "ready",
+              "unfinished",
+              "none"
+            ],
+            "description": "Whether a replay can be made of the session. unfinished: a recorder still writes it, so the session has to end first. One whose recorder was killed is ready: what it holds is all there will be."
+          },
+          "job": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VmStateJob"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The job that runs or ran last, null when this backend started none."
+          },
+          "replays": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "replay",
+                "states_bytes",
+                "search",
+                "sites"
+              ],
+              "properties": {
+                "replay": {
+                  "$ref": "#/components/schemas/RecordingReplay"
+                },
+                "states_bytes": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "search": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "outcome",
+                        "error",
+                        "not_looked_at",
+                        "threads"
+                      ],
+                      "properties": {
+                        "outcome": {
+                          "$ref": "#/components/schemas/VmStateJob/properties/outcome"
+                        },
+                        "error": {
+                          "$ref": "#/components/schemas/VmStateJob/properties/error"
+                        },
+                        "not_looked_at": {
+                          "$ref": "#/components/schemas/VmStateJob/properties/not_looked_at"
+                        },
+                        "threads": {
+                          "$ref": "#/components/schemas/VmStateJob/properties/threads"
+                        }
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "What the search came to that left this replay, as the job had it. It is still here when the backend that ran the job is gone. null when a person made the replay with the command, or an older version did."
+                },
+                "sites": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "site",
+                      "language",
+                      "found",
+                      "offset",
+                      "steps",
+                      "followed",
+                      "left_out",
+                      "most_steps",
+                      "problem",
+                      "dispatcher",
+                      "verdict",
+                      "sure",
+                      "note",
+                      "sha256"
+                    ],
+                    "properties": {
+                      "site": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "language": {
+                        "enum": [
+                          "javascript",
+                          "webassembly"
+                        ]
+                      },
+                      "found": {
+                        "anyOf": [
+                          {
+                            "type": "boolean"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "offset": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Where the state is read: an offset in the module, or a position in the script counted in UTF-16 units. null when the replay did not come to the place."
+                      },
+                      "steps": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "followed": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "left_out": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "How often something was too much to keep at one step."
+                      },
+                      "most_steps": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "The replay was told to end after so many steps of it. When steps is as many, only the first ones are here."
+                      },
+                      "problem": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "x-reb-content": false
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "dispatcher": {
+                        "type": [
+                          "object",
+                          "null"
+                        ],
+                        "additionalProperties": false,
+                        "properties": {
+                          "form": {
+                            "enum": [
+                              "call",
+                              "branch"
+                            ]
+                          },
+                          "executions": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "handlers": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "kind": {
+                            "enum": [
+                              "js",
+                              "wasm"
+                            ]
+                          },
+                          "function": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "id": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "module_sha256": {
+                            "anyOf": [
+                              {
+                                "type": "string"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "offset": {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          "source_position": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "source_range": {
+                            "anyOf": [
+                              {
+                                "$ref": "#/components/schemas/RecordingSourceRange"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "description": "The dispatcher as get_recording_dispatchers names it, when this backend had it followed."
+                      },
+                      "verdict": {
+                        "anyOf": [
+                          {
+                            "enum": [
+                              "vm",
+                              "none"
+                            ]
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "What the short look of the job said, null when there was none."
+                      },
+                      "sure": {
+                        "anyOf": [
+                          {
+                            "enum": [
+                              "strong",
+                              "likely",
+                              "unsure"
+                            ]
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "note": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "x-reb-content": false
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "sha256": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "Of the module, or of the script's text as UTF-16."
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "VmStateAction": {
+        "oneOf": [
+          {
+            "x-reb-execution": {
+              "kind": "action",
+              "effects": [
+                "analysis",
+                "code-execution",
+                "filesystem-write",
+                "process-launch"
+              ],
+              "state_dependent_effects": [],
+              "uncertainties": [
+                "A replay can leave the recording. Its verdict says so, and what it shows after that place is not what the page did."
+              ],
+              "prerequisites": [
+                {
+                  "id": "confirmed-offline-execution",
+                  "condition": "confirm_offline_execution is true. A request without it is refused before anything is read, and nothing runs."
+                },
+                {
+                  "id": "ended-recording",
+                  "condition": "The session has ended and holds a light or complete recording."
+                },
+                {
+                  "id": "replay-program",
+                  "condition": "reb-replay stands beside the browser or Origin Trace, or --replay-program or REB_REPLAY_PROGRAM names it, and the launcher of replays is there."
+                },
+                {
+                  "id": "one-job",
+                  "condition": "No other job runs in this backend, nor in another one on the same session."
+                }
+              ],
+              "confirmations": [
+                {
+                  "field": "confirm_offline_execution",
+                  "value": true,
+                  "when": {}
+                }
+              ],
+              "notes": "Runs captured code only on this explicit request, offline and in a sandbox. Never automatic, never on a schedule and never started by an analysis. One job at a time per backend and per session. Writes replays into {session}/recording-replays/, private to the user, and removes the ones only this job needed and the older ones of such jobs that the new one takes the place of, never one a person made with the command. With no stream named it plays one thread after the other, the longest page first, until one has a guest VM. capture clear removes all of them. The launcher keeps 4 GiB of disk free and stops a replay that would take them.",
+              "sources": [
+                {
+                  "path": "apps/origin-trace-backend/src/vm_replay/job.rs",
+                  "symbol": "Jobs::start"
+                }
+              ]
+            },
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "action",
+              "confirm_offline_execution"
+            ],
+            "properties": {
+              "action": {
+                "const": "start"
+              },
+              "confirm_offline_execution": {
+                "const": true
+              },
+              "stream": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "The thread, by a stream number from list_recording_streams. Default: one after the other, the longest page first, until one has a guest VM."
+              },
+              "most_steps": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Follow no more steps of each VM than this. Default: every step."
+              },
+              "dispatcher": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "kind",
+                  "id",
+                  "offset"
+                ],
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "js",
+                      "wasm"
+                    ]
+                  },
+                  "id": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "function": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "offset": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "description": "Follow this place, whatever it looks like: function.kind, function.id, function.function (for WebAssembly) and offset of a row of get_recording_dispatchers. Name its stream too."
+              }
+            }
+          },
+          {
+            "x-reb-execution": {
+              "kind": "action",
+              "effects": [
+                "process-stop"
+              ],
+              "state_dependent_effects": [],
+              "uncertainties": [],
+              "prerequisites": [],
+              "confirmations": [],
+              "notes": "Ends the job this backend runs and the replay program it started, and nothing else. A replay that was being written is left without a verdict and is not read.",
+              "sources": [
+                {
+                  "path": "apps/origin-trace-backend/src/vm_replay/job.rs",
+                  "symbol": "Jobs::stop"
+                }
+              ]
+            },
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "action"
+            ],
+            "properties": {
+              "action": {
+                "const": "stop"
+              }
+            }
+          }
+        ]
+      },
+      "VmStateActionResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok",
+          "job"
+        ],
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "job": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VmStateJob"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stopping": {
+            "type": "boolean"
+          }
+        }
+      },
+      "VmRole": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "role",
+          "sure",
+          "why",
+          "holds"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "position",
+              "program",
+              "instruction",
+              "registers",
+              "variables",
+              "register",
+              "stack",
+              "stack_pointer",
+              "memory",
+              "pointer",
+              "output",
+              "scratch",
+              "counter",
+              "flag",
+              "handlers",
+              "alias",
+              "unknown"
+            ]
+          },
+          "sure": {
+            "enum": [
+              "strong",
+              "likely",
+              "unsure"
+            ]
+          },
+          "why": {
+            "type": "string",
+            "x-reb-content": false
+          },
+          "holds": {
+            "enum": [
+              "value",
+              "list",
+              "slots",
+              "bytes"
+            ]
+          },
+          "length": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "from": {
+            "type": "integer"
+          },
+          "slot_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "same_as": {
+            "type": "string",
+            "description": "The id of the role it is a second name of."
+          },
+          "also_memory": {
+            "type": "boolean",
+            "description": "The machine writes to it as well."
+          }
+        }
+      },
+      "VmMachine": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "replay",
+          "schema",
+          "site",
+          "language",
+          "steps",
+          "dispatcher",
+          "whole",
+          "left_out",
+          "verdict",
+          "sure",
+          "note",
+          "looked_at",
+          "sealed",
+          "position",
+          "operation_offset",
+          "other_offset",
+          "roles",
+          "constants",
+          "codes",
+          "passed_over",
+          "operations"
+        ],
+        "properties": {
+          "replay": {
+            "$ref": "#/components/schemas/RecordingReplay"
+          },
+          "schema": {
+            "const": "vm-states-v1"
+          },
+          "site": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "language": {
+            "enum": [
+              "javascript",
+              "webassembly"
+            ]
+          },
+          "steps": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "dispatcher": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "sha256",
+              "paused_at"
+            ],
+            "properties": {
+              "sha256": {
+                "type": "string",
+                "description": "Of the module, or of the script's text as UTF-16."
+              },
+              "paused_at": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Where the state was read: an offset in the module, or a position in the script counted in UTF-16 units."
+              }
+            }
+          },
+          "whole": {
+            "type": "boolean",
+            "description": "false when the replay was stopped before its end."
+          },
+          "left_out": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How often something was too much to keep at one step. null when the replay was stopped before it could say so."
+          },
+          "verdict": {
+            "enum": [
+              "vm",
+              "none"
+            ],
+            "description": "none: this search found no guest VM here, and note says why. That is no proof that there is none."
+          },
+          "sure": {
+            "anyOf": [
+              {
+                "enum": [
+                  "strong",
+                  "likely",
+                  "unsure"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "x-reb-content": false
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What could not be told apart, what the search left out for its size, and what else to know before relying on the roles."
+          },
+          "looked_at": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "from",
+              "steps"
+            ],
+            "properties": {
+              "from": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "steps": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "sealed": {
+            "type": "boolean",
+            "description": "The program of a machine in WebAssembly cannot be read in its memory, for example as it is decrypted while it runs. Operations are then numbered by what the dispatcher picked."
+          },
+          "position": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "operation_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How far from the position the operation of an instruction stands. null in WebAssembly."
+          },
+          "other_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where the operation can stand as well, when nothing tells which is right: note names both, sure is unsure, and operation_offset of the request reads it that way."
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VmRole"
+            }
+          },
+          "constants": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "name",
+                "length"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "length": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "codes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "code",
+                "first_step",
+                "steps",
+                "length",
+                "places"
+              ],
+              "properties": {
+                "code": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "first_step": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "steps": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "length": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "places": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Places of it that ran."
+                }
+              }
+            },
+            "description": "The programs an interpreter in JavaScript ran, numbered in the order they came. code of a step says which one it ran. One that is decrypted in its place, once or each time it runs, is one program."
+          },
+          "passed_over": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "places",
+                  "changes"
+                ],
+                "properties": {
+                  "places": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "changes": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Places of a kind that this version does not know, with all that stands below them, and what changed there. null when all are known."
+          },
+          "operations": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "total",
+              "known",
+              "places",
+              "steps_unread",
+              "rows"
+            ],
+            "properties": {
+              "total": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "known": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Those whose first or last run was understood from end to end, as understood of a step says."
+              },
+              "places": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "steps_unread": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "rows": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "op",
+                    "runs",
+                    "places",
+                    "first_step",
+                    "does"
+                  ],
+                  "properties": {
+                    "op": {
+                      "type": "string",
+                      "x-reb-content": true
+                    },
+                    "runs": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "places": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "first_step": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "does": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "x-reb-content": true
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "VmProgram": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "replay",
+          "schema",
+          "site",
+          "code",
+          "codes",
+          "total",
+          "rows",
+          "next_at"
+        ],
+        "properties": {
+          "replay": {
+            "$ref": "#/components/schemas/RecordingReplay"
+          },
+          "schema": {
+            "const": "vm-states-v1"
+          },
+          "site": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "code": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Which program of the interpreter, by code in codes of get_vm_machine."
+          },
+          "codes": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many programs the interpreter ran."
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "at",
+                "op",
+                "runs",
+                "first_step",
+                "does",
+                "next",
+                "more_next"
+              ],
+              "properties": {
+                "at": {
+                  "type": "integer"
+                },
+                "op": {
+                  "type": "string",
+                  "x-reb-content": true
+                },
+                "runs": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "first_step": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "does": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "x-reb-content": true
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "next": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer"
+                  }
+                },
+                "more_next": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "next_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "VmStep": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "step",
+          "code",
+          "at",
+          "op",
+          "does",
+          "understood",
+          "checks",
+          "wrote",
+          "wrote_more",
+          "interpreter_changes",
+          "reads",
+          "went_to",
+          "jumped",
+          "depth",
+          "stream_word",
+          "stream_bits"
+        ],
+        "properties": {
+          "step": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "code": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Which program of the interpreter, by code in codes of get_vm_machine."
+          },
+          "at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The place in the program: a number of an item, or an address."
+          },
+          "op": {
+            "anyOf": [
+              {
+                "type": "string",
+                "x-reb-content": true
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "does": {
+            "anyOf": [
+              {
+                "type": "string",
+                "x-reb-content": true
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "understood": {
+            "type": "boolean",
+            "description": "All that the instruction did is known and was checked at this step: the rule is certain and gives what it left, a jump went where its condition says, nothing else changed that can be the program's, and none was taken off the stack that does leaves out. When false, does says maybe before what only fits, and names both when two rules fit."
+          },
+          "checks": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "On how many runs of the instruction the rule behind does was computed and right."
+          },
+          "wrote": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "cell",
+                "name",
+                "value"
+              ],
+              "properties": {
+                "cell": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string",
+                  "x-reb-content": true
+                }
+              }
+            }
+          },
+          "wrote_more": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Others that changed and are not named here."
+          },
+          "interpreter_changes": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Changes of what the interpreter keeps for itself: its position, a copy of what the instruction worked with, an instruction it decrypts in its place, and in WebAssembly a local or global that only ever gets such a copy."
+          },
+          "reads": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "cell",
+                "name",
+                "value"
+              ],
+              "properties": {
+                "cell": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string",
+                  "x-reb-content": true
+                }
+              }
+            }
+          },
+          "went_to": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where it jumped to."
+          },
+          "jumped": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether it jumped, for an instruction that does so only sometimes. null for one that always goes the same way, and when that is not known."
+          },
+          "depth": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many runs of the dispatcher are below this one, for an interpreter that calls itself."
+          },
+          "stream_word": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "stream_bits": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "VmSteps": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "replay",
+          "schema",
+          "site",
+          "total_steps",
+          "rows",
+          "next_step"
+        ],
+        "properties": {
+          "replay": {
+            "$ref": "#/components/schemas/RecordingReplay"
+          },
+          "schema": {
+            "const": "vm-states-v1"
+          },
+          "site": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total_steps": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VmStep"
+            }
+          },
+          "next_step": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "VmCell": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "value",
+          "changed",
+          "was",
+          "set_by",
+          "next_change"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string",
+            "x-reb-content": true
+          },
+          "changed": {
+            "type": "boolean",
+            "description": "An instruction between the two steps set it."
+          },
+          "was": {
+            "anyOf": [
+              {
+                "type": "string",
+                "x-reb-content": true
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What it held at the step compared with, when that is something else."
+          },
+          "set_by": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The step whose instruction set it. null: it was there before the first step."
+          },
+          "next_change": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The step whose instruction sets it next."
+          }
+        }
+      },
+      "VmState": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "replay",
+          "schema",
+          "site",
+          "step",
+          "steps",
+          "compared_with",
+          "instruction",
+          "before",
+          "last_here",
+          "call",
+          "rows"
+        ],
+        "properties": {
+          "replay": {
+            "$ref": "#/components/schemas/RecordingReplay"
+          },
+          "schema": {
+            "const": "vm-states-v1"
+          },
+          "site": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "step": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "steps": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "compared_with": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "instruction": {
+            "$ref": "#/components/schemas/VmStep"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VmStep"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_here": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "call": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "from",
+                  "to"
+                ],
+                "properties": {
+                  "from": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "Its first step. The one before made the call."
+                  },
+                  "to": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "The first step after its return. null: it did not return."
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The call of the guest's own that the step is in. set_by and next_change stay in it: what another call has at the same place is another value."
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "name",
+                "role"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string",
+                  "x-reb-content": true
+                },
+                "changed": {
+                  "type": "boolean",
+                  "description": "An instruction between the two steps set it."
+                },
+                "was": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "x-reb-content": true
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "What it held at the step compared with, when that is something else."
+                },
+                "set_by": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "The step whose instruction set it. null: it was there before the first step."
+                },
+                "next_change": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "The step whose instruction sets it next."
+                },
+                "role": {
+                  "enum": [
+                    "position",
+                    "program",
+                    "instruction",
+                    "registers",
+                    "variables",
+                    "register",
+                    "stack",
+                    "stack_pointer",
+                    "memory",
+                    "pointer",
+                    "output",
+                    "scratch",
+                    "counter",
+                    "flag",
+                    "handlers",
+                    "alias",
+                    "unknown"
+                  ]
+                },
+                "length": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/VmCell"
+                  }
+                },
+                "items_left": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "top": {
+                  "anyOf": [
+                    {
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Address of the top of a stack."
+                },
+                "from": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "bytes": {
+                  "type": "string",
+                  "x-reb-content": true,
+                  "description": "Hex."
+                }
+              }
+            }
+          }
+        }
+      },
+      "VmValue": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "replay",
+          "schema",
+          "site",
+          "cell",
+          "step",
+          "kind"
+        ],
+        "properties": {
+          "replay": {
+            "$ref": "#/components/schemas/RecordingReplay"
+          },
+          "schema": {
+            "const": "vm-states-v1"
+          },
+          "site": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cell": {
+            "type": "string"
+          },
+          "step": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "kind": {
+            "enum": [
+              "value",
+              "text",
+              "list",
+              "object",
+              "slots",
+              "bytes"
+            ]
+          },
+          "is": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What an object is, such as Map, Uint8Array or a class of the page. null for a plain object or array."
+          },
+          "name": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string",
+            "x-reb-content": true
+          },
+          "stands_at": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "cell",
+              "name"
+            ],
+            "properties": {
+              "cell": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "description": "The same object stands there, and its content is read from there."
+          },
+          "text": {
+            "type": "string",
+            "x-reb-content": true
+          },
+          "bytes": {
+            "type": "string",
+            "x-reb-content": true,
+            "description": "Hex, two digits a byte."
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "cell",
+                "name",
+                "value"
+              ],
+              "properties": {
+                "at": {
+                  "type": "integer"
+                },
+                "cell": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string",
+                  "x-reb-content": true
+                }
+              }
+            }
+          },
+          "from": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "next": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "VmTrace": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "replay",
+          "schema",
+          "site",
+          "of",
+          "direction",
+          "rows"
+        ],
+        "properties": {
+          "replay": {
+            "$ref": "#/components/schemas/RecordingReplay"
+          },
+          "schema": {
+            "const": "vm-states-v1"
+          },
+          "site": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "of": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "cell",
+              "step",
+              "name",
+              "value"
+            ],
+            "properties": {
+              "cell": {
+                "type": "string"
+              },
+              "step": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "name": {
+                "type": "string"
+              },
+              "value": {
+                "type": "string",
+                "x-reb-content": true
+              }
+            }
+          },
+          "direction": {
+            "enum": [
+              "back",
+              "forward"
+            ]
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "node",
+                    "depth",
+                    "step",
+                    "code",
+                    "at",
+                    "cell",
+                    "name",
+                    "value",
+                    "sure",
+                    "does",
+                    "from",
+                    "end"
+                  ],
+                  "properties": {
+                    "node": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "depth": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "step": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "code": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Which program of the interpreter, by code in codes of get_vm_machine."
+                    },
+                    "at": {
+                      "anyOf": [
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "The place in the program: a number of an item, or an address."
+                    },
+                    "cell": {
+                      "type": "string"
+                    },
+                    "name": {
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "string",
+                      "x-reb-content": true
+                    },
+                    "sure": {
+                      "type": "boolean",
+                      "description": "Whether the rule that names where the value came from is certain and was checked at this step."
+                    },
+                    "does": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "x-reb-content": true
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "from": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer",
+                        "minimum": 0
+                      }
+                    },
+                    "end": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "start",
+                            "constant",
+                            "call",
+                            "unknown",
+                            "not_followed"
+                          ]
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Why it is not followed further. call: a call or its return put it there. unknown: the rule of the instruction is not known."
+                    }
+                  }
+                },
+                {
+                  "$ref": "#/components/schemas/VmStep"
+                }
+              ]
+            },
+            "description": "Backward, what the value was made of. Forward, the steps that read it."
+          },
+          "unfinished": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "written_over_by": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "next_step": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "steps_unread": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Forward: steps on the way that are not understood, so that one of them may read the value too."
+          },
+          "first_unread": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The first of these."
+          }
+        }
+      },
+      "VmPictures": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "replay",
+          "schema",
+          "site",
+          "from",
+          "to",
+          "columns",
+          "rows"
+        ],
+        "properties": {
+          "replay": {
+            "$ref": "#/components/schemas/RecordingReplay"
+          },
+          "schema": {
+            "const": "vm-states-v1"
+          },
+          "site": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "from": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "to": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "columns": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "kind"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "line",
+                    "height",
+                    "changes",
+                    "slots",
+                    "cover"
+                  ]
+                },
+                "low": {
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "high": {
+                  "type": "array",
+                  "items": {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "columns": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "rows": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "slots": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "points": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "sampled": {
+                  "type": "boolean"
+                },
+                "runs": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                },
+                "long": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
           }
         }
       },

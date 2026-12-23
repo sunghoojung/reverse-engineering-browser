@@ -326,7 +326,10 @@ the pin, or delete the claim and say so in the pin PR.
    Build the replay program from the same output folder, since a component build
    has no such target: `cd "$WT/src" && autoninja -C out/Static_arm64 v8:reb-replay`.
    It is not part of the browser or the app bundle. Keep it with the build it
-   came from: it refuses a recording of another V8.
+   came from: it refuses a recording of another V8. Origin Trace finds it in a
+   folder `reb-replay` beside the browser, with `icudtl.dat` and `snapshot_blob.bin`
+   of the same output folder, without which it plays nothing, and the dumps of its globals
+   ([layout](../product/vm-states-v1.md#setting-it-up)).
    Brave's `ads_internals_ui` reads `bat_ads.mojom.m.js` without depending on
    the target that writes it, so a first distribution build can stop with
    `Can't resolve '.../bat_ads.mojom.m.js'`, as the v0.6.1 one did after two

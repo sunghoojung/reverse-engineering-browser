@@ -1,7 +1,7 @@
 //! Agent sessions: driving the capture browser, starting and ending a
 //! live session, and the connection an ended session returns to.
 use crate::support::agent::AgentFixture;
-use crate::support::{repo_path, tool_names, tool_text};
+use crate::support::{Mcp, repo_path, tool_names, tool_text};
 use serde_json::{Value, json};
 use std::{
     process::Command,
@@ -361,17 +361,128 @@ fn an_agent_starts_drives_and_ends_its_own_live_session() {
     );
     assert_eq!(ended["result"]["isError"], false, "{}", tool_text(&ended));
     fixture.wait_ended("4243");
-    let after = mcp.request("tools/call", json!({"name": "get_events"}));
-    assert_eq!(after["result"]["isError"], true);
-    let text = tool_text(&after);
+    let next = ended["result"]["structuredContent"]["mcp_next"]
+        .as_str()
+        .unwrap();
     for part in [
         "session_id 4243",
         "session_action end stopped it",
         "~/sessions/4243",
+        "goes on reading that",
         "start_live_session",
     ] {
-        assert!(text.contains(part), "{part}: {text}");
+        assert!(next.contains(part), "{part}: {next}");
     }
+    assert!(tool_text(&ended).contains("goes on reading that"));
+}
+
+/// What a session stored is still read over the connection that started it: by a
+/// backend of its own over the same files, which drives nothing, and which goes
+/// when the connection leaves the session or ends.
+#[cfg(unix)]
+#[test]
+fn an_ended_session_is_still_read_by_the_connection_that_started_it() {
+    let fixture = AgentFixture::new();
+    let mut mcp = fixture.mcp_with(&["--permission", "full"]);
+    let call = |mcp: &mut Mcp, name: &str, arguments: Value| {
+        mcp.request("tools/call", json!({"name": name, "arguments": arguments}))["result"].clone()
+    };
+    let end = json!({"body": {"action": "end", "confirm": true}});
+    let started = call(
+        &mut mcp,
+        "start_live_session",
+        json!({"url": "https://example.test/page", "light_recording": true}),
+    );
+    assert_eq!(started["isError"], false, "{started}");
+    assert_eq!(
+        call(&mut mcp, "session_action", end.clone())["isError"],
+        false
+    );
+    let events = call(&mut mcp, "get_events", json!({}));
+    assert_eq!(events["isError"], false, "{events}");
+    assert_eq!(
+        events["structuredContent"]["events"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "the record of the page the session opened"
+    );
+    let context = call(&mut mcp, "get_session_context", json!({}))["structuredContent"].clone();
+    assert_ne!(
+        context["instance_id"],
+        started["structuredContent"]["instance_id"]
+    );
+    assert_eq!(context["capture_mode"], "idle", "{context}");
+    // The guest VMs of its recording are asked for the same way. This session has
+    // no recording folder, which the answer says.
+    let states = call(&mut mcp, "get_vm_states", json!({}));
+    assert_eq!(states["isError"], false, "{states}");
+    // It drives nothing, and is not started again for being asked.
+    for (tool, body) in [
+        ("browser_action", json!({"action": "reload"})),
+        (
+            "session_action",
+            json!({"action": "open_url", "url": "https://example.test/"}),
+        ),
+    ] {
+        let refused = call(&mut mcp, tool, json!({"body": body}));
+        assert_eq!(refused["isError"], true, "{refused}");
+        let text = refused["content"][0]["text"].as_str().unwrap();
+        assert!(
+            text.starts_with(&format!("{tool} acts on a running session"))
+                && text.contains("session 4242 is over"),
+            "{text}"
+        );
+    }
+    // A backend that is lost is opened again: the files are still there.
+    let endpoint = |context: &Value| context["endpoint"].as_str().unwrap().to_owned();
+    let first = endpoint(&context);
+    let stored = std::fs::read_dir(fixture.agent_sessions())
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join("stored.endpoint"))
+        .find(|path| path.exists())
+        .unwrap();
+    std::fs::remove_file(&stored).unwrap();
+    let again = call(&mut mcp, "get_session_context", json!({}))["structuredContent"].clone();
+    assert_ne!(endpoint(&again), first);
+    let gone = |url: &str| {
+        let address = url.trim_start_matches("http://").to_owned();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while std::net::TcpStream::connect(&address).is_ok() {
+            assert!(Instant::now() < deadline, "{url} still answers");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    gone(&first);
+    // Ending it once more leaves it, and this connection has none to go back to.
+    let left = call(&mut mcp, "session_action", end);
+    assert_eq!(left["isError"], false, "{left}");
+    assert!(
+        left["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("no longer reads session 4242")
+    );
+    gone(&endpoint(&again));
+    let nothing = call(&mut mcp, "get_events", json!({}));
+    assert_eq!(nothing["isError"], true);
+    assert!(
+        nothing["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("call start_live_session")
+    );
+    // One that is open when the connection goes, goes with it.
+    let started = call(&mut mcp, "start_live_session", json!({}));
+    assert_eq!(started["isError"], false, "{started}");
+    fixture.close_browser("4243");
+    fixture.wait_ended("4243");
+    assert_eq!(call(&mut mcp, "get_events", json!({}))["isError"], true);
+    let context = call(&mut mcp, "get_session_context", json!({}));
+    let last = endpoint(&context["structuredContent"]);
+    drop(mcp);
+    gone(&last);
 }
 
 /// A capture browser closed by hand ends the session and never the
@@ -391,7 +502,7 @@ fn a_browser_closed_by_hand_leaves_a_connection_that_can_start_again() {
             &format!("session_id {id}"),
             "its capture browser was closed",
             &format!("kept in ~/sessions/{id}"),
-            "call start_live_session",
+            "start_live_session for a new session",
         ] {
             assert!(text.contains(part), "{part}: {text}");
         }
@@ -401,9 +512,10 @@ fn a_browser_closed_by_hand_leaves_a_connection_that_can_start_again() {
     assert_eq!(started["result"]["isError"], false, "{started}");
     fixture.close_browser("4242");
     fixture.wait_ended("4242");
-    for _ in 0..2 {
-        says_closed(&mcp.request("tools/call", events.clone()), "4242");
-    }
+    // Once, and then the connection reads what was recorded.
+    says_closed(&mcp.request("tools/call", events.clone()), "4242");
+    let read = mcp.request("tools/call", events.clone());
+    assert_eq!(read["result"]["isError"], false, "{read}");
     // The tools are still listed, and so is the next step.
     let listed = mcp.request("tools/list", json!({}));
     assert!(tool_names(&listed).contains(&"start_live_session".to_owned()));
@@ -427,16 +539,16 @@ fn a_browser_closed_by_hand_leaves_a_connection_that_can_start_again() {
             }}),
         )
     });
-    for answer in [cut, mcp.request("tools/call", events)] {
-        assert_eq!(answer["result"]["isError"], true, "{answer}");
-        let text = tool_text(&answer);
-        assert!(
-            text.contains("session_id 4243")
-                && text.contains("stopped from outside this connection")
-                && text.contains("kept in ~/sessions/4243"),
-            "{text}"
-        );
-    }
+    assert_eq!(cut["result"]["isError"], true, "{cut}");
+    let text = tool_text(&cut);
+    assert!(
+        text.contains("session_id 4243")
+            && text.contains("stopped from outside this connection")
+            && text.contains("kept in ~/sessions/4243"),
+        "{text}"
+    );
+    let read = mcp.request("tools/call", events);
+    assert_eq!(read["result"]["isError"], false, "{read}");
     assert_eq!(mcp.request("tools/call", start)["result"]["isError"], false);
     let end = json!({"name": "session_action", "arguments": {"body": {"action": "end", "confirm": true}}});
     assert_eq!(mcp.request("tools/call", end)["result"]["isError"], false);
@@ -446,6 +558,70 @@ fn a_browser_closed_by_hand_leaves_a_connection_that_can_start_again() {
     assert!(
         cleanup.contains("Live session cleanup started: browser=${brave_pid:-none} "),
         "the launcher names the browser it stops first"
+    );
+}
+
+/// A start ends the session before it, so one that fails leaves the connection on
+/// what that session stored. Calls that come together open it once.
+#[cfg(unix)]
+#[test]
+fn a_start_that_fails_leaves_the_ended_session_to_read() {
+    let fixture = AgentFixture::new();
+    let mut mcp = fixture.mcp_with(&["--permission", "full"]);
+    let started = mcp.begin_tool("start_live_session", json!({}));
+    assert_eq!(mcp.answer(started)["result"]["isError"], false);
+    std::fs::write(fixture.home().join("browser-is-missing"), "").unwrap();
+    let failed = mcp.begin_tool("start_live_session", json!({}));
+    let failed = mcp.answer(failed);
+    assert_eq!(failed["result"]["isError"], true);
+    let text = tool_text(&failed);
+    for part in [
+        "no browser is here",
+        "4242, was ended before that",
+        "goes on reading that",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    let calls = [(); 4].map(|()| mcp.begin_tool("get_session_context", json!({})));
+    let read = calls.map(|call| mcp.answer(call)["result"]["structuredContent"].clone());
+    assert_eq!(read[0]["capture_mode"], "idle", "{}", read[0]);
+    for other in &read[1..] {
+        assert_eq!(other["instance_id"], read[0]["instance_id"]);
+    }
+}
+
+/// The launcher goes on after its backend to close and check a recording. Calls that
+/// come together in that time wait for it together, and not one after the other.
+#[cfg(unix)]
+#[test]
+fn calls_sent_while_a_recording_is_stored_wait_together() {
+    let fixture = AgentFixture::new();
+    let mut mcp = fixture.mcp_with(&["--permission", "full"]);
+    let started = mcp.begin_tool("start_live_session", json!({}));
+    assert_eq!(mcp.answer(started)["result"]["isError"], false);
+    let slow = fixture.home().join("storing-is-slow");
+    std::fs::write(&slow, "").unwrap();
+    let end = json!({"body": {"action": "end", "confirm": true}});
+    let ended = mcp.begin_tool("session_action", end);
+    assert_eq!(mcp.answer(ended)["result"]["isError"], false);
+    let sent = Instant::now();
+    let calls = [(); 3].map(|()| mcp.begin_tool("get_session_context", json!({})));
+    for call in calls {
+        let answer = mcp.answer(call);
+        let text = tool_text(&answer);
+        assert!(
+            text.contains("still ending") && text.contains("Send the same call again"),
+            "{text}"
+        );
+    }
+    // Each waits for 20 seconds.
+    let took = sent.elapsed();
+    assert!(took < Duration::from_secs(35), "{took:?}");
+    std::fs::remove_file(slow).unwrap();
+    let read = mcp.begin_tool("get_session_context", json!({}));
+    assert_eq!(
+        mcp.answer(read)["result"]["structuredContent"]["capture_mode"],
+        "idle"
     );
 }
 
@@ -533,6 +709,27 @@ fn ending_its_own_session_returns_a_connection_to_where_it_started() {
     );
     let refused = agent.request("tools/call", end.clone());
     assert!(tool_text(&refused).contains("acts only on a session this connection started"));
+    // One that has a recording is stayed on, since it is read only after the end.
+    // Ending it once more goes back.
+    let recorded = agent.request(
+        "tools/call",
+        json!({"name": "start_live_session", "arguments": {"light_recording": true}}),
+    );
+    assert_eq!(recorded["result"]["isError"], false, "{recorded}");
+    let ended = agent.request("tools/call", end.clone());
+    let next = ended["result"]["structuredContent"]["mcp_next"].as_str();
+    assert!(next.unwrap().contains("it holds a recording"), "{ended}");
+    let at = |agent: &mut Mcp| {
+        let context = agent.request("tools/call", json!({"name": "get_session_context"}));
+        context["result"]["structuredContent"]["endpoint"].clone()
+    };
+    assert_ne!(at(&mut agent), home.trim_end_matches('/'));
+    let left = agent.request("tools/call", end.clone());
+    assert!(
+        tool_text(&left).contains("back on the session it was opened with"),
+        "{left}"
+    );
+    assert_eq!(at(&mut agent), home.trim_end_matches('/'));
     assert_eq!(
         researcher.request("tools/call", end)["result"]["isError"],
         false

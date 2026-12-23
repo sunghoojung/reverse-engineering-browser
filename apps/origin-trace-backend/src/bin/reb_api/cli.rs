@@ -107,7 +107,11 @@ pub(super) enum Action {
         /// and the offline Wasm runs run_wasm_function, get_wasm_runs and
         /// get_wasm_run_memory, the first of which also needs --allow-effects,
         /// and get_browser_screenshot, which also needs --allow-session-start,
-        /// and get_recording_function_source and get_recording_values) and lay
+        /// get_recording_function_source, get_recording_values, and the states
+        /// of the guest VMs of a replay: get_vm_states, get_vm_machine,
+        /// get_vm_program, get_vm_steps, get_vm_state, get_vm_value,
+        /// trace_vm_value, get_vm_pictures and vm_state_action, which runs the
+        /// recorded code again offline and also needs --allow-effects) and lay
         /// out request and response bodies with get_source_format.
         /// get_browser_snapshot then
         /// also returns page text. Their results are captured content that goes

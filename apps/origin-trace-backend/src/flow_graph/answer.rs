@@ -190,6 +190,9 @@ fn not_shown(state: &State) -> Vec<&'static str> {
         out.len() - 1,
         "calls that never reached a recorded request, navigation, task or cookie write",
     );
+    if state.scan.late_loads_unnamed {
+        out.push(crate::request_stack::LATER_LOADS_NOT_SHOWN);
+    }
     out
 }
 

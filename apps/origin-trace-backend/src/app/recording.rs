@@ -204,6 +204,7 @@ impl App {
                 }
                 let reader = service.reader(&folder, stream).map_err(failure)?;
                 reader.recheck(&recording).map_err(failure)?;
+                service.ask(&reader);
                 reader.expect_steps().map_err(failure)?;
                 Ok(reader)
             })
@@ -283,6 +284,7 @@ impl App {
             if progress.complete || began.elapsed() >= wait {
                 break;
             }
+            self.recordings.ask(&reader);
             tokio::time::sleep(WAIT_POLL).await;
         }
         Ok(Waited {

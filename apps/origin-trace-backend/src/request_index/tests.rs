@@ -3,15 +3,21 @@
 use super::*;
 use crate::app::Query;
 use body_fixtures::response_bodies;
-use fixtures::{fixture, push_stack_rows, renderer_answered, sockets};
+use fixtures::{fixture, names, push_stack_rows, renderer_answered, sockets};
 use std::{fs, io::Write};
 
+mod blocked;
 mod bodies;
 mod body_fixtures;
 mod fixtures;
+mod lost_headers;
+mod lost_starts;
+mod preflights;
 mod queries;
 mod rows;
+mod starters;
 mod stopped;
+mod worker_answers;
 
 struct Store {
     events: Vec<Value>,
@@ -100,6 +106,12 @@ fn request_index_ui_parity_golden() {
     stopped::stopped(&mut store);
     stopped::saved(&mut store);
     stopped::left_in_place(&mut store);
+    preflights::preflights(&mut store);
+    worker_answers::worker_answers(&mut store);
+    starters::starters(&mut store);
+    blocked::blocked(&mut store);
+    blocked::refused(&mut store);
+    lost_headers::lost_headers(&mut store);
     // A request a watch rule matched: the match is a child of its row.
     let initiated = store.push(
         41,
@@ -145,6 +157,8 @@ fn request_index_ui_parity_golden() {
         json!({"error_code": -20}),
     );
     sockets(&mut store);
+    lost_starts::lost_starts(&mut store);
+    names(&mut store);
     write(&path, &store);
     let mut index = RequestIndex::new(&path);
     let mut document = page(&mut index, "limit=500");
@@ -196,7 +210,7 @@ fn request_index_ui_parity_golden() {
         (
             raw.to_owned(),
             json!({"ids": ids(&answer), "sizes": answer["sizes"], "hidden_internal": answer["hidden_internal"],
-                "timeline": answer["timeline"]}),
+                "headers_lost": answer["headers_lost"], "timeline": answer["timeline"]}),
         )
     });
     // The events as a row's store read delivers them to Traffic: a filtered

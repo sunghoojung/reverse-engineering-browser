@@ -29,6 +29,9 @@ headers=(
   mojo/public/cpp/bindings/pending_associated_receiver.h mojo/public/cpp/bindings/shared_remote.h
   third_party/blink/public/platform/platform.h third_party/blink/public/web/web_local_frame.h
   brave/components/reverse_engineering_browser/common/native_probe_transport.mojom.h
+  brave/components/reverse_engineering_browser/common/native_artifact_body_tee.h
+  mojo/public/cpp/system/data_pipe.h mojo/public/cpp/system/simple_watcher.h
+  base/functional/callback.h
 )
 for header in "${headers[@]}"; do
   mkdir -p "$build/stubs/$(dirname "$header")"
@@ -108,6 +111,7 @@ fi
   "$sources/renderer/native_script_cookie_sink.cc" \
   "$sources/renderer/native_request_stack.cc" \
   "$sources/renderer/native_debugger_observation.cc" \
+  "$sources/renderer/native_service_worker_answer.cc" \
   "$root/src/analysis/owned_vm_guest_sampler.cpp" \
   "$root/src/analysis/owned_vm_fixture.cpp" \
   "$root/src/analysis/native_vm_recorder.cpp" \

@@ -9,6 +9,7 @@
 #include <sys/uio.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -330,7 +331,13 @@ class MemoryMappedFile {
 };
 struct Location {};
 #define FROM_HERE ::base::Location()
-using OnceClosure = std::function<void()>;
+struct OnceClosure : std::function<void()> {
+  using std::function<void()>::function;
+  void Run() && {
+    const std::function<void()> task = std::move(*this);
+    task();
+  }
+};
 // A thread's posted tasks wait until the test runs them, as they would wait
 // for the task that posted them to end.
 inline thread_local std::vector<OnceClosure> test_posted_tasks;
@@ -404,6 +411,15 @@ inline std::vector<std::int64_t> RunIoTasks(const bool only_due = false) {
 template <class... Args>
 auto BindOnce(Args&&... args) {
   return std::bind_front(std::forward<Args>(args)...);
+}
+// What it holds may be move-only, as a bound std::unique_ptr is.
+template <class... Args>
+auto BindRepeating(Args&&... args) {
+  auto bound = std::make_shared<decltype(std::bind_front(std::forward<Args>(args)...))>(
+      std::bind_front(std::forward<Args>(args)...));
+  return [bound = std::move(bound)](auto&&... rest) -> decltype(auto) {
+    return std::as_const(*bound)(std::forward<decltype(rest)>(rest)...);
+  };
 }
 template <class T>
 T* Unretained(T* value) {
@@ -507,9 +523,169 @@ struct BigBuffer {
 };
 }  // namespace mojo_base
 
+// One Mojo data pipe between two handles of this process, bounded as a real one
+// is. A test reads its consumer end and says when the producer may write again.
+using MojoResult = int;
+inline constexpr MojoResult MOJO_RESULT_OK = 0;
+inline constexpr MojoResult MOJO_RESULT_FAILED_PRECONDITION = 9;
+inline constexpr MojoResult MOJO_RESULT_SHOULD_WAIT = 17;
+inline constexpr int MOJO_WRITE_DATA_FLAG_NONE = 0;
+inline constexpr int MOJO_HANDLE_SIGNAL_WRITABLE = 2;
+inline constexpr int MOJO_HANDLE_SIGNAL_PEER_CLOSED = 4;
+inline constexpr int MOJO_TRIGGER_CONDITION_SIGNALS_SATISFIED = 1;
+namespace mojo {
+struct TestPipe {
+  std::vector<std::uint8_t> bytes;
+  std::size_t capacity = 0;
+  bool producer_open = true;
+  bool consumer_open = true;
+  std::function<void()> writable;
+};
+class DataPipeEnd {
+ public:
+  DataPipeEnd() = default;
+  DataPipeEnd(std::shared_ptr<TestPipe> pipe, bool TestPipe::*open)
+      : pipe_(std::move(pipe)), open_(open) {}
+  DataPipeEnd(DataPipeEnd&& other) noexcept { *this = std::move(other); }
+  DataPipeEnd& operator=(DataPipeEnd&& other) noexcept {
+    reset();
+    pipe_ = std::move(other.pipe_);
+    open_ = other.open_;
+    return *this;
+  }
+  ~DataPipeEnd() { reset(); }
+  bool is_valid() const { return pipe_ != nullptr; }
+  void reset() {
+    if (const std::shared_ptr<TestPipe> pipe = std::move(pipe_)) {
+      pipe.get()->*open_ = false;
+    }
+    pipe_ = nullptr;
+  }
+  TestPipe* get() const { return pipe_.get(); }
+  const DataPipeEnd* operator->() const { return this; }
+  MojoResult WriteData(std::span<const std::uint8_t> data, int, std::size_t& written) const {
+    if (!pipe_->consumer_open) {
+      return MOJO_RESULT_FAILED_PRECONDITION;
+    }
+    const std::size_t room = pipe_->capacity - pipe_->bytes.size();
+    if (room == 0) {
+      return MOJO_RESULT_SHOULD_WAIT;
+    }
+    written = std::min(room, data.size());
+    pipe_->bytes.insert(pipe_->bytes.end(), data.begin(),
+                        data.begin() + static_cast<std::ptrdiff_t>(written));
+    return MOJO_RESULT_OK;
+  }
+
+ private:
+  std::shared_ptr<TestPipe> pipe_;
+  bool TestPipe::*open_ = nullptr;
+};
+struct ScopedDataPipeProducerHandle : DataPipeEnd {
+  using DataPipeEnd::DataPipeEnd;
+};
+struct ScopedDataPipeConsumerHandle : DataPipeEnd {
+  using DataPipeEnd::DataPipeEnd;
+};
+inline std::size_t test_pipe_capacity = 4;
+inline bool test_pipes_exhausted = false;
+inline MojoResult CreateDataPipe(const void*,
+                                 ScopedDataPipeProducerHandle& producer,
+                                 ScopedDataPipeConsumerHandle& consumer) {
+  if (test_pipes_exhausted) {
+    return MOJO_RESULT_FAILED_PRECONDITION;
+  }
+  auto pipe = std::make_shared<TestPipe>();
+  pipe->capacity = test_pipe_capacity;
+  producer = ScopedDataPipeProducerHandle(pipe, &TestPipe::producer_open);
+  consumer = ScopedDataPipeConsumerHandle(pipe, &TestPipe::consumer_open);
+  return MOJO_RESULT_OK;
+}
+struct HandleSignalsState {
+  bool closed = false;
+  bool peer_closed() const { return closed; }
+};
+// Armed, it tells its owner once: at once when it could write already, else
+// when the test wakes the pipe.
+class SimpleWatcher {
+ public:
+  enum class ArmingPolicy { MANUAL };
+  template <class Runner>
+  SimpleWatcher(base::Location, ArmingPolicy, Runner&&) {}
+  template <class Callback>
+  MojoResult Watch(TestPipe* pipe, int, int, Callback callback) {
+    pipe_ = pipe;
+    callback_ = std::move(callback);
+    return MOJO_RESULT_OK;
+  }
+  void ArmOrNotify() {
+    pipe_->writable = [this] {
+      callback_(pipe_->consumer_open ? MOJO_RESULT_OK : MOJO_RESULT_FAILED_PRECONDITION,
+                HandleSignalsState{!pipe_->consumer_open});
+    };
+  }
+  ~SimpleWatcher() { Cancel(); }
+  void Cancel() {
+    if (pipe_) {
+      pipe_->writable = nullptr;
+      pipe_ = nullptr;
+    }
+  }
+
+ private:
+  TestPipe* pipe_ = nullptr;
+  std::function<void(MojoResult, const HandleSignalsState&)> callback_;
+};
+}  // namespace mojo
+
+namespace reb {
+enum class NativeArtifactBodyEnd : std::uint8_t { kSourceClosed, kSourceFailed, kTargetClosed };
+// The page's pipe is the source itself; a test shows the observer what passes.
+struct NativeArtifactBodyTee {
+  using Completion = std::function<void(NativeArtifactBodyEnd)>;
+  using Observer = std::function<std::size_t(std::span<const std::uint8_t>, base::OnceClosure)>;
+  static mojo::ScopedDataPipeConsumerHandle Create(mojo::ScopedDataPipeConsumerHandle source,
+                                                   Completion,
+                                                   Observer value,
+                                                   bool& started) {
+    started = !unavailable;
+    if (started) {
+      observer = std::move(value);
+    }
+    return source;
+  }
+  inline static bool unavailable = false;
+  inline static Observer observer;
+};
+}  // namespace reb
+
 #include "native_wasm_records_stub.h"
 
 namespace reb::mojom {
+struct NativeServiceWorkerAnswer {
+  static std::unique_ptr<NativeServiceWorkerAnswer> New(std::string url,
+                                                        std::int32_t resource_type,
+                                                        std::string mime_type,
+                                                        std::vector<std::uint8_t> raw_headers,
+                                                        bool has_body,
+                                                        mojo::ScopedDataPipeConsumerHandle body) {
+    return std::unique_ptr<NativeServiceWorkerAnswer>(
+        new NativeServiceWorkerAnswer{std::move(url), resource_type, std::move(mime_type),
+                                      std::move(raw_headers), has_body, std::move(body)});
+  }
+  std::string url;
+  std::int32_t resource_type = 0;
+  std::string mime_type;
+  std::vector<std::uint8_t> raw_headers;
+  bool has_body = false;
+  mojo::ScopedDataPipeConsumerHandle body;
+};
+struct CapturedServiceWorkerAnswer {
+  std::uint64_t session_id = 0;
+  std::uint32_t request_id = 0;
+  std::uint64_t frame_id = 0;
+  std::unique_ptr<NativeServiceWorkerAnswer> answer;
+};
 struct NativeWatchRequestRule {
   std::string url_contains;
   std::string method;
@@ -628,6 +804,16 @@ struct NativeProbeHost {
     target_record = std::move(record);
     target_origin = std::move(origin);
     target_text = std::move(text);
+  }
+  // The newest answer of a service worker, and how many were sent.
+  inline static CapturedServiceWorkerAnswer answered;
+  inline static unsigned answers = 0;
+  void CaptureServiceWorkerAnswer(std::uint64_t session_id,
+                                  std::uint32_t request_id,
+                                  std::uint64_t frame_id,
+                                  std::unique_ptr<NativeServiceWorkerAnswer> answer) {
+    ++answers;
+    answered = {session_id, request_id, frame_id, std::move(answer)};
   }
   // The newest stack artifact (capture origin 12), for content checks.
   inline static std::vector<std::uint8_t> generated;

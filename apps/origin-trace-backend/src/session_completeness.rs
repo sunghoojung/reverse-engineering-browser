@@ -16,6 +16,7 @@
 //! for that reason alone.
 use crate::count_text::plural;
 use crate::event_index::{Ends, ReportedStream, Totals};
+use crate::session_summary::{long_data_url_meaning, script_data_url_meaning};
 use crate::websocket::{records::Recorder, store::Loss};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -197,6 +198,37 @@ pub struct Unattributed {
     pub lists: u64,
 }
 
+/// The URLs that name no server, such as `data:` URLs, longer than the start
+/// their record keeps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DataUrls {
+    /// Whole in the session as a canvas image a script read out.
+    pub canvas_images: u64,
+    /// The other ones a script asked for.
+    pub asked_by_script: u64,
+    /// A page's inline images and the rest, whose records do not say that a
+    /// script asked.
+    pub others: u64,
+}
+
+impl DataUrls {
+    /// The ones left short on purpose, that no record ties to a script whose
+    /// bytes may be gone.
+    pub fn left_out(self) -> u64 {
+        self.canvas_images.saturating_add(self.others)
+    }
+}
+
+/// Requests a service worker answered whose answer no record holds, those that
+/// raced one against the network and may have been, and whether the session
+/// keeps what requests carry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WorkerAnswers {
+    pub unrecorded: u64,
+    pub races: u64,
+    pub content: bool,
+}
+
 /// What the browser said of the WebSocket connections it records, and what
 /// their stored messages miss (protocol/native-websocket-v1.md).
 #[derive(Clone, Copy, Debug, Default)]
@@ -234,6 +266,8 @@ pub struct Inputs<'a> {
     pub unanswered: u64,
     pub content: &'a [(String, String, u64)],
     pub unattributed: Unattributed,
+    pub worker_answers: WorkerAnswers,
+    pub data_urls: DataUrls,
     pub index: &'a IndexState,
     /// The backend sees a live broker, whatever the lock says.
     pub broker_connected: bool,
@@ -394,6 +428,47 @@ fn exclusions(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
             .with("reasons_omitted", json!(text(omitted))),
         );
     }
+    let WorkerAnswers {
+        unrecorded,
+        races,
+        content,
+    } = inputs.worker_answers;
+    if unrecorded > 0 {
+        let answers = plural(
+            unrecorded,
+            "request was answered by a service worker, and that answer is",
+            "requests were answered by a service worker, and those answers are",
+        );
+        causes.push(
+            Cause::new(
+                "worker_answers_not_recorded",
+                if content {
+                    Certainty::Loss
+                } else {
+                    Certainty::Unproven
+                },
+                if content {
+                    format!("{answers} not recorded: the headers and the body or script text the page received are not in this session.")
+                } else {
+                    format!("{answers} not recorded, so a script's text among them, which every session keeps, would be missing without a record.")
+                },
+            )
+            .count(unrecorded),
+        );
+    }
+    if races > 0 {
+        causes.push(
+            Cause::new(
+                "worker_race_undecided",
+                Certainty::Unproven,
+                format!(
+                    "{} the network as well as a service worker, and the records do not say which of them answered the page. What the network answered is recorded; an answer of the worker would not be.",
+                    plural(races, "request asked", "requests asked")
+                ),
+            )
+            .count(races),
+        );
+    }
     if inputs.unanswered > 0 {
         causes.push(
             Cause::new(
@@ -421,6 +496,27 @@ fn exclusions(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
             .count(*count)
             .with("category", json!(category))
             .with("reason", json!(reason)),
+        );
+    }
+    let urls = inputs.data_urls;
+    if urls.left_out() > 0 {
+        causes.push(
+            Cause::new(
+                "long_data_urls",
+                Certainty::Exclusion,
+                long_data_url_meaning(urls),
+            )
+            .count(urls.left_out()),
+        );
+    }
+    if urls.asked_by_script > 0 {
+        causes.push(
+            Cause::new(
+                "script_data_urls",
+                Certainty::Unproven,
+                script_data_url_meaning(urls.asked_by_script),
+            )
+            .count(urls.asked_by_script),
         );
     }
 }

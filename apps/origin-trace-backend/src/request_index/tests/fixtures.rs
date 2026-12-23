@@ -13,6 +13,33 @@ fn target(scheme: u8, port: u16, text: &[u8], length: u32) -> Vec<u8> {
     bytes[12..12 + prefix].copy_from_slice(&text[..prefix]);
     bytes
 }
+/// Names a language's own order and the order of their code points sort
+/// differently: case, punctuation, digits, accents, and letters on either
+/// side of the surrogates UTF-16 writes an emoji with.
+pub(super) const NAMES: [&str; 14] = [
+    "ab.js", "a-b.js", "a_b.js", "Ab.js", "AB.js", "a.js", "B.js", "b.js", "10.js", "9.js", "é.js",
+    "z.js", "🙂.js", "ｚ.js",
+];
+pub(super) fn names(store: &mut Store) {
+    for (at, name) in NAMES.iter().enumerate() {
+        let request = 7100 + at as u64;
+        let start = store.push(
+            7,
+            request,
+            "request_started",
+            b"GET names.example.test",
+            json!({}),
+        );
+        let text = format!("/{name}");
+        store.push(
+            7,
+            request,
+            "request_target",
+            &target(2, 443, text.as_bytes(), text.len() as u32),
+            json!({"parent_event_id": start}),
+        );
+    }
+}
 /// The lifecycle shapes the Traffic model distinguishes, in one session.
 pub(super) fn fixture() -> Store {
     let mut store = Store {

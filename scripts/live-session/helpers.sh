@@ -5,7 +5,7 @@
 # inlined (tools/live-session-launcher.mjs).
 #
 # The helpers, in order: the event broker, the artifact receiver, the VM
-# analyzer loop that reruns while artifacts arrive, and the evidence backend
+# analyzer that follows the artifacts as they arrive, and the evidence backend
 # with the session labels it shows, then the native Console binding it writes.
 
 "${broker_binary}" --store "${store_path}" --trace-store "${trace_store_path}" \
@@ -122,46 +122,10 @@ fi
 start_took "waiting for the recorder"
 
 analyzer_log="${session_directory}/vm-analyzer.log"
-analyze_captured_artifacts() {
-  local previous_signature="initial"
-  local current_signature=""
-  local worker_pid=""
-  # shellcheck disable=SC2317,SC2329  # Invoked by the signal trap below.
-  stop_analyzer_worker() {
-    trap - INT TERM
-    # Finish the worker's two-second grace before the coordinator's shared
-    # five-second deadline can kill this shell and orphan its active worker.
-    stop_processes 2 "${worker_pid}"
-    exit 0
-  }
-  trap stop_analyzer_worker INT TERM
-  while true; do
-    if [[ -f "${artifact_store_path}/manifest.jsonl" ]]; then
-      current_signature="$(stat -f '%m:%z' "${artifact_store_path}/manifest.jsonl")"
-    else
-      current_signature="missing"
-    fi
-    if [[ -f "${artifact_store_path}/capture-provenance-v1.json" ]]; then
-      current_signature+=":$(stat -f '%m:%z' "${artifact_store_path}/capture-provenance-v1.json")"
-    else
-      current_signature+=":provenance-missing"
-    fi
-    if [[ "${current_signature}" != "${previous_signature}" ]]; then
-      "${vm_analyzer}" --artifacts "${artifact_store_path}" --events "${store_path}" >>"${analyzer_log}" 2>&1 &
-      worker_pid=$!
-      if ! wait "${worker_pid}"; then
-        echo "VM analysis failed for input state ${current_signature}" >>"${analyzer_log}"
-      fi
-      worker_pid=""
-      previous_signature="${current_signature}"
-    fi
-    sleep 1 &
-    worker_pid=$!
-    wait "${worker_pid}"
-    worker_pid=""
-  done
-}
-analyze_captured_artifacts &
+# One process for the whole session: it analyzes again each time the artifacts
+# change, reads and analyzes each content once, and ends with this launcher.
+"${vm_analyzer}" --artifacts "${artifact_store_path}" --events "${store_path}" \
+  --follow "$$" >>"${analyzer_log}" 2>&1 &
 analyzer_pid=$!
 
 ui_arguments=(

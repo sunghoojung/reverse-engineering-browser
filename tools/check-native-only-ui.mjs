@@ -328,21 +328,20 @@ assert.doesNotMatch(cookiesPanel.textContent, /cdp-header-needle/);
     delete context.beforeCookies;
   }
 }
-// The Traffic footer names header sets and cookie lists that were not kept,
-// late ones and requests without the headers that were sent, each with its reason.
-runInContext(`state.headerCoverage = trafficHeaderCoverage([{headerBlocks: [
-  {kind: 'request', source: 'browser', state: 'captured', hop: 0},
-  {kind: 'response', source: 'browser', state: 'not_captured_session_budget', hop: 0, unattributedBlocks: 1}],
-  events: [{category: 'network', type: 'response_started', flags: 2, browser_context_id_high: '1', browser_context_id_low: '2'},
-    {category: 'network', type: 'request_completed', flags: 0, browser_context_id_high: '1', browser_context_id_low: '2'}]}]);
-  renderTrafficWindowStatus(1, 1, false);`, context);
+// The Traffic footer counts the rows that lost headers or cookies, each part
+// with its reason, and names the records that came too late for any row.
+runInContext(`state.lateHeaderRecords = trafficLateHeaderRecords([{headerBlocks: [
+  {kind: 'response', source: 'browser', state: 'not_captured_session_budget', hop: 0, unattributedBlocks: 1}]}]);
+  renderTrafficWindowStatus(5, 5, false, '', {headersLost: {requests: 3, cookies_only: 1, parts: [
+    {part: 'request_headers', reason: 'no_record', requests: 1}, {part: 'response_headers', reason: 'not_captured_session_budget', requests: 1},
+    {part: 'sent_cookies', reason: 'no_record', requests: 2}]}});`, context);
 // One footer item, whatever the number of reasons: a button whose breakdown
 // opens below it and closes with Escape, returning focus to the button.
-assert.doesNotMatch(document.getElementById('request-window-status').textContent, /not kept|without the headers|header set/);
+assert.doesNotMatch(document.getElementById('request-window-status').textContent, /not kept|lost|header set/);
 const gapsButton = document.getElementById('request-header-gaps');
 const gapsDetail = document.getElementById('request-header-gaps-detail');
 assert.equal(gapsButton.hidden, false);
-assert.equal(gapsButton.textContent, '3 header sets missing');
+assert.equal(gapsButton.textContent, 'Headers lost in 2 requests, cookies in 1');
 assert.equal(gapsButton.getAttribute('aria-controls'), 'request-header-gaps-detail');
 assert.equal(gapsButton.getAttribute('aria-expanded'), 'false');
 assert.equal(gapsDetail.hidden, true);
@@ -350,10 +349,15 @@ gapsButton.dispatchEvent(new window.Event('click'));
 assert.equal(gapsButton.getAttribute('aria-expanded'), 'true');
 assert.equal(gapsDetail.hidden, false);
 assert.deepEqual([...gapsDetail.querySelectorAll('li')].map(item => item.textContent),
-  ['1 header set not kept: past the limit of an older browser', '1 header set arrived too late to belong to a request',
-    '1 request without the headers that were sent: answered by the HTTP cache']);
+  ['Request headers of 1 request, sent cookies of 2 requests: no record of them arrived',
+    'Response headers of 1 request: past the limit of an older browser', '1 header set arrived too late to belong to a request']);
 assert.deepEqual([...gapsDetail.querySelectorAll('li')].map(item => item.title),
-  ['not_captured_session_budget ×1', 'unattributed_header_blocks ×1', 'from_cache ×1'], 'each line keeps its recorded reason names');
+  ['no_record: request_headers ×1, sent_cookies ×2', 'not_captured_session_budget: response_headers ×1', 'unattributed_header_blocks ×1'],
+  'each line keeps its recorded reason names');
+// Rows that wait for another query's answer keep the count of theirs, open or not.
+runInContext(`renderTrafficWindowStatus(null, 5, false, 'reading the request index', {headersLost: null});`, context);
+assert.equal(gapsButton.textContent, 'Headers lost in 2 requests, cookies in 1');
+assert.equal(gapsDetail.hidden, false);
 {
   let focused = null;
   const focus = window.HTMLElement.prototype.focus;
@@ -364,7 +368,7 @@ assert.deepEqual([...gapsDetail.querySelectorAll('li')].map(item => item.title),
   assert.equal(gapsButton.getAttribute('aria-expanded'), 'false');
   assert.equal(focused, gapsButton, 'Escape returns focus to the button');
 }
-runInContext('state.headerCoverage = null; renderTrafficWindowStatus(1, 1, false);', context);
+runInContext('state.lateHeaderRecords = null; renderTrafficWindowStatus(1, 1, false);', context);
 assert.equal(gapsButton.hidden, true, 'no gap, no button');
 // Each footer item is its own span, the counts marked to stay on one line,
 // and the text reads as the items joined by " · ".
@@ -933,6 +937,27 @@ assert.equal(contentLabel.hidden, true, 'only a live session is labeled');
   assert.match(watchedRow.getAttribute('aria-label'), /Request watch rule 1 matched, method too/);
   assert.equal(document.querySelector('#request-rows .request-row[data-request-id="plain"] .request-watched'), null, 'only the watched row');
   assert.equal(document.querySelector('#watch-injected'), null, 'captured paths never become elements');
+  // A row whose headers or cookies the capture lost says so itself, and a
+  // request Blink refused says Blocked and why. A row's facts end with it.
+  runInContext(`state.requests = [...state.requests, {...state.requests[1], id: 'lost', headersLost: [{part: 'request_headers', reason: 'no_record'},
+      {part: 'response_headers', reason: 'no_record'}, {part: 'sent_cookies', reason: 'not_captured_block_limit'}]},
+    {...state.requests[1], id: 'lost-cookies', headersLost: [{part: 'received_cookies', reason: 'a_later_reason'}]},
+    {...state.requests[1], id: 'refused', status: 'failed', failed: true, errorCode: -30, operation: 'request_failed', blockedReason: 'csp'}]; renderRequests();`, context);
+  const rowOf = id => document.querySelector(`#request-rows .request-row[data-request-id="${id}"]`);
+  const lostChip = rowOf('lost').querySelector('.request-lost');
+  assert.equal(lostChip.textContent, 'Headers lost');
+  assert.equal(lostChip.title, 'Not recorded: request headers, response headers (no record of them arrived); sent cookies (too large).');
+  assert(rowOf('lost').getAttribute('aria-label').endsWith(lostChip.title), 'the accessible name says what is lost');
+  assert.equal(rowOf('lost-cookies').querySelector('.request-lost').textContent, 'Cookies lost');
+  assert.equal(rowOf('lost-cookies').querySelector('.request-lost').title, 'Not recorded: received cookies (a later reason).');
+  assert.match(rule('.request-name > .request-lost'), /color: var\(--state-warn\)/, 'lost evidence takes the warning color');
+  const refusedStatus = rowOf('refused').querySelector('.status-error');
+  assert.match(refusedStatus.textContent, /^Blocked/);
+  assert.match(rowOf('refused').innerHTML, /Blocked before it was sent: the page's Content Security Policy does not allow it\. It never reached the network\./);
+  for (const id of ['plain', 'watched', 'refused']) assert.equal(rowOf(id).querySelector('.request-lost'), null, `${id} lost nothing`);
+  runInContext(`state.requests = state.requests.map(request => request.id === 'lost' ? {...request, headersLost: []} : request); renderRequests();`, context);
+  assert.equal(rowOf('lost').querySelector('.request-lost'), null, 'a list that arrives later takes the mark away');
+  runInContext(`state.requests = state.requests.slice(0, 2); renderRequests();`, context);
   const watchSection = document.querySelector('#exchange-inspector .traffic-watch');
   assert.match(watchSection.textContent, /Request watch rule 1 matched, method too/);
   assert.match(watchSection.textContent, /request_watch_match #4995 · renderer 42 · frame 7101/);

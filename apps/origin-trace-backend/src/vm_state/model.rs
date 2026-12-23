@@ -32,7 +32,7 @@ impl Model {
         let starts = (0..WINDOWS).map(|nth| (u64::from(last) * u64::from(nth) / u64::from(WINDOWS - 1)) as u32);
         let mut starts: Vec<u32> = starts.collect();
         starts.dedup();
-        let kind = if machine.site.wasm { of_wasm(machine, &starts) } else { of_js(machine, &starts, chosen) };
+        let kind = if machine.site.wasm { of_wasm(machine, &starts, chosen.position) } else { of_js(machine, &starts, chosen) };
         let mut model = Self { kind };
         model.settle(machine);
         model
@@ -279,10 +279,10 @@ fn of_js(machine: &Machine, starts: &[u32], chosen: Chosen) -> Kind {
     }
 }
 
-fn of_wasm(machine: &Machine, starts: &[u32]) -> Kind {
+fn of_wasm(machine: &Machine, starts: &[u32], position: Option<Cell>) -> Kind {
     let mut best: Option<WasmFound> = None;
     for from in starts {
-        let Some(found) = finder_wasm::find(machine, *from, finder_wasm::STEPS) else { continue };
+        let Some(found) = finder_wasm::find(machine, *from, finder_wasm::STEPS, position) else { continue };
         let named = found.reading.as_ref().is_some_and(|reading| !reading.regions.is_empty());
         let sure = matches!(found.verdict, Verdict::Vm(Sure::Strong)) && named;
         if best.as_ref().is_none_or(|best| found.weight > best.weight) {

@@ -89,7 +89,9 @@ impl File {
         self.unsigned(place).unsigned(length as u64).unsigned(u64::from(!values.is_empty()));
         if !values.is_empty() {
             self.unsigned(at as u64).unsigned(values.len() as u64).0.push(1);
-            values.iter().for_each(|value| drop(self.signed(*value)));
+            for value in values {
+                self.signed(*value);
+            }
         }
         self
     }
@@ -127,8 +129,9 @@ pub fn stack_machine(rounds: i64) -> (File, u32, i64) {
 
     let mut file = File::new();
     file.site(0, false);
-    ["code", "pc", "stack", "vars", "ticks"].iter().for_each(|name| drop(file.text(name)));
-    (0..5).for_each(|at| drop(file.place(None, 0, NAME, at)));
+    for (at, name) in (0..).zip(["code", "pc", "stack", "vars", "ticks"]) {
+        file.text(name).place(None, 0, NAME, at);
+    }
     let (mut pc, mut stack, mut vars, mut steps) = (0usize, Vec::<i64>::new(), [0i64; 2], 0u32);
     let mut wrote_stack = 0; // from this item on it is another than at the last step
     let mut wrote_var = None;
@@ -271,8 +274,10 @@ pub fn register_machine(rounds: u8) -> (File, u32, i32) {
 pub fn reader_loop(times: usize) -> File {
     let text: Vec<i64> = b"let a = 1; let b = a + 2; f(a, b);".iter().map(|byte| i64::from(*byte)).collect();
     let mut file = File::new();
-    file.site(0, false).text("text").text("i").text("words");
-    (0..3).for_each(|at| drop(file.place(None, 0, NAME, at)));
+    file.site(0, false);
+    for (at, name) in (0..).zip(["text", "i", "words"]) {
+        file.text(name).place(None, 0, NAME, at);
+    }
     let (mut words, mut steps) = (0, 0);
     for _ in 0..times {
         for at in 0..text.len() {

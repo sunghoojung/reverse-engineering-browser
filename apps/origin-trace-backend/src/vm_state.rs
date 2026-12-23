@@ -9,7 +9,7 @@ pub mod finder;
 pub mod finder_wasm;
 #[cfg(test)]
 #[path = "../tests/support/vm_states.rs"]
-mod guests;
+pub mod guests;
 pub mod listing;
 pub mod machine;
 pub mod meaning;

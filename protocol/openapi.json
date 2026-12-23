@@ -5767,7 +5767,7 @@
       "get": {
         "operationId": "trace_vm_value",
         "summary": "Follow a value of a guest VM back to where it came from, or on to where it is used",
-        "description": "With direction back, the instructions that made what a cell holds at a step, the last one first: each row is one value with the instruction that wrote it, and from names the rows it was made of. end says why a branch stops: constant is a number the program has, start what was there before the first step, unknown an instruction whose rule is not known, so what it read is not known either. unfinished counts the values not gone on from because limit was reached. With direction forward, the instructions that read the value until it is written over (written_over_by). Only instructions whose rule is known are found. A guest VM is an interpreter that a page brings along, in JavaScript or in WebAssembly, with a program, registers and a stack of its own. Reads a replay of the session's recording (protocol/vm-states-v1.md), which holds everything the dispatcher of such a VM can reach at each of its steps. Everything here was seen in a replay and not in the page: replay.verdict says whether that replay ran as the recording did. A step is one instruction of the guest VM, counted from 0. The state at a step is what the VM held before that instruction ran, and what the instruction did shows at the next step. Reading starts nothing and changes nothing. A cell is one thing that can change: 12 is what stands at place 12, 12.length the length of its list, 12[7] an item of it, and 12@4096 the four bytes at address 4096 of a memory. Copy the ids from an answer. Every value is captured content, so through reb-api mcp this read is listed only at Full access (--allow-content).",
+        "description": "With direction back, the instructions that made what a cell holds at a step, the last one first: each row is one value with the instruction that wrote it, and from names the rows it was made of. end says why a branch stops: constant is a number the program has, start what was there before the first step, unknown an instruction whose rule is not known, so what it read is not known either. not_followed marks the values not gone on from because limit was reached, and unfinished counts them. With direction forward, the instructions that read the value until it is written over (written_over_by). Only instructions whose rule is known are found. A guest VM is an interpreter that a page brings along, in JavaScript or in WebAssembly, with a program, registers and a stack of its own. Reads a replay of the session's recording (protocol/vm-states-v1.md), which holds everything the dispatcher of such a VM can reach at each of its steps. Everything here was seen in a replay and not in the page: replay.verdict says whether that replay ran as the recording did. A step is one instruction of the guest VM, counted from 0. The state at a step is what the VM held before that instruction ran, and what the instruction did shows at the next step. Reading starts nothing and changes nothing. A cell is one thing that can change: 12 is what stands at place 12, 12.length the length of its list, 12[7] an item of it, and 12@4096 the four bytes at address 4096 of a memory. Copy the ids from an answer. Every value is captured content, so through reb-api mcp this read is listed only at Full access (--allow-content).",
         "tags": [
           "recording"
         ],
@@ -34488,6 +34488,7 @@
           "outcome",
           "error",
           "replay",
+          "site",
           "looked_at"
         ],
         "properties": {
@@ -34570,7 +34571,20 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "The replay with the states."
+          },
+          "site": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The likeliest guest VM in that replay."
           },
           "looked_at": {
             "type": "array",
@@ -34586,8 +34600,16 @@
               ],
               "properties": {
                 "site": {
-                  "type": "integer",
-                  "minimum": 0
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Its number in that replay, null when it was not kept."
                 },
                 "dispatcher": {
                   "type": [
@@ -34792,6 +34814,9 @@
                       "left_out",
                       "problem",
                       "dispatcher",
+                      "verdict",
+                      "sure",
+                      "note",
                       "sha256"
                     ],
                     "properties": {
@@ -34950,6 +34975,45 @@
                           }
                         },
                         "description": "The dispatcher as get_recording_dispatchers names it, when this backend had it followed."
+                      },
+                      "verdict": {
+                        "anyOf": [
+                          {
+                            "enum": [
+                              "vm",
+                              "none"
+                            ]
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "What the short look of the job said, null when there was none."
+                      },
+                      "sure": {
+                        "anyOf": [
+                          {
+                            "enum": [
+                              "strong",
+                              "likely",
+                              "unsure"
+                            ]
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "note": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "x-reb-content": false
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
                       },
                       "sha256": {
                         "anyOf": [
@@ -35496,6 +35560,7 @@
           "wrote_more",
           "reads",
           "went_to",
+          "jumped",
           "depth",
           "stream_word",
           "stream_bits"
@@ -35604,6 +35669,17 @@
               }
             ],
             "description": "Where it jumped to."
+          },
+          "jumped": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether it jumped, for an instruction that does so only sometimes."
           },
           "depth": {
             "type": "integer",
@@ -36153,7 +36229,8 @@
                           "enum": [
                             "start",
                             "constant",
-                            "unknown"
+                            "unknown",
+                            "not_followed"
                           ]
                         },
                         {

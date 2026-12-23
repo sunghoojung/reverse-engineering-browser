@@ -8,6 +8,8 @@
 mod job;
 mod launch;
 mod recipe;
+#[cfg(test)]
+mod tests;
 
 use crate::{
     config::Options,
@@ -106,7 +108,15 @@ impl Machines {
             let read = machine::read(file, asked.site).map_err(|error| error.to_string())?;
             let machine = read
                 .filter(|machine| machine.steps() > 0)
-                .ok_or_else(|| format!("Site {} was never reached in this replay", asked.site))?;
+                .ok_or_else(|| {
+                    let report = read_report(&folder.join("replay.json")).unwrap_or_default();
+                    let why = report["values"]["sites"][asked.site as usize]["problem"].as_str();
+                    let why = why.filter(|why| !why.is_empty()).map_or(String::new(), |why| format!(": {why}"));
+                    format!("This replay has no states of site {}{why}", asked.site)
+                })?;
+            if machine.site.wasm && asked.program.is_some() {
+                return Err("A machine in WebAssembly has its program where the position points; choose the position alone".into());
+            }
             let cell = |id: &Option<String>| match id {
                 None => Ok(None),
                 Some(id) => model::parse_id(&machine, id)
@@ -119,7 +129,7 @@ impl Machines {
             };
             Ok(Arc::new(Open::new(machine, chosen)))
         });
-        read.clone().map_err(|why| Error::new(422, why).with_code(Code::ProtocolError))
+        read.clone().map_err(|why| Error::new(422, why).with_code(Code::InvalidRequest))
     }
 
     /// Drops what was read, so that the files behind it can be removed.

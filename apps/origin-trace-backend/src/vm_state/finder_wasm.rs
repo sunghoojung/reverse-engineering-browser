@@ -151,6 +151,8 @@ struct Window<'a> {
     /// Addresses of the words each step wrote, by the step before.
     wrote: Vec<Vec<i64>>,
     movers: Vec<Mover>,
+    /// The only one that is tried as the position, when it was chosen.
+    chosen: Option<Cell>,
 }
 
 fn wide(shift: u8, width: u8) -> Cut {
@@ -159,7 +161,8 @@ fn wide(shift: u8, width: u8) -> Cut {
 
 /// Looks at up to `most` steps from one on. `None` when nothing says what the
 /// dispatcher picked, or the instance has no memory.
-pub fn find(machine: &Machine, from: u32, most: u32) -> Option<WasmFound> {
+/// `position` is the cell someone who knows better says it is.
+pub fn find(machine: &Machine, from: u32, most: u32, position: Option<Cell>) -> Option<WasmFound> {
     let memory = machine
         .roots()
         .iter()
@@ -167,12 +170,23 @@ pub fn find(machine: &Machine, from: u32, most: u32) -> Option<WasmFound> {
         .find(|place| machine.place(*place).kind == Key::Memory)?;
     let steps = most.min(machine.steps() - from) as usize;
     let picked: Option<Vec<i64>> = (0..steps as u32).map(|t| machine.pick(from + t)).collect();
-    let mut window = Window::new(machine, from, steps, memory, picked?);
-    Some(window.find())
+    let mut window = Window::new(machine, from, steps, memory, picked?, position);
+    let mut found = window.find();
+    if position.is_some() && found.reading.is_none() {
+        found.note = "What stands where the value you chose points does not say which handler runs.".into();
+    }
+    Some(found)
 }
 
 impl<'a> Window<'a> {
-    fn new(machine: &'a Machine, from: u32, steps: usize, memory: u32, picked: Vec<i64>) -> Self {
+    fn new(
+        machine: &'a Machine,
+        from: u32,
+        steps: usize,
+        memory: u32,
+        picked: Vec<i64>,
+        chosen: Option<Cell>,
+    ) -> Self {
         let size = machine.length(memory, from) as i64;
         let mut wrote = vec![Vec::new(); steps - 1];
         let mut count: BTreeMap<u64, u32> = BTreeMap::new();
@@ -204,10 +218,19 @@ impl<'a> Window<'a> {
         let mut busy: Vec<(u64, u32)> =
             count.into_iter().filter(|(_, count)| *count as usize * 10 > steps).collect();
         busy.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-        for (word, _) in busy.into_iter().take(NUMBERS) {
-            add(Number::Cell((memory, Part::Item(word))));
+        let mut words: Vec<Cell> = busy.into_iter().take(NUMBERS).map(|(word, _)| (memory, Part::Item(word))).collect();
+        words.extend(chosen.filter(|cell| cell.0 == memory && !words.contains(cell)));
+        for cell in words {
+            add(Number::Cell(cell));
         }
-        Self { machine, from, steps, memory, size, picked, wrote, movers }
+        Self { machine, from, steps, memory, size, picked, wrote, movers, chosen }
+    }
+
+    /// The numbers that can be the position, which stands at so many places.
+    fn positions(&self, places: usize) -> impl Iterator<Item = (usize, &Mover)> {
+        self.movers.iter().enumerate().filter(move |(_, one)| {
+            one.kinds >= places && self.chosen.is_none_or(|cell| one.number == Number::Cell(cell))
+        })
     }
 
     fn read(&self, at: i64, width: u8, t: usize) -> Option<i64> {
@@ -299,8 +322,7 @@ impl<'a> Window<'a> {
                 *best = Some((mover, score, reading));
             }
         };
-        let movers = || self.movers.iter().enumerate().filter(|(_, one)| one.kinds >= 8);
-        for (nth, one) in movers() {
+        for (nth, one) in self.positions(8) {
             let (low, high) = bounds(&one.at);
             if low <= 64 || high >= self.size {
                 continue;
@@ -321,7 +343,7 @@ impl<'a> Window<'a> {
                 let value = self.machine.at((self.memory, Part::Item(word)), self.from);
                 (value.bits() as u32).to_le_bytes()
             }).collect());
-            for (nth, one) in movers() {
+            for (nth, one) in self.positions(8) {
                 let (_, high) = bounds(&one.at);
                 let on = one.at.windows(2).filter(|two| (1..=16).contains(&(two[1] - two[0]))).count();
                 if high > 1 << 16 || on * 10 < self.steps * 3 {
@@ -366,7 +388,7 @@ impl<'a> Window<'a> {
     /// bytes there do not say which.
     fn sealed(&self) -> Option<(usize, usize, WasmReading)> {
         let mut best: Option<(usize, usize, usize, usize)> = None;
-        for (nth, one) in self.movers.iter().enumerate().filter(|(_, one)| one.kinds >= 24) {
+        for (nth, one) in self.positions(24) {
             let mut runs: Map<i64, i64> = Map::default();
             let (mut bad, mut again, mut small, mut back) = (0, 0, 0, 0);
             for (t, place) in one.at.iter().enumerate() {

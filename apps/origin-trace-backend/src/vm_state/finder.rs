@@ -148,7 +148,6 @@ pub struct Found {
 /// Looks at the steps of `window`. `picked` has what the dispatcher chose at each
 /// of them, any number for each handler.
 pub fn find(window: &Window, picked: Option<&[u32]>, chosen: Chosen) -> Found {
-    let machine = window.machine;
     let finder = Finder::new(window, picked);
     let mut all = finder.candidates(chosen);
     for reading in &mut all {
@@ -172,9 +171,11 @@ pub fn find(window: &Window, picked: Option<&[u32]>, chosen: Chosen) -> Found {
     let reading = best
         .filter(|_| forced || weight >= 2.0 && weight >= second * 1.5)
         .map(|best| all.swap_remove(best));
-    let (verdict, note, reading) = finder.verdict(reading, forced, second);
+    let (verdict, mut note, reading) = finder.verdict(reading, forced, second);
+    if reading.is_none() && (chosen.position.is_some() || chosen.program.is_some()) {
+        note = "With what you chose, no number walks through a list and decides what each step does.".into();
+    }
     let (roles, constants) = roles::assign(&finder, reading.as_ref(), &verdict);
-    let _ = machine;
     Found {
         from: window.from,
         steps: window.steps as u32,

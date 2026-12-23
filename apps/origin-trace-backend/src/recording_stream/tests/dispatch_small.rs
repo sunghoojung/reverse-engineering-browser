@@ -303,6 +303,21 @@ pub fn three_times(body: Asm) -> Asm {
     x.lget(0).const_(1).sub().lset(0).lget(0).br_if(0).end()
 }
 
+/// A stream with `count` modules, each of which calls one of three handlers in a
+/// loop, which makes it a dispatcher.
+pub fn dispatchers_of_modules(count: u32) -> Vec<u64> {
+    let mut w = World::new();
+    for nth in 0..count {
+        let handler = || Asm::new().const_(nth as i32 + 1).drop_();
+        let run = three_times(Asm::new().lget(0).call_indirect());
+        let bodies = [handler(), handler(), handler(), handler(), run];
+        let m = w.module(0, &bodies, 0);
+        let inst = w.instance(m, Vec::new());
+        w.call_export(inst, bodies.len() as u32 - 1).unwrap();
+    }
+    w.finish().0
+}
+
 /// The dispatchers of a module whose last function is called once.
 fn wasm_found(imports: Vec<Bind>, bodies: &[Asm]) -> (Disk, StreamReader, Vec<Dispatcher>) {
     let mut w = World::new();

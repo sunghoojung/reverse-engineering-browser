@@ -145,12 +145,12 @@ fn pages_follow_each_other_and_a_word_is_found() {
         }
     }
     for (word, first) in [(0, 0), (10, 0), (11, 2), (25, 2), (26, 3), (40, 3)] {
-        let at = values.from_word(word).unwrap();
+        let at = values.row_at_word(word).unwrap();
         let page = values.page(at, None, 1, later()).unwrap();
         let expected = values.page(0, None, 10, later()).unwrap().rows[first].clone();
         assert_eq!(page.rows, [expected], "from word {word}");
     }
-    let end = values.from_word(41).unwrap();
+    let end = values.row_at_word(41).unwrap();
     let page = values.page(end, None, 1, later()).unwrap();
     assert!(page.rows.is_empty() && page.next.is_none());
     assert!(!values.is_a_start(end + 1).unwrap());
@@ -203,7 +203,7 @@ fn a_damaged_file_is_refused_with_the_place() {
     }
     let folder = folder(b"");
     let mut values = Values::open(folder.path()).unwrap().unwrap();
-    assert_eq!(values.from_word(9).unwrap(), 0);
+    assert_eq!(values.row_at_word(9).unwrap(), 0);
     let page = values.page(0, None, 10, later()).unwrap();
     assert!(page.rows.is_empty() && page.next.is_none());
     std::fs::remove_file(folder.path().join("values.jsonl")).unwrap();

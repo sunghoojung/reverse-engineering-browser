@@ -237,7 +237,7 @@ impl Values {
     }
 
     /// The first row at or after a word. The rows are in the order of the run.
-    pub fn from_word(&mut self, word: u64) -> Result<u64> {
+    pub fn row_at_word(&mut self, word: u64) -> Result<u64> {
         // `low` is the start of a row, and every row before it stands before the
         // word. No row that starts at `high` or later does.
         let (mut low, mut high) = (0, self.len);

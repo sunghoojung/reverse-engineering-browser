@@ -75,7 +75,7 @@ impl App {
                         return Err(Error::bad("cursor must be the next_cursor of a page"));
                     }
                     (Some(at), _) => at,
-                    (None, Some(word)) => values.from_word(word).map_err(failure)?,
+                    (None, Some(word)) => values.row_at_word(word).map_err(failure)?,
                     (None, None) => 0,
                 };
                 let mut page = values

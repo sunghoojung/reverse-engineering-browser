@@ -25,7 +25,7 @@ pub(super) fn session_operations(spec: &Value) -> Vec<String> {
 }
 
 /// The start tool's input, the same `LiveSessionStart` options as the CLI.
-fn start_schema(spec: &Value) -> Result<Value, String> {
+pub(super) fn start_schema(spec: &Value) -> Result<Value, String> {
     client_schema(spec, &spec["x-reb-mcp"]["session_start"]["input"])
 }
 

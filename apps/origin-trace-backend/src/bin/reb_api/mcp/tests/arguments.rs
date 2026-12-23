@@ -1,6 +1,7 @@
 //! What a call may say, and what a refused one is told.
-use super::super::arguments::{accepted, kind, nearest};
+use super::super::arguments::{accepted, digits, kinds, nearest};
 use super::super::schema::{input_schema, listed_schema};
+use super::super::session::start_schema;
 use super::super::unknown_tool;
 use super::*;
 use serde_json::Value;
@@ -49,6 +50,121 @@ fn a_scalar_is_read_in_either_spelling() {
             json!({"failed": true})
         );
     }
+}
+
+/// How a sample gives its numbers.
+#[derive(Clone, Copy)]
+enum Spelling {
+    Listed,
+    Text,
+    Number,
+}
+
+/// A value of `schema` with every field of it, and 5 for each number.
+fn sample(schema: &Value, spelling: Spelling, numbers: &mut usize) -> Value {
+    if !schema["const"].is_null() {
+        return schema["const"].clone();
+    }
+    let form = ["oneOf", "anyOf"].iter().find_map(|key| schema[key].get(0));
+    if let Some(form) = form.filter(|_| schema["type"].is_null()) {
+        return sample(form, spelling, numbers);
+    }
+    let kinds = kinds(schema);
+    match kinds.first().copied().unwrap_or("none") {
+        // A document with a format of its own is judged as it came.
+        "object" if !schema["properties"]["format"]["const"].is_null() => json!({}),
+        "object" => {
+            let fields = schema["properties"].as_object().into_iter().flatten();
+            fields
+                .map(|(name, field)| (name.clone(), sample(field, spelling, numbers)))
+                .collect::<serde_json::Map<_, _>>()
+                .into()
+        }
+        "array" => json!([sample(&schema["items"], spelling, numbers)]),
+        kind @ ("integer" | "number") => {
+            *numbers += 1;
+            assert!(!kinds.contains(&"string"), "{kind} or text: {schema}");
+            match spelling {
+                Spelling::Text => json!("5"),
+                Spelling::Listed | Spelling::Number => json!(5),
+            }
+        }
+        "string" if digits(schema) => {
+            *numbers += 1;
+            match spelling {
+                Spelling::Listed | Spelling::Text => json!("5"),
+                Spelling::Number => json!(5),
+            }
+        }
+        "boolean" => json!(true),
+        _ => json!("a"),
+    }
+}
+
+/// A number out of one answer goes into the next call as it is, whichever
+/// spelling either uses, at every place of every tool that takes one.
+#[test]
+fn every_number_of_every_tool_is_read_in_either_spelling() {
+    let spec = specification().unwrap();
+    let mut tools = operations(&spec)
+        .unwrap()
+        .into_iter()
+        .map(|(name, (_, _, definition))| (name, input_schema(&spec, &definition).unwrap()))
+        .collect::<Vec<_>>();
+    tools.push(("start_live_session".to_owned(), start_schema(&spec).unwrap()));
+    let mut numbers = 0;
+    for (name, schema) in &tools {
+        // Each action of a body is a form of its own.
+        let actions = schema["properties"]["body"]["oneOf"].as_array();
+        let actions = actions.filter(|_| schema["properties"]["body"]["type"].is_null());
+        for action in 0..actions.map_or(1, Vec::len) {
+            let mut one = schema.clone();
+            if let Some(actions) = actions {
+                one["properties"]["body"] = actions[action].clone();
+            }
+            let mut sample = |spelling| sample(&one, spelling, &mut numbers);
+            let listed = sample(Spelling::Listed);
+            for spelled in [sample(Spelling::Text), sample(Spelling::Number)] {
+                assert_eq!(accepted(schema, &spelled), listed, "{name}: {spelled}");
+            }
+        }
+    }
+    assert!(numbers > 1000, "{numbers} numbers");
+}
+
+/// A confirmation is a `true` of the researcher's own, and an evidence package
+/// is judged as it came: neither is read as what it nearly says.
+#[test]
+fn a_confirmation_and_a_document_are_taken_as_they_came() {
+    let run = |confirmed: Value| {
+        json!({"body": {
+            "artifact_id": 41, "sha256": "a".repeat(64), "function_index": "7",
+            "memory_reads": [{"offset": "1024", "length": "16"}],
+            "confirm_offline_execution": confirmed,
+        }})
+    };
+    let sent = read("run_wasm_function", &run(json!(true))).unwrap();
+    assert_eq!(
+        sent["body"],
+        json!({
+            "artifact_id": "41", "sha256": "a".repeat(64), "function_index": 7,
+            "memory_reads": [{"offset": 1024, "length": 16}],
+            "confirm_offline_execution": true,
+        })
+    );
+    for nearly in [json!("true"), json!(1)] {
+        let refusal = refused("run_wasm_function", run(nearly));
+        assert!(
+            refusal.contains("body.confirm_offline_execution must be true."),
+            "{refusal}"
+        );
+    }
+    let package = json!({"body": {"format": "reb-evidence-package", "protocol_version": "1"}});
+    let refusal = refused("validate_evidence_package", package);
+    assert!(
+        refusal.contains("body.protocol_version must be 1."),
+        "{refusal}"
+    );
 }
 
 /// A number JSON readers round is not taken for an ID: the call would read
@@ -196,7 +312,7 @@ fn one_parameter_has_one_type() {
                 types
                     .entry(name.clone())
                     .or_default()
-                    .entry(kind(parameter).unwrap_or("none").to_owned())
+                    .entry(kinds(parameter).first().unwrap_or(&"none").to_string())
                     .or_default()
                     .push(tool.clone());
             }

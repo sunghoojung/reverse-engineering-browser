@@ -334,9 +334,12 @@ nothing left out.
 
 Counts and offsets are listed as integers. Identifiers, cursors and times are
 listed as decimal strings, since a 64-bit number does not fit every client's
-number type. The server reads a query or path value in either spelling, `10` or
-`"10"`, when the listed type holds it exactly: an identifier above 2^53 - 1 that
-arrives as a JSON number is refused, because the client may have rounded it.
+number type. The server reads every value in either spelling, `10` or `"10"`,
+in a request body too, so a number out of one answer goes into the next call as
+it is. The listed type has to hold it exactly: an identifier above 2^53 - 1 that
+arrives as a JSON number is refused, because the client may have rounded it. A
+confirmation is `true` and nothing like it, and an evidence package is judged as
+it came. `reb-api call` sends the body of `--body-file` unchanged.
 
 Arguments that do not fit send no request. The tool error names each parameter,
 the type, bounds or values it accepts, and for an unknown name the nearest known

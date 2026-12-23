@@ -501,6 +501,8 @@ fn a_history_command_says_what_the_page_it_went_to_shows() {
         state,
         url: (!url.is_empty()).then(|| url.to_owned()),
         loaded: (!url.is_empty()).then_some(state == PageState::Loaded),
+        busy: None,
+        document: None,
     };
     let old = page("https://demo.example/", PageState::Loaded);
     let loading = page("https://demo.example/", PageState::Loading);
@@ -561,7 +563,7 @@ fn a_history_command_says_what_the_page_it_went_to_shows() {
         }
     }
     // A dialog a page opens before it shows anything looks like a crash.
-    let alert = || Some(json!({"kind": "alert", "title": "demo.example says"}));
+    let alert = || Some(json!({"kind": "alert", "title": "demo.example says", "blocks_input": true}));
     for (state, dialog, ok, shown, said) in [
         (Loaded, None, true, "loaded", ""),
         (PageState::Loading, None, true, "loading", ""),
@@ -574,6 +576,8 @@ fn a_history_command_says_what_the_page_it_went_to_shows() {
             "could not open its address",
         ),
         (Crashed, alert(), true, "loading", "answer_dialog"),
+        // The browser's own question, for a name and a password.
+        (PageState::SignIn, alert(), true, "sign_in", "Signing in is"),
         (Loaded, alert(), true, "loaded", "answer_dialog"),
     ] {
         let mut result = json!({"ok": true, "action": "reload", "pressed": true});

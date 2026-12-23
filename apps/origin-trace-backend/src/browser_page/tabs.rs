@@ -260,6 +260,8 @@ pub fn note_arrived(result: &mut Value, state: PageState, dialog: Option<Value>)
     result["page_state"] = json!(state.name());
     if state.failed() {
         result["ok"] = json!(false);
+    }
+    if state.stays() {
         result["note"] = json!(state.explained());
     } else if dialog.is_some() {
         result["note"] = json!(

@@ -21,8 +21,10 @@ pub struct Node {
     pub value: String,
     /// The numbers of the nodes it was made of.
     pub from: Vec<usize>,
-    /// Whether the rule of the instruction is known, so that `from` is all of it.
+    /// Whether the instruction has a rule that gives the value, so that `from` is all
+    /// of it, and whether that is more than a guess.
     pub known: bool,
+    pub sure: bool,
     /// Whether it was gone on from. It was not when the answer was full.
     pub followed: bool,
     pub depth: u32,
@@ -60,6 +62,7 @@ pub fn back(
                     value,
                     from: Vec::new(),
                     known: by.is_none(),
+                    sure: by.is_none(),
                     followed: by.is_none(),
                     depth,
                 });
@@ -83,7 +86,7 @@ pub fn back(
         if told.right.is_none() || !own {
             continue;
         }
-        nodes[nth].known = true;
+        (nodes[nth].known, nodes[nth].sure) = (true, told.sure);
         let depth = nodes[nth].depth + 1;
         for read in told.reads {
             let from = add(&mut nodes, &mut left, read, by, depth);

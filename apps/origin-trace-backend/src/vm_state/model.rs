@@ -2,7 +2,7 @@
 //! did, whether the interpreter was written in JavaScript or compiled to
 //! WebAssembly.
 use super::{
-    finder::{self, Chosen, Found, Sure, Verdict, What, window::Window},
+    finder::{self, Chosen, Found, Sure, Verdict, What, codes::Codes, window::Window},
     finder_wasm::{self, Region, WasmFound},
     machine::{Cell, Key, Machine, Part, Write},
     meaning::{Meanings, Told, wasm::WasmMeanings},
@@ -49,14 +49,10 @@ impl Model {
         model
     }
 
-    /// A reading that says what half of the instructions did, each checked against
-    /// every run of it, is not one by chance.
+    /// A reading by which half of the instructions are understood is not one by chance.
     fn settle(&mut self, machine: &Machine) {
         let (from, steps) = self.looked();
-        let is_told = |step: &u32| {
-            let told = self.told(machine, *step);
-            told.right.is_some() || told.jump.is_some() || told.condition.is_some()
-        };
+        let is_told = |step: &u32| self.told(machine, *step).is_sure();
         let likely = |found: &Found| matches!(found.verdict, Verdict::Vm(Sure::Likely));
         if !matches!(&self.kind, Kind::JavaScript { found, .. } if likely(found)) {
             return;
@@ -128,6 +124,20 @@ impl Model {
         }
     }
 
+    /// The programs that the interpreter ran. One in WebAssembly has them all in its
+    /// memory, where each place is another.
+    pub fn codes(&self) -> Option<&Codes> {
+        match &self.kind {
+            Kind::JavaScript { found, .. } => found.reading.as_ref().map(|one| &one.codes),
+            _ => None,
+        }
+    }
+
+    /// Which of them ran at a step, by its number.
+    pub fn code(&self, step: u32) -> u32 {
+        self.codes().map_or(0, |codes| codes.at(step))
+    }
+
     /// The operation of a step, as a value that can be told from others.
     pub fn op(&self, machine: &Machine, step: u32) -> Option<Value> {
         match &self.kind {
@@ -166,6 +176,21 @@ impl Model {
                 None => Told::default(),
             },
             _ => Told::default(),
+        }
+    }
+
+    /// The cell that a step is known to have written, whether it changed or not.
+    pub fn wrote(&self, machine: &Machine, step: u32) -> Option<Cell> {
+        match &self.kind {
+            Kind::JavaScript {
+                found,
+                meanings: Some(meanings),
+            } => meanings.wrote(machine, found.reading.as_ref()?, step),
+            Kind::WebAssembly { .. } => {
+                let told = self.told(machine, step);
+                told.writes.filter(|_| told.right.is_some() && told.sure)
+            }
+            _ => None,
         }
     }
 
@@ -317,7 +342,7 @@ fn of_js(machine: &Machine, starts: &[u32], chosen: Chosen) -> Kind {
     let mut best: Option<Found> = None;
     for from in starts {
         let window = Window::new(machine, *from, finder::window::STEPS);
-        let found = finder::find(&window, None, chosen);
+        let found = finder::find(&window, chosen);
         let sure = matches!(found.verdict, Verdict::Vm(Sure::Strong));
         if best.as_ref().is_none_or(|best| found.weight > best.weight) {
             best = Some(found);
@@ -327,7 +352,11 @@ fn of_js(machine: &Machine, starts: &[u32], chosen: Chosen) -> Kind {
         }
     }
     match best {
-        Some(found) => {
+        Some(mut found) => {
+            if let Some(one) = &mut found.reading {
+                let at = |step| machine.at(one.position, step).as_whole();
+                one.codes = one.code.codes(machine, at);
+            }
             let meanings = found
                 .reading
                 .as_ref()

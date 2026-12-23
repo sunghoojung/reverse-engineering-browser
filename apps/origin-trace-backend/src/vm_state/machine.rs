@@ -47,11 +47,17 @@ pub enum Key {
     Private = 7,
     Prototype = 8,
     Entry = 9,
+    /// What the engine keeps of an object where no property shows it.
+    Inner = 10,
+    Symbol = 11,
+    /// One that a later version of the file has. Nothing at such a place or below it
+    /// is kept.
+    Unknown = 255,
 }
 
 impl Key {
-    fn read(byte: u8) -> Option<Self> {
-        Some(match byte {
+    fn read(byte: u8) -> Self {
+        match byte {
             0 => Self::Name,
             1 => Self::Item,
             2 => Self::This,
@@ -62,8 +68,15 @@ impl Key {
             7 => Self::Private,
             8 => Self::Prototype,
             9 => Self::Entry,
-            _ => return None,
-        })
+            10 => Self::Inner,
+            11 => Self::Symbol,
+            _ => Self::Unknown,
+        }
+    }
+
+    /// Whether its number is that of a text.
+    fn is_text(self) -> bool {
+        matches!(self, Self::Name | Self::Private | Self::Inner | Self::Symbol)
     }
 }
 
@@ -73,7 +86,23 @@ pub struct Place {
     pub parent: u32,
     pub kind: Key,
     pub key: u64,
-    mine: bool,
+    whose: Whose,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Whose {
+    Mine,
+    /// Of another dispatcher of the same replay.
+    Other,
+    /// At a key of a kind that is not known here, or below one.
+    PassedOver,
+}
+
+/// What the file has and this reader does not know.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PassedOver {
+    pub places: u32,
+    pub changes: u64,
 }
 
 /// Which cell of a place.
@@ -183,6 +212,7 @@ pub struct Machine {
     packed: Column<u8>,
     /// Values the replay left out, when the file has its end.
     pub ended: Option<u64>,
+    pub passed_over: PassedOver,
 }
 
 pub use build::read;
@@ -211,9 +241,29 @@ impl Machine {
         self.places[place as usize]
     }
 
-    /// False for a place of another dispatcher of the same replay.
+    /// False for a place of another dispatcher of the same replay, and for one that
+    /// was passed over.
     pub fn is_mine(&self, place: u32) -> bool {
-        self.place(place).mine
+        self.place(place).whose == Whose::Mine
+    }
+
+    /// Whether a place only says what the object above it is: its kind, the name of
+    /// what made it, or the text of a pattern. The program does not work with these.
+    pub fn is_note(&self, place: u32) -> bool {
+        let one = self.place(place);
+        one.kind == Key::Inner
+            && matches!(
+                self.texts.read(one.key, 16).as_slice(),
+                b"kind" | b"class" | b"source" | b"flags"
+            )
+    }
+
+    /// What the engine keeps of an object under this name, such as its `kind`.
+    pub fn inner(&self, place: u32, name: &str) -> Option<u32> {
+        self.children(place).iter().copied().find(|child| {
+            let one = self.place(*child);
+            one.kind == Key::Inner && self.texts.read(one.key, 16) == name.as_bytes()
+        })
     }
 
     pub fn places(&self) -> u32 {
@@ -276,7 +326,7 @@ impl Machine {
         (self.first.partition_point(|first| *first <= event) - 1) as u32
     }
 
-    fn bulk_value(&self, bulk: &Bulk, at: u64) -> Value {
+    pub fn bulk_value(&self, bulk: &Bulk, at: u64) -> Value {
         let nth = at - bulk.from;
         match bulk.data {
             Data::Same(value) => value,
@@ -527,6 +577,15 @@ impl Machine {
             Key::Global => out.push_str(&format!("global {}", one.key)),
             Key::Memory => out.push_str(&format!("memory {}", one.key)),
             Key::Prototype => out.push_str(&format!("{dot}(prototype)")),
+            Key::Inner => {
+                let name = self.texts.shown(one.key, 200);
+                out.push_str(&format!("{dot}({name})"));
+            }
+            Key::Symbol => {
+                let name = self.texts.shown(one.key, 200);
+                out.push_str(&format!("[Symbol({name})]"));
+            }
+            Key::Unknown => out.push_str(&format!("{dot}(not known)")),
             Key::Entry => out.push_str(&format!("{dot}(entry {})", one.key)),
         }
     }

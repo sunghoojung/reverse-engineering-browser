@@ -5,7 +5,8 @@ use super::{
         file::{MAGIC, Result, Source, Unread},
         value::{Tag, Value},
     },
-    BLOCK, Block, Bulk, Data, Key, Machine, Map, NONE, PAGE, Part, Place, Site, texts,
+    BLOCK, Block, Bulk, Data, Key, Machine, Map, NONE, PAGE, Part, PassedOver, Place, Site, Whose,
+    texts,
 };
 use std::{collections::hash_map::Entry, io::Read};
 
@@ -64,6 +65,7 @@ struct Build<R> {
     blocks: Vec<Block>,
     packed: Writer<u8>,
     run: Vec<Value>,
+    passed_over: PassedOver,
 }
 
 /// Reads the states of one site of a recipe, by its number there. `None` when the
@@ -99,20 +101,31 @@ pub fn read(from: impl Read, site: u64) -> Result<Option<Machine>> {
         blocks: Vec::new(),
         packed: Writer::default(),
         run: Vec::with_capacity(BLOCK as usize),
+        passed_over: PassedOver::default(),
     };
-    let ended = build.records()?;
+    build.starts()?;
+    let ended = match build.records() {
+        // A replay that was stopped or ended by the system leaves such a file. Its
+        // steps are whole, but for the last.
+        Err(Unread::Cut { .. }) => None,
+        other => other?,
+    };
     build.finish(ended)
 }
 
 impl<R: Read> Build<R> {
-    fn records(&mut self) -> Result<Option<u64>> {
+    fn starts(&mut self) -> Result<()> {
         for want in MAGIC {
-            if self.source.byte()? != *want {
+            if self.source.next()? != Some(*want) {
                 return self
                     .source
                     .damaged("it does not start as a file of states does");
             }
         }
+        Ok(())
+    }
+
+    fn records(&mut self) -> Result<Option<u64>> {
         let mut steps = 0u64;
         while let Some(kind) = self.source.next()? {
             match kind {
@@ -195,10 +208,11 @@ impl<R: Read> Build<R> {
         if self.places.len() >= NONE as usize {
             return Err(Unread::TooMany("places"));
         }
-        let (parent, mine) = match self.source.unsigned()? {
-            0 => (NONE, self.source.unsigned()? == self.wanted),
+        let (parent, mut whose) = match self.source.unsigned()? {
+            0 if self.source.unsigned()? == self.wanted => (NONE, Whose::Mine),
+            0 => (NONE, Whose::Other),
             up if up <= self.places.len() as u64 => {
-                (up as u32 - 1, self.places[up as usize - 1].mine)
+                (up as u32 - 1, self.places[up as usize - 1].whose)
             }
             _ => {
                 return self
@@ -206,18 +220,20 @@ impl<R: Read> Build<R> {
                     .damaged("it names a place that did not come yet");
             }
         };
-        let Some(kind) = Key::read(self.source.byte()?) else {
-            return self.source.damaged("no key is of this kind");
-        };
+        let kind = Key::read(self.source.byte()?);
         let key = self.source.unsigned()?;
-        if matches!(kind, Key::Name | Key::Private) && key >= self.texts.len() as u64 {
+        if kind.is_text() && key >= self.texts.len() as u64 {
             return self.source.damaged("it names a text that did not come yet");
         }
+        if kind == Key::Unknown && whose == Whose::Mine {
+            whose = Whose::PassedOver;
+        }
+        self.passed_over.places += u32::from(whose == Whose::PassedOver);
         self.places.push(Place {
             parent,
             kind,
             key,
-            mine,
+            whose,
         });
         self.itself.push(NONE);
         self.length.push(NONE);
@@ -257,14 +273,16 @@ impl<R: Read> Build<R> {
                 .source
                 .damaged("it names a place that did not come yet");
         }
-        if self.mine(place as u32) && self.position.len() == 0 {
+        let whose = self.places[place as usize].whose;
+        if whose != Whose::Other && self.position.len() == 0 {
             return self.source.damaged("a change comes before the first step");
         }
+        self.passed_over.changes += u64::from(whose == Whose::PassedOver);
         Ok(place as u32)
     }
 
     fn mine(&self, place: u32) -> bool {
-        self.places[place as usize].mine
+        self.places[place as usize].whose == Whose::Mine
     }
 
     fn value(&mut self) -> Result<Value> {
@@ -604,7 +622,7 @@ impl<R: Read> Build<R> {
             self.places
                 .iter()
                 .enumerate()
-                .filter(|(_, place)| place.mine)
+                .filter(|(_, place)| place.whose == Whose::Mine)
         };
         let up = |place: &Place| {
             if place.parent == NONE {
@@ -656,6 +674,7 @@ impl<R: Read> Build<R> {
             packed: self.packed.finish()?,
             places: self.places,
             ended,
+            passed_over: self.passed_over,
         }))
     }
 }

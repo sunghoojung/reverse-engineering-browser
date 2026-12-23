@@ -1,7 +1,160 @@
-//! Which rule gives what an operation wrote, tried from the simple to the long.
-use super::*;
+//! Where an instruction puts its value, what it can have made it of, and what is often
+//! met there.
+use super::{
+    chance::Pool,
+    fits::settle,
+    moves::{Holder, leaps, place_key},
+    *,
+};
+use std::hash::BuildHasher;
+
+/// Steps whose values, and rules by which wrong values, say what is often met.
+const POOL_STEPS: usize = 200;
+const POOL_RULES: usize = 4000;
+
+/// A value as one number, the same for the same.
+pub(super) fn key(reader: &Reader, value: Value) -> u64 {
+    match value.tag() {
+        Tag::Whole | Tag::Number => reader.machine.number(value).unwrap_or(0.0).to_bits(),
+        _ => value.raw() ^ (0xffff << 48),
+    }
+}
 
 impl Reader<'_> {
+    pub(super) fn pools(&self, from: u32, to: u32) -> Pools {
+        let steps: Vec<u32> = spread((to - from) as usize, POOL_STEPS)
+            .map(|nth| from + nth as u32)
+            .collect();
+        let sources = self.sources(None, 7);
+        let table: Vec<Vec<Value>> = steps
+            .iter()
+            .map(|step| sources.iter().filter_map(|one| self.read(*one, *step)).collect())
+            .collect();
+        let mut one = Pool::default();
+        for value in table.iter().flatten() {
+            one.add(key(self, *value));
+        }
+        let two = self.mixed(&table, POOL_RULES);
+        let place = |step| Some((self.reading.codes.at(step), self.position(step)?, step));
+        let mut places: Vec<(u32, i64, u32)> = (from..to).filter_map(place).collect();
+        places.sort_unstable();
+        places.dedup_by_key(|place| (place.0, place.1));
+        let mut numbers = Pool::default();
+        for at in spread(places.len(), POOL_RULES) {
+            for source in sources.iter().filter(|source| source.is_number()) {
+                if let Some(value) = self.read(*source, places[at].2) {
+                    numbers.add(key(self, value));
+                }
+            }
+        }
+        let places = places.into_iter().map(|place| (place.0, place.1)).collect();
+        Pools {
+            one,
+            two,
+            numbers,
+            places,
+        }
+    }
+
+    /// What operators give that work on any two values of a step.
+    pub(super) fn mixed(&self, steps: &[Vec<Value>], rules: usize) -> Pool {
+        let hash = foldhash::fast::FixedState::default();
+        let mut out = Pool::default();
+        for nth in 0..rules {
+            let random = hash.hash_one(nth);
+            let nth = |below: usize, bits: u32| (random >> bits) as usize % below.max(1);
+            let Some(values) = steps.get(nth(steps.len(), 0)).filter(|one| !one.is_empty()) else {
+                continue;
+            };
+            let (a, b) = (
+                values[nth(values.len(), 16)],
+                values[nth(values.len(), 32)],
+            );
+            if let (Some(a), Some(b)) = (self.as_number(a), self.as_number(b)) {
+                let number = OPERATORS[nth(OPERATORS.len(), 48)].of(a, b);
+                let cut = random >> 60 & 1 == 0;
+                out.add(if cut { f64::from(int(number)) } else { number }.to_bits());
+            }
+        }
+        out
+    }
+
+    /// Where an instruction stands, as one number.
+    pub(super) fn place_key(&self, step: u32) -> u64 {
+        place_key(
+            self.reading.codes.at(step),
+            self.position(step).unwrap_or(-1),
+        )
+    }
+
+    pub(super) fn learn(&self, steps: &Steps) -> Meaning {
+        let leaps = leaps(self, &steps.all);
+        let target = self.find_target(steps.op, &some_of(&steps.all, RUNS), leaps);
+        let moves = moves::learn(self, &steps.all, target.is_some());
+        let claim = target.and_then(|target| {
+            settle(
+                &steps.all,
+                |runs| self.find_rule(target, runs, moves.long),
+                |rule, runs| self.check(rule, target, runs),
+            )
+        });
+        Meaning {
+            target,
+            claim,
+            moves,
+        }
+    }
+
+    /// How often a rule is right, and the runs it is wrong on.
+    fn check(&self, rule: Rule, target: Target, runs: &[u32]) -> (usize, Vec<u32>) {
+        let (mut right, mut wrong) = (0, Vec::new());
+        for step in runs {
+            let goal = self
+                .target(target, *step)
+                .and_then(|cell| self.identity(cell, *step + 1));
+            let Some(goal) = goal else { continue };
+            if self.gives(rule, *step, goal) {
+                right += 1;
+            } else if !goal.holds() {
+                wrong.push(*step);
+            }
+        }
+        (right, wrong)
+    }
+
+    /// Says what the instruction of a step wrote, and what of.
+    pub(super) fn tell_value(&self, meaning: &Meaning, step: u32, told: &mut Told) {
+        let cell = meaning
+            .target
+            .and_then(|target| Some((target, self.target(target, step)?)));
+        let Some((target, cell)) = cell else { return };
+        let left = match target {
+            Target::Stack => "top".into(),
+            Target::Memory | Target::Register(_) => self.item(cell),
+            Target::Single(place) => self.name(place),
+        };
+        let goal = self.identity(cell, step + 1);
+        let claim = meaning
+            .claim
+            .filter(|claim| goal.is_some_and(|goal| self.gives(claim.rule, step, goal)));
+        if let (Some(claim), Some(goal)) = (claim, goal) {
+            let other = claim.other.filter(|other| self.gives(*other, step, goal));
+            told.right = Some(self.words(claim.rule, step));
+            told.other = other.map(|other| self.words(other, step));
+            told.reads = self.reads(claim.rule, step);
+            told.checks = claim.checks;
+            told.sure = claim.sure;
+        } else {
+            told.blank = true;
+            // Nothing says that it wrote there at all.
+            if self.machine.at(cell, step) == self.machine.at(cell, step + 1) {
+                return;
+            }
+        }
+        told.left = Some(left);
+        told.writes = Some(cell);
+    }
+
     /// Where an instruction puts its value: a register it names, a place of the
     /// memory, the top of the stack, or a single variable.
     pub(super) fn find_target(&self, op: Value, runs: &[u32], leaps: bool) -> Option<Target> {
@@ -54,7 +207,7 @@ impl Reader<'_> {
     }
 
     /// Everything an instruction can have made its value of.
-    pub(super) fn sources(&self, target: Target, long: i64) -> Vec<Source> {
+    pub(super) fn sources(&self, target: Option<Target>, long: i64) -> Vec<Source> {
         let mut out = Vec::new();
         if self.parts.stack.is_some() {
             out.push(Source::Stack(1));
@@ -66,7 +219,7 @@ impl Reader<'_> {
             );
             out.push(Source::Stack(2));
         }
-        let own = if let Target::Register(which) = target {
+        let own = if let Some(Target::Register(which)) = target {
             Some(which)
         } else {
             None
@@ -112,212 +265,120 @@ impl Reader<'_> {
         out
     }
 
-    /// Whether a list only ever held bytes.
-    pub(super) fn is_small(&self, target: Target) -> bool {
-        let list = match target {
-            Target::Register(_) if self.parts.turn() == Turn::Same => self.parts.registers,
-            Target::Memory => self.parts.memory,
-            _ => None,
-        };
-        let Some(list) = list else { return false };
-        let steps = self.machine.steps();
-        spread(steps as usize, 64).all(|step| {
-            let step = step as u32;
-            (0..self.machine.length(list, step).min(4096)).all(|at| {
-                let value = self.machine.at((list, Part::Item(at)), step);
-                value.as_whole().is_none_or(|value| value <= 0xff)
-            })
-        })
+}
+impl Look for Reader<'_> {
+    type Source = Source;
+    type Value = Value;
+    const ANYWHERE: bool = false;
+
+    fn position(&self, step: u32) -> Option<i64> {
+        self.machine.at(self.reading.position, step).as_whole()
     }
 
-    pub(super) fn find_rule(
-        &self,
-        target: Target,
-        runs: &[u32],
-        byte: bool,
-        long: i64,
-    ) -> Option<(Rule, usize)> {
-        let goals: Vec<(u32, Value)> = runs
-            .iter()
-            .filter_map(|step| {
-                Some((
-                    *step,
-                    self.identity(self.target(target, *step)?, *step + 1)?,
-                ))
-            })
-            .collect();
-        if goals.is_empty() {
-            return None;
-        }
-        let distinct = goals
-            .iter()
-            .map(|goal| goal.1)
-            .collect::<HashSet<_>>()
-            .len();
-        let table: Vec<(Source, Vec<Option<Value>>)> = self
-            .sources(target, long)
-            .into_iter()
-            .map(|source| {
-                (
-                    source,
-                    goals
-                        .iter()
-                        .map(|(step, _)| self.read(source, *step))
-                        .collect(),
-                )
-            })
-            .collect();
-        let mut ones: Vec<_> = table
-            .iter()
-            .filter(|(source, _)| {
-                goals
-                    .iter()
-                    .all(|(step, goal)| self.gives(Rule::One(*source), *step, *goal, byte))
-            })
-            .collect();
-        ones.sort_by_key(|(source, _)| source.order());
-        let varied = |values: &Vec<Option<Value>>| values.iter().collect::<HashSet<_>>().len() >= 2;
-        let telling = ones
-            .iter()
-            .find(|(source, values)| source.is_number() || varied(values));
-        // One value stored each time fits too much, unless the program has it.
-        if let Some((source, _)) = telling.or(ones.first())
-            && (distinct >= 2 || goals.len() < 3 || source.is_number())
-        {
-            return Some((Rule::One(*source), goals.len()));
-        }
-        for single in SINGLES.into_iter().filter(|_| distinct >= 2) {
-            let gives = |source: Source| {
-                goals.iter().all(|(step, goal)| {
-                    self.gives(Rule::Turned(single, source), *step, *goal, byte)
-                })
-            };
-            let read = table.iter().filter(|(source, _)| !source.is_number());
-            if let Some((source, _)) = read.into_iter().find(|(source, _)| gives(*source)) {
-                return Some((Rule::Turned(single, *source), goals.len()));
+    fn code(&self, step: u32) -> u32 {
+        self.reading.codes.at(step)
+    }
+
+    fn room(&self, code: u32, at: i64) -> i64 {
+        self.pools.room(code, at)
+    }
+
+    fn shown(&self, at: i64) -> i64 {
+        at + self.reading.off
+    }
+
+    fn goals(&self, long: i64) -> Vec<(Source, Holder, Vec<u8>)> {
+        let goal = |source: Source| match source {
+            Source::Joined(which) if which.count < 8 => {
+                (source, Holder::Number, vec![8 * which.count])
             }
-        }
-        // Which sources can stand on which side of an operator.
-        let all = |values: &[Option<Value>], tags: &[Tag]| {
-            values
-                .iter()
-                .all(|value| value.is_some_and(|value| tags.contains(&value.tag())))
-        };
-        let numbers = |values: &[Option<Value>]| all(values, &[Tag::Whole, Tag::Number]);
-        let texts = |values: &[Option<Value>]| all(values, &[Tag::Text]);
-        let holders = [
-            Tag::Text,
-            Tag::Same,
-            Tag::Function,
-            Tag::Outside,
-            Tag::Other,
-        ];
-        for operator in OPERATORS {
-            // One value stored each time says too little, but a member has the name it
-            // was asked for by.
-            if distinct < 2 && operator != Operator::Member {
-                break;
-            }
-            for (nth, (a, left)) in table.iter().enumerate() {
-                let (count, text) = (numbers(left), texts(left));
-                let ready = match operator {
-                    Operator::Member => all(left, &holders),
-                    Operator::Add => count || text,
-                    _ => count,
+            Source::Number(_) => {
+                let signs = match self.reading.code.max {
+                    ..=0xff => vec![8],
+                    0x100..=0xffff => vec![16],
+                    _ => Vec::new(),
                 };
-                if !ready {
-                    continue;
-                }
-                for (other, (b, right)) in table.iter().enumerate() {
-                    let fits = match operator {
-                        Operator::Member => numbers(right) || texts(right),
-                        Operator::Add if text => texts(right),
-                        _ => numbers(right) && !(operator.swaps() && other < nth),
-                    };
-                    if a == b || a.is_number() && b.is_number() || !fits {
-                        continue;
-                    }
-                    let gives = left
-                        .iter()
-                        .zip(right)
-                        .zip(&goals)
-                        .all(|((a, b), (step, goal))| {
-                            a.zip(*b)
-                                .and_then(|(a, b)| self.combine(a, operator, b, *step))
-                                .is_some_and(|got| self.same(*goal, got, byte))
-                        });
-                    if gives {
-                        let turned = count && operator.swaps() && *a == Source::Stack(1);
-                        let (a, b) = if turned { (*b, *a) } else { (*a, *b) };
-                        return Some((Rule::Two(a, operator, b), goals.len()));
-                    }
-                }
+                (source, Holder::Number, signs)
             }
-        }
-        None
+            Source::Joined(_) | Source::Turned(_) | Source::Table(..) => {
+                (source, Holder::Program, Vec::new())
+            }
+            _ => (source, Holder::Machine, Vec::new()),
+        };
+        self.sources(None, long).into_iter().map(goal).collect()
     }
 
-    /// Whether an operation went on and jumped from one place. Of one that is only
-    /// longer at some places nothing is said to decide it.
-    pub(super) fn goes_both_ways(&self, runs: &[u32], usual: i64) -> bool {
-        let at = |step| self.machine.at(self.reading.position, step).as_whole();
-        let mut ways: Map<i64, [bool; 2]> = Map::default();
-        runs.iter().any(|step| {
-            let (Some(from), Some(to)) = (at(*step), at(step + 1)) else {
-                return false;
-            };
-            let ways = ways.entry(from).or_default();
-            ways[usize::from(to - from != usual)] = true;
-            ways[0] && ways[1]
-        })
+    fn units(&self) -> i64 {
+        1
     }
 
-    /// What says whether an instruction jumps.
-    pub(super) fn find_condition(&self, runs: &[u32], long: i64) -> Option<(Source, bool)> {
-        let at = |step| self.machine.at(self.reading.position, step).as_whole();
-        let went: Vec<(u32, i64)> = runs
-            .iter()
-            .filter_map(|step| Some((*step, at(step + 1)? - at(*step)?)))
-            .collect();
-        let next = went
-            .iter()
-            .map(|one| one.1)
-            .filter(|went| (1..=12).contains(went))
-            .min()?;
-        let jumps = went.iter().filter(|one| one.1 != next).count();
-        if jumps == 0 || went.len() < 4 {
-            return None;
+    fn deciders(&self, long: i64) -> Vec<Source> {
+        let mut out = self.sources(None, long);
+        out.retain(|source| {
+            !matches!(
+                source,
+                Source::Table(..) | Source::TableAtTop(_) | Source::Joined(_)
+            )
+        });
+        out.push(Source::Zero);
+        out
+    }
+
+    fn is_number(&self, source: Source) -> bool {
+        source.is_number()
+    }
+
+    fn is_near(&self, source: Source) -> bool {
+        match source {
+            Source::Stack(_) | Source::Zero => true,
+            Source::Register(which) | Source::Number(which) => {
+                which.cut.is_whole() && which.ahead <= 3
+            }
+            _ => false,
         }
-        let sources = self
-            .sources(Target::Stack, long)
-            .into_iter()
-            .filter(|source| !source.is_number());
-        sources
-            .map(|source| {
-                let truth = |(step, went): &(u32, i64)| {
-                    Some((self.truth(self.read(source, *step)?), *went != next))
-                };
-                let all: Option<Vec<(bool, bool)>> = went.iter().map(truth).collect();
-                all.and_then(|all| {
-                    let when = all.iter().all(|(yes, jumped)| yes == jumped);
-                    let not = all.iter().all(|(yes, jumped)| yes != jumped);
-                    (when || not).then_some((source, when))
-                })
+    }
+
+    fn is_taken(&self, source: Source, steps: &[u32]) -> bool {
+        source == Source::Stack(1)
+            && self.parts.stack.is_some_and(|stack| {
+                let less = |step: &u32| self.length(stack, *step + 1) < self.length(stack, *step);
+                steps.iter().all(less)
             })
-            .find_map(|found| found)
     }
 
-    /// Whether a page takes a value as true.
-    pub(super) fn truth(&self, value: Value) -> bool {
-        match value.tag() {
-            Tag::Absent | Tag::Undefined | Tag::Null | Tag::False | Tag::NotSet => false,
-            Tag::Whole => value.as_whole() != Some(0),
-            Tag::Number => self
-                .machine
-                .number(value)
-                .is_some_and(|number| number != 0.0 && !number.is_nan()),
-            Tag::Text => self.machine.texts.len(value.bits()) > 0,
-            _ => true,
+    fn value(&self, source: Source, step: u32) -> Option<Value> {
+        self.read(source, step)
+    }
+
+    fn whole(&self, value: Value) -> Option<i64> {
+        value.as_whole()
+    }
+
+    fn truth_of(&self, value: Value) -> Option<bool> {
+        (!matches!(value.tag(), Tag::LeftOut | Tag::Other)).then(|| self.truth(value))
+    }
+
+    fn is(&self, a: Value, operator: Operator, b: Value) -> Option<bool> {
+        self.compare(a, operator, b)
+    }
+
+    fn key_of(&self, value: Value) -> u64 {
+        key(self, value)
+    }
+
+    fn rate(&self, holder: Holder, value: u64) -> f64 {
+        match holder {
+            Holder::Machine => self.pools.one.rate(value),
+            _ => self.pools.numbers.rate(value),
         }
+    }
+
+    fn word(&self, source: Source, step: u32) -> String {
+        self.source_words(source, step)
+    }
+
+    fn stands(&self, source: Source, step: u32) -> Option<Cell> {
+        self.cell(source, step)
     }
 }
+

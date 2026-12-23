@@ -213,7 +213,8 @@ pub(super) fn assign(
     said.scalars(finder, reading);
     let mut constants = Vec::new();
     for list in &finder.window.lists {
-        if list.touched() > 0 || list.length == 0 || said.has(whole(list.place)) {
+        let quiet = list.touched() == 0 && !list.turns;
+        if !quiet || list.length == 0 || said.has(whole(list.place)) {
             continue;
         }
         let look = list.length.min(ITEMS);
@@ -298,13 +299,8 @@ impl Said<'_> {
         };
         let (got, tells) = (one.got, if one.view.is_whole() { "tells" } else { "tell" });
         let why = if got.total >= 4 && got.weight > 0.0 {
-            let what = if finder.picked.is_some() {
-                "which handler runs"
-            } else {
-                "what the step does"
-            };
             format!(
-                "{number} at {program}[{spot}] {tells} {what}. Checked between different places in the program, that is right at {}; guessing is right at {}.",
+                "{number} at {program}[{spot}] {tells} what the step does. Checked between different places in the program, that is right at {}; guessing is right at {}.",
                 of(got.hits, got.total),
                 grouped(got.base)
             )
@@ -323,21 +319,34 @@ impl Said<'_> {
                 }
             }
         }
-        let touched = list.touched();
-        let changed = if touched > 0 {
-            format!(
-                "It changed on {}, but never where the program was read, so it is memory too.",
-                some(touched, "step", "steps")
-            )
-        } else {
-            "It never changed.".into()
-        };
+        let mut changed = String::new();
+        if !one.codes.is_one() {
+            changed = format!(
+                " {} programs stood there, one after the other, and another one was put there on {}.",
+                grouped(one.codes.all.len()),
+                some(one.codes.turns(), "step", "steps")
+            );
+        }
+        if one.writes > 0 {
+            changed += &format!(
+                " Something in it changed on {}, but never where the program was read, so it is memory too.",
+                some(one.writes, "step", "steps")
+            );
+        } else if one.codes.is_one() {
+            changed = " It never changed.".into();
+        }
         let why = format!(
-            "{position} walks through it. {changed} {} different instructions ran.",
+            "{position} walks through it.{changed} {} different instructions ran.",
             got.kinds
         );
         if let Some(role) = self.say(whole(list.place), What::Program, sure, why) {
-            role.also_memory = touched > 0;
+            role.also_memory = one.writes > 0;
+        }
+        for body in one.code.bodies().filter(|body| *body != list.place) {
+            let why = format!("It is a program that {program} was at some steps.");
+            if let Some(role) = self.say(whole(body), What::Alias, Sure::Strong, why) {
+                role.twin = Some(whole(list.place));
+            }
         }
         for piece in &one.pieces {
             self.say(

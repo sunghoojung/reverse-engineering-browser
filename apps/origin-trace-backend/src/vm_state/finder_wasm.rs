@@ -103,7 +103,12 @@ impl WasmReading {
     /// The address of the instruction of a step.
     pub fn at(&self, machine: &Machine, step: u32) -> Option<i64> {
         let place = Number::Cell(self.position).at(machine, step)?;
-        Some(self.base + place * self.scale + self.off * i64::from(self.width))
+        Some(self.address(place))
+    }
+
+    /// The address of the instruction when the position holds this.
+    pub fn address(&self, place: i64) -> i64 {
+        self.base + place * self.scale + self.off * i64::from(self.width)
     }
 
     pub fn number(&self, machine: &Machine, step: u32, ahead: i64, width: u8) -> Option<u64> {

@@ -5,7 +5,7 @@ use super::super::{
     value::{Tag, Value},
 };
 use foldhash::fast::FixedState;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Steps of a window.
 pub const STEPS: u32 = 4096;
@@ -52,6 +52,8 @@ pub struct Slot {
 pub struct List {
     pub place: u32,
     pub text: bool,
+    /// The place says which list it is the same as, and that changed.
+    pub turns: bool,
     /// By the step they lead away from. Empty when nothing changed.
     pub moves: BTreeMap<usize, Move>,
     /// Items when the window starts, or letters.
@@ -145,7 +147,7 @@ impl<'m> Window<'m> {
         let mut lists = Vec::new();
         for place in 0..machine.places() {
             let own = standing(machine, place);
-            if !machine.is_mine(place) || machine.is_memory(place) {
+            if !machine.is_mine(place) || machine.is_memory(place) || machine.is_note(place) {
                 continue;
             }
             let text = machine.at(own, from);
@@ -164,9 +166,11 @@ impl<'m> Window<'m> {
             }
             let moves = changed.lists.remove(&place);
             let length = machine.length(place, from);
+            let turns = changed.turning.contains(&place);
             // An object with items, such as `arguments` or a `Map`, is one as well.
-            if moves.is_some() || length > 0 && machine.at(own, from).holds() {
+            if moves.is_some() || turns || length > 0 && machine.at(own, from).holds() {
                 let mut list = List::new(place, false, length);
+                list.turns = turns;
                 list.moves = moves.unwrap_or_default();
                 list.count(machine, from);
                 lists.push(list);
@@ -202,6 +206,7 @@ impl List {
         Self {
             place,
             text,
+            turns: false,
             moves: BTreeMap::new(),
             length,
             slots: Vec::new(),
@@ -237,13 +242,15 @@ impl List {
 
 struct Changed {
     scalars: Vec<u32>,
+    /// Those that say which other place they are the same as.
+    turning: BTreeSet<u32>,
     items: Vec<(Cell, u32)>,
     lists: BTreeMap<u32, BTreeMap<usize, Move>>,
 }
 
 /// Every place with a change after the step `from` and before the step `to`.
 fn changed(machine: &Machine, from: u32, to: u32) -> Changed {
-    let mut scalars = std::collections::BTreeSet::new();
+    let (mut scalars, mut turning) = (BTreeSet::new(), BTreeSet::new());
     let mut lists: BTreeMap<u32, BTreeMap<usize, Move>> = BTreeMap::new();
     let mut items: BTreeMap<(u32, u64), u32> = BTreeMap::new();
     let mut lengths: Map<u32, (u64, u64)> = Map::default();
@@ -253,8 +260,13 @@ fn changed(machine: &Machine, from: u32, to: u32) -> Changed {
         let mut touched = Vec::new();
         for event in machine.events(step) {
             let (place, first, count) = match machine.event(event) {
-                Event::One((place, Part::Itself), _) => {
-                    scalars.insert(place);
+                Event::One((place, Part::Itself), value) => {
+                    if !machine.is_note(place) {
+                        scalars.insert(place);
+                    }
+                    if value.tag() == Tag::Same {
+                        turning.insert(place);
+                    }
                     continue;
                 }
                 Event::One((place, Part::Length), _) => (place, 0, 0),
@@ -319,6 +331,7 @@ fn changed(machine: &Machine, from: u32, to: u32) -> Changed {
         .map(|((place, at), count)| ((place, Part::Item(at)), count));
     Changed {
         scalars: scalars.into_iter().collect(),
+        turning,
         items: items.collect(),
         lists,
     }

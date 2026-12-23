@@ -1,6 +1,14 @@
 //! What a rule in WebAssembly reads, in words and as places.
 use super::*;
 
+pub(super) fn operator_word(operator: Operator) -> &'static str {
+    match operator {
+        Operator::Equal => "==",
+        Operator::Unequal => "!=",
+        _ => operator.word(),
+    }
+}
+
 impl Reader<'_> {
     pub(super) fn slot_words(&self, region: usize, at: i64, step: u32, after: u32) -> String {
         let one = self.region(region);
@@ -57,24 +65,15 @@ impl Reader<'_> {
             Rule::Two(a, operator, b) => format!(
                 "{} {} {}",
                 self.source_words(a, step),
-                if operator == Operator::Equal {
-                    "=="
-                } else {
-                    operator.word()
-                },
+                operator_word(operator),
                 self.source_words(b, step)
             ),
         }
     }
 
     pub(super) fn reads(&self, rule: Rule, step: u32) -> Vec<Cell> {
-        let sources = match rule {
-            Rule::One(source) | Rule::Turned(_, source) => vec![source],
-            Rule::Two(a, _, b) => vec![a, b],
-        };
-        let places = sources
-            .into_iter()
-            .filter_map(|source| self.place(source, step));
+        let sources = rule.sources().into_iter().flatten();
+        let places = sources.filter_map(|source| self.place(source, step));
         places.filter_map(|(at, _)| self.cell(at)).collect()
     }
 }

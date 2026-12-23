@@ -14,6 +14,10 @@ pub enum Unread {
         at: u64,
         what: &'static str,
     },
+    /// It ends inside a record.
+    Cut {
+        at: u64,
+    },
     /// More than the index has numbers for.
     TooMany(&'static str),
 }
@@ -31,6 +35,7 @@ impl std::fmt::Display for Unread {
             Self::Damaged { at, what } => {
                 write!(f, "the file of states is damaged at byte {at}: {what}")
             }
+            Self::Cut { at } => write!(f, "the file of states ends inside a record at byte {at}"),
             Self::TooMany(what) => write!(f, "the states hold more than 4,294,967,294 {what}"),
         }
     }
@@ -94,7 +99,7 @@ impl<R: Read> Source<R> {
     pub fn byte(&mut self) -> Result<u8> {
         match self.next()? {
             Some(byte) => Ok(byte),
-            None => self.damaged("it ends inside a record"),
+            None => Err(Unread::Cut { at: self.offset() }),
         }
     }
 
@@ -135,7 +140,7 @@ impl<R: Read> Source<R> {
         let mut left = count;
         while left > 0 {
             if self.at == self.end && !self.fill()? {
-                return self.damaged("it ends inside a record");
+                return Err(Unread::Cut { at: self.offset() });
             }
             let part = (self.end - self.at).min(usize::try_from(left).unwrap_or(usize::MAX));
             each(&self.buffer[self.at..self.at + part])?;
@@ -183,7 +188,7 @@ mod tests {
         assert_eq!(got, [1, 2, 3]);
         assert_eq!(source.offset(), bytes.len() as u64);
         assert!(source.next().unwrap().is_none());
-        assert!(matches!(source.byte(), Err(Unread::Damaged { at: 18, .. })));
+        assert!(matches!(source.byte(), Err(Unread::Cut { at: 18 })));
     }
 
     #[test]

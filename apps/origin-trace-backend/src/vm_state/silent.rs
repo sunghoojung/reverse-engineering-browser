@@ -21,9 +21,8 @@ impl Silent {
         let read = |from: u32| {
             let mut found = Vec::new();
             for step in from..steps.min(from + share) {
-                let told = model.told(machine, step);
-                // Only what its rule was seen to write.
-                let Some(cell) = told.writes.filter(|_| told.right.is_some()) else {
+                // Only what its rule is known to write.
+                let Some(cell) = model.wrote(machine, step) else {
                     continue;
                 };
                 if model

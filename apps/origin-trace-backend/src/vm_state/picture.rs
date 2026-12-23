@@ -48,7 +48,6 @@ impl Span {
 
 pub fn of(model: &Model, machine: &Machine, listing: &Listing, row: &Row, span: Span) -> Json {
     match row.holds {
-        Holds::Value(cell) => value(machine, cell, span),
         Holds::Slots(nth) => {
             let region = &model.regions()[nth];
             if region.is_stack() {
@@ -79,6 +78,13 @@ pub fn of(model: &Model, machine: &Machine, listing: &Listing, row: &Row, span: 
                 (word * 4).checked_sub(from).map(|at| at / 4)
             })
         }
+        // Which of several programs ran.
+        Holds::List(_) | Holds::Value(_)
+            if row.what == What::Program && model.codes().is_some_and(|codes| !codes.is_one()) =>
+        {
+            line("line", span, |step| Some(f64::from(model.code(step))))
+        }
+        Holds::Value(cell) => value(machine, cell, span),
         Holds::List(place) => {
             if row.what == What::Program
                 && !row.also_memory

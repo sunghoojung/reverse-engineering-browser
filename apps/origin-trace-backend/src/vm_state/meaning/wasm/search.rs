@@ -1,5 +1,15 @@
-//! Which rule in WebAssembly gives what an operation wrote, tried from the simple to the long.
-use super::*;
+//! Where an operation in WebAssembly puts its value, what it can have made it of, and
+//! what is often met there.
+use super::{
+    super::moves::{Holder, Look},
+    words::operator_word,
+    *,
+};
+use std::hash::BuildHasher;
+
+/// Steps whose values, and rules by which wrong values, say what is often met.
+const POOL_STEPS: usize = 200;
+const POOL_RULES: usize = 4000;
 
 impl Reader<'_> {
     /// The stack or the registers that an operation writes to on nearly every run.
@@ -174,330 +184,197 @@ impl Reader<'_> {
         runs.iter().filter_map(one).collect()
     }
 
-    pub(super) fn find_one(&self, region: usize, runs: &[u32]) -> Option<(Rule, usize)> {
-        let goals = self.goals(region, runs);
-        let distinct = goals
-            .iter()
-            .map(|goal| goal.1)
-            .collect::<HashSet<_>>()
-            .len();
-        let first = *goals.first()?;
-        let mut ones: Vec<Source> = self
-            .sources(Some(region), None)
-            .into_iter()
-            .filter(|source| {
-                goals
-                    .iter()
-                    .all(|(step, goal)| self.gives(Rule::One(*source), *step, *goal))
-            })
-            .collect();
-        ones.sort_by_key(|source| source.order());
-        let varied = |source: &&Source| {
-            let read = goals.iter().map(|(step, _)| self.read(**source, *step));
-            read.collect::<HashSet<_>>().len() >= 2
+    /// What the sources hold, and what operators make of them, over the whole run.
+    pub(super) fn pools(&self) -> Pools {
+        let last = self.machine.steps() - 1;
+        let sources = self.sources(None, None);
+        let read = |step: usize| {
+            let one = |source: &Source| self.read(*source, step as u32);
+            sources.iter().filter_map(one).collect()
         };
-        let rule = ones.iter().find(varied);
-        if let Some(source) = rule.or(ones.first()).filter(|_| distinct >= 2) {
-            return Some((Rule::One(*source), goals.len()));
-        }
-        // One value stored each time fits too much. A short instruction can have it.
-        let small = goals.len() >= 3 && distinct == 1 && self.reading.width == 1;
-        let whole = first.1.0 & 0xffff_ffff;
-        (small && first.1.0 >> 32 <= 8).then_some((Rule::One(Source::Always(whole)), goals.len()))
-    }
-
-    pub(super) fn find_two(
-        &self,
-        region: usize,
-        runs: &[u32],
-        tables: &[(usize, i64)],
-    ) -> Option<(Rule, usize)> {
-        let goals = self.goals(region, runs);
-        let distinct = goals
-            .iter()
-            .map(|goal| goal.1)
-            .collect::<HashSet<_>>()
-            .len();
-        if distinct < 2 || goals.len() < 3 {
-            return None;
-        }
-        let read = || {
-            self.sources(Some(region), Some(tables))
-                .into_iter()
-                .filter(|one| !one.is_number())
-        };
-        for single in SINGLES {
-            let gives = |source: &Source| {
-                goals
-                    .iter()
-                    .all(|(step, goal)| self.gives(Rule::Turned(single, *source), *step, *goal))
-            };
-            if let Some(source) = read().find(gives) {
-                return Some((Rule::Turned(single, source), goals.len()));
-            }
-        }
-        self.find_pair(
-            &goals,
-            Some(region),
-            tables,
-            &OPERATORS,
-            |a, operator, b, goal| self.result(a, operator, b, *goal),
-        )
-        .map(|rule| (rule, goals.len()))
-    }
-
-    /// Two sources and an operator that give what they should at each of the steps.
-    fn find_pair<T>(
-        &self,
-        goals: &[(u32, T)],
-        region: Option<usize>,
-        tables: &[(usize, i64)],
-        operators: &[Operator],
-        gives: impl Fn(Raw, Operator, Raw, &T) -> bool,
-    ) -> Option<Rule> {
-        let table: Vec<(Source, Vec<Raw>)> = self
-            .sources(region, Some(tables))
-            .into_iter()
-            .filter_map(|source| {
-                let read: Option<Vec<Raw>> = goals
-                    .iter()
-                    .map(|(step, _)| self.read(source, *step))
-                    .collect();
-                Some((source, read?))
-            })
-            .collect();
-        // The two on top of a stack first: that is what most operators are for.
-        let stacked =
-            |a: Source, b: Source| matches!((a, b), (Source::Stack(..), Source::Stack(..)));
-        for (operator, both) in operators.iter().flat_map(|one| [(one, true), (one, false)]) {
-            for (nth, (a, left)) in table.iter().enumerate() {
-                for (other, (b, right)) in table.iter().enumerate() {
-                    if a == b
-                        || stacked(*a, *b) != both
-                        || a.is_number() && b.is_number()
-                        || operator.swaps() && other < nth
-                    {
-                        continue;
-                    }
-                    let mut all = left.iter().zip(right).zip(goals);
-                    if all.all(|((a, b), (_, goal))| gives(*a, *operator, *b, goal)) {
-                        // The one that was put on the stack first is on the left.
-                        let turned = operator.swaps() && matches!(a, Source::Stack(_, 0));
-                        let (a, b) = if turned { (*b, *a) } else { (*a, *b) };
-                        return Some(Rule::Two(a, *operator, b));
-                    }
+        let table: Vec<Vec<Raw>> = spread(last as usize, POOL_STEPS).map(read).collect();
+        let place = |step| Some((0, self.position(step)?, step));
+        let mut places: Vec<(u32, i64, u32)> = (0..last).filter_map(place).collect();
+        places.sort_unstable();
+        places.dedup_by_key(|place| place.1);
+        let mut numbers = Pool::default();
+        for at in spread(places.len(), POOL_RULES) {
+            for source in sources.iter().filter(|source| source.is_number()) {
+                if let Some(raw) = self.read(*source, places[at].2) {
+                    numbers.add(key(raw));
                 }
             }
         }
-        None
-    }
-
-    pub(super) fn gives(&self, rule: Rule, step: u32, goal: Raw) -> bool {
-        match rule {
-            Rule::One(source) => {
-                let Some(read) = self.read(source, step) else {
-                    return false;
-                };
-                match (read.1, goal.1) {
-                    (0, 8) => {
-                        read.0 == goal.0
-                            || !is_tagged(goal) && self.float(goal) == read.0 as i64 as f64
-                            || read.0 as u32 == goal.0 as u32 && is_tagged(goal)
-                    }
-                    (0, _) => read.0 as u32 == goal.0 as u32,
-                    _ => read.0 == goal.0,
-                }
-            }
-            Rule::Turned(single, source) => self.read(source, step).is_some_and(|read| {
-                let got = single.of(self.float(read));
-                got == self.float(goal) || goal.1 == 4 && got as i64 as u32 == goal.0 as u32
-            }),
-            Rule::Two(a, operator, b) => self
-                .read(a, step)
-                .zip(self.read(b, step))
-                .is_some_and(|(a, b)| self.result(a, operator, b, goal)),
+        Pools {
+            one: met(&table),
+            two: self.mixed(&table, POOL_RULES),
+            numbers,
+            places: places.into_iter().map(|place| (place.0, place.1)).collect(),
         }
     }
 
-    /// What each place of a sealed program takes: a slot that held on every run what
-    /// was stored, or the same number each time.
-    pub(super) fn find_hidden(&self, region: usize, runs: &[u32]) -> (Map<i64, Hidden>, usize) {
-        let mut places: Map<i64, Vec<(u32, Raw)>> = Map::default();
-        for goal in self.goals(region, runs) {
-            if let Some(at) = self.reading.at(self.machine, goal.0) {
-                places.entry(at).or_default().push(goal);
-            }
-        }
-        let slots = self
-            .reading
-            .regions
-            .iter()
-            .enumerate()
-            .filter(|(_, one)| !one.is_stack());
-        let slots: Vec<(usize, i64, i64)> = slots
-            .flat_map(|(nth, one)| {
-                (one.from..one.to)
-                    .step_by(one.size as usize)
-                    .map(move |at| (nth, at, one.size))
-            })
-            .take(256)
-            .collect();
-        let mut out: Map<i64, Hidden> = Map::default();
-        let mut checks = 0;
-        for (place, goals) in &places {
-            let still = goals.iter().all(|goal| goal.1 == goals[0].1);
-            let slot = slots.iter().find(|(_, at, size)| {
-                goals
-                    .iter()
-                    .all(|(step, goal)| self.raw(*at, *size, *step) == Some(*goal))
-            });
-            let hidden = match slot {
-                Some((region, at, _)) if !still => Hidden::Slot(*region, *at),
-                _ if still => Hidden::Value(goals[0].1.0),
-                _ => return self.find_number(region, &places),
+    /// What operators give that work on any two values of a step.
+    pub(super) fn mixed(&self, steps: &[Vec<Raw>], rules: usize) -> Pool {
+        let hash = foldhash::fast::FixedState::default();
+        let mut out = Pool::default();
+        for nth in 0..rules {
+            let random = hash.hash_one(nth);
+            let nth = |below: usize, bits: u32| (random >> bits) as usize % below.max(1);
+            let Some(values) = steps.get(nth(steps.len(), 0)).filter(|one| !one.is_empty()) else {
+                continue;
             };
-            out.insert(*place, hidden);
-            checks += goals.len();
-        }
-        // Each place seen once says nothing.
-        if checks < 2 * places.len() {
-            Default::default()
-        } else {
-            (out, checks)
-        }
-    }
-
-    /// A number at each place that with the slot below, by one operator, gives what
-    /// was stored: `top = top ^ 1234`.
-    fn find_number(
-        &self,
-        region: usize,
-        places: &Map<i64, Vec<(u32, Raw)>>,
-    ) -> (Map<i64, Hidden>, usize) {
-        let source = if self.region(region).is_stack() {
-            Source::Stack(region, 0)
-        } else {
-            Source::Own(region)
-        };
-        for operator in NUMBERED {
-            let mut out: Map<i64, Hidden> = Map::default();
-            let mut checks = 0;
-            let all = places.iter().all(|(place, goals)| {
-                let read = |(step, goal): &(u32, Raw)| {
-                    let whole = goal.1 == 4 || is_tagged(*goal);
-                    let number = self.read(source, *step)?.0 as u32;
-                    whole.then_some((number, goal.0 as u32))
-                };
-                let Some(goals) = goals.iter().map(read).collect::<Option<Vec<_>>>() else {
-                    return false;
-                };
-                let fits = |number: &u32| {
-                    goals
-                        .iter()
-                        .all(|(from, to)| operator.of_half(*from, *number) == Some(*to))
-                };
-                let Some(number) = numbers(operator, goals[0].0, goals[0].1).find(fits) else {
-                    return false;
-                };
-                checks += goals.len();
-                out.insert(*place, Hidden::With(source, operator, number));
-                true
-            });
-            if all && checks >= 2 * places.len() {
-                return (out, checks);
+            let (a, b) = (
+                values[nth(values.len(), 16)],
+                values[nth(values.len(), 32)],
+            );
+            let operator = OPERATORS[nth(OPERATORS.len(), 48)];
+            let is_float = |raw: Raw| raw.1 == 8 && !is_tagged(raw);
+            if is_float(a) || is_float(b) {
+                let number = operator.of(self.float(a), self.float(b));
+                out.add(number.to_bits().wrapping_sub(u64::from(self.boxed) << 32));
+            } else if let Some(number) = operator.of_half(a.0 as u32, b.0 as u32) {
+                out.add(number.into());
             }
         }
-        Default::default()
-    }
-
-    /// Runs that jumped and runs that went on, of an operation that did both at one
-    /// place. Of one that always calls the same function from each place nothing is
-    /// said to decide it.
-    pub(super) fn both_ways(&self, runs: &[u32], usual: i64) -> Option<Vec<(u32, bool)>> {
-        let position = Number::Cell(self.reading.position);
-        let mut ways: [Vec<u32>; 2] = Default::default();
-        let mut at: Map<i64, [bool; 2]> = Map::default();
-        for step in runs {
-            let from = position.at(self.machine, *step)?;
-            let jumped = position.at(self.machine, step + 1)? - from != usual;
-            ways[usize::from(jumped)].push(*step);
-            at.entry(from).or_default()[usize::from(jumped)] = true;
-        }
-        if runs.len() < 4 || !at.values().any(|ways| ways[0] && ways[1]) {
-            return None;
-        }
-        let some = |jumped: bool| {
-            some_of(&ways[usize::from(jumped)], RUNS / 2)
-                .into_iter()
-                .map(move |step| (step, jumped))
-        };
-        Some(some(true).chain(some(false)).collect())
-    }
-
-    /// What says whether an instruction jumps: a value that is not zero, or two
-    /// values compared.
-    pub(super) fn find_condition(
-        &self,
-        jumped: &[(u32, bool)],
-        tables: &[(usize, i64)],
-    ) -> Option<(Rule, bool)> {
-        let count = jumped.iter().filter(|one| one.1).count();
-        let sources = self
-            .sources(None, Some(tables))
-            .into_iter()
-            .filter(|source| !source.is_number());
-        for source in sources {
-            let truth = |(step, jumped): &(u32, bool)| {
-                Some((self.read(source, *step)?.0 as u32 != 0, *jumped))
-            };
-            let all: Option<Vec<(bool, bool)>> = jumped.iter().map(truth).collect();
-            if let Some(all) = all {
-                let when = all.iter().all(|(yes, jumped)| yes == jumped);
-                if when || all.iter().all(|(yes, jumped)| yes != jumped) {
-                    return Some((Rule::One(source), when));
-                }
-            }
-        }
-        if jumped.len() < 6 || count < 2 || jumped.len() - count < 2 {
-            return None;
-        }
-        [true, false].into_iter().find_map(|when| {
-            let gives = |a: Raw, operator, b: Raw, jumped: &bool| {
-                self.compare(a, operator, b) == (*jumped == when)
-            };
-            let compared = [Operator::Equal, Operator::Less];
-            Some((
-                self.find_pair(jumped, None, tables, &compared, gives)?,
-                when,
-            ))
-        })
+        out
     }
 }
 
-/// Operators whose second number can be told from the first and the result.
-const NUMBERED: [Operator; 6] = [
-    Operator::Add,
-    Operator::Xor,
-    Operator::Multiply,
-    Operator::Left,
-    Operator::Right,
-    Operator::RightSigned,
-];
+/// A value as one number, the same for the same.
+pub(super) fn key(raw: Raw) -> u64 {
+    if raw.1 == 8 && !is_tagged(raw) {
+        raw.0
+    } else {
+        raw.0 & 0xffff_ffff
+    }
+}
 
-/// The numbers that turn one into the other.
-fn numbers(operator: Operator, from: u32, to: u32) -> Box<dyn Iterator<Item = u32>> {
-    match operator {
-        Operator::Add => Box::new(std::iter::once(to.wrapping_sub(from))),
-        Operator::Xor => Box::new(std::iter::once(from ^ to)),
-        Operator::Multiply if from & 1 == 1 => {
-            // The number an odd one is multiplied with to be one, a few bits more each time.
-            let mut turned = from;
-            for _ in 0..5 {
-                turned = turned.wrapping_mul(2u32.wrapping_sub(from.wrapping_mul(turned)));
+/// How often each value is among those of some steps.
+pub(super) fn met(steps: &[Vec<Raw>]) -> Pool {
+    let mut out = Pool::default();
+    for raw in steps.iter().flatten() {
+        out.add(key(*raw));
+    }
+    out
+}
+
+impl Look for Reader<'_> {
+    type Source = Source;
+    type Value = Raw;
+    const ANYWHERE: bool = true;
+
+    fn position(&self, step: u32) -> Option<i64> {
+        Number::Cell(self.reading.position).at(self.machine, step)
+    }
+
+    fn code(&self, _: u32) -> u32 {
+        0
+    }
+
+    fn room(&self, code: u32, at: i64) -> i64 {
+        self.pools.room(code, at)
+    }
+
+    fn shown(&self, at: i64) -> i64 {
+        self.reading.address(at)
+    }
+
+    fn goals(&self, _: i64) -> Vec<(Source, Holder, Vec<u8>)> {
+        let goal = |source: Source| match source {
+            Source::Number(field) => {
+                let bits = if field.cut.is_whole() {
+                    field.width * 8
+                } else {
+                    field.cut.width
+                };
+                Some((source, Holder::Number, vec![bits]))
             }
-            Box::new(std::iter::once(to.wrapping_mul(turned)))
+            Source::Slot(..) | Source::Stack(..) => Some((source, Holder::Machine, Vec::new())),
+            _ => None,
+        };
+        let sources = self.sources(None, Some(&[]));
+        sources.into_iter().filter_map(goal).collect()
+    }
+
+    fn units(&self) -> i64 {
+        if self.reading.scale == 1 {
+            self.reading.width.into()
+        } else {
+            1
         }
-        Operator::Multiply => Box::new(0..4096),
-        _ => Box::new(1..32),
+    }
+
+    fn deciders(&self, _: i64) -> Vec<Source> {
+        let mut out = self.sources(None, Some(&[]));
+        out.push(Source::Always(0));
+        out
+    }
+
+    fn is_number(&self, source: Source) -> bool {
+        source.is_number()
+    }
+
+    fn is_near(&self, source: Source) -> bool {
+        match source {
+            Source::Stack(..) | Source::Always(_) => true,
+            Source::Slot(_, field) | Source::Number(field) => field.ahead <= 3,
+            _ => false,
+        }
+    }
+
+    fn is_taken(&self, source: Source, steps: &[u32]) -> bool {
+        let Source::Stack(region, 0) = source else {
+            return false;
+        };
+        let region = self.region(region);
+        let less = |step: &u32| region.top(self.machine, *step + 1) < region.top(self.machine, *step);
+        steps.iter().all(less)
+    }
+
+    fn value(&self, source: Source, step: u32) -> Option<Raw> {
+        self.read(source, step)
+    }
+
+    fn whole(&self, value: Raw) -> Option<i64> {
+        Some(match value.1 {
+            0 => value.0 as i64,
+            4 => i64::from(value.0 as u32),
+            _ => value.0 as i64,
+        })
+    }
+
+    fn truth_of(&self, value: Raw) -> Option<bool> {
+        if value.1 == 8 && !is_tagged(value) {
+            let number = self.float(value);
+            return Some(number != 0.0 && !number.is_nan());
+        }
+        Some(value.0 as u32 != 0)
+    }
+
+    fn is(&self, a: Raw, operator: Operator, b: Raw) -> Option<bool> {
+        Some(operator.of(self.float(a), self.float(b)) != 0.0)
+    }
+
+    fn key_of(&self, value: Raw) -> u64 {
+        key(value)
+    }
+
+    fn rate(&self, holder: Holder, value: u64) -> f64 {
+        match holder {
+            Holder::Machine => self.pools.one.rate(value),
+            _ => self.pools.numbers.rate(value),
+        }
+    }
+
+    fn word(&self, source: Source, step: u32) -> String {
+        self.source_words(source, step)
+    }
+
+    fn operator_word(&self, operator: Operator) -> &'static str {
+        operator_word(operator)
+    }
+
+    fn stands(&self, source: Source, step: u32) -> Option<Cell> {
+        self.cell(self.place(source, step)?.0)
     }
 }

@@ -258,6 +258,47 @@ fn a_place_is_found_below_the_one_it_belongs_to() {
 }
 
 #[test]
+fn a_kind_of_place_that_is_not_known_is_passed_over_with_all_below_it() {
+    let mut file = File::new();
+    file.site(0, false).site(1, false);
+    for text in ["vm", "kind", "Uint8Array", "tag"] {
+        file.text(text);
+    }
+    file.step(0, None).place(None, 0, NAME, 0); // 0 is vm
+    file.place(Some(0), 0, 10, 1) // 1 says what vm is
+        .place(Some(0), 0, 11, 3) // 2 is a property whose key is a symbol
+        .place(Some(0), 0, 200, 77) // 3 is of a kind that no version has yet
+        .place(Some(3), 0, NAME, 0) // 4 and 5 are below it
+        .place(Some(4), 0, 201, 0)
+        .place(None, 1, 200, 0) // 6 is of another dispatcher
+        .place(Some(0), 0, NAME, 3); // 7
+    file.0.extend([6, 1, 10, 2]);
+    file.set(2, 5).set(3, 6).set(4, 7).set(6, 1).set(7, 8);
+    file.list(3).items(3, 400, 0, &[1; 400]);
+    file.memory(5, 64, 0, &[1, 2, 3]);
+    file.step(0, None).set(7, 9).set(4, 8).end(2);
+    let machine = read_all(&file);
+    assert_eq!(
+        machine.passed_over,
+        PassedOver {
+            places: 3,
+            changes: 6
+        }
+    );
+    assert_eq!(machine.children(0), [1, 2, 7]);
+    assert_eq!(machine.roots(), [0]);
+    let at = |place, step| machine.at((place, Part::Itself), step);
+    assert_eq!((at(7, 0), at(7, 1)), (Value::whole(8), Value::whole(9)));
+    assert_eq!(at(2, 1), Value::whole(5));
+    assert!((3..7).all(|place| at(place, 1).is_absent() && !machine.is_mine(place)));
+    assert_eq!(machine.events(1).len(), 1);
+    assert_eq!(machine.path((1, Part::Itself)), "vm.(kind)");
+    assert_eq!(machine.path((2, Part::Itself)), "vm[Symbol(tag)]");
+    assert_eq!(machine.inner(0, "kind"), Some(1));
+    assert!(machine.is_note(1) && !machine.is_note(2) && !machine.is_note(7));
+}
+
+#[test]
 fn numbers_that_are_not_whole_and_64_bit_integers_keep_their_value() {
     let mut file = File::new();
     file.site(0, false).text("a").place(None, 0, NAME, 0);
@@ -287,7 +328,7 @@ fn numbers_that_are_not_whole_and_64_bit_integers_keep_their_value() {
 }
 
 #[test]
-fn a_file_that_is_cut_anywhere_is_read_up_to_there_or_refused() {
+fn a_file_that_is_cut_anywhere_is_read_up_to_there() {
     let (file, all) = random_run(11, 12);
     let mut whole = 0;
     for end in 0..file.0.len() {
@@ -302,11 +343,12 @@ fn a_file_that_is_cut_anywhere_is_read_up_to_there_or_refused() {
                 }
             }
             Ok(None) => {}
-            Err(Unread::Damaged { at, .. }) => assert!(at <= end as u64),
+            Err(Unread::Damaged { at, .. }) => assert!(at <= 8 && end < 8, "cut at {end}"),
             Err(other) => panic!("{other}"),
         }
     }
-    assert!(whole > 12);
+    // Every cut behind the record of the site, inside a record or between two.
+    assert!(whole >= file.0.len() - 30, "{whole} of {}", file.0.len());
 }
 
 #[test]

@@ -9,72 +9,31 @@
 //!
 //! Every answer has what was counted for it, and how sure that makes it.
 pub mod code;
+pub mod codes;
+mod pieces;
 mod roles;
+mod slots;
 pub mod tally;
 pub mod window;
 
 use super::{
     machine::{Cell, Machine, Part},
-    value::{Tag, Value},
+    value::Value,
 };
-use code::{Code, Cut, Kind, Operand};
+use code::{Candidate, Code, Cut, Operand};
+use codes::Codes;
+pub use pieces::Piece;
 pub use roles::{Role, Sure, What};
+pub use slots::{Link, Turn};
 use std::{collections::BTreeSet, hash::BuildHasher};
-use tally::{Tally, Told, told_elsewhere};
-use window::{List, Map, Slot, Window, standing};
+use tally::{Told, told_elsewhere};
+use window::{List, Map, Window, standing};
 
 /// What the finder is told by someone who knows better.
 #[derive(Clone, Copy, Default)]
 pub struct Chosen {
     pub position: Option<Cell>,
     pub program: Option<u32>,
-}
-
-/// How an instruction names the slot it writes.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum Turn {
-    Same,
-    Xor(i64),
-    Add(i64),
-}
-
-impl Turn {
-    pub fn of(self, number: i64) -> i64 {
-        match self {
-            Self::Same => number,
-            // As a page does it, in 32 bits.
-            Self::Xor(key) => i64::from(number as i32 ^ key as i32),
-            Self::Add(key) => number + key,
-        }
-    }
-}
-
-/// How well the operands of the instructions name the slots of a list.
-#[derive(Clone, Debug)]
-pub struct Link {
-    pub hits: usize,
-    pub total: usize,
-    pub places: usize,
-    pub slots: usize,
-    pub turn: Turn,
-    /// Which operand it is, by operation.
-    pub by_op: Map<Value, usize>,
-    gain: f64,
-}
-
-/// Names that only hold a piece of the instruction.
-pub struct Piece {
-    pub place: u32,
-    pub key: i64,
-    kinds: usize,
-    /// It is left over from the step before.
-    pub late: bool,
-    pub operand: Option<Operand>,
-    /// It holds the operation itself, or more of the instruction than that.
-    pub main: bool,
-    /// The whole instruction, when that is a list or an object.
-    pub whole: bool,
-    joined: Option<&'static str>,
 }
 
 /// A number that moves on most steps.
@@ -96,10 +55,16 @@ pub struct Reading {
     pub pieces: Vec<Piece>,
     /// By the place of the list.
     pub links: Map<u32, Link>,
+    /// The programs that stood there, one after the other.
+    pub codes: Codes,
     own: bool,
     list: usize,
+    /// Steps on which something in the program was written.
+    writes: usize,
     mover: usize,
     ops: Vec<Option<Value>>,
+    /// Which program stood there at each step of the window.
+    numbers: Vec<u32>,
 }
 
 impl Reading {
@@ -144,10 +109,9 @@ pub struct Found {
     pub weight: f64,
 }
 
-/// Looks at the steps of `window`. `picked` has what the dispatcher chose at each
-/// of them, any number for each handler.
-pub fn find(window: &Window, picked: Option<&[u32]>, chosen: Chosen) -> Found {
-    let finder = Finder::new(window, picked);
+/// Looks at the steps of `window`.
+pub fn find(window: &Window, chosen: Chosen) -> Found {
+    let finder = Finder::new(window);
     let mut all = finder.candidates(chosen);
     for reading in &mut all {
         finder.weigh(reading);
@@ -170,7 +134,7 @@ pub fn find(window: &Window, picked: Option<&[u32]>, chosen: Chosen) -> Found {
     let reading = best
         .filter(|_| forced || weight >= 2.0 && weight >= second * 1.5)
         .map(|best| all.swap_remove(best));
-    let (verdict, mut note, reading) = finder.verdict(reading, forced, second);
+    let (verdict, mut note, reading) = finder.verdict(reading, forced);
     if reading.is_none() && (chosen.position.is_some() || chosen.program.is_some()) {
         note =
             "With what you chose, no number walks through a list and decides what each step does."
@@ -191,7 +155,6 @@ pub fn find(window: &Window, picked: Option<&[u32]>, chosen: Chosen) -> Found {
 
 struct Finder<'a> {
     window: &'a Window<'a>,
-    picked: Option<&'a [u32]>,
     movers: Vec<Mover>,
     /// What each step changed, as a number, and the part of each place in it.
     effects: Vec<u64>,
@@ -199,7 +162,7 @@ struct Finder<'a> {
 }
 
 impl<'a> Finder<'a> {
-    fn new(window: &'a Window<'a>, picked: Option<&'a [u32]>) -> Self {
+    fn new(window: &'a Window<'a>) -> Self {
         let moves = window.moves();
         let mut movers = Vec::new();
         let mut mover = |cell: Cell, at: &[Value]| {
@@ -220,14 +183,11 @@ impl<'a> Finder<'a> {
         }
         let mut finder = Self {
             window,
-            picked,
             movers,
             effects: vec![0; moves],
             parts: Map::default(),
         };
-        if picked.is_none() {
-            finder.note_effects();
-        }
+        finder.note_effects();
         finder
     }
 
@@ -260,37 +220,62 @@ impl<'a> Finder<'a> {
     /// Every number that moves with every list it could be walking through.
     fn candidates(&self, chosen: Chosen) -> Vec<Reading> {
         let mut out = Vec::new();
-        for (list, code) in code::programs(self.window) {
-            if chosen.program.is_some_and(|place| place != code.place) {
+        for one in code::programs(self.window) {
+            if chosen.program.is_some_and(|place| place != one.code.place) {
                 continue;
             }
-            for (mover, one) in self.movers.iter().enumerate() {
-                if chosen.position.is_some_and(|cell| cell != one.cell) {
+            for mover in 0..self.movers.len() {
+                if chosen
+                    .position
+                    .is_some_and(|cell| cell != self.movers[mover].cell)
+                {
                     continue;
                 }
+                let codes = self.codes(&one, mover);
                 for off in [0, -1, -2, -3, 1, 2] {
-                    self.try_reading(list, &code, mover, off, &mut out);
+                    self.try_reading(&one, &codes, mover, off, &mut out);
                 }
             }
         }
         out
     }
 
+    /// The programs that stood at a place of the window, and the number of the one at
+    /// each step.
+    fn codes(&self, one: &Candidate, mover: usize) -> (Codes, Vec<u32>) {
+        let from = self.window.from;
+        let steps = (from, from + self.window.steps as u32);
+        let at = &self.movers[mover].at;
+        let codes = Codes::new(&one.changes, steps, one.length, |step| {
+            at.get((step - from) as usize).copied()
+        });
+        let numbers = if codes.is_one() {
+            vec![0; self.window.steps]
+        } else {
+            (steps.0..steps.1).map(|step| codes.at(step)).collect()
+        };
+        (codes, numbers)
+    }
+
     fn try_reading(
         &self,
-        list: usize,
-        code: &Code,
+        candidate: &Candidate,
+        (codes, numbers): &(Codes, Vec<u32>),
         mover: usize,
         off: i64,
         out: &mut Vec<Reading>,
     ) {
-        let position = &self.movers[mover];
+        let (code, position) = (&candidate.code, &self.movers[mover]);
+        let read = |t: usize, ahead: i64| {
+            let step = self.window.from + t as u32;
+            code.read(self.window.machine, step, position.at[t] + off + ahead)
+        };
         let few = self.moves() / 50;
         let mut raw = Vec::with_capacity(self.moves());
-        let mut seen: Map<i64, Value> = Map::default();
+        let mut seen: Map<(u32, i64), Value> = Map::default();
         let mut outside = 0;
-        for (t, &at) in position.at.iter().enumerate().take(self.moves()) {
-            let value = code.read(self.window.machine, self.window.from + t as u32, at + off);
+        for t in 0..self.moves() {
+            let value = read(t, 0);
             raw.push(value);
             match value {
                 None => {
@@ -300,12 +285,31 @@ impl<'a> Finder<'a> {
                     }
                 }
                 // What stood there was overwritten.
-                Some(value) if *seen.entry(at).or_insert(value) != value => return,
+                Some(value)
+                    if *seen
+                        .entry((numbers[t], position.at[t]))
+                        .or_insert(value)
+                        != value =>
+                {
+                    return;
+                }
                 Some(_) => {}
             }
         }
+        // One place of the program, however often it runs. Two programs made from one
+        // pattern have most of their places in common.
+        let hash = foldhash::fast::FixedState::default();
+        let spots: Vec<i64> = (0..self.moves())
+            .map(|t| match codes.is_one() {
+                true => position.at[t],
+                false => {
+                    let near = [0, 1, 2, 3].map(|ahead| read(t, ahead));
+                    hash.hash_one((position.at[t], near)) as i64
+                }
+            })
+            .collect();
         let mut all: Vec<Reading> = Vec::new();
-        for view in code.cuts(self.picked.is_some()) {
+        for view in code.cuts() {
             let ops: Vec<Option<Value>> = raw
                 .iter()
                 .map(|value| value.map(|value| cut(value, view)))
@@ -317,6 +321,7 @@ impl<'a> Finder<'a> {
             let mut one = Reading {
                 position: position.cell,
                 code: code.clone(),
+                codes: codes.clone(),
                 off,
                 view,
                 operands: code.operands(view),
@@ -325,15 +330,12 @@ impl<'a> Finder<'a> {
                 pieces: Vec::new(),
                 links: Map::default(),
                 own: false,
-                list,
+                list: candidate.list,
+                writes: candidate.writes(),
                 mover,
                 ops,
+                numbers: numbers.clone(),
             };
-            if let Some(picked) = self.picked
-                && !self.judge(&mut one, picked)
-            {
-                continue;
-            }
             one.pieces = self.pieces(&one);
             // The code cuts one of these numbers that way.
             one.own = !view.is_whole()
@@ -341,21 +343,10 @@ impl<'a> Finder<'a> {
                     .pieces
                     .iter()
                     .any(|piece| piece.operand.is_some_and(|which| which.cut == view));
-            if self.picked.is_none() {
-                self.judge_by_effect(&mut one);
-            }
+            self.judge(&mut one, &spots);
             all.push(one);
         }
         if all.is_empty() {
-            return;
-        }
-        if self.picked.is_some() {
-            // The right cut always names the same handler for the same number.
-            let score = |one: &Reading| one.got.weight + if one.own { 1.0 } else { 0.0 };
-            let fits = all
-                .into_iter()
-                .filter(|one| one.got.hits * 100 >= one.got.total * 99);
-            out.extend(fits.reduce(|a, b| if score(&b) > score(&a) + 1e-9 { b } else { a }));
             return;
         }
         // Which part of the number is the operation: the part the code itself cuts
@@ -383,35 +374,18 @@ impl<'a> Finder<'a> {
         out.push(all.swap_remove(pick));
     }
 
-    /// Judges a reading by the handlers that ran. False when one number of the
-    /// program ran several.
-    fn judge(&self, one: &mut Reading, picked: &[u32]) -> bool {
-        let mut goes: Map<Option<Value>, u32> = Map::default();
-        let few = self.moves() / 100;
-        let mut bad = 0;
-        for (op, handler) in one.ops.iter().zip(picked) {
-            if goes.entry(*op).or_insert(*handler) != handler {
-                bad += 1;
-                if bad > few {
-                    return false;
-                }
-            }
-        }
-        let at = &self.movers[one.mover].at;
-        let steps = (0..self.moves()).map(|t| (at[t], one.ops[t], picked[t]));
-        one.got = told_elsewhere(steps);
-        // As many numbers as handlers is what an interpreter has.
-        let kinds = picked[..self.moves()].iter().collect::<BTreeSet<_>>().len();
-        one.got.weight += if one.got.kinds == kinds { 1.0 } else { 0.0 };
-        true
-    }
-
-    /// Judges a reading by what each step did, when no handlers are known.
-    fn judge_by_effect(&self, one: &mut Reading) {
+    /// Judges a reading by what each step did.
+    fn judge(&self, one: &mut Reading, spots: &[i64]) {
         let mut skip: BTreeSet<u32> = one.pieces.iter().map(|piece| piece.place).collect();
         if one.position.1 == Part::Itself {
             skip.insert(one.position.0);
         }
+        // Another program is no effect of the instruction that brought it.
+        for body in one.code.bodies() {
+            skip.insert(body);
+            skip.extend(self.window.machine.children(body));
+        }
+        skip.insert(one.code.place);
         let mut effects = self.effects.clone();
         for place in &skip {
             for (t, part) in self.parts.get(place).into_iter().flatten() {
@@ -422,7 +396,7 @@ impl<'a> Finder<'a> {
         one.got = told_elsewhere((0..self.moves()).map(|t| {
             let went = at[t + 1] - at[t];
             let went = if (1..=12).contains(&went) { went } else { 0 };
-            (at[t], one.ops[t], (went, effects[t]))
+            (spots[t], one.ops[t], (went, effects[t]))
         }));
     }
 
@@ -431,283 +405,6 @@ impl<'a> Finder<'a> {
         let at = self.movers[one.mover].at[t] + one.off;
         one.code
             .operand(self.window.machine, self.window.from + t as u32, at, which)
-    }
-
-    /// Variables that only hold pieces of the instruction, now or left over from the
-    /// step before.
-    fn pieces(&self, one: &Reading) -> Vec<Piece> {
-        let (machine, moves) = (self.window.machine, self.moves());
-        let at = &self.movers[one.mover].at;
-        let step = |t: usize| self.window.from + t as u32;
-        let raw = |ahead: i64| -> Vec<Option<Value>> {
-            let read = |t| one.code.read(machine, step(t), at[t] + one.off + ahead);
-            (0..moves).map(read).collect()
-        };
-        let main = raw(0);
-        let cuts = |values: &[Option<Value>], view: Cut| -> Vec<Option<Value>> {
-            values
-                .iter()
-                .map(|value| value.map(|value| cut(value, view)))
-                .collect()
-        };
-        // What a variable is compared with, and how it is called.
-        let mut fields = vec![(main.clone(), None, true, None)];
-        if !one.view.is_whole() {
-            let which = Operand {
-                ahead: 0,
-                cut: one.view,
-                part: false,
-            };
-            fields.push((one.ops.clone(), Some(which), true, None));
-        }
-        for which in &one.operands {
-            let values = if which.part {
-                let part = |t| self.operand(one, t, *which).map(Value::whole);
-                (0..moves).map(part).collect()
-            } else {
-                cuts(&raw(which.ahead.into()), which.cut)
-            };
-            fields.push((values, Some(*which), which.ahead == 0 && !which.part, None));
-        }
-        if one.code.kind == Kind::Numbers && one.code.max <= 0xff {
-            let next = raw(1);
-            let joined = |most: i64| -> Vec<Option<Value>> {
-                let pair = main.iter().zip(&next).map(|(a, b)| {
-                    Some(Value::whole(
-                        (a.as_ref()?.as_whole()? * 256 + b.as_ref()?.as_whole()?) & most,
-                    ))
-                });
-                pair.collect()
-            };
-            fields.push((joined(0xffff), None, false, Some("two numbers joined")));
-            fields.push((
-                joined(0xfff),
-                None,
-                false,
-                Some("bits 0 to 11 of two numbers joined"),
-            ));
-        }
-        let mut out = Vec::new();
-        for scalar in &self.window.scalars {
-            if (scalar.place, Part::Itself) == one.position {
-                continue;
-            }
-            let kinds = scalar
-                .at
-                .iter()
-                .collect::<std::collections::HashSet<_>>()
-                .len();
-            if kinds < 3 {
-                continue;
-            }
-            let own = self.letters(&scalar.at, one.code.kind);
-            let own = own.as_deref().unwrap_or(&scalar.at);
-            let held = fields.iter().find_map(|(values, which, main, joined)| {
-                let plain = which.is_none_or(|which| which.cut.is_whole() && !which.part);
-                (0..2).find_map(|lag| {
-                    let key = holds(values, own, lag, plain && joined.is_none())?;
-                    Some(Piece {
-                        place: scalar.place,
-                        key,
-                        kinds,
-                        late: lag == 1,
-                        operand: *which,
-                        main: *main,
-                        whole: false,
-                        joined: *joined,
-                    })
-                })
-            });
-            out.extend(held);
-        }
-        if one.code.kind == Kind::Lists {
-            // The object a variable holds stands at the variable, which is nearer
-            // than the program.
-            let mut held: Tally<u32> = Tally::default();
-            for (t, at) in at.iter().enumerate().take(moves) {
-                if let Some(place) = one.code.instruction(machine, step(t), at + one.off) {
-                    held.add(place);
-                }
-            }
-            let copies = self.window.lists.iter().filter(|list| {
-                list.length <= code::PARTS as u64
-                    && list.touched() > 0
-                    && held.get(list.place) == 0
-                    && self.is_copy(one, list)
-            });
-            let copies: Vec<(u32, u32)> = copies.map(|list| (list.place, moves as u32)).collect();
-            for (place, count) in held.seen.into_iter().chain(copies) {
-                if count as usize * 100 >= moves * 99 {
-                    out.push(Piece {
-                        place,
-                        key: 0,
-                        kinds: 99,
-                        late: false,
-                        operand: None,
-                        main: true,
-                        whole: true,
-                        joined: None,
-                    });
-                }
-            }
-        }
-        out
-    }
-
-    /// A list that holds a copy of the instruction at every step.
-    fn is_copy(&self, one: &Reading, list: &List) -> bool {
-        let (machine, at) = (self.window.machine, &self.movers[one.mover].at);
-        let mut few = self.moves() / 100;
-        (0..self.moves()).all(|t| {
-            let step = self.window.from + t as u32;
-            let length = machine.length(list.place, step);
-            let part = |part| one.code.part(machine, step, at[t] + one.off, part);
-            let same = (1..=code::PARTS as u64).contains(&length)
-                && part(length as usize).is_none()
-                && (0..length).all(|item| {
-                    part(item as usize) == Some(machine.at((list.place, Part::Item(item)), step))
-                });
-            let fine = same || few > 0;
-            few = few.saturating_sub(usize::from(!same));
-            fine
-        })
-    }
-
-    /// Letters as the numbers a program of text has for them.
-    fn letters(&self, at: &[Value], kind: Kind) -> Option<Vec<Value>> {
-        if kind != Kind::Text || !at.iter().any(|value| value.tag() == Tag::Text) {
-            return None;
-        }
-        let mut known: Map<Value, Value> = Map::default();
-        let turned = at.iter().map(|value| {
-            *known.entry(*value).or_insert_with(|| {
-                if value.tag() != Tag::Text || self.window.machine.texts.len(value.bits()) > 4 {
-                    return *value;
-                }
-                match self.window.machine.texts.units(value.bits())[..] {
-                    [unit] => Value::whole(unit.into()),
-                    _ => *value,
-                }
-            })
-        });
-        Some(turned.collect())
-    }
-
-    /// The writes of a list that an instruction may have named, without the slot
-    /// the position itself is in.
-    fn slots(&self, list: &List, position: Cell) -> Vec<Slot> {
-        let own = |slot: &&Slot| (list.place, Part::Item(slot.at)) != position;
-        list.slots.iter().filter(own).copied().collect()
-    }
-
-    /// Whether the instruction names the slot of a list that changes: directly, or
-    /// after one fixed XOR or addition.
-    fn link(&self, one: &Reading, list: &List) -> Option<Link> {
-        let slots = self.slots(list, one.position);
-        if slots.is_empty() {
-            return None;
-        }
-        let values: Vec<Vec<Option<i64>>> = one
-            .operands
-            .iter()
-            .map(|which| {
-                slots
-                    .iter()
-                    .map(|slot| self.operand(one, slot.t, *which))
-                    .collect()
-            })
-            .collect();
-        let mut turns = vec![Turn::Same];
-        for (which, values) in one.operands.iter().zip(&values) {
-            if which.part || !which.cut.is_whole() {
-                continue;
-            }
-            let pairs = || {
-                values
-                    .iter()
-                    .zip(&slots)
-                    .filter_map(|(v, s)| Some(((*v)?, s.at as i64)))
-            };
-            let xor: Tally<i64> = pairs()
-                .map(|(v, at)| i64::from(v as i32 ^ at as i32))
-                .collect();
-            let add: Tally<i64> = pairs().map(|(v, at)| at - v).collect();
-            for (most, turn) in [
-                (xor.most(), Turn::Xor as fn(i64) -> Turn),
-                (add.most(), Turn::Add),
-            ] {
-                if let Some((key, count)) = most
-                    && key != 0
-                    && count as usize * 100 >= slots.len() * 15
-                    && !turns.contains(&turn(key))
-                {
-                    turns.push(turn(key));
-                }
-            }
-        }
-        let mut by_op: Vec<(Option<Value>, Vec<usize>)> = Vec::new();
-        let mut index: Map<Option<Value>, usize> = Map::default();
-        for (nth, slot) in slots.iter().enumerate() {
-            let op = one.ops[slot.t];
-            let at = *index.entry(op).or_insert(by_op.len());
-            if at == by_op.len() {
-                by_op.push((op, Vec::new()));
-            }
-            by_op[at].1.push(nth);
-        }
-        let different = slots
-            .iter()
-            .map(|slot| slot.at)
-            .collect::<BTreeSet<_>>()
-            .len();
-        let each = (different.clamp(2, 64) as f64).ln();
-        let mut top: Option<Link> = None;
-        for turn in turns {
-            let fits = |which: usize, nth: &usize| {
-                values[which][*nth].is_some_and(|value| turn.of(value) == slots[*nth].at as i64)
-            };
-            let mut link = Link {
-                hits: 0,
-                total: slots.len(),
-                places: 0,
-                slots: different,
-                turn,
-                by_op: Map::default(),
-                gain: if turn == Turn::Same { 0.0 } else { -4.0 },
-            };
-            let mut places = BTreeSet::new();
-            for (op, list) in &by_op {
-                let counts = (0..one.operands.len())
-                    .map(|which| list.iter().filter(|nth| fits(which, nth)).count());
-                let win = counts
-                    .enumerate()
-                    .fold((0, 0), |a, b| if b.1 > a.1 { b } else { a });
-                if win.1 == 0 {
-                    continue;
-                }
-                link.hits += win.1;
-                if let Some(op) = op {
-                    link.by_op.insert(*op, win.0);
-                }
-                let here: BTreeSet<i64> = list
-                    .iter()
-                    .filter(|nth| fits(win.0, nth))
-                    .map(|nth| self.movers[one.mover].at[slots[*nth].t])
-                    .collect();
-                // The first place only picks the operand.
-                let tells = (here.len() - 1) as f64 * each - (one.operands.len() as f64).ln() / 2.0;
-                link.gain += tells.max(0.0);
-                places.extend(here);
-            }
-            link.places = places.len();
-            link.gain *= link.hits as f64 / link.total as f64;
-            let clearly =
-                |top: &Link| link.hits as f64 > top.hits as f64 + slots.len() as f64 * 0.03;
-            if top.as_ref().is_none_or(clearly) {
-                top = Some(link);
-            }
-        }
-        top
     }
 
     /// Adds up three clues that do not depend on each other: what the operation
@@ -737,22 +434,20 @@ impl<'a> Finder<'a> {
             one.weight += one.weight.min(clue);
         }
         if !one.view.is_whole() {
-            one.weight += match (one.own, self.picked.is_some()) {
-                (true, _) => 5.0,
-                (false, true) => -1.0,
-                (false, false) => -3.0,
-            };
+            one.weight += if one.own { 5.0 } else { -3.0 };
         }
-        if self.window.lists[one.list].touched() > 0 {
+        if one.writes > 0 {
             one.weight -= 2.0;
         }
         // A position stays inside its program and gets through most of it.
-        let far = self.movers[one.mover]
-            .at
-            .iter()
-            .max()
-            .map_or(0, |at| at + one.off);
-        if one.weight > 0.0 && far as f64 >= one.code.length as f64 * 0.6 {
+        let mut far = vec![0i64; one.codes.all.len()];
+        for (number, at) in one.numbers.iter().zip(&self.movers[one.mover].at) {
+            let far = &mut far[*number as usize];
+            *far = (*far).max(at + one.off);
+        }
+        let mut each = far.iter().zip(&one.codes.all);
+        let most = each.any(|(far, code)| *far as f64 >= code.length as f64 * 0.6);
+        if one.weight > 0.0 && most {
             one.weight += 2.0;
         }
     }
@@ -789,7 +484,6 @@ impl<'a> Finder<'a> {
         &self,
         reading: Option<Reading>,
         forced: bool,
-        second: f64,
     ) -> (Verdict, String, Option<Reading>) {
         let machine = self.window.machine;
         let Some(one) = reading else {
@@ -798,16 +492,24 @@ impl<'a> Finder<'a> {
         };
         // A program jumps about. Data is read from front to back, however often.
         let at = &self.movers[one.mover].at;
-        let first = at.iter().min().copied().unwrap_or(0);
+        let mut first: Vec<i64> = vec![i64::MAX; one.codes.all.len()];
+        for (number, at) in one.numbers.iter().zip(at) {
+            let first = &mut first[*number as usize];
+            *first = (*first).min(*at);
+        }
         let mut sizes = BTreeSet::new();
         let (mut back, mut away) = (0, 0);
-        for pair in at.windows(2) {
+        for (pair, number) in at.windows(2).zip(one.numbers.windows(2)) {
             let went = pair[1] - pair[0];
-            if went > 0 {
+            let started = pair[1] == first[number[1] as usize];
+            if number[0] != number[1] {
+                // Into the middle of another program: a call came back.
+                away += usize::from(!started);
+            } else if went > 0 {
                 sizes.insert(went);
             } else if went < 0 {
                 back += 1;
-                away += usize::from(pair[1] != first);
+                away += usize::from(!started);
             }
         }
         let position = machine.path(one.position);
@@ -831,9 +533,13 @@ impl<'a> Finder<'a> {
                 "{position} reads {program} from front to back{often}, always {size} at a time. That is a loop over data, not a program."
             );
             (Verdict::No, note, None)
-        } else if back == 0 {
-            let note =
-                format!("{position} never jumped back. A parser or a decoder looks just the same.");
+        } else if away == 0 {
+            let went = if back == 0 {
+                "never jumped back"
+            } else {
+                "only went on, or back to the start"
+            };
+            let note = format!("{position} {went}. A parser or a decoder looks just the same.");
             (Verdict::Vm(Sure::Unsure), note, Some(one))
         } else if one.weight < 4.0 {
             let note = format!(
@@ -841,52 +547,11 @@ impl<'a> Finder<'a> {
                 one.got.places
             );
             (Verdict::Vm(Sure::Unsure), note, Some(one))
-        } else if self.picked.is_some() {
-            let strong = one.weight >= 15.0 && one.weight >= second * 3.0;
-            let sure = if strong { Sure::Strong } else { Sure::Likely };
-            (Verdict::Vm(sure), String::new(), Some(one))
         } else {
             // The values alone. `Model::new` says more once it knows what they do.
             (Verdict::Vm(Sure::Likely), String::new(), Some(one))
         }
     }
-}
-
-/// The fixed XOR after which `own` is always `values`, zero when it is them.
-/// `None` when it is not.
-fn holds(values: &[Option<Value>], own: &[Value], lag: usize, keyed: bool) -> Option<i64> {
-    let steps = values.len();
-    let few = steps / 100;
-    let (mut seen, mut right, mut miss, mut key) = (0usize, 0usize, 0usize, None);
-    for t in lag + 1..steps {
-        let Some(value) = values[t - lag] else {
-            continue;
-        };
-        seen += 1;
-        if own[t] == value {
-            right += 1;
-            continue;
-        }
-        let fits = keyed && {
-            match (own[t].as_whole(), value.as_whole()) {
-                (Some(a), Some(b)) => {
-                    let turn = i64::from(a as i32 ^ b as i32);
-                    *key.get_or_insert(turn) == turn
-                }
-                _ => false,
-            }
-        };
-        if fits {
-            right += 1;
-        } else {
-            miss += 1;
-            if miss > few {
-                return None;
-            }
-        }
-    }
-    (seen * 10 >= steps * 9 && right * 100 >= seen * 99 && miss * 100 <= seen)
-        .then(|| key.unwrap_or(0))
 }
 
 /// 12,345 for 12345.

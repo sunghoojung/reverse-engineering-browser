@@ -1,6 +1,7 @@
 //! What a handler can do with two values.
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+/// Those met most stand before the others of their kind.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub enum Operator {
     Add,
     Subtract,
@@ -15,13 +16,14 @@ pub enum Operator {
     RightSigned,
     Rest,
     Less,
+    AtMost,
     Equal,
+    Unequal,
     /// `a[b]`
     Member,
 }
 
-pub const OPERATORS: [Operator; 15] = [
-    Operator::Member,
+pub const OPERATORS: [Operator; 16] = [
     Operator::Add,
     Operator::Subtract,
     Operator::Multiply32,
@@ -35,11 +37,23 @@ pub const OPERATORS: [Operator; 15] = [
     Operator::RightSigned,
     Operator::Rest,
     Operator::Less,
+    Operator::AtMost,
     Operator::Equal,
+    Operator::Unequal,
+];
+
+pub const COMPARISONS: [Operator; 4] = [
+    Operator::Less,
+    Operator::AtMost,
+    Operator::Equal,
+    Operator::Unequal,
 ];
 
 /// A number as JavaScript's operators on bits take it.
 pub fn int(number: f64) -> i32 {
+    if number.abs() < 2_147_483_648.0 {
+        return number as i32;
+    }
     if !number.is_finite() {
         return 0;
     }
@@ -61,14 +75,24 @@ impl Operator {
             Self::RightSigned => ">>",
             Self::Rest => "%",
             Self::Less => "<",
+            Self::AtMost => "<=",
             Self::Equal => "===",
+            Self::Unequal => "!==",
             Self::Member => "[]",
         }
     }
 
     pub fn swaps(self) -> bool {
         use Operator::*;
-        matches!(self, Add | Multiply32 | Multiply | Xor | And | Or | Equal)
+        matches!(
+            self,
+            Add | Multiply32 | Multiply | Xor | And | Or | Equal | Unequal
+        )
+    }
+
+    /// Whether it says yes or no.
+    pub fn compares(self) -> bool {
+        COMPARISONS.contains(&self)
     }
 
     pub fn of(self, a: f64, b: f64) -> f64 {
@@ -87,7 +111,9 @@ impl Operator {
             Self::RightSigned => f64::from(int(a).wrapping_shr(int(b) as u32)),
             Self::Rest => a % b,
             Self::Less => truth(a < b),
+            Self::AtMost => truth(a <= b),
             Self::Equal => truth(a == b),
+            Self::Unequal => truth(a != b),
             Self::Member => f64::NAN,
         }
     }
@@ -108,7 +134,9 @@ impl Operator {
             Self::RightSigned => a.wrapping_shr(bits),
             Self::Rest => a.checked_rem(b)?,
             Self::Less => i64::from(a < b),
+            Self::AtMost => i64::from(a <= b),
             Self::Equal => i64::from(a == b),
+            Self::Unequal => i64::from(a != b),
             Self::Member => return None,
         })
     }

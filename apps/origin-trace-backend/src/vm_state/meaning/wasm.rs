@@ -2,23 +2,27 @@
 //!
 //! There a value is some bytes of the memory, and nothing says of what kind. So
 //! each rule is tried on them as a whole number and as a floating one.
+mod hidden;
+mod rules;
 mod search;
 mod words;
 
 use super::{
-    Told,
+    CHECKED, Claim, RUNS, Told,
+    chance::{Pool, Pools},
+    fits::settle,
+    moves::{self, Moves},
     operator::{OPERATORS, Operator, SINGLES, Single},
 };
 use crate::vm_state::{
     finder::{Sure, What, code::Cut, window::Map},
     finder_wasm::{Field, Named, Number, Region, WasmFound, WasmReading},
     machine::{Cell, Event, Key, Machine, Part},
-    spread::some_of,
+    spread::{some_of, spread},
 };
+use hidden::Hidden;
 use std::collections::{HashMap, HashSet};
 
-/// Runs of one instruction a rule is tried on.
-const RUNS: usize = 60;
 /// Pointers that can be the start of a table or of a frame.
 const POINTERS: usize = 24;
 /// Slots before and behind a pointer that an operation of their own can read.
@@ -72,33 +76,30 @@ enum Rule {
     Two(Source, Operator, Source),
 }
 
-/// What an instruction that cannot be read takes each time.
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Hidden {
-    Value(u64),
-    /// The slot of a region at an address.
-    Slot(usize, i64),
-    /// What a source held, and a number it does not show.
-    With(Source, Operator, u32),
+impl Rule {
+    fn sources(self) -> [Option<Source>; 2] {
+        match self {
+            Self::One(source) | Self::Turned(_, source) => [Some(source), None],
+            Self::Two(a, _, b) => [Some(a), Some(b)],
+        }
+    }
 }
 
 /// What one instruction does.
 #[derive(Debug)]
 struct Meaning {
     target: Option<usize>,
-    rule: Option<Rule>,
+    claim: Option<Claim<Rule>>,
     /// What it takes at each place of the program, where no rule was found.
-    hidden: Map<i64, Hidden>,
-    checks: usize,
-    usual: Option<i64>,
-    jumps: bool,
-    condition: Option<(Rule, bool)>,
+    hidden: Map<i64, Claim<Hidden>>,
+    moves: Moves<Source>,
 }
 
 pub struct WasmMeanings {
     pointers: Vec<Number>,
     ops: HashMap<i64, Meaning>,
     boxed: u32,
+    pools: Pools,
 }
 
 #[derive(Clone, Copy)]
@@ -109,6 +110,7 @@ struct Reader<'a> {
     /// What the upper half of a floating number is stored less by, so that it cannot
     /// be taken for the kind of another value.
     boxed: u32,
+    pools: &'a Pools,
 }
 
 /// Some bytes of the memory, and how many: 4 or 8.
@@ -143,24 +145,41 @@ impl WasmMeanings {
                 pointers.push(number);
             }
         }
-        let reader = Reader {
+        let mut reader = Reader {
             machine,
             reading: &reading,
             pointers: &pointers,
             boxed: 0,
+            pools: &Pools::default(),
         };
+        let mut pools = reader.pools();
+        reader.pools = &pools;
         let mut ops = reader.learn(&runs);
         let more = reader.variables(&runs, &ops);
         let boxed = reader.find_box(&runs, &ops);
         if boxed != 0 || !more.is_empty() {
             reading.regions.extend(more);
-            let reader = Reader {
+            let mut reader = Reader {
                 machine,
                 reading: &reading,
                 pointers: &pointers,
                 boxed,
+                pools: &Pools::default(),
             };
+            pools = reader.pools();
+            reader.pools = &pools;
             ops = reader.learn(&runs);
+        }
+        let reader = Reader {
+            machine,
+            reading: &reading,
+            pointers: &pointers,
+            boxed,
+            pools: &pools,
+        };
+        for (region, (from, to)) in reader.reach(&runs, &ops) {
+            let region = &mut reading.regions[region];
+            (region.from, region.to) = (region.from.min(from), region.to.max(to));
         }
         found.reading = Some(reading);
         let ops = runs
@@ -172,7 +191,18 @@ impl WasmMeanings {
             pointers,
             ops,
             boxed,
+            pools,
         })
+    }
+
+    fn reader<'a>(&'a self, machine: &'a Machine, reading: &'a WasmReading) -> Reader<'a> {
+        Reader {
+            machine,
+            reading,
+            pointers: &self.pointers,
+            boxed: self.boxed,
+            pools: &self.pools,
+        }
     }
 
     /// What a slot at an address holds.
@@ -184,12 +214,7 @@ impl WasmMeanings {
         size: i64,
         step: u32,
     ) -> String {
-        let reader = Reader {
-            machine,
-            reading,
-            pointers: &self.pointers,
-            boxed: self.boxed,
-        };
+        let reader = self.reader(machine, reading);
         reader
             .raw(at, size, step)
             .map_or_else(|| "nothing".into(), |raw| reader.raw_words(raw))
@@ -201,78 +226,18 @@ impl WasmMeanings {
         if step + 1 >= machine.steps() {
             return told;
         }
-        let reader = Reader {
-            machine,
-            reading,
-            pointers: &self.pointers,
-            boxed: self.boxed,
-        };
+        let reader = self.reader(machine, reading);
         let Some(meaning) = reading.op(machine, step).and_then(|op| self.ops.get(&op)) else {
             return told;
         };
-        if let Some(region) = meaning.target
-            && let Some(at) = reading.regions[region].slot(machine, reading, step)
-        {
-            told.left = Some(reader.slot_words(region, at, step, step + 1));
-            told.writes = reader.cell(at);
-            if let Some(rule) = meaning.rule
-                && let Some(goal) = reader.raw(at, reading.regions[region].size, step + 1)
-                && reader.gives(rule, step, goal)
-            {
-                told.right = Some(reader.words(rule, step));
-                told.reads = reader.reads(rule, step);
-                told.checks = meaning.checks;
-            }
-            if let Some(hidden) = reading
-                .at(machine, step)
-                .and_then(|at| meaning.hidden.get(&at))
-            {
-                told.checks = meaning.checks;
-                told.right = Some(match hidden {
-                    Hidden::Value(value) => reader.raw_words(Raw(
-                        *value,
-                        if reading.regions[region].size >= 8 {
-                            8
-                        } else {
-                            4
-                        },
-                    )),
-                    Hidden::With(source, operator, number) => {
-                        told.reads.extend(reader.reads(Rule::One(*source), step));
-                        let source = reader.source_words(*source, step);
-                        format!("{source} {} {}", operator.word(), *number as i32)
-                    }
-                    Hidden::Slot(region, at) => {
-                        told.reads.extend(reader.cell(*at));
-                        reader.slot_words(*region, *at, step, step)
-                    }
-                });
-            }
-        }
-        let place = |step| Number::Cell(reading.position).at(machine, step);
-        if let (Some(from), Some(to)) = (place(step), place(step + 1)) {
-            let went = to - from;
-            let usual = meaning.usual.is_none_or(|usual| went == usual);
-            let away = if meaning.condition.is_some() {
-                !usual
-            } else if told.left.is_some() {
-                went <= 0
-            } else {
-                !(1..=12).contains(&went) || !usual || meaning.jumps
-            };
-            if away {
-                told.jump = reading.at(machine, step + 1);
-            }
-            if let Some((rule, when)) = meaning.condition {
-                let words = reader.words(rule, step);
-                told.condition = Some(match (when, rule) {
-                    (true, _) => words,
-                    (false, Rule::One(_)) => format!("not {words}"),
-                    (false, _) => format!("not ({words})"),
-                });
-                told.reads.extend(reader.reads(rule, step));
-            }
-        }
+        reader.tell_value(meaning, step, &mut told);
+        moves::tell(
+            &reader,
+            &meaning.moves,
+            meaning.target.is_some(),
+            step,
+            &mut told,
+        );
         told
     }
 }
@@ -309,60 +274,72 @@ impl Reader<'_> {
         &self.reading.regions[nth]
     }
 
-    fn went(&self, step: u32) -> Option<i64> {
-        let position = Number::Cell(self.reading.position);
-        Some(position.at(self.machine, step + 1)? - position.at(self.machine, step)?)
+    /// The addresses that rules which are known to be right read in each region, where
+    /// that is more than was seen of it.
+    fn reach(&self, runs: &[(i64, Vec<u32>)], ops: &[Meaning]) -> Map<usize, (i64, i64)> {
+        let mut out: Map<usize, (i64, i64)> = Map::default();
+        for ((_, all), meaning) in runs.iter().zip(ops) {
+            let Some(claim) = meaning.claim.filter(|claim| claim.sure) else {
+                continue;
+            };
+            for source in claim.rule.sources().into_iter().flatten() {
+                let Source::Slot(region, _) = source else {
+                    continue;
+                };
+                for step in some_of(all, CHECKED) {
+                    if let Some((at, size)) = self.place(source, step) {
+                        let known = out.entry(region).or_insert((at, at + size));
+                        *known = (known.0.min(at), known.1.max(at + size));
+                    }
+                }
+            }
+        }
+        out
     }
 
     fn learn(&self, runs: &[(i64, Vec<u32>)]) -> Vec<Meaning> {
         // First what only moves a value, which shows where the tables are.
         let mut tables: Vec<(usize, i64)> = Vec::new();
-        let mut ops: Vec<(Meaning, Vec<u32>)> = Vec::new();
+        let mut ops: Vec<Meaning> = Vec::new();
+        let find = |region: usize, all: &[u32], tables: Option<&[(usize, i64)]>| {
+            settle(
+                all,
+                |runs| self.find_rule(region, runs, tables),
+                |rule, runs| self.check(region, rule, runs),
+            )
+        };
         for (_, all) in runs {
-            let some = some_of(all, RUNS);
-            let went: Vec<i64> = all.iter().filter_map(|step| self.went(*step)).collect();
-            let target = self.find_target(&some);
-            let rule = target.and_then(|region| self.find_one(region, &some));
-            if let Some((Rule::One(Source::Table(pointer, size, _)), _)) = rule
+            let target = self.find_target(&some_of(all, RUNS));
+            let claim = target.and_then(|region| find(region, all, None));
+            if let Some(Claim {
+                rule: Rule::One(Source::Table(pointer, size, _)),
+                ..
+            }) = claim
                 && !tables.contains(&(pointer, size))
             {
                 tables.push((pointer, size));
             }
-            let usual = went
-                .iter()
-                .copied()
-                .filter(|went| (1..=12).contains(went))
-                .min();
-            let leaps = went.iter().collect::<HashSet<_>>().len() > 1;
-            let meaning = Meaning {
+            ops.push(Meaning {
                 target,
-                rule: rule.map(|rule| rule.0),
+                claim,
                 hidden: Map::default(),
-                checks: rule.map_or(0, |rule| rule.1),
-                usual,
-                jumps: target.is_none() && leaps,
-                condition: None,
+                moves: moves::learn(self, all, target.is_some()),
+            });
+        }
+        let is_sure = |claim: Option<Claim<Rule>>| claim.is_some_and(|claim| claim.sure);
+        for (meaning, (_, all)) in ops.iter_mut().zip(runs) {
+            let Some(region) = meaning.target.filter(|_| !is_sure(meaning.claim)) else {
+                continue;
             };
-            ops.push((meaning, some));
-        }
-        for ((meaning, some), (_, all)) in ops.iter_mut().zip(runs) {
-            if meaning.rule.is_none()
-                && let Some(region) = meaning.target
-                && let Some((rule, checks)) = self.find_two(region, some, &tables)
-            {
-                (meaning.rule, meaning.checks) = (Some(rule), checks);
+            let two = find(region, all, Some(&tables));
+            if is_sure(two) || meaning.claim.is_none() {
+                meaning.claim = two;
             }
-            if meaning.rule.is_none()
-                && let Some(region) = meaning.target
-            {
-                (meaning.hidden, meaning.checks) = self.find_hidden(region, all);
-            }
-            if meaning.target.is_none() || meaning.rule.is_some() {
-                let both = meaning.usual.and_then(|usual| self.both_ways(all, usual));
-                meaning.condition = both.and_then(|both| self.find_condition(&both, &tables));
+            if !is_sure(meaning.claim) {
+                meaning.hidden = self.find_hidden(region, all);
             }
         }
-        ops.into_iter().map(|one| one.0).collect()
+        ops
     }
 
     /// By how much the upper half of a floating number is stored less: what makes
@@ -370,7 +347,8 @@ impl Reader<'_> {
     fn find_box(&self, runs: &[(i64, Vec<u32>)], ops: &[Meaning]) -> u32 {
         let mut left: Vec<(usize, Vec<u32>)> = Vec::new();
         for ((_, all), meaning) in runs.iter().zip(ops) {
-            if let (Some(region), None) = (meaning.target, meaning.rule)
+            if let Some(region) = meaning.target
+                && meaning.claim.is_none_or(|claim| !claim.sure)
                 && self.region(region).size == 8
             {
                 left.push((region, some_of(all, RUNS)));
@@ -387,7 +365,10 @@ impl Reader<'_> {
         let rules = |boxed: u32| {
             let reader = Reader { boxed, ..*self };
             left.iter()
-                .filter(|(region, some)| reader.find_two(*region, some, &[]).is_some())
+                .filter(|(region, some)| {
+                    let claim = reader.find_rule(*region, some, Some(&[]));
+                    claim.is_some_and(|claim| claim.sure)
+                })
                 .count()
         };
         // The lowest kind of a value is some way below zero, and this is behind it.
@@ -403,7 +384,8 @@ impl Reader<'_> {
     fn variables(&self, runs: &[(i64, Vec<u32>)], ops: &[Meaning]) -> Vec<Region> {
         let mut reads: Vec<((usize, i64), Vec<i64>)> = Vec::new();
         for meaning in ops {
-            let (way, add) = match meaning.rule {
+            // Several that read near one pointer speak for each other.
+            let (way, add) = match meaning.claim.map(|claim| claim.rule) {
                 Some(Rule::One(Source::Fixed(pointer, size, add))) => ((pointer, size), add),
                 Some(Rule::One(Source::Table(pointer, size, _))) => ((pointer, size), 0),
                 _ => continue,
@@ -552,10 +534,6 @@ impl Reader<'_> {
         let (x, y, stored) = (self.float(a), self.float(b), self.float(goal));
         let plain = |number: f64| number == 0.0 || number.is_normal();
         plain(x) && plain(y) && plain(stored) && operator.of(x, y) == stored
-    }
-
-    fn compare(&self, a: Raw, operator: Operator, b: Raw) -> bool {
-        operator.of(self.float(a), self.float(b)) != 0.0
     }
 
     fn raw(&self, at: i64, size: i64, step: u32) -> Option<Raw> {

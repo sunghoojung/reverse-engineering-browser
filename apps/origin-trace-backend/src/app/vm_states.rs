@@ -61,21 +61,29 @@ impl App {
                     .await?
             }
             "/api/recording/states/program" => {
-                q.only(&MACHINE, &["from", "limit"])?;
+                q.only(&MACHINE, &["code", "from", "limit"])?;
                 let (from, limit) = (optional_place(&q, "from")?, q.limit(200, MAX_ROWS)?);
-                self.vm_machine(&q, move |open| Ok(open.program(from, limit)))
+                let code = step(&q, "code", Some("0"))?;
+                self.vm_machine(&q, move |open| open.program(code, from, limit))
                     .await?
             }
             "/api/recording/states/steps" => {
-                q.only(&MACHINE, &["step", "limit", "operation", "at", "writes"])?;
+                q.only(
+                    &MACHINE,
+                    &["step", "limit", "operation", "at", "code", "writes"],
+                )?;
                 let (from, limit) = (step(&q, "step", Some("0"))?, q.limit(100, MAX_ROWS)?);
                 let filters = [q.one("operation")?, q.one("at")?, q.one("writes")?];
                 if filters.iter().flatten().count() > 1 {
                     return Err(Error::bad("Give one of operation, at and writes"));
                 }
+                let code = optional_step(&q, "code")?;
+                if code.is_some() && filters[1].is_none() {
+                    return Err(Error::bad("code goes with at"));
+                }
                 let wanted = match filters {
                     [Some(op), ..] => Wanted::Op(op.to_owned()),
-                    [_, Some(_), _] => Wanted::Place(optional_place(&q, "at")?.unwrap_or(0)),
+                    [_, Some(_), _] => Wanted::Place(optional_place(&q, "at")?.unwrap_or(0), code),
                     [.., Some(cell)] => Wanted::Writes(cell.to_owned()),
                     _ => Wanted::All,
                 };

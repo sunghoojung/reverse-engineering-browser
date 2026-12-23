@@ -5,10 +5,10 @@ mod state;
 mod steps;
 
 use super::{
-    finder::{Sure, Verdict, What},
+    finder::{Sure, Verdict, What, codes::One},
     listing::{Line, Listing},
     machine::{Cell, Event, Machine, Part},
-    meaning::Told,
+    meaning::{Told, Way},
     model::{self, Kind, Model},
     picture::{self, Span},
     rows::{self, Holds, Row},
@@ -113,6 +113,10 @@ impl Open {
             "position": self.model.position().map(|cell| model::id(&self.machine, cell)),
             "roles": self.rows.iter().map(|row| self.row_answer(row)).collect::<Vec<_>>(),
             "constants": self.constants(),
+            "codes": self.codes(),
+            "passed_over": (self.machine.passed_over.places > 0).then(|| json!({
+                "places": self.machine.passed_over.places, "changes": self.machine.passed_over.changes,
+            })),
             "operations": {
                 "total": listing.ops.len(), "known": known,
                 "places": listing.lines.len(), "steps_unread": listing.unread,
@@ -171,9 +175,28 @@ impl Open {
         found.constants.iter().map(row).collect()
     }
 
-    /// The instructions of the program in the order they stand, each as it ran first.
-    pub fn program(&self, from: Option<i64>, limit: usize) -> Json {
-        let lines = &self.listing().lines;
+    /// The programs the interpreter ran, each with a number.
+    fn codes(&self) -> Vec<Json> {
+        let row = |(nth, one): (usize, &One)| {
+            json!({
+                "code": nth, "first_step": one.first, "steps": one.steps, "length": one.length,
+                "places": self.listing().of(nth as u32).len(),
+            })
+        };
+        let all = self.model.codes().map_or(&[][..], |codes| &codes.all);
+        all.iter().enumerate().map(row).collect()
+    }
+
+    /// The instructions of a program in the order they stand, each as it ran first.
+    pub fn program(&self, code: u32, from: Option<i64>, limit: usize) -> Result<Json, String> {
+        let count = self.model.codes().map_or(1, |codes| codes.all.len());
+        if code as usize >= count {
+            return Err(format!(
+                "The interpreter ran {count} programs, so the last is code {}",
+                count.saturating_sub(1)
+            ));
+        }
+        let lines = self.listing().of(code);
         let start = from.map_or(0, |from| lines.partition_point(|line| line.at < from));
         // Those at one place stay together, so that the next page can start at a place.
         let mut end = lines.len().min(start + limit);
@@ -188,40 +211,40 @@ impl Open {
                 "next": line.next, "more_next": line.more,
             })
         };
-        json!({
+        Ok(json!({
+            "code": code, "codes": count,
             "total": lines.len(), "rows": lines[start..end].iter().map(row).collect::<Vec<_>>(),
             "next_at": lines.get(end).map(|line| line.at),
-        })
+        }))
     }
 
     fn is_known(&self, first: u32, last: u32) -> bool {
-        let told = |step| self.model.told(&self.machine, step);
-        let known =
-            |told: Told| told.right.is_some() || told.jump.is_some() || told.condition.is_some();
-        known(told(first)) || first != last && known(told(last))
+        self.is_understood(first) || first != last && self.is_understood(last)
     }
 
-    /// What an instruction does, in the words of the run that is understood. `next` is
+    /// What an instruction does, in the words of the run that says most. `next` is
     /// where it went on to in all of its runs.
     fn does(&self, first: u32, last: u32, next: &[i64]) -> Option<String> {
         let mut told = self.model.told(&self.machine, first);
-        if told.condition.is_some() && told.jump.is_none() {
-            // The first run went on, so the other place is the one it jumps to.
-            let on = self.model.place(&self.machine, first + 1);
-            told.jump = match next {
+        let mut step = first;
+        if !told.is_sure() && first != last {
+            let other = self.model.told(&self.machine, last);
+            let says = |told: &Told| (told.is_sure(), told.right.is_some(), told.condition.is_some());
+            if says(&other) > says(&told) {
+                (told, step) = (other, last);
+            }
+        }
+        if told.condition.is_some() && told.goal.is_none() && told.jump.is_none() {
+            // This run went on, so the other place is the one it jumps to.
+            let on = self.model.place(&self.machine, step + 1);
+            told.goal = match next {
                 [one, other] if Some(*one) == on => Some(*other),
                 [other, one] if Some(*one) == on => Some(*other),
                 _ => None,
             };
         }
-        if told.right.is_none() && told.jump.is_none() && first != last {
-            let other = self.model.told(&self.machine, last);
-            if other.right.is_some() || other.jump.is_some() {
-                return self.told_words(&other, last);
-            }
-        }
-        self.told_words(&told, first)
-            .or_else(|| self.wrote_words(&self.wrote(first, None).0))
+        self.told_words(&told, step, next)
+            .or_else(|| self.wrote_words(&self.wrote(step, None).0))
     }
 
     /// What an instruction left behind, when it is not known how it came to it.
@@ -234,11 +257,15 @@ impl Open {
         ))
     }
 
-    /// One instruction as a line of a program.
-    fn told_words(&self, told: &Told, step: u32) -> Option<String> {
+    /// One instruction as a line of a program. What is only a guess says so.
+    fn told_words(&self, told: &Told, step: u32, next: &[i64]) -> Option<String> {
         let mut parts = Vec::new();
         match (&told.left, &told.right) {
-            (Some(left), Some(right)) => parts.push(format!("{left} = {right}")),
+            (Some(left), Some(right)) => {
+                let maybe = if told.sure { "" } else { "maybe " };
+                let or = told.other.iter().map(|other| format!(", or {other}"));
+                parts.push(format!("{maybe}{left} = {right}{}", or.collect::<String>()));
+            }
             (Some(left), None) => {
                 let value = told
                     .writes
@@ -250,12 +277,7 @@ impl Open {
             }
             _ => {}
         }
-        match (told.jump, &told.condition) {
-            (Some(to), None) => parts.push(format!("go to {to}")),
-            (Some(to), Some(when)) => parts.push(format!("go to {to} if {when}")),
-            (None, Some(when)) => parts.push(format!("jump if {when}")),
-            (None, None) => {}
-        }
+        parts.extend(way_words(told, next));
         (!parts.is_empty()).then(|| parts.join(", "))
     }
 
@@ -283,7 +305,8 @@ impl Open {
                 "cell": model::id(&self.machine, node.cell),
                 "name": self.model.name(&self.machine, node.cell, node.step.unwrap_or(0)),
                 "value": node.value,
-                "does": told.and_then(|told| self.told_words(&told, node.step?)),
+                "sure": node.sure,
+                "does": told.and_then(|told| self.told_words(&told, node.step?, &[])),
                 "from": node.from,
                 "end": match node.step {
                     None => Some("start"),
@@ -329,9 +352,37 @@ impl Open {
 
     /// The step before that was at the same place, among the steps that are searched.
     fn last_here(&self, step: u32) -> Option<u32> {
-        let place = self.model.place(&self.machine, step)?;
+        let here = |step| (self.model.code(step), self.model.place(&self.machine, step));
+        let place = here(step);
+        place.1?;
         let mut back = (step.saturating_sub(BACK)..step).rev();
-        back.find(|one| self.model.place(&self.machine, *one) == Some(place))
+        back.find(|one| here(*one) == place)
+    }
+}
+
+/// Where an instruction goes on, when that is not only the next one. `next` is where
+/// it went in all of its runs.
+fn way_words(told: &Told, next: &[i64]) -> Option<String> {
+    let to = told.goal.or(told.jump);
+    let maybe = if told.way == Way::Guess { "maybe " } else { "" };
+    if let Some(when) = &told.condition {
+        let or = told.or.as_ref().map_or(String::new(), |or| format!(" or {or}"));
+        let goes = to.map_or_else(|| "jump".into(), |to| format!("go to {to}"));
+        return Some(format!("{goes} {maybe}if {when}{or}"));
+    }
+    match (told.way, told.jump, told.code) {
+        (_, Some(to), Some(code)) => Some(format!("goes to {to} of program {code}")),
+        (Way::Known, Some(to), _) => Some(format!("go to {to}")),
+        (Way::Unknown, ..) if next.len() > 1 => {
+            let all: Vec<String> = next.iter().map(i64::to_string).collect();
+            Some(format!(
+                "goes to {}, it is not known why",
+                all.join(" or ")
+            ))
+        }
+        (Way::Unknown, Some(to), _) => Some(format!("goes to {to}, it is not known why")),
+        (_, Some(to), _) => Some(format!("goes to {to}")),
+        _ => None,
     }
 }
 

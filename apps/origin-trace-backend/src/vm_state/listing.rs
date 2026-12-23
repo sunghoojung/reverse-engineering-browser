@@ -11,6 +11,8 @@ const SHARE: u32 = 20_000;
 /// One instruction of the program. A program that changes itself can have more than
 /// one at a place.
 pub struct Line {
+    /// Which of the programs it stands in.
+    pub code: u32,
     pub at: i64,
     pub op: Value,
     pub runs: u32,
@@ -32,7 +34,7 @@ pub struct Op {
 
 #[derive(Default)]
 pub struct Listing {
-    /// By place.
+    /// By program and place.
     pub lines: Vec<Line>,
     /// What runs most, first.
     pub ops: Vec<Op>,
@@ -40,7 +42,7 @@ pub struct Listing {
     pub unread: u32,
 }
 
-type Lines = Map<(i64, Value), Line>;
+type Lines = Map<(u32, i64, Value), Line>;
 
 impl Listing {
     pub fn new(model: &Model, machine: &Machine) -> Self {
@@ -76,7 +78,7 @@ impl Listing {
             }
         }
         let mut lines: Vec<Line> = all.into_values().collect();
-        lines.sort_unstable_by_key(|line| (line.at, line.first));
+        lines.sort_unstable_by_key(|line| (line.code, line.at, line.first));
         let mut ops: Map<Value, Op> = Map::default();
         for line in &lines {
             let one = ops.entry(line.op).or_insert(Op {
@@ -94,6 +96,15 @@ impl Listing {
         let mut ops: Vec<Op> = ops.into_values().collect();
         ops.sort_unstable_by_key(|one| (std::cmp::Reverse(one.runs), one.first));
         Self { lines, ops, unread }
+    }
+}
+
+impl Listing {
+    /// The lines of one of the programs.
+    pub fn of(&self, code: u32) -> &[Line] {
+        let from = self.lines.partition_point(|line| line.code < code);
+        let to = self.lines.partition_point(|line| line.code <= code);
+        &self.lines[from..to]
     }
 }
 
@@ -120,7 +131,9 @@ fn read(model: &Model, machine: &Machine, from: u32, to: u32) -> (Lines, u32) {
             .flatten();
         match (place, model.op(machine, step)) {
             (Some(at), Some(op)) => {
-                let line = lines.entry((at, op)).or_insert_with(|| Line {
+                let code = model.code(step);
+                let line = lines.entry((code, at, op)).or_insert_with(|| Line {
+                    code,
                     at,
                     op,
                     runs: 0,
@@ -131,7 +144,8 @@ fn read(model: &Model, machine: &Machine, from: u32, to: u32) -> (Lines, u32) {
                 });
                 line.runs += 1;
                 line.last = step;
-                if let Some(next) = next {
+                // Where another program stands is no place of this one.
+                if let Some(next) = next.filter(|_| model.code(step + 1) == code) {
                     line.go(next);
                 }
             }

@@ -57,20 +57,20 @@ fn a_stack_machine_is_read_as_the_program_it_runs() {
     ] {
         assert_eq!(role(&answer, what)["name"], name);
     }
-    let program = open.program(None, 100);
+    let program = open.program(0, None, 100).unwrap();
     let wanted = "0: top = 7
 1: vars[0] = top
 0: top = 0
 1: vars[1] = top
 2: top = vars[1]
 0: top = 40
-5: top = next < top
-7: go to 34 if not top
+5: maybe top = next < top ? 1 : 0, or next !== top ? 1 : 0
+7: go to 34 if !top
 2: top = vars[0]
 2: top = vars[1]
 8: top = next ^ top
 0: top = 31
-4: top = next * top
+4: top = Math.imul(next, top)
 1: vars[0] = top
 2: top = vars[1]
 0: top = 1
@@ -108,12 +108,12 @@ fn a_stack_machine_is_read_as_the_program_it_runs() {
 #[test]
 fn a_program_is_paged_by_its_places() {
     let open = open(&guests::stack_machine(40).0);
-    let first = open.program(None, 8);
+    let first = open.program(0, None, 8).unwrap();
     assert_eq!(
         (first["total"].clone(), first["next_at"].clone()),
         (json!(21), json!(15))
     );
-    let rest = open.program(first["next_at"].as_i64(), 100);
+    let rest = open.program(0, first["next_at"].as_i64(), 100).unwrap();
     assert_eq!(
         (
             rest["rows"].as_array().unwrap().len(),
@@ -121,7 +121,7 @@ fn a_program_is_paged_by_its_places() {
         ),
         (13, Json::Null)
     );
-    assert_eq!(open.program(Some(1000), 100)["rows"], json!([]));
+    assert_eq!(open.program(0, Some(1000), 100).unwrap()["rows"], json!([]));
 }
 
 #[test]
@@ -173,7 +173,7 @@ fn steps_are_found_by_what_ran_where_and_what_it_wrote() {
         ),
         (40, Json::Null)
     );
-    let here = open.steps(0, 100, &Wanted::Place(13)).unwrap();
+    let here = open.steps(0, 100, &Wanted::Place(13, None)).unwrap();
     let here = here["rows"].as_array().unwrap();
     let jumped: Vec<bool> = here
         .iter()
@@ -182,7 +182,7 @@ fn steps_are_found_by_what_ran_where_and_what_it_wrote() {
     assert!(jumped.len() == 41 && jumped[40] && !jumped[..40].contains(&true));
     assert_eq!(
         (here[0]["does"].clone(), here[40]["does"].clone()),
-        (json!("jump if not top"), json!("go to 34 if not top"))
+        (json!("go to 34 if !top"), json!("go to 34 if !top"))
     );
     let writes = open.steps(0, 100, &Wanted::Writes("3[1]".into())).unwrap();
     // The first one wrote the 0 that was there already.
@@ -299,7 +299,7 @@ fn a_register_machine_in_webassembly_is_read_as_the_program_it_runs() {
         (json!(REGISTERS), json!(4))
     );
     assert_eq!(role(&answer, "program")["from"], guests::PROGRAM);
-    let program = does(&open.program(None, 100)["rows"]);
+    let program = does(&open.program(0, None, 100).unwrap()["rows"]);
     assert_eq!(
         program[4..12],
         [
@@ -310,7 +310,7 @@ fn a_register_machine_in_webassembly_is_read_as_the_program_it_runs() {
             "2: registers[6] = registers[7] ^ registers[2]",
             "3: registers[7] = registers[6] * registers[4]",
             "1: registers[1] = registers[7] + registers[2]",
-            "4: go to 1080 if registers[6] < registers[1]",
+            "4: go to 1080 maybe if registers[6] < registers[1]",
         ]
     );
     // A register is a cell of the memory, by its address.

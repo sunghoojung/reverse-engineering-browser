@@ -4,8 +4,15 @@
 //! A rule is a source, or two sources and an operator: `regs[3] = regs[1] ^ 77`. It
 //! is not a guess at the handler's code. It is taken only when it gives the value
 //! that was stored every time, and at each step it is computed again and left out
-//! where it does not.
+//! where it does not. When so few or such small values were stored that a wrong rule
+//! would give them as well, or when two rules do, it is told as a guess.
+mod chance;
+mod fits;
+mod keep;
+mod moves;
 mod operator;
+mod read;
+mod rules;
 mod search;
 pub mod wasm;
 mod words;
@@ -20,15 +27,17 @@ use super::{
     spread::{some_of, spread},
     value::{Tag, Value},
 };
+use chance::Pools;
+use keep::{Got, Keep};
+use moves::{Look, Moves};
 use operator::{OPERATORS, Operator, SINGLES, Single, int};
-use std::collections::HashSet;
 
-/// Runs of one instruction a rule is tried on.
+/// Runs of one instruction a rule is tried on, and those the one that is taken is
+/// checked on.
 const RUNS: usize = 60;
+const CHECKED: usize = 1000;
 /// Lists that never change and can be a table the program reads.
 const TABLES: usize = 8;
-/// Bytes of a text that are compared.
-const TEXT: u64 = 4096;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Source {
@@ -47,6 +56,8 @@ enum Source {
     /// The last item of the stack, or the one before it.
     Stack(u64),
     Single(u32),
+    /// The number 0, which a value is compared with.
+    Zero,
 }
 
 /// Two, four or eight bytes of a program: a whole number, or with eight one of
@@ -59,26 +70,28 @@ struct Joined {
 }
 
 impl Source {
-    /// The plainest first.
-    fn order(self) -> u8 {
-        match self {
-            Self::Number(_) | Self::Turned(_) | Self::Joined(_) => 0,
-            Self::Register(_) | Self::Stack(_) | Self::Single(_) => 1,
-            Self::Table(..) | Self::TableAtTop(_) => 2,
-            Self::Memory(_) => 3,
-        }
-    }
-
+    /// Whether the program has it, and not the machine.
     fn is_number(self) -> bool {
-        self.order() == 0
+        matches!(
+            self,
+            Self::Number(_) | Self::Turned(_) | Self::Joined(_) | Self::Zero
+        )
     }
 }
 
+/// How a value is made.
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Rule {
+enum Make {
     One(Source),
     Turned(Single, Source),
     Two(Source, Operator, Source),
+}
+
+/// How a value is made and kept.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Rule {
+    make: Make,
+    keep: Keep,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -90,21 +103,24 @@ enum Target {
     Single(u32),
 }
 
+/// A rule with what speaks for it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Claim<R> {
+    rule: R,
+    /// Another one that fits as well.
+    other: Option<R>,
+    /// Runs it was right on.
+    checks: usize,
+    /// Whether it is more than a guess.
+    sure: bool,
+}
+
 /// What one instruction does.
 #[derive(Debug)]
 pub struct Meaning {
     target: Option<Target>,
-    rule: Option<Rule>,
-    /// Values are kept to eight bits where it writes.
-    byte: bool,
-    /// Runs the rule was right on.
-    pub checks: usize,
-    /// How far the position goes on when it does not jump.
-    usual: Option<i64>,
-    /// It goes to different places, or nothing else is known of it.
-    jumps: bool,
-    /// What it jumps by, and whether it does when that is true.
-    condition: Option<(Source, bool)>,
+    claim: Option<Claim<Rule>>,
+    moves: Moves<Source>,
 }
 
 /// The lists and variables the rules speak of.
@@ -121,22 +137,69 @@ struct Parts {
 
 pub struct Meanings {
     parts: Parts,
+    pools: Pools,
     pub ops: Vec<(Value, Meaning)>,
     index: Map<Value, usize>,
+}
+
+/// Where an instruction went on.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Way {
+    /// At the one behind it, as it always does.
+    On,
+    /// Where it is known to, and when.
+    Known,
+    /// Where it seems to.
+    Guess,
+    /// It went to another place, and nothing found says why.
+    Seen,
+    /// It goes to different places from here, and nothing found says why.
+    #[default]
+    Unknown,
 }
 
 /// One step in words.
 #[derive(Default, Debug)]
 pub struct Told {
     pub left: Option<String>,
+    /// What its rule says, when that gives what was stored at this step.
     pub right: Option<String>,
     pub writes: Option<Cell>,
     pub reads: Vec<Cell>,
+    /// Another rule that fits every run as well.
+    pub other: Option<String>,
+    /// Runs that what is said was right on, and whether it is more than a guess.
     pub checks: usize,
-    /// Where it went, when that is not the next instruction.
+    pub sure: bool,
+    /// Whether it writes something of which its rule, if any, does not say what.
+    pub blank: bool,
+    /// Where it went, when that is not the next instruction, and the number of the
+    /// program when that is another.
     pub jump: Option<i64>,
-    /// When it jumps, for an instruction that does so only sometimes.
+    pub code: Option<u32>,
+    pub way: Way,
+    /// Where it goes when it jumps, for one that does so only sometimes.
+    pub goal: Option<i64>,
+    /// When it jumps, and another condition that fits as well.
     pub condition: Option<String>,
+    pub or: Option<String>,
+    /// Runs that this was right on.
+    pub way_checks: usize,
+}
+
+impl Told {
+    /// Whether all of it is known and was checked at this step.
+    pub fn is_sure(&self) -> bool {
+        let value = !self.blank && (self.right.is_none() || self.sure);
+        let says = self.right.is_some() || self.way == Way::Known;
+        value && says && matches!(self.way, Way::On | Way::Known)
+    }
+
+    /// The fewest runs that anything it says was right on.
+    pub fn checked(&self) -> usize {
+        let all = [self.checks, self.way_checks];
+        all.into_iter().filter(|runs| *runs > 0).min().unwrap_or(0)
+    }
 }
 
 fn whole(place: u32) -> Cell {
@@ -147,47 +210,90 @@ struct Reader<'a> {
     machine: &'a Machine,
     reading: &'a Reading,
     parts: &'a Parts,
+    pools: &'a Pools,
+}
+
+/// The steps of one instruction, wherever it stands.
+struct Steps {
+    op: Value,
+    all: Vec<u32>,
 }
 
 impl Meanings {
     pub fn new(machine: &Machine, found: &Found, reading: &Reading) -> Self {
+        Self::of_steps(machine, found, reading, 0, machine.steps())
+    }
+
+    /// From the steps between two alone.
+    pub fn of_steps(
+        machine: &Machine,
+        found: &Found,
+        reading: &Reading,
+        from: u32,
+        to: u32,
+    ) -> Self {
         let parts = Parts::new(machine, found, reading);
-        let last = machine.steps() - 1;
-        let mut ops: Vec<(Value, Vec<u32>)> = Vec::new();
+        let last = to.min(machine.steps()) - 1;
+        let mut ops: Vec<Steps> = Vec::new();
         let mut index: Map<Value, usize> = Map::default();
-        let mut at = Vec::with_capacity(machine.steps() as usize);
-        for step in 0..=last {
-            at.push(machine.at(reading.position, step).as_whole());
-            if step == last {
-                break;
-            }
+        for step in from..last {
             let Some(op) = reading.op(machine, step) else {
                 continue;
             };
             let nth = *index.entry(op).or_insert(ops.len());
             if nth == ops.len() {
-                ops.push((op, Vec::new()));
+                ops.push(Steps {
+                    op,
+                    all: Vec::new(),
+                });
             }
-            ops[nth].1.push(step);
+            ops[nth].all.push(step);
         }
-        let reader = Reader {
+        let mut reader = Reader {
             machine,
             reading,
             parts: &parts,
+            pools: &Pools::default(),
         };
-        let went = |step: &u32| Some(at[*step as usize + 1]? - at[*step as usize]?);
+        let pools = reader.pools(from, last);
+        reader.pools = &pools;
         let ops = ops
             .into_iter()
-            .map(|(op, all)| {
-                let went: Vec<i64> = all.iter().filter_map(went).collect();
-                (op, reader.learn(op, &all, &went))
-            })
+            .map(|steps| (steps.op, reader.learn(&steps)))
             .collect();
-        Self { parts, ops, index }
+        Self {
+            parts,
+            pools,
+            ops,
+            index,
+        }
     }
 
     pub fn of(&self, op: Value) -> Option<&Meaning> {
         Some(&self.ops[*self.index.get(&op)?].1)
+    }
+
+    fn reader<'a>(&'a self, machine: &'a Machine, reading: &'a Reading) -> Reader<'a> {
+        Reader {
+            machine,
+            reading,
+            parts: &self.parts,
+            pools: &self.pools,
+        }
+    }
+
+    /// The cell a step is known to have written, and whether its rule gives what is
+    /// there.
+    pub fn wrote(&self, machine: &Machine, reading: &Reading, step: u32) -> Option<Cell> {
+        if step + 1 >= machine.steps() {
+            return None;
+        }
+        let reader = self.reader(machine, reading);
+        let meaning = self.of(reading.op(machine, step)?)?;
+        let claim = meaning.claim.filter(|claim| claim.sure)?;
+        let cell = reader.target(meaning.target?, step)?;
+        let goal = reader.identity(cell, step + 1)?;
+        reader.gives(claim.rule, step, goal).then_some(cell)
     }
 
     /// What the instruction at a step did. The last step's effect is not known.
@@ -196,55 +302,12 @@ impl Meanings {
         if step + 1 >= machine.steps() {
             return told;
         }
-        let reader = Reader {
-            machine,
-            reading,
-            parts: &self.parts,
-        };
+        let reader = self.reader(machine, reading);
         let Some(meaning) = reading.op(machine, step).and_then(|op| self.of(op)) else {
             return told;
         };
-        if let Some(target) = meaning.target
-            && let Some(cell) = reader.target(target, step)
-        {
-            told.left = Some(match target {
-                Target::Stack => "top".into(),
-                Target::Memory => reader.item(cell),
-                Target::Register(_) => reader.item(cell),
-                Target::Single(place) => reader.name(place),
-            });
-            told.writes = Some(cell);
-            if let Some(rule) = meaning.rule
-                && let Some(goal) = reader.identity(cell, step + 1)
-                && reader.gives(rule, step, goal, meaning.byte)
-            {
-                told.right = Some(reader.words(rule, step));
-                told.reads = reader.reads(rule, step);
-                told.checks = meaning.checks;
-            }
-        }
-        let place = |step| machine.at(reading.position, step).as_whole();
-        if let (Some(from), Some(to)) = (place(step), place(step + 1)) {
-            let went = to - from;
-            let usual = meaning.usual.is_none_or(|usual| went == usual);
-            // One that stores a value and goes on by more than usual can be a longer
-            // one, with a text in the program.
-            let away = if meaning.condition.is_some() {
-                !usual
-            } else if told.left.is_some() {
-                went <= 0
-            } else {
-                !(1..=12).contains(&went) || !usual || meaning.jumps
-            };
-            if away {
-                told.jump = Some(to + reading.off);
-            }
-            if let Some((source, when)) = meaning.condition {
-                let not = if when { "" } else { "not " };
-                told.condition = Some(format!("{not}{}", reader.source_words(source, step)));
-                told.reads.extend(reader.cell(source, step));
-            }
-        }
+        reader.tell_value(meaning, step, &mut told);
+        moves::tell(&reader, &meaning.moves, meaning.target.is_some(), step, &mut told);
         told
     }
 }
@@ -312,339 +375,4 @@ fn depth(machine: &Machine, place: u32) -> usize {
         depth += 1;
     }
     depth
-}
-
-/// What a rule gives.
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Got {
-    Value(Value),
-    Number(f64),
-    /// A text of one letter.
-    Letter(u16),
-    /// A function of this name.
-    Method(Value),
-    /// Two texts, one behind the other.
-    Joined(Value, Value),
-}
-
-impl Reader<'_> {
-    fn operand(&self, which: Operand, step: u32) -> Option<i64> {
-        self.reading.operand(self.machine, step, which)
-    }
-
-    fn register(&self, which: Operand, step: u32) -> Option<Cell> {
-        let slot = u64::try_from(self.parts.turn().of(self.operand(which, step)?)).ok()?;
-        Some((self.parts.registers?, Part::Item(slot)))
-    }
-
-    fn value(&self, cell: Cell, step: u32) -> Option<Value> {
-        let value = self.machine.at(cell, step);
-        (!value.is_absent()).then_some(value)
-    }
-
-    /// The cell a source reads.
-    fn cell(&self, source: Source, step: u32) -> Option<Cell> {
-        match source {
-            Source::Number(_) | Source::Turned(_) | Source::Joined(_) => None,
-            Source::Register(which) => self.register(which, step),
-            Source::Table(list, which) => Some((
-                list,
-                Part::Item(u64::try_from(self.operand(which, step)?).ok()?),
-            )),
-            Source::TableAtTop(list) => {
-                let top = self
-                    .value(self.cell(Source::Stack(1), step)?, step)?
-                    .as_whole()?;
-                Some((list, Part::Item(u64::try_from(top).ok()?)))
-            }
-            Source::Memory(which) => {
-                let memory = self.parts.memory?;
-                let at = self.value(self.register(which, step)?, step)?.as_whole()?;
-                let length = self.machine.length(memory, step) as i64;
-                (length > 0).then(|| (memory, Part::Item(at.rem_euclid(length) as u64)))
-            }
-            Source::Stack(from) => {
-                let stack = self.parts.stack?;
-                let length = self.machine.length(stack, step);
-                Some((stack, Part::Item(length.checked_sub(from)?)))
-            }
-            Source::Single(place) => Some(whole(place)),
-        }
-    }
-
-    /// What a cell holds, and for an object the place it stands at, by which two
-    /// cells that hold one object can be told.
-    fn identity(&self, cell: Cell, step: u32) -> Option<Value> {
-        let value = self.value(cell, step)?;
-        let place = match (value.tag(), cell.1) {
-            (Tag::Same, _) => behind(self.machine, value.bits() as u32, step).0,
-            (Tag::Object | Tag::List, Part::Item(at)) => {
-                self.machine.child(cell.0, Key::Item, at)?
-            }
-            (Tag::Object | Tag::List, _) => cell.0,
-            _ => return Some(value),
-        };
-        Some(Value::new(Tag::Same, place.into()))
-    }
-
-    fn joined(&self, which: Joined, step: u32) -> Option<f64> {
-        let at = self.reading.at(self.machine, step)? + i64::from(which.ahead);
-        let mut number = 0u64;
-        for nth in 0..i64::from(which.count) {
-            let nth = if which.big {
-                nth
-            } else {
-                i64::from(which.count) - 1 - nth
-            };
-            let byte = self
-                .reading
-                .code
-                .read(self.machine, step, at + nth)?
-                .as_whole()?;
-            number = number << 8 | u64::try_from(byte).ok().filter(|byte| *byte <= 0xff)?;
-        }
-        Some(if which.count == 8 {
-            f64::from_bits(number)
-        } else {
-            number as f64
-        })
-    }
-
-    fn read(&self, source: Source, step: u32) -> Option<Value> {
-        match source {
-            Source::Joined(which) => {
-                let number = self.joined(which, step)?;
-                (number.trunc() == number && number.abs() <= 9e15)
-                    .then(|| Value::whole(number as i64))
-            }
-            Source::Number(which) => self.operand(which, step).map(Value::whole),
-            Source::Turned(which) => Some(Value::whole(
-                self.parts.turn().of(self.operand(which, step)?),
-            )),
-            Source::Table(list, _) | Source::TableAtTop(list) => {
-                let (_, Part::Item(at)) = self.cell(source, step)? else {
-                    return None;
-                };
-                // A text is a table of letters.
-                let text = self.machine.at(standing(self.machine, list), step);
-                if text.tag() == Tag::Text {
-                    let unit = self.machine.texts.unit(text.bits(), at)?;
-                    return Some(Value::whole(unit.into()));
-                }
-                self.identity((list, Part::Item(at)), step)
-            }
-            _ => self.identity(self.cell(source, step)?, step),
-        }
-    }
-
-    /// What `a[b]` is, when `a` is a text or something that was followed.
-    fn member(&self, a: Value, b: Value, step: u32) -> Option<Got> {
-        let machine = self.machine;
-        let key = (b.tag() == Tag::Text).then(|| machine.texts.read(b.bits(), 64));
-        let length = key.as_deref() == Some(b"length");
-        match (a.tag(), b.as_whole()) {
-            (Tag::Text, Some(at)) => Some(Got::Letter(
-                machine.texts.unit(a.bits(), u64::try_from(at).ok()?)?,
-            )),
-            (Tag::Text, None) if length => {
-                Some(Got::Number(machine.texts.unit_count(a.bits())? as f64))
-            }
-            (Tag::Same, Some(at)) => {
-                let cell = (a.bits() as u32, Part::Item(u64::try_from(at).ok()?));
-                self.identity(cell, step).map(Got::Value)
-            }
-            (Tag::Same, None) => {
-                let place = a.bits() as u32;
-                let own = machine.children(place).iter().find(|child| {
-                    let one = machine.place(**child);
-                    one.kind == Key::Name && one.key == b.bits() && b.tag() == Tag::Text
-                });
-                let own = own
-                    .and_then(|child| self.identity(whole(*child), step))
-                    .map(Got::Value);
-                let count = length.then(|| Got::Number(machine.length(place, step) as f64));
-                own.or(count).or(Some(Got::Method(b)))
-            }
-            // What a text, a function or an object of the browser has is not kept. A
-            // function it gives has the name it was asked for by.
-            _ if key.is_some() => Some(Got::Method(b)),
-            _ => None,
-        }
-    }
-
-    fn combine(&self, a: Value, operator: Operator, b: Value, step: u32) -> Option<Got> {
-        if operator == Operator::Member {
-            return self.member(a, b, step);
-        }
-        if operator == Operator::Add && a.tag() == Tag::Text && b.tag() == Tag::Text {
-            return Some(Got::Joined(a, b));
-        }
-        let number = |value: Value| match value.tag() {
-            Tag::Whole | Tag::Number => self.machine.number(value),
-            _ => None,
-        };
-        Some(Got::Number(operator.of(number(a)?, number(b)?)))
-    }
-
-    fn turned(&self, single: Single, value: Value) -> Option<Got> {
-        match (single, value.tag()) {
-            (Single::Not, Tag::LeftOut | Tag::Other) => None,
-            (Single::Not, _) => Some(Got::Number(f64::from(u8::from(!self.truth(value))))),
-            (_, Tag::Whole | Tag::Number) => {
-                Some(Got::Number(single.of(self.machine.number(value)?)))
-            }
-            _ => None,
-        }
-    }
-
-    /// Whether a rule gives what was stored behind a step.
-    fn gives(&self, rule: Rule, step: u32, goal: Value, byte: bool) -> bool {
-        match rule {
-            Rule::One(Source::Joined(which)) => self
-                .joined(which, step)
-                .is_some_and(|number| self.same(goal, Got::Number(number), byte)),
-            Rule::One(source) => self
-                .read(source, step)
-                .is_some_and(|value| self.is_kept(source, step, value, goal, byte)),
-            Rule::Turned(single, source) => self
-                .read(source, step)
-                .and_then(|value| self.turned(single, value))
-                .is_some_and(|got| self.same(goal, got, byte)),
-            Rule::Two(a, operator, b) => self
-                .read(a, step)
-                .zip(self.read(b, step))
-                .and_then(|(a, b)| self.combine(a, operator, b, step))
-                .is_some_and(|got| self.same(goal, got, byte)),
-        }
-    }
-
-    /// Whether what a source held is what was stored. An object can stand at the new
-    /// place from then on.
-    fn is_kept(&self, source: Source, step: u32, value: Value, goal: Value, byte: bool) -> bool {
-        self.same(goal, Got::Value(value), byte)
-            || goal.holds() && value.holds() && self.read(source, step + 1) == Some(goal)
-    }
-
-    /// Whether a stored value is what was worked out, in the ways a page keeps
-    /// numbers.
-    fn same(&self, stored: Value, got: Got, byte: bool) -> bool {
-        let number = match got {
-            Got::Value(value) if value == stored => return true,
-            Got::Joined(a, b) => return self.is_joined(stored, a, b),
-            Got::Letter(unit) => {
-                let texts = &self.machine.texts;
-                return stored.tag() == Tag::Text
-                    && texts.len(stored.bits()) <= 3
-                    && texts.units(stored.bits()) == [unit];
-            }
-            Got::Method(name) => {
-                return stored.tag() == Tag::Function && {
-                    let texts = &self.machine.texts;
-                    texts.read(stored.bits(), TEXT) == texts.read(name.bits(), TEXT)
-                };
-            }
-            Got::Value(value) => match value.tag() {
-                Tag::Whole | Tag::Number => self.machine.number(value),
-                _ => None,
-            },
-            Got::Number(number) => Some(number),
-        };
-        let Some(number) = number else { return false };
-        match stored.tag() {
-            Tag::True => number == 1.0,
-            Tag::False => number == 0.0,
-            Tag::Whole => {
-                let stored = stored.as_whole().unwrap_or(0) as f64;
-                let bits = int(number);
-                stored == number
-                    || stored == f64::from(bits)
-                    || stored == f64::from(bits as u32)
-                    || byte && stored == f64::from(bits & 0xff)
-            }
-            Tag::Number => {
-                let stored = self.machine.number(stored).unwrap_or(0.0);
-                stored == number || stored.is_nan() && number.is_nan()
-            }
-            _ => false,
-        }
-    }
-
-    fn is_joined(&self, stored: Value, a: Value, b: Value) -> bool {
-        let texts = &self.machine.texts;
-        if stored.tag() != Tag::Text {
-            return false;
-        }
-        let (all, first, second) = (
-            texts.len(stored.bits()),
-            texts.len(a.bits()),
-            texts.len(b.bits()),
-        );
-        all == first + second
-            && texts.starts_with(stored.bits(), a.bits())
-            && (all > TEXT || {
-                let bytes = texts.read(stored.bits(), all);
-                bytes[first as usize..] == texts.read(b.bits(), second)
-            })
-    }
-
-    /// The items of a list that a step changed, but for the position.
-    fn changed(&self, list: u32, step: u32) -> impl Iterator<Item = u64> + '_ {
-        let events = self.machine.events(step + 1);
-        events.filter_map(move |event| match self.machine.event(event) {
-            Event::One((place, Part::Item(at)), _)
-                if place == list && (place, Part::Item(at)) != self.reading.position =>
-            {
-                Some(at)
-            }
-            Event::Many(bulk) if bulk.place == list => Some(bulk.from),
-            _ => None,
-        })
-    }
-
-    /// Where a step put its value.
-    fn target(&self, target: Target, step: u32) -> Option<Cell> {
-        match target {
-            Target::Register(which) => self.register(which, step),
-            Target::Memory => {
-                let memory = self.parts.memory?;
-                let at = self.changed(memory, step).next()?;
-                Some((memory, Part::Item(at)))
-            }
-            Target::Stack => self.cell(Source::Stack(1), step + 1),
-            Target::Single(place) => Some(whole(place)),
-        }
-    }
-
-    fn length(&self, list: u32, step: u32) -> i64 {
-        self.machine.length(list, step) as i64
-    }
-
-    fn learn(&self, op: Value, all: &[u32], went: &[i64]) -> Meaning {
-        let mut sizes: Vec<i64> = went
-            .iter()
-            .copied()
-            .filter(|went| (1..=12).contains(went))
-            .collect();
-        sizes.sort_unstable();
-        let leaps = went.iter().collect::<HashSet<_>>().len() > 1;
-        let runs = some_of(all, RUNS);
-        let target = self.find_target(op, &runs, leaps);
-        // Numbers from there on are of the next instruction.
-        let long = sizes.first().copied().unwrap_or(i64::MAX);
-        let byte = target.is_some_and(|target| self.is_small(target));
-        let found = target.and_then(|target| self.find_rule(target, &runs, byte, long));
-        Meaning {
-            target,
-            rule: found.map(|found| found.0),
-            byte,
-            checks: found.map_or(0, |found| found.1),
-            usual: sizes.first().copied(),
-            jumps: target.is_none() && leaps,
-            condition: if self.goes_both_ways(all, long) {
-                self.find_condition(&runs, long)
-            } else {
-                None
-            },
-        }
-    }
 }

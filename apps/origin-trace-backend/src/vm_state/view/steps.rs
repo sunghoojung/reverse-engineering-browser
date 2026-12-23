@@ -1,5 +1,5 @@
 //! The steps of a run, one line for each: what the instruction was and what it did.
-use super::{Cell, Event, GONE, Holds, Open, Part, WROTE, model, value_words};
+use super::{Cell, Event, GONE, Holds, Open, Part, Told, WROTE, Way, model, value_words};
 use crate::vm_state::value::{Tag, Value};
 use serde_json::{Value as Json, json};
 
@@ -11,8 +11,8 @@ pub enum Wanted {
     All,
     /// Those that ran this operation.
     Op(String),
-    /// Those at this place of the program.
-    Place(i64),
+    /// Those at this place of a program: of this one, or of any.
+    Place(i64, Option<u32>),
     /// Those whose instruction changed this cell, or something in this list, region or
     /// memory.
     Writes(String),
@@ -62,7 +62,10 @@ impl Open {
                             })
                     }
                     Wanted::Op(_) => self.model.op(&self.machine, at) == op,
-                    Wanted::Place(place) => self.model.place(&self.machine, at) == Some(*place),
+                    Wanted::Place(place, code) => {
+                        self.model.place(&self.machine, at) == Some(*place)
+                            && code.is_none_or(|code| self.model.code(at) == code)
+                    }
                     _ => true,
                 };
                 if fits {
@@ -113,22 +116,56 @@ impl Open {
             .ok_or_else(|| format!("No step ran an operation {name}"))
     }
 
+    /// Whether all that a step did is known and was checked at it.
+    pub(super) fn is_understood(&self, step: u32) -> bool {
+        self.explains(&self.model.told(&self.machine, step), step)
+    }
+
+    fn explains(&self, told: &Told, step: u32) -> bool {
+        told.is_sure() && !self.leaves_more(step, told.writes)
+    }
+
+    /// Whether a step changed something besides what it is known to write. What was
+    /// taken off a list does not count, and neither does what a function in
+    /// WebAssembly keeps outside the machine's own slots.
+    fn leaves_more(&self, step: u32, own: Option<Cell>) -> bool {
+        let machine = &self.machine;
+        step < self.last() && machine.events(step + 1).any(|event| match machine.event(event) {
+            Event::Many(bulk) => {
+                let first = (bulk.place, Part::Item(bulk.from));
+                (own != Some(first) || bulk.count > 1) && !machine.at(first, step + 1).is_absent()
+            }
+            Event::One(cell, value) => {
+                let inside = |word: u64| self.model.slot_of(word as i64 * 4).is_some();
+                let counts = match cell.1 {
+                    Part::Length => false,
+                    Part::Item(word) if machine.is_memory(cell.0) => inside(word),
+                    _ => !machine.site.wasm,
+                };
+                let own = own.is_some_and(|own| self.model.is_same(machine, own, cell));
+                counts && !own && !value.is_absent() && !self.noise.contains(&cell)
+            }
+        })
+    }
+
     pub fn step_answer(&self, step: u32) -> Json {
         let machine = &self.machine;
         let told = self.model.told(machine, step);
         let (word, bits) = machine.position(step);
         let (wrote, more) = self.wrote(step, told.writes);
+        let jumped = (told.condition.is_some() || told.way == Way::Unknown)
+            .then_some(told.jump.is_some());
         json!({
-            "step": step, "at": self.model.place(machine, step),
+            "step": step, "code": self.model.code(step), "at": self.model.place(machine, step),
             "op": self.model.op(machine, step).map(|op| self.model.op_words(machine, op)),
-            "does": self.told_words(&told, step).or_else(|| self.wrote_words(&wrote)),
-            "understood": told.right.is_some() || told.jump.is_some() || told.condition.is_some(),
+            "does": self.told_words(&told, step, &[]).or_else(|| self.wrote_words(&wrote)),
+            "understood": self.explains(&told, step), "checks": told.checked(),
             "wrote": wrote, "wrote_more": more,
             "reads": told.reads.iter().map(|cell| json!({
                 "cell": model::id(machine, *cell), "name": self.model.name(machine, *cell, step),
                 "value": value_words(self, *cell, step),
             })).collect::<Vec<_>>(),
-            "went_to": told.jump, "jumped": told.condition.as_ref().map(|_| told.jump.is_some()),
+            "went_to": told.jump, "jumped": jumped,
             "depth": machine.depth(step),
             "stream_word": word, "stream_bits": bits,
         })

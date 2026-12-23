@@ -288,3 +288,154 @@ async fn guarded_export_rejects_raw_duplicates_bad_source_rows_cycles_and_cli_in
         assert!(!String::from_utf8_lossy(&result.stderr).contains("CANARY"));
     }
 }
+
+/// The names one function of the native writers returns, `unknown` left out.
+#[cfg(unix)]
+fn native_names(source: &str, function: &str) -> Vec<String> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../{source}"));
+    let text = std::fs::read_to_string(&path).unwrap();
+    let body = text.split(&format!(" {function}(")).last().unwrap();
+    let body = body.split("\n}\n").next().unwrap();
+    let names: Vec<String> = body
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("return \"")?.strip_suffix("\";"))
+        .filter(|name| *name != "unknown")
+        .map(str::to_owned)
+        .collect();
+    assert!(names.len() > 10, "{function}: {names:?}");
+    names
+}
+
+/// A package refused a store that held a memory copy, the script that allocated
+/// one, the error text of a refused module or a record of the pausing debugger,
+/// also when none of them was selected. The names come from the native writers,
+/// so a new one that the package does not know fails here.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_package_takes_every_record_the_stores_take() {
+    let server = Server::start().await;
+    prepare_export_fixture(&server);
+    let events: Vec<Value> = native_names("src/capture/event.cpp", "EventTypeName")
+        .iter()
+        .filter(|kind| *kind != "gap")
+        .enumerate()
+        .map(|(index, kind)| {
+            json!({"protocol_version": 3, "session_id": "7", "process_id": 42,
+                "sequence_number": (index + 1).to_string(), "monotonic_time_ns": "100",
+                "navigation_id": "0", "frame_id": "0", "thread_id": 5, "tab_id": 1,
+                "artifact_id": "0", "parent_event_id": "0", "request_id": "0",
+                "browser_context_id_high": "0", "browser_context_id_low": "0",
+                "initiator_request_id": 0, "initiator_process_id": 0, "category": "runtime",
+                "type": kind, "status_code": 0, "error_code": 0, "resource_type": 0, "flags": 0,
+                "encoded_data_length": "0", "decoded_body_length": "0", "payload_size": 1,
+                "payload_truncated": false, "payload_encoding": "hex", "payload": "00"})
+        })
+        .collect();
+    server.file("events.jsonl", &jsonl(&events));
+    let manifest = std::fs::read(server.root.path().join("artifacts/manifest.jsonl")).unwrap();
+    let base: Value =
+        serde_json::from_slice(manifest.split(|b| *b == b'\n').next().unwrap()).unwrap();
+    // What each origin's records look like: kinds, execution context, creator.
+    let network = [
+        "request_body",
+        "request_target",
+        "request_headers",
+        "response_headers",
+        "cookie_list",
+    ];
+    let source = [
+        "javascript",
+        "wasm",
+        "source_map",
+        "response_body",
+        "bytecode_buffer",
+    ];
+    let combinations: Vec<(&str, &[&str], &str, &str)> = vec![
+        ("unknown", &source, "0", "0"),
+        ("network_response", &source, "0", "3"),
+        ("dynamic_javascript", &["javascript"], "9", "0"),
+        ("webassembly_compile", &["wasm", "wasm_error"], "9", "3"),
+        ("webassembly_module", &["wasm", "wasm_error"], "9", "3"),
+        ("webassembly_instantiate", &["wasm", "wasm_error"], "9", "3"),
+        ("webassembly_streaming", &["wasm", "wasm_error"], "9", "3"),
+        ("webassembly_embedder_compile", &["wasm"], "9", "3"),
+        ("webassembly_imported", &["wasm"], "9", "3"),
+        ("webassembly_deserialized", &["wasm"], "9", "3"),
+        ("webassembly_validate", &["wasm", "wasm_error"], "9", "3"),
+        ("canvas_to_data_url", &["canvas_data_url"], "0", "3"),
+        ("runtime_typed_array", &["bytecode_buffer"], "9", "3"),
+        ("runtime_allocating_script", &["javascript"], "9", "0"),
+        (
+            "native_wasm_guest",
+            &["bytecode_buffer", "wasm_guest_adapter"],
+            "9",
+            "3",
+        ),
+        ("network_request", &network, "0", "3"),
+        ("request_stack", &["stack"], "9", "3"),
+        ("stack_script", &["javascript"], "9", "3"),
+        ("compiled_script", &["javascript"], "9", "0"),
+        ("shields_injected", &["javascript"], "9", "0"),
+    ];
+    let mut artifacts: Vec<Value> = Vec::new();
+    for (origin, kinds, context, creator) in &combinations {
+        for kind in *kinds {
+            let mut record = base.clone();
+            let sensitive =
+                network.contains(kind) || ["response_body", "canvas_data_url"].contains(kind);
+            for (field, value) in [
+                ("artifact_id", json!((artifacts.len() + 1).to_string())),
+                ("kind", json!(kind)),
+                ("capture_origin", json!(origin)),
+                ("execution_context_id", json!(context)),
+                ("creator_event_id", json!(creator)),
+                (
+                    "parent_artifact_id",
+                    json!(if *origin == "native_wasm_guest" {
+                        "1"
+                    } else {
+                        "0"
+                    }),
+                ),
+                ("frame_id", json!("4")),
+                ("sensitive", json!(sensitive)),
+            ] {
+                record[field] = value;
+            }
+            artifacts.push(record);
+        }
+    }
+    for (function, field) in [
+        ("ArtifactKindName", "kind"),
+        ("ArtifactCaptureOriginName", "capture_origin"),
+    ] {
+        for name in native_names("src/evidence/artifact.cpp", function) {
+            let covered = artifacts
+                .iter()
+                .any(|artifact| artifact[field] == name.as_str());
+            assert!(covered, "this test has no record with {field} {name}");
+        }
+    }
+    server.file("artifacts/manifest.jsonl", &jsonl(&artifacts));
+    let selection = json!({"protocol_version": 1, "selection": {
+        "events": events.iter().map(|event| json!({"session_id": "7", "process_id": 42,
+            "sequence_number": event["sequence_number"]})).collect::<Vec<_>>(),
+        "artifacts": artifacts.iter().map(|artifact| json!({"session_id": "7",
+            "artifact_id": artifact["artifact_id"]})).collect::<Vec<_>>()}});
+    let response = server.action(EXPORT_PACKAGE_ROUTE, selection).await;
+    let bytes = assert_contract_response(response, "post", EXPORT_PACKAGE_ROUTE, 200).await;
+    let package: Value = serde_json::from_slice(&bytes).unwrap();
+    let names = |section: &str, field: &str| -> Vec<Value> {
+        let records = package["records"][section].as_array().unwrap();
+        records.iter().map(|record| record[field].clone()).collect()
+    };
+    let expected = |records: &[Value], field: &str| -> Vec<Value> {
+        records.iter().map(|record| record[field].clone()).collect()
+    };
+    assert_eq!(names("events", "type"), expected(&events, "type"));
+    assert_eq!(names("artifacts", "kind"), expected(&artifacts, "kind"));
+    assert_eq!(
+        names("artifacts", "capture_origin"),
+        expected(&artifacts, "capture_origin")
+    );
+}

@@ -202,6 +202,10 @@ and ICU and Temporal on, without linking or running anything
 `DEPS` pins, which is the browser's, and with its plugins on: they refuse code
 that every other Clang takes, such as a field of a stack-allocated class. The
 tests themselves are built with an official LLVM release that has no plugins.
+The plugins hold V8 to fewer rules than Chromium's own code, and know its files
+by a folder called `v8` in the path the compiler is given. The output folder of
+this pass is therefore beside the `v8` checkout and not in it, and the pass
+refuses a command that names a V8 file without that folder.
 The pass takes the list from the patches and
 fails on a file that no object is compiled from. It leaves out `test/` and
 `src/wasm/interpreter/`, which the browser does not compile. Temporal is

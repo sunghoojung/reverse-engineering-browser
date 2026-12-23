@@ -59533,7 +59533,7 @@
           "blank",
           "browser_page"
         ],
-        "description": "What a tab shows. loading: a web page that has not finished, or one that has while the tab loads the next, or no page yet; wait for it with wait until load, stop it with press Escape, or reload. network_error: the browser's error page, since the address could not be opened; check it, then reload or navigate. crashed: the page's process ended; reload loads it again. sign_in: the server asks for a user name and a password first; signing in is for the researcher, and answer_dialog with accept false goes on without. blank: about:blank, or a server that answered without a page, as with status 204; waiting changes nothing, so navigate or switch_tab. browser_page: one of the browser's own, such as New Tab; navigate opens a website."
+        "description": "What a tab shows. loading: a web page that has not finished, or one that has while the tab loads the next, or no page yet; wait for it with wait until load, stop it with press Escape, or reload. network_error: the browser's error page, since the address could not be opened or its certificate is not trusted (the title says which); check it, then reload or navigate. crashed: the page's process ended; reload loads it again. sign_in: the server asks for a user name and a password first; signing in is for the researcher, and answer_dialog with accept false goes on without. blank: about:blank, or a server that answered without a page, as with status 204; waiting changes nothing, so navigate or switch_tab. browser_page: one of the browser's own, such as New Tab; navigate opens a website."
       },
       "ActiveTabIndex": {
         "type": [

@@ -45,7 +45,7 @@ for (const [value, shields, expected] of [
   [socket('open'), null, 'Open. No end is recorded.'],
   [socket('connecting'), null, 'Connecting. No answer of the server is recorded.'],
   [socket('connecting', {closer: 'still_open'}), null, 'Still connecting when the capture ended.'],
-  [socket('failed', {closer: 'network', handshake_status: 403, net_error: -320}), null, /^Refused by the server with HTTP 403: .*\(-320\)\.$/],
+  [socket('failed', {closer: 'network', handshake_status: 403, net_error: -2}), null, /^Refused by the server with HTTP 403: .*\(-2\)\.$/],
   [socket('failed', {closer: 'network', net_error: -102}), null, /^Never opened: .*net::ERR_CONNECTION_REFUSED \(-102\)\.$/],
   [socket('failed', {closer: 'page', net_error: -3}), null, 'Given up by the page before it opened.'],
   [socket('failed', {closer: 'page_gone', net_error: -3}), null, 'Never opened: its page went away first.'],

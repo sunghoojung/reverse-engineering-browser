@@ -359,9 +359,11 @@ cause. A clean quit writes `REB_TRANSPORT_FLUSH` with what it sent. Patch
 `ChromeBrowserMainParts::PreShutdown()`, which runs on the main thread after the
 run loop stops and before the browser's threads are shut down. SIGTERM, which
 is how a live session ends its browser, never gets there: Chromium answers it
-with `chrome::SessionEnding()`, which ends the process inside that function.
-`0028-flush-native-capture-at-session-end` therefore calls the same flush after
-`EndSession()` in `BraveBrowserProcessImpl`. The flush first asks each page
+with `chrome::SessionEnding()`, which first ends every page process it can and
+then the browser process inside that function.
+`0031-end-the-capture-before-the-page-processes` therefore calls the same flush
+before it, in Brave's own copy of that function (`0028` called it after
+`EndSession()`, when the page processes were gone). The flush first asks each page
 process of the session for the counts and reasons it still holds and waits up to
 250 ms for them
 ([the last counts](../../../protocol/native-stream-end-v1.md#the-last-counts)),

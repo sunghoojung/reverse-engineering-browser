@@ -369,7 +369,7 @@ fn an_opened_page_that_failed_did_not_work() {
         dead["unconfirmed"]
             .as_str()
             .unwrap()
-            .contains("network error")
+            .contains("own error page")
     );
     // One that takes its time has not failed.
     let slow = opened(None, Some(PageState::Loading), None);
@@ -581,13 +581,7 @@ fn a_history_command_says_what_the_page_it_went_to_shows() {
         (Loaded, None, true, "loaded", ""),
         (PageState::Loading, None, true, "loading", ""),
         (Crashed, None, false, "crashed", "crashed"),
-        (
-            NetworkError,
-            None,
-            false,
-            "network_error",
-            "could not open its address",
-        ),
+        (NetworkError, None, false, "network_error", "own error page"),
         (Crashed, alert(), true, "loading", "answer_dialog"),
         // The browser's own question, for a name and a password.
         (PageState::SignIn, alert(), true, "sign_in", "Signing in is"),

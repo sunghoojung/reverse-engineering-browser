@@ -1054,7 +1054,8 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   words stays whole.
 - `page_state` is `loaded`; `loading`, for a page that has not finished, one
   that has while its tab loads the next, or no page yet; `network_error`, the
-  browser's error page; `crashed`; `sign_in`, when the server asks for a user
+  browser's error page, for an address that could not be opened or a certificate
+  that is not trusted; `crashed`; `sign_in`, when the server asks for a user
   name and a password first; `blank`, for `about:blank` or an answer without a
   page, as with status 204, where nothing more comes; or `browser_page`, one of
   the browser's own, such as New Tab. `url` is what the address bar shows once

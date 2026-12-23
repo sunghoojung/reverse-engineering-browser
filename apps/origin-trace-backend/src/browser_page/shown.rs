@@ -53,7 +53,7 @@ impl PageState {
                 "The tab is still loading and shows no page that can be read yet. Wait for it with browser_action wait until load, stop it with press Escape, or start over with reload."
             }
             Self::NetworkError => {
-                "The tab shows a network error page: the browser could not open its address. Check the address and that its server is up, then use browser_action reload, or navigate to another one."
+                "The tab shows the browser's own error page in place of the site: its address could not be opened, or its certificate is not trusted; the title says which. Check the address and its server, then use browser_action reload, or navigate to another one."
             }
             Self::Crashed => {
                 "The page in this tab crashed. browser_action reload loads it again, and navigate opens another one."

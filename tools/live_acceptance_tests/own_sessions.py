@@ -76,15 +76,16 @@ class StreamEnds(unittest.TestCase):
     FLUSH = "REB_TRANSPORT_FLUSH session=1 sent=9 spill_dropped=0 after_close=0\n"
 
     def judge(self, events: list[dict], reasons: set[str], killed: int | None = None, log: str = FLUSH,
-              verdict: str = "complete_with_named_exclusions", causes: tuple = ()) -> list[str]:
+              verdict: str = "complete_with_named_exclusions", causes: tuple = (), case: str = "Brave quit",
+              page: int | None = None) -> list[str]:
         stored = Stored([{"type": "request", "process_id": 1}, {"type": "request", "process_id": 2}, *events],
                         answers={"/api/session/completeness": {"verdict": verdict, "causes": [
                             {"code": code} for code in causes]}}, log=log)
-        launched = SimpleNamespace(directory=stored, killed=killed)
+        launched = SimpleNamespace(directory=stored, killed=killed, page=page)
         judged, original = context(), ends.Ended
         ends.Ended = lambda directory: directory
         try:
-            ends.check(judged, "Brave quit", launched, 1, reasons)
+            ends.check(judged, case, launched, 1, reasons)
         finally:
             ends.Ended = original
         return failures(judged.report)
@@ -102,6 +103,24 @@ class StreamEnds(unittest.TestCase):
         self.assertIn("the verdict names browser_end_missing",
                       self.judge(whole, reasons, causes=("browser_end_missing",))[0])
         self.assertIn("the verdict is unproven", self.judge(whole, reasons, verdict="unproven")[0])
+
+    @staticmethod
+    def cookies(count: int, api: int = 2, flags: int = 16) -> dict:
+        payload = bytes((3, 0, 128, 0, api, flags, 1, 0)) + count.to_bytes(4, "little") + bytes(116)
+        return {"type": "script_cookie", "process_id": 2, "payload": payload.hex()}
+
+    def test_a_page_stopped_by_hand_is_asked_for_its_last_counts(self):
+        case, reasons = "Brave stopped by SIGTERM", {"browser_shutdown"}
+        reads = [self.cookies(count) for count in (1, 1, 2, 4, 1)]
+        named = [self.cookies(9, flags=0), self.cookies(1, api=1)]
+        whole = [self.end(1, 4), self.end(2, 4)]
+        self.assertEqual(self.judge([*reads, *named, *whole], reasons, case=case, page=2), [])
+        self.assertEqual(self.judge([*reads[:4], *named, *whole], reasons, case=case, page=2),
+                         ["8 of the page's 9 cookie reads are counted"])
+        early = [self.end(1, 4), self.end(2, 2)]
+        self.assertIn("page process 2 ended with process_exit",
+                      self.judge([*reads, *early], reasons, case=case, page=2)[0])
+        self.assertEqual(self.judge([*reads, *early], reasons, case=case, page=3), [])
 
     def test_a_killed_page_process_must_say_process_exit(self):
         reasons = {"browser_shutdown"}

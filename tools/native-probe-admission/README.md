@@ -89,6 +89,17 @@ full at that moment delays the page's word until the gap is stored, and a page
 that never leaves its loop has every step in a sample or in the count and each
 of 1,000 held gaps written once, while it writes some of them itself.
 
+Held record cases (`held_record_tests.h`) use the same session for what else
+waits in a renderer. Cookie reads that were no power of two are written at a stop
+by hand and before the time limit, name the thread that read, and are never
+counted twice while the page reads on. A page thread that stops inside the read
+table's lock is never waited for: its reads are written once it lets go, or named
+by one gap. A reason that is given once and met a full ring is written with the
+thread, frame and time of a thread that has ended, after the next record the ring
+takes or before the queue closes, in its own session or in none; each kind of
+such a reason is made once, 1,024 are held at a time, and the omitted count of
+the last Wasm window is held the same way.
+
 Wasm module backlog cases (`wasm_backlog_tests.h`, issue #561) hold the whole
 256 MiB artifact credit while 100,000 `br_table`, `call_indirect` and trap
 executions run on one thread. Each stream writes one named `_module_backlog`

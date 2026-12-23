@@ -322,6 +322,18 @@ extension OriginTraceRenderedUITests {
       XCTAssertFalse(text.contains("pref"), "\(size.name): filtered-out cookies stay hidden until asked for")
       XCTAssertTrue((cookies["blocked"] as? String ?? "").contains("SameSite=None without Secure"), "\(size.name): \(cookies)")
       XCTAssertEqual(cookies["tooltip"] as? String, expected.cookieValueMarker, "\(size.name): the full value is the tooltip")
+      // A table cut at the pane's edge says how many columns are outside it.
+      let cut = try await ui.json("""
+        (() => { const boxes = [...document.querySelectorAll('#cookies-inspector .traffic-cookie-table-box')];
+          return {boxes: boxes.length, wrong: boxes.filter(box => {
+            const wrap = box.querySelector('.traffic-cookie-table-wrap'), hint = box.querySelector('.traffic-cookie-more');
+            const shown = hint.getClientRects().length > 0 && /^\\d+ more columns? \u{2192}$/.test(hint.textContent);
+            return shown !== (wrap.scrollWidth > wrap.clientWidth + 1 &&
+              [...wrap.querySelectorAll('th[scope="col"]')].some(cell => cell.offsetLeft + cell.offsetWidth > wrap.clientWidth + 1));
+          }).map(box => box.innerText.slice(0, 80))}; })()
+        """)
+      XCTAssertEqual(cut["boxes"] as? Int, 2, "\(size.name): \(cut)")
+      XCTAssertEqual(cut["wrong"] as? [String] ?? ["none"], [], "\(size.name): a cut cookie table names its hidden columns")
       try await assertInert(ui, "\(size.name) request cookies")
       try await assertLayout(ui, "#screen-traffic .detail-pane", "\(size.name) request cookies")
       try await ui.screenshot("traffic-request-cookies-\(size.name)")
@@ -340,6 +352,26 @@ extension OriginTraceRenderedUITests {
       try await ui.waitUntil(
         "(document.querySelector('#cookies-inspector')?.innerText ?? '').includes('recorded only in content capture sessions')",
         "metadata-only cookies state did not render")
+
+      // Timing reads in words and ms; the raw record is in the tooltip. The
+      // Evidence button keeps its name and goes back to the tab it came from.
+      try await ui.click("#inspector-tab-timing")
+      let timing = try await ui.json("""
+        (() => { const rows = [...document.querySelectorAll('#request-inspector .field-row')];
+          return {text: rows.map(row => row.innerText).join('\\n'), first: rows[0]?.querySelector('.field-value').textContent ?? '',
+            raw: rows[0]?.querySelector('.field-value').title ?? ''}; })()
+        """)
+      XCTAssertEqual(timing["first"] as? String, "0.000 ms", "\(size.name): \(timing)")
+      XCTAssertTrue((timing["raw"] as? String ?? "").hasSuffix(" ns on the capture clock"), "\(size.name): \(timing)")
+      XCTAssertFalse((timing["text"] as? String ?? "_").contains("_"), "\(size.name): Timing names steps in words: \(timing)")
+      try await assertLayout(ui, "#screen-traffic .detail-pane", "\(size.name) timing")
+      try await ui.screenshot("traffic-timing-\(size.name)")
+      for tab in ["evidence", "timing"] {
+        try await ui.click("#request-evidence-toggle")
+        let shown = try await ui.json("({tab: state.inspectorTab, name: document.querySelector('#request-evidence-toggle').textContent})")
+        XCTAssertEqual(shown["tab"] as? String, tab, "\(size.name): \(shown)")
+        XCTAssertEqual(shown["name"] as? String, "Evidence", "\(size.name): the button keeps its name")
+      }
       try await ui.click("#inspector-tab-general")
     }
   }

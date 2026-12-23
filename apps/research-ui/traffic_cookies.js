@@ -237,6 +237,7 @@ function trafficCookieTable(id, title, cookies, {received, onProvenance}) {
     });
   }
   const columns = trafficCookieColumns.filter(column => column[0] !== 'blocked' || rows.some(cookie => cookie.blocked));
+  const box = trafficNode('div', 'traffic-cookie-table-box');
   const wrap = trafficNode('div', 'traffic-cookie-table-wrap');
   const table = trafficNode('table', 'traffic-cookie-table');
   table.setAttribute('aria-label', title);
@@ -276,7 +277,8 @@ function trafficCookieTable(id, title, cookies, {received, onProvenance}) {
         cell.append(open);
       } else {
         cell.textContent = text;
-        if (key === 'value' || key === 'blocked') cell.title = key === 'blocked' ? trafficCookieBlockedText(cookie, received) : text;
+        // A long value is cut with an ellipsis; its tooltip has the whole of it.
+        if (text) cell.title = key === 'blocked' ? trafficCookieBlockedText(cookie, received) : text;
       }
       row.append(cell);
     }
@@ -290,8 +292,28 @@ function trafficCookieTable(id, title, cookies, {received, onProvenance}) {
     body.append(row);
   }
   table.append(thead, body);
-  wrap.append(table, status);
-  return wrap;
+  wrap.append(table);
+  const hint = trafficNode('p', 'traffic-cookie-more');
+  hint.hidden = true;
+  // Assistive technology reads the whole table, wherever it is scrolled.
+  hint.setAttribute('aria-hidden', 'true');
+  const measure = () => trafficCookieHiddenColumns(wrap, head, hint);
+  wrap.addEventListener('scroll', measure, {passive: true});
+  if (typeof ResizeObserver === 'function') new ResizeObserver(measure).observe(wrap);
+  box.append(hint, wrap, status);
+  return box;
+}
+
+// How many columns are outside the scrolled table, and on which side. The name
+// column stays in place, and a scroll bar may not show at all.
+function trafficCookieHiddenColumns(wrap, head, hint) {
+  const [name, ...columns] = [...head.children].filter(cell => cell.scope === 'col');
+  const start = wrap.scrollLeft + name.offsetWidth, end = wrap.scrollLeft + wrap.clientWidth;
+  const left = columns.filter(cell => cell.offsetLeft < start - 1).length;
+  const right = columns.filter(cell => cell.offsetLeft + cell.offsetWidth > end + 1).length;
+  const counted = count => `${count} more ${count === 1 ? 'column' : 'columns'}`;
+  hint.hidden = left + right === 0;
+  hint.textContent = [left ? `\u2190 ${counted(left)}` : '', right ? `${counted(right)} \u2192` : ''].filter(Boolean).join(' · ');
 }
 
 function trafficCookieSection(id, title, list, rerender, {received, onProvenance}) {

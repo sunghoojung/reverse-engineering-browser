@@ -571,8 +571,8 @@ every level. To switch frames, `stop` with the `session_id`, then
 
 ## 19. Run a snippet before a child frame's own scripts
 
-Needs a session started with `"document_start": true` and
-`document_start_supported: true` in `get_native_console`. While connected
+Needs `document_start_supported: true` in `get_native_console`. A session permits
+these scripts unless it was started with `"document_start": false`. While connected
 (recipe 18; any document will do), arm one rule per exact origin:
 
 ```text
@@ -1155,9 +1155,12 @@ Read the message before you accept: a confirm may delete something. After a
 `navigate`, `close_tab` or `reload` that left the page where it was, look for
 `dialog` with kind `beforeunload`. Kind `browser` is the browser's own dialog, such as a
 permission request or a sign-in; ask the researcher to answer that one. A
-download asks where to save its file: that box has `holds_window`, clicks and
-keys answer `dialog_open` while it is open, and `press` with `Escape` cancels
-it, and the download with it. What had arrived by then stays recorded.
+download asks where to save its file: that box has `holds_window`. Clicks, keys,
+`back`, `forward` and `reload` answer `dialog_open` while it is open, and `press`
+with `Escape` cancels it, and the download with it. What had arrived by then
+stays recorded.
+An alert of macOS over the whole browser has `holds_browser`: every input and
+`back`, `forward` and `reload` answer `dialog_open` until it closes.
 
 Every `browser_action` result has `events_after`, the store position before
 it. Pass it as `after` to `get_events` or `wait_for_events` to see the
@@ -1185,8 +1188,9 @@ shows: `loaded`, `loading`, `network_error` (then `ok` is false: check the
 address and that its server is up), `crashed` or `browser_page`. Each action
 says which tab is in front after it (`active_index`, `active_title`), so do not
 guess after `close_tab`: indexes after a closed tab move down by one. `back`,
-`forward` and `reload` press the browser's own menu items. The last tab is never
-closed (`state_conflict`); end the session instead.
+`forward` and `reload` press the browser's own menu items, and `confirmed` says
+whether a navigation followed. The last tab is never closed (`state_conflict`);
+end the session instead.
 
 A sign-in or a payment often opens a popup window. The click that opened it
 answers `tabs_changed` true with `active_popup` true, and every browser tool
@@ -1366,8 +1370,11 @@ format and the permission of each role. The
 [vmre kit](../../tools/vmre_kit/README.md) runs recipes 14, 21, 27, 29, 30 and 36
 for one page as a few commands. Start there: for an interpreter in JavaScript or
 in Wasm it lists the handlers with their code and writes out the guest program.
+`FILE` is `research-ui.endpoint` in the session's folder. A finished session has
+none until `open-session.py` puts it back, so leave that running:
 
 ```sh
+python3 tools/open-session.py SESSION_FOLDER    # only for a finished session
 python3 tools/vmre.py scan     --endpoint-file FILE --permission full
 python3 tools/vmre.py handlers --endpoint-file FILE --permission full
 python3 tools/vmre.py program  --endpoint-file FILE --permission full

@@ -460,10 +460,11 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   // when no thread still adds to the last counts.
   void EndCountedSampling(std::uint64_t generation) noexcept;
   // What is held for `generation` and waits for a later record of the page: the
-  // dispatch samples PublishVmDispatchBudgetGap counts and the invocation gaps
-  // a full ring refused. A page that makes no such record again would take them
-  // with it, because its queue closes before the renderer hears of the end.
-  // Writes both. Any thread; never waits and never asks for a frame.
+  // dispatch samples PublishVmDispatchBudgetGap counts, the invocation gaps a
+  // full ring refused, and the other records it refused that are held. A page
+  // that makes no such record again would take them with it, because its queue
+  // closes before the renderer hears of the end. Writes all of them. Any
+  // thread; never waits and never asks for a frame.
   enum class HeldCounts : std::uint8_t {
     kWritten,  // Nothing is held now. The page can still make more.
     kHeld,     // The ring had no room, or another thread is still writing.
@@ -703,6 +704,23 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
                                                   .decoded_body_length = decoded_body_length});
     }
   }
+  // Ends a recorded request the page's own security refused before the browser
+  // was asked (protocol/native-websocket-v1.md): the same records, whose
+  // payload is `disposition` and names what refused it.
+  void RecordRendererRequestRefused(const NativeRendererRequest& request,
+                                    const std::string_view target,
+                                    const std::size_t target_length,
+                                    const int port,
+                                    const std::int32_t error_code,
+                                    const std::string_view disposition) noexcept {
+    if (request.recorded()) [[unlikely]] {
+      RecordRendererRequestCompleteSlow(request, {.target = target,
+                                                  .target_length = target_length,
+                                                  .port = port,
+                                                  .error_code = error_code,
+                                                  .failure = disposition});
+    }
+  }
   // The end of a start Blink refused before a loader existed for it: the same
   // records, with the reason in request_failed. target is the whole path and
   // query of an http(s) URL. Callers check IsCaptureArmed first.
@@ -830,8 +848,17 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
                                          int port,
                                          std::int32_t error_code) noexcept;
 
+  // A record the ring takes is followed by the ones it refused before and that
+  // are held (NativeHeldRecords).
   [[nodiscard]] NativeProbeEmitStatus EmitStatus(const NativeProbeEvent& event,
-                                                 std::uint64_t generation) const noexcept;
+                                                 std::uint64_t generation) noexcept;
+  [[nodiscard]] NativeProbeEmitStatus EmitOne(const NativeProbeEvent& event,
+                                              std::uint64_t generation) const noexcept;
+  // EmitStatus for a record whose loss the ring's drop count does not explain.
+  // One the ring refuses is held until the ring takes another record or
+  // WriteHeldCounts runs. It is lost when nothing admits it or no slot is free.
+  enum class RecordFate : std::uint8_t { kStored, kHeld, kLost };
+  RecordFate EmitOrHold(const NativeProbeEvent& event, std::uint64_t generation) noexcept;
   // The fetch's own document or worker, or the running script's frame
   // (loader kind script_context) when no owner reached the loader.
   void NameRequestOwner(NativeProbeHeader& header, const NativeFetchOwner& owner) const noexcept;
@@ -843,7 +870,6 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
                           std::size_t target_length,
                           int port,
                           std::uint64_t config_generation,
-                          NativeRendererProbeEmitter emitter,
                           std::string_view host = {}) noexcept;
 
   // Writes a gap into the renderer sequence slot a record already took but
@@ -912,12 +938,24 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
                                        std::uint64_t generation,
                                        std::string_view unavailable,
                                        WasmModuleCredit& credit) noexcept;
+  // A record of the calling thread, now, with the next number.
+  [[nodiscard]] NativeProbeEvent MakeRuntimeBufferEvent(NativeProbeType type,
+                                                        std::uint64_t frame_id,
+                                                        std::string_view reason,
+                                                        NativeProbeCategory category) noexcept;
   std::uint64_t RecordRuntimeBufferEvent(NativeProbeType type,
                                          std::uint64_t frame_id,
                                          std::string_view reason,
                                          std::uint64_t generation,
                                          NativeProbeCategory category = NativeProbeCategory::kVm,
                                          std::uint64_t parent_event_id = 0) noexcept;
+  // A runtime buffer event whose reason is given once. The caller gives it
+  // again at its next occasion only if this one is lost.
+  RecordFate RecordReasonOnce(NativeProbeType type,
+                              std::uint64_t frame_id,
+                              std::string_view reason,
+                              std::uint64_t generation,
+                              NativeProbeCategory category = NativeProbeCategory::kVm) noexcept;
 
   [[nodiscard]] std::uint64_t RecordSurfaceOperation(
       NativeProbeCategory category,
@@ -960,11 +998,22 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   static constexpr std::size_t kNativeWasmOmissionCount =
       static_cast<std::size_t>(NativeWasmOmission::kModuleBacklog) + 1;
   // kRecorded: this epoch's gap is already in the queue, or this call just
-  // enqueued it. kBusy: another thread holds the in-flight claim. kRefused:
-  // the emit was refused, or a newer budget epoch already owns the slot.
-  // A refused emit already took one sequence, so the caller must not also
-  // push an overflow identity for that execution.
+  // enqueued it. kBusy: another thread holds the in-flight claim, or is writing
+  // a held record. kRefused: the emit was refused, or a newer budget epoch
+  // already owns the slot. A refused emit already took one sequence, so the
+  // caller must not also push an overflow identity for that execution.
   enum class NativeWasmGapClaim : std::uint8_t { kRecorded, kBusy, kRefused };
+  // Gives `reason` as a gap once per `wanted`, an even configuration generation
+  // or budget epoch of the caller. `slot` belongs to the reason: `wanted` once
+  // the gap is stored or held, `wanted` - 1 while a thread writes it.
+  NativeWasmGapClaim WriteGapOnce(std::atomic<std::uint64_t>& slot,
+                                  std::uint64_t wanted,
+                                  std::uint64_t frame_id,
+                                  std::string_view reason,
+                                  std::uint64_t generation) noexcept;
+  // Writes the held records of `generation` and forgets those of earlier ones.
+  // One load while nothing is held.
+  NativeWasmGapClaim PublishHeldRecords(std::uint64_t generation) noexcept;
   NativeWasmGapClaim NoteNativeWasmDispatchOmission(const VmAdmission& admission,
                                                     NativeWasmOmission reason,
                                                     std::uint64_t budget_epoch) noexcept;
@@ -1049,7 +1098,7 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   static constexpr std::size_t kNativeJsTransportGap = 0, kNativeJsInputGap = 1,
                                kNativeJsIdsGap = 2, kNativeJsCompiledBeforeArmingGap = 3;
   [[nodiscard]] bool NativeJsDispatchActive(std::uint64_t generation) const noexcept;
-  bool NoteNativeJsDispatchOmission(std::uint64_t generation,
+  void NoteNativeJsDispatchOmission(std::uint64_t generation,
                                     std::uint64_t frame_id,
                                     std::size_t gap) noexcept;
   // Written once before native_js_site_count_ is release-published and never
@@ -1210,7 +1259,7 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   // The high half of the next `window` value; never used twice.
   std::atomic<std::uint64_t> native_wasm_skip_next_window_{1};
   [[nodiscard]] bool SnapshotWasmExecutionAdmission(VmAdmission& admission) const noexcept;
-  bool NoteNativeWasmExecutionOmission(const VmAdmission& admission,
+  void NoteNativeWasmExecutionOmission(const VmAdmission& admission,
                                        std::size_t reason,
                                        std::uint64_t budget_epoch) noexcept;
   void NoteWasmInstrumentedSite(std::uint64_t generation,

@@ -894,6 +894,18 @@ function createBlockGraphView(root, options = {}) {
     }
     return false;
   }
+  /** Selects the instruction that holds a module byte offset, without telling the host. */
+  function showOffset(offset) {
+    if (!layout) return;
+    let found = null, start = -1;
+    for (let block = 0; block < graph.count; block += 1) {
+      for (let row = graph.firstRow[block], end = row + graph.rowCount[block]; row < end; row += 1) {
+        const at = rowOffset(row);
+        if (at <= offset && at > start) { start = at; found = [block, row]; }
+      }
+    }
+    if (found) select(...found, {silent: true});
+  }
 
   let observer = null;
   const themeObserver = typeof MutationObserver !== 'undefined' ? new MutationObserver(() => { if (active) { readTokens(); requestDraw(); } }) : null;
@@ -914,7 +926,7 @@ function createBlockGraphView(root, options = {}) {
       canvas.width = 0; canvas.height = 0; minimap.width = 300; minimap.height = 220;
       setState('empty', '');
     },
-    measurements: () => ({...m}), setResult, setState, search, selectedOffset, selectOffset,
+    measurements: () => ({...m}), setResult, setState, search, selectedOffset, selectOffset, showOffset,
     setCommentOffsets(offsets) { commented = offsets; requestDraw(); },
     /** The host's selection: it never reports back through onSelect. */
     select: (block, row = -1) => select(block, row, {silent: true}),

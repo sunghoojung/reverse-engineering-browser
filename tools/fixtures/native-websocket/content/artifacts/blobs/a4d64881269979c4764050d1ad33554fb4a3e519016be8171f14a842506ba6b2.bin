@@ -1,0 +1,6 @@
+Server: fixture
+Upgrade: websocket
+Connection: Upgrade
+Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
+Sec-WebSocket-Protocol: chat.v2
+Sec-WebSocket-Extensions: permessage-deflate; client_max_window_bits=15

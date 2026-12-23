@@ -4,7 +4,7 @@
  * runner (block_graph.js). */
 
 /* Sources view mode for one captured WASM artifact. */
-function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, findQuery = null, onFind = null, onClosed = null, onOpened = null}) {
+function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, choice = createWasmFunctionChoice(() => null), findQuery = null, onFind = null, onClosed = null, onOpened = null}) {
   const runner = createBlockGraphRunner();
   const view = createBlockGraphView(host, {
     runner, onFind,
@@ -21,7 +21,7 @@ function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, fi
     onSelect: () => {},
     retry: () => loadFunction(functionIndex, true),
     titleOf: graph => names.get(graph.functionIndex) ?? `func ${graph.functionIndex}`,
-    statsPrefix: graph => names.has(graph.functionIndex) ? `func ${graph.functionIndex}` : ''
+    statsPrefix: graph => [names.has(graph.functionIndex) ? `func ${graph.functionIndex}` : '', chosen?.index === graph.functionIndex ? chosen.why : ''].filter(Boolean).join(' · ')
   });
   host.hidden = true;
   let source = null, isOpen = false, functions = null, names = new Map(), functionIndex = null, generation = 0, abort = null, indexStatus = 'idle', screenVisible = true;
@@ -29,6 +29,8 @@ function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, fi
   let requested = null;
   /* The same function until it is drawn; its first bytes then show in the linear pane. */
   let opened = null;
+  /* The function nobody named, and why it is the one drawn; another one drops it. */
+  let chosen = null;
   const key = () => `${source?.artifact_id}:${source?.sha256}`;
   const cache = new Map(); let cacheBytes = 0;
   const layoutBytes = layout => (layout ? layout.x.byteLength * 4 + layout.points.byteLength + layout.pointStart.byteLength + layout.box.byteLength : 0);
@@ -44,7 +46,7 @@ function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, fi
     cache.set(cacheKey, {result, bytes}); cacheBytes += bytes;
     while (cacheBytes > BLOCK_GRAPH_CACHE_BYTES) { const first = cache.keys().next().value; cacheBytes -= cache.get(first).bytes; cache.delete(first); }
   };
-  const release = () => { cache.clear(); cacheBytes = 0; functions = null; names = new Map(); functionIndex = null; opened = null; abort?.abort(); abort = null; runner.cancel(); generation += 1; };
+  const release = () => { cache.clear(); cacheBytes = 0; functions = null; names = new Map(); functionIndex = null; opened = null; chosen = null; abort?.abort(); abort = null; runner.cancel(); generation += 1; };
   const isWasmSource = candidate => candidate?.kind === 'wasm' && candidate?.source_type === 'artifact';
   function displayName(index) { const name = names.get(index); return name ? `${name} (func ${index})` : `func ${index}`; }
   // Researcher names (wasm_function_names.js), keyed by module SHA-256 and
@@ -237,10 +239,10 @@ function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, fi
       functions = index;
       indexStatus = 'ready'; renderTools();
       if (!functions.index.length) { view.setState('empty', index.omissions[0] || 'This module declares no function bodies.'); return; }
-      const largest = functions.index.reduce((best, candidate) => (index.size.get(candidate) > index.size.get(best) ? candidate : best), functions.index[0]);
-      const wanted = requested !== null && functions.index.includes(requested) ? requested : largest;
+      const asked = requested !== null && functions.index.includes(requested) ? requested : null;
       requested = null;
-      loadFunction(wanted);
+      chosen = asked === null ? choice.open(source, functions) : null;
+      loadFunction(asked ?? chosen.index);
     } catch (error) {
       if (current() && error.name !== 'AbortError') {
         indexStatus = 'error';
@@ -254,6 +256,7 @@ function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, fi
     if (index === null) { loadIndex(); return; }
     if (retry && indexStatus !== 'ready') { loadIndex(); return; }
     if (opened !== index) opened = null;
+    if (chosen?.index !== index) chosen = null;
     functionIndex = index; drawn = null; renderTools(); showAnalystName();
     // A cached function also replaces a read still in flight.
     const current = claim(), cacheKey = `${key()}:${index}`;
@@ -274,6 +277,8 @@ function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, fi
   function applyResult(result) {
     drawn = result.graph; remarks()?.watch(source.sha256);
     view.setResult(result); renderTools(); showAnalystName();
+    choice.shown(source, functionIndex, 'Graph');
+    if (chosen?.byte != null) view.showOffset?.(chosen.byte);
     if (opened !== functionIndex) return;
     opened = null;
     if (Number.isSafeInteger(result.graph.byteOffset)) onOpened?.(source, result.graph.byteOffset);
@@ -313,9 +318,7 @@ function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, fi
     isOpen: () => isOpen,
     focus: () => view.focus(),
     /** Find in the drawn function's rows (see the view's search); its status line. */
-    find: (query, direction = 0) => (isOpen ? view.search(query, direction) : ''),
-    /** The function the graph last showed, for a view that follows it. */
-    functionIndex: () => functionIndex
+    find: (query, direction = 0) => (isOpen ? view.search(query, direction) : '')
   };
 }
 

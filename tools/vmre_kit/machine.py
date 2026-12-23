@@ -14,6 +14,7 @@ import time
 from . import jssamples
 from .mcp import Refused
 from .session import Session
+from .wasmbytes import Unread
 
 RUN_GAP_NS = 1_000_000_000      # samples further apart than this belong to different runs
 
@@ -31,6 +32,7 @@ class Site:
     source: str                   # recording or samples
     whole: bool                   # every execution is counted
     entries: int | None = None    # of the jump table, when a sample says
+    could: int = 0                # of samples: how many handlers it can choose, as far as the evidence shows
     stream: dict | None = None    # what get_recording_dispatchers needs to give the sequence
     selectors: list | None = None    # (time, value): a br_table's raw selector, or a call_indirect's callee
     indirect: bool = False        # chooses a function through a table
@@ -188,11 +190,25 @@ def _sampled(session: Session, modules: dict[str, dict]) -> list[Site]:
         whole[indirect] = summary is not None and not any(gap["reason"].startswith(kind) for gap in gaps)
         if not whole[indirect] and any(key[3] is indirect for key in seen):
             session.miss("some interpreter steps", "sampling left records out; use complete_recording or wasm_every_record")
-    return [Site(sha, modules[sha]["artifact_id"], function, offset, len(steps), len({value for _, value in steps}),
-                 "samples", whole[indirect], sizes.get((sha, function, offset, indirect)), selectors=steps,
-                 indirect=indirect, slots=dict(slots[sha, function, offset, indirect]) if indirect else None,
-                 table=tables.get((sha, function, offset, indirect)))
-            for (sha, function, offset, indirect), steps in seen.items()]
+    found = []
+    for (sha, function, offset, indirect), steps in seen.items():
+        key, artifact, chosen = (sha, function, offset, indirect), modules[sha]["artifact_id"], {value for _, value in steps}
+        ran, could = (len(chosen), len(chosen)) if indirect else _arms(session, artifact, offset, chosen, sizes[key])
+        found.append(Site(sha, artifact, function, offset, len(steps), ran, "samples", whole[indirect], sizes.get(key), could,
+                          selectors=steps, indirect=indirect, slots=dict(slots[key]) if indirect else None, table=tables.get(key)))
+    return found
+
+
+def _arms(session: Session, artifact: str, offset: int, chosen: set, size: int) -> tuple[int, int]:
+    """How many arms of a `br_table` were chosen and how many it has. Many numbers may lead to one arm: a reader of text
+    chooses by the character and does the same for most of them. Below content access the numbers stand for the arms."""
+    if not session.shows_content:
+        return len(chosen), size
+    try:
+        leads = session.module(artifact).branches(offset)
+    except Unread:
+        return len(chosen), size    # `handlers` reads them again, and says so
+    return len({leads[min(number, len(leads) - 1)] for number in chosen}), len(set(leads))
 
 
 def sites(session: Session) -> list[Site]:
@@ -202,9 +218,7 @@ def sites(session: Session) -> list[Site]:
     known = {site.key for site in found} | {(site.sha256, site.position) for site in found if site.kind == "js"}
     sampled = [site for site in _sampled(session, modules) + _sampled_scripts(session)
                if site.key not in known and (site.sha256, site.position) not in known]
-    # A table's size stands for how many handlers there could be. An indirect call or a script has no such number.
-    sampled.sort(key=lambda site: -site.executions * site.handlers
-                 * min(site.handlers if site.indirect or site.kind == "js" else site.entries or 0, 256))
+    sampled.sort(key=lambda site: -site.executions * site.handlers * min(site.could or site.handlers, 256))
     return found + sampled
 
 
@@ -255,15 +269,16 @@ def program_slots(found: Fetch) -> tuple[int, int] | None:
     return None
 
 
-def choices(session: Session, site: Site, limit: int) -> tuple[list[tuple[str, int]], bool]:
-    """A recording's handlers in order, each with the depth of the stack, and whether that is all of them."""
+def choices(session: Session, site: Site, limit: int) -> tuple[list[tuple[str, int, int]], bool]:
+    """A recording's handlers in order, each with the depth of the stack and its step, and whether that is all of them."""
     out, cursor = [], {}
     while len(out) < limit:
         page = session.read("the handler order", "get_recording_dispatchers", **site.stream, **cursor,
                             limit=str(min(1000, limit - len(out))), budget_ms="10000")
         if page is None:
             return out, False
-        out += [(choice["handler"] or "unrecorded", choice.get("depth", 0)) for choice in page["sequence"]["choices"]]
+        out += [(choice["handler"] or "unrecorded", choice.get("depth", 0), choice["step"])
+                for choice in page["sequence"]["choices"]]
         if page["sequence"]["exhausted"]:
             return out, page["sequence"]["index_complete"]
         if page["sequence"]["next_cursor"] is None:
@@ -296,3 +311,29 @@ def summary(session: Session, stream: str, what: str, **function: str) -> dict:
     """What a recording says of one function: how often it ran, what it called, and which way its branches went."""
     page = session.read(what, "get_recording_functions", stream=stream, **function)
     return (page or {}).get("summary") or {}
+
+
+def call_order(session: Session, stream: str, step: int, handler: str, wanted: dict) -> list | None:
+    """In which order the function that a step calls makes these calls itself: `wanted` says how often it calls each.
+    None when the recording could not be read or its calls are not these."""
+    out: list = []
+    inside, at = None, {"from_step": str(step)}
+    while True:
+        page = session.read(f"in which order {handler} reads its operands", "get_recording_steps", stream=stream, detail="call",
+                            limit="1000", **at)
+        if page is None:
+            return None
+        for item in page["items"]:
+            callee = f"js:{(item.get('callee') or {}).get('id')}"
+            if inside is None:
+                inside = item["depth"] if item["kind"] == "call" and callee == handler else None
+            elif item["depth"] < inside:
+                return None         # it ended before it made them all
+            elif item["kind"] == "call" and item["depth"] == inside + 1 and callee in wanted:
+                out.append(callee)
+                if len(out) == sum(wanted.values()):
+                    return out if Counter(out) == Counter(wanted) else None
+        following = page["next"]
+        if following is None or page["at_end"]:
+            return None
+        at = {"from_step": str(following["step"]), "skip": str(following["skip"])}

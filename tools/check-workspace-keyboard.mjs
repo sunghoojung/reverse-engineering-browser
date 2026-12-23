@@ -75,8 +75,11 @@ const shortcut = digit => press(String(digit), {code: `Digit${digit}`, metaKey: 
   run("setToolsTab('decoder')");
   const list = find('#vm-list'), row = document.createElement('button');
   row.className = 'vm-row'; row.id = 'finding'; row.setAttribute('tabindex', '0'); list.append(row);
+  const weak = document.createElement('button'); weak.className = 'vm-weak-toggle'; list.append(weak);
   shortcut(3); assert.equal(at(), 'finding', 'VM with findings starts on the selected one');
-  row.remove();
+  row.remove(); find('.primary-nav [data-screen="traffic"]').focus();
+  shortcut(3); assert.equal(at(), 'vm-weak-toggle', 'and with only weak ones folded, on what shows them');
+  weak.remove();
   run("showScreen('evidence')"); settle(); assert.equal(at(), 'evidence-search');
   assert.equal(document.querySelectorAll('.back-button').length, 0, 'the history bar is the one way back');
   // Return to Traffic in the VM menu needs no arrow either.

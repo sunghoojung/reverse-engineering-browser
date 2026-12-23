@@ -307,10 +307,9 @@
       .syntax-bracket-3 { color: var(--syntax-bracket-4); }
       .syntax-bracket-4 { color: var(--syntax-bracket-5); }
       .syntax-bracket-5 { color: var(--syntax-bracket-6); }
-      /* Comments (3.0:1) and keywords (4.3:1) are dim on Moon; Increase Contrast brightens them. */
+      /* Increase Contrast lifts the two dimmest kinds a step further. */
       @media (prefers-contrast: more) {
-        :root { --syntax-comment: #908caa; --syntax-keyword: #4fa0c1; }
-        :root[data-theme="light"] { --syntax-comment: #6e6a86; }
+        :root, :root[data-theme="light"] { --syntax-comment: var(--muted); --syntax-punctuation: var(--code-text); }
       }
       .source-line.search-match { background: color-mix(in srgb, var(--amber) 13%, transparent); }
       ::highlight(source-search-match) { background-color: var(--amber); color: var(--bg); }

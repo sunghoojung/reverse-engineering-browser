@@ -6,14 +6,15 @@ the number up in a table of the module's data first. This reads both from the co
 
 from __future__ import annotations
 
-from collections import defaultdict
 from dataclasses import dataclass
 import re
 
 from .session import Row, Session
+from .wasmbytes import Module, Segment, Unread
 
 DEPTH = re.compile(r"^\s*(?:\[depth \d+\] )?")
-CASE = re.compile(r"(?:case ([\d, -]+)|default): (.*)")
+# A case with very many numbers is cut, so the numbers come from the br_table itself.
+CASE = re.compile(r"(?:case ([\d, -]+?)(?:, \.\.\. \(\+\d+ cases?\))?|default): (.*)")
 OPENED = re.compile(r"(\w+)(?: x\d+)? L(\d+)(?:\.\.L(\d+))?\b")
 JUMPS = re.compile(r"\bL(\d+)\b")
 LEAVES = ("br L", "return", "unreachable", "throw", "rethrow")
@@ -74,9 +75,9 @@ def _plain(row: Row) -> str:
     return DEPTH.sub("", row.text)
 
 
-def called(text: str) -> list[int]:
-    """The functions some readable code calls, each once."""
-    return list(dict.fromkeys(int(index) for index in re.findall(r"\bf(\d+)\(", text)))
+def called(rows: list[Row]) -> list[int]:
+    """The functions some rows call, each once."""
+    return list(dict.fromkeys(function for row in rows for function in row.calls))
 
 
 class _Labels:
@@ -107,7 +108,7 @@ class _Labels:
 
 
 def _piece(rows: list[Row], labels: _Labels, start: int, label: int | None) -> Piece:
-    lines, nested, onward, at = [], 0, [], start
+    lines, inside, nested, onward, at = [], [], 0, [], start
     while at < len(rows):
         row, text = rows[at], _plain(rows[at])
         if row.kind in ("close", "middle") and not nested:
@@ -117,29 +118,33 @@ def _piece(rows: list[Row], labels: _Labels, start: int, label: int | None) -> P
             break
         nested -= row.kind == "close"
         lines.append("  " * (nested - (row.kind == "middle")) + text)
+        inside.append(row)
         nested += row.kind == "open"
         at += 1
         if not nested and text.startswith(LEAVES):
             break
     code = "\n".join(lines)
-    return Piece(label, rows[start - 1].end, rows[at - 1].end if at > start else rows[start - 1].end, code, called(code),
+    return Piece(label, rows[start - 1].end, rows[at - 1].end if at > start else rows[start - 1].end, code, called(inside),
                  list(dict.fromkeys([*map(int, JUMPS.findall(code)), *onward])))
 
 
-def switch(rows: list[Row], offset: int) -> Switch | None:
-    """The `br_table` at a module offset, with the code of every arm."""
+def switch(rows: list[Row], offset: int, module: Module) -> Switch | None:
+    """The `br_table` at a module offset, with the code of every arm. Raises `Unread` when its bytes cannot be read."""
     first = next((at for at, row in enumerate(rows) if row.kind == "case" and row.first == offset), None)
     if not first:
         return None
-    labels, by_target, order = _Labels(rows), defaultdict(list), []
+    labels, by_target, order, depths = _Labels(rows), {}, [], module.branches(offset)
     at = first
     while rows[at].kind == "case":
         match = CASE.fullmatch(_plain(rows[at]).strip())
         if not match:
             return None
+        # Slots that branch equally deep share a target.
+        depth = depths[numbers(match[1])[0]] if match[1] else depths[-1]
         if match[2] not in by_target:
             order.append(match[2])
-        by_target[match[2]] += numbers(match[1]) if match[1] else [DEFAULT]
+            by_target[match[2]] = [slot for slot, one in enumerate(depths[:-1]) if one == depth]
+        by_target[match[2]] += [] if match[1] else [DEFAULT]
         at += 1
     arms = []
     for target in order:
@@ -178,44 +183,34 @@ class Memory:
     """What a module's own data puts in memory before anything runs. The rest of a new memory is zero."""
 
     def __init__(self, session: Session, artifact: str):
-        self.session, self.artifact = session, artifact
-        self.parts: list[tuple] | None = None       # (address, size, file offset)
-        self.read: dict[int, bytes] = {}
-        self.known = True                           # every segment's place and bytes could be read
+        self.module = session.module(artifact)
+        self.parts: list[Segment] | None = None
+        self.unknown = ""       # why not everything that the module puts in memory is known
 
-    def _segments(self) -> list[tuple]:
+    def _segments(self) -> list[Segment]:
         if self.parts is None:
-            self.parts = []
-            rows = self.session.inspect(self.artifact, "data")
-            self.known = rows is not None
-            for row in rows or []:
-                if row["kind"] != "data":
-                    continue
-                match = re.search(r"data: \[65, ([\d, ]+), 11\].*? - (\d+) bytes", str(row.get("text")))
-                if not match:
-                    self.known = False      # passive, or placed by a global
-                    continue
-                address = 0
-                for at, byte in enumerate(map(int, match[1].split(","))):
-                    address |= (byte & 127) << 7 * at
-                self.parts.append((address & 0xFFFFFFFF, int(match[2]), row["byte_end"] - int(match[2])))
+            try:
+                every = self.module.data()
+            except Unread as error:
+                every, self.unknown = [], str(error)
+            self.parts = [part for part in every if part.address is not None]
+            if len(self.parts) < len(every):
+                self.unknown = "the page decides where some of the module's data goes"
         return self.parts
 
     def holds(self, address: int) -> bool:
-        return any(start <= address < start + size for start, size, _ in self._segments())
+        return any(part.address <= address < part.address + part.size for part in self._segments())
 
     def load(self, address: int, width: int) -> int:
         out = bytearray(width)
         for start, size, place in self._segments():
-            if start < address + width and address < start + size:
-                if place not in self.read:
-                    text = self.session.content("the module's data", self.artifact, "hex", place + size, size, place)
-                    self.read[place] = bytes.fromhex(text or "")
-                if len(self.read[place]) < size:
-                    self.known = False
-                    raise Unknown
-                for at in range(max(start, address), min(start + size, address + width)):
-                    out[at - address] = self.read[place][at - start]
+            first, end = max(start, address), min(start + size, address + width)
+            if first < end:
+                try:
+                    out[first - address:end - address] = self.module.read(place + first - start, place + end - start)
+                except Unread as error:
+                    self.unknown = str(error)
+                    raise Unknown from error
         return int.from_bytes(out, "little")
 
 
@@ -363,10 +358,11 @@ def chosen(rows: list[Row], offset: int) -> tuple:
         return ("name", tested)
 
 
-def opcode_field(rows: list[Row], offset: int, selected: set, memory: Memory) -> Field | None:
-    """Which bits of the program select the slot of the `br_table` or `call_indirect` at an offset, and how, or None
-    when the code does not say. `selected` are the slots that lead somewhere."""
+def opcode_field(rows: list[Row], offset: int, selected: set, memory: Memory) -> Field | str:
+    """Which bits of the program select the slot of the `br_table` or `call_indirect` at an offset, and how, or why
+    that is not known. `selected` are the slots that lead somewhere."""
     tree = chosen(rows, offset)
+    why = "how the program's number becomes the choice could not be followed in the code"
 
     def value(node: tuple, unit: tuple, given: int, looked_up: list) -> int:
         if node is unit:
@@ -390,9 +386,13 @@ def opcode_field(rows: list[Row], offset: int, selected: set, memory: Memory) ->
             slots = {number: value(tree, load, number << shift, looked_up) for number in range(min(mask + 1, WIDE))}
             tables = [value(node[2], load, number << shift, looked_up) + node[3] for node in looked_up for number in slots]
         except Unknown:
+            why = f"the module's data could not be read: {memory.unknown}" if memory.unknown else why
             continue
-        if tables and not (memory.known and any(map(memory.holds, tables))):
-            return None     # the module's data does not hold the table, so the page made it
+        if tables and not any(map(memory.holds, tables)):
+            return (f"the program's number goes through a table at {min(tables)}, which the module's own data does not "
+                    + (f"show: {memory.unknown}" if memory.unknown else "hold, so the page makes it as it runs"))
+        if tables and memory.unknown:
+            return f"the program's number goes through a table in the module's data, and not all of that is known: {memory.unknown}"
         names = set()
         for node in reversed(above):
             if node[0] != "set":
@@ -400,7 +400,7 @@ def opcode_field(rows: list[Row], offset: int, selected: set, memory: Memory) ->
             names.add(node[1])
         return Field(load[1], shift, mask, {number: slot if slot in selected else DEFAULT for number, slot in slots.items()},
                      names, bool(looked_up))
-    return None
+    return why
 
 
 def operands(text: str, names: set) -> list[tuple[int, int, int]]:

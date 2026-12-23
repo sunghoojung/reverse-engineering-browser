@@ -33,6 +33,22 @@ assert.match(pack, /rm -f "\$\{macos_path\}\/OriginTraceDebuggerTransport"/);
 assert.match(pack, /OriginTraceNativeConsole/);
 console.log('PASS native-only launch: no CDP flags, retired options rejected, transport absent, native console preserved');
 
+// Every start of a disposable Brave tells AppKit not to ask about windows of an
+// earlier crash. That question takes all input of the application, and a crash
+// of any other session brings it up. AppKit reads the argument after the name as
+// a property list; Chromium opens a plain word like YES as a page of its own.
+{
+  const starts = {
+    'scripts/live-session/browser.sh': /^brave_arguments=\([^)]*? -ApplePersistenceIgnoreState "(.+?)" /m,
+    'scripts/run-native-console.sh': /^"\$\{brave_binary\}" [^&]*? -ApplePersistenceIgnoreState "(.+?)" /m,
+    'apps/origin-trace-backend/src/native_console.rs': /\.args\(\["-ApplePersistenceIgnoreState", "(.+?)"\]\)/,
+  };
+  for (const [file, start] of Object.entries(starts)) {
+    assert.equal((await read(file)).match(start)?.[1], '<true/>', `${file} keeps the macOS crash question away`);
+  }
+  console.log('PASS crash question: every disposable Brave start keeps the macOS dialog away');
+}
+
 // The entry checks every part it sources before it sources any, and finds
 // them beside its own physical path. A symlink run by a relative path from
 // another folder still reaches the launcher's validation; a copy without its

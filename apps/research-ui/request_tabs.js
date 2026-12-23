@@ -200,10 +200,10 @@
       const host = known(paged) ? paged : (group.domains ?? []).find(known) ?? null;
       const bare = page.replace(/^[a-z][a-z0-9+.-]*:\/\//i, '');
       const path = known(paged) && bare.includes('/') ? bare.slice(bare.indexOf('/')) : '';
-      const full = `${host ?? `Tab ${index + 1}`}${path}`;
+      const full = `${host ?? `Tab ${group.id}`}${path}`;
       const menu = `${group.title || (full.length > 90 ? `${full.slice(0, 89)}…` : full)} · tab ${group.id}`;
       if (group.title) return {fixed: group.title.length > 42 ? `${group.title.slice(0, 41)}…` : group.title, menu, full: group.title};
-      return {host: host ?? `Tab ${index + 1}`, short: shortName(path) || (path && `${host}${path}`), path, menu, full};
+      return {host: host ?? `Tab ${group.id}`, short: shortName(path) || (path && `${host}${path}`), path, menu, full};
     });
     const tally = key => named.reduce((counts, entry) => entry.fixed ? counts : counts.set(key(entry), (counts.get(key(entry)) ?? 0) + 1), new Map());
     const inHost = field => entry => `${entry.host}\n${entry[field]}`;

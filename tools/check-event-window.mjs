@@ -443,6 +443,7 @@ for (const [reason, label] of [['native_wasm_dispatch_module_unbound', 'Wasm br_
   ['native_wasm_execution_transport_unavailable', 'Wasm run results not kept: could not be sent'],
   ['native_wasm_dispatch_worker_unsupported', 'Wasm br_table steps not sampled: in a worker'],
   ['native_js_invocation_site_3_compiled_before_arming', 'Tracked calls not recorded: site 3 compiled too early'],
+  ['native_script_cookie_reads_unwritten', 'Cookie reads not counted: page still reading'],
   ['native_js_dispatch_new_reason', 'JavaScript dispatch steps not kept']]) {
   const words = api.namedGapReason({reason, count: 1n});
   assert.deepEqual([words.token, words.label], [reason, label]);

@@ -58,11 +58,13 @@ const ROLES: [(&str, Option<&str>, &str); 16] = [
 /// An option of a list box. The browser gives it no role of its own.
 pub(crate) const OPTION: &str = "option";
 
+const ESCAPE: u16 = 53;
+
 /// Named keys for `press`, with their macOS virtual key codes.
 pub const KEYS: [(&str, u16); 13] = [
     ("Enter", 36),
     ("Tab", 48),
-    ("Escape", 53),
+    ("Escape", ESCAPE),
     ("Backspace", 51),
     ("Space", 49),
     ("ArrowLeft", 123),
@@ -397,7 +399,8 @@ fn dialog_open(kind: crate::browser_page::DialogKind) -> Error {
 }
 
 /// The browser's own box on its window, a macOS sheet, takes every click and
-/// key: one sent to the page behind it would vanish without a sign.
+/// key: one sent to the page behind it would vanish without a sign. The menu
+/// commands that act on the page are disabled.
 fn sheet_open(title: &str) -> Error {
     let named = if title.is_empty() {
         String::new()
@@ -405,9 +408,47 @@ fn sheet_open(title: &str) -> Error {
         format!(" ({title})")
     };
     Error::conflict(format!(
-        "The browser has a box of its own open on this window{named}, which takes every click and key until it closes, so nothing was sent. A download opens one to ask where to save its file. browser_action press Escape cancels it, and the download with it; otherwise ask the researcher to answer it."
+        "The browser has a box of its own open on this window{named}, which takes every click and key, and Back, Forward and Reload, until it closes, so nothing was sent. A download opens one to ask where to save its file. browser_action press Escape cancels it, and the download with it; otherwise ask the researcher to answer it."
     ))
     .with_code(Code::DialogOpen)
+}
+
+/// A macOS alert over the whole browser. Without this, a click, a key and a
+/// menu command are all sent, answered as done, and dropped.
+fn alert_open(title: &str) -> Error {
+    let named = if title.is_empty() {
+        String::new()
+    } else {
+        format!(" ({title})")
+    };
+    Error::conflict(format!(
+        "macOS shows an alert of the browser's own over every window{named}, which takes every click, key and menu command until it closes, so nothing was sent. get_browser_snapshot shows it under dialog. browser_action press Escape closes some alerts; otherwise ask the researcher to answer it."
+    ))
+    .with_code(Code::DialogOpen)
+}
+
+/// Why `dialog` keeps `input`, or a command of the browser's menu when that is
+/// `None`, from the page, or `None` when it gets through. `on_window` says the
+/// dialog lies on the window the work is for.
+pub(crate) fn held_by<N>(
+    dialog: &crate::browser_page::Dialog<N>,
+    input: Option<&Input>,
+    on_window: bool,
+) -> Option<Error> {
+    if dialog.kind.is_from_page() {
+        return Some(dialog_open(dialog.kind));
+    }
+    // Escape closes a dialog, so it is always worth sending.
+    if matches!(input, Some(Input::Press(_, ESCAPE))) {
+        return None;
+    }
+    if dialog.holds_browser {
+        return Some(alert_open(&dialog.title));
+    }
+    // The wheel still scrolls the page behind a sheet. Back, Forward and Reload
+    // are disabled in the menu while it is open.
+    let through = matches!(input, Some(Input::Scroll { .. }));
+    (dialog.holds_window && on_window && !through).then(|| sheet_open(&dialog.title))
 }
 
 fn lost(message: impl Into<String>) -> Error {

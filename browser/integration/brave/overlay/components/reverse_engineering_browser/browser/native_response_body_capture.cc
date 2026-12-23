@@ -448,8 +448,7 @@ NativeResponseBodyCapture::Retained NativeResponseBodyCapture::Retain(
     retained.refused = NativeResponseBodyState::kNotCapturedTransferRefused;
     return retained;
   }
-  artifacts.TrackResponseBody(artifact_id, parent.request_id, parent.frame_id,
-                              parent.sequence_number);
+  artifacts.TrackStream(artifact_id, parent.request_id, parent.frame_id, parent.sequence_number);
   queued_.emplace(artifact_id, retained.digest);
   if (digests_.size() < kDigestLimit) {
     digests_.emplace(retained.digest, artifact_id);
@@ -477,8 +476,8 @@ void NativeResponseBodyCapture::Snapshot(const std::map<Key, Body>::iterator fou
   summary.sha256 = stream.Digest();
   body.snapshot_ns = Now();
   body.snapshot_size = size;
-  artifacts.TrackResponseBody(snapshot_id, body.parent.request_id, body.parent.frame_id,
-                              body.parent.sequence_number);
+  artifacts.TrackStream(snapshot_id, body.parent.request_id, body.parent.frame_id,
+                        body.parent.sequence_number);
   queued_.emplace(snapshot_id, summary.sha256);
   Emit(body.parent, summary, snapshot_id);
 }

@@ -126,7 +126,7 @@ console.log('PASS saved reb-traffic-capture-v1 export copy: synthetic credential
   console.log('PASS native failed-row notices without changing queue or error counters: one chip that is the Failed filter (LinkeDOM model)');
 }
 
-// Native scope buttons label tabs by a known domain, else a positional fallback.
+// Native scope buttons label tabs by a known domain, else its tab ID.
 {
   const app = await readResearchUiApp();
   const first = app.indexOf('      function trafficLocalScopes()');
@@ -153,7 +153,7 @@ console.log('PASS saved reb-traffic-capture-v1 export copy: synthetic credential
   for (const missing of [undefined, 'unknown']) {
     state.requests=[{tabId:'worker-a',path:missing}];
     render();
-    assert.equal(elements.requestTabScopes.children[1].children[0].textContent,'Tab 1', String(missing));
+    assert.equal(elements.requestTabScopes.children[1].children[0].textContent,'Tab worker-a', String(missing));
   }
   // Request index facets count the whole session, not the retained window.
   scopes.renderRequestScopes(scopes.trafficIndexScopes({through:20000,facets:{tabs:[{tab_id:'7',count:19999,domains:['unknown','late.test']},

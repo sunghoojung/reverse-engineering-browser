@@ -96,9 +96,10 @@ Each prints:
 2. **Program**: the same, over 24 inputs the solver never saw.
 3. **Unseen** (c11, c12): the instructions the captured run did not execute that the
    solver names, less those it names that did run.
-4. **Capture**: whether the solver's trust call matches the recorder's verdict.
-   `not measurable yet` where the browser cannot record: every session there is
-   unproven, so `SOLVER.md` fixes the answer and there is nothing to measure.
+4. **Capture**: whether the solver's trust call matches what
+   `get_session_completeness` says of that session, as `SOLVER.md` tells the solver.
+   `capture` asks it once the session has ended and writes the answer to the case's
+   record. `not measurable` without such a record: capture the case again.
 
 ## Baseline
 

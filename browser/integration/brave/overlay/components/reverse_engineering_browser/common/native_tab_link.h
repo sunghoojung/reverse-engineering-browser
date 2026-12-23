@@ -40,6 +40,8 @@ enum class NativeLoaderKind : std::uint8_t {
   // No factory of the proxy: the network service sends it on its own before
   // the request its record's parent names.
   kCorsPreflight = 11,
+  // protocol/native-websocket-v1.md
+  kWebSocket = 12,
   kDocument = 16,
   kDedicatedWorker = 17,
   kSharedWorker = 18,

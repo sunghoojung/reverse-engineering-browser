@@ -50,7 +50,8 @@ extension OriginTraceRenderedUITests {
         (() => { for (const host of document.querySelectorAll('#screen-backend .backend-map-host-list .backend-map-item')) {
             host.click();
             const row = [...document.querySelectorAll('#screen-backend .backend-map-host-detail .backend-map-evidence')].at(-1);
-            if (row) { row.click(); return row.textContent; } }
+            if (row) { row.scrollIntoView({block: 'nearest'}); const lines = row.getClientRects().length && Math.round(row.clientHeight / parseFloat(getComputedStyle(row).lineHeight));
+              row.click(); return lines > 1 ? `${row.textContent} takes ${lines} lines` : row.dataset.rowId; } }
           return ''; })()
         """) as? String ?? ""
       XCTAssertNotEqual(cited, "", "\(size.name): no route of a host cites a Traffic row")
@@ -58,8 +59,8 @@ extension OriginTraceRenderedUITests {
         document.activeElement?.matches('#screen-traffic .request-row[aria-selected="true"]') === true
         """, "\(size.name): the citation \(cited) did not put the keyboard on its Traffic row")
       let row = try await ui.value("document.activeElement.dataset.requestId") as? String ?? ""
-      // A route's citation leaves the session number to its tooltip.
-      XCTAssertTrue(cited.hasPrefix("row ") && row.hasSuffix(String(cited.dropFirst(4))), "\(size.name): the citation \(cited) opened another row, \(row)")
+      // A route's citation is one line, however long its row's identity is.
+      XCTAssertEqual(cited, row, "\(size.name): the citation opened another row or wraps")
       try await assertFullyVisible(ui, "#screen-traffic .request-row[aria-selected=\"true\"]", "\(size.name) cited Traffic row")
       try await ui.screenshot("backend-citation-\(size.name)")
     }

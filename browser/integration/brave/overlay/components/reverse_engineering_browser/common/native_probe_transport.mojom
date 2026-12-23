@@ -235,9 +235,8 @@ struct NativeServiceWorkerAnswer {
 // queue. Mojo carries lifecycle changes and one coalesced wake-up per batch.
 interface NativeProbeHost {
   EventsAvailable();
-  // Answered when this configuration's stream ends. A renderer with the VM
-  // category, whose records are what can leave a count held, asks once per
-  // configuration, from its IO thread, so the answer reaches it while a page
+  // Answered when this configuration's stream ends. Every renderer asks once
+  // per configuration, from its IO thread, so the answer reaches it while a page
   // keeps its main thread busy. `write_counts` is true when the capture is
   // stopped by hand and the queue is still open: the renderer then ends its
   // counted sampling, writes what it holds into the queue and calls

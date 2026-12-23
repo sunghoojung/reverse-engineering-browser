@@ -70,6 +70,7 @@ stored v1 or v2 meaning. [SAFETY.md](../SAFETY.md) governs capture and export.
 | Chromium patch 0058 | `observe-early-hints-preload-headers` | Headers and cookies |
 | `script_cookie` version 3, flag bit 4 | a `document.cookie` read named per cookie | Headers and cookies |
 | `response_headers` source 2 | `network`: what `OnRawResponse` reported, with `Set-Cookie` | Headers and cookies |
+| Event type 55 to 58, loader kind 12, artifact kind 15, capture origin 21, exclusion class 73 and 74, Chromium patch 0077 and 0078, Brave patch 0030 | WebSocket connections and their messages | [Native WebSocket records](native-websocket-v1.md) |
 
 Traffic detail tabs, in order: General, Headers, Payload, Preview, Response,
 Cookies, Initiator, Timing, Signals, Evidence.
@@ -181,7 +182,11 @@ renderer did not record past its budget, which would have been tab rows, and
 class 71 `non_ordinary_page_reuse` those in a page that is not ordinary, which
 no tab owns; both always have its `initiator_process_id`. Class 72
 `cors_preflight` counts the [preflights](#preflights-that-are-counted) no
-recorded request names, browser-wide. Consumers keep 68
+recorded request names, browser-wide. Classes 73
+`web_transport` and 74 `web_rtc_connection` count the connections of those kinds
+that were opened, whose traffic no record holds
+([WebSocket records](native-websocket-v1.md#what-a-session-says-it-left-out));
+both have `initiator_process_id` 0. Consumers keep 68
 and 69 valid. The count is cumulative within the session for
 one `(initiator_process_id, class)`, so a later record supersedes an earlier
 one and a lost record loses nothing that a later one reports. Consumers take
@@ -501,7 +506,7 @@ new `WebContents`.
 #### Loader kind
 
 Byte 141 of the envelope, formerly reserved, is the request's loader kind. It
-is nonzero only on network `request_started` (browser, 1 to 11) and
+is nonzero only on network `request_started` (browser, 1 to 12) and
 `request_initiated` and `memory_cache_reuse` (renderer, 16 to 22). JSON carries
 it as `loader_kind`, written only when nonzero.
 
@@ -518,6 +523,7 @@ it as `loader_kind`, written only when nonzero.
 | 9 | `devtools` | |
 | 10 | `early_hints` | |
 | 11 | `cors_preflight` | A [CORS preflight](#cors-preflights), which no factory of the proxy sees |
+| 12 | `websocket` | A WebSocket, in any context: [WebSocket records](native-websocket-v1.md). The renderer's start names the frame or worker |
 | 16 | `document` | Renderer: the fetch's own `FetchContext` is a document; `frame_id` is its frame |
 | 17 | `dedicated_worker` | Renderer: `frame_id` is the fold of the `DedicatedWorkerToken` |
 | 18 | `shared_worker` | `frame_id` is the fold of the `SharedWorkerToken` |
@@ -1151,8 +1157,10 @@ page's (request index field `shields`):
 - A stand-in Shields answered with in the server's place has a
   `response_started` payload `synthetic_shields; mime`.
 
-A redirect or a removed query parameter, a blocked WebSocket and the
-blocked-domain page are not named.
+A WebSocket Shields refused ends the same way
+([WebSocket records](native-websocket-v1.md#the-records-of-one-connection)).
+A redirect or a removed query parameter and the blocked-domain page are not
+named.
 
 ## Requests blocked before the network
 
@@ -2147,7 +2155,12 @@ Reads are frequent, so each renderer aggregates them per frame, thread, API,
 script frame, name and read record in a 4,096-key table per configuration:
 one script position reading a jar of 100 cookies uses 101 keys. A key records
 its 1st, 2nd, 4th, 8th and later power-of-two reads, each with the reads since
-the previous record, and its remainder when the configuration ends. A read
+the previous record, and its remainder when the configuration ends. The
+remainders are among [the last counts](native-stream-end-v1.md#the-last-counts):
+they are written while the ring is still open, at a stop by hand and before the
+time limit, and name the thread of the key's latest read. The reads of a page
+thread that has the table until the very end stay unwritten, and one `gap` of
+the `network` category says so, `native_script_cookie_reads_unwritten`. A read
 that had unrecorded names is recorded at once and alone: its read record has
 count 1 and that read's count of them, and earlier reads still waiting for a
 power of two keep waiting. So a name no record counts never waits in the
@@ -2177,8 +2190,10 @@ string while content capture is on.
   walks its stack instead, inside the request stack bounds.
 - A `document.cookie` read: one pass over the returned string, at most 360
   table lookups and at most 361 records (its first read). The configuration
-  end records at most 4,096 remainders into the renderer's 8,192-record ring;
-  a full ring counts them as drops, as for any record.
+  end records at most 4,096 remainders into the renderer's 8,192-record ring, 64
+  at a time so that a page thread that wants to read a cookie waits for no more.
+  A full ring counts a refused remainder as a drop, as for any record; it stays
+  in the table and is tried again.
 
 #### Cookie agent access and UI
 

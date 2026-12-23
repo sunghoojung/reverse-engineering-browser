@@ -1,0 +1,2 @@
+Origin: https://fixture.test
+Sec-WebSocket-Protocol: chat.v2, chat.v1

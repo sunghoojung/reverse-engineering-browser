@@ -23,6 +23,8 @@ enum class LoaderKind : std::uint8_t {
   kDevTools = 9,
   kEarlyHints = 10,
   kCorsPreflight = 11,
+  // protocol/native-websocket-v1.md
+  kWebSocket = 12,
   kDocument = 16,
   kDedicatedWorker = 17,
   kSharedWorker = 18,
@@ -51,7 +53,7 @@ inline constexpr std::size_t kRequestExtensionLinkPayloadSize = 40;
 inline constexpr std::size_t kExtensionIdSize = 32;
 
 [[nodiscard]] constexpr bool IsBrowserLoaderKind(const std::uint8_t value) noexcept {
-  return value >= 1 && value <= 11;
+  return value >= 1 && value <= 12;
 }
 
 [[nodiscard]] constexpr bool IsRendererLoaderKind(const std::uint8_t value) noexcept {

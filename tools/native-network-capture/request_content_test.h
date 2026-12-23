@@ -474,15 +474,21 @@ void RequestContent() {
   }
   artifacts.admission = reb::NativeRequestContentAdmission::kQueued;
   artifacts.read_admission = reb::NativeRequestContentAdmission::kQueued;
-  // A body is kept whatever the scheme of its URL.
-  request.url = GURL("wss", "socket.test", "/stream");
+  // A WebSocket's opening request has no body, and its target is kept whole
+  // like any other.
+  request.url = GURL("wss", "socket.test", "/stream/" + key);
+  request.request_body = nullptr;
   events.clear();
   artifacts.read_calls.clear();
   start();
-  assert(AllValid() && artifacts.read_calls.size() == 1 &&
-         artifacts.read_calls[0].url == "wss://socket.test/stream" &&
+  assert(AllValid() &&
+         Body(Last(reb::NativeProbeType::kRequestBody)).state ==
+             static_cast<std::uint8_t>(State::kNoBody) &&
          Target(Last(reb::NativeProbeType::kRequestTarget)).scheme ==
-             static_cast<std::uint8_t>(reb::RequestScheme::kWss));
+             static_cast<std::uint8_t>(reb::RequestScheme::kWss) &&
+         retention() == reb::RequestTargetRetention::kRetained &&
+         artifacts.calls.back().url == "wss://socket.test");
+  request.request_body = BytesBody({Bytes("payload")});
   // A body to a URL longer than any artifact URL keeps its origin; its target,
   // at the request target bound, is whole.
   static_assert(reb::kNativeRequestTargetMaxBytes == reb::kNativeArtifactMaxUrlBytes);

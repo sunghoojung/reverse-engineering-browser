@@ -44,6 +44,9 @@ enum class ExclusionClass : std::uint8_t {
   kMemoryCacheReuse = 70,
   kNonOrdinaryPageReuse = 71,
   kCorsPreflight = 72,
+  // Connections protocol/native-websocket-v1.md counts and does not record.
+  kWebTransport = 73,
+  kWebRtcConnection = 74,
 };
 
 inline constexpr std::uint16_t kCaptureExclusionPayloadVersion = 1;
@@ -58,7 +61,7 @@ inline constexpr std::size_t kCaptureExclusionPayloadSize = 16;
 }
 
 [[nodiscard]] constexpr bool IsKnownExclusionClass(const std::uint8_t value) noexcept {
-  return IsBrowserInternalSchemeClass(value) || (value >= 64 && value <= 72);
+  return IsBrowserInternalSchemeClass(value) || (value >= 64 && value <= 74);
 }
 
 // The record types that may name the scheme of their request.
@@ -117,7 +120,9 @@ struct CaptureExclusionPayload final {
            value.exclusion_class != static_cast<std::uint8_t>(ExclusionClass::kDevToolsLoad) &&
            value.exclusion_class != static_cast<std::uint8_t>(ExclusionClass::kWebUiRequest) &&
            value.exclusion_class != static_cast<std::uint8_t>(ExclusionClass::kBrowserPrefetch) &&
-           value.exclusion_class != static_cast<std::uint8_t>(ExclusionClass::kCorsPreflight)) ||
+           value.exclusion_class != static_cast<std::uint8_t>(ExclusionClass::kCorsPreflight) &&
+           value.exclusion_class != static_cast<std::uint8_t>(ExclusionClass::kWebTransport) &&
+           value.exclusion_class != static_cast<std::uint8_t>(ExclusionClass::kWebRtcConnection)) ||
           h.initiator_process_id == 0) &&
          // Only a renderer counts the reuses it did not record.
          ((value.exclusion_class != static_cast<std::uint8_t>(ExclusionClass::kMemoryCacheReuse) &&

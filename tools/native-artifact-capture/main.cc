@@ -28,6 +28,8 @@
 #include "brave/components/reverse_engineering_browser/browser/native_network_capture_sink.h"
 #include "brave/components/reverse_engineering_browser/browser/native_probe_host.h"
 #include "brave/components/reverse_engineering_browser/browser/native_tab_resolver.h"
+#include "brave/components/reverse_engineering_browser/browser/native_websocket_capture.h"
+#include "brave/components/reverse_engineering_browser/browser/native_websocket_pump.h"
 #include "brave/components/reverse_engineering_browser/common/native_emit_admission.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_dispatch.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_invocation.h"
@@ -47,6 +49,7 @@
 #include "reb/network_response_body.hpp"
 #include "reb/wasm_dispatch.hpp"
 #include "reb/wasm_guest.hpp"
+#include "reb/websocket.hpp"
 
 static_assert(sizeof(reb::NativeArtifactStreamFrame) == sizeof(reb::ArtifactStreamFrame) &&
               reb::kNativeArtifactStreamMagic == reb::kArtifactStreamMagic &&
@@ -493,6 +496,10 @@ void Lifecycle(reb::ArtifactReceiver& receiver) {
 #include "guest_dependencies_test.h"
 #include "probe_host_test.h"
 #include "service_worker_answers_test.h"
+#include "websocket_test.h"
+
+#include "websocket_fixture.h"
+#include "websocket_pump_test.h"
 }  // namespace
 
 void NativeWasmExecutionOutcomes(reb::ArtifactReceiver& receiver) {
@@ -619,6 +626,11 @@ void NativeWasmExecutionOutcomes(reb::ArtifactReceiver& receiver) {
 
 int main(int argc, char** argv) {
   try {
+    // A process of its own, so nothing before it moves an ID or a number.
+    if (argc == 4 && std::string_view(argv[1]) == "--websocket-fixture") {
+      WriteWebSocketFixture(argv[2], std::string_view(argv[3]) == "content");
+      return 0;
+    }
     Check(argc == 3, "Usage: native-artifact-capture OUTPUT AUTHORED_SOURCE");
     const std::filesystem::path output(argv[1]);
     std::filesystem::create_directories(output);
@@ -664,6 +676,8 @@ int main(int argc, char** argv) {
     NativeProbeHostRecordingRings();
     RequestBodyPolicy(output);
     ResponseBodyLimits(receiver, output);
+    WebSockets(output);
+    WebSocketPump();
     event_wire.flush();
     artifact_wire.flush();
     ack_wire.flush();

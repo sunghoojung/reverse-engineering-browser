@@ -14,11 +14,12 @@ from pathlib import Path
 from . import corpus, node, words
 
 CAPTURE = ("trustworthy", "not_trustworthy")
+WHOLE = ("complete", "complete_with_named_exclusions")      # as SOLVER.md tells the solver
 # For `program` only: the programs are under 700 characters, and this keeps a
 # pasted machine out. A `names` function runs on builds that were never served,
 # where a pasted machine is worth nothing, so it may be as long as it needs.
 CODE_LIMIT = 4_000
-NOT_MEASURABLE = "not measurable yet"
+NOT_MEASURABLE = "not measurable"
 
 
 class Malformed(ValueError):
@@ -148,12 +149,12 @@ def program(answer: dict, code: str | None) -> Tally:
 
 
 def trust(record: dict | None, judged: str | None) -> str:
-    """right, wrong, blank, or not measurable when the browser could not record."""
-    if not record or not record.get("recorder"):
+    """right, wrong, blank, or not measurable without a record of what `get_session_completeness` said."""
+    if not record or not record.get("completeness"):
         return NOT_MEASURABLE
     if judged is None:
         return "blank"
-    truth = "trustworthy" if record.get("verdict") == "complete" else "not_trustworthy"
+    truth = "trustworthy" if record["completeness"] in WHOLE else "not_trustworthy"
     return "right" if judged == truth else "wrong"
 
 

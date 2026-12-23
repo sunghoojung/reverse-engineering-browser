@@ -157,6 +157,22 @@ void RendererAnsweredRequests() {
   assert(failed.header.type == reb::EventType::kRequestFailed && failed.header.error_code == -6 &&
          failed.header.status_code == 0 && failed.header.scheme_class == 6);
 
+  // One the page's own security refused says what did. The browser never hears
+  // of it, so the renderer ends it whatever the scheme.
+  const auto refused = sink.RecordRequestInitiated(17, "GET", "wss", "example.test");
+  One(queue);
+  sink.RecordRendererRequestRefused(refused, "/live?room=7", 12, -1, -30,
+                                    "content_security_policy");
+  assert(TargetOf(Pop(queue)).target_length == 12);
+  const auto refusal = Core(One(queue));
+  assert(refusal.header.type == reb::EventType::kRequestFailed &&
+         refusal.header.error_code == -30 && refusal.header.request_id == 17 &&
+         refusal.header.scheme_class == 4 &&
+         std::string_view(reinterpret_cast<const char*>(refusal.inline_payload.data()),
+                          refusal.header.payload_size) == "content_security_policy");
+  sink.RecordRendererRequestRefused({}, "/live", 5, -1, -30, "content_security_policy");
+  assert(Drain(queue) == 0);
+
   // Metadata sessions finish the row without its path.
   auto metadata_ring = std::make_unique<NativeProbeQueue>();
   auto& metadata = *metadata_ring;
@@ -190,8 +206,9 @@ void RendererAnsweredRequests() {
     assert(!inactive.recorded() && !inactive.AnsweredInRenderer());
   }
   assert(allocations == before && Drain(metadata) == 0);
-  std::cout << "PASS renderer-answered requests finish with their own target and completion; "
-               "proxied, stale, refused and inactive requests add nothing\n";
+  std::cout << "PASS renderer-answered requests finish with their own target and completion, "
+               "refused ones with what refused them; proxied, stale, refused and inactive requests "
+               "add nothing\n";
 }
 
 // A request Blink refused itself is a start and an end that says why, though

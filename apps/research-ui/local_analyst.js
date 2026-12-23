@@ -283,6 +283,7 @@
         // Names live in this library; a newer admitted generation refreshes them.
         globalThis.RebEvidenceNames?.observeLibrary(body, response.headers.get('ETag'));
         state.localAnalystLoaded = true;
+        state.localAnalystLoadFailed = false;
         state.localAnalystNeedsReload = false;
         state.localAnalystEtag = response.headers.get('ETag');
         if (!analystFolder()) state.analystSelectedFolderId = 1;
@@ -339,6 +340,7 @@
             if (response.status === 304) {
               if (!headers['If-None-Match']) throw new Error('Recovery returned no workspace contents');
               loaded = true;
+              state.localAnalystLoadFailed = false;
             } else {
               if (!response.ok) throw new Error(`Analyst workspace store returned ${response.status}`);
               if (!isLocalAnalystWorkspace(body)) throw new TypeError('Malformed analyst workspace response');
@@ -359,6 +361,7 @@
           } catch (error) {
             if (version !== state.localAnalystVersion) return false;
             state.localAnalystEtag = null;
+            state.localAnalystLoadFailed = true;
             setAnalystNotice('error', state.localAnalystPendingSave
               ? `Save outcome remains uncertain: ${error.message}. Your draft is retained. Retry load before another write; nothing is retried automatically.`
               : `Analyst workspace unavailable: ${error.message}. The last valid generation and your drafts remain visible.`);

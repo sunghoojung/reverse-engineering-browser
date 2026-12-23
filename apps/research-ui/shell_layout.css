@@ -124,7 +124,8 @@
       @media (max-width: 1100px) {
         .analyst-grid { grid-template-columns: minmax(220px, .65fr) minmax(390px, 1.35fr); overflow: auto; }
         .analyst-run-pane { grid-column: 1 / -1; grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid var(--line); }
-        .decoder-grid, .jwt-grid { grid-template-columns: minmax(360px, 1fr) minmax(310px, .82fr); }
+        .decoder-column:last-child { flex-grow: .82; min-width: 310px; }
+        .jwt-grid { grid-template-columns: minmax(360px, 1fr) minmax(310px, .82fr); }
       }
       @media (max-width: 760px) {
         #screen-analyst:not([hidden]) { overflow: auto; }
@@ -192,7 +193,6 @@
       .analyst-grid[data-state="empty"] .analyst-run-pane { display: none; }
       .analyst-grid[data-state="empty"] .analyst-pane:nth-child(2) { border-right: 0; }
       .tools-panel { scroll-padding-block: 12px; }
-      .decoder-grid > .decoder-column { min-width: 0; }
       .decoder-actions,
       .decoder-input-actions { min-width: 0; }
       .decoder-actions button,

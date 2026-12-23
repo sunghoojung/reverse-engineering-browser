@@ -89,8 +89,8 @@ class NativeProbeTransport final : public mojom::NativeProbeClient {
   [[nodiscard]] NativeProbeEmitStatus EmitEvent(const NativeProbeEvent& event,
                                                 std::uint64_t config_generation) noexcept;
   static void InstallWasmHooks() noexcept;
-  // The sink's NativeWasmTimer for the last counts of a configuration that can
-  // hold some: `delay_ns` from now, or when the browser ends the capture before.
+  // The sink's NativeWasmTimer for the last counts of a configuration:
+  // `delay_ns` from now, or when the browser ends the capture before.
   static void WriteLastCountsAtTheEnd(std::uint64_t generation, std::uint64_t delay_ns) noexcept;
   // Asks the browser for more recording rings. Any thread; nothing waits.
   static void RequestRecordingRings(std::uint32_t count);

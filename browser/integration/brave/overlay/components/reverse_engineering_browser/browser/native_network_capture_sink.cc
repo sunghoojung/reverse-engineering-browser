@@ -902,7 +902,7 @@ bool NativeNetworkCaptureSink::WaitForBodyRead(const std::uint64_t request_id,
   return true;
 }
 
-void NativeNetworkCaptureSink::RecordRequestStarted(
+NativeProbeHeader NativeNetworkCaptureSink::RecordRequestStarted(
     const std::uint64_t request_id,
     const std::int32_t initiator_request_id,
     const std::uint32_t initiator_process_id,
@@ -915,14 +915,14 @@ void NativeNetworkCaptureSink::RecordRequestStarted(
     const NativeBrowserRequestOwner& owner) noexcept {
   const NativeProbeEmitter emitter = emitter_.load(std::memory_order_acquire);
   if (!emitter) [[likely]] {
-    return;
+    return {};
   }
   const std::uint64_t monotonic_time_ns =
       static_cast<std::uint64_t>(base::TimeTicks::Now().since_origin().InNanoseconds());
   if ((category_mask_.load(std::memory_order_relaxed) &
        NativeProbeCategoryMask(NativeProbeCategory::kNetwork)) == 0 ||
       monotonic_time_ns >= expires_at_monotonic_ns_.load(std::memory_order_relaxed)) {
-    return;
+    return {};
   }
   // A previous start whose body was never handed over is recorded unread.
   if (unread_body_) {
@@ -981,7 +981,7 @@ void NativeNetworkCaptureSink::RecordRequestStarted(
   }
   EmitRequestBody(emitter, event.header, request, capture_content, owner);
   if (!capture_content) {
-    return;
+    return event.header;
   }
   // Provisional: the headers the page and browser set, before the network
   // stack adds Cookie, Host and the rest.
@@ -1017,6 +1017,11 @@ void NativeNetworkCaptureSink::RecordRequestStarted(
     tracked.start_sequence = event.header.sequence_number;
     tracked.owner = owner;
   }
+  return event.header;
+}
+
+std::string NativeNetworkCaptureSink::ArtifactUrl(const GURL& url, const bool whole) {
+  return whole ? NativeArtifactUrl(url) : OriginOf(url, TargetOf(url));
 }
 
 bool NativeNetworkCaptureSink::NoteNavigationInitiator(
@@ -1241,7 +1246,8 @@ std::uint64_t NativeNetworkCaptureSink::RecordResponseStarted(
     const std::uint64_t browser_context_id_low,
     const network::mojom::URLResponseHead& response_head,
     const bool synthetic,
-    const net::HttpResponseHeaders* const network_headers) noexcept {
+    const net::HttpResponseHeaders* const network_headers,
+    const bool has_body) noexcept {
   const NativeProbeEmitter emitter = emitter_.load(std::memory_order_acquire);
   if (!emitter) [[likely]] {
     return 0;
@@ -1279,8 +1285,9 @@ std::uint64_t NativeNetworkCaptureSink::RecordResponseStarted(
     return sequence_number;
   }
   auto& bodies = NativeResponseBodyCapture::Get();
-  if (IsNativePreflightRequest(request_id)) {
-    // The network service reads a preflight's headers and drops its body.
+  if (!has_body || IsNativePreflightRequest(request_id)) {
+    // What follows a WebSocket handshake is the connection's messages, and the
+    // network service reads a preflight's headers and drops its body.
   } else if (bodies.IsEnabled() && NativeArtifactCaptureSink::Get().IsEnabled()) {
     bodies.NoteResponseStarted(event.header);
   } else {

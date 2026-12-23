@@ -19,6 +19,7 @@ export async function checkSourceWindowModel(root) {
   assert.equal(model.sourceName({kind:'wasm', url:'https://cdn.invalid/path/module.wasm?x=1', capture_origin:'webassembly_instantiate', artifact_id:'6', source_type:'artifact'}), 'module.wasm');
   assert.equal(model.sourceName({kind:'javascript', url:'https://accounts.hcaptcha.com/hcaptcha.html', artifact_id:'7', source_type:'artifact'}), 'hcaptcha.html');
   assert.equal(model.sourceName({source_type:'artifact', artifact_id:'9'}), 'artifact-9');
+  assert.equal(model.sourceName({kind:'javascript', url:'http://127.0.0.1:8080/?q=1', artifact_id:'8', source_type:'artifact'}), '127.0.0.1:8080/', 'a page at the root goes by its host');
   for(const text of ['', '\n', 'a\r\nb\n', '\ufeffconst 雪="😀";\r\nK İ k\n', '\n'.repeat(385)+'last']) {
     const index=model.sourceDocumentIndex(text),lines=text.split('\n');
     assert.equal(index.lineCount,lines.length);

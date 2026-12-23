@@ -19,6 +19,8 @@ import time
 from typing import Callable, Iterable
 from urllib.parse import parse_qs, urlsplit
 
+from live_acceptance.socket_server import Conversation, Offer, answer, play
+
 # Chromium stops reading a response header block at 256 KiB; the large-header
 # case stays below that, and request lines here are far below Python's 64 KiB.
 # A guard against a runaway request, well above the volume case's largest body.
@@ -102,6 +104,8 @@ class Receipt:
     # Set when a route keeps no bytes: the decoded body's length and SHA-256.
     kept_length: int | None = None
     kept_sha256: str = ""
+    # What a WebSocket said after its handshake.
+    conversation: Conversation | None = None
 
     @property
     def decoded_length(self) -> int:
@@ -125,6 +129,7 @@ class Fixture:
         # does not hold every body it moved in this process.
         self._digests_only: set[str] = set()
         self._prefixes: list[tuple[str, Handler]] = []
+        self._sockets: dict[str, Offer] = {}
         self._receipts: list[Receipt] = []
         self._beacons: dict[str, list[object]] = {}
         self._gates: dict[str, threading.Event] = {}
@@ -147,6 +152,10 @@ class Fixture:
 
     def route_prefix(self, prefix: str, handler: Handler) -> None:
         self._prefixes.append((prefix, handler))
+
+    def socket(self, path: str, offer: Offer) -> None:
+        """A WebSocket endpoint."""
+        self._sockets[path] = offer
 
     def page(self, path: str, html: str, headers: Iterable[tuple[str, str]] = ()) -> None:
         self.route(path, lambda _request, h=list(headers): html_response(html, h))
@@ -310,6 +319,10 @@ def _handler_class(fixture: Fixture) -> type[http.server.BaseHTTPRequestHandler]
             request = Request(self.command, target, parts.path, query, list(self.headers.items()), body, chunked,
                               len(body), sha256(body))
             receipt = fixture._begin(request)
+            offer = fixture._sockets.get(parts.path)
+            if offer and (request.header("Upgrade") or "").lower() == "websocket":
+                self._converse(offer, receipt)
+                return
             try:
                 response = fixture.handle(request)
             except Exception as error:  # A fixture bug must still answer the page.
@@ -319,6 +332,25 @@ def _handler_class(fixture: Fixture) -> type[http.server.BaseHTTPRequestHandler]
                 receipt.kept_length, receipt.kept_sha256 = len(receipt.decoded_body), receipt.decoded_sha256
                 request.body = b""
                 receipt.decoded_body = b""
+
+        def _converse(self, offer: Offer, receipt: Receipt) -> None:
+            self.close_connection = True
+            request = receipt.request
+            said = receipt.conversation = Conversation(request.target)
+            if offer.hold:
+                fixture.release(offer.hold)
+                self.rfile.read(1)
+                return
+            receipt.response_headers = answer(offer, {name.lower(): value for name, value in request.headers}, said)
+            receipt.status = said.status
+            head = f"HTTP/1.1 {said.status} {self.responses.get(said.status, ('',))[0]}\r\n"
+            head += "".join(f"{name}: {value}\r\n" for name, value in receipt.response_headers) + "\r\n"
+            receipt.head_bytes = len(head.encode("latin-1"))
+            self.wfile.write(head.encode("latin-1") + offer.body)
+            self.wfile.flush()
+            if offer.script and said.status == 101:
+                play(offer, self.rfile, self.wfile, said)
+            receipt.completed = True
 
         do_GET = do_POST = do_PUT = do_OPTIONS = do_DELETE = _serve
 

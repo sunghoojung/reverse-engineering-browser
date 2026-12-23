@@ -148,6 +148,10 @@ EVENT_TYPES = {
     "wasm_indirect_overflow",
     "script_compiled",
     "memory_cache_reuse",
+    "websocket_recorder",
+    "websocket_opened",
+    "websocket_messages",
+    "websocket_closed",
 }
 
 
@@ -160,12 +164,13 @@ SCHEME_CLASS_TYPES = {"request_initiated", "request_started", "request_completed
 
 
 # 70 is earlier renderers' memory-cache reuses past their budget, 71 those in pages that are not ordinary,
-# 72 the CORS preflights the browser could put on no recorded request.
-EXCLUSION_CLASSES = {*range(16, 21), *range(64, 73)}
+# 72 the CORS preflights the browser could put on no recorded request, 73 and 74 WebTransport sessions and
+# WebRTC connections, which no record holds.
+EXCLUSION_CLASSES = {*range(16, 21), *range(64, 75)}
 
 
 # Loader kinds, shared with include/reb/tab_link.hpp.
-LOADER_KINDS = {"request_started": range(1, 12), "request_initiated": range(16, 23),
+LOADER_KINDS = {"request_started": range(1, 13), "request_initiated": range(16, 23),
                 "memory_cache_reuse": range(16, 23)}
 
 

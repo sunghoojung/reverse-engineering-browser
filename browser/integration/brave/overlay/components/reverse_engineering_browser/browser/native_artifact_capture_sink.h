@@ -224,18 +224,20 @@ class NativeArtifactCaptureSink final {
   static void TransferCompleted(std::uint64_t artifact_id,
                                 NativeArtifactReceiveStatus status) noexcept;
   [[nodiscard]] std::size_t in_flight_bytes() const noexcept { return memory_pool_.used(); }
-  // Response bodies share the pool, the artifact IDs and the ACK path.
+  // Response bodies and WebSocket logs share the pool, the artifact IDs and the
+  // ACK path.
   [[nodiscard]] NativeArtifactMemoryPool& memory_pool() noexcept { return memory_pool_; }
   [[nodiscard]] std::uint64_t NextArtifactId() noexcept {
     return next_artifact_id_.fetch_add(1, std::memory_order_relaxed);
   }
-  // A response body stream opened by NativeResponseBodyCapture. Its end ACK,
-  // or first refusal, becomes artifact_captured or artifact_capture_failed
-  // parented to the creator record and is passed back to that capture.
-  void TrackResponseBody(std::uint64_t artifact_id,
-                         std::uint64_t request_id,
-                         std::uint64_t frame_id,
-                         std::uint64_t creator_event_id) noexcept;
+  // An ended stream of NativeResponseBodyCapture or NativeWebSocketCapture. Its
+  // end ACK, or first refusal, becomes artifact_captured or
+  // artifact_capture_failed parented to the creator record and is passed back
+  // to those captures, each of which knows its own artifacts.
+  void TrackStream(std::uint64_t artifact_id,
+                   std::uint64_t request_id,
+                   std::uint64_t frame_id,
+                   std::uint64_t creator_event_id) noexcept;
 
  private:
   friend class base::NoDestructor<NativeArtifactCaptureSink>;
@@ -280,7 +282,7 @@ class NativeArtifactCaptureSink final {
     // not confused with each other or with the browser's records.
     std::uint32_t creator_process_id = 0;
     NativeProbeCategory result_category = NativeProbeCategory::kArtifact;
-    bool response_body = false;
+    bool tracked_stream = false;
     // A header block or cookie list; its ACK decides whether later requests
     // can share it by artifact ID.
     bool shared_block = false;

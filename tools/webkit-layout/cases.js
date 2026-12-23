@@ -1,0 +1,205 @@
+// The cases of check-webkit-layout.mjs. They run inside the UI, in the view of
+// host.swift, after ../origin-trace-rendered-ui/probes.js, and judge the layout
+// by the same probes as the rendered tests. Each case answers the faults it
+// found, in words, and what it looked at.
+const layoutHost = webkit.messageHandlers.layout;
+const probe = window.__rebUiProbe;
+const all = (selector, root = document) => [...root.querySelectorAll(selector)];
+const one = selector => document.querySelector(selector);
+const pause = ms => new Promise(done => setTimeout(done, ms));
+const frame = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+
+const until = async (condition, what, ms = 30000) => {
+  for (const end = performance.now() + ms; ;) {
+    const value = condition();
+    if (value) return value;
+    if (performance.now() > end) throw Error(`Timed out: ${what}`);
+    await pause(50);
+  }
+};
+const resize = async (width, height) => { await layoutHost.postMessage({size: [width, height]}); await until(() => innerWidth === width && innerHeight === height, 'resize'); await frame(); };
+
+// Until the page has kept the same boxes and nothing on it is busy.
+const settle = async () => {
+  let last = '', kept = 0;
+  await until(() => {
+    const shown = all('#workspace .screen:not([hidden]) *');
+    const now = shown.length + shown.slice(0, 400).map(node => { const box = node.getBoundingClientRect(); return `${box.top},${box.height}`; }).join();
+    const busy = shown.some(node => node.getAttribute('aria-busy') === 'true');
+    kept = now === last && !busy ? kept + 1 : 0; last = now;
+    return kept >= 4;
+  }, 'the page to settle', 20000).catch(() => null);
+  await frame();
+};
+const show = async name => { showScreen(name); await settle(); };
+const screens = () => all('.nav-button[data-screen]').map(button => button.dataset.screen);
+const press = (node, key, shiftKey = false) => node.dispatchEvent(new KeyboardEvent('keydown', {key, shiftKey, bubbles: true, cancelable: true}));
+
+// The tools and the notice of the Flow graph lie over its canvas by design.
+const flaws = root => [...probe.layoutIssues(root).issues, ...probe.clippedText(root)].filter(flaw => !flaw.includes('canvas "Flow graph of every recorded stack"'));
+
+const SIZES = [[760, 560], [1180, 679], [1600, 1000]];
+
+const layoutCases = {
+  // Every screen and the views within it: nothing covered, cut off or clipped.
+  async screens() {
+    const faults = [];
+    let looks = 0;
+    for (const theme of ['dark', 'light']) for (const [width, height] of SIZES) {
+      globalThis.RebAppearance.set(theme);
+      await resize(width, height);
+      const look = async name => {
+        await settle(); looks += 1;
+        faults.push(...flaws('#workspace > .main').map(flaw => `${width}x${height} ${theme} ${name}: ${flaw}`));
+      };
+      const each = async (name, buttons) => {
+        for (const button of buttons.filter(button => button.getClientRects().length && !button.disabled)) {
+          button.click(); await look(`${name}, ${button.textContent.replace(/\s+/g, ' ').trim().slice(0, 40)}`);
+        }
+      };
+      for (const name of screens()) {
+        await show(name); await look(name);
+        if (name === 'vm') await each(name, [...all('.vm-workspace-switch button'), one('#vm-show-findings')]);
+        if (name === 'tools') await each(name, all('#screen-tools .tools-tab'));
+        if (name === 'backend') await each(name, all('.backend-map-tabs [role="tab"]'));
+        if (name === 'sources') await each(name, all('#source-tree [role="treeitem"][data-artifact-id]').filter((_row, index) => index % 6 === 0).slice(0, 8));
+        if (name === 'traffic') {
+          all('.request-row')[2]?.click(); await settle();
+          await each(name, all('#screen-traffic .inspector-tab'));
+        }
+      }
+    }
+    return {faults, looked: `${looks} views`};
+  },
+
+  // A screen measures the same after its width changed as when it is laid out
+  // afresh at that width. WebKit keeps the old height of a stretched `auto` grid
+  // row when its content wraps differently; a `max-content` row does not.
+  async widths() {
+    const faults = [];
+    let changes = 0;
+    const boxes = root => all('*', root).filter(node => node.getClientRects().length).map(node => {
+      const box = node.getBoundingClientRect();
+      return [node, box.top, box.height];
+    });
+    const divider = one('#pane-divider-xrefs'), toggle = one('#xrefs-toggle');
+    const steps = [['with the Cross-references dock', () => toggle.click()],
+      ['beside the widest dock', () => { for (let step = 0; step < 12; step += 1) press(divider, 'ArrowLeft', true); }],
+      ['beside the dock at its own width', () => press(divider, 'Home')], ['with the dock closed', () => toggle.click()]];
+    const judge = async (where, root) => {
+      const found = new Set();
+      for (let turn = 0; turn < 3; turn += 1) for (const [change, act] of steps) {
+        act(); await frame(); await frame(); changes += 1;
+        const kept = boxes(root), display = root.style.display;
+        root.style.display = 'none'; root.getBoundingClientRect(); root.style.display = display;
+        const fresh = new Map(boxes(root).map(box => [box[0], box]));
+        const off = kept.find(([node, top, tall]) => fresh.has(node) && (Math.abs(fresh.get(node)[1] - top) > 1.5 || Math.abs(fresh.get(node)[2] - tall) > 1.5));
+        if (off) {
+          const [, top, tall] = fresh.get(off[0]);
+          found.add(`${where} ${change}: ${probe.describe(off[0])} is ${Math.round(off[2])} px high at ${Math.round(off[1])}, and ${Math.round(tall)} px at ${Math.round(top)} when laid out afresh`);
+        }
+        await frame();
+      }
+      faults.push(...found);
+    };
+    for (const [width, height] of SIZES.slice(1)) {
+      await resize(width, height);
+      for (const name of screens()) {
+        await show(name);
+        // The views of these two screens have grids of their own.
+        const views = name === 'tools' ? all('#screen-tools .tools-tab') : name === 'vm' ? all('.vm-workspace-switch button').reverse() : [null];
+        for (const view of views) {
+          if (view) { view.click(); await settle(); }
+          await judge(`${width}x${height} ${name}${view ? `, ${view.textContent.trim()},` : ''}`, one(`#screen-${name}`));
+        }
+      }
+    }
+    return {faults, looked: `${changes} width changes`};
+  },
+
+  // The VM findings with one, two and many strong rows, at every window height:
+  // no row's middle is under something else, the folded list ends on a whole
+  // row, and the selected row is in view after the fold changes.
+  async 'vm-fold'() {
+    const faults = new Set();
+    let looks = 0;
+    await show('vm');
+    await until(() => one('.vm-weak-toggle'), 'the weak findings line');
+    await settle();
+    const found = vmVisibleFindings(state), groups = vmFindingGroups(found, state.vmOpcodeWorkspace);
+    const box = node => node.getBoundingClientRect();
+    const scrollers = row => [row.parentElement, elements.vmList].filter(node => /(auto|scroll|hidden)/.test(getComputedStyle(node).overflowY));
+    // The part of a row its lists let through.
+    const shownPart = row => scrollers(row).reduce(([top, bottom], node) => {
+      const edge = box(node).top + node.clientTop;
+      return [Math.max(top, edge), Math.min(bottom, edge + node.clientHeight)];
+    }, [box(row).top, box(row).bottom]);
+    const whole = row => { const [top, bottom] = shownPart(row); return bottom - top >= box(row).height - 1; };
+    const look = where => {
+      looks += 1;
+      const rows = all('#vm-list .vm-row'), toggle = one('.vm-weak-toggle');
+      for (const node of [...rows, toggle]) {
+        const [top, bottom] = shownPart(node), middle = (top + bottom) / 2;
+        if (bottom - top < 2) continue; // Nearly scrolled out, as in probes.js.
+        const hit = document.elementFromPoint((box(node).left + box(node).right) / 2, middle);
+        if (!node.contains(hit)) faults.add(`${where}: ${probe.describe(node)} shows ${Math.round((bottom - top) * 10) / 10} px whose middle is under ${probe.describe(hit)}`);
+      }
+      for (const flaw of flaws('#vm-analysis-tree')) faults.add(`${where}: ${flaw}`);
+      return {rows, toggle, selected: rows.find(row => row.getAttribute('aria-selected') === 'true')};
+    };
+    const folded = where => {
+      const {rows, toggle, selected} = look(where);
+      // A compact pane holds two rows, and the line scrolls with them.
+      if (!compact.matches && !whole(toggle)) faults.add(`${where}: the weak findings line is not in view`);
+      if (!selected || !whole(selected)) faults.add(`${where}: the selected row is not in view`);
+      for (const row of rows) {
+        const [top, bottom] = shownPart(row);
+        if (bottom - top >= 0.5 && box(row).bottom > bottom + 1) faults.add(`${where}: the list ends inside ${probe.describe(row)}, ${Math.round(bottom - top)} of ${Math.round(box(row).height)} px`);
+      }
+    };
+    const refresh = vmVisibleFindings, compact = matchMedia('(max-width: 900px), (max-height: 650px)');
+    try {
+      for (const count of [1, 2, groups.strong.length]) {
+        const kept = [...groups.strong.slice(0, count), ...groups.weak].flatMap(group => group.findings);
+        vmVisibleFindings = () => kept;
+        for (const [width, low, high, step] of [[760, 560, 790, 23], [1180, 560, 800, 3], [1600, 900, 1000, 7]]) {
+          state.vmFindings = kept; state.selectedVmFindingId = null; state.vmWeakShown = null; renderVmLab();
+          for (let height = low; height <= high; height += step) {
+            await resize(width, height);
+            const where = `${width}x${height}, ${count} strong`;
+            folded(where);
+            if ((height - low) % (step * 6)) continue;
+            // Wherever the strong rows are scrolled to, the line covers none.
+            const list = one('#vm-list .vm-list-rows');
+            for (let at = 0; at < 80; at += 7) { list.scrollTop = at; await frame(); look(`${where}, scrolled by ${at}`); }
+            // The last strong rows are the ones the fold can leave out of view.
+            for (const pick of new Set([0, count >> 1, count - 1])) {
+              all('#vm-list .vm-row')[pick].click(); await frame();
+              const chosen = state.selectedVmFindingId;
+              if (!whole(look(`${where}, row ${pick + 1} chosen`).selected)) faults.add(`${where}: row ${pick + 1} is not in view after it was chosen`);
+              one('.vm-weak-toggle').click(); await frame();
+              const open = look(`${where}, row ${pick + 1}, fold open`), weak = open.rows[count];
+              if (!whole(document.activeElement)) faults.add(`${where}: opening the fold leaves the keyboard out of view`);
+              if (!whole(open.toggle)) faults.add(`${where}: opening the fold leaves its line out of view`);
+              if (!whole(weak)) faults.add(`${where}: opening the fold shows no whole weak row`);
+              const room = box(weak).bottom - box(open.selected).top <= elements.vmList.clientHeight + 1;
+              if (room && !whole(open.selected)) faults.add(`${where}: opening the fold hides the selected row ${pick + 1}, though it fits`);
+              // Folding from the end of the weak rows, and with one of them open.
+              all('#vm-list .vm-row').at(-1).scrollIntoView({block: 'nearest'}); await frame();
+              if (pick) { all('#vm-list .vm-row').at(-1).click(); await frame(); look(`${where}, last weak row chosen`); }
+              one('.vm-weak-toggle').click(); await frame();
+              const closed = look(`${where}, row ${pick + 1}, fold closed`);
+              if (!closed.selected || !whole(closed.selected)) faults.add(`${where}: the selected row is not in view after folding from ${pick ? 'a chosen weak row' : `row ${pick + 1}`}`);
+              if (!elements.vmList.contains(document.activeElement) || !whole(document.activeElement)) faults.add(`${where}: folding leaves the keyboard out of view`);
+              if (!pick && state.selectedVmFindingId !== chosen) faults.add(`${where}: folding changed the chosen finding`);
+              all('#vm-list .vm-row')[0].click(); await frame();
+            }
+          }
+        }
+      }
+    } finally { vmVisibleFindings = refresh; }
+    return {faults: [...faults], looked: `${looks} lists`};
+  }
+};
+
+await until(() => typeof showScreen === 'function' && all('.request-row').length > 0, 'Traffic to list requests', 60000);

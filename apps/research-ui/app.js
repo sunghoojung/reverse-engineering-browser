@@ -372,7 +372,9 @@
       }
 
       // Puts the keyboard in a screen that a link or a shortcut opened: on
-      // Traffic's selected row or its filter, elsewhere on the way back.
+      // Traffic's selected row or its filter, elsewhere on the way back. Sources
+      // has no way back of its own: the code takes the keyboard there when the
+      // control that had it went away with its screen.
       function focusScreen(screenName, otherwise = () => null) {
         const revision = investigationRevision;
         requestAnimationFrame(() => {
@@ -385,7 +387,8 @@
             else elements.requestFilter.focus({ preventScroll: true, focusVisible: true });
             return;
           }
-          (document.querySelector(`#screen-${screenName} .back-button`) ?? otherwise())?.focus({ preventScroll: true, focusVisible: true });
+          const held = document.activeElement, code = () => screenName === 'sources' && (!held || held === document.body || held.closest('.screen[hidden]')) ? elements.sourceCodeWrap : null;
+          (document.querySelector(`#screen-${screenName} .back-button`) ?? otherwise() ?? code())?.focus({ preventScroll: true, focusVisible: true });
         });
       }
 

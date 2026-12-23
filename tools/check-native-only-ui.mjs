@@ -517,8 +517,21 @@ assert.equal(contentLabel.hidden, true, 'only a live session is labeled');
   const laterFrame = context.requestAnimationFrame;
   context.requestAnimationFrame = callback => { callback(); return 0; };
   rows.dispatchEvent(new window.Event('scroll'));
-  context.requestAnimationFrame = laterFrame;
   assert.match(dock.textContent, /Open Traffic|stored-evidence|no exact retained identity|Select a request/, 'and stays after a repaint');
+  // Enter on a function in Flow opens it in Sources. Flow's canvas goes away
+  // with its screen, so the code has to take the keyboard, but only then.
+  const code = document.querySelector('#source-code-wrap');
+  let taken = 0;
+  code.focus = () => { taken += 1; };
+  for (const [holder, expected] of [['#screen-backtrace button', 1], ['#xrefs-toggle', 0]]) {
+    taken = 0;
+    runInContext("showScreen('backtrace')", context);
+    Object.defineProperty(document, 'activeElement', {value: document.querySelector(holder), configurable: true});
+    runInContext("showScreen('sources')", context);
+    assert.equal(taken, expected, `${holder} had the keyboard when Sources opened`);
+  }
+  delete document.activeElement; delete code.focus;
+  context.requestAnimationFrame = laterFrame;
   toggle.click();
   await nextTurn();
   assert.equal(dock.hidden, true, 'the toggle closes the dock');

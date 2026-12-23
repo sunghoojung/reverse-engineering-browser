@@ -14,7 +14,7 @@ const CONNECTIONS = ['chat', 'many-small', 'blocked', 'lost-segment'];
 // The browser and the page of these connections, in streams of their own, and
 // the first of their artifact IDs.
 export const SOCKET_PROCESSES = Object.freeze({42: 4801, 300: 4802});
-const FIRST_ARTIFACT = 500;
+const FIRST_ARTIFACT = 600;
 const HEAD = 32;
 const FASTER = 4096n;
 

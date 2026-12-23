@@ -31977,7 +31977,7 @@
             ]
           },
           "proven_to_word": {
-            "description": "The word of the replay's own stream where that is. The inputs of a light recording are all that was compared, so there it is the end of the last one that agreed.",
+            "description": "The word of the replay's own stream where that is. Of a light recording only what crossed between the page and the browser was compared, so there it is the end of the crossing before the steps that led to the one that did not agree.",
             "type": "integer",
             "minimum": 0
           }

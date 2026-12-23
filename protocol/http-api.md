@@ -2184,8 +2184,10 @@ or is `unfinished` answers 404, and nothing starts a replay from here.
 A replay that `left` or was `refused` ran on with steps the page never took. Its
 answers then have two more fields in `replay`: `proven_to_step`, the first of its own
 steps not known to be what the page did (`null` while its index does not reach there),
-and `proven_to_word`, the word of its own stream that stands where `agreed_to_word`
-does. Its `complete` is never true, `incomplete` says the same in words, and the
+and `proven_to_word`, the word of its own stream where that is. For a complete
+recording it stands where `agreed_to_word` does. For a light one only what crossed
+between the page and the browser was compared, so it is the end of the crossing before
+the steps that led to the one that did not agree. Its `complete` is never true, `incomplete` says the same in words, and the
 `recording` of `list_recording_streams` is `not_complete` with the reason, as it is
 for one that is `matched_incomplete`. The calls a dispatcher row offers
 (`sequence_call`, `source_call`) name the replay the row was read from. A stream that

@@ -10,8 +10,9 @@
 //! The answer is never too far. Of a complete recording every record and entry
 //! is in both streams, and the decisions after the last one are the same words,
 //! unless a record of the browser cut them. Of a light one the outside inputs
-//! are, and nothing between two of them was compared, so the last input that
-//! agreed is where it ends.
+//! are, and nothing between two crossings was compared: a crossing that does not
+//! agree says that something went wrong in the steps that led to it. So it ends
+//! where the crossing before those steps does.
 use super::{
     error::Result,
     source::WordSource,
@@ -26,27 +27,23 @@ const ENTRY: u8 = 0xff;
 /// a light stream has it: the replay has the steps instead.
 const WASM_CALL_WENT_ON: u64 = 12;
 
-/// Walks what two streams have in common.
-struct Marks<'a> {
+/// The words of a stream, read a block at a time.
+pub(super) struct Words<'a> {
     source: &'a dyn WordSource,
-    light: bool,
-    at: u64,
     block: Vec<u64>,
     first: u64,
 }
 
-impl<'a> Marks<'a> {
-    fn new(source: &'a dyn WordSource, light: bool) -> Self {
+impl<'a> Words<'a> {
+    pub(super) fn new(source: &'a dyn WordSource) -> Self {
         Self {
             source,
-            light,
-            at: 0,
             block: Vec::new(),
             first: 0,
         }
     }
 
-    fn word(&mut self, at: u64) -> Result<Option<u64>> {
+    pub(super) fn word(&mut self, at: u64) -> Result<Option<u64>> {
         let held = at
             .checked_sub(self.first)
             .and_then(|within| self.block.get(within as usize));
@@ -58,6 +55,26 @@ impl<'a> Marks<'a> {
         self.block.truncate(read);
         self.first = at;
         Ok(self.block.first().copied())
+    }
+}
+
+/// Walks what two streams have in common.
+struct Marks<'a> {
+    words: Words<'a>,
+    light: bool,
+    at: u64,
+    /// Whether steps stand between the last mark and the one before it.
+    stepped: bool,
+}
+
+impl<'a> Marks<'a> {
+    fn new(source: &'a dyn WordSource, light: bool) -> Self {
+        Self {
+            words: Words::new(source),
+            light,
+            at: 0,
+            stepped: false,
+        }
     }
 
     /// Whether the replay writes this record where the recorder did.
@@ -72,21 +89,28 @@ impl<'a> Marks<'a> {
     /// The kind of the next record or entry both streams have, and the word
     /// after it.
     fn next(&mut self) -> Result<Option<(u8, u64)>> {
-        while let Some(word) = self.word(self.at)? {
+        self.stepped = false;
+        while let Some(word) = self.words.word(self.at)? {
             match classify(word) {
                 Word::Header(record) => {
                     self.at += 1 + u64::from(record.count);
                     if self.in_both(record) {
                         return Ok(Some((record.kind, self.at)));
                     }
+                    self.stepped |= is_a_step(record.kind);
                 }
                 Word::Entry(_) => {
                     self.at += 1;
+                    self.stepped = true;
                     if !self.light {
                         return Ok(Some((ENTRY, self.at)));
                     }
                 }
-                Word::Branch { .. } | Word::Invalid => self.at += 1,
+                Word::Branch { bits } => {
+                    self.at += 1;
+                    self.stepped |= bits > 0;
+                }
+                Word::Invalid => self.at += 1,
             }
         }
         Ok(None)
@@ -99,6 +123,14 @@ fn is_of_the_browser(kind: u8) -> bool {
     matches!(
         kind,
         kind::TIME | kind::EVENT | kind::CHECKPOINT | kind::STREAM_END
+    )
+}
+
+/// Records that say what code did, and not what a script or a module is.
+pub(super) fn is_a_step(kind: u8) -> bool {
+    matches!(
+        kind,
+        kind::JS_ENTRY_WIDE..=kind::JS_CATCH | kind::WASM_ENTER..=kind::WASM_RESUME
     )
 }
 
@@ -118,23 +150,33 @@ pub fn agreed_in_replay(
     let mut theirs = Marks::new(recorded, light);
     let mut own = Marks::new(replayed, light);
     let (mut after, mut proven) = (0, 0);
+    // Where `proven` stood before the last steps.
+    let mut before_steps = 0;
     while let Some((kind, end)) = theirs.next()? {
         if end > agreed_to {
             break;
         }
         match own.next()? {
-            Some((same, at)) if same == kind => proven = at,
+            Some((same, at)) if same == kind => {
+                if own.stepped {
+                    before_steps = proven;
+                }
+                proven = at;
+            }
             // The two do not tell of one run here, whatever the report says.
-            _ => return Ok(proven),
+            _ => return Ok(if light { before_steps } else { proven }),
         }
         after = end;
     }
     if light {
-        return Ok(proven);
+        // What did not agree belongs to the crossing the last mark is of, when no
+        // step stands between the two.
+        let same_crossing = own.next()?.is_some() && !own.stepped;
+        return Ok(if same_crossing { before_steps } else { proven });
     }
     let mut alike = 0;
     for at in after..agreed_to {
-        match theirs.word(at)?.map(classify) {
+        match theirs.words.word(at)?.map(classify) {
             Some(Word::Branch { .. }) => alike += 1,
             Some(Word::Header(record)) if is_of_the_browser(record.kind) => {
                 alike = u64::saturating_sub(alike, 1);
@@ -144,7 +186,7 @@ pub fn agreed_in_replay(
         }
     }
     for at in proven..proven + alike {
-        if !matches!(own.word(at)?.map(classify), Some(Word::Branch { .. })) {
+        if !matches!(own.words.word(at)?.map(classify), Some(Word::Branch { .. })) {
             return Ok(at);
         }
     }
@@ -258,6 +300,34 @@ mod tests {
         assert_eq!(agreed(&recorded, 55, &replayed), 14);
         assert_eq!(agreed(&recorded, 56, &replayed), 23);
         assert_eq!(agreed(&recorded, 58, &replayed), 32);
+    }
+
+    #[test]
+    fn the_steps_that_led_to_a_crossing_which_disagrees_are_not_proven() {
+        let call = record(kind::HOST_CALL, 7, &[4]);
+        let content = |bytes| record(kind::HOST_BUFFER, 1, &[bytes]);
+        let answer = record(kind::HOST_RETURN, 7, &[4]);
+        let begin = |version, coverage| record(kind::STREAM_BEGIN, version, &[1, 2, 3, coverage]);
+        let steps = [entry(1), vec![DECISIONS; 6]].concat();
+        let code = record(kind::JS_FUNCTION, 1, &[1, 2]);
+        let recorded = [
+            begin(3, 4),
+            [call.clone(), content(0), answer.clone()].concat(),
+            [call.clone(), content(1), answer.clone()].concat(),
+        ];
+        let replayed = [
+            begin(1, 7),
+            steps.clone(),
+            [call.clone(), content(0), answer.clone()].concat(),
+            steps.clone(),
+            [call, code, content(2), answer].concat(),
+            steps,
+        ];
+        // The second call itself agreed (words 11 and 12 of the recording), and
+        // what it was given did not.
+        assert_eq!(agreed(&recorded, 13, &replayed), 18);
+        // Nothing of the second call was compared.
+        assert_eq!(agreed(&recorded, 11, &replayed), 18);
     }
 
     #[test]

@@ -112,6 +112,8 @@ def trace(session: Session, machine: Machine, path: Path, limit: int) -> None:
     """Every choice in order, one a line, with each place where one is missing."""
     site, lines, total = machine.site, [], 0
     names = {handler.key: handler for handler in machine.handlers}
+    # Where the slot is not the number that stands in the program, both are shown.
+    both = site.kind == "wasm" and any(handler.opcodes and handler.opcodes != handler.slots for handler in machine.handlers)
     for run in machine.runs:
         lines += [f"# {run.title}"] if run.title else []
         for step in run.steps:
@@ -123,7 +125,8 @@ def trace(session: Session, machine: Machine, path: Path, limit: int) -> None:
             if site.kind == "wasm":
                 slot = step.slot if step.slot is not None else "/".join(map(str, handler.slots)) if handler else ""
                 name = f"f{step.key}" if isinstance(step.key, int) and machine.unit == "handler functions" else str(step.key)
-                lines.append(f"{'-' if slot == '' else slot}\t{'-' if machine.unit == 'slots' else name}"
+                number = f"\t{numbers(handler.opcodes) if handler and handler.opcodes else '-'}" if both else ""
+                lines.append(f"{'-' if slot == '' else slot}{number}\t{'-' if machine.unit == 'slots' else name}"
                              + (f"\tthread {step.thread}" if step.thread is not None else ""))
             else:
                 number = step.slot if step.slot is not None else numbers(handler.opcodes) if handler and handler.opcodes else "-"
@@ -133,7 +136,8 @@ def trace(session: Session, machine: Machine, path: Path, limit: int) -> None:
     verdict = f"NOT the whole order: {machine.holes}" if machine.holes else \
         "the whole order: no sample was lost, refused or gapped" if site.stream is None else "the whole recorded order"
     head = f"{_origin(site)}: {total} choices from {site.source}; {verdict}"
-    write(path, [f"# {head}", f"# {'slot' if site.kind == 'wasm' else 'opcode'}<tab>{machine.unit.rstrip('s')}", *lines])
+    columns = ("slot<tab>opcode" if both else "slot") if site.kind == "wasm" else "opcode"
+    write(path, [f"# {head}", f"# {columns}<tab>{machine.unit.rstrip('s')}", *lines])
     print(head)
     print("  first: " + " ".join(line.replace('\t', ':') for line in lines if not line.startswith('#'))[:300])
     print(f"  in {path}")

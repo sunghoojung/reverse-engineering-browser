@@ -6,11 +6,16 @@ No browser and no backend runs.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import io
+from pathlib import Path
+import tempfile
 import unittest
 
-from vmre_kit import dispatch, wasmcode
+from vmre_kit import dispatch, machine, report, verbs, wasmcode
 from vmre_kit.machine import Site
+from vmre_kit.machines import Handler, Machine, Run, Step
 from vmre_kit.session import Row, Session
 from vmre_kit.wasmbytes import Import, Module, Segment, Unread
 
@@ -95,6 +100,17 @@ class Page:
     def get_events(self, **_):
         return {"events": self.events, "query": {"limited": False, "budget_exhausted": False, "next_after": None}}
 
+    def list_recording_streams(self):
+        return {"recorded": False, "streams": []}
+
+    def get_session_summary(self):
+        return {"events": {"named_gaps": [{"reason": "native_wasm_dispatch_function_budget_incomplete"}]}}
+
+    def get_wasm_identification(self, artifact_id, row_limit):
+        return {"summary": {"toolchains": self.toolchains}}
+
+    toolchains = ()
+
 
 def opened(data: bytes) -> Module:
     return Module(len(data), lambda start, length: data[start:start + length])
@@ -171,6 +187,42 @@ class Answers(unittest.TestCase):
         found = dispatch.samples(Session(Page(module(), events=[gap], content=False)), site)
         self.assertEqual(found.lines, ["GAP: native_wasm_dispatch, reason withheld"])
         self.assertIn("reason withheld x1", found.holes(site))
+
+
+    def test_the_likeliest_interpreter_has_many_arms_and_not_many_numbers(self) -> None:
+        # A lexer chooses by the character: 100 numbers and two arms. The interpreter has an arm for each of its 40.
+        lexer, interpreter = (b"\x0e" + count(len(arms) - 1) + bytes(arms) for arms in ([0] * 60 + [1] * 41, range(41)))
+        data = module() + lexer + interpreter
+        at_byte = {5: data.index(lexer), 7: data.index(interpreter)}
+
+        def sample(function: int, selector: int, time: int) -> dict:
+            return {"type": "wasm_dispatch_observation", "artifact_id": "1", "monotonic_time_ns": str(time), "wasm_observation": {
+                "status": "decoded", "function_index": function, "module_byte_offset": at_byte[function], "selector": selector,
+                "table_count": {5: 100, 7: 40}[function], "sample_index": time}}
+        events = [sample(5, number, number) for number in range(64)] + [sample(7, 100 + number % 10, 100 + number) for number in range(57)]
+        events += [sample(7, number, 200 + number) for number in range(9)]
+        found = machine.sites(Session(Page(data, events=events)))
+        self.assertEqual([(site.function, site.executions, site.handlers, site.entries) for site in found], [(7, 66, 10, 40), (5, 64, 2, 100)])
+        # Below content access only the numbers are there to go by.
+        self.assertEqual(machine.sites(Session(Page(data, events=events, content=False)))[0].handlers, 64)
+
+    def test_trace_shows_the_opcode_where_the_slot_is_another_number(self) -> None:
+        site = machine.Site("0" * 64, "1", 9, 100, 3, 2, "recording", True)
+        built = Machine(site, [Handler("at:7", "code at 7", "", [10], [11]), Handler("at:9", "code at 9", "", [80], [81, 90])],
+                        [Run("stream 1", [Step("at:7", 0, 10), Step("at:9", 0, 80), Step("at:7", 0, 10)])], "arms")
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
+            report.trace(Session(Page(module())), built, Path(folder) / "t", 100)
+            written = (Path(folder) / "t").read_text().splitlines()
+        self.assertEqual(written[1:], ["# slot<tab>opcode<tab>arm", "# stream 1", "10\t11\tat:7", "80\t81, 90\tat:9", "10\t11\tat:7"])
+
+    def test_what_built_the_module_is_named(self) -> None:
+        page = Page(module(), {0: "env_a_b", **{number: f"lua_{number}" for number in range(1, 5)}, 9: "main"}, imported=1)
+        for toolchains, said in ((["Emscripten"], "  artifact 1 was built with Emscripten; names of its functions: lua_* (x4)\n"),
+                                 ([], "  nothing in artifact 1 says what built it; names of its functions: lua_* (x4)\n")):
+            page.toolchains = toolchains
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                verbs._built_with(Session(page), "1")
+            self.assertEqual(out.getvalue(), said)
 
 
 class OpcodeInCode(unittest.TestCase):

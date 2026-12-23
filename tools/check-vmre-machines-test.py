@@ -241,6 +241,8 @@ class Recorded(unittest.TestCase):
         self.assertRegex(written, rf"opcode 8 \| js:\d+, line \d+ column \d+ \| {RAN[8]}x\n")
         self.assertNotRegex(written, r"opcode (\d+, )*(82|79)")
         self.assertRegex(written, r"== js:\d+ next, line 2 column \d+ ==\ncalled by ")
+        _, _, written = run(page, verbs.trace)
+        self.assertEqual([int(line.split("\t")[0]) for line in written.splitlines() if line[0] != "#"], order())
 
     def bytes_program(self, known: bool = False) -> tuple[str, bytes, list[int], dict[int, int], dict[int, list[int]]]:
         """A machine that reads its program by the byte and by the 4-byte number: its script, its program, the order it runs in,

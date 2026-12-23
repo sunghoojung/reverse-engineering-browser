@@ -14,6 +14,7 @@ import time
 from . import jssamples
 from .mcp import Refused
 from .session import Session
+from .wasmbytes import Unread
 
 RUN_GAP_NS = 1_000_000_000      # samples further apart than this belong to different runs
 
@@ -31,6 +32,7 @@ class Site:
     source: str                   # recording or samples
     whole: bool                   # every execution is counted
     entries: int | None = None    # of the jump table, when a sample says
+    could: int = 0                # of samples: how many handlers it can choose, as far as the evidence shows
     stream: dict | None = None    # what get_recording_dispatchers needs to give the sequence
     selectors: list | None = None    # (time, value): a br_table's raw selector, or a call_indirect's callee
     indirect: bool = False        # chooses a function through a table
@@ -188,11 +190,25 @@ def _sampled(session: Session, modules: dict[str, dict]) -> list[Site]:
         whole[indirect] = summary is not None and not any(gap["reason"].startswith(kind) for gap in gaps)
         if not whole[indirect] and any(key[3] is indirect for key in seen):
             session.miss("some interpreter steps", "sampling left records out; use complete_recording or wasm_every_record")
-    return [Site(sha, modules[sha]["artifact_id"], function, offset, len(steps), len({value for _, value in steps}),
-                 "samples", whole[indirect], sizes.get((sha, function, offset, indirect)), selectors=steps,
-                 indirect=indirect, slots=dict(slots[sha, function, offset, indirect]) if indirect else None,
-                 table=tables.get((sha, function, offset, indirect)))
-            for (sha, function, offset, indirect), steps in seen.items()]
+    found = []
+    for (sha, function, offset, indirect), steps in seen.items():
+        key, artifact, chosen = (sha, function, offset, indirect), modules[sha]["artifact_id"], {value for _, value in steps}
+        ran, could = (len(chosen), len(chosen)) if indirect else _arms(session, artifact, offset, chosen, sizes[key])
+        found.append(Site(sha, artifact, function, offset, len(steps), ran, "samples", whole[indirect], sizes.get(key), could,
+                          selectors=steps, indirect=indirect, slots=dict(slots[key]) if indirect else None, table=tables.get(key)))
+    return found
+
+
+def _arms(session: Session, artifact: str, offset: int, chosen: set, size: int) -> tuple[int, int]:
+    """How many arms of a `br_table` were chosen and how many it has. Many numbers may lead to one arm: a reader of text
+    chooses by the character and does the same for most of them. Below content access the numbers stand for the arms."""
+    if not session.shows_content:
+        return len(chosen), size
+    try:
+        leads = session.module(artifact).branches(offset)
+    except Unread:
+        return len(chosen), size    # `handlers` reads them again, and says so
+    return len({leads[min(number, len(leads) - 1)] for number in chosen}), len(set(leads))
 
 
 def sites(session: Session) -> list[Site]:
@@ -202,9 +218,7 @@ def sites(session: Session) -> list[Site]:
     known = {site.key for site in found} | {(site.sha256, site.position) for site in found if site.kind == "js"}
     sampled = [site for site in _sampled(session, modules) + _sampled_scripts(session)
                if site.key not in known and (site.sha256, site.position) not in known]
-    # A table's size stands for how many handlers there could be. An indirect call or a script has no such number.
-    sampled.sort(key=lambda site: -site.executions * site.handlers
-                 * min(site.handlers if site.indirect or site.kind == "js" else site.entries or 0, 256))
+    sampled.sort(key=lambda site: -site.executions * site.handlers * min(site.could or site.handlers, 256))
     return found + sampled
 
 

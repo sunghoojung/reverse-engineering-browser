@@ -25,10 +25,10 @@ it holds every choice of every interpreter, whatever the source looks like.
 
 | Verb | Gives | Operations it stands on |
 | --- | --- | --- |
-| `scan` | Requests that send data, the code they came from, the likeliest interpreters, and what to run next | `get_requests`, `get_request_stack`, `get_recording_dispatchers`, samples from `get_events` |
+| `scan` | Requests that send data, the code they came from, the likeliest interpreters, what built a Wasm one, and what to run next | `get_requests`, `get_request_stack`, `get_recording_dispatchers`, samples from `get_events` |
 | `handlers` | One row for each handler: the numbers that select it, where its code stands, how often it ran or that it never did. A file has the code of all of them, then of the functions they call, each with the handlers that call it | `get_artifact_text`, `inspect_wasm`, `get_wasm_pseudocode`, `get_recording_functions` |
 | `program` | The guest program: position, opcode, handler, operands, jumps, how often each instruction ran and which never did. Then every other saved buffer | `get_recording_dispatchers`, `get_recording_site_executions`, `get_artifact_text` |
-| `trace` | The number and handler of every choice, one a line, in a file | the same, or samples from `get_events` |
+| `trace` | The slot or opcode and the handler of every choice, one a line, in a file; both numbers where they differ | the same, or samples from `get_events` |
 | `rerun` | The program of a Wasm machine that decrypts it as it runs. Runs the captured module offline, so it needs `full` and `--confirm-offline-execution` | `run_wasm_function` with `observe` |
 | `recipe` | The `guest_adapter` file with which the next session saves the program's bytes, for one shape of Wasm machine | `get_wasm_pseudocode` |
 | `inputs` | Browser properties the page reads, from before its first script, with how often and what they gave. Reloads the page and runs code in it, so it needs `full`, `--confirm-page-code` and a session that is still running | `native_console_action`, `get_native_console_document_start`, `get_events` |

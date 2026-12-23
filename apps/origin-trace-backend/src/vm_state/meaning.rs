@@ -307,7 +307,13 @@ impl Meanings {
             return told;
         };
         reader.tell_value(meaning, step, &mut told);
-        moves::tell(&reader, &meaning.moves, meaning.target.is_some(), step, &mut told);
+        moves::tell(
+            &reader,
+            &meaning.moves,
+            meaning.target.is_some(),
+            step,
+            &mut told,
+        );
         told
     }
 }

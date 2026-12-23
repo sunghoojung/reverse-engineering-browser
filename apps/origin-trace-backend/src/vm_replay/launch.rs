@@ -170,6 +170,10 @@ impl Tools {
             .arg(&self.program)
             .arg("--confirm-offline-execution");
         command.args(["--stream", &stream.to_string()]);
+        // It ends when this backend is gone, even by a kill, and a replay that no
+        // answer can be read from does not stay on the disk.
+        command.args(["--owner-pid", &std::process::id().to_string()]);
+        command.arg("--discard-failed");
         for (name, path) in [
             ("--global", &self.global),
             ("--worker-global", &self.worker_global),

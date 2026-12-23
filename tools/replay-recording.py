@@ -25,6 +25,11 @@ replay (`replay=<number>`), marks every such answer, and never takes it for the
 recording. Evidence packages leave it out, and `capture clear` removes it with the
 recording.
 
+A run without a verdict stays, with what the program printed in program.log, unless
+--discard-failed is given: then its folder goes, as nothing reads it. With --owner-pid
+the run ends when that process is not the parent any more, so that a program that was
+killed leaves no replay behind.
+
 The exit code is the program's: 0 matched, 3 left the recording, 4 refused,
 5 matched what a recording that is not whole holds, 2 could not start, and 1
 when the program failed or was stopped. Of several streams it is the worst one's.
@@ -381,7 +386,7 @@ def raise_it(error):
     raise error
 
 
-def watched(run, log, folder, seconds):
+def watched(run, log, folder, seconds, owner=None):
     """Runs the program to its end: (its exit code, why it was stopped)."""
     # The page's own code is what runs, so it gets nothing of this process: no
     # variable, no input, no open file.
@@ -393,6 +398,8 @@ def watched(run, log, folder, seconds):
             try:
                 return program.wait(LOOK_EVERY), None
             except subprocess.TimeoutExpired:
+                if owner is not None and os.getppid() != owner:
+                    return None, "stopped when the program that asked for it was gone"
                 if time.monotonic() > until:
                     return None, f"stopped after {seconds} seconds"
                 if shutil.disk_usage(folder).free < RESERVE:
@@ -472,7 +479,7 @@ class Run:
 
     def replay(self, stream, kind):
         """Replays one stream into a folder of its own: (exit code, what the program
-        says, how it was isolated, the folder)."""
+        says, how it was isolated, the folder when it is kept)."""
         needed = recorded_bytes(self.recording, stream) + RESERVE
         if shutil.disk_usage(self.session).free < needed:
             raise Refused(f"a replay needs {needed // MIB} MiB of free disk, its reserve included")
@@ -480,6 +487,17 @@ class Run:
         inputs = self.inputs_for(kind)
         for name, data in inputs.items():
             write_new(folder / f"input-{name}.json", data)
+        kept = not self.options.discard_failed
+        try:
+            code, said, isolation = self.run(stream, kind, inputs, folder)
+            kept = kept or code not in (FAILED, CANNOT_START)
+        finally:
+            # After an interrupt too: what was asked to stop has no verdict.
+            if not kept:
+                shutil.rmtree(folder, ignore_errors=True)
+        return code, said, isolation, folder if kept else None
+
+    def run(self, stream, kind, inputs, folder):
         run, isolation = isolated(self.command(stream, inputs, folder), self.recording, folder)
         began = time.time()
         # The folder is held from before the program runs, so that what is read
@@ -487,7 +505,7 @@ class Run:
         held_folder = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             with open(folder / "program.log", "x+b") as log:
-                code, problem = watched(run, log, folder, self.options.seconds)
+                code, problem = watched(run, log, folder, self.options.seconds, self.options.owner_pid)
                 said = printable(tail(log, MOST_LOG))
             verdict, report = VERDICTS.get(code), {}
             if verdict is not None:
@@ -537,7 +555,7 @@ class Run:
             code, said = CANNOT_START if code == CANNOT_START else FAILED, f"The replay failed: {problem}"
         if self.values is not None:
             said += self.values.told(report, made, self.options.stream is not None)
-        return code, said, isolation, folder
+        return code, said, isolation
 
 
 def replay(options):
@@ -550,7 +568,9 @@ def replay(options):
             raise Refused(f"the recording has no stream {options.stream}: it has "
                           f"{', '.join(map(str, streams))}" if streams else "the recording has no stream")
         code, said, isolation, folder = run.replay(options.stream, streams[options.stream])
-    print(f"{said}\nisolation: {isolation}\n{folder}")
+    print(f"{said}\nisolation: {isolation}")
+    if folder:
+        print(folder)
     return code
 
 
@@ -593,6 +613,8 @@ def main(arguments=None):
     parser.add_argument("--values", type=Path)
     parser.add_argument("--v8-flags")
     parser.add_argument("--seconds", type=positive, default=3600)
+    parser.add_argument("--owner-pid", type=positive)
+    parser.add_argument("--discard-failed", action="store_true")
     options = parser.parse_args(arguments)
     os.umask(0o077)
     try:

@@ -28,7 +28,12 @@ impl Reader<'_> {
         let sources = self.sources(None, 7);
         let table: Vec<Vec<Value>> = steps
             .iter()
-            .map(|step| sources.iter().filter_map(|one| self.read(*one, *step)).collect())
+            .map(|step| {
+                sources
+                    .iter()
+                    .filter_map(|one| self.read(*one, *step))
+                    .collect()
+            })
             .collect();
         let mut one = Pool::default();
         for value in table.iter().flatten() {
@@ -66,10 +71,7 @@ impl Reader<'_> {
             let Some(values) = steps.get(nth(steps.len(), 0)).filter(|one| !one.is_empty()) else {
                 continue;
             };
-            let (a, b) = (
-                values[nth(values.len(), 16)],
-                values[nth(values.len(), 32)],
-            );
+            let (a, b) = (values[nth(values.len(), 16)], values[nth(values.len(), 32)]);
             if let (Some(a), Some(b)) = (self.as_number(a), self.as_number(b)) {
                 let number = OPERATORS[nth(OPERATORS.len(), 48)].of(a, b);
                 let cut = random >> 60 & 1 == 0;
@@ -264,7 +266,6 @@ impl Reader<'_> {
         );
         out
     }
-
 }
 impl Look for Reader<'_> {
     type Source = Source;
@@ -381,4 +382,3 @@ impl Look for Reader<'_> {
         self.cell(source, step)
     }
 }
-

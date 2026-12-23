@@ -146,9 +146,7 @@ impl Reader<'_> {
     /// Says what the operation of a step wrote, and what of.
     pub(super) fn tell_value(&self, meaning: &Meaning, step: u32, told: &mut Told) {
         let slot = meaning.target.and_then(|region| {
-            let at = self
-                .region(region)
-                .slot(self.machine, self.reading, step)?;
+            let at = self.region(region).slot(self.machine, self.reading, step)?;
             Some((region, at))
         });
         let Some((region, at)) = slot else { return };

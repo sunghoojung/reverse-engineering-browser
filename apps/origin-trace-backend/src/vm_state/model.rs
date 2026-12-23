@@ -464,11 +464,7 @@ fn holds_words(machine: &Machine, place: u32, list: bool, step: u32) -> String {
         out.truncate(PREVIEW as usize);
         out.push("...".into());
     }
-    format!(
-        "{} {{{}}}",
-        kind.as_deref().unwrap_or("object"),
-        cut(out)
-    )
+    format!("{} {{{}}}", kind.as_deref().unwrap_or("object"), cut(out))
 }
 
 /// What an object is, when it is not a plain one: a kind of the language, such as

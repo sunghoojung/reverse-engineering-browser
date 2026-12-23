@@ -80,8 +80,6 @@ pub struct Code {
     pub kind: Kind,
     /// The largest number in it.
     pub max: i64,
-    /// Items, or letters, of the longest program the window has.
-    pub length: u64,
     bodies: Vec<Body>,
     /// The first step from which on it is which of them, or none. Empty for a place
     /// that is always the first.
@@ -110,12 +108,16 @@ impl Candidate {
 impl Code {
     /// The list as a program, when it can be one. `longest` is a step at which it was
     /// the longest, and `max` the largest number that was put there.
-    fn new(machine: &Machine, list: &List, (longest, length): (u32, u64), max: i64) -> Option<Self> {
+    fn new(
+        machine: &Machine,
+        list: &List,
+        (longest, length): (u32, u64),
+        max: i64,
+    ) -> Option<Self> {
         let mut code = Self {
             place: list.place,
             kind: Kind::Text,
             max,
-            length,
             bodies: Vec::new(),
             turns: Vec::new(),
             texts: Map::default(),

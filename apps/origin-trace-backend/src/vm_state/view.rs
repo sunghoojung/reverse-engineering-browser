@@ -6,10 +6,10 @@ mod steps;
 
 use super::{
     finder::{Sure, Verdict, What, codes::One},
+    frames::{Frames, Turn},
     listing::{Line, Listing},
     machine::{Cell, Event, Machine, Part},
     meaning::{Told, Way},
-    frames::{Frames, Turn},
     model::{self, Kind, Model},
     picture::{self, Span},
     rows::{self, Holds, Row},
@@ -237,7 +237,13 @@ impl Open {
         let mut step = first;
         if !told.is_sure() && first != last {
             let other = self.model.told(&self.machine, last);
-            let says = |told: &Told| (told.is_sure(), told.right.is_some(), told.condition.is_some());
+            let says = |told: &Told| {
+                (
+                    told.is_sure(),
+                    told.right.is_some(),
+                    told.condition.is_some(),
+                )
+            };
             if says(&other) > says(&told) {
                 (told, step) = (other, last);
             }
@@ -274,7 +280,8 @@ impl Open {
                 let or = told.other.iter().map(|other| format!(", or {other}"));
                 parts.push(format!("{maybe}{left} = {right}{}", or.collect::<String>()));
             }
-            (Some(left), None) => {
+            // What a call or a return changed is what the other call has there.
+            (Some(left), None) if self.frames().turn(step).is_none() => {
                 let value = told
                     .writes
                     .map(|cell| self.model.value(&self.machine, cell, step + 1));
@@ -392,7 +399,10 @@ fn way_words(told: &Told, next: &[i64]) -> Option<String> {
     let to = told.goal.or(told.jump);
     let maybe = if told.way == Way::Guess { "maybe " } else { "" };
     if let Some(when) = &told.condition {
-        let or = told.or.as_ref().map_or(String::new(), |or| format!(" or {or}"));
+        let or = told
+            .or
+            .as_ref()
+            .map_or(String::new(), |or| format!(" or {or}"));
         let goes = to.map_or_else(|| "jump".into(), |to| format!("go to {to}"));
         return Some(format!("{goes} {maybe}if {when}{or}"));
     }
@@ -401,10 +411,7 @@ fn way_words(told: &Told, next: &[i64]) -> Option<String> {
         (Way::Known, Some(to), _) => Some(format!("go to {to}")),
         (Way::Unknown, ..) if next.len() > 1 => {
             let all: Vec<String> = next.iter().map(i64::to_string).collect();
-            Some(format!(
-                "goes to {}, it is not known why",
-                all.join(" or ")
-            ))
+            Some(format!("goes to {}, it is not known why", all.join(" or ")))
         }
         (Way::Unknown, Some(to), _) => Some(format!("goes to {to}, it is not known why")),
         (_, Some(to), _) => Some(format!("goes to {to}")),

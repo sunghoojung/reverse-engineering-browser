@@ -11,6 +11,9 @@ mod frames;
 #[cfg(test)]
 #[path = "../tests/support/vm_states.rs"]
 pub mod guests;
+#[cfg(test)]
+#[path = "../tests/support/vm_known.rs"]
+mod known;
 pub mod listing;
 pub mod machine;
 pub mod meaning;

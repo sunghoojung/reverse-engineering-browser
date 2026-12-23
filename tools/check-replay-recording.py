@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -261,6 +262,8 @@ def check(scratch):
     done = run(session, program, "--seconds", "1")
     assert done.returncode == 1 and "stopped after 1 seconds" in done.stdout, done
 
+    check_stopped(session, program, port)
+
     # What the program leaves is not followed: a link to a file of the user's in
     # place of its report or its log, and a FIFO that would never be written.
     private.write_text('{"verdict": "matched", "kept": "SECRET-OF-THE-USER"}')
@@ -482,6 +485,49 @@ def loaded_tool():
     tool = importlib.util.module_from_spec(found)
     found.loader.exec_module(tool)
     return tool
+
+
+def check_stopped(session, program, port):
+    """A program that asks for a replay and keeps none without a verdict: nothing is
+    left of one that failed, was stopped, or lost that program."""
+    replays = session / "recording-replays"
+    before = {path.name for path in replays.iterdir()}
+    done = run(session, program, "--seconds", "1", "--discard-failed")
+    assert done.returncode == 1 and "stopped after 1 seconds" in done.stdout, done
+    assert str(replays) not in done.stdout, done.stdout
+
+    command = [sys.executable, "-I", str(TOOL), "--session", str(session), "--program", str(program),
+               "--confirm-offline-execution", "--discard-failed"]
+
+    def new():
+        return {path.name for path in replays.iterdir()} - before
+
+    def until(is_so, what):
+        end = time.monotonic() + 30
+        while not is_so():
+            assert time.monotonic() < end, what
+            time.sleep(0.05)
+
+    asked = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    until(new, "it started")
+    asked.send_signal(signal.SIGINT)
+    assert asked.wait(30) != 0 and not new(), new()
+
+    # Its parent is killed, which can end nothing itself.
+    parent = subprocess.Popen(
+        [sys.executable, "-I", "-c", "import os, subprocess, sys\n"
+         "subprocess.run(sys.argv[1:] + ['--owner-pid', str(os.getpid())])", *command],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    until(new, "it started")
+    parent.kill()
+    parent.wait()
+    until(lambda: not new(), "the replay ends with the program that asked for it")
+
+    # One with a verdict stays.
+    (session / "recording/script").write_text(f"left 3 {port}")
+    done = run(session, program, "--discard-failed")
+    assert done.returncode == 3 and len(new()) == 1, done
+    assert f"{replays}/{''.join(new())}\n" in done.stdout, done.stdout
 
 
 def check_no_isolation(scratch):

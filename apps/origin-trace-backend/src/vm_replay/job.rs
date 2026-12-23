@@ -4,7 +4,7 @@
 use super::{
     FOLLOWED, STATES, Tools,
     launch::Ended,
-    open_file,
+    open_file, read_report,
     recipe::{self, Site},
 };
 use crate::{
@@ -18,10 +18,13 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
+    cell::RefCell,
+    fs::{DirBuilder, File, OpenOptions, TryLockError},
     io::Write,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -37,6 +40,10 @@ const SCOUT: u64 = 4096;
 /// How long the places that choose are searched for.
 const SEARCH: Duration = Duration::from_secs(20);
 const WAIT: Duration = Duration::from_millis(50);
+/// Held by the backend whose job runs, in the folder of the session's replays.
+const LOCK: &str = "states-job.lock";
+/// A process that this backend starts holds its files for a moment.
+const LOCK_WAIT: Duration = Duration::from_millis(500);
 
 /// What a request asks for.
 #[derive(Clone, Debug)]
@@ -88,12 +95,20 @@ struct Shared {
     stop: AtomicBool,
 }
 
+impl Shared {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap()
+    }
+}
+
 pub struct Jobs {
     tools: Tools,
     session: Option<PathBuf>,
     recordings: Arc<Service>,
     shared: Arc<Shared>,
     thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+    /// The backend ends, so no other job starts.
+    shut: AtomicBool,
 }
 
 impl Jobs {
@@ -108,6 +123,7 @@ impl Jobs {
             recordings,
             shared,
             thread: Mutex::new(None),
+            shut: AtomicBool::new(false),
         }
     }
 
@@ -117,7 +133,7 @@ impl Jobs {
 
     /// The job that runs, or the last one. `null` when none was started.
     pub fn state(&self) -> Value {
-        let state = self.shared.state.lock().unwrap().clone();
+        let state = self.shared.state().clone();
         if state.id == 0 {
             return Value::Null;
         }
@@ -140,15 +156,28 @@ impl Jobs {
             .session
             .clone()
             .ok_or_else(|| Error::new(404, "This backend has no session folder"))?;
+        let conflict = |why: &str| Err(Error::conflict(why).with_code(Code::StateConflict));
         let mut thread = self.thread.lock().unwrap();
+        if self.shut.load(Ordering::Relaxed) {
+            return conflict("This backend is closing");
+        }
+        if self.is_running() {
+            return conflict(
+                "A replay for the states of a VM is running already; stop it or wait for it",
+            );
+        }
+        if let Some(before) = thread.take() {
+            let _ = before.join();
+        }
+        let Some(lock) = lock(&session)? else {
+            return conflict(
+                "Another Origin Trace backend is replaying this session for the states of a VM; stop it there or wait for it",
+            );
+        };
         {
-            let mut state = self.shared.state.lock().unwrap();
-            if state.running {
-                return Err(Error::conflict(
-                    "A replay for the states of a VM is running already; stop it or wait for it",
-                )
-                .with_code(Code::StateConflict));
-            }
+            let mut state = self.shared.state();
+            // Before anyone can see that it runs: a stop from then on is for this one.
+            self.shared.stop.store(false, Ordering::Relaxed);
             *state = State {
                 id: state.id + 1,
                 stream: start.stream,
@@ -157,10 +186,6 @@ impl Jobs {
                 ..State::default()
             };
         }
-        if let Some(before) = thread.take() {
-            let _ = before.join();
-        }
-        self.shared.stop.store(false, Ordering::Relaxed);
         let job = Job {
             tools: self.tools.clone(),
             session,
@@ -168,6 +193,9 @@ impl Jobs {
             shared: self.shared.clone(),
             start,
             began: Instant::now(),
+            made: RefCell::default(),
+            short: RefCell::default(),
+            _lock: lock,
         };
         let spawned = std::thread::Builder::new()
             .name("vm-replay".into())
@@ -175,7 +203,7 @@ impl Jobs {
         match spawned {
             Ok(one) => *thread = Some(one),
             Err(why) => {
-                self.shared.state.lock().unwrap().running = false;
+                self.shared.state().running = false;
                 return Err(Error::new(500, why.to_string()));
             }
         }
@@ -198,13 +226,14 @@ impl Jobs {
     }
 
     pub fn is_running(&self) -> bool {
-        self.shared.state.lock().unwrap().running
+        self.shared.state().running
     }
 
     /// Asks the job that runs to end. It is over when `state` says so.
     pub fn stop(&self) -> bool {
+        let state = self.shared.state();
         self.shared.stop.store(true, Ordering::Relaxed);
-        self.shared.state.lock().unwrap().running
+        state.running
     }
 
     /// Ends the job and waits until nothing of it is left.
@@ -212,6 +241,44 @@ impl Jobs {
         self.stop();
         if let Some(thread) = self.thread.lock().unwrap().take() {
             let _ = thread.join();
+        }
+    }
+
+    /// The same, and no other job can be started.
+    pub fn shut(&self) {
+        self.shut.store(true, Ordering::Relaxed);
+        self.close();
+        // One that was being started just then.
+        self.close();
+    }
+}
+
+/// The lock of the session's jobs, or `None` when another backend has it.
+fn lock(session: &Path) -> Result<Option<File>> {
+    let folder = session.join(replays::FOLDER);
+    let open = || {
+        match DirBuilder::new().mode(0o700).create(&folder) {
+            Err(why) if why.kind() != std::io::ErrorKind::AlreadyExists => return Err(why),
+            _ => {}
+        }
+        OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+            .open(folder.join(LOCK))
+    };
+    let failed =
+        |why: std::io::Error| Error::new(500, format!("The replays of this session: {why}"));
+    let file = open().map_err(failed)?;
+    let until = Instant::now() + LOCK_WAIT;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(TryLockError::WouldBlock) if Instant::now() < until => std::thread::sleep(WAIT),
+            Err(TryLockError::WouldBlock) => return Ok(None),
+            Err(TryLockError::Error(why)) => return Err(failed(why)),
         }
     }
 }
@@ -223,6 +290,12 @@ struct Job {
     shared: Arc<Shared>,
     start: Start,
     began: Instant,
+    /// The replays it made and did not remove.
+    made: RefCell<Vec<PathBuf>>,
+    /// The short look a machine was found in: its replay, and its number there.
+    short: RefCell<Option<(u64, usize)>>,
+    /// No other backend makes replays of this session until it is gone.
+    _lock: File,
 }
 
 /// What a job came to.
@@ -231,6 +304,8 @@ struct Done {
     replay: Option<u64>,
     /// The best machine, by its number in that replay.
     site: Option<usize>,
+    /// What went wrong beside it.
+    error: Option<String>,
 }
 
 /// What a short look at one site came to.
@@ -262,7 +337,7 @@ impl Job {
         let ended = ended.unwrap_or_else(|_| {
             Err("The search for the machine failed; this is a fault of the program".into())
         });
-        let mut state = self.shared.state.lock().unwrap();
+        let mut state = self.shared.state();
         state.running = false;
         state.done = None;
         state.seconds = self.began.elapsed().as_secs_f64();
@@ -272,21 +347,27 @@ impl Job {
                 state.outcome = Some(done.outcome);
                 state.replay = done.replay;
                 state.site = done.site;
-            }
-            Err(_) if self.shared.stop.load(Ordering::Relaxed) => {
-                state.doing = "Stopped".into();
-                state.outcome = Some("stopped");
+                state.error = done.error;
             }
             Err(why) => {
-                state.doing = "Failed".into();
-                state.outcome = Some("failed");
-                state.error = Some(why);
+                // The steps of the short look are there all the same.
+                if let Some((replay, site)) = self.short.take() {
+                    (state.replay, state.site) = (Some(replay), Some(site));
+                }
+                if self.shared.stop.load(Ordering::Relaxed) {
+                    state.doing = "Stopped".into();
+                    state.outcome = Some("stopped");
+                } else {
+                    state.doing = "Failed".into();
+                    state.outcome = Some("failed");
+                    state.error = Some(why);
+                }
             }
         }
     }
 
     fn say(&self, doing: impl Into<String>, done: Option<f64>) {
-        let mut state = self.shared.state.lock().unwrap();
+        let mut state = self.shared.state();
         state.doing = doing.into();
         state.done = done;
         state.seconds = self.began.elapsed().as_secs_f64();
@@ -301,41 +382,69 @@ impl Job {
     }
 
     /// One thread after the other, the longest page first, until one has a machine.
-    /// With none in any, the first one is what is shown.
+    /// With none in any, the first that could be searched is what is shown.
     fn work(&self) -> Step<Done> {
-        let mut first = None;
+        let mut shown: Option<(Done, State)> = None;
+        let mut failed: Vec<(u64, String)> = Vec::new();
         for stream in self.streams()? {
             let ended = self.thread(stream);
             let (outcome, error) = match &ended {
-                Ok(done) => (done.outcome, None),
+                Ok(done) => (done.outcome, done.error.as_ref()),
                 Err(why) => ("failed", Some(why)),
             };
             let told = json!({"stream": stream, "outcome": outcome, "error": error});
-            self.shared.state.lock().unwrap().threads.push(told);
-            let found = ended.as_ref().is_ok_and(|done| done.outcome == "followed");
-            if found && let Some((first, _)) = &first {
-                self.forget(first);
-            }
+            self.shared.state().threads.push(told);
+            let found = match &ended {
+                Ok(done) => !matches!(done.outcome, "no_machine" | "no_dispatcher"),
+                Err(_) => self.short.borrow().is_some(),
+            };
             if found || self.shared.stop.load(Ordering::Relaxed) {
+                if let Some((shown, _)) = &shown {
+                    self.forget(shown);
+                }
                 return ended;
             }
-            if first.is_some() {
-                self.forget(&ended);
-            } else {
-                first = Some((ended, self.shared.state.lock().unwrap().clone()));
+            match ended {
+                Ok(done) if shown.is_some() => self.forget(&done),
+                Ok(done) => shown = Some((done, self.shared.state().clone())),
+                Err(why) => failed.push((stream, why)),
             }
         }
-        let (ended, told) = first.ok_or("The recording is empty")?;
-        let mut state = self.shared.state.lock().unwrap();
+        let Some((mut done, told)) = shown else {
+            let why = failed.into_iter().next().map(|one| one.1);
+            return Err(why.unwrap_or("The recording is empty".into()));
+        };
+        let whys = failed
+            .iter()
+            .map(|(stream, why)| format!("Thread {stream} could not be searched: {why}"));
+        done.error = (!failed.is_empty()).then(|| whys.collect::<Vec<_>>().join("\n"));
+        let mut state = self.shared.state();
         state.stream = told.stream;
         state.looked_at = told.looked_at;
         state.not_looked_at = told.not_looked_at;
+        Ok(done)
+    }
+
+    /// What one thread came to. When that is nothing that can be read, nothing it made
+    /// stays.
+    fn thread(&self, stream: u64) -> Step<Done> {
+        let before = self.made.borrow().len();
+        let ended = self.search(stream);
+        if ended.is_err() {
+            let short = self.short.borrow().map(|one| one.0.to_string());
+            let made: Vec<PathBuf> = self.made.borrow()[before..].to_vec();
+            for folder in made {
+                if folder.file_name().and_then(|name| name.to_str()) != short.as_deref() {
+                    self.remove(&folder);
+                }
+            }
+        }
         ended
     }
 
-    fn thread(&self, stream: u64) -> Step<Done> {
+    fn search(&self, stream: u64) -> Step<Done> {
         {
-            let mut state = self.shared.state.lock().unwrap();
+            let mut state = self.shared.state();
             state.stream = Some(stream);
             state.looked_at = Vec::new();
             state.not_looked_at = 0;
@@ -366,6 +475,7 @@ impl Job {
                 outcome: "no_dispatcher",
                 replay: None,
                 site: None,
+                error: None,
             });
         }
         let ended = self.follow(stream, &sites);
@@ -475,10 +585,20 @@ impl Job {
         if self.start.only.is_some() {
             let all: Vec<&Site> = sites.iter().collect();
             let full = self.replay(stream, Some((&all, most)), "Keeping every step")?;
+            if let Some(why) = not_reached(&full.folder, 0) {
+                self.remove(&full.folder);
+                return Ok(Done {
+                    outcome: "not_reached",
+                    replay: None,
+                    site: None,
+                    error: Some(why),
+                });
+            }
             return Ok(Done {
                 outcome: "followed",
                 replay: Some(full.number),
                 site: Some(0),
+                error: None,
             });
         }
         let mut scouts: Vec<Ended> = Vec::new();
@@ -493,7 +613,7 @@ impl Job {
             let (scout, mut found) = self.round(stream, scouts.len(), now)?;
             scouts.push(scout);
             looked.append(&mut found);
-            let mut state = self.shared.state.lock().unwrap();
+            let mut state = self.shared.state();
             state.looked_at = looked.iter().map(|one| one.told.clone()).collect();
             state.not_looked_at = left.len();
         }
@@ -518,6 +638,7 @@ impl Job {
         let mut machines = machines;
         machines.sort_by_key(|one| (one.site.wasm, one.place()));
         let chosen: Vec<&Site> = machines.iter().map(|one| one.site).collect();
+        *self.short.borrow_mut() = Some((scouts[best.round].number, best.nth));
         let full = self.replay(stream, Some((&chosen, most)), "Keeping every step")?;
         let number = |one: &Look| {
             let mut kept = machines.iter();
@@ -529,13 +650,18 @@ impl Job {
             told
         };
         let kept: Vec<Value> = machines.iter().map(|one| told(one)).collect();
+        if let Some(why) = number(best).and_then(|nth| not_reached(&full.folder, nth)) {
+            return Err(why);
+        }
+        self.short.take();
         keep(&full.folder, &kept);
-        self.shared.state.lock().unwrap().looked_at = looked.iter().map(told).collect();
+        self.shared.state().looked_at = looked.iter().map(told).collect();
         scouts.iter().for_each(|one| self.remove(&one.folder));
         Ok(Done {
             outcome: "followed",
             replay: Some(full.number),
             site: number(best),
+            error: None,
         })
     }
 
@@ -556,7 +682,7 @@ impl Job {
             }
             told
         });
-        self.shared.state.lock().unwrap().looked_at = told.collect();
+        self.shared.state().looked_at = told.collect();
         let mut replay = None;
         for (round, one) in scouts.into_iter().enumerate() {
             if round == kept {
@@ -569,6 +695,7 @@ impl Job {
             outcome,
             replay,
             site,
+            error: None,
         }
     }
 
@@ -659,7 +786,7 @@ impl Job {
             .unzip();
         let file = recipe.map(|recipe| in_a_file(&recipe)).transpose()?;
         let progress = |bytes| {
-            let mut state = self.shared.state.lock().unwrap();
+            let mut state = self.shared.state();
             state.states_bytes = bytes;
             state.seconds = self.began.elapsed().as_secs_f64();
         };
@@ -667,6 +794,7 @@ impl Job {
         let ended = self
             .tools
             .replay(&self.session, stream, path, &self.shared.stop, progress)?;
+        self.made.borrow_mut().push(ended.folder.clone());
         if ended.verdict == "left" && follow.is_none() {
             return Err(format!(
                 "The replay did not run as the recording did (replay {} says where it left), so what it shows cannot be trusted",
@@ -689,11 +817,8 @@ impl Job {
     }
 
     /// Removes the replay a thread without a machine ended with.
-    fn forget(&self, ended: &Step<Done>) {
-        if let Ok(Done {
-            replay: Some(one), ..
-        }) = ended
-        {
+    fn forget(&self, ended: &Done) {
+        if let Some(one) = ended.replay {
             self.remove(&self.session.join(replays::FOLDER).join(one.to_string()));
         }
     }
@@ -702,7 +827,22 @@ impl Job {
     fn remove(&self, folder: &Path) {
         self.recordings.forget(folder);
         let _ = std::fs::remove_dir_all(folder);
+        self.made.borrow_mut().retain(|one| one != folder);
     }
+}
+
+/// Why a site of a replay has no states, when it has none.
+fn not_reached(folder: &Path, site: usize) -> Option<String> {
+    let report = read_report(&folder.join("replay.json")).unwrap_or_default();
+    let told = &report["values"]["sites"][site];
+    if told["states"].as_u64() != Some(0) {
+        return None;
+    }
+    let why = told["problem"].as_str().filter(|why| !why.is_empty());
+    Some(why.map_or_else(
+        || "The replay did not come to this place".into(),
+        |why| format!("The replay did not come to this place: {why}"),
+    ))
 }
 
 /// Writes beside the states what is known of each site. Only a help for whoever

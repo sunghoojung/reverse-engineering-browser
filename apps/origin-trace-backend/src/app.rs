@@ -380,7 +380,7 @@ impl App {
         self.analyst.stop();
         self.vm_analysis.close();
         let replays = self.vm_replay.clone();
-        let _ = tokio::task::spawn_blocking(move || replays.stop()).await;
+        let _ = tokio::task::spawn_blocking(move || replays.shut()).await;
         self.native_console.stop().await;
         if self.owned_vm_debugger.stop().await.is_err() {
             eprintln!("Owned VM helper shutdown could not be confirmed");

@@ -9,8 +9,8 @@ use crate::vm_state::spread::some_of;
 use std::cmp::Reverse;
 
 /// Times a rule is looked for again with runs it was wrong on, and how many of these.
-const ROUNDS: usize = 4;
-const WRONG: usize = 24;
+pub(super) const ROUNDS: usize = 6;
+pub(super) const WRONG: usize = 24;
 
 /// A rule that is right on every run that was looked at.
 pub(super) struct Fit<R, S> {
@@ -78,8 +78,9 @@ pub(super) fn pick<R: Copy, S: Copy + PartialEq>(
 }
 
 /// Finds a rule on some runs and computes it on many more. When it is wrong on some,
-/// these are looked at too. One that is not right on all is a guess at most. `check`
-/// says how often a rule is right, and which runs it is wrong on.
+/// or the other one that fits as well is, these are looked at too. One that is not
+/// right on all is a guess at most. `check` says how often a rule is right, and which
+/// runs it is wrong on.
 pub(super) fn settle<R: Copy>(
     all: &[u32],
     find: impl Fn(&[u32]) -> Option<Claim<R>>,
@@ -97,7 +98,17 @@ pub(super) fn settle<R: Copy>(
             ..claim
         };
         if wrong.is_empty() {
-            return Some(claim);
+            let other = claim.other.map(|other| check(other, &all).1);
+            let Some(wrong) = other.filter(|wrong| !wrong.is_empty()) else {
+                return Some(claim);
+            };
+            let claim = Claim {
+                other: None,
+                ..claim
+            };
+            last = Some((Reverse(0), claim));
+            runs.extend(some_of(&wrong, WRONG));
+            continue;
         }
         let few = Reverse(wrong.len());
         if wrong.len() * 10 <= checks && last.as_ref().is_none_or(|last| few > last.0) {

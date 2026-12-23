@@ -8,6 +8,8 @@ use super::{
 };
 use serde_json::{Value as Json, json};
 
+mod claims;
+
 fn open(file: &guests::File) -> Open {
     Open::new(
         machine::read(file.0.as_slice(), 0).unwrap().unwrap(),
@@ -310,7 +312,7 @@ fn a_register_machine_in_webassembly_is_read_as_the_program_it_runs() {
             "2: registers[6] = registers[7] ^ registers[2]",
             "3: registers[7] = registers[6] * registers[4]",
             "1: registers[1] = registers[7] + registers[2]",
-            "4: go to 1080 maybe if registers[6] < registers[1]",
+            "4: go to 1080 if registers[6] < registers[1]",
         ]
     );
     // A register is a cell of the memory, by its address.

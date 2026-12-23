@@ -79,7 +79,11 @@ impl Reader<'_> {
         }
         let mut search = Search {
             reader: self,
-            places: goals.iter().map(|goal| goal.place).collect::<HashSet<_>>().len(),
+            places: goals
+                .iter()
+                .map(|goal| goal.place)
+                .collect::<HashSet<_>>()
+                .len(),
             goals,
             ways: possible(&values),
             here,
@@ -101,7 +105,10 @@ impl Reader<'_> {
 
 /// Which of the ways a rule of this kind can be kept in.
 fn ways_of(make: Make) -> Keeps {
-    let cuts = Keeps::PLAIN.or(Keep::Unsigned).or(Keep::Byte).or(Keep::Half);
+    let cuts = Keeps::PLAIN
+        .or(Keep::Unsigned)
+        .or(Keep::Byte)
+        .or(Keep::Half);
     match make {
         Make::One(source) if source.is_number() => Keeps::PLAIN.or(Keep::Signed),
         Make::One(_) => cuts.or(Keep::Signed).or(Keep::Truth).or(Keep::Number),
@@ -237,7 +244,9 @@ impl<'t> Search<'_, '_> {
             }
         }
         let few = self.places < FEW;
-        let (chance, claim) = pick(&fits, self.goals.len(), |a, b| few && self.reads_other(a, b))?;
+        let (chance, claim) = pick(&fits, self.goals.len(), |a, b| {
+            few && self.reads_other(a, b)
+        })?;
         if chance <= SURE {
             return Some(claim);
         }
@@ -256,7 +265,9 @@ impl<'t> Search<'_, '_> {
             }
             let value = |side: usize| held[side].and_then(|held| held.values[nth]);
             let got = match make {
-                Make::One(Source::Joined(which)) => reader.joined(which, goal.step).map(Got::Number),
+                Make::One(Source::Joined(which)) => {
+                    reader.joined(which, goal.step).map(Got::Number)
+                }
                 Make::One(_) => value(0).map(Got::Value),
                 Make::Turned(single, _) => value(0).and_then(|value| reader.turned(single, value)),
                 Make::Two(_, operator, _) => value(0)
@@ -345,11 +356,12 @@ impl<'t> Pair<'t> {
     fn make(&self, operator: Operator) -> (Make, [Option<&'t Held>; 2]) {
         // What was put on the stack first is named first.
         let turned = operator.swaps() && self.a.source == Source::Stack(1);
-        let (a, b) = if turned { (self.b, self.a) } else { (self.a, self.b) };
-        (
-            Make::Two(a.source, operator, b.source),
-            [Some(a), Some(b)],
-        )
+        let (a, b) = if turned {
+            (self.b, self.a)
+        } else {
+            (self.a, self.b)
+        };
+        (Make::Two(a.source, operator, b.source), [Some(a), Some(b)])
     }
 
     /// The two that a stack machine takes off, or registers and numbers that the

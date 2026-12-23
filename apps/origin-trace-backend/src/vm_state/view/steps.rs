@@ -240,8 +240,8 @@ impl Open {
         let told = self.model.told(machine, step);
         let (word, bits) = machine.position(step);
         let wrote = self.wrote(step, told.writes);
-        let jumped = (told.condition.is_some() || told.way == Way::Unknown)
-            .then_some(told.jump.is_some());
+        let jumped =
+            (told.condition.is_some() || told.way == Way::Unknown).then_some(told.jump.is_some());
         json!({
             "step": step, "code": self.model.code(step), "at": self.model.place(machine, step),
             "op": self.model.op(machine, step).map(|op| self.model.op_words(machine, op)),

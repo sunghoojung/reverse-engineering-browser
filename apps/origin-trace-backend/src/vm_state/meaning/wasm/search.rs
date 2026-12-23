@@ -223,10 +223,7 @@ impl Reader<'_> {
             let Some(values) = steps.get(nth(steps.len(), 0)).filter(|one| !one.is_empty()) else {
                 continue;
             };
-            let (a, b) = (
-                values[nth(values.len(), 16)],
-                values[nth(values.len(), 32)],
-            );
+            let (a, b) = (values[nth(values.len(), 16)], values[nth(values.len(), 32)]);
             let operator = OPERATORS[nth(OPERATORS.len(), 48)];
             let is_float = |raw: Raw| raw.1 == 8 && !is_tagged(raw);
             if is_float(a) || is_float(b) {
@@ -327,7 +324,8 @@ impl Look for Reader<'_> {
             return false;
         };
         let region = self.region(region);
-        let less = |step: &u32| region.top(self.machine, *step + 1) < region.top(self.machine, *step);
+        let less =
+            |step: &u32| region.top(self.machine, *step + 1) < region.top(self.machine, *step);
         steps.iter().all(less)
     }
 

@@ -60,7 +60,9 @@ impl Reader<'_> {
         let values: HashSet<Raw> = places.values().map(|goals| goals[0].1).collect();
         let steady = self.reading.sealed
             && values.len() >= APART
-            && places.values().all(|goals| goals.len() > 1 && is_still(goals));
+            && places
+                .values()
+                .all(|goals| goals.len() > 1 && is_still(goals));
         let mut out: Map<i64, Claim<Hidden>> = Map::default();
         for (place, goals) in &places {
             let still = is_still(goals);
@@ -164,9 +166,7 @@ impl Reader<'_> {
     pub(super) fn hidden_gives(&self, rule: Hidden, step: u32, goal: Raw) -> bool {
         match rule {
             Hidden::Value(value) => value == goal.0,
-            Hidden::Slot(region, at) => {
-                self.raw(at, self.region(region).size, step) == Some(goal)
-            }
+            Hidden::Slot(region, at) => self.raw(at, self.region(region).size, step) == Some(goal),
             Hidden::With(source, operator, number) => {
                 let from = self.read(source, step).map(|from| from.0 as u32);
                 from.and_then(|from| operator.of_half(from, number)) == Some(goal.0 as u32)

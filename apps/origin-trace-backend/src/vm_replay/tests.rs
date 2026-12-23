@@ -29,14 +29,18 @@ import json, os, shutil, sys, time
 here, given = os.path.dirname(os.path.abspath(__file__)), sys.argv[1:]
 of = lambda name: given[given.index(name) + 1] if name in given else None
 assert "--confirm-offline-execution" in given and os.path.isfile(of("--program"))
-if os.path.exists(here + "/fail"):
+assert int(of("--owner-pid")) == os.getppid() and "--discard-failed" in given
+calls = sum(1 for line in open(here + "/calls")) + 1 if os.path.exists(here + "/calls") else 1
+with open(here + "/calls", "a") as file:
+    file.write(of("--stream") + "\n")
+if any(os.path.exists(here + name) for name in ["/fail", "/fail-%d" % calls, "/fail-stream-" + of("--stream")]):
     sys.exit("the program is not one of this browser")
 if os.path.exists(here + "/wait"):
     open(here + "/waiting", "w").close()
     time.sleep(600)
 replays = of("--session") + "/recording-replays"
 os.makedirs(replays, exist_ok=True)
-folder = "%s/%d" % (replays, 1 + max([int(name) for name in os.listdir(replays)] or [0]))
+folder = "%s/%d" % (replays, 1 + max([int(name) for name in os.listdir(replays) if name.isdecimal()] or [0]))
 os.mkdir(folder)
 def write(name, value):
     with open(folder + "/" + name, "w") as file:
@@ -50,7 +54,8 @@ later = here + "/states-%d.bin" % asked
 shutil.copy(later if os.path.exists(later) else here + "/states.bin", folder + "/states.bin")
 reached = {"found": 1, "offset": 7, "states": 5, "followed": 5, "left_out": 0, "problem": ""}
 missed = dict(reached, found=0, states=0, followed=0, problem="this site was not reached")
-write("replay.json", {"values": {"sites": [reached] + [missed] * (len(recipe["wasm"]) - 1)}})
+first = missed if os.path.exists(here + "/miss") else reached
+write("replay.json", {"values": {"sites": [first] + [missed] * (len(recipe["wasm"]) - 1)}})
 write("run.json", {"schema": "reb-recording-replay-run-v1", "derived": True, "verdict": "matched",
                    "stream": int(of("--stream")), "word": 7})
 print("what the program says")
@@ -423,6 +428,151 @@ fn a_launcher_that_fails_says_why_and_one_that_waits_is_ended() {
         (json!("stopped"), Value::Null)
     );
     assert!(state["seconds"].as_f64().unwrap() < 20.0);
+}
+
+#[test]
+fn a_named_place_that_the_replay_did_not_come_to_is_not_followed() {
+    let bench = Bench::new(2, &guests::register_machine(100).0);
+    let first = bench.run(anything())["looked_at"][1]["dispatcher"].clone();
+    let before = bench.replays().len();
+    let whole = |name: &str| first[name].as_u64().unwrap() as u32;
+    std::fs::write(bench.tool("miss"), "").unwrap();
+    let state = bench.run(Start {
+        only: Some(Only {
+            kind: "wasm".into(),
+            id: whole("id"),
+            function: Some(whole("function")),
+            offset: whole("offset"),
+        }),
+        ..anything()
+    });
+    let why = "The replay did not come to this place: this site was not reached";
+    assert_eq!(
+        [&state["outcome"], &state["error"], &state["replay"]],
+        [&json!("not_reached"), &json!(why), &Value::Null],
+        "{state:#}"
+    );
+    assert_eq!(bench.replays().len(), before, "it left nothing");
+}
+
+#[test]
+fn a_thread_that_could_not_be_searched_is_told_beside_those_without_a_machine() {
+    let bench = Bench::of_threads(&[1, 3, 2], &guests::reader_loop(30));
+    for broken in [2, 3] {
+        // The first thread that is searched, and one after it.
+        let mark = bench.tool(&format!("fail-stream-{broken}"));
+        std::fs::write(&mark, "").unwrap();
+        let state = bench.run(anything());
+        let why = format!(
+            "Thread {broken} could not be searched: the program is not one of this browser"
+        );
+        assert_eq!(
+            [&state["outcome"], &state["error"]],
+            [&json!("no_machine"), &json!(why)],
+            "{state:#}"
+        );
+        // What is shown is one that was searched.
+        assert_ne!(state["stream"], json!(broken));
+        assert!(
+            bench
+                .replays()
+                .iter()
+                .any(|one| one["replay"]["number"] == state["replay"])
+        );
+        std::fs::remove_file(mark).unwrap();
+    }
+    // One after the other: the first left its one replay and the second another.
+    assert_eq!(bench.replays().len(), 2);
+}
+
+#[test]
+fn the_short_look_stays_when_the_long_replay_fails_and_nothing_else_does() {
+    let long = guests::stack_machine(400).0;
+    let bench = Bench::new(3, &long);
+    std::fs::write(bench.tool("fail-2"), "").unwrap();
+    let state = bench.run(anything());
+    assert_eq!(
+        [&state["outcome"], &state["replay"], &state["site"]],
+        [&json!("failed"), &json!(1), &json!(0)],
+        "{state:#}"
+    );
+    assert_eq!(state["error"], "the program is not one of this browser");
+    let numbers = |bench: &Bench| -> Vec<Value> {
+        let number = |one: &Value| one["replay"]["number"].clone();
+        bench.replays().iter().map(number).collect()
+    };
+    assert_eq!(numbers(&bench), [json!(1)]);
+
+    // With no machine in the first look and a second that fails, none is kept.
+    let bench = Bench::new(40, &guests::reader_loop(30));
+    std::fs::write(bench.tool("fail-2"), "").unwrap();
+    let state = bench.run(anything());
+    assert_eq!(
+        [&state["outcome"], &state["replay"]],
+        [&json!("failed"), &Value::Null]
+    );
+    assert!(numbers(&bench).is_empty());
+}
+
+#[test]
+fn two_backends_make_no_replays_of_one_session_at_once() {
+    let bench = Bench::new(1, &guests::register_machine(100).0);
+    let tools = Tools {
+        named: false,
+        launcher: bench.tool("launcher.py"),
+        program: bench.tool("program"),
+        global: None,
+        worker_global: None,
+    };
+    let session = Some(bench.session().to_owned());
+    let other = Jobs::new(tools, session, Arc::new(Service::new()));
+    std::fs::write(bench.tool("wait"), "").unwrap();
+    bench.jobs.start(anything()).unwrap();
+    let refused = other.start(anything()).err().unwrap();
+    assert!(
+        refused.status == 409 && refused.message.contains("Another Origin Trace"),
+        "{}",
+        refused.message
+    );
+    assert_eq!(other.state(), Value::Null);
+    bench.jobs.close();
+    std::fs::remove_file(bench.tool("wait")).unwrap();
+    other.start(anything()).unwrap();
+    other.close();
+}
+
+#[test]
+fn no_job_starts_once_the_backend_closes() {
+    let bench = Bench::new(1, &guests::register_machine(100).0);
+    bench.jobs.close();
+    assert_eq!(
+        bench.run(anything())["outcome"],
+        "followed",
+        "a clear only ends the job"
+    );
+    bench.jobs.shut();
+    let refused = bench.jobs.start(anything()).err().unwrap();
+    assert!(refused.status == 409 && refused.message.contains("closing"));
+}
+
+#[test]
+fn a_stop_right_after_the_start_is_kept() {
+    let bench = Bench::new(1, &guests::register_machine(100).0);
+    std::fs::write(bench.tool("wait"), "").unwrap();
+    for _ in 0..20 {
+        std::thread::scope(|scope| {
+            // It asks for the end as soon as anything says that a job runs.
+            let stop = scope.spawn(|| {
+                while !bench.jobs.is_running() {
+                    std::hint::spin_loop();
+                }
+                bench.jobs.stop()
+            });
+            bench.jobs.start(anything()).unwrap();
+            assert!(stop.join().unwrap());
+        });
+        assert_eq!(bench.wait()["outcome"], "stopped");
+    }
 }
 
 #[test]

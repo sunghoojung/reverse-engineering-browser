@@ -39,7 +39,9 @@ impl Reader<'_> {
             Make::One(source) if source.is_number() && rule.keep == Keep::Signed => {
                 let number = match source {
                     Source::Joined(which) => self.joined(which, step),
-                    _ => self.read(source, step).and_then(|value| self.as_number(value)),
+                    _ => self
+                        .read(source, step)
+                        .and_then(|value| self.as_number(value)),
                 };
                 return int(number.unwrap_or(f64::NAN)).to_string();
             }

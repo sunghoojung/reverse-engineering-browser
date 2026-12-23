@@ -81,7 +81,10 @@ impl Key {
 
     /// Whether its number is that of a text.
     fn is_text(self) -> bool {
-        matches!(self, Self::Name | Self::Private | Self::Inner | Self::Symbol)
+        matches!(
+            self,
+            Self::Name | Self::Private | Self::Inner | Self::Symbol
+        )
     }
 }
 

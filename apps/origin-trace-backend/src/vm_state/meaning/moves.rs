@@ -6,6 +6,7 @@
 use super::{
     CHECKED, Claim, RUNS, Told, Way,
     chance::{MAYBE, Run, SURE, by_chance},
+    fits::{ROUNDS, WRONG},
     operator::{COMPARISONS, Operator},
 };
 use crate::vm_state::{finder::window::Map, machine::Cell, spread::some_of};
@@ -15,9 +16,6 @@ use std::{fmt::Debug, hash::BuildHasher};
 const LONGEST: i64 = 12;
 /// Runs of each way a condition is looked for on.
 const WAYS: usize = 120;
-/// Times it is looked for again with runs it was wrong on, and how many of these.
-const ROUNDS: usize = 4;
-const WRONG: usize = 24;
 /// Nearly every jump has the place it goes to in the program, so that one is taken on
 /// less than others.
 const GIVEN: f64 = 0.02;
@@ -278,7 +276,11 @@ fn find_goal<L: Look>(
                 } else {
                     goal.plus.abs() <= reach || anywhere
                 };
-                if !fits || !runs.iter().all(|one| goes(look, goal, one.step) == Some(one.to)) {
+                if !fits
+                    || !runs
+                        .iter()
+                        .all(|one| goes(look, goal, one.step) == Some(one.to))
+                {
                     continue;
                 }
                 let read = |one: &Went| {
@@ -357,15 +359,27 @@ fn find_when<L: Look>(
         let Some(claim) = search_when(look, &runs, moves.long) else {
             break;
         };
-        let holds = |run: &&(Went, bool)| holds(look, claim.rule, run.0.step) != Some(run.1);
-        let wrong: Vec<(Went, bool)> = all.iter().filter(holds).copied().collect();
+        let wrong = |rule: When<L::Source>| -> Vec<(Went, bool)> {
+            let is_wrong = |run: &&(Went, bool)| holds(look, rule, run.0.step) != Some(run.1);
+            all.iter().filter(is_wrong).copied().collect()
+        };
+        let other = claim.other.map(wrong).filter(|wrong| !wrong.is_empty());
+        let wrong = wrong(claim.rule);
         let claim = Claim {
             checks: all.len() - wrong.len(),
             sure: claim.sure && wrong.is_empty(),
             ..claim
         };
         if wrong.is_empty() {
-            return Some(claim);
+            let Some(other) = other else {
+                return Some(claim);
+            };
+            last = Some(Claim {
+                other: None,
+                ..claim
+            });
+            runs.extend(some_of(&other, WRONG));
+            continue;
         }
         if wrong.len() * 10 <= claim.checks && last.is_none() {
             last = Some(claim);
@@ -430,7 +444,10 @@ fn search_when<L: Look>(
             .map(|(when, held)| (when_chance(look, runs, held, tried), when))
             .collect();
         // The first of those that are as likely, which is the one met most.
-        fits.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.operator().cmp(&b.1.operator())));
+        fits.sort_by(|a, b| {
+            a.0.total_cmp(&b.0)
+                .then(a.1.operator().cmp(&b.1.operator()))
+        });
         let Some((chance, rule)) = fits.first().copied() else {
             continue;
         };
@@ -504,7 +521,7 @@ fn when_words<L: Look>(look: &L, when: When<L::Source>, step: u32) -> String {
         }
         When::Two(a, operator, b) => {
             format!("{} {} {}", word(a), look.operator_word(operator), word(b))
-        },
+        }
     }
 }
 
@@ -566,9 +583,12 @@ pub(super) fn tell<L: Look>(
     for source in when.rule.sources() {
         told.reads.extend(look.stands(source, step));
     }
-    told.way = match moves.goal {
-        Some(goal) if goal.sure && when.sure => Way::Known,
-        _ => Way::Guess,
+    // Where one goes that jumped was seen. For one that went on it is worked out.
+    let is_sure = jumped == Some(true) || moves.goal.is_some_and(|goal| goal.sure);
+    told.way = if when.sure && is_sure {
+        Way::Known
+    } else {
+        Way::Guess
     };
 }
 

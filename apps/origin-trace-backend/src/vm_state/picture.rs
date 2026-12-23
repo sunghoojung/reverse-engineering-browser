@@ -77,15 +77,13 @@ pub fn of(model: &Model, machine: &Machine, listing: &Listing, row: &Row, span: 
                 )
             })
         }
-        Holds::Bytes(memory, from, to) => {
-            dots(
-                machine,
-                &|at, _| at == memory,
-                span,
-                (to - from).div_ceil(4),
-                |word| (word * 4).checked_sub(from).map(|at| at / 4),
-            )
-        }
+        Holds::Bytes(memory, from, to) => dots(
+            machine,
+            &|at, _| at == memory,
+            span,
+            (to - from).div_ceil(4),
+            |word| (word * 4).checked_sub(from).map(|at| at / 4),
+        ),
         // Which of several programs ran.
         Holds::List(_) | Holds::Value(_)
             if row.what == What::Program && model.codes().is_some_and(|codes| !codes.is_one()) =>
@@ -96,7 +94,8 @@ pub fn of(model: &Model, machine: &Machine, listing: &Listing, row: &Row, span: 
         Holds::List(place) => {
             if row.what == What::Program
                 && !row.also_memory
-                && let Some(cover) = cover(listing, 0, rows::length(machine, place, span.from) as i64)
+                && let Some(cover) =
+                    cover(listing, 0, rows::length(machine, place, span.from) as i64)
             {
                 return cover;
             }
@@ -113,8 +112,7 @@ pub fn of(model: &Model, machine: &Machine, listing: &Listing, row: &Row, span: 
             }
             let long = |step| rows::length(machine, place, step);
             let is_own = |at: u32, event: u32| {
-                at == place
-                    || moves && Some(at) == list_at(machine, place, machine.step_of(event))
+                at == place || moves && Some(at) == list_at(machine, place, machine.step_of(event))
             };
             let slots = long(span.from).max(long(span.to - 1));
             dots(machine, &is_own, span, slots, Some)

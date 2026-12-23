@@ -134,8 +134,9 @@ pub fn find(window: &Window, chosen: Chosen) -> Found {
     let weight = best.map_or(0.0, |best| all[best].weight);
     // Someone said which two these are, so nothing is refused.
     let forced = chosen.position.is_some() && chosen.program.is_some();
+    let taken = forced || chosen.offset.is_some();
     let reading = best
-        .filter(|_| forced || weight >= 2.0 && weight >= second * 1.5)
+        .filter(|_| taken || weight >= 2.0 && weight >= second * 1.5)
         .map(|best| finder.choose(&all, best));
     let doubt = reading.as_ref().and_then(|reading| reading.1.clone());
     let reading = reading.map(|(best, _)| all.swap_remove(best));
@@ -301,10 +302,7 @@ impl<'a> Finder<'a> {
                 }
                 // What stood there was overwritten.
                 Some(value)
-                    if *seen
-                        .entry((numbers[t], position.at[t]))
-                        .or_insert(value)
-                        != value =>
+                    if *seen.entry((numbers[t], position.at[t])).or_insert(value) != value =>
                 {
                     return;
                 }

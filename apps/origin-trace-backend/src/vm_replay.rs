@@ -209,8 +209,14 @@ impl VmReplay {
         }
     }
 
+    /// Ends the job that runs. Another can be started.
     pub fn stop(&self) {
         self.jobs.close();
+    }
+
+    /// Ends the job that runs, and starts no other: the backend closes.
+    pub fn shut(&self) {
+        self.jobs.shut();
     }
 }
 

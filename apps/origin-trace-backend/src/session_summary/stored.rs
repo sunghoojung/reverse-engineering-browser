@@ -8,6 +8,7 @@ use crate::{
     index_db::{Position, SqlResult},
     request_tabs,
     session_completeness::{ExclusionCount, ExclusionRecords},
+    websocket::store::{self, Facts},
 };
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -36,6 +37,7 @@ pub(super) struct Stored {
     pub(super) unattributed_lists: u64,
     pub(super) missing: BTreeMap<String, u64>,
     pub(super) request_tabs: Value,
+    pub(super) sockets: Facts,
     pub(super) unresolved: BTreeMap<String, u64>,
     pub(super) worker_answers: Unrecorded,
 }
@@ -105,6 +107,7 @@ impl Stored {
             unattributed_lists: 0,
             missing: BTreeMap::new(),
             request_tabs: request_tabs::empty_document(),
+            sockets: Facts::default(),
             unresolved: BTreeMap::new(),
             worker_answers: Unrecorded::default(),
         }
@@ -284,6 +287,7 @@ impl Stored {
             unattributed_lists,
             missing: counts_named(connection, "missing:")?,
             request_tabs: request_tabs::document(connection, &unresolved)?,
+            sockets: store::facts(connection)?,
             unresolved,
             worker_answers: unrecorded(connection)?,
         })

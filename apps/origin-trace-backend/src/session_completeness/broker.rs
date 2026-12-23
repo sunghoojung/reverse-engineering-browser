@@ -746,6 +746,13 @@ const LIMITS: &[&str] = &[
 ];
 const SUPPORT_STATES: &[&str] = &["on", "off", "armed", "browser_unsupported", "unknown"];
 
+fn is_version(text: &str) -> bool {
+    text.len() <= 64
+        && text
+            .split('.')
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
 /// What a configuration lacks or holds in the wrong type, in words. The
 /// launcher writes every field with the type below, so each one is required.
 fn configuration_problems(configuration: &Value) -> Vec<String> {
@@ -767,6 +774,12 @@ fn configuration_problems(configuration: &Value) -> Vec<String> {
     let light = &configuration["light_recording"];
     if !(light.is_null() || light.is_boolean()) {
         problems.push("light_recording is not true or false".to_owned());
+    }
+    // One written before the launcher named the browser lacks the key, and one
+    // whose browser could not be read holds null.
+    let version = &configuration["browser_version"];
+    if !(version.is_null() || version.as_str().is_some_and(is_version)) {
+        problems.push("browser_version is not a version".to_owned());
     }
     if light == true && configuration["complete_recording"] == true {
         problems.push("complete_recording and light_recording are both true".to_owned());

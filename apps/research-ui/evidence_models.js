@@ -88,11 +88,6 @@
       const uint64Max = 18446744073709551615n;
       const int64Min = -9223372036854775808n;
       const int64Max = 9223372036854775807n;
-      // blink::mojom::ResourceType at the pin; 11 is a prefetch, not XHR.
-      const resourceTypeFilters = new Map([
-        [0, 'doc'], [1, 'doc'], [2, 'css'], [3, 'js'], [4, 'img'], [5, 'font'],
-        [8, 'media'], [9, 'js'], [10, 'js'], [12, 'img'], [13, 'xhr'], [15, 'js'], [19, 'doc'], [20, 'doc']
-      ]);
       const lifecycleRanks = new Map([
         ['request_initiated', 1], ['request_started', 2], ['request_redirected', 3],
         ['response_started', 4], ['response_completed', 5], ['request_completed', 5],
@@ -262,8 +257,8 @@
       // Configured sampling limits in the native dispatch and guest contracts:
       // retained observations stay exact and later ones were not sampled. Wasm
       // dispatch limits are per one-second window; captures from earlier builds
-      // held them per configuration, and their _browser_ function and site
-      // reasons. Filter reasons are policy exclusions, and module backlog
+      // held them per configuration, their _browser_ function and site reasons,
+      // and budgets for tracked calls. Filter reasons are policy exclusions, and module backlog
       // reasons have their own class. Every other reason, known or not, is
       // reported as lost.
       const samplingBudgetReasons = new Set([
@@ -271,22 +266,29 @@
         'native_wasm_indirect_budget_incomplete', 'native_wasm_indirect_browser_budget_incomplete',
         'native_wasm_dispatch_function_budget_incomplete', 'native_wasm_dispatch_browser_function_budget_incomplete',
         'native_wasm_indirect_function_budget_incomplete', 'native_wasm_indirect_browser_function_budget_incomplete',
+        'native_wasm_dispatch_site_budget_incomplete',
         'native_wasm_indirect_site_budget_incomplete', 'native_wasm_indirect_browser_site_budget_incomplete',
+        'native_wasm_execution_budget_incomplete', 'native_wasm_execution_browser_budget_incomplete',
         'native_js_dispatch_budget_incomplete', 'native_js_dispatch_site_budget_incomplete',
+        'native_js_invocation_budget_incomplete', 'native_js_invocation_site_budget_incomplete',
+        'native_js_invocation_request_budget_incomplete',
         'native_guest_sample_limit', 'native_guest_browser_sample_budget'
       ]);
-      // Renderer window limits whose later executions keep overflow identities.
+      // Renderer window limits. After one, an execution of a br_table or a
+      // call_indirect keeps an overflow identity, and a run result keeps nothing.
       const wasmWindowBudgetReasons = new Set([
         'native_wasm_dispatch_budget_incomplete', 'native_wasm_indirect_budget_incomplete',
         'native_wasm_dispatch_function_budget_incomplete', 'native_wasm_indirect_function_budget_incomplete',
-        'native_wasm_indirect_site_budget_incomplete'
+        'native_wasm_dispatch_site_budget_incomplete', 'native_wasm_indirect_site_budget_incomplete',
+        'native_wasm_execution_budget_incomplete'
       ]);
       // The browser's own ceilings. It names each record it refused in that
       // record's sequence slot, so these count lost records, not filled limits.
       const browserLimitRefusalReasons = new Set([
         'native_wasm_dispatch_browser_budget_incomplete', 'native_wasm_indirect_browser_budget_incomplete',
         'native_wasm_dispatch_browser_function_budget_incomplete', 'native_wasm_indirect_browser_function_budget_incomplete',
-        'native_wasm_indirect_browser_site_budget_incomplete', 'native_guest_browser_sample_budget'
+        'native_wasm_indirect_browser_site_budget_incomplete', 'native_wasm_execution_browser_budget_incomplete',
+        'native_guest_browser_sample_budget'
       ]);
       // Allow and deny decisions. They are not capacity losses and they do not
       // spend a sample slot. The rule the backend uses (excluded_by_filter in
@@ -308,7 +310,8 @@
         ['native_wasm_execution_', 'Wasm run results'], ['native_wasm_', 'Wasm records'], ['native_guest_', 'Wasm guest steps'],
         ['native_js_dispatch_', 'JavaScript dispatch steps'], ['native_js_invocation_request_', 'Requests of tracked calls'],
         ['native_js_invocation_', 'Tracked calls'], ['native_script_cookie_reads_', 'Cookie reads']];
-      const keptIdentities = 'After it, only where they ran is kept, up to a limit, then how many. The next second samples again.';
+      const keptAfterLimit = reason => reason.startsWith('native_wasm_execution_') ? 'After it, nothing is kept of them. The next second samples again.'
+        : 'After it, only where they ran is kept, up to a limit, then how many. The next second samples again.';
       // One named gap in plain words: `label` says what happened to what,
       // `meaning` what that leaves the reader with. Read from the reason's shape,
       // in the order the backend's session summary reads it (gap_meaning in
@@ -341,16 +344,17 @@
         if (browserLimitRefusalReasons.has(reason)) return words('refused: over the browser\'s limit', 'These were over the browser\'s own limit, so it refused them and they were not kept.');
         if (wasmWindowBudgetReasons.has(reason)) {
           const [one, limit] = /_site_/.test(reason) ? ['One call site ran', 'limit per call site'] : /_function_/.test(reason) ? ['One function ran', 'limit per function'] : ['The page ran', 'limit per second'];
-          return words(`skipped: ${limit}`, `${one} more of these in a second than this session samples. Every one up to the limit is exact. ${keptIdentities}`, 'limit');
+          return words(`skipped: ${limit}`, `${one} more of these in a second than this session samples. Every one up to the limit is exact. ${keptAfterLimit(reason)}`, 'limit');
         }
+        if (/_parent_/.test(reason)) return words('recorded without a link', 'What they ran under could not be established, so they are recorded without that link.');
         if (/budget|limit|capped/.test(reason)) return words('skipped: limit reached', 'This session\'s limit for these was reached. The ones kept are exact, and later ones were skipped.', 'limit');
         if (/document_unavailable/.test(reason)) return words('not kept: page already gone', 'Their page was already gone when they arrived, so they were not kept.');
         if (/transport_unavailable/.test(reason)) return words('not kept: could not be sent', 'They could not be sent to the browser, so they were not kept.');
         if (/input_unavailable/.test(reason)) return words('not kept: values not readable', 'Their values could not be read, so they were not kept.');
         if (/(artifact|module)_(unavailable|lost|or_document_lost)/.test(reason)) return words('not kept: module not stored', 'The Wasm module they belong to was not stored, so they were not kept.');
         if (/unavailable|lost/.test(reason)) return words('not recorded', 'Part of the capture was not available, so these were not recorded.');
-        if (/unbound/.test(reason)) return words('not kept: module unknown', 'The browser could not tell which Wasm module they belong to, so they were not kept.');
-        if (/unresolved|mismatch|omitted/.test(reason)) return words('recorded without a link', 'What they belong to could not be established, so they are recorded without that link.');
+        if (/unbound|unresolved/.test(reason)) return words('not kept: module unknown', 'The browser could not tell which Wasm module they belong to, so they were not kept.');
+        if (/mismatch/.test(reason)) return words('not kept: not the one tracked', 'They came with another Wasm module or setup than the one this session tracks, so they were not kept.');
         if (/worker_unsupported|worklet_unsupported/.test(reason)) return words(`not sampled: in a ${/worklet/.test(reason) ? 'worklet' : 'worker'}`, `They ran in a ${/worklet/.test(reason) ? 'worklet' : 'worker'}, which is not sampled.`);
         if (/unsupported|left_liftoff/.test(reason)) return words('not sampled: other compiled code', 'They ran in compiled code this capture cannot sample, outside V8\'s Liftoff.');
         return words('not kept', 'The capture refused or dropped these.');
@@ -687,12 +691,16 @@
         artifact_blobs_unreadable: 'Stored files could not be read', artifact_manifest_grown: 'The list of stored files grew after the capture',
         artifact_manifest_damaged: 'The list of stored files is damaged', artifact_manifest_unreadable: 'The list of stored files could not be read',
         artifact_store_unchecked: 'Stored files not checked in time', artifact_capture_failed: 'Scripts, modules or buffers not stored',
+        connections_not_recorded: 'Connections that were not recorded', websocket_messages_lost: 'WebSocket messages not stored',
+        artifact_answers_missing: 'Files whose arrival is not confirmed',
+        script_text_missing: 'Script texts not stored', script_text_unchecked: 'Script texts not looked up',
         request_content_not_retained: 'Request content not kept', configuration_missing: 'The session\'s settings are gone',
         configuration_unreadable: 'The session\'s settings are not readable', configuration_contradicts_store: 'The session\'s settings and files disagree',
         recording_incomplete: 'The recording is not whole', recording_not_judged_yet: 'The recording is not checked yet',
         recording_report_missing: 'The recording was never checked', recording_report_unreadable: 'The recording\'s check is not readable',
         recording_of_another_session: 'The recording is of another session', recording_report_stale: 'The recording\'s check is out of date',
         recording_steps_not_recorded: 'Steps of a light recording', recording_renderers_excluded: 'The browser\'s own pages, in the recording',
+        rest_of_crashed_or_closed_page: 'What a page did after it crashed or was closed',
         no_event_store: 'No session file', captures_disabled: 'Captures that were switched off',
         captures_unsupported: 'Captures this browser does not have', capture_support_unconfirmed: 'Captures that may not have run',
         capture_limits: 'Limits set for this session', capture_exclusion: 'The browser\'s own activity',
@@ -705,7 +713,9 @@
         artifact_capture_failed: 'Not in this session. Each has a record that says why.',
         artifact_streams_aborted: 'The browser gave up sending these before their end, so they are not stored.',
         network_headers_unattributed: 'They arrived for requests the capture no longer followed, so they are on no row and not stored.',
-        request_content_not_retained: 'These requests are listed without it.'
+        request_content_not_retained: 'These requests are listed without it.',
+        script_text_missing: 'The record of each is here, its text is not. A page that ends right after it ran new code can take the text along.',
+        script_text_unchecked: 'Whether they are stored is not known.'
       };
       const COMPLETENESS_CONTENT = {request_body: 'Request bodies', response_body: 'Response bodies', request_headers: 'Request headers',
         response_headers: 'Response headers', cookie_list: 'Cookie lists', request_target: 'Request URLs'};
@@ -743,7 +753,7 @@
       // with the raw code and the backend's whole message on the label.
       function completenessRow(cause, kind) {
         const content = cause.code === 'request_content_not_retained' ? COMPLETENESS_CONTENT[cause.category] : null;
-        const kinds = cause.code === 'capture_exclusion' && typeof cause.kind === 'string' && cause.kind ? cause.kind : null;
+        const kinds = ['capture_exclusion', 'connections_not_recorded'].includes(cause.code) && typeof cause.kind === 'string' && cause.kind ? cause.kind : null;
         const row = {group: kind.group, label: content ? `${content} not kept` : kinds ? capitalized(kinds) : COMPLETENESS_CAUSES[cause.code] ?? capitalized(cause.code.replaceAll('_', ' ')),
           detail: completenessDetail(cause),
           raw: {text: `${cause.code}: ${cause.message}`, copy: typeof cause.reason === 'string' ? cause.reason : cause.code}};

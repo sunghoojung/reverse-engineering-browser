@@ -13,6 +13,10 @@ pub(super) const DISK_RESERVE: &str = "not_captured_disk_reserve";
 /// keeps the length and the first 116 bytes on purpose, so it is an exclusion
 /// and no loss.
 pub(crate) const LONG_DATA_URL: &str = "not_retained_data_url";
+/// A capture that ends names each transfer the receiver has not answered yet
+/// with this reason (protocol/README.md). It does not say the artifact is
+/// lost: the receiver may still store it, and then its manifest says so.
+pub(super) const NO_ANSWER: &str = "capture_ended_before_acknowledgment";
 
 fn payload(event: &Value) -> Option<Vec<u8>> {
     event["payload"]
@@ -52,6 +56,12 @@ pub(crate) fn kept_body(event: &Value) -> i64 {
 /// Whether an artifact_capture_failed record names the receiver's disk reserve.
 pub(crate) fn names_disk_reserve(event: &Value) -> bool {
     payload(event).is_some_and(|bytes| bytes == b"disk_reserve")
+}
+
+/// Whether an artifact_capture_failed record says only that the receiver had
+/// not answered when the capture ended.
+pub(crate) fn names_no_answer(event: &Value) -> bool {
+    payload(event).is_some_and(|bytes| bytes == NO_ANSWER.as_bytes())
 }
 
 /// Every capture refusal by its native reason: artifact_capture_failed

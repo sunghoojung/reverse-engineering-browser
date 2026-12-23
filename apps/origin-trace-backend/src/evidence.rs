@@ -187,7 +187,7 @@ fn is_network_request_artifact(artifact: &Value) -> bool {
 
 /// Every kind the artifact receiver writes (`ArtifactKindName`). A manifest
 /// record of another one is malformed.
-pub const ARTIFACT_KINDS: [&str; 14] = [
+pub const ARTIFACT_KINDS: [&str; 15] = [
     "javascript",
     "wasm",
     "source_map",
@@ -202,9 +202,10 @@ pub const ARTIFACT_KINDS: [&str; 14] = [
     "cookie_list",
     "stack",
     "wasm_error",
+    "websocket_messages",
 ];
 /// Every capture origin it writes (`ArtifactCaptureOriginName`).
-pub(crate) const CAPTURE_ORIGINS: [&str; 20] = [
+pub(crate) const CAPTURE_ORIGINS: [&str; 21] = [
     "unknown",
     "network_response",
     "dynamic_javascript",
@@ -225,6 +226,7 @@ pub(crate) const CAPTURE_ORIGINS: [&str; 20] = [
     "webassembly_deserialized",
     "webassembly_validate",
     "shields_injected",
+    "websocket",
 ];
 
 /// Whether an artifact's kind, sensitivity, capture origin and the records it
@@ -238,15 +240,20 @@ pub(crate) fn consistent_provenance(artifact: &Value) -> bool {
     let named = |field: &str| canonical(&artifact[field], 64, true);
     let context = named("execution_context_id");
     let network_request = is_network_request_artifact(artifact);
-    if artifact["sensitive"]
-        != (network_request || matches!(kind, "response_body" | "canvas_data_url"))
+    // A log of WebSocket messages is sensitive only in a content session.
+    if kind != "websocket_messages"
+        && artifact["sensitive"]
+            != (network_request || matches!(kind, "response_body" | "canvas_data_url"))
     {
         return false;
     }
     if artifact["execution_context_id"].is_null() {
         return origin == "unknown"
             && !network_request
-            && !matches!(kind, "wasm_guest_adapter" | "stack" | "wasm_error");
+            && !matches!(
+                kind,
+                "wasm_guest_adapter" | "stack" | "wasm_error" | "websocket_messages"
+            );
     }
     if !canonical(&artifact["execution_context_id"], 64, false)
         || !CAPTURE_ORIGINS.contains(&origin)
@@ -258,6 +265,7 @@ pub(crate) fn consistent_provenance(artifact: &Value) -> bool {
     // sources a stack named by the stack's record (native-network-v3.md), and
     // the error text of a refused module belongs to its record.
     let own_origin = (kind == "stack") == (origin == "request_stack")
+        && (kind == "websocket_messages") == (origin == "websocket")
         && network_request == (origin == "network_request")
         && (kind != "wasm_guest_adapter" || origin == "native_wasm_guest")
         && (kind != "wasm_error"
@@ -279,7 +287,7 @@ pub(crate) fn consistent_provenance(artifact: &Value) -> bool {
             "request_stack" => context && named("creator_event_id"),
             "canvas_to_data_url" => kind == "canvas_data_url" && !context,
             "runtime_typed_array" => kind == "bytecode_buffer" && context,
-            "network_request" => !context && named("creator_event_id"),
+            "network_request" | "websocket" => !context && named("creator_event_id"),
             _ if origin.starts_with("webassembly_") => {
                 matches!(kind, "wasm" | "wasm_error") && context
             }
@@ -322,7 +330,7 @@ pub fn validate_artifact(artifact: &mut Value) -> Result<()> {
         if is_network_request_artifact(artifact)
             || matches!(
                 artifact["kind"].as_str(),
-                Some("wasm_guest_adapter" | "stack" | "wasm_error")
+                Some("wasm_guest_adapter" | "stack" | "wasm_error" | "websocket_messages")
             )
         {
             return Err(Error::new(500, "Native artifact origin is missing"));

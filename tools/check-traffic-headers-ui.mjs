@@ -10,10 +10,11 @@ import {createRequire} from 'node:module';
 import {runInContext, createContext} from 'node:vm';
 import {setImmediate as nextTurn} from 'node:timers/promises';
 import {countTextSource} from './count-text-source.mjs';
+import {chromiumNamesSource} from './evidence-models-source.mjs';
 
 const require = createRequire(import.meta.url);
 const {parseHTML} = require('./ui-startup-deps/node_modules/linkedom');
-const source = (await Promise.all(['traffic_view.js', 'traffic_view_rows.js', 'traffic_view_coverage.js']
+const source = chromiumNamesSource + (await Promise.all(['traffic_view.js', 'traffic_view_rows.js', 'traffic_view_coverage.js']
   .map(name => readFile(new URL('../apps/research-ui/' + name, import.meta.url), 'utf8')))).join('') +
   countTextSource + await readFile(new URL('../apps/research-ui/traffic_headers.js', import.meta.url), 'utf8');
 const {window, document} = parseHTML('<!doctype html><div id="panel"></div>');
@@ -130,6 +131,21 @@ api.renderTrafficHeaders(panel, request, rerender);
 await settle();
 assert.equal(renders, before, 'an unchanged view does not reread or rerender');
 assert.equal(panel.querySelector('pre')?.textContent, 'Location: /final\r\nSet-Cookie: a=b\r\n', 'Raw survives a refresh');
+
+// A request sent twice, as for a sign-in or a WebSocket on a connection that was
+// closed meanwhile, shows both: the last as the request, the one before as earlier.
+{
+  const twice = {id: 'twice', origin: 'live', type: 'socket', method: 'GET', path: 'wss://echo.test/', status: 101, hostOnly: false, headerBlocks: [
+    block('request', 'browser', 'Upgrade: websocket\r\n', {hop: 4}),
+    block('request', 'network', 'x-try: 1\r\n', {hop: 4}), block('response', 'network', 'x-ask: 1\r\n', {hop: 4, statusCode: 401}),
+    block('request', 'network', 'x-try: 2\r\n', {hop: 4}), block('response', 'network', 'x-done: 1\r\n', {hop: 4, statusCode: 101})]};
+  const both = document.createElement('div'), draw = () => api.renderTrafficHeaders(both, twice, draw);
+  draw();
+  await settle();
+  assert.deepEqual([...both.querySelectorAll('details')].slice(1).map(section => [section.querySelector('summary').firstChild.textContent,
+    section.querySelector('.traffic-header-row').textContent]), [['Response headers (101)', 'x-done1Copy'], ['Earlier response headers (401)', 'x-ask1Copy'],
+    ['Request headers', 'x-try2Copy'], ['Earlier request headers', 'x-try1Copy']]);
+}
 
 // A hop without the headers the network sent says why, from the row's
 // browser records ("Missing final blocks"); renderer records do not count.

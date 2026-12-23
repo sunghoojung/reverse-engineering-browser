@@ -379,7 +379,7 @@
       function enableTabKeyboardNavigation(selector) {
         document.querySelectorAll(selector).forEach(tab => tab.addEventListener('keydown', event => {
           if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-          const tabs = [...tab.closest('[role="tablist"]').querySelectorAll(selector)];
+          const tabs = [...tab.closest('[role="tablist"]').querySelectorAll(selector)].filter(candidate => !candidate.hidden);
           const current = tabs.indexOf(tab);
           if (current < 0) return;
           event.preventDefault();
@@ -669,6 +669,13 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
             sort: 'start', limit: '500'}, AbortSignal.timeout(10000));
         },
         open: async id => { await selectTrafficRow(id); revealTrafficRow(id); }});
+      // Messages tab and the WebSocket section of General, protocol/native-websocket-v1.md.
+      const trafficMessages = createTrafficMessages({readable: () => location.protocol !== 'file:', onChange: () => {
+        if (['messages', 'general'].includes(state.inspectorTab)) renderInspector();
+      }, decode: (bytes, description, request) => {
+        const identity = investigationRequestIdentity(request);
+        investigationDecode(bytes, {route: identity ? {kind: 'request', identity, inspectorTab: 'messages'} : null, description});
+      }});
       const requestStackPanel = createRequestStackPanel({
         refresh: () => { if (state.inspectorTab === 'initiator') renderInspector(); },
         open: frame => openResolvedFrame(frame.resolution),

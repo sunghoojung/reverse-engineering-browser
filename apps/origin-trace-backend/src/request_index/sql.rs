@@ -14,7 +14,8 @@ use rusqlite::{Connection, OptionalExtension, params, types::Value as SqlValue};
 /// derived from its folded state at each write. The state itself is in
 /// `states`, so a query that scans every row reads only these. Times and
 /// offsets are below 2^63 (`clamp`); tab IDs keep their bits (`index_db::key`).
-pub(super) const SCHEMA: &str = "
+pub(super) const SCHEMA: &str = concat!(
+    "
 CREATE TABLE IF NOT EXISTS rows(
     ordinal INTEGER PRIMARY KEY,
     id TEXT NOT NULL UNIQUE,
@@ -117,7 +118,9 @@ CREATE TABLE IF NOT EXISTS cookie_lists(
     PRIMARY KEY (session, start)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS counts(id INTEGER PRIMARY KEY CHECK (id = 0), malformed INTEGER NOT NULL);
 INSERT OR IGNORE INTO counts VALUES (0, 0);
-";
+",
+    include_str!("../websocket/schema.sql")
+);
 
 fn decode(connection: &Connection, data: &[u8]) -> Result<Row> {
     serde_json::from_slice(data).map_err(|_| index_db::distrust(connection))

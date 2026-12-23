@@ -188,7 +188,7 @@ fn hops_provenance_and_withheld_values() {
                     b"_abck=token-0; Secure",
                 ],
             ),
-            (1 << 24, 0, [b"", b"", b"", b"", b"", b"bad\x01=1"]),
+            (1 << 23, 0, [b"", b"", b"", b"", b"", b"bad\x01=1"]),
         ],
     );
     let mut artifacts = Vec::new();

@@ -68,66 +68,95 @@ class Site:
         return function in (None, named, named.removeprefix("js:")) and at in (None, self.offset, self.position)
 
 
-def ranking(session: Session, stream: str) -> dict | None:
-    """The dispatchers of one stream. A recording is indexed while it is asked about, so this waits for the whole answer."""
+def thread(stream: dict) -> dict:
+    """Of what names a dispatcher, what names the thread it ran in: its stream, and the replay it is read from."""
+    return {key: stream[key] for key in ("stream", "replay") if key in stream}
+
+
+def ranking(session: Session, stream: dict) -> dict | None:
+    """The dispatchers of one thread. A recording is indexed while it is asked about, so this waits for the whole answer."""
     deadline, told, limit = time.monotonic() + session.wait, 0.0, 20
     while True:
         try:
-            found = session.client.call("get_recording_dispatchers", stream=stream, limit=str(limit), budget_ms="10000")
+            found = session.client.call("get_recording_dispatchers", **stream, limit=str(limit), budget_ms="10000")
         except Refused as error:
             if error.kind == "oversized" and limit > 1:
                 limit //= 2         # the likeliest come first
                 continue
-            session.miss(f"dispatchers of stream {stream}", session.why(error))
+            session.miss(f"dispatchers of stream {stream['stream']}", session.why(error))
             return None
         index = found.get("index") or {}
         if found["complete"] or index.get("error") or index.get("complete") or time.monotonic() >= deadline:
             return found
         if time.monotonic() - told > 10:
             told = time.monotonic()
-            print(f"waiting for the index of stream {stream}: {index.get('indexed_words', '?')} of "
+            print(f"waiting for the index of stream {stream['stream']}: {index.get('indexed_words', '?')} of "
                   f"{index.get('words', '?')} words", file=sys.stderr)
         time.sleep(0.5)
 
 
-def _streams(session: Session) -> tuple[dict[str, dict], set[str]]:
+# A replay that can stand for its stream, the best first. One that left the recording is read up to there.
+REPLAYS = ("matched", "matched_incomplete", "left", "refused")
+
+
+def _replay_of(stream: int, replays: list[dict]) -> dict | None:
+    """The replay to read in place of a light stream, which has no steps: the best verdict, and of those the newest."""
+    played = [one for one in replays if one["recorded_stream"] == stream and one["verdict"] in REPLAYS]
+    return min(played, key=lambda one: (REPLAYS.index(one["verdict"]), -one["number"]), default=None)
+
+
+def _streams(session: Session) -> tuple[list[tuple[dict, dict]], set[str]]:
     """The dispatchers of every recorded thread, and the threads whose steps are proven to be all there."""
     listing = session.read("the recording", "list_recording_streams") or {}
     streams = listing.get("streams", [])
-    session.streams = len(streams)
-    light = [stream for stream in streams if (stream.get("verdict") or {}).get("records") == "inputs_only"]
-    if light:
-        session.miss(f"the steps of {len(light)} streams", "they were recorded light, which keeps what came into the page and no "
-                     "step; complete_recording keeps the steps")
-    session.recorded = bool(listing.get("recorded")) and len(light) < max(len(streams), 1)
-    found = {}
-    for number in (str(stream["stream"]) for stream in streams if stream not in light):
-        if ranked := ranking(session, number):
-            found[number] = ranked
-    if not session.recorded:
-        return found, set()
+    session.streams, session.light, session.replays = len(streams), 0, {}
+    asked, proven = [], set()
+    for stream in streams:
+        named = {"stream": str(stream["stream"])}
+        if (stream.get("verdict") or {}).get("records") != "inputs_only":
+            asked.append(named)
+            continue
+        replay = _replay_of(stream["stream"], listing.get("replays") or [])
+        if replay is None:
+            session.light += 1
+            continue
+        asked.append({**named, "replay": str(replay["number"])})
+        session.replays[named["stream"]] = replay
+        if replay["verdict"] == "matched":
+            proven.add(named["stream"])
+    if session.light:
+        session.miss(f"the steps of {session.light} streams", "they were recorded light, which keeps what came into the page and no "
+                     "step, and no replay of them has an answer; tools/replay-recording.py replays them")
+    session.recorded = bool(listing.get("recorded")) and session.light < max(len(streams), 1)
+    found = [(named, ranked) for named in asked if (ranked := ranking(session, named))]
+    if len(session.replays) == len(asked):
+        return found, proven
     # The verdict is known once the recording was read to its end, which the ranking has just waited for.
     listing = session.read("whether the recording is whole", "list_recording_streams") or {}
     recording = listing.get("recording") or {}
-    if recording.get("verdict") != "complete" and not light:
+    if recording.get("verdict") != "complete" and not session.replays and not session.light:
         session.miss("whether the recording is whole", "; ".join(recording.get("reasons") or []) or
                      "it is still being checked; run this again")
-    return found, {str(stream["stream"]) for stream in listing.get("streams", []) if (stream.get("verdict") or {}).get("whole")}
+    return found, proven | {str(stream["stream"]) for stream in listing.get("streams", [])
+                            if (stream.get("verdict") or {}).get("whole")}
 
 
 def _recorded(session: Session, modules: dict[str, dict]) -> list[Site]:
     ranks, proven = _streams(session)
     found = []
-    for number, ranked in ranks.items():
+    for thread_of, ranked in ranks:
+        number = thread_of["stream"]
         whole = ranked["complete"] and number in proven
         if not ranked["complete"]:
             error = ranked["index"]["error"]
-            session.miss(f"part of stream {number}", error["message"] if error else
+            session.miss(f"part of stream {number}", error["message"] if error else ranked.get("incomplete") or
                          "the time ran out before every function was looked at" if ranked["index"].get("complete")
                          else "the index is still being built; run this again, or raise --wait")
+        elif number not in proven and "replay" in thread_of:
+            session.miss(f"part of stream {number}", "its replay matched a recording that is not whole")
         for row in ranked["dispatchers"]:
             function, position = row["function"], row.get("source_position")
-            stream_of = {"stream": number, "kind": function["kind"], "id": str(function["id"]), "offset": str(row["offset"])}
+            stream_of = {**thread_of, "kind": function["kind"], "id": str(function["id"]), "offset": str(row["offset"])}
             common = {"counts": Counter({item["handler"]: item["count"] for item in row.get("handlers", [])}),
                       "listed_all": not row.get("handlers_truncated", True), "form": row.get("form", ""),
                       "score": row.get("score", 0), "rows": row.get("handlers", [])}
@@ -307,20 +336,20 @@ def outcomes(session: Session, site: Site, limit: int) -> tuple[list[tuple[int, 
     return out, False
 
 
-def summary(session: Session, stream: str, what: str, **function: str) -> dict:
+def summary(session: Session, stream: dict, what: str, **function: str) -> dict:
     """What a recording says of one function: how often it ran, what it called, and which way its branches went."""
-    page = session.read(what, "get_recording_functions", stream=stream, **function)
+    page = session.read(what, "get_recording_functions", **thread(stream), **function)
     return (page or {}).get("summary") or {}
 
 
-def call_order(session: Session, stream: str, step: int, handler: str, wanted: dict) -> list | None:
+def call_order(session: Session, stream: dict, step: int, handler: str, wanted: dict) -> list | None:
     """In which order the function that a step calls makes these calls itself: `wanted` says how often it calls each.
     None when the recording could not be read or its calls are not these."""
     out: list = []
     inside, at = None, {"from_step": str(step)}
     while True:
-        page = session.read(f"in which order {handler} reads its operands", "get_recording_steps", stream=stream, detail="call",
-                            limit="1000", **at)
+        page = session.read(f"in which order {handler} reads its operands", "get_recording_steps", **thread(stream),
+                            detail="call", limit="1000", **at)
         if page is None:
             return None
         for item in page["items"]:

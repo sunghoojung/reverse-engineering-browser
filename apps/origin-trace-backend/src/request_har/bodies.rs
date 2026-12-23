@@ -243,6 +243,7 @@ pub(super) fn response_body(
         "empty"
         | "not_modified"
         | "redirected"
+        | "websocket"
         | "failed_before_response"
         | "cancelled_before_response" => None,
         "source_artifact" if !sources || bodiless => None,

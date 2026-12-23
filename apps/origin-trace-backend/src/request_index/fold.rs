@@ -10,7 +10,7 @@ use super::{
     },
     text,
 };
-use crate::event_window::unsigned;
+use crate::{event_window::unsigned, websocket::records::LOADER_KIND};
 use serde_json::Value;
 
 /// Loader kind of a CORS preflight, which the network service sends itself
@@ -224,6 +224,21 @@ pub(super) fn fold_child(row: &mut Row, event: &Value, kind: &str, start: u64, e
     }
 }
 
+/// Whether a lifecycle record is of a WebSocket: the browser's names its loader
+/// kind, and one the page's own security refused has only the renderer's, whose
+/// scheme says it.
+fn websocket(row: &Row, event: &Value, kind: &str) -> bool {
+    match kind {
+        "request_started" => event["loader_kind"].as_i64() == Some(LOADER_KIND),
+        "request_initiated" | "request_failed" => {
+            row.browser_start.is_none()
+                && number(&event["initiator_process_id"]) == 0
+                && matches!(number(&event["scheme_class"]), 3 | 4)
+        }
+        _ => false,
+    }
+}
+
 /// A lifecycle record of `incoming` rank.
 pub(super) fn fold_lifecycle(
     row: &mut Row,
@@ -368,7 +383,9 @@ pub(super) fn fold_lifecycle(
         row.error = number(&event["error_code"]);
     }
     let lower = payload.to_ascii_lowercase();
-    if lower
+    if row.resource == "socket" || websocket(row, event, kind) {
+        row.resource = "socket".into();
+    } else if lower
         .strip_prefix("application/wasm")
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(';'))
     {

@@ -17,6 +17,7 @@ from .machines import Machine, Step
 from .session import Session
 
 SMALLEST = 4                    # numbers in a list that may be a program
+MESSAGES = 20_000               # received messages of one WebSocket that are tried; the rest is named
 PAGE = 65_536                   # bytes of a page of Wasm memory
 ENCODED = re.compile(r"(?:[0-9a-fA-F]{2}){16,}|[A-Za-z0-9+/_-]{22,}={0,2}")
 
@@ -98,6 +99,35 @@ def literals(script: Script, source: str) -> list[place.Buffer]:
     return out
 
 
+def _held(data: bytes, source: str) -> list[place.Buffer]:
+    """What a response body or a message holds that may be a program."""
+    try:
+        readable = data.decode()
+    except UnicodeDecodeError:
+        return [place.Buffer(source, list(data))]
+    out = literals(Script(readable), source)
+    if ENCODED.fullmatch(readable.strip()):
+        out.append(place.Buffer(source + ", decoded", list(_decoded(readable.strip()))))
+    return out
+
+
+def _received(session: Session) -> list[place.Buffer]:
+    """What came to the page over a WebSocket, where no response body has it."""
+    out, seen = [], set()
+    for row in session.sockets()[0]:
+        request = row["root"]["request_id"]
+        messages, whole = session.messages(row, MESSAGES, direction="received", min_size=SMALLEST)
+        if not whole:
+            session.miss(f"messages of WebSocket {request} after its first {len(messages)}",
+                         "they were not tried as a program")
+        for message in messages:
+            data = session.message(row, message)
+            if data is not None and data not in seen:
+                seen.add(data)
+                out += _held(data, f"message {message['number']} received over WebSocket {request}")
+    return out
+
+
 def _sources(session: Session, machine: Machine):
     """Groups of captured numbers that may be the program, the likeliest first."""
     yield [place.Buffer(f"artifact {one.artifact['artifact_id']}, a saved buffer of {len(one.data)} bytes", list(one.data))
@@ -113,16 +143,9 @@ def _sources(session: Session, machine: Machine):
         text = session.content("the response bodies", artifact["artifact_id"], "hex", artifact["byte_size"])
         if text is None:
             break
-        data, source = bytes.fromhex(text), f"response body artifact {artifact['artifact_id']}"
-        try:
-            readable = data.decode()
-        except UnicodeDecodeError:
-            bodies.append(place.Buffer(source, list(data)))
-            continue
-        bodies += literals(Script(readable), source)
-        if ENCODED.fullmatch(readable.strip()):
-            bodies.append(place.Buffer(source + ", decoded", list(_decoded(readable.strip()))))
+        bodies += _held(bytes.fromhex(text), f"response body artifact {artifact['artifact_id']}")
     yield bodies
+    yield _received(session)
 
 
 def listed(session: Session) -> list[str]:

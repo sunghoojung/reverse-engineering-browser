@@ -515,7 +515,7 @@ bodies by SHA-256, and names the cause when it is not:
 | `transfer_backlog` | The renderer's credit was in use when the compile ran |
 | `unavailable` | The text was not provided (flag bit 7 names a text not read) |
 | `network_body_missing` | Retention 3, and no response body has this digest |
-| `queued_text_missing` | Retention 1 or 2 and no artifact has this digest |
+| `queued_text_missing` | Retention 1 or 2 and no artifact has this digest. A loss in the [completeness verdict](capture-completeness-v1.md#script-texts-the-records-name) too |
 
 The session summary's `script_sources` reports the counts by kind, outcome,
 origin and retention, the join's result and how many digests it checked

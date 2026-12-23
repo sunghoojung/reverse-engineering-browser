@@ -15,14 +15,20 @@
 /// what says whether an armed JavaScript dispatch site stayed quiet, and the
 /// seventeenth the byte range of every line it leaves out, as the second
 /// layouts of the other two do. The eighteenth keeps the Wasm executions the
-/// sample windows refused. The twenty-first keeps the requests a service
-/// worker answered and whether the answer was recorded, and tells a long URL
-/// that names no server from content that was lost.
-pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/21";
+/// sample windows refused, the nineteenth the transfers the receiver had not
+/// answered when a capture ended, and the twentieth the WebSocket connections
+/// and the segments of their logs. Three branches grew the layout at once, so
+/// a build of one of them wrote each number up to the twenty-first without
+/// what the others keep; the twenty-second holds the nineteenth and the
+/// twentieth. The twenty-third keeps the requests a service worker answered,
+/// whether the answer was recorded and which of them raced the network, and
+/// tells a long URL that names no server from content that was lost.
+pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/23";
 pub(super) const EDGES_FORMAT: &str = "reb-edge-index-v1/2";
 pub(super) const PROFILES_FORMAT: &str = "reb-signal-profile-index-v1/2";
 
-pub(crate) const EVENT_SCHEMA: &str = "
+pub(crate) const EVENT_SCHEMA: &str = concat!(
+    "
     CREATE TABLE IF NOT EXISTS events(start INTEGER PRIMARY KEY, end INTEGER NOT NULL,
         session INTEGER NOT NULL, process INTEGER NOT NULL, sequence INTEGER NOT NULL,
         request INTEGER NOT NULL, kind INTEGER NOT NULL);
@@ -66,8 +72,11 @@ pub(crate) const EVENT_SCHEMA: &str = "
     -- `body` is the kind of body record that says the artifact holds its bytes
     -- (session_summary::kept_body), or 0, and `reserve` whether a failure names
     -- the disk reserve: a row with both is a body refused after it was read.
+    -- `unanswered` counts the failures that say only that the receiver had not
+    -- answered when the capture ended: the manifest says whether it is stored.
     CREATE TABLE IF NOT EXISTS artifact_refs(artifact INTEGER PRIMARY KEY,
-        failed INTEGER NOT NULL, body INTEGER NOT NULL, reserve INTEGER NOT NULL) WITHOUT ROWID;
+        failed INTEGER NOT NULL, body INTEGER NOT NULL, reserve INTEGER NOT NULL,
+        unanswered INTEGER NOT NULL) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS artifact_refs_refused_bodies ON artifact_refs(body)
         WHERE reserve = 1 AND body != 0;
     -- The capture_exclusion records, by the stream that carries each (`carrier`)
@@ -174,7 +183,10 @@ pub(crate) const EVENT_SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS workers(process INTEGER NOT NULL, context INTEGER NOT NULL,
         session INTEGER NOT NULL, kind INTEGER NOT NULL, requests INTEGER NOT NULL,
         last_sequence INTEGER NOT NULL, last_start INTEGER NOT NULL,
-        PRIMARY KEY(process, context)) WITHOUT ROWID;";
+        PRIMARY KEY(process, context)) WITHOUT ROWID;
+",
+    include_str!("../websocket/schema.sql")
+);
 pub(super) const EDGE_SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS edges(start INTEGER PRIMARY KEY, end INTEGER NOT NULL,
         session INTEGER NOT NULL, process INTEGER NOT NULL, sequence INTEGER NOT NULL);

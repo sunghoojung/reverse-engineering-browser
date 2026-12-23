@@ -38,6 +38,7 @@ pub use query::RequestQuery;
 pub(crate) use records::{
     decode_target, network_target, response_metadata, reuse_host, scheme_name,
 };
+pub(crate) use selection::{Socket, SocketQuery};
 pub use shared::SharedIndex;
 pub(crate) use view::{reuse_host_differs, site};
 
@@ -51,7 +52,7 @@ pub const SIDECAR_SUFFIX: &str = ".requests-v2";
 const LEGACY_SUFFIX: &str = ".requests-v1";
 const FORMAT: &str = "reb-request-index-v2";
 /// The index's row layout; an index of another layout is rebuilt from byte 0.
-const LAYOUT: &str = "reb-request-index-v2/9";
+const LAYOUT: &str = "reb-request-index-v2/10";
 const RECORD_BYTES: usize = 4096;
 /// How long a read folds new records before it answers from what is indexed.
 /// The backend's indexer folds the rest in the background, so a long store
@@ -74,13 +75,15 @@ const MAX_NAMED: usize = 64;
 const MAX_LOCATE: usize = 4;
 const MAX_TEXT: usize = 512;
 const TIMELINE_BUCKETS: usize = 120;
+/// A list of WebSockets from a session that did not look for any.
+const NO_RECORDER: &str = "This browser did not record WebSocket connections, so none listed does not mean that no page opened one.";
 /// `script_identity` payloads of one renderer, keyed by isolate key and script
 /// ID: script IDs are unique only within one isolate.
 pub type IdentityPayloads = HashMap<(u64, u32), String>;
 const UNIDENTIFIED: &str = "Unidentified network event";
 /// Records that belong to a row without changing its lifecycle; a selected
 /// row reads them back by member (protocol/native-network-v2.md and v3).
-const CHILD_TYPES: [&str; 11] = [
+const CHILD_TYPES: [&str; 14] = [
     "request_target",
     "request_body",
     "response_body",
@@ -92,6 +95,9 @@ const CHILD_TYPES: [&str; 11] = [
     "navigation_initiator_link",
     "request_extension_link",
     "request_watch_match",
+    "websocket_opened",
+    "websocket_messages",
+    "websocket_closed",
 ];
 
 const TYPES: [(&str, &str); 10] = [
@@ -720,6 +726,7 @@ impl RequestIndex {
         let (facets, failed) = self.facets(query, through)?;
         let summary = self.select(query, through)?;
         let db = self.db();
+        let recorder = crate::websocket::store::recorder(db)?;
         let clamped = |value: usize| i64::try_from(value).unwrap_or(i64::MAX);
         let ordinals = collect(
             db.prepare_cached(
@@ -751,6 +758,7 @@ impl RequestIndex {
                     "last_time_ns": last.to_string(), "buckets": buckets}),
                 None => json!({"first_time_ns": null, "last_time_ns": null, "buckets": vec![0; TIMELINE_BUCKETS]}),
             },
+            "connections": crate::websocket::document::recorder(recorder),
             "query": {"sort": query.sort, "order": if query.descending { "desc" } else { "asc" }, "q": query.needle,
                 "tab_id": query.tab.as_ref().map(|tab| match tab {
                     TabScope::Tab(0) => "unattributed".to_owned(),
@@ -764,6 +772,9 @@ impl RequestIndex {
                 "to_ns": (query.to < u64::MAX).then(|| query.to.to_string())},
             "requests": page,
         });
+        if recorder.is_none() && query.kind == Some("socket") {
+            document["incomplete"] = json!(NO_RECORDER);
+        }
         if let Some(since) = query.since {
             let added: i64 = db
                 .prepare_cached("SELECT COUNT(*) FROM temp.selection WHERE ordinal >= ?1")

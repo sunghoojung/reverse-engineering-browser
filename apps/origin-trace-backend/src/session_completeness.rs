@@ -17,6 +17,7 @@
 use crate::count_text::plural;
 use crate::event_index::{Ends, ReportedStream, Totals};
 use crate::session_summary::{LONG_DATA_URL, long_data_url_meaning};
+use crate::websocket::{records::Recorder, store::Loss};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 
@@ -159,10 +160,27 @@ pub struct ArtifactNames {
     /// Ids no manifest entry holds that an `artifact_capture_failed` event
     /// names: the browser's own account that they are not stored.
     pub failed: u64,
+    /// Failure events of the stored ids that say only that the receiver had
+    /// not answered when the capture ended: it answered later, by storing them.
+    pub answered_late: u64,
     /// Ids no manifest entry holds and no failure event names.
     pub unaccounted: u64,
     /// The first few of them, lowest first.
     pub examples: Vec<u64>,
+    /// The script texts the events name by digest instead.
+    pub texts: ScriptTexts,
+}
+
+/// The script texts the `script_compiled` records say were sent to the artifact
+/// receiver, looked up by digest among what is stored
+/// (protocol/capture-completeness-v1.md, "Script texts the records name").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScriptTexts {
+    /// Distinct texts that no stored source or body holds.
+    pub missing: u64,
+    /// Distinct texts not looked up, or not found while the index of the
+    /// manifest was still behind it.
+    pub unchecked: u64,
 }
 
 /// What a capture exclusion left out, for one and for more of them.
@@ -190,6 +208,15 @@ pub struct WorkerAnswers {
     pub content: bool,
 }
 
+/// What the browser said of the WebSocket connections it records, and what
+/// their stored messages miss (protocol/native-websocket-v1.md).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Connections {
+    /// None when no `websocket_recorder` record is stored: nothing looked.
+    pub(crate) recorder: Option<Recorder>,
+    pub(crate) loss: Loss,
+}
+
 /// Everything the verdict reads. The index parts come from the event index at
 /// one position, the files from the session folder.
 pub struct Inputs<'a> {
@@ -208,10 +235,14 @@ pub struct Inputs<'a> {
     /// could not be compared (the index is behind, or the manifest was not read
     /// to its end or is damaged).
     pub names: Option<&'a ArtifactNames>,
+    pub connections: Connections,
     /// `artifact_capture_failed` reasons the capture leaves out on purpose,
     /// and those that are failures.
     pub left_out: &'a [(String, u64)],
     pub failures: &'a [(String, u64)],
+    /// Transfers the receiver had not answered when the capture ended, that the
+    /// manifest does not say are stored and could not yet say are not.
+    pub unanswered: u64,
     pub content: &'a [(String, String, u64)],
     pub unattributed: Unattributed,
     pub worker_answers: WorkerAnswers,
@@ -237,6 +268,57 @@ fn listed(items: Vec<Value>) -> (Value, u64) {
 /// A count that may exceed 64 bits, as the contract writes one.
 fn wide(count: u128) -> String {
     count.to_string()
+}
+
+/// A session that holds no WebSocket says whether anything looked for one, and
+/// a connection whose messages are not all stored how many are not.
+fn connections(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
+    if !inputs.index.present || inputs.index.behind() {
+        return;
+    }
+    let Connections { recorder, loss } = inputs.connections;
+    let not_recorded = match recorder {
+        None => Some((
+            "This browser did not record or count WebSocket, WebTransport and WebRTC connections, so the session cannot say whether there were any. This is a named exclusion, not a loss.",
+            "WebSocket, WebTransport and WebRTC connections",
+        )),
+        Some(recorder) if !recorder.others => Some((
+            "This browser recorded WebSocket connections but did not count WebTransport and WebRTC connections, so the session cannot say whether there were any. This is a named exclusion, not a loss.",
+            "WebTransport and WebRTC connections",
+        )),
+        Some(_) => None,
+    };
+    if let Some((message, kind)) = not_recorded {
+        causes.push(
+            Cause::new("connections_not_recorded", Certainty::Exclusion, message)
+                .with("kind", json!(kind)),
+        );
+    }
+    if loss.total() > 0 {
+        causes.push(
+            Cause::new(
+                "websocket_messages_lost",
+                Certainty::Loss,
+                format!(
+                    "{} not stored whole ({} sent, {} received). {} The reads of a connection name each place where messages are missing.",
+                    plural(loss.total(), "WebSocket message is", "WebSocket messages are"),
+                    loss.messages[0],
+                    loss.messages[1],
+                    match loss.segments {
+                        0 => "The segments of the logs are all there.".to_owned(),
+                        segments => format!(
+                            "{} not there.",
+                            plural(segments, "segment of the logs is", "segments of the logs are")
+                        ),
+                    }
+                ),
+            )
+            .count(loss.total())
+            .with("sent", json!(text(loss.messages[0])))
+            .with("received", json!(text(loss.messages[1])))
+            .with("segments", json!(text(loss.segments))),
+        );
+    }
 }
 
 fn exclusions(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
@@ -363,6 +445,19 @@ fn exclusions(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
                 ),
             )
             .count(races),
+        );
+    }
+    if inputs.unanswered > 0 {
+        causes.push(
+            Cause::new(
+                "artifact_answers_missing",
+                Certainty::Unproven,
+                format!(
+                    "The artifact receiver had not answered {} when the capture ended, and the list of stored artifacts could not be compared yet, so whether those bytes are stored is not known.",
+                    plural(inputs.unanswered, "transfer", "transfers")
+                ),
+            )
+            .count(inputs.unanswered),
         );
     }
     for (category, reason, count) in inputs.content {
@@ -557,6 +652,7 @@ pub fn assess(inputs: &Inputs<'_>) -> Value {
     };
     derived_stores::assess(inputs, broker.ending, &mut causes);
     exclusions(inputs, &mut causes);
+    connections(inputs, &mut causes);
     broker::configuration(inputs, &mut causes);
     if !inputs.index.present && !causes.iter().any(|cause| cause.code == "store_missing") {
         causes.push(no_event_store());

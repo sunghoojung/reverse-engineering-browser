@@ -99,20 +99,55 @@ pub(crate) fn write_stream(folder: &std::path::Path, stream: u64, body: &[u8]) -
         "chunks": [{"words": words, "sha256": hex::encode(Sha256::digest(body))}]})
 }
 
-/// Writes both streams and their manifest.
-pub(super) fn write(folder: &std::path::Path, module: &[u8]) {
-    let streams = [written(module), from_v8()]
+fn manifest(streams: &[Value]) -> String {
+    json!({"schema": "reb-recording-manifest-v1", "session_id": "1",
+        "closed": true, "incomplete": [], "streams": streams})
+    .to_string()
+}
+
+fn bytes(words: &[u64]) -> Vec<u8> {
+    words.iter().flat_map(|word| word.to_le_bytes()).collect()
+}
+
+/// Writes both streams and their manifest, and a replay of the first.
+pub(super) fn write(session: &std::path::Path, module: &[u8]) {
+    let first = bytes(&written(module));
+    let streams = [first.clone(), bytes(&from_v8())]
         .iter()
         .zip(1u64..)
-        .map(|(words, stream)| {
-            let body = words
-                .iter()
-                .flat_map(|word| word.to_le_bytes())
-                .collect::<Vec<_>>();
-            write_stream(folder, stream, &body)
-        })
+        .map(|(body, stream)| write_stream(&session.join("recording"), stream, body))
         .collect::<Vec<Value>>();
-    let manifest = json!({"schema": "reb-recording-manifest-v1", "session_id": "1",
-        "closed": true, "incomplete": [], "streams": streams});
-    std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+    std::fs::write(session.join("recording/manifest.json"), manifest(&streams)).unwrap();
+    write_replay(&session.join("recording-replays/1"), module, &first);
+}
+
+/// A replay that ran the stream again and read values of the page in a
+/// script, one of them the secret and one an object that holds it, and a local of
+/// the module.
+fn write_replay(folder: &std::path::Path, module: &[u8], body: &[u8]) {
+    let stream = write_stream(&folder.join("recording"), 1, body);
+    let run = json!({"schema": "reb-recording-replay-run-v1", "derived": true,
+        "verdict": "matched", "stream": 1, "word": body.len() / 8});
+    let site = |at: u64, language: &str, digest: &[u8], names: Value, offset: u64| {
+        json!({"site": at, "language": language, "sha256": hex::encode(Sha256::digest(digest)),
+            "names": names, "follow": false, "found": true, "copies": 1, "asked": offset,
+            "offset": offset, "states": 1, "left_out": 0, "problem": SECRET})
+    };
+    let head = json!({"schema": "reb-replayed-values-v1", "verdict": "matched", "sites": [
+        site(0, "javascript", SECRET.as_bytes(), json!(["pc", {"is": SECRET}, SECRET]), 3),
+        site(1, "wasm", module, json!(["bookmark", "opcode", "local 0"]), 60),
+    ]});
+    let held = json!({"is": "object", "class": SECRET, "properties": {SECRET: [SECRET]}});
+    let rows = format!(
+        "{head}\n\
+         {{\"site\": 0, \"step\": 0, \"word\": 9, \"bits\": 0, \"agreed\": true, \"values\": [{{\"is\": \"undefined\"}}, \"{SECRET}\", {held}]}}\n\
+         {{\"site\": 1, \"step\": 1, \"word\": 9, \"bits\": 0, \"agreed\": true, \"values\": [60, 14, 7]}}\n"
+    );
+    for (name, text) in [
+        ("recording/manifest.json", manifest(&[stream])),
+        ("run.json", run.to_string()),
+        ("values.jsonl", rows),
+    ] {
+        std::fs::write(folder.join(name), text).unwrap();
+    }
 }

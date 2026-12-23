@@ -356,7 +356,8 @@ class Recorded(unittest.TestCase):
         session, said, _ = run(page, verbs.scan)
         self.assertIn("the steps of 1 streams: they were recorded light", session.missing[0])
         self.assertNotIn("get_recording_dispatchers", page.asked)
-        self.assertIn('"complete_recording": true', said)
+        self.assertIn("next: replay the recording offline", said)
+        self.assertNotIn("complete_recording", said)
 
     def test_an_index_that_is_still_built_is_waited_for(self) -> None:
         text, at = table()

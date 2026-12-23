@@ -31,6 +31,7 @@ use crate::request_index::{self, SharedIndex};
 
 mod address;
 mod bodies;
+mod messages;
 mod stored;
 #[cfg(test)]
 mod tests;
@@ -382,6 +383,7 @@ fn entries(
                 document: entry,
                 request_body,
                 response_body,
+                messages: None,
             }
         })
         .collect()
@@ -451,8 +453,10 @@ fn documents(gaps: &[Gap]) -> Vec<Value> {
 /// text of its stored body goes. With text its size is the text's own decoded
 /// length: a stopped response has no recorded one.
 fn content(row: &Value, body: &bodies::ResponseBody) -> Value {
+    // What a WebSocket received is in its messages.
+    let received = row["resource_size"].as_i64().filter(|_| !is_socket(row));
     let mut content = json!({
-        "size": row["resource_size"].as_i64().unwrap_or(0),
+        "size": received.unwrap_or(0),
         "mimeType": row["mime_type"].as_str().unwrap_or(""),
     });
     if let Some(stored) = &body.stored {
@@ -579,6 +583,7 @@ fn unlinked(
         document,
         request_body: request.stored,
         response_body: response.stored,
+        messages: None,
     }
 }
 
@@ -808,6 +813,9 @@ pub struct Export<'a> {
     /// Whether a script or Wasm response is read from its source artifact. The
     /// backend map reads each distinct script itself, once.
     pub source_bodies: bool,
+    /// Whether the messages of a WebSocket are read. The backend map reads
+    /// none.
+    pub messages: bool,
 }
 
 /// A page ends before the row that would take its entries past this, unless
@@ -956,9 +964,26 @@ pub(crate) fn visit_rows(
     Ok(visited)
 }
 
+fn is_socket(row: &Value) -> bool {
+    row["type"] == "socket"
+}
+
+/// One row's entries, with a WebSocket's messages in its last one.
+fn row_entries(
+    row: &Value,
+    drops: &mut HashMap<String, Drops>,
+    export: &Export,
+) -> Result<Vec<Entry>> {
+    let mut entries = joined_entries(row, drops, export)?;
+    if let Some(entry) = entries.last_mut().filter(|_| is_socket(row)) {
+        messages::attach(entry, row, export)?;
+    }
+    Ok(entries)
+}
+
 /// One row's entries from every record of its root request, and of the
 /// answer a service worker gave it.
-fn row_entries(
+fn joined_entries(
     row: &Value,
     drops: &mut HashMap<String, Drops>,
     export: &Export,

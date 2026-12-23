@@ -39,6 +39,11 @@ class Functions(NamedTuple):
     shown: dict             # a name as readable code writes it, to the functions that have it
 
 
+def _connection(row: dict) -> dict:
+    """How the message reads name the WebSocket of a Traffic row."""
+    return {name: row["root"][name] for name in ("session_id", "process_id", "request_id")}
+
+
 class Session:
     """Reads through one connection. `missing` says what an answer lacks, and why."""
 
@@ -47,6 +52,8 @@ class Session:
         self.missing: list[str] = []
         self.recorded = False       # the session has a recording, whole or not
         self.streams = 0            # how many streams it lists
+        self.replays: dict[str, dict] = {}    # of a stream recorded light: the replay its steps are read from
+        self.light = 0              # streams recorded light that no replay can stand for
         self.samples = 0            # dispatch samples read, usable or not
         self.wait = 0.0             # seconds to wait for a recording's index
         self._scripts: dict[str, dict] | None = None
@@ -120,6 +127,51 @@ class Session:
         if len(rows) < matching:
             self.miss(f"{matching - len(rows)} of {matching} requests of {query}", "raise --requests")
         return rows, max(matching, len(rows))
+
+    def sockets(self) -> tuple[list[dict], bool | None]:
+        """Every WebSocket of the session, and whether its browser looked for them, None when that was not read."""
+        rows, offset, looked = [], 0, None
+        while offset is not None:
+            page = self.read("the WebSockets", "get_requests", type="socket", offset=offset, limit=50)
+            if page is None:
+                break
+            rows += page["requests"]
+            looked = (page.get("connections") or {}).get("recorded", False)
+            offset = page.get("next_offset")
+        return rows, looked
+
+    def messages(self, row: dict, most: int, **filters) -> tuple[list[dict], bool]:
+        """The first `most` messages of a WebSocket, both directions in order, and whether that is all of them."""
+        out, offset = [], 0
+        while offset is not None and len(out) < most:
+            page = self.read("WebSocket messages", "get_websocket_messages", **_connection(row), offset=offset,
+                             limit=min(1000, most - len(out)), preview_bytes=4096, **filters)
+            if page is None:
+                return out, False
+            out += page["messages"]
+            offset = page["next_offset"]
+        return out, offset is None
+
+    def message(self, row: dict, message: dict) -> bytes | None:
+        """What one message held. None when it is not stored whole or this level withholds it."""
+        shown = message.get("preview")
+        if message.get("not_stored") or not shown or not message["complete"]:
+            self.miss("WebSocket messages that are not stored whole", "the session does not have their bytes")
+            return None
+        if omitted(shown) or omitted(shown["text"]):
+            self.miss("WebSocket messages", "this permission level omits captured content")
+            return None
+        if shown["whole"]:
+            return bytes.fromhex(shown["text"]) if shown["encoding"] == "hex" else shown["text"].encode()
+        out, offset = b"", 0
+        while offset is not None:
+            page = self.read("WebSocket messages", "get_websocket_message", **_connection(row), encoding="hex",
+                             direction=message["direction"], number=message["number"], offset=offset)
+            if page is None:
+                return None
+            out += bytes.fromhex(page["text"])
+            offset = page["next_offset"]
+        return out
 
     def pages(self, what: str, tool: str, key: str, /, **filters) -> list[dict]:
         """Every record a filter admits, oldest first. A page too large to pass is asked for again smaller."""

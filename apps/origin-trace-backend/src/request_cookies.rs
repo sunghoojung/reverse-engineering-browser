@@ -11,6 +11,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::chromium_names::{self, NAMES};
 use crate::evidence;
 use crate::request_headers::{
     Credentials, Drops, STATES, arrived, child_payload, le, lifecycle_of, qualified, span_of,
@@ -28,67 +29,8 @@ pub(crate) use script::decode_script;
 /// Version 1's list limit; version 2 retains a list of any length.
 const LIST_LIMIT_V1: u32 = 2 * 1024 * 1024;
 const NAME_PREFIX: usize = 24;
-const EXCLUSIONS: [&str; 30] = [
-    "unknown_error",
-    "http_only",
-    "secure_only",
-    "domain_mismatch",
-    "not_on_path",
-    "samesite_strict",
-    "samesite_lax",
-    "samesite_unspecified_treated_as_lax",
-    "samesite_none_insecure",
-    "user_preferences",
-    "failure_to_store",
-    "noncookieable_scheme",
-    "overwrite_secure",
-    "overwrite_http_only",
-    "invalid_domain",
-    "invalid_prefix",
-    "invalid_partitioned",
-    "name_value_pair_exceeds_max_size",
-    "attribute_value_exceeds_max_size",
-    "domain_non_ascii",
-    "third_party_blocked_within_first_party_set",
-    "port_mismatch",
-    "scheme_mismatch",
-    "shadowing_domain",
-    "disallowed_character",
-    "third_party_phaseout",
-    "no_cookie_content",
-    "anonymous_context",
-    "invalid_path",
-    "ambiguous_serialization",
-];
-const WARNINGS: [&str; 17] = [
-    "samesite_unspecified_cross_site_context",
-    "samesite_none_insecure",
-    "samesite_unspecified_lax_allow_unsafe",
-    "strict_lax_downgrade_strict_samesite",
-    "strict_cross_downgrade_strict_samesite",
-    "strict_cross_downgrade_lax_samesite",
-    "lax_cross_downgrade_strict_samesite",
-    "lax_cross_downgrade_lax_samesite",
-    "secure_access_granted_non_cryptographic",
-    "cross_site_redirect_downgrade_changes_inclusion",
-    "attribute_value_exceeds_max_size",
-    "domain_non_ascii",
-    "port_mismatch",
-    "scheme_mismatch",
-    "tentatively_allowing_secure_source_scheme",
-    "shadowing_domain",
-    "third_party_phaseout",
-];
+/// The probe's own codes, unlike the values `chromium_names` names.
 const SAME_SITE: [&str; 5] = ["", "Unspecified", "None", "Lax", "Strict"];
-const PRIORITY: [&str; 4] = ["", "Low", "Medium", "High"];
-const EFFECTIVE: [&str; 6] = [
-    "",
-    "None",
-    "Lax",
-    "Strict",
-    "Lax-allowing-unsafe",
-    "Undefined",
-];
 pub(crate) const APIS: [&str; 7] = [
     "",
     "document.cookie set",
@@ -219,14 +161,10 @@ fn parse_list(bytes: &[u8], sent: bool, count: u32) -> Option<Vec<Cookie>> {
     (offset == bytes.len()).then_some(cookies)
 }
 
-fn reasons(bits: u64, names: &[&str]) -> Vec<String> {
+fn reasons(bits: u64, name: impl Fn(i64) -> Option<&'static str>) -> Vec<String> {
     (0..64)
         .filter(|bit| bits & (1u64 << bit) != 0)
-        .map(|bit| {
-            names
-                .get(bit)
-                .map_or_else(|| format!("bit_{bit}"), |name| (*name).to_owned())
-        })
+        .map(|bit| name(bit).map_or_else(|| format!("bit_{bit}"), str::to_owned))
         .collect()
 }
 
@@ -241,8 +179,8 @@ fn describe_cookie(cookie: &Cookie, credentials: Credentials) -> Value {
     let mut out = json!({
         "parsed": parsed,
         "blocked": cookie.exclusions != 0,
-        "exclusion_reasons": reasons(cookie.exclusions, &EXCLUSIONS),
-        "warning_reasons": reasons(cookie.warnings, &WARNINGS),
+        "exclusion_reasons": reasons(cookie.exclusions, |bit| chromium_names::name(&NAMES.cookie_exclusions, bit)),
+        "warning_reasons": reasons(cookie.warnings, |bit| chromium_names::name(&NAMES.cookie_warnings, bit)),
     });
     if !line.is_empty() {
         if returned {
@@ -274,15 +212,24 @@ fn describe_cookie(cookie: &Cookie, credentials: Credentials) -> Value {
     out["http_only"] = json!(cookie.flags & 2 != 0);
     out["secure"] = json!(cookie.flags & 4 != 0);
     out["same_site"] = json!(SAME_SITE[cookie.same_site as usize]);
-    out["effective_same_site"] = json!(EFFECTIVE[cookie.effective as usize]);
-    out["priority"] = json!(PRIORITY[cookie.priority as usize]);
+    out["effective_same_site"] = json!(chromium_names::name(
+        &NAMES.cookie_effective_same_site,
+        i64::from(cookie.effective) - 1
+    ));
+    out["priority"] = json!(chromium_names::name(
+        &NAMES.cookie_priorities,
+        i64::from(cookie.priority) - 1
+    ));
     out["partition_key"] = if cookie.flags & 8 != 0 {
         json!({"top_level_site": text(partition), "cross_site_ancestor": cookie.flags & 16 != 0})
     } else {
         Value::Null
     };
     out["domain_cookie"] = json!(cookie.flags & 32 != 0);
-    out["source_scheme"] = json!(["unset", "non_secure", "secure"][cookie.scheme as usize]);
+    out["source_scheme"] = json!(chromium_names::name(
+        &NAMES.cookie_source_schemes,
+        i64::from(cookie.scheme)
+    ));
     out["source_port"] = json!(cookie.port);
     out
 }

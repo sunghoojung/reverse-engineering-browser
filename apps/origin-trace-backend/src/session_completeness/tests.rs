@@ -1,8 +1,8 @@
 //! The verdict over built inputs: the one clean session reads complete, and
 //! each way a session can be short reads incomplete with a cause that names it.
 use super::{
-    ArtifactNames, ExclusionCount, ExclusionRecords, Files, IndexState, Inputs, LeftOut,
-    Unattributed, WorkerAnswers,
+    ArtifactNames, Connections, ExclusionCount, ExclusionRecords, Files, IndexState, Inputs,
+    LeftOut, ScriptTexts, Unattributed, WorkerAnswers,
     artifact_store::{Manifest, Pass, Store},
     assess,
     files::{Clears, Record},
@@ -13,6 +13,7 @@ use crate::{
     capture_end::StreamEnd,
     event_index::{Ends, Problem, ReportedStream, Span, Totals, UnreportedStream},
     event_window::NamedGap,
+    websocket::{records::Recorder, store::Loss},
 };
 use serde_json::{Value, json};
 
@@ -189,6 +190,7 @@ struct Case {
     /// The exclusion records, by (session, carrier, process).
     exclusion_records: ExclusionRecords,
     names: Option<ArtifactNames>,
+    connections: Connections,
     index: IndexState,
     connected: bool,
 }
@@ -211,6 +213,15 @@ impl Case {
             content: Vec::new(),
             exclusion_records: ExclusionRecords::new(),
             names: None,
+            connections: Connections {
+                recorder: Some(Recorder {
+                    ended: true,
+                    payloads: true,
+                    logs: true,
+                    others: true,
+                }),
+                loss: Loss::default(),
+            },
             index: index(),
             connected: false,
         }
@@ -249,8 +260,10 @@ impl Case {
             worker_answers: self.worker_answers,
             exclusion_records: &self.exclusion_records,
             names: self.names.as_ref(),
+            connections: self.connections,
             left_out: &[],
             failures: &[],
+            unanswered: 0,
             content: &self.content,
             index: &self.index,
             broker_connected: self.connected,
@@ -336,6 +349,45 @@ fn a_named_exclusion_is_not_a_loss() {
     let verdict = case.verdict();
     assert_eq!(verdict["verdict"], "complete_with_named_exclusions");
     assert_eq!(verdict["causes"][0]["captures"], json!(["request_stacks"]));
+}
+
+#[test]
+fn a_session_says_which_connections_nothing_looked_for() {
+    let mut case = Case::complete();
+    case.connections.recorder = None;
+    let verdict = case.verdict();
+    assert_eq!(verdict["verdict"], "complete_with_named_exclusions");
+    let cause = &verdict["causes"][0];
+    assert_eq!(cause["code"], "connections_not_recorded");
+    assert!(cause["message"].as_str().unwrap().contains("WebSocket"));
+    // A browser that counts no other kind still recorded every WebSocket.
+    case.connections.recorder = Some(Recorder::default());
+    let verdict = case.verdict();
+    let cause = &verdict["causes"][0];
+    assert_eq!(cause["code"], "connections_not_recorded");
+    assert_eq!(cause["kind"], "WebTransport and WebRTC connections");
+    // The records that would say so may be in the part not read yet.
+    case.connections.recorder = None;
+    case.index.caught_up = false;
+    let causes = case.verdict()["causes"].to_string();
+    assert!(!causes.contains("connections_not_recorded"), "{causes}");
+}
+
+#[test]
+fn a_message_that_is_not_stored_whole_is_a_loss() {
+    let mut case = Case::complete();
+    case.connections.loss = Loss {
+        messages: [1, 2],
+        segments: 2,
+    };
+    let verdict = case.verdict();
+    assert_eq!(verdict["verdict"], "incomplete");
+    let cause = &verdict["causes"][0];
+    assert_eq!(cause["code"], "websocket_messages_lost");
+    assert_eq!(
+        (&cause["count"], &cause["segments"]),
+        (&json!("3"), &json!("2"))
+    );
 }
 
 #[test]
@@ -436,6 +488,19 @@ fn a_configuration_that_does_not_say_is_not_read_as_no_limits() {
             has(&verdict, "configuration_unreadable"),
             "{fault}: {verdict:#}"
         );
+    }
+    // The browser's version came later: absent and null read, a word does not.
+    for (version, unreadable) in [
+        (json!("157.1.99.57"), false),
+        (Value::Null, false),
+        (json!("nightly"), true),
+        (json!(157), true),
+    ] {
+        let mut case = Case::complete();
+        let mut configuration = configuration();
+        configuration["browser_version"] = version;
+        case.files.configuration = Record::Present(configuration);
+        assert_eq!(has(&case.verdict(), "configuration_unreadable"), unreadable);
     }
 }
 

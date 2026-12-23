@@ -12,6 +12,7 @@ use crate::{
     error::Result,
     event_window,
     index_db::{self, SqlResult},
+    session_completeness::ScriptTexts,
 };
 use rusqlite::{Connection, Transaction, params};
 use serde_json::{Value, json};
@@ -103,7 +104,7 @@ impl ScriptSources {
 
 /// What the join found for the digests of one session's claimed texts.
 #[derive(Default, Debug, PartialEq)]
-struct Join {
+pub(super) struct Join {
     /// Distinct (session, digest) pairs claimed, and how many were checked.
     claimed: u64,
     checked: u64,
@@ -118,6 +119,26 @@ struct Join {
     /// The artifact index had not reached the end of the manifest, so a digest
     /// not found may still arrive.
     manifest_complete: bool,
+}
+
+impl Join {
+    /// What the completeness verdict takes from the join. A text the network
+    /// service was to keep is left to the summary: its body may be stored in
+    /// another charset, under another digest.
+    pub(super) fn texts(&self) -> ScriptTexts {
+        let unread = self.claimed.saturating_sub(self.checked);
+        if self.manifest_complete {
+            ScriptTexts {
+                missing: self.queued_text_missing,
+                unchecked: unread,
+            }
+        } else {
+            ScriptTexts {
+                missing: 0,
+                unchecked: unread.saturating_add(self.queued_text_missing),
+            }
+        }
+    }
 }
 
 /// A session and the SHA-256 of one script text.
@@ -158,7 +179,8 @@ fn claimed(connection: &Connection, limit: usize) -> Result<(u64, Vec<(SessionDi
     Ok((total as u64, rows))
 }
 
-fn join(connection: &Connection, artifacts: &Path, deadline: Instant) -> Result<Join> {
+/// Looks the claimed texts up in the artifact manifest under `artifacts`.
+pub(super) fn join(connection: &Connection, artifacts: &Path, deadline: Instant) -> Result<Join> {
     let (total, claims) = claimed(connection, JOIN_DIGESTS)?;
     // Sessions are stored as their identifier's bits (`index_db::key`).
     let wanted = claims
@@ -198,11 +220,7 @@ pub(super) fn empty_document() -> Value {
 
 /// The summary's compiled script section, and the checks that name a cause
 /// for each script whose text is not in the session.
-pub(super) fn document(
-    connection: &Connection,
-    artifacts: &Path,
-    deadline: Instant,
-) -> Result<(Value, Vec<Value>)> {
+pub(super) fn document(connection: &Connection, join: &Join) -> Result<(Value, Vec<Value>)> {
     let count = |name: &str| -> Result<u64> { super::count_named(connection, name) };
     let by = |prefix: &str| -> Result<Value> {
         Ok(Value::Object(
@@ -219,7 +237,6 @@ pub(super) fn document(
     }
     let retention = counts_named(connection, "script:retention:")?;
     let held = |name: &str| retention.get(name).copied().unwrap_or(0);
-    let join = join(connection, artifacts, deadline)?;
     // Records whose text was not kept, each with the cause the record names.
     let mut causes = Vec::new();
     for (name, meaning) in [

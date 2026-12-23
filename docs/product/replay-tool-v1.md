@@ -342,16 +342,17 @@ rest is of:
 
 ```json
 {"schema": "reb-replayed-values-v1", "verdict": "matched", "sites": [
-  {"site": 0, "language": "javascript", "names": ["pc", "stack"], "follow": false,
-   "found": true, "copies": 1, "asked": 812, "offset": 806, "states": 1131,
-   "left_out": 0, "problem": ""}]}
+  {"site": 0, "language": "javascript", "sha256": "...", "names": ["pc", "stack"],
+   "follow": false, "found": true, "copies": 1, "asked": 812, "offset": 806,
+   "states": 1131, "left_out": 0, "problem": ""}]}
 ```
 
 It is one line in the file. The places are numbered through the recipe, JavaScript
-first. `names` are those of the values in each line: for WebAssembly `bookmark` and
-`opcode` where the site has them, then `local 3`, `range 0` and `global 0`, in that
-order of kinds. `found` is false when the replay had no such script or module, or V8
-could not pause there; `problem` says why. `offset` is where it paused.
+first. `sha256` is the recipe's, of the script or the module. `names` are those of the
+values in each line: for WebAssembly `bookmark` and `opcode` where the site has them,
+then `local 3`, `range 0` and `global 0`, in that order of kinds. `found` is false when
+the replay had no such script or module, or V8 could not pause there; `problem` says
+why. `offset` is where it paused.
 
 Each other line is a state:
 
@@ -491,11 +492,14 @@ under `replays`, each with its number, the stream it played and its verdict. The
 same read, `get_recording_functions`, `get_recording_steps`,
 `get_recording_site_executions`, `get_recording_dispatchers` and
 `get_recording_function_source` take
-`replay=<n>` and answer from the stream that replay wrote. That is how the steps of
-a page that was recorded light are read. Such an answer always has `replay`, with
+`replay=<n>` and answer from the stream that replay wrote. `get_recording_values`
+gives the rows of its `values.jsonl`, each with the step it belongs to. That is how the
+steps of a page that was recorded light are read. Such an answer always has `replay`, with
 `derived: true` and the verdict: nothing in it was captured from the page. Below a
 verdict other than `matched`, only what comes before `agreed_to_word` (a word of the
-recording) is known to be what the page did. A replay without a verdict is listed
+recording) is known to be what the page did. For a replay that `left` or was `refused`
+the answer gives that place in the replay's own count too, `proven_to_step`, is never
+`complete` and says why in `incomplete`. A replay without a verdict is listed
 and never read. The stream keeps the number it has in the recording; its words and
 steps are counted anew. `locate_recording_event` takes no `replay`: the browser's
 copies of events are in the recording alone.

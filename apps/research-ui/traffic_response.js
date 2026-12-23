@@ -81,6 +81,7 @@ function trafficResponseSnapshots(request) {
 // loaded records lack what it read.
 function responseBodyCase(request) {
   if (!request) return 'pending';
+  if (request.type === 'socket') return 'websocket';
   if (trafficResponseIndexWins(request)) return request.responseBodyIndex.case;
   // A row with neither records nor an index answer cannot be decided.
   if (request.rank === undefined && !request.responseBody && !request.responseStarted) return 'unknown';
@@ -112,6 +113,7 @@ function trafficResponseAfter(record, request) {
 function trafficResponseUnseen(request, contentSession, kind = responseBodyCase(request)) {
   const error = request?.errorCode ? ` (net error ${request.errorCode})` : '';
   return {
+    websocket: 'A WebSocket has no response body. What it carried is in Messages.',
     source_artifact: 'Scripts and Wasm are retained as source artifacts. This one is not in the current catalog: its acknowledgment is pending, it was refused (see artifact_capture_failed in Evidence), or the session retains more than the 100,000 sources the catalog loads.',
     no_record: contentSession
       ? 'No response body record. The body may still be arriving, or its record left the retained window.'
@@ -241,18 +243,6 @@ function trafficImageType(bytes, mime) {
   return found && (type.startsWith('image/') || type === 'application/octet-stream' || type === '') ? found : null;
 }
 
-// `open`: the bytes may end inside a character, which is left out rather than failed.
-// Text that is not UTF-8 shows with replacement characters; control bytes mean binary.
-function trafficResponseText(bytes, open = false) {
-  try {
-    const text = new TextDecoder('utf-8', {fatal: true}).decode(bytes, {stream: open});
-    return /\u0000/.test(text) ? null : {text, lossy: false};
-  } catch {
-    if (bytes.some(byte => (byte < 32 && ![9, 10, 12, 13].includes(byte)) || byte === 127)) return null;
-    return {text: new TextDecoder('utf-8', {fatal: false, ignoreBOM: true}).decode(bytes, {stream: open}), lossy: true};
-  }
-}
-
 // A body the request index (`response_body`) or the Traffic model describes, as a
 // request the artifact join reads: its record and its final response.
 function trafficResponseStand(id, type, body) {
@@ -356,7 +346,7 @@ function trafficResponseCaseMeaning(kind) {
     cancelled_before_response: 'cancelled before any response', interrupted: 'observation ended first', end_lost: 'its end was lost',
     preflight: 'the answer to a CORS preflight, whose body the browser discards unread',
     blocked_by_orb: 'blocked by the browser (ORB)',
-    pending: 'no response yet', renderer_answered: 'answered in the renderer', no_response: 'no response record'
+    pending: 'no response yet', websocket: 'a WebSocket, which has no response body', renderer_answered: 'answered in the renderer', no_response: 'no response record'
   }[kind] ?? 'unknown';
 }
 
@@ -366,15 +356,11 @@ function trafficResponseCaseMeaning(kind) {
 function createTrafficResponse({getArtifacts, getEvents, contentSession, readable, onChange, request, worker, lookup = null,
   getRequests = () => [], related = null, open = null}) {
   const views = new Map();
-  const options = {pretty: false, wrap: true, hex: false, hexKey: null, hexOffset: 0};
-  // Find stays apart from the view options: typing updates the shown body's
-  // marks and count in place instead of drawing the body again. One count
-  // runs at a time, over the whole document shown (source_syntax.js).
-  const find = {query: '', rank: 0, entry: null, shown: null, reveal: false};
   const previews = new Map();
   let previewArea = null;
   let generation = 0;
   const layouts = createCodeLayouts({request, layouts: worker, onChange: () => {generation += 1; onChange();}});
+  const body = createTrafficBodyView({layouts, onChange, label: 'Response body'});
 
   // A body is read whole in one request, with its progress and Cancel and no
   // deadline. A retried failure stays shown until the new read settles.
@@ -459,8 +445,7 @@ function createTrafficResponse({getArtifacts, getEvents, contentSession, readabl
   function refusalOf(request) {
     const record = request?.responseBody;
     if (!record || record.malformed || record.artifactId === '0') return null;
-    const event = (getEvents() ?? []).find(item => item.type === 'artifact_capture_failed' && item.artifact_id === record.artifactId &&
-      item.session_id === record.sessionId && (record.shared || item.parent_event_id === record.parentEventId));
+    const event = (getEvents() ?? []).find(item => trafficArtifactRefused(item, record) && (record.shared || item.parent_event_id === record.parentEventId));
     return event ? decodePayload(event) || 'unknown reason' : null;
   }
 
@@ -492,86 +477,6 @@ function createTrafficResponse({getArtifacts, getEvents, contentSession, readabl
     return view.verified ? null : 'The retained digest could not be rechecked in this view.';
   }
 
-  function codeView(text, artifact, language, {rows = codeViewRows(text), layout = null, status = null, marks = new Map(), wrap = options.wrap} = {}) {
-    const syntax = language === 'text' ? {kind: 'plain', mime_type: 'text/plain'}
-      : {kind: artifact.kind === 'wasm' ? 'wasm' : 'response_body', mime_type: artifact.mime_type, url: artifact.url};
-    return createCodeView({text, rows, syntax, label: 'Response body', className: 'traffic-response-code', rowClass: 'traffic-response-line',
-      wrap, marks, current: -1, layout: layout?.map ? layout : null, onRaw: status && (raw => {status.textContent = codeViewRawText(raw);})});
-  }
-
-  // The count over the shown document: a new query or document stops the
-  // previous one. Its marks and count repaint about every 200 ms while it runs.
-  function findIn(key, document) {
-    if (!find.query) {
-      cancelSourceFind(find.entry?.search);
-      find.entry = null;
-      return null;
-    }
-    if (find.entry?.key === key && find.entry.query === find.query) return find.entry.search;
-    cancelSourceFind(find.entry?.search);
-    const entry = find.entry = {key, query: find.query, painted: 0};
-    entry.search = startSourceFind(document(), find.query, {onProgress: search => {
-      if (find.entry !== entry) return;
-      if (search.status === 'running' && Date.now() - entry.painted < 200) return;
-      entry.painted = Date.now();
-      showFind();
-    }});
-    return entry.search;
-  }
-
-  // Count, marks and current match of the shown body. `reveal` moves to the
-  // current match, now or once the count reaches one; a match in another hex
-  // window opens that window.
-  function showFind(reveal = false) {
-    const shown = find.shown;
-    if (!shown || shown.count.isConnected === false) return;
-    if (reveal) find.reveal = true;
-    const search = shown.search();
-    const running = search?.status === 'running';
-    const progress = running ? ` · finding ${Math.floor(100 * search.scanned / search.document.chunks)}%` : '';
-    let current = -1, row = null;
-    if (!search?.total) {
-      find.rank = 0;
-      shown.count.textContent = !find.query ? '' : search.error || (running ? `No matches yet${progress}` : 'No matches');
-      if (!running) find.reveal = false;
-    } else {
-      find.rank = running ? Math.min(find.rank, search.total - 1) : find.rank % search.total;
-      const match = sourceFindMatch(search, find.rank);
-      shown.count.textContent = `${(find.rank + 1).toLocaleString('en-US')} of ${search.total.toLocaleString('en-US')}${running ? '+' : ''}${progress}`;
-      const window = shown.hex ? shown.hex.windowOf(match.offset) : null;
-      if (window !== null && window !== shown.hex.start) {
-        if (find.reveal) {
-          options.hexOffset = window;
-          shown.container.dataset.renderKey = '';
-          onChange();
-          return;
-        }
-      } else {
-        current = match.offset;
-        row = codeViewRowAt(shown.rows, match.offset - shown.base);
-      }
-    }
-    const marked = {search, current, scanned: search?.scanned ?? 0};
-    if (marked.search !== shown.marked.search || marked.current !== shown.marked.current || marked.scanned !== shown.marked.scanned) {
-      shown.marked = marked;
-      shown.view.mark(shown.marks, current, row === null ? [] : [row]);
-    }
-    if (find.reveal && row !== null) {
-      find.reveal = false;
-      shown.view.reveal(row);
-      shown.view.box.querySelector('.code-view-mark.is-current')?.scrollIntoView?.({block: 'center'});
-    }
-  }
-
-  // Until the count is done, Next stops at the last match counted.
-  function stepFind(direction) {
-    const search = find.entry?.search;
-    if (!search?.total) return;
-    const moved = find.rank + direction;
-    find.rank = search.status === 'running' ? Math.max(0, Math.min(search.total - 1, moved)) : (moved + search.total) % search.total;
-    showFind(true);
-  }
-
   // Preview shares the Payload tree, so its reach and keys are the same.
   function jsonPreview(key, value, sourceBytes) {
     let shown = previews.get(key);
@@ -592,121 +497,6 @@ function createTrafficResponse({getArtifacts, getEvents, contentSession, readabl
     };
     draw();
     return holder;
-  }
-
-  function toolbar(container, binary, prettyable, text, copyNote) {
-    const bar = trafficNode('div', 'traffic-response-toolbar');
-    bar.setAttribute('role', 'toolbar');
-    bar.setAttribute('aria-label', 'Response body view');
-    const toggle = (control, label, pressed, disabled = false) => {
-      const button = trafficNode('button', 'secondary-button', label);
-      button.type = 'button';
-      button.dataset.control = control;
-      button.setAttribute('aria-pressed', String(pressed));
-      button.disabled = disabled;
-      bar.append(button);
-    };
-    toggle('pretty', 'Pretty print', options.pretty && prettyable, !prettyable || options.hex);
-    // Hex rows stay whole, so the offset, bytes and text line up; a narrow pane scrolls sideways.
-    toggle('wrap', 'Wrap', options.wrap && !binary && !options.hex, binary || options.hex);
-    toggle('hex', 'Hex', binary || options.hex, binary);
-    const copy = trafficNode('button', 'secondary-button', 'Copy');
-    copy.type = 'button';
-    copy.dataset.control = 'copy';
-    bar.append(copy);
-    const input = document.createElement('input');
-    input.type = 'search';
-    input.className = 'traffic-response-find';
-    input.placeholder = 'Find';
-    input.value = find.query;
-    input.dataset.control = 'find';
-    input.setAttribute('aria-label', 'Find in response body');
-    bar.append(input);
-    const count = trafficNode('span', 'traffic-response-count');
-    count.setAttribute('aria-live', 'polite');
-    const status = trafficNode('span', 'traffic-response-status');
-    status.setAttribute('role', 'status');
-    bar.append(count, status);
-    bar.addEventListener('click', event => {
-      const control = event.target.closest('button')?.dataset.control;
-      if (!control) return;
-      if (control === 'copy') {
-        void trafficCopyText(text, status, copyNote);
-        return;
-      }
-      options[control] = !options[control];
-      container.dataset.renderKey = '';
-      onChange();
-    });
-    input.addEventListener('input', () => {
-      find.query = input.value;
-      find.rank = 0;
-      showFind(true);
-    });
-    input.addEventListener('keydown', event => {
-      if (event.key !== 'Enter') return;
-      event.preventDefault();
-      stepFind(event.shiftKey ? -1 : 1);
-    });
-    return {bar, count};
-  }
-
-  function responseBody(container, request, artifact, view) {
-    const nodes = [];
-    const bytes = view.bytes;
-    const decoded = trafficResponseText(bytes, TRAFFIC_RESPONSE_OPEN_ENDED.has(request?.responseBody?.state));
-    const text = decoded?.text ?? null;
-    const binary = text === null;
-    const source = {kind: 'response_body', mime_type: artifact.mime_type, url: artifact.url};
-    const language = binary ? 'bytes' : sourceSyntaxLanguage(source);
-    const prettyable = !binary && sourcePrettySupported(source);
-    let value = text;
-    let note = null;
-    let copyNote = 'Copied.';
-    let layout = null;
-    let hex = null;
-    let document;
-    const raw = trafficNode('p', 'traffic-body-note code-view-raw');
-    raw.setAttribute('role', 'status');
-    if (binary || options.hex) {
-      // One window at a time, paged to the end of the body; Find counts every row.
-      if (options.hexKey !== view.key) {
-        options.hexKey = view.key;
-        options.hexOffset = 0;
-      }
-      hex = codeViewHexWindow(bytes, options.hexOffset);
-      value = hex.text;
-      document = () => sourceFindHexDocument(bytes);
-      if (hex.total > CODE_VIEW_HEX_BYTES) {
-        const range = `bytes ${hex.start.toLocaleString('en-US')} to ${(hex.end - 1).toLocaleString('en-US')} of ${trafficResponseBytes(hex.total)}`;
-        note = `Hex shows ${range}.`;
-        copyNote = `Copied the hex of ${range}.`;
-      }
-    } else {
-      if (options.pretty && prettyable) {
-        layout = layouts.layout(artifact, text, source, null);
-        note = codeLayoutNote(layout);
-        if (layout.status === 'ready') value = layout.text;
-      }
-      const searched = value;
-      document = () => sourceFindTextDocument(searched);
-    }
-    const rows = codeViewRows(value);
-    const shown = find.shown = {container, rows, hex, base: hex?.base ?? 0, marked: {search: null, current: -1, scanned: 0},
-      key: JSON.stringify([view.key, hex ? 'hex' : layout?.status === 'ready' ? `pretty:${layout.engine}` : 'text'])};
-    shown.search = () => findIn(shown.key, document);
-    shown.marks = (first, last) => codeViewFindMarks(shown.marked.search, rows, first, last, shown.base);
-    shown.view = codeView(value, artifact, hex ? 'text' : language, {rows, marks: shown.marks, wrap: options.wrap && !hex,
-      layout: layout?.status === 'ready' ? layout : null, status: hex ? null : raw});
-    const tools = toolbar(container, binary, prettyable, value, copyNote);
-    shown.count = tools.count;
-    nodes.push(tools.bar);
-    if (decoded?.lossy && !options.hex) nodes.push(trafficNode('p', 'traffic-body-note', 'Not valid UTF-8; shown with replacement characters. Hex shows the exact bytes.'));
-    if (note) nodes.push(trafficNode('p', 'traffic-body-note', note));
-    if (hex && hex.total > CODE_VIEW_HEX_BYTES) nodes.push(trafficHexPager(hex, start => {options.hexOffset = start; onChange();}));
-    nodes.push(shown.view.box);
-    if (layout?.status === 'ready' && layout.map) nodes.push(raw);
-    return nodes;
   }
 
   function preview(artifact, view, record) {
@@ -739,7 +529,7 @@ function createTrafficResponse({getArtifacts, getEvents, contentSession, readabl
       }
     }
     if (language === 'markup') {
-      return [...lossyNote, trafficNode('p', 'traffic-body-note', 'Markup is shown as source and never rendered.'), codeView(text, artifact, 'markup').box];
+      return [...lossyNote, trafficNode('p', 'traffic-body-note', 'Markup is shown as source and never rendered.'), body.codeView(text, artifact, 'markup').box];
     }
     const pre = trafficNode('pre', 'traffic-body-text', text);
     pre.tabIndex = 0;
@@ -844,7 +634,7 @@ function createTrafficResponse({getArtifacts, getEvents, contentSession, readabl
     const key = JSON.stringify([request?.id, request?.origin, tab, record, kind, request?.responseStarted?.sequenceNumber, artifact?.artifact_id,
       tried.map(entry => [entry.item.artifactId, entry.refused]), source && [source.id, source.found, source.reason, source.body, source.mimeType],
       fetches && [fetches.status, fetches.capped, fetches.searched, fetches.rows.map(row => [row.id, row.responseBodyIndex?.case])],
-      refusal, found?.status, view && [view.status, view.received, view.verifying, view.error], options, generation]);
+      refusal, found?.status, view && [view.status, view.received, view.verifying, view.error], body.options, generation]);
     if (container.dataset.renderKey === key) return;
     container.dataset.renderKey = key;
     // The same body keeps its place across wrap, pretty print or a refresh.
@@ -854,8 +644,7 @@ function createTrafficResponse({getArtifacts, getEvents, contentSession, readabl
     container.dataset.scrollKey = scrollKey;
     previewArea?.dispose();
     previewArea = null;
-    find.shown?.view.dispose();
-    find.shown = null;
+    body.release();
     const active = container.contains(document.activeElement) ? document.activeElement.dataset?.control : null;
     const caret = active === 'find' ? document.activeElement.selectionStart : null;
     const nodes = [trafficNode('h2', '', tab === 'preview' ? 'Preview' : 'Response')];
@@ -920,7 +709,7 @@ function createTrafficResponse({getArtifacts, getEvents, contentSession, readabl
     if (view?.status === 'loading' && view.controller) control('cancel', 'Cancel', () => cancel(view.key));
     if (view?.status === 'cancelled') control('read', 'Read the body', () => readAgain(view.key));
     if (view?.status === 'ready') {
-      nodes.push(...(tab === 'preview' ? preview(artifact, view, shownRecord) : responseBody(container, shownFrom, artifact, view)));
+      nodes.push(...(tab === 'preview' ? preview(artifact, view, shownRecord) : body.nodes(container, artifact, view, TRAFFIC_RESPONSE_OPEN_ENDED.has(shownFrom?.responseBody?.state))));
     }
     container.replaceChildren(...nodes);
     container.dataset.state = record?.malformed ? 'malformed' : record?.state ?? (own ? 'source_artifact' : kind);
@@ -936,7 +725,7 @@ function createTrafficResponse({getArtifacts, getEvents, contentSession, readabl
       control?.focus?.();
       if (caret !== null && control?.setSelectionRange) control.setSelectionRange(caret, caret);
     }
-    showFind();
+    body.showFind();
   }
 
   return {render};

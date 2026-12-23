@@ -228,9 +228,6 @@
       const headerStates = [null, 'captured', 'captured_shared', 'empty', 'not_captured_block_limit',
         'not_captured_artifact_unavailable', 'not_captured_transfer_refused', 'not_captured_session_budget',
         'not_captured_url'];
-      // net::ReferrerPolicy + 1, as the Fetch policy names DevTools shows.
-      const referrerPolicies = [null, 'no-referrer-when-downgrade', 'strict-origin-when-cross-origin',
-        'origin-when-cross-origin', 'unsafe-url', 'origin', 'same-origin', 'strict-origin', 'no-referrer'];
       // Version 2 retains a block or cookie list of any length, so its
       // not_captured_block_limit is only a length past the 32-bit field;
       // version 1 had a 320 KiB block and 2 MiB list limit.
@@ -276,7 +273,7 @@
         return {
           kind: response ? 'response' : 'request', source: headerSources[source], state: headerStates[state],
           headerCount: count, blockLength: length, hop: view.getUint32(16, true), statusCode: status,
-          referrerPolicy: referrerPolicies[policy], remoteAddress, remotePort: port,
+          referrerPolicy: chromiumNames.referrer_policies[policy - 1] ?? null, remoteAddress, remotePort: port,
           unattributedBlocks: view.getUint32(40, true), sha256: limited ? null : hex(digest),
           artifactId: event.artifact_id, sequenceNumber: event.sequence_number, parentEventId: event.parent_event_id,
           sessionId: event.session_id, processId: event.process_id

@@ -24,13 +24,17 @@ pub const EVENT_CATEGORIES: [&str; 12] = [
 ];
 
 /// The names of `reb::EventType` (`src/capture/event.cpp`).
-pub const EVENT_TYPES: [&str; 57] = [
+pub const EVENT_TYPES: [&str; 61] = [
     "api_call",
     "property_read",
     "module_compiled",
     "module_instantiated",
     "request_started",
     "response_completed",
+    "websocket_recorder",
+    "websocket_opened",
+    "websocket_messages",
+    "websocket_closed",
     "gap",
     "request_initiated",
     "request_redirected",

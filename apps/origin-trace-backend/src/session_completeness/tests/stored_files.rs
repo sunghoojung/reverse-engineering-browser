@@ -304,7 +304,8 @@ fn an_event_store_that_is_gone_is_a_loss_and_not_an_empty_session() {
     let verdict = |stores: &Stores<'_>| {
         let mut indexes = crate::event_index::Indexes::new(&events, &trace, &signals);
         let files = crate::session_summary::completeness_files(stores, false);
-        crate::session_summary::completeness(&mut indexes, &files, false, soon()).unwrap()
+        crate::session_summary::completeness(&mut indexes, &artifacts, &files, false, soon())
+            .unwrap()
     };
     let gone = verdict(&stores);
     assert_eq!(gone["verdict"], "incomplete", "{gone:#}");

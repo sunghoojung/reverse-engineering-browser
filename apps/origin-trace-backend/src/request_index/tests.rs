@@ -3,7 +3,7 @@
 use super::*;
 use crate::app::Query;
 use body_fixtures::response_bodies;
-use fixtures::{fixture, push_stack_rows, renderer_answered};
+use fixtures::{fixture, push_stack_rows, renderer_answered, sockets};
 use std::{fs, io::Write};
 
 mod blocked;
@@ -155,6 +155,7 @@ fn request_index_ui_parity_golden() {
         b"blocked_by_shields",
         json!({"error_code": -20}),
     );
+    sockets(&mut store);
     write(&path, &store);
     let mut index = RequestIndex::new(&path);
     let mut document = page(&mut index, "limit=500");
@@ -195,6 +196,7 @@ fn request_index_ui_parity_golden() {
         "failed=1",
         "third_party=1",
         "third_party=1&failed=1",
+        "q=socket.example&hide_internal=1",
         "q=-larger-than:1",
         "hide_internal=1",
         "from_ns=5000000&to_ns=12000000",

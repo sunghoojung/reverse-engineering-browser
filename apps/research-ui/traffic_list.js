@@ -57,6 +57,7 @@
         if (indexed.endLost) markTrafficEndLost(request);
         if (indexed.shields) request.shields = indexed.shields;
         if (indexed.headersLost) request.headersLost = indexed.headersLost;
+        if (indexed.socket) request.socket = indexed.socket;
         // A watch match's rule, where no decode came with the record (the
         // stored-evidence window's own event window carries none).
         if (indexed.watch && (!request.watch || request.watch.ruleRead === false)) request.watch = indexed.watch;
@@ -91,7 +92,7 @@
       function trafficIndexFactsKey(request) {
         return request ? JSON.stringify([request.endLost, request.status, request.indexChecked, request.tabIds, request.tabLink,
           request.extensionId, request.tabReason, request.shields, request.responseBodyIndex, request.memoryCacheSourceRow, request.watch,
-          request.preflightFor, request.preflights, request.headersLost]) : null;
+          request.preflightFor, request.preflights, request.headersLost, request.socket]) : null;
       }
 
       // Each index answer, first or later, reaches the rows retained for
@@ -433,6 +434,8 @@
           .then(response => response.ok ? response.json() : null)
           .then(summary => {
             if (!Array.isArray(summary?.checks)) throw new Error('No session summary');
+            // The Cookies tab names Chromium's numbers itself and says when they may be named wrongly.
+            state.chromiumNamesDiffer = summary.checks.some(check => check?.code === 'chromium_names_of_another_version');
             const next = {counts: {}, marker, stale: false,
               bounded: summary.events?.scope !== 'store'};
             for (const entry of TRAFFIC_NOT_KEPT) {
@@ -586,9 +589,18 @@
         renderNetworkNotice();
       }
 
+      // Why an empty list of WebSockets does not mean that none was opened.
+      function trafficSocketsUnrecorded() {
+        const recorded = state.trafficIndex?.answer()?.document.connections?.recorded;
+        return recorded ? null : recorded === false ? 'This browser did not record WebSockets, so an empty list does not mean that no page opened one.'
+          : 'Whether this browser recorded WebSockets is not read yet.';
+      }
+
       // Why no row shows: the filters, or a session without requests. Only a
       // session still capturing can add one.
       function trafficEmptyText(total) {
+        const unrecorded = state.requestType === 'socket' && state.sessionMode !== 'demo' ? trafficSocketsUnrecorded() : null;
+        if (unrecorded) return unrecorded;
         if (total > 0) return `No requests match ${new Intl.ListFormat('en').format(trafficActiveFilters())}.`;
         if (state.sessionMode === 'demo') return 'No developer evidence is available.';
         if (state.sessionMode !== 'live') return state.events.length ? 'This session has no recorded requests.' : 'No capture session is running.';

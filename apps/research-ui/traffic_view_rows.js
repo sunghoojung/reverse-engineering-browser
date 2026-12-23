@@ -115,7 +115,7 @@ function trafficIndexRequest(row, origin) {
     responseBodyIndex: row.response_body ?? null, memoryCacheSource: row.memory_cache_source?.id ?? null,
     memoryCacheSourceRow: row.memory_cache_source ?? null,
     preflightFor: row.preflight_for ?? null, preflights: row.preflights ?? [],
-    mimeType: row.mime_type, protocol: row.protocol,
+    mimeType: row.mime_type, protocol: row.protocol, socket: row.socket ?? null,
     responseTimestamp: row.response_time_ns === null ? null : BigInt(row.response_time_ns), errorCode: row.error_code,
     loaderObserved: row.loader_observed, initiator: row.initiator, mainFrame: row.main_frame, browserInternal: row.browser_internal,
     events: [], details: [], indexRow: row};
@@ -205,7 +205,7 @@ function renderTrafficRows(container, requests, options) {
       request.tabLinkLabel, request.transferSize, request.resourceSize, request.fromCache, request.fromServiceWorker, request.shields,
       request.blockedReason, request.headersLost,
       request.memoryCache, request.staticData, request.raceNetwork, request.endLost, request.mimeType, request.protocol, trafficWatchText(request.watch),
-      request.initiator, trafficInitiatorFrame(request)?.title, request.errorCode, request.loaderObserved, time(request.firstTimestamp), time(request.lastTimestamp),
+      request.initiator, request.socket ?? null, trafficInitiatorFrame(request)?.title, request.errorCode, request.loaderObserved, time(request.firstTimestamp), time(request.lastTimestamp),
       time(request.responseTimestamp), scaleKey]);
     // Reuse the row itself on lifecycle changes, preserving focus and its single
     // arrival animation. Unchanged rows do not rebuild captured text children.

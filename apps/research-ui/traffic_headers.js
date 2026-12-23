@@ -41,8 +41,7 @@ function trafficHeaderHops(request) {
 function trafficHeaderView(block, rerender) {
   if (!['captured', 'captured_shared'].includes(block.state)) return null;
   if (typeof location === 'object' && location.protocol === 'file:') return {status: 'unavailable'};
-  const refusal = (typeof state === 'object' ? state.events ?? [] : []).find(event =>
-    event.type === 'artifact_capture_failed' && event.artifact_id === block.artifactId && event.session_id === block.sessionId);
+  const refusal = (typeof state === 'object' ? state.events ?? [] : []).find(event => trafficArtifactRefused(event, block));
   if (refusal) return {status: 'refused', reason: typeof decodePayload === 'function' ? decodePayload(refusal) : ''};
   const key = `${block.sessionId}:${block.artifactId}:${block.sha256}`;
   const view = trafficHeaderViews.get(key);
@@ -162,8 +161,8 @@ function trafficHeaderBlockSection(id, title, block, rerender, extraNote = '') {
 function trafficHeadersGeneral(request, hops, targetView) {
   const last = hops.at(-1);
   // Only the browser block knows the remote endpoint; the network block keeps a status.
-  const response = last?.response.find(block => block.source === 'browser');
-  const status = response?.statusCode || last?.response.find(block => block.source === 'network')?.statusCode;
+  const response = last?.response.findLast(block => block.source === 'browser');
+  const status = response?.statusCode || last?.response.findLast(block => block.source === 'network')?.statusCode;
   const provisional = hops[0]?.request.find(block => block.source === 'browser');
   const rows = [['Request URL', trafficRequestUrl(request, targetView)],
     ['Request method', request.method],
@@ -203,17 +202,23 @@ function renderTrafficHeaders(container, request, rerender, targetView = null) {
   const finals = typeof trafficFinalBlocks === 'function' ? trafficFinalBlocks(request) : null;
   for (const hop of [...hops].reverse()) {
     const suffix = hops.length > 1 ? ` · hop ${hop.hop}` : '';
+    // Newest first, below the last one.
+    const earlier = (kind, blocks) => blocks.forEach((block, index) =>
+      parts.push(trafficHeaderBlockSection(`${kind}-${hop.hop}-earlier-${blocks.length - index}`,
+        `Earlier ${kind} headers${suffix}${kind === 'response' && block.statusCode ? ` (${block.statusCode})` : ''}`, block, rerender)));
     // What the network stack received; else the copy that reached the browser.
-    const received = hop.response.find(block => block.source === 'network');
-    const response = received ?? hop.response.find(block => block.source === 'browser');
+    // A request sent twice, such as for a sign-in, has a block for each time.
+    const received = hop.response.filter(block => block.source === 'network').reverse();
+    const response = received[0] ?? hop.response.findLast(block => block.source === 'browser');
     if (response) {
       parts.push(trafficHeaderBlockSection(`response-${hop.hop}`,
         `Response headers${suffix}${response.statusCode ? ` (${response.statusCode})` : ''}`, response, rerender,
-        received ? '' : 'Headers as they reached the browser, without Set-Cookie, Set-Cookie2 and Clear-Site-Data, which Chromium removes first.'));
+        received.length ? '' : 'Headers as they reached the browser, without Set-Cookie, Set-Cookie2 and Clear-Site-Data, which Chromium removes first.'));
     }
     hop.response.filter(block => block.source === 'early_hints').forEach((block, index) =>
       parts.push(trafficHeaderBlockSection(`hints-${hop.hop}-${index}`, `Early hints${suffix} (103)`, block, rerender)));
-    const sent = hop.request.find(block => block.source === 'network');
+    earlier('response', received.slice(1));
+    const [sent, ...before] = hop.request.filter(block => block.source === 'network').reverse();
     const provisional = hop.request.find(block => block.source === 'browser');
     const shown = sent ?? provisional;
     if (shown) {
@@ -224,6 +229,7 @@ function renderTrafficHeaders(container, request, rerender, targetView = null) {
         sent ? '' : `Provisional headers are shown: the network stack did not report what it sent, such as Cookie and Host. ${
           reason ? TRAFFIC_MISSING_REASONS[reason] : ''}`.trim()));
     }
+    earlier('request', before);
   }
   const key = JSON.stringify([request.origin, request.id, message, parts.map(part => part.key)]);
   if (container.dataset.renderKey === key) return;

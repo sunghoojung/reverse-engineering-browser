@@ -15,6 +15,10 @@ import {countTextSource} from './count-text-source.mjs';
 
 const repository = fileURLToPath(new URL('..', import.meta.url));
 
+// The names of Chromium's enum values alone, for a check that runs a Traffic
+// script without the models.
+export const chromiumNamesSource = readFileSync(join(repository, 'apps/research-ui/evidence_models_chromium.js'), 'utf8');
+
 // Paths of the evidence model scripts in their index.html load order. `root`
 // is a repository checkout, as a path or a file URL. A script tag that names
 // an evidence model must be exactly <script src="NAME">, so that tag order is

@@ -341,8 +341,38 @@ artifact store and does not supply a guest position.
   interrupted append leaves and which was never acknowledged, and report the
   removed byte count. Reject malformed, duplicate, or mixed-session manifest
   records before accepting new evidence.
-- Malformed manifest: the UI retains its last valid catalog and reports the
-  artifact catalog as unavailable.
+- Damaged manifest: see below.
+
+### A session whose manifest is damaged
+
+It still opens, and nothing has to be repaired first. Events, Traffic rows,
+traces and a recording do not depend on the manifest, and every artifact whose
+own record is intact is read as usual:
+
+| Damage | What is lost |
+| --- | --- |
+| A line that is no valid record | The artifacts it named: reading one answers 404 and names the bytes of the line |
+| Two records with one artifact ID | That artifact: reading it answers 500 `artifact_integrity`, because either record could be the true one |
+| The end is cut off | The artifacts of the missing records. A last line cut off in its middle is named, too |
+| The file is empty or gone | Every artifact |
+
+A request whose headers or body are among them keeps its row, and says that the
+artifact is missing. The session summary names a damaged line as
+`artifact_manifest_damaged`, and the
+[completeness verdict](../../protocol/capture-completeness-v1.md) is never
+complete: missing records are a loss, a damaged line leaves it unproven. An
+evidence package that selects an artifact is refused, whichever one it is,
+because a package vouches for the whole manifest. The backend never changes the
+file. A receiver started on such a store refuses a bad or repeated line and
+changes nothing, but cuts off an unfinished last line, as after any restart.
+
+There is no command that rebuilds a manifest, because it would have to guess. The
+blobs are named by their SHA-256, and the events tie most artifact IDs to one,
+but some facts stand nowhere else: the URL of every compiled script, stack script
+and Wasm module, and which blob a runtime buffer or a Canvas image is. In six
+recorded sessions that was 1,084 of 3,188 artifacts. A version 1 record also has
+no way to say that it was rebuilt, or that its URL is not known. The blobs stay
+in `blobs/`, so a script can still be found there by its text.
 
 ## Validation
 

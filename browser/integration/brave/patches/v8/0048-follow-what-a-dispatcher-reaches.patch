@@ -32,10 +32,10 @@ index b2b56c4..84db70e 100644
        "src/reb-replay/stream.cc",
 diff --git a/src/reb-replay/follower-items.cc b/src/reb-replay/follower-items.cc
 new file mode 100644
-index 0000000..fc6a33c
+index 0000000..5ef109b
 --- /dev/null
 +++ b/src/reb-replay/follower-items.cc
-@@ -0,0 +1,406 @@
+@@ -0,0 +1,407 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -202,7 +202,8 @@ index 0000000..fc6a33c
 +  while (old != holder->far.end() || fresh != now.end()) {
 +    if (fresh == now.end() ||
 +        (old != holder->far.end() && old->first < fresh->first)) {
-+      put(old->first, StateValue());
++      // What stood behind the new end is gone with the length alone.
++      if (old->first < length) put(old->first, StateValue());
 +      ++old;
 +      continue;
 +    }
@@ -2419,7 +2420,7 @@ index 0000000..80a668f
 +
 +#endif  // V8_REB_REPLAY_STATE_FILE_H_
 diff --git a/src/reb-replay/state-reader.cc b/src/reb-replay/state-reader.cc
-index 6785f1d..b9aaa88 100644
+index 6785f1d..27344b2 100644
 --- a/src/reb-replay/state-reader.cc
 +++ b/src/reb-replay/state-reader.cc
 @@ -261,14 +261,32 @@ bool ReadSource(const Json* json, Site::Source* source) {
@@ -2481,30 +2482,29 @@ index 6785f1d..b9aaa88 100644
        }
      }
      v8::debug::Location location = script->GetSourceLocation(offset);
-+    if (site.follow && !wasm && !PlaceToFollow(script, site, &location)) {
++    if (site.follow && !wasm && !PlaceToFollow(script, site, offset, &location)) {
 +      armed_[at].problem = "V8 cannot pause in this function before the choice";
 +      continue;
 +    }
      v8::debug::BreakpointId id = 0;
      if (!script->SetBreakpoint(v8::String::Empty(isolate_), &location, &id)) {
        armed_[at].problem = "V8 cannot pause at this place";
-@@ -446,9 +472,52 @@ void StateReader::ScriptCompiled(v8::Local<v8::debug::Script> script,
+@@ -446,9 +472,51 @@ void StateReader::ScriptCompiled(v8::Local<v8::debug::Script> script,
      armed_[at].offset =
          script->GetSourceOffset(location).FromMaybe(static_cast<int>(offset));
      site_of_[id] = at;
 +    if (site.follow && file_ != nullptr && !followers_.contains(at)) {
-+      file_->Site(at, wasm, digest, site.offset, armed_[at].offset);
++      file_->Site(at, wasm, digest, offset, armed_[at].offset);
 +      followers_[at] = std::make_unique<StateFollower>(isolate(), file_, at);
 +    }
    }
  }
  
 +bool StateReader::PlaceToFollow(v8::Local<v8::debug::Script> script,
-+                                const Site& site,
++                                const Site& site, int to,
 +                                v8::debug::Location* place) const {
 +  std::vector<v8::debug::BreakLocation> found;
 +  const int from = static_cast<int>(site.function_offset);
-+  const int to = static_cast<int>(site.offset);
 +  if (!script->GetPossibleBreakpoints(script->GetSourceLocation(from),
 +                                      script->GetSourceLocation(to + 1), true,
 +                                      &found)) {
@@ -2541,7 +2541,7 @@ index 6785f1d..b9aaa88 100644
  void StateReader::BreakProgramRequested(
      v8::Local<v8::Context>, const std::vector<v8::debug::BreakpointId>& hit,
      v8::debug::BreakReasons) {
-@@ -468,6 +537,15 @@ void StateReader::BreakProgramRequested(
+@@ -468,6 +536,15 @@ void StateReader::BreakProgramRequested(
      auto found = site_of_.find(id);
      if (found == site_of_.end()) continue;
      const size_t site = found->second;
@@ -2558,7 +2558,7 @@ index 6785f1d..b9aaa88 100644
      state.site = site;
      state.step = armed_[site].pauses++;
 diff --git a/src/reb-replay/state-reader.h b/src/reb-replay/state-reader.h
-index 4dde28d..bf1dd35 100644
+index 4dde28d..ba1d45d 100644
 --- a/src/reb-replay/state-reader.h
 +++ b/src/reb-replay/state-reader.h
 @@ -19,6 +19,7 @@
@@ -2617,18 +2617,19 @@ index 4dde28d..bf1dd35 100644
    };
    const std::vector<Armed>& armed() const { return armed_; }
    const std::vector<Site>& sites() const { return sites_; }
-@@ -151,6 +171,10 @@ class StateReader final : public v8::debug::DebugDelegate {
+@@ -151,6 +171,11 @@ class StateReader final : public v8::debug::DebugDelegate {
   private:
    std::vector<std::string> ReadScopes(const Site& site, CommonFrame* frame);
    void FindPlaces(size_t site, InterpretedFrame* frame);
-+  // The last place at or before the site's offset where V8 can pause.
++  // The last place in the site's function, up to the offset |to|, where V8 can
++  // pause.
 +  bool PlaceToFollow(v8::Local<v8::debug::Script> script, const Site& site,
-+                     v8::debug::Location* place) const;
++                     int to, v8::debug::Location* place) const;
 +  void Follow(size_t site, CommonFrame* frame);
    std::vector<std::string> ReadRegisters(size_t site, CommonFrame* common);
  #if V8_ENABLE_WEBASSEMBLY
    std::vector<std::string> ReadWasm(size_t site, CommonFrame* common);
-@@ -163,6 +187,9 @@ class StateReader final : public v8::debug::DebugDelegate {
+@@ -163,6 +188,9 @@ class StateReader final : public v8::debug::DebugDelegate {
    std::function<bool()> goes_on_;
    std::function<void(const State&)> sink_;
    std::vector<Armed> armed_;

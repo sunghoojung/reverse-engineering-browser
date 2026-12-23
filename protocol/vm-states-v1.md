@@ -104,7 +104,8 @@ entries. `arguments` is an object with items.
 A run of items is: the items since the end of the run before, unsigned; how many it
 has, unsigned; its form, one byte; its values. In form 0 each value has its tag. In
 form 1 all are whole numbers, signed, with no tag. In form 2 there is one value with
-its tag, and it stands at every item of the run.
+its tag, and it stands at every item of the run. Every run lies inside the list's new
+length.
 
 ## What is left out
 

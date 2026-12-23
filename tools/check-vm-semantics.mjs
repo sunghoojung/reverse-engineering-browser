@@ -13,6 +13,7 @@ import {runInNewContext} from 'node:vm';
 import {evidenceModelsSource} from './evidence-models-source.mjs';
 import {readResearchUiApp} from './research-ui-app.mjs';
 import {countTextSource} from './count-text-source.mjs';
+import {responseErrorSource} from './response-error-source.mjs';
 const copy=x=>JSON.parse(JSON.stringify(x));
 const initial=()=>({pc:0,halted:false,registers:[0,0,0],stack:[],memory:[]});
 // Independently authored tiny interpreters. No call to vm.predict when generating evidence.
@@ -249,7 +250,7 @@ const vmChipsSource=await readFile(new URL('../apps/research-ui/evidence_chips.j
 const vmRefreshSource=vmAppSource.slice(vmAppSource.indexOf('      function acceptVmOpcodeWorkspace('),vmAppSource.indexOf('      function vmField('));
 const vmFixtureState={vmFindings:[],lastValidAnalysisFindings:[],eventVmFindings:[],vmAnalysisRequestId:null};
 let vmFixtureRenders=0;
-const vmFixtureApi=runInNewContext(`${vmEvidenceSource}\n${vmRefreshSource}\n;({install:${installVmFindingsFixture.toString()},refreshVmAnalysis})`,{state:vmFixtureState,location:{protocol:'http:'},URLSearchParams,TextEncoder,crypto:webcrypto,fetch:async()=>({ok:false,status:503,json:async()=>null}),renderVmLab:()=>{vmFixtureRenders++;}});
+const vmFixtureApi=runInNewContext(`${vmEvidenceSource}\n${responseErrorSource}\n${vmRefreshSource}\n;({install:${installVmFindingsFixture.toString()},refreshVmAnalysis})`,{state:vmFixtureState,location:{protocol:'http:'},URLSearchParams,TextEncoder,crypto:webcrypto,fetch:async()=>({ok:false,status:503,json:async()=>null}),renderVmLab:()=>{vmFixtureRenders++;}});
 await vmFixtureApi.install();
 const exactVmFinding='analysis:000000000000000000009876:artifact:9876';
 const admittedVmFinding=vmFixtureState.vmFindings[0];

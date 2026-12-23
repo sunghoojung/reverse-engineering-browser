@@ -12,6 +12,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import {runInNewContext} from 'node:vm';
 import {evidenceModelsSource} from './evidence-models-source.mjs';
 import {readResearchUiApp} from './research-ui-app.mjs';
+import {responseErrorSource} from './response-error-source.mjs';
 
 const repository = fileURLToPath(new URL('..', import.meta.url));
 const copy = value => structuredClone(value);
@@ -80,11 +81,11 @@ function response(body, status = 200, etag = 'analysis-a') {
 }
 
 async function loadHarness(root) {
-  const [app, chips, initial, graph] = await Promise.all([readResearchUiApp(root), ...['evidence_chips.js', 'app_state.js', 'block_graph.js']
+  const [app, chips, initial] = await Promise.all([readResearchUiApp(root), ...['evidence_chips.js', 'app_state.js']
     .map(name => readFile(join(root, 'apps/research-ui', name), 'utf8'))]);
   const model = evidenceModelsSource(root);
   const code = chips + '\n' + model + '\n' + initial.slice(0, initial.indexOf('      const elements =')) + '\n' +
-    section(graph, 'async function responseError(', '/** What a failed read or layout') +
+    responseErrorSource +
     section(app, '      function acceptVmOpcodeWorkspace(', '      function vmField(') +
     section(app, '      function textElement(', '      function emptyListboxOption(') +
     section(app, '      function setVmNotice(', '      function requestOriginLabel(') +

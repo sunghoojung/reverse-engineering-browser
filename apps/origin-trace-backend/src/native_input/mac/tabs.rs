@@ -398,6 +398,12 @@ pub fn close_tab(pid: i32, index: Option<usize>, until: Instant) -> Result<Value
 pub fn history(pid: i32, command: crate::browser_page::History, until: Instant) -> Result<Value> {
     ready()?;
     let (app, window) = browser(pid)?;
+    // Under an alert the menu takes the press and does nothing with it.
+    if let Some((dialog, on)) = open_dialog(&app, &window)
+        && let Some(held) = held_by(&dialog, None, on.same(&window))
+    {
+        return Err(held);
+    }
     let _lock = InputLock::acquire_until(until)?;
     // A menu command acts on the key window, so the capture browser is
     // brought to the front first, as for input.

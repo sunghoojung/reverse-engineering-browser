@@ -738,6 +738,8 @@ backend belongs to. Both actions refuse with 409 `idle_backend` unless
   save a download, takes every click and key, so `click`, `type` and `press`
   answer `dialog_open` until it closes. `press` with `Escape` cancels it, and
   the download with it. `scroll`, `open_url` and the tab actions still work.
+  A macOS alert over the whole browser has `holds_browser`: every input,
+  `back`, `forward` and `reload` answer `dialog_open` until it closes.
 
   The frameworks are loaded at run time, only in the backend process, never in
   its sandboxed analysis workers. The actions

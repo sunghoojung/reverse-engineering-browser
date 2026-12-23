@@ -57125,11 +57125,16 @@
             "type": "boolean",
             "description": "Only on a box of kind browser that lies on the window and takes every click and key until it closes, such as the question where to save a download. click, type and press answer dialog_open meanwhile. press Escape cancels the box, and the download with it."
           },
+          "holds_browser": {
+            "const": true,
+            "type": "boolean",
+            "description": "Only on a macOS alert of kind browser that lies over every window and takes every click, key and menu command until it closes. click, type, press, scroll, back, forward and reload answer dialog_open meanwhile. press Escape closes some of them, and answers ok false when it did not."
+          },
           "message": {
             "x-reb-content": true,
             "type": "string",
             "maxLength": 8000,
-            "description": "What the page says in it. Page text, so only get_browser_snapshot with page_text returns it."
+            "description": "What the dialog says, for one of the page's and one with holds_browser. It can hold page text, so only get_browser_snapshot with page_text returns it."
           },
           "message_truncated": {
             "const": true,

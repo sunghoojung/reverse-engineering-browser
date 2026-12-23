@@ -54,6 +54,10 @@ pub struct Dialog<N> {
     /// A macOS sheet on the browser's window, such as the question where to
     /// save a download. The window takes no click and no key until it closes.
     pub holds_window: bool,
+    /// A macOS alert over the whole browser, such as the question about windows
+    /// of an earlier crash. No window and no menu takes anything until it
+    /// closes.
+    pub holds_browser: bool,
 }
 
 impl<N> Dialog<N> {
@@ -66,6 +70,9 @@ impl<N> Dialog<N> {
         }
         if self.holds_window {
             document["holds_window"] = json!(true);
+        }
+        if self.holds_browser {
+            document["holds_browser"] = json!(true);
         }
         if page_text {
             document["message"] = json!(self.message);
@@ -227,6 +234,7 @@ pub fn read_dialog<N: Node>(window: &N, hosts: &[String]) -> Option<Dialog<N>> {
         dismiss: parts.buttons.pop(),
         field,
         holds_window: false,
+        holds_browser: false,
     })
 }
 
@@ -235,12 +243,11 @@ pub fn read_dialog<N: Node>(window: &N, hosts: &[String]) -> Option<Dialog<N>> {
 /// cancelling one, and two lines of text.
 fn app_alert<N: Node>(window: &N) -> Dialog<N> {
     let parts = parts(window);
+    let (message, message_cut) = native_input::clean_text(&parts.texts.join(" "), MESSAGE_CHARS);
     match (window.default_button(), window.cancel_button()) {
         (Some(accept), Some(dismiss))
             if parts.buttons.len() == 2 && parts.texts.len() == 2 && parts.fields.is_empty() =>
         {
-            let (message, message_cut) =
-                native_input::clean_text(&parts.texts.join(" "), MESSAGE_CHARS);
             Dialog {
                 kind: DialogKind::BeforeUnload,
                 title: String::new(),
@@ -251,9 +258,15 @@ fn app_alert<N: Node>(window: &N) -> Dialog<N> {
                 dismiss: Some(dismiss),
                 field: None,
                 holds_window: false,
+                holds_browser: false,
             }
         }
-        _ => browser_dialog(window.name()),
+        _ => Dialog {
+            message,
+            message_cut,
+            holds_browser: true,
+            ..browser_dialog(window.name())
+        },
     }
 }
 
@@ -268,5 +281,6 @@ fn browser_dialog<N>(title: String) -> Dialog<N> {
         dismiss: None,
         field: None,
         holds_window: false,
+        holds_browser: false,
     }
 }

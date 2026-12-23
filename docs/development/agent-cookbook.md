@@ -1374,7 +1374,10 @@ get_recording_values {"stream": "<stream>", "replay": "<replays[0].number>", "li
 Take the number of the replay that was asked to: one without values answers 404.
 `sites` names the values of a row, and its `step` is the one that was about to run
 in that replay, so `get_recording_steps` with the same `replay` and `from_step`
-shows what it did with them.
+shows what it did with them. An object in `values` describes what JSON has no word
+for, and its [`is`](../product/replay-tool-v1.md#the-lines) says what: `undefined`,
+`absent` for a name that is not there, a `Map` with its `entries`. Leave out a row
+whose `agreed` is false, and say so when `cut` gives a reason: rows are missing then.
 
 ## 37. Take a virtual machine apart with several agents
 
@@ -1414,7 +1417,7 @@ python3 tools/vmre.py program  --endpoint-file FILE --permission full
 | `get_native_console` | `binding_id`, `targets` (`frame`, `origin`, `top_relation`, `out_of_process`), `selection` |
 | `native_console_action` `evaluate` | `status`, `type`, `text`, `truncated` |
 | `get_recording_dispatchers` | `dispatchers` (`form`, `executions`, `handler_count`, `score`, `handlers`), or `sequence.choices`, `sequence.next_cursor`, `sequence.exhausted`; `complete`, `index.error` |
-| `get_recording_values` | `sites` (`names`, `paused_at`, `pauses`, `problem`), `rows` (`site`, `pause`, `step`, `values`), `next_cursor`, `replay.verdict` |
+| `get_recording_values` | `sites` (`names`, `offset`, `states`, `problem`), `rows` (`site`, `step`, `agreed`, `values`), `cut`, `next_cursor`, `replay.verdict` |
 | `get_native_console_document_start` | `document_start.scripts`, `pending_renderer_processes`, `output.records` |
 | `get_live_wasm` | `availability`, `reason`, `attachments`, `budget`, `observations` |
 | `live_wasm_action` | `status`, `entered`, `memory`, `results` |

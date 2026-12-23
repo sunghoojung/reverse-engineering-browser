@@ -47,6 +47,7 @@ def number_of(value, least, most, what):
 def digest_of(value, what):
     if not (isinstance(value, str) and len(value) == 64 and set(value) <= set("0123456789abcdef")):
         raise Wrong(f"{what} is no SHA-256 in small letters")
+    return value
 
 
 def part(of, name, kind, what):
@@ -152,7 +153,7 @@ class Site:
         (self.javascript if language == "javascript" else self.wasm)(given, what)
 
     def javascript(self, given, what):
-        digest_of(self.place.get("source_sha256"), f"`source_sha256` of {what}")
+        self.sha256 = digest_of(self.place.get("source_sha256"), f"`source_sha256` of {what}")
         anchor = number_of(self.place.get("anchor_offset"), 0, MOST_OFFSET, f"`anchor_offset` of {what}")
         if self.follows or "function_offset" in self.place:
             number_of(self.place.get("function_offset"), 0, anchor, f"`function_offset` of {what}")
@@ -162,7 +163,7 @@ class Site:
                 raise Wrong(f"`names` of {what} are not all texts")
 
     def wasm(self, given, what):
-        digest_of(given.get("module_sha256"), f"`module_sha256` of {what}")
+        self.sha256 = digest_of(given.get("module_sha256"), f"`module_sha256` of {what}")
         number_of(self.place.get("dispatch_module_offset"), 8, MOST_OFFSET, f"`dispatch_module_offset` of {what}")
         self.bookmark = Bookmark(self.place, what) if "pc" in self.place else None
         self.locals, self.globals = (
@@ -424,8 +425,8 @@ class Lines:
         sites = []
         for at, (site, answer) in enumerate(zip(self.sites, answers(self.sites, self.report))):
             names, problem = [text(name) for name in site.names], answer["problem"]
-            sites.append({"site": at, "language": site.language, "names": names, "follow": site.follows, **answer,
-                          "problem": None if problem is None else text(problem)})
+            sites.append({"site": at, "language": site.language, "sha256": site.sha256, "names": names,
+                          "follow": site.follows, **answer, "problem": None if problem is None else text(problem)})
         return written({"schema": SCHEMA, "verdict": self.report.get("verdict"), "sites": sites})
 
     def __iter__(self):

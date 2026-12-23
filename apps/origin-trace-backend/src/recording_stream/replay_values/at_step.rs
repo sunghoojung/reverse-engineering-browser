@@ -7,7 +7,7 @@
 //! pause and before the decision. So both places are moved past every word that
 //! says nothing about a step, and the step is the first one at that place that
 //! stands at the site.
-use super::{Row, Site};
+use super::{Language, Row, Site};
 use crate::recording_stream::{
     error::{Result, StreamError},
     query::hex,
@@ -48,7 +48,7 @@ struct SiteSteps {
     kind: FrameKind,
     offset: u32,
     /// The digest of its script or of its module.
-    sha256: Option<String>,
+    sha256: String,
     /// The rows of this site, the next one last.
     rows: Vec<Wanted>,
     /// The last step given to a row, and where it stood: two pauses can stand at
@@ -108,7 +108,7 @@ impl StepSink<'_> {
                 // The text is read only for a function with such a position.
                 if !found.is_empty() {
                     let script = self.script_of(w, f.id)?;
-                    found.retain(|(_, at)| self.sites[*at].sha256 == script);
+                    found.retain(|(_, at)| Some(&self.sites[*at].sha256) == script.as_ref());
                 }
             }
             FrameKind::Wasm => {
@@ -116,7 +116,7 @@ impl StepSink<'_> {
                 let module = w.reg.module(w.func_key(f).id).map(|m| hex(&m.sha256));
                 for (at, site) in self.sites.iter().enumerate() {
                     if site.kind == f.kind
-                        && site.sha256 == module
+                        && Some(&site.sha256) == module.as_ref()
                         && let Some(ordinal) = code.ordinal(site.offset)
                     {
                         found.push((ordinal, at));
@@ -209,12 +209,16 @@ impl StreamReader {
         let mut wanted: Vec<SiteSteps> = sites
             .iter()
             .map(|site| SiteSteps {
-                kind: if site.kind == "wasm" {
-                    FrameKind::Wasm
-                } else {
-                    FrameKind::Js
+                kind: match site.language {
+                    Language::Wasm => FrameKind::Wasm,
+                    Language::JavaScript => FrameKind::Js,
                 },
-                offset: site.paused_at.map_or(u32::MAX, |at| at as u32),
+                // No code stands at the last one.
+                offset: site
+                    .offset
+                    .filter(|_| site.found == Some(true))
+                    .and_then(|at| u32::try_from(at).ok())
+                    .unwrap_or(u32::MAX),
                 sha256: site.sha256.clone(),
                 rows: Vec::new(),
                 last: None,

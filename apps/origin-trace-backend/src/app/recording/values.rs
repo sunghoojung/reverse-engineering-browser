@@ -5,8 +5,8 @@ use super::{
     App, MAX_PAGE, Query, failure, note_partial, note_wait, parameters::budget_of, replay,
 };
 use crate::{
-    error::{Error, Result},
-    recording_stream::replay_values::Values,
+    error::{Code, Error, Result},
+    recording_stream::replay_values::{Found, SCHEMA, Values},
 };
 use serde_json::{Value, json};
 use std::time::Instant;
@@ -54,13 +54,25 @@ impl App {
         let (stream, reader) = (asked.stream, asked.reader.clone());
         let mut answer = self
             .blocking(move || {
-                let Some(mut values) = Values::open(&folder).map_err(failure)? else {
-                    return Err(Error::new(
-                        404,
-                        format!(
-                            "Replay {number} wrote no values: it was not asked to read any by name (--values of tools/replay-recording.py)"
-                        ),
-                    ));
+                let mut values = match Values::open(&folder).map_err(failure)? {
+                    Found::Values(values) => values,
+                    Found::Nothing => {
+                        return Err(Error::new(
+                            404,
+                            format!(
+                                "Replay {number} wrote no values: it was not asked to read any by name (--values of tools/replay-recording.py)"
+                            ),
+                        ));
+                    }
+                    Found::OtherForm => {
+                        return Err(Error::new(
+                            409,
+                            format!(
+                                "The values of replay {number} are not in the form read here ({SCHEMA}): play the recording again with tools/replay-recording.py"
+                            ),
+                        )
+                        .with_code(Code::StateConflict));
+                    }
                 };
                 if let Some(site) = site
                     && site as usize >= values.sites.len()
@@ -76,7 +88,7 @@ impl App {
                     }
                     (Some(at), _) => at,
                     (None, Some(word)) => values.row_at_word(word).map_err(failure)?,
-                    (None, None) => 0,
+                    (None, None) => values.first,
                 };
                 let mut page = values
                     .page(from, site, limit, Instant::now() + budget)
@@ -99,7 +111,7 @@ impl App {
                     "total_rows": values.rows,
                     "rows": page.rows,
                     "rows_without_step": without,
-                    "file_is_truncated": values.file_is_truncated,
+                    "cut": values.cut,
                     "next_cursor": page.next.map(|at| at.to_string()),
                     "index": progress,
                 });

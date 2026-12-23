@@ -2424,23 +2424,28 @@ replay does not hold answers 404 and names the replay that does.
 - `GET /api/recording/values` (`get_recording_values`): captured content, listed
   by MCP only with `--allow-content`. What a replay read at the places its
   [recipe](../docs/product/replay-tool-v1.md#values) names, so `replay=` is
-  required here. `sites` lists the places in the order of the recipe: `names`
-  says what each value of a row is, `paused_at` where the replay stopped for it
-  (null when it never ran such code) and `pauses` how often. A row is one pause:
-  its `site`, which `pause` of that site it is, the `values`, and the `step` of
-  the replay's stream that was about to run, with its `word` and `bits`, so
-  `get_recording_steps` with the same `replay` goes on from there. The choice a
-  dispatcher then makes has a later `step` in `get_recording_dispatchers`: the
-  one it led to. A value is the
-  text the replay wrote. Most are JSON; `undefined`, `NaN`, `Infinity` and `-0`
-  stand as they are, and `"<no such name here>"` is a remark of the replay.
+  required here. It reads the replay's `values.jsonl` in the form
+  [`reb-replayed-values-v1`](../docs/product/replay-tool-v1.md#the-lines), and
+  no other: 409 for one that an earlier `replay-recording.py` wrote, which has
+  to be played again. `sites` lists the places as the first line of that file
+  does: `names` says what each value of a row is, `offset` where the replay
+  stopped for it, `states` how often, and `problem` why not. A row is one pause:
+  its `site`, its number among all states (`state`), the `values`, whether all
+  before it `agreed` with the recording, and the `step` of the replay's stream
+  that was about to run, with its `word` and `bits`, so `get_recording_steps`
+  with the same `replay` goes on from there. The choice a dispatcher then makes
+  has a later `step` in `get_recording_dispatchers`: the one it led to. A value
+  is the JSON the replay wrote: every object in it is a description, whose `is`
+  says of what, such as `{"is": "undefined"}`. The keys of an object come
+  sorted. The order in which the page sees its properties is in the file.
   `site=` keeps one place, `from_word=` starts at a word, and pages of `limit`
-  rows (1 to 1000, default 100) follow `next_cursor` to null. A page also ends at
-  1 MiB, and when `budget_ms` is used up. `step` is null, and counted in
-  `rows_without_step`, for a row past what the index covers and for one at whose
-  place no step was found. The rows of a place that follows its dispatcher are in
-  `states.bin` and not here (`followed` counts them). 404 for a replay without
-  values.
+  rows (1 to 1000, default 100) follow `next_cursor` to null. A page also ends
+  at 1 MiB, and when `budget_ms` is used up. `cut` says why rows are missing at
+  the end, where some are, and `total_rows` counts those that are there. `step`
+  is null, and counted in `rows_without_step`, for a row past what the index
+  covers and for one at whose place no step was found. The rows of a place that
+  follows its dispatcher (`follow`) are in `states.bin` and not here. 404 for a
+  replay without values.
 - `GET /api/recording/locate` (`locate_recording_event`): the step, word and
   frames at which the stream holds a copy of the event with `process_id` and
   `sequence`. A Wasm frame whose function has returned to the embedder is not

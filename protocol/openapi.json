@@ -4996,7 +4996,7 @@
       "get": {
         "operationId": "get_recording_values",
         "summary": "Read the values a replay of a recording read at the places it was asked for",
-        "description": "Captured content: what a replay read of the page's state at each pause at a place its recipe names (--values of tools/replay-recording.py). sites lists the places in the order of the recipe: names says what each value of a row is, paused_at where the replay stopped for it, pauses how often. Each row is one pause: site, pause (which one of that site, from 0), values, and the step of the replay's stream that was about to run then, as get_recording_steps with the same replay counts it, with its word and bits. A value is the text the replay wrote: JSON for most, but also undefined, NaN, Infinity, -0 and a remark in angle brackets such as \"<no such name here>\". Rows are in the order of the run. A page ends at limit rows, at 1 MiB or when budget_ms is used up; next_cursor is null at the end, and a page read for one site can be empty and still go on. step is null for a row the index of the replay does not cover yet, and for one whose place no step was found at: rows_without_step counts them. A place that follows its dispatcher (follow in the recipe) has no rows here, only its number of pauses. The MCP projection lists this operation only with --allow-content (--permission full), because its result is captured content that goes to the model provider.",
+        "description": "Captured content: what a replay read of the page's state at each pause at a place its recipe names (--values of tools/replay-recording.py). sites lists the places in the order of the recipe: names says what each value of a row is, offset where the replay stopped for it, states how often. Each row is one pause: its site, its number among all that the replay read (state), the values, and the step of the replay's stream that was about to run then, as get_recording_steps with the same replay counts it, with its word and bits. Numbers, texts, true, false, null and arrays of the page stand as in JSON. Every object is a description of something else, and its is says of what: undefined, NaN, an object with properties, a Map with entries, a name that is not there (absent) and others, listed in docs/product/replay-tool-v1.md, \"The lines\". agreed is false for a row behind the first difference between the replay and the recording. Rows are in the order of the run. A page ends at limit rows, at 1 MiB or when budget_ms is used up; next_cursor is null at the end, and a page read for one site can be empty and still go on. cut says why the replay wrote no more rows, when some are missing. step is null for a row the index of the replay does not cover yet, and for one whose place no step was found at: rows_without_step counts them. A place that follows its dispatcher (follow) has no rows here, only its number of states. Values that an earlier replay-recording.py wrote in another form are refused with 409: play the recording again. The MCP projection lists this operation only with --allow-content (--permission full), because its result is captured content that goes to the model provider.",
         "tags": [
           "recording"
         ],
@@ -33484,7 +33484,7 @@
           "total_rows",
           "rows",
           "rows_without_step",
-          "file_is_truncated",
+          "cut",
           "next_cursor",
           "index",
           "replay"
@@ -33513,80 +33513,104 @@
               "additionalProperties": false,
               "required": [
                 "site",
-                "kind",
+                "language",
                 "sha256",
+                "names",
+                "follow",
+                "found",
+                "copies",
+                "asked",
                 "offset",
-                "paused_at",
-                "pauses",
-                "problem",
-                "names"
+                "states",
+                "left_out",
+                "problem"
               ],
               "properties": {
                 "site": {
                   "type": "integer",
                   "minimum": 0
                 },
-                "kind": {
+                "language": {
                   "enum": [
-                    "js",
+                    "javascript",
                     "wasm"
                   ]
                 },
                 "sha256": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
+                  "type": "string",
                   "x-reb-content": false,
                   "description": "The digest of the script's UTF-16 units, or of the Wasm module."
+                },
+                "names": {
+                  "type": "array",
+                  "description": "What each value of a row is, in their order: a text, or an object as in values for one that is no text in JSON.",
+                  "items": {
+                    "x-reb-content": true
+                  }
+                },
+                "follow": {
+                  "type": "boolean",
+                  "description": "The place follows its dispatcher: its states are in states.bin and have no rows here."
+                },
+                "found": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "False when the replay ran no such script or module, or V8 could not pause there: problem says why. This and the numbers below are null when the replay was stopped before it said."
+                },
+                "copies": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "description": "How often the page compiled the script or the module. Every copy is read."
+                },
+                "asked": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "description": "The place the recipe names: UTF-16 units into the script, or bytes into the module."
                 },
                 "offset": {
                   "type": [
                     "integer",
                     "null"
                   ],
-                  "minimum": 0,
-                  "description": "The place the recipe names: UTF-16 units into the script, or bytes into the module."
+                  "description": "Where the replay paused for it, the last place at or before asked where V8 can."
                 },
-                "paused_at": {
+                "states": {
                   "type": [
                     "integer",
                     "null"
                   ],
                   "minimum": 0,
-                  "description": "Where the replay paused for it, the last place at or before offset where V8 can. Null when it was not found: the replay ran no such code, or problem says why."
+                  "description": "How often it paused there."
                 },
-                "pauses": {
-                  "type": "integer",
-                  "minimum": 0
-                },
-                "followed": {
-                  "type": "integer",
-                  "minimum": 0,
-                  "description": "Only for a place that follows its dispatcher: how many of its pauses are in states.bin, which has no rows here."
-                },
-                "problem": {
+                "left_out": {
                   "type": [
-                    "string",
+                    "integer",
                     "null"
                   ],
-                  "x-reb-content": true
+                  "minimum": 0,
+                  "description": "How many values were left out of its states: a row says so where they would stand."
                 },
-                "names": {
-                  "type": "array",
-                  "description": "What each value of a row is, in their order.",
-                  "items": {
-                    "x-reb-content": true,
-                    "type": "string"
-                  }
+                "problem": {
+                  "x-reb-content": true,
+                  "description": "What went wrong at this place, empty when nothing did."
                 }
               }
             }
           },
           "total_rows": {
-            "type": "integer",
+            "type": [
+              "integer",
+              "null"
+            ],
             "minimum": 0,
-            "description": "How many rows the replay read, of every place together."
+            "description": "How many rows there are, of every place together. Null when the replay did not say."
           },
           "rows": {
             "type": "array",
@@ -33595,10 +33619,11 @@
               "additionalProperties": false,
               "required": [
                 "site",
-                "pause",
+                "state",
                 "step",
                 "word",
                 "bits",
+                "agreed",
                 "values"
               ],
               "properties": {
@@ -33606,10 +33631,10 @@
                   "type": "integer",
                   "minimum": 0
                 },
-                "pause": {
+                "state": {
                   "type": "integer",
                   "minimum": 0,
-                  "description": "Which pause of that place this is, from 0."
+                  "description": "The number of this state among all that the replay read, from 0. Places that follow count too and have no row."
                 },
                 "step": {
                   "type": [
@@ -33628,15 +33653,18 @@
                   "type": "integer",
                   "minimum": 0
                 },
+                "agreed": {
+                  "type": "boolean",
+                  "description": "Whether all that the replay and the recording wrote before this row is the same. Only a replay that matched proves the values: an input that differs shows at the next decision, call or input it changes."
+                },
                 "values": {
                   "type": [
                     "array",
                     "null"
                   ],
-                  "description": "Each value as the replay wrote it. Null for a row above 16 MiB, whose size values_bytes says.",
+                  "description": "One for each of names, as JSON. Null for a row above 16 MiB, whose size values_bytes says.",
                   "items": {
-                    "x-reb-content": true,
-                    "type": "string"
+                    "x-reb-content": true
                   }
                 },
                 "values_bytes": {
@@ -33651,9 +33679,13 @@
             "minimum": 0,
             "description": "The rows of this page whose step is null."
           },
-          "file_is_truncated": {
-            "type": "boolean",
-            "description": "The replay stopped to write rows at 1 GiB: total_rows counts them all, and the last ones have no row."
+          "cut": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-reb-content": false,
+            "description": "Why the replay wrote no more rows, when some are missing: they would have been larger than 1 GiB, the disk was nearly full, or it was stopped. tools/replay_values.py prints them all."
           },
           "next_cursor": {
             "anyOf": [

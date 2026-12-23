@@ -386,40 +386,45 @@ async fn the_values_a_replay_read_come_with_its_steps() {
 
     // The replay paused there each time, and once somewhere it had no step.
     let position = &best["source_position"];
-    let mut rows = String::new();
-    for (pause, (word, bits)) in before_each_switch(&switched()).into_iter().enumerate() {
+    let script = utf16_sha256(F0);
+    let site = |at: u64, offset: &Value, states: u64, names: Value| {
+        json!({"site": at, "language": "javascript", "sha256": script, "names": names,
+            "follow": false, "found": true, "copies": 1, "asked": offset, "offset": offset,
+            "states": states, "left_out": 0, "problem": ""})
+    };
+    let head = json!({"schema": "reb-replayed-values-v1", "verdict": "matched", "sites": [
+        site(0, position, 6, json!(["pc", "key"])), site(1, &json!(3), 1, json!(["x"])),
+    ]});
+    let mut rows = format!("{head}\n");
+    for (state, (word, bits)) in before_each_switch(&switched()).into_iter().enumerate() {
         rows += &format!(
-            "{{\"word\":{word},\"bits\":{bits},\"site\":0,\"step\":{pause},\"values\":[{},\"k\"]}}\n",
-            6 - pause
+            "{{\"site\": 0, \"step\": {state}, \"word\": {word}, \"bits\": {bits}, \"agreed\": true, \"values\": [{}, \"k\"]}}\n",
+            6 - state
         );
     }
-    rows += "{\"word\":9999,\"bits\":0,\"site\":1,\"step\":0,\"values\":[NaN]}\n";
-    let script = utf16_sha256(F0);
-    let recipe = json!({"javascript": [
-        {"site": {"source_sha256": script, "anchor_offset": position}, "names": ["pc", "key"]},
-        {"site": {"source_sha256": script, "anchor_offset": 3}, "names": ["x"]},
-    ]});
-    let found = |offset: &Value, states: u64| json!({"found": true, "offset": offset, "states": states, "problem": ""});
-    let report = json!({"values": {
-        "states": 7, "file_is_truncated": false, "sites": [found(position, 6), found(&json!(3), 1)],
-    }});
-    std::fs::write(folder.join("values.jsonl"), rows).unwrap();
-    std::fs::write(folder.join("input-values.json"), recipe.to_string()).unwrap();
-    std::fs::write(folder.join("replay.json"), report.to_string()).unwrap();
+    rows += "{\"site\": 1, \"step\": 6, \"word\": 9999, \"bits\": 0, \"agreed\": false, \"values\": [{\"is\": \"number\", \"value\": \"NaN\"}]}\n";
+    rows += "{\"cut\": \"it would be larger than 1024 MiB\", \"states\": 7}\n";
+    std::fs::write(folder.join("values.jsonl"), &rows).unwrap();
 
     let whole = from_replay(&app, "values", "stream=1", "RecordingValues").await;
     assert_eq!(whole["total_rows"], 7, "{whole:#}");
     assert_eq!(whole["rows_without_step"], 1, "{whole:#}");
     assert_eq!(whole["next_cursor"], Value::Null);
-    assert_eq!(whole["sites"][0]["paused_at"], *position);
+    assert_eq!(whole["sites"], head["sites"]);
+    assert_eq!(whole["cut"], "it would be larger than 1024 MiB");
     let all = whole["rows"].as_array().unwrap();
     let joined: Vec<_> = all[..6]
         .iter()
         .map(|row| row["step"].as_u64().unwrap())
         .collect();
     assert_eq!(joined, steps, "{whole:#}");
-    assert_eq!(all[0]["values"], json!(["6", "\"k\""]));
-    assert_eq!(all[6]["values"], json!(["NaN"]));
+    assert_eq!(all[0]["values"], json!([6, "k"]));
+    assert_eq!(all[6]["values"], json!([{"is": "number", "value": "NaN"}]));
+    assert_eq!(
+        (&all[0]["agreed"], &all[6]["agreed"]),
+        (&json!(true), &json!(false))
+    );
+    assert_eq!(all[6]["state"], 6);
     assert_eq!(all[6]["step"], Value::Null);
 
     // The same rows in pages, of one place, and from a word on.
@@ -452,5 +457,16 @@ async fn the_values_a_replay_read_come_with_its_steps() {
         assert_eq!(error.status, status, "{query}: {}", error.message);
         assert!(error.message.contains(why), "{query}: {}", error.message);
     }
+
+    // What an earlier replay-recording.py wrote is not guessed at.
+    let earlier = "{\"word\":3,\"bits\":0,\"site\":0,\"step\":0,\"values\":[undefined]}\n";
+    std::fs::write(folder.join("values.jsonl"), earlier).unwrap();
+    let error = get(&app, "values", "stream=1&replay=3").await.unwrap_err();
+    assert_eq!(error.status, 409, "{}", error.message);
+    assert!(
+        error.message.contains("play the recording again"),
+        "{}",
+        error.message
+    );
     app.stop().await;
 }

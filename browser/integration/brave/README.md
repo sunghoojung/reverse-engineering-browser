@@ -198,7 +198,11 @@ The V8 tests in CI run with debug checks on, and the release browser is built
 without them. The `standalone-runtime-arm64` job therefore also compiles the
 object of every `.cc` and `.tq` file the V8 patches touch with debug checks off
 and ICU and Temporal on, without linking or running anything
-(`tools/check-native-v8-runtime.py`). It takes the list from the patches and
+(`tools/check-native-v8-runtime.py`). It does that with the Clang that V8's
+`DEPS` pins, which is the browser's, and with its plugins on: they refuse code
+that every other Clang takes, such as a field of a stack-allocated class. The
+tests themselves are built with an official LLVM release that has no plugins.
+The pass takes the list from the patches and
 fails on a file that no object is compiled from. It leaves out `test/` and
 `src/wasm/interpreter/`, which the browser does not compile. Temporal is
 compiled against the C++ headers of its Rust library, which itself is not

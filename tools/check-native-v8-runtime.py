@@ -2,8 +2,9 @@
 """Build the pinned native V8 runtime tests, not a Brave/browser acceptance run.
 
 This independent system-Clang profile does not fetch Chromium's binary
-toolchains or hermetic Python. Authored C++ patches are unchanged and
-Brave-specific GN wiring is omitted.
+toolchains or hermetic Python, but for one pass of the arm64 job, which compiles
+the patched sources with the browser's own Clang and its plugins. Authored C++
+patches are unchanged and Brave-specific GN wiring is omitted.
 
 With --v8-target-cpu arm64 the same x64 host builds V8 for arm64 and runs the
 tests in V8's arm64 simulator. Generated code, Liftoff's arm64 macro assembler
@@ -15,6 +16,7 @@ ordering between threads, pointer signing or a macOS build.
 import argparse
 import ast
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -23,6 +25,7 @@ import shlex
 import shutil
 import signal
 import subprocess
+import tarfile
 import tempfile
 import time
 
@@ -487,16 +490,56 @@ def intl_gn_arguments(gn_args):
 # where a variable used only inside a DCHECK is an error and a DCHECK's
 # expression is never evaluated. The tests run with the checks on, so every
 # source a V8 patch touches is also compiled with them off, and with ICU and
-# Temporal on as the browser has them. Objects only: nothing is linked or run.
+# Temporal on as the browser has them. The compiler is the browser's too: only
+# Chromium's Clang has the plugins whose rules the browser build enforces, such as
+# that a stack-allocated class is no field of one that is not. Objects only:
+# nothing of V8 is linked or run.
+CHROMIUM_CLANG = "third_party/llvm-build/Release+Asserts"
+CHROMIUM_CLANG_BUCKET = "https://commondatastorage.googleapis.com/chromium-browser-clang/"
+PLUGINS = "-Xclang -add-plugin -Xclang find-bad-constructs"
+
+
 def release_gn_arguments(gn_args):
     """The standalone arguments as the release browser builds its objects."""
-    release = intl_gn_arguments(gn_args)
+    # Without these two, //build takes the compiler at CHROMIUM_CLANG, and checks
+    # that it is the one this revision of V8 pins.
+    release, count = re.subn(r'clang_version="\d+" clang_base_path="[^"]+" ', "", intl_gn_arguments(gn_args))
+    if count != 1:
+        raise ValueError("The standalone profile no longer names its compiler")
     for off, on in (("v8_dcheck_always_on=true", "v8_dcheck_always_on=false"),
+                    ("clang_use_chrome_plugins=false", "clang_use_chrome_plugins=true"),
                     ("v8_enable_temporal_support=false", "v8_enable_temporal_support=true")):
         if release.count(off) != 1:
             raise ValueError("The standalone profile no longer sets " + off)
         release = release.replace(off, on)
     return release
+
+
+def chromium_clang(deps):
+    """Chromium's Clang for this Linux host, as V8's DEPS pins it: its address, its
+    SHA-256 and its size."""
+    for statement in ast.parse(deps).body:
+        if not isinstance(statement, ast.Assign) or not isinstance(statement.value, ast.Dict) or \
+                not any(isinstance(target, ast.Name) and target.id == "deps" for target in statement.targets):
+            continue
+        for key, value in zip(statement.value.keys, statement.value.values):
+            if isinstance(key, ast.Constant) and key.value == CHROMIUM_CLANG:
+                pinned = ast.literal_eval(value)
+                found = [one for one in pinned["objects"]
+                         if re.fullmatch(r"Linux_x64/clang-llvmorg-[\w-]+\.tar\.xz", one["object_name"])]
+                if pinned["bucket"] != CHROMIUM_CLANG_BUCKET.split("/")[-2] or len(found) != 1 or \
+                        not re.fullmatch(r"[0-9a-f]{64}", found[0]["sha256sum"]):
+                    break
+                return CHROMIUM_CLANG_BUCKET + found[0]["object_name"], found[0]["sha256sum"], found[0]["size_bytes"]
+    raise ValueError("V8's DEPS no longer pins one Clang for Linux")
+
+
+def native_llvm():
+    """tools/install-native-llvm.py, whose download goes on where a connection broke."""
+    spec = importlib.util.spec_from_file_location("install_native_llvm", ROOT / "tools/install-native-llvm.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def temporal_headers_only(crate):
@@ -533,7 +576,7 @@ def release_objects(sources, compdb, v8):
 
     A Torque source compiles through the C++ generated from it. A source that
     no object comes from would go unchecked without a word, so it is an error,
-    as is a command that still switches debug checks on.
+    as is a command that still switches debug checks on or has no plugin.
     """
     objects, found = set(), set()
     for entry in compdb:
@@ -550,6 +593,8 @@ def release_objects(sources, compdb, v8):
             if matches:
                 if re.search(r"(?<!\S)-D(?:DEBUG|DCHECK_ALWAYS_ON)(?![\w])", entry["command"]):
                     raise ValueError("Debug checks are still on for " + source)
+                if PLUGINS not in entry["command"]:
+                    raise ValueError("Chromium's plugins do not check " + source)
                 objects.add(output)
                 found.add(source)
     missing = sorted(set(sources) - found)
@@ -772,10 +817,27 @@ def check_release_objects():
     """Every patched source is compiled without debug checks, or the check fails."""
     arguments = gn_arguments("arm64", Path("/clang"))
     release = release_gn_arguments(arguments).split(" ")
-    assert [pair for pair in zip(arguments.split(" "), release) if pair[0] != pair[1]] == [
+    assert callable(native_llvm().download)
+    named = [argument for argument in arguments.split(" ")
+             if not argument.startswith(("clang_version=", "clang_base_path="))]
+    assert len(named) == len(release) == len(arguments.split(" ")) - 2
+    assert [pair for pair in zip(named, release) if pair[0] != pair[1]] == [
+        ("clang_use_chrome_plugins=false", "clang_use_chrome_plugins=true"),
         ("v8_enable_temporal_support=false", "v8_enable_temporal_support=true"),
         ("v8_enable_i18n_support=false", "v8_enable_i18n_support=true"),
         ("v8_dcheck_always_on=true", "v8_dcheck_always_on=false")]
+    pinned = "deps = {\n  'a': 'b',\n  '%s': {'dep_type': 'gcs', 'bucket': 'chromium-browser-clang', 'objects': [%s]}}"
+    clang = "{'object_name': 'Linux_x64/%s.tar.xz', 'sha256sum': '" + "a" * 64 + "', 'size_bytes': 5},"
+    others = clang % "clang-tidy-llvmorg-24-init-1-gab-1" + clang % "clangd-llvmorg-24-init-1-gab-1"
+    one = clang % "clang-llvmorg-24-init-1-gab-1"
+    assert chromium_clang(pinned % (CHROMIUM_CLANG, others + one)) == (
+        CHROMIUM_CLANG_BUCKET + "Linux_x64/clang-llvmorg-24-init-1-gab-1.tar.xz", "a" * 64, 5)
+    for changed in (pinned % (CHROMIUM_CLANG, others), pinned % (CHROMIUM_CLANG, one + one), pinned % ("c", one)):
+        try:
+            chromium_clang(changed)
+        except ValueError:
+            continue
+        raise AssertionError("A changed pin of Clang was accepted")
     group = 'group("temporal_capi") {\n  public_configs = [ ":temporal_capi_include_dirs" ]\n%s}\n'
     library = '  public_deps = [ "//third_party/rust/temporal_capi/v0_2:lib" ]\n'
     assert temporal_headers_only(group % library) == group % ""
@@ -791,7 +853,7 @@ def check_release_objects():
     sources = release_sources([patch, patch])
     assert sources == ["src/api/api.cc", "src/builtins/math.tq"], sources
 
-    def entry(file, output, flags="-DNDEBUG"):
+    def entry(file, output, flags="-DNDEBUG " + PLUGINS):
         return {"directory": "/v8/out/release", "file": file, "output": output,
                 "command": f"clang++ {flags} -c {file} -o {output}"}
 
@@ -806,8 +868,9 @@ def check_release_objects():
         "obj/other/api.o", "obj/torque/math-tq-csa.o", "obj/v8_base/api.o"]
     for bad_sources, bad_compdb in (
         (sources + ["src/gone.cc"], compdb),
-        (sources, compdb + [entry("../../src/api/api.cc", "obj/debug/api.o", "-DDEBUG")]),
-        (sources, [entry("../../src/api/api.cc", "obj/api.o", "-DDCHECK_ALWAYS_ON=1")]),
+        (sources, compdb + [entry("../../src/api/api.cc", "obj/debug/api.o", "-DDEBUG " + PLUGINS)]),
+        (sources, [entry("../../src/api/api.cc", "obj/api.o", "-DDCHECK_ALWAYS_ON=1 " + PLUGINS)]),
+        (sources, compdb + [entry("../../src/api/api.cc", "obj/plain/api.o", "-DNDEBUG")]),
     ):
         try:
             release_objects(bad_sources, bad_compdb, "/v8")
@@ -1293,6 +1356,14 @@ def main():
         # The release browser's objects, on the processor it ships for.
         if args.v8_target_cpu == "arm64":
             started = time.monotonic()
+            address, sha256, size = chromium_clang(deps)
+            package = work / "chromium-clang.tar.xz"
+            native_llvm().download(address, package, size, sha256)
+            with tarfile.open(package) as archive:
+                archive.extractall(v8 / CHROMIUM_CLANG, filter="data")
+            package.unlink()
+            receipt["release_compiler"] = {"url": address, "sha256": sha256, "version": run(
+                [str(v8 / CHROMIUM_CLANG / "bin/clang++"), "--version"], capture=True).splitlines()[0]}
             # The other two configurations have Temporal off and never read this.
             crate = v8 / "third_party/rust/temporal_capi/BUILD.gn"
             crate.write_text(temporal_headers_only(crate.read_text()))
@@ -1307,7 +1378,7 @@ def main():
             run(["ninja", "-C", "out/native-release", "-k", "0", "-j", str(args.jobs), *objects], v8)
             receipt["release_objects"] = {"sources": sources, "objects": objects,
                                           "seconds": round(time.monotonic() - started)}
-            print(f"PASS {len(sources)} patched sources compile without debug checks: "
+            print(f"PASS {len(sources)} patched sources compile without debug checks and with Chromium's plugins: "
                   f"{len(objects)} objects in {receipt['release_objects']['seconds']} s", flush=True)
             save_receipt()
         run([str(gn_binary), "gen", "out/native-runtime", "--fail-on-unused-args",

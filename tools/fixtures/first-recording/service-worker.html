@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>a worker that answers for the server</title>
+<script src="answer.js"></script>
+<script>
+(async () => {
+  let fixed = seed;
+  const container = navigator.serviceWorker;
+  const taken = new Promise((resolve) => container.addEventListener("controllerchange", resolve, { once: true }));
+  const registration = await container.register("service-worker.js");
+  await container.ready;
+  if (!container.controller) await taken;
+  fixed = step(fixed, registration.scope.length - location.origin.length);
+  for (let i = 0; i < 2; i += 1) {
+    const made = await fetch("made-up.json?seed=" + seed);
+    fixed = step(fixed, (await made.json()).value + made.status + made.headers.get("X-From").length);
+  }
+  const { data } = await new Promise((resolve) => {
+    container.addEventListener("message", resolve, { once: true });
+    container.controller.postMessage({ seed });
+  });
+  fixed = step(fixed, data.fixed);
+  answer(fixed, step(fixed, data.mixed));
+})();
+</script>

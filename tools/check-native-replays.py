@@ -34,8 +34,9 @@ BROWSER_GLOBAL = WALKER.with_name("dumps") / "brave-1.99.57-window.json.gz"
 EMPTY_BITS = 1
 RECORD_BIT, ENTRY_BIT = 1 << 63, 1 << 62
 STREAM_BEGIN, STREAM_END, TASK_BEGIN, BLOB_BEGIN, BLOB_DATA = 1, 8, 9, 4, 5
-JS_FUNCTION, JS_SCRIPT = 0x10, 0x17
+JS_FUNCTION, JS_REALM, JS_SCRIPT = 0x10, 0x15, 0x17
 HOST_ENTITY, HOST_CALL, HOST_RETURN, HOST_READ, HOST_PLACE = 0x30, 0x32, 0x33, 0x39, 0x3E
+HOST_ENTER, HOST_EXIT = 0x34, 0x35
 FUNCTION_ENTITY = 2
 WASM_CALL_WENT_ON = 12  # a kind of HOST_READ
 INT_TAG, NOT_KEPT_TAG = 0x04, 0x0D
@@ -67,6 +68,12 @@ REFUSED = {
     "host-inputs-Light-WasmBytesOfAnotherThread": "missed calls between the page and the browser",
 }
 
+# Recordings in which the likeliest answer, where the stream does not say, is the
+# wrong one. The replay has to notice, and to say what it chose.
+LEFT = {
+    "host-inputs-WrongGuess": "which of several proxies",
+}
+
 # Recordings that end matched_incomplete: the page was given something the stream
 # says it does not hold. The replay goes on without it, and has to name it.
 LACKS = {
@@ -95,6 +102,8 @@ def flags_of(name):
 
 # A light recording, and the complete recording of the same scripts and inputs.
 LIGHT, TWIN = "host-inputs-Light-", "host-inputs-Twin-"
+# Here the browser did the same things in another order in the two.
+OTHER_ORDER = {"host-inputs-Light-PageCompilesSeveral"}
 
 
 def words_of(folder):
@@ -146,18 +155,23 @@ def first_difference(recorded, replayed):
     return None if len(recorded) == len(replayed) else min(len(recorded), len(replayed))
 
 
-def by_script_order(words):
-    """The words with each script ID replaced by the order of its script.
+def by_order(words):
+    """The words with each script ID and each realm's name replaced by its order.
 
     V8 numbers a text it compiles again as a new script where every step is
-    recorded, and the replay's numbers are its own."""
+    recorded, and the replay's numbers are its own. A realm the inspector looks at
+    has its ID for a name, which a light stream does not hold, so the replay of
+    one numbers every realm."""
     low, changed = (1 << 32) - 1, list(words)
-    numbers = {0: 0}
+    numbers, realms = {0: 0}, {}
     # A function that crosses can stand before the script it is of.
     for _, kind, payload, _ in records(words):
         if kind == JS_SCRIPT:
             numbers.setdefault(payload & low, len(numbers))
-    for at, kind, _, count in records(words):
+    for at, kind, payload, count in records(words):
+        if kind == JS_REALM:
+            changed[at] = words[at] - payload + realms.setdefault(payload, len(realms) + 1)
+            continue
         if kind == JS_SCRIPT:
             where = at
         elif kind == JS_FUNCTION:
@@ -241,6 +255,7 @@ def check_recording(replays, folder):
     recorded = words_of(folder)
     refused = REFUSED.get(name)
     lacks = LACKS.get(name)
+    chose = LEFT.get(name)
     wrong = None
     if answer["verdict"] == ("matched_incomplete" if lacks else matched_as(recorded)):
         replayed = words_of(answer["out"] / "recording")
@@ -253,6 +268,11 @@ def check_recording(replays, folder):
             wrong = "matched, and it is one that is refused"
         if not wrong and lacks and lacks not in answer["why"]:
             wrong = f"does not name what the recording lacks: {answer['why']}"
+        if not wrong and chose:
+            wrong = "matched, and its guess is wrong"
+    elif answer["verdict"] == "left" and chose:
+        if not any(chose in guess["what"] for guess in answer["guesses"]):
+            wrong = f"does not name its guess: {answer['guesses']}"
     elif answer["verdict"] == "refused" and name in MAY_BE_REFUSED and MAY_BE_REFUSED[name] in answer["why"]:
         pass
     elif answer["verdict"] != "refused" or not refused or refused not in answer["why"]:
@@ -273,9 +293,9 @@ def what_a_light_replay_wrote(replays, folder, answer, replayed):
             kind == HOST_CALL for _, kind, _, _ in records(words_of(folder))):
         return "no call place was compared"
     twin = folder.with_name(folder.name.replace(LIGHT, TWIN))
-    answer["twin"] = twin.is_dir()
+    answer["twin"] = twin.is_dir() and folder.name not in OTHER_ORDER
     if answer["twin"]:
-        differs = first_difference(by_script_order(words_of(twin)), by_script_order(replayed))
+        differs = first_difference(by_order(words_of(twin)), by_order(replayed))
         if differs is not None:
             return f"called {answer['verdict']}, and word {differs} of the replay is not that of {twin.name}"
     # V8 settles the promises of the page's asynchronous WebAssembly calls itself.
@@ -643,6 +663,66 @@ def check_not_whole(replays, folders, scratch):
     return checked
 
 
+def check_cut_in_page_code(replays, folders):
+    """A page that runs when its process ends leaves a stream cut in the middle of its code."""
+    checked = []
+
+    def cut(source, words):
+        folder = replays.scratch / f"cut-{replays.count}"
+        write_recording(folder, words)
+        manifest = json.loads((folder / "manifest.json").read_text())
+        manifest["streams"][0]["state"] = "producer_gone"
+        (folder / "manifest.json").write_text(json.dumps(manifest))
+        if (source / "global.json").is_file():
+            shutil.copy(source / "global.json", folder)
+        return folder
+
+    # Every step up to the last word matches, and so does every state up to there.
+    # The replay's own recording has all those words and then an end, as its readers need.
+    stack = folders / "host-inputs-Replay-values-stack-machine"
+    ran, truth = words_of(stack), named_replay_checks.truth_of(stack)
+    recipe = named_replay_checks.javascript_recipe(
+        stack, [("switch (op)", ["pc", "op", "sp", "count", "limit", "stack"])])
+    # The page's decisions stand between the records.
+    steps = set(range(len(ran))) - {word for at, _, _, count in records(ran) for word in range(at, at + 1 + count)}
+    before = 0
+    for part in (3, 6, 9):
+        words = ran[:sorted(steps)[len(steps) * part // 10] + 1]
+        answer, _, read = named_replay_checks.lines_of(replays, cut(stack, words), recipe, stack.name)
+        told = f"a complete recording of {len(words)} words: {answer['verdict']}, {len(read)} states: {answer['why']}"
+        assert answer["verdict"] == "matched" and answer["ended_by"] == "process_exit", told
+        replayed = words_of(answer["out"] / "recording")
+        assert first_difference(words, replayed[:len(words)]) is None, told
+        assert whole(replayed) and replayed[-1] == len(replayed) - 2, (told, replayed[-1], len(replayed))
+        assert before <= len(read) <= len(truth), told
+        assert [named_replay_checks.plain(state["values"]) for state in read] == truth[:len(read)], told
+        before = len(read)
+        checked.append(told)
+    assert before > 100, before
+    # A dialog that is open when the process ends leaves the page in a call. The
+    # word after a whole record is the one V8 had in progress.
+    call = [at + 1 + count for at, kind, _, count in records(ran) if kind == HOST_CALL][-1]
+    answer = replays.run(cut(stack, ran[:call] + [0]), stack.name)
+    assert answer["verdict"] == "matched" and answer["word"] == call, answer
+
+    # A light recording has no step after its last input, so where the page's code
+    # still ran the replay names that input. Where it did not, nothing is missing.
+    page = folders / f"{LIGHT}PageOptions"
+    ran = words_of(page)
+    found = list(records(ran))
+    inside = next(at + 1 + count for at, kind, _, count in found[len(found) // 2:] if kind == HOST_RETURN)
+    outside = next(at + 1 + count for at, kind, _, count in found if kind == HOST_EXIT)
+    for end, verdict in ((inside, "matched_incomplete"), (outside, "matched")):
+        answer = replays.run(cut(page, ran[:end] + [0]), page.name)
+        told = f"a light recording of {end} words: {answer['verdict']}: {answer['why']}"
+        assert answer["verdict"] == verdict and answer["ended_by"] == "process_exit", told
+        assert ("the steps after the last input, at word" in answer["why"]) == (verdict != "matched"), told
+        checked.append(told)
+    for line in checked:
+        print("  " + line, flush=True)
+    return checked
+
+
 def check_host_zone(replays, folders):
     """The time zone is the recording's: another one on the host changes nothing."""
     # A zone no recording is made in, 45 minutes off any whole hour.
@@ -733,6 +813,7 @@ def main():
             ("light broken", lambda: check_light_broken(replays, folders)),
             ("crafted", lambda: check_crafted(replays, folders, scratch)),
             ("not whole", lambda: check_not_whole(replays, folders, scratch)),
+            ("cut in page code", lambda: check_cut_in_page_code(replays, folders)),
             ("named", lambda: named_replay_checks.check_all(
                 replays, folders, lambda folder: module_bytes(words_of(folder)),
                 lambda folder: matched_as(words_of(folder)), lambda folder: without_a_call(replays, folder))),

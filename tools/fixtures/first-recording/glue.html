@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>WebAssembly and the script that serves it</title>
+<script src="answer.js"></script>
+<p id="out"></p>
+<script type="module">
+let fixed = seed; const note = (value) => { fixed = step(fixed, value); };
+// A module written by hand: it takes a name from memory, calls back, grows its
+// memory, keeps an object for the page and lets an error of the page through.
+const leb = (n) => { const out = []; do { const low = n & 127; n >>>= 7; out.push(n ? low | 128 : low); } while (n); return out; };
+const text = (name) => [...leb(name.length), ...new TextEncoder().encode(name)], list = (items) => [...leb(items.length), ...items.flat()], part = (id, body) => [id, ...leb(body.length), ...body], code = (body) => [...leb(body.length + 1), 0, ...body];
+const I = 0x7f, X = 0x6f, bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0,
+  ...part(1, list([[0x60, 2, I, I, 0], [0x60, 0, 1, I], [0x60, 1, X, 1, I], [0x60, 1, I, 1, X], [0x60, 1, I, 1, I]])),
+  ...part(2, list([[...text("env"), ...text("show"), 0, 0], [...text("env"), ...text("fail"), 0, 4], [...text("env"), ...text("keep"), 0, 2]])),
+  ...part(3, list([[1], [2], [3], [4], [4]])), ...part(4, list([[X, 0, 4], [0x70, 0, 2]])), ...part(5, list([[1, 1, 8]])), ...part(6, list([[I, 1, 0x41, 0, 0x0b]])),
+  ...part(7, list([[...text("memory"), 2, 0], [...text("table"), 1, 1], [...text("count"), 3, 0], [...text("run"), 0, 3], [...text("hold"), 0, 4], [...text("give"), 0, 5], [...text("grow"), 0, 6], [...text("try"), 0, 7]])),
+  ...part(9, list([[2, 1, 0x41, 0, 0x0b, 0, 2, 6, 7]])),
+  ...part(10, list([code([0x41, 16, 0x41, 5, 0x10, 0, 0x23, 0, 0x41, 1, 0x6a, 0x24, 0, 0x23, 0, 0x0b]), code([0x41, 1, 0x20, 0, 0x26, 0, 0x20, 0, 0x10, 2, 0x0b]), code([0x20, 0, 0x25, 0, 0x0b]), code([0x20, 0, 0x40, 0, 0x0b]), code([0x20, 0, 0x10, 1, 0x0b])])),
+  ...part(11, list([[0, 0x41, 16, 0x0b, ...text("hello")]])), ...part(0, [...text("own-notes"), 1, 2, 3])]);
+let memory, view = null; const seen = () => { if (view === null || view.buffer !== memory.buffer) view = new Uint8Array(memory.buffer); return view; }, decoder = new TextDecoder("utf-8", { ignoreBOM: true, fatal: true }), out = document.getElementById("out");
+const imports = { env: { show(at, size) { out.textContent += decoder.decode(seen().subarray(at, at + size)); note(out.textContent.length); }, fail(n) { if (n > 5) throw new RangeError("too many: " + n); return n * 2; }, keep(object) { note(Object.keys(object ?? {}).length); return object?.n ?? 0; } } };
+const { module, instance } = await WebAssembly.instantiateStreaming(new Response(bytes, { headers: { "Content-Type": "application/wasm" } }), imports), wasm = instance.exports; memory = wasm.memory;
+note(WebAssembly.Module.exports(module).length * 10 + WebAssembly.Module.imports(module).length + WebAssembly.Module.customSections(module, "own-notes")[0].byteLength);
+note(wasm.run()); note(out.textContent.length); note(wasm.hold({ n: 4, node: out })); note(wasm.give(1).node === out ? 1 : 2); note(wasm.give(0) === undefined ? 1 : 2);
+const before = memory.buffer; note(wasm.grow(2)); note(before.byteLength + memory.buffer.byteLength / 65536);
+// The browser writes into all of the memory here: given a part, it keeps the rest too, and a recording says it did not watch that.
+new TextEncoder().encodeInto("".padEnd(16) + "WORLD", seen()); note(wasm.run()); note(out.textContent.endsWith("WORLD") ? 1 : 2); note(wasm.try(3)); try { wasm.try(9); } catch (error) { note(error.message.length); note(error.stack.includes("wasm") ? 1 : 2); }
+note(wasm.table.get(0)(1)); wasm.table.set(1, wasm.run); note(wasm.table.get(1)()); note(wasm.count.value); wasm.count.value = 40; note(wasm.run()); try { wasm.table.get(5); } catch (error) { note(error.name.length); } try { wasm.count.value = 1n; } catch (error) { note(error.name.length); }
+const gone = new FinalizationRegistry(() => {}); gone.register({}, 1); note(new WeakRef(out).deref() === out ? 1 : 2); const digest = await crypto.subtle.digest("SHA-256", seen().slice(16, 21)); note(new Uint8Array(digest)[0]); seen().set(crypto.getRandomValues(new Uint8Array(16)), 100); note(seen()[99]);
+try { await WebAssembly.instantiate(bytes.slice(0, 60), imports); } catch (error) { note(error.name.length); } try { await WebAssembly.instantiate(module, {}); } catch (error) { note(error.name.length); } note(WebAssembly.validate(bytes) ? 1 : 2);
+answer(fixed, step(fixed, Math.floor(performance.now())));
+</script>

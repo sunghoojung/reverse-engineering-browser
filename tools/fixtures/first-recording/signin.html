@@ -1,0 +1,44 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>a sign-in page</title>
+<script src="answer.js"></script>
+<form id="form"><input name="user" autocomplete="username webauthn" value="own"><input name="word" type="password" value="made up"><button>Go</button></form>
+<script type="module">
+let fixed = seed;
+const note = (value) => { fixed = step(fixed, value); }, bytes = (text) => new TextEncoder().encode(text), { subtle } = crypto;
+const web = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const back = (text) => Uint8Array.from(atob(text.replace(/-/g, "+").replace(/_/g, "/")), (letter) => letter.charCodeAt(0));
+// Which ways to sign in there are.
+if (window.PublicKeyCredential) {
+  note(typeof await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); note(typeof await PublicKeyCredential.isConditionalMediationAvailable?.());
+  const about = await PublicKeyCredential.getClientCapabilities?.() ?? {}; note(Object.keys(about).length > 2 ? 1 : 2);
+}
+const stop = new AbortController(), asked = navigator.credentials.get({ mediation: "conditional", signal: stop.signal, publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: location.hostname, allowCredentials: [], userVerification: "preferred", extensions: { prf: { eval: { first: bytes("salt") } } } } });
+setTimeout(() => stop.abort(), 5); await asked.catch((error) => note(error.name.length));
+await navigator.credentials.create({ publicKey: { rp: { name: "own", id: "not.this.host" }, user: { id: bytes("own"), name: "own", displayName: "Own" }, challenge: bytes("a challenge of our own"), pubKeyCredParams: [{ type: "public-key", alg: -7 }] } }).then(() => note(1), (error) => note(error.name.length));
+note(typeof IdentityCredential === "function" ? 1 : 2);
+// The proof of a request, the way every such client makes it.
+const verifier = web(bytes("a verifier of our own " + seed)), challenge = web(await subtle.digest("SHA-256", bytes(verifier))); note(challenge.length); note(challenge.charCodeAt(3));
+const to = new URL("sign", location); to.search = new URLSearchParams({ client_id: "own", response_type: "code", code_challenge: challenge, state: "s" + seed, scope: "openid own" }); note(to.href.length > 100 ? 1 : 2); sessionStorage.setItem("proof", JSON.stringify({ verifier, at: Date.now() })); note(JSON.parse(sessionStorage.proof).verifier.length);
+// A password becomes a key, the key signs, opens and closes.
+const { user, word } = Object.fromEntries(new FormData(document.forms.form)), raw = await subtle.importKey("raw", bytes(word), "PBKDF2", false, ["deriveBits", "deriveKey"]); note(raw.algorithm.name.length + raw.usages.length + (raw.extractable ? 1 : 2));
+const bits = new Uint8Array(await subtle.deriveBits({ name: "PBKDF2", salt: bytes(user), iterations: 1000, hash: "SHA-256" }, raw, 256)); note(bits[0]);
+const box = await subtle.deriveKey({ name: "PBKDF2", salt: bytes("box"), iterations: 1000, hash: { name: "SHA-512" } }, raw, { name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]), iv = new Uint8Array(12).fill(seed);
+const closed = await subtle.encrypt({ name: "AES-GCM", iv, additionalData: bytes("own") }, box, bytes("inside")); note(new Uint8Array(closed)[3]); note(new TextDecoder().decode(await subtle.decrypt({ name: "AES-GCM", iv, additionalData: bytes("own") }, box, closed)).length);
+await subtle.decrypt({ name: "AES-GCM", iv }, box, closed).catch((error) => note(error.name.length + error.message.length)); note((await subtle.exportKey("jwk", box)).k.length);
+const mac = await subtle.importKey("raw", bits, { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]), token = [{ alg: "HS256", typ: "JWT" }, { sub: user, exp: 4e9, own: [1, 2] }].map((part) => web(bytes(JSON.stringify(part)))).join("."), signed = token + "." + web(await subtle.sign("HMAC", mac, bytes(token)));
+note(await subtle.verify("HMAC", mac, back(signed.split(".")[2]), bytes(token)) ? 1 : 2); note(JSON.parse(new TextDecoder().decode(back(signed.split(".")[1]))).own.length); note(signed.length);
+const pair = await subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign", "verify"]), jwk = await subtle.exportKey("jwk", pair.publicKey); note(Object.keys(jwk).sort().join().length); note(pair.privateKey.type.length + pair.publicKey.algorithm.namedCurve.length);
+const proof = await subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, bytes("own")); note(proof.byteLength); note(await subtle.verify({ name: "ECDSA", hash: "SHA-256" }, await subtle.importKey("jwk", jwk, { name: "ECDSA", namedCurve: "P-256" }, true, ["verify"]), proof, bytes("own")) ? 1 : 2);
+const [mine, theirs] = await Promise.all([1, 2].map(() => subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]))), secrets = await Promise.all([[mine, theirs], [theirs, mine]].map(([a, b]) => subtle.deriveBits({ name: "ECDH", public: b.publicKey }, a.privateKey, 256))); note(web(secrets[0]) === web(secrets[1]) ? 1 : 2);
+await subtle.importKey("raw", new Uint8Array(3), "AES-GCM", true, ["encrypt"]).catch((error) => note(error.name.length)); try { await subtle.digest("OWN", bits); } catch (error) { note(error.name.length); }
+// The other window such a page asks for is not given without a click.
+const other = window.open("about:blank", "own", "popup,width=300"); note(other ? 1 : 2); other?.close();
+const form = document.forms.form; form.addEventListener("submit", async (event) => {
+  event.preventDefault(); note(event.submitter.textContent.length); form.elements.word.value = ""; note(form.elements.word.value.length + (form.reportValidity() ? 1 : 2));
+  if (window.PasswordCredential) { const kept = new PasswordCredential({ id: user, password: word, name: "Own" }); note(kept.id.length + kept.type.length + kept.password.length); }
+  await navigator.credentials.preventSilentAccess(); sessionStorage.clear(); localStorage.removeItem("none"); note(sessionStorage.length);
+  answer(fixed, step(fixed, Date.now() % 1000));
+}, { once: true });
+form.querySelector("button").click();
+</script>

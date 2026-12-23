@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>markup written while the page loads</title>
+<script src="answer.js"></script>
+<script>
+var fixed = seed;
+document.write('<p id="made">written</p><script>fixed = step(fixed, document.getElementById("made").textContent.length);<\/script>');
+fixed = step(fixed, 3);
+</script>
+<script>document.write('<script src="late.js"><\/script>');</script>
+<script>
+fixed = step(fixed, late(seed));
+const frame = document.createElement("iframe");
+document.body.append(frame);
+const inside = frame.contentDocument;
+inside.open(); inside.write("<title>made</title><body onload='parent.loaded(document.title, this)'><script>var own = [1, 2, 3];<\/script>"); inside.close();
+fixed = step(fixed, frame.contentWindow.own.length);
+function loaded(title, view) {
+  fixed = step(fixed, title.length + (view.own ? view.own[2] : 9));
+  const other = new DOMParser().parseFromString("<x><y a='1'/><y a='2'/></x>", "text/xml");
+  fixed = step(fixed, other.querySelectorAll("y").length + new XMLSerializer().serializeToString(other).length);
+  const found = other.evaluate("//y[@a='2']", other, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+  fixed = step(fixed, found.snapshotLength + Number(found.snapshotItem(0).getAttribute("a")));
+  const range = document.createRange(); range.selectNodeContents(document.getElementById("made"));
+  const chosen = getSelection(); chosen.removeAllRanges(); chosen.addRange(range);
+  fixed = step(fixed, String(chosen).length + range.createContextualFragment("<i>x</i><i>y</i>").childNodes.length);
+  answer(fixed, step(fixed, Math.floor(range.getBoundingClientRect().width)));
+}
+</script>

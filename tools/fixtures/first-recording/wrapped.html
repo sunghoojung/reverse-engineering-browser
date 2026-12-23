@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>functions of the browser that a script puts its own in front of</title>
+<script src="answer.js"></script>
+<p id="out">x</p>
+<script>
+let fixed = seed; const note = (value) => { fixed = step(fixed, value); }, own = [];
+// What a script that reports errors and times does to the page it is on.
+(function watch(root) {
+  const fill = (object, name, make) => { const before = object[name]; if (typeof before !== "function") return; const made = make(before); try { made.prototype = before.prototype; Object.defineProperty(made, "__own__", { value: before }); } catch (error) { own.push(error.name); } object[name] = made; };
+  const text = Function.prototype.toString; Function.prototype.toString = function toString() { return text.call(this?.__own__ ?? this); };
+  const guard = (work) => typeof work !== "function" || work.__guard__ ? work : (work.__guard__ = Object.assign(function () { try { return work.apply(this, arguments); } catch (error) { own.push("caught " + error.message); if (!error.expected) throw error; } }, { __own__: work }));
+  for (const name of ["setTimeout", "setInterval", "requestAnimationFrame", "queueMicrotask"]) fill(root, name, (before) => function (work, ...rest) { return before.call(this, guard(work), ...rest); });
+  for (const name of "EventTarget Window Node XMLHttpRequest MessagePort".split(" ")) { const proto = root[name]?.prototype; if (!proto || !Object.hasOwn(proto, "addEventListener")) continue; fill(proto, "addEventListener", (before) => function (type, work, options) { if (typeof work?.handleEvent === "function") work.handleEvent = guard(work.handleEvent); return before.call(this, type, guard(work), options); }); fill(proto, "removeEventListener", (before) => function (type, work, options) { before.call(this, type, work?.__guard__, options); return before.call(this, type, work, options); }); }
+  fill(root, "fetch", (before) => function (...given) { const at = { method: given[1]?.method ?? "GET", url: String(given[0]?.url ?? given[0]) }; return before.apply(this, given).then((answer) => { own.push(at.method + answer.status); return answer; }, (error) => { own.push("failed " + error.name); throw error; }); });
+  fill(XMLHttpRequest.prototype, "open", (before) => function (method, url) { this.__at__ = method; return before.apply(this, arguments); }); fill(XMLHttpRequest.prototype, "send", (before) => function () { this.addEventListener("loadend", () => own.push(this.__at__ + this.status)); return before.apply(this, arguments); });
+  for (const name of ["pushState", "replaceState"]) fill(history, name, (before) => function (...given) { own.push(name); return before.apply(this, given); });
+  for (const name of ["debug", "info", "warn", "error", "log"]) if (name in console) { const before = console[name]; console[name] = function (...given) { own.push(name + given.length); if (seed < 0) before.apply(console, given); }; }
+  const get = Object.getOwnPropertyDescriptor(Node.prototype, "textContent"); Object.defineProperty(Node.prototype, "textContent", { ...get, get() { own.push("read"); return get.get.call(this); } });
+  const cookie = Object.getOwnPropertyDescriptor(Document.prototype, "cookie"); Object.defineProperty(document, "cookie", { configurable: true, get() { return cookie.get.call(document); }, set(value) { own.push("cookie"); cookie.set.call(document, value); } });
+  root.Image = new Proxy(root.Image, { construct(target, given, made) { own.push("image" + given.length); return Reflect.construct(target, given, made); } }); root.Date = class extends Date { constructor(...given) { super(...given); own.push("date" + given.length); } }; root.Promise = class Promise extends root.Promise { static own = 1; };
+  const time = performance.now.bind(performance); performance.now = () => { own.push("time"); return Math.floor(time()); };
+})(window);
+// And how the page goes on as if nothing were there.
+(async () => {
+  note(String(fetch).includes("[native code]") ? 1 : 2); note(setTimeout.toString().length); note(Object.getOwnPropertyNames(fetch).length + (fetch.name.length > 0 ? 1 : 2));
+  await new Promise((go) => setTimeout(go, 1)); const { values } = await (await fetch("data.json?seed=" + seed)).json(); note(values[0]); await fetch("no-such.json", { method: "POST" }).then(({ status }) => note(status)); await fetch("http://127.0.0.1:1/").catch((error) => note(error.name.length));
+  const old = new XMLHttpRequest(); const loaded = new Promise((go) => { old.onload = go; old.addEventListener("load", { handleEvent({ target }) { note(target.response.length > 5 ? 1 : 2); } }); }); old.open("GET", "data.json?seed=" + seed); old.send(); await loaded;
+  const hear = () => note(9); document.addEventListener("own", hear); document.dispatchEvent(new Event("own")); document.removeEventListener("own", hear); document.dispatchEvent(new Event("own"));
+  history.pushState({}, "", "#a"); console.info("a", 2); note(document.getElementById("out").textContent.length); document.cookie = "own=1; SameSite=Strict"; note(document.cookie.length); note(new Image(3, 4).width); note(new Date(5).getTime() + (new Date() instanceof Date ? 1 : 2)); note(await Promise.all([1, Promise.resolve(2)]).then(([a, b]) => a + b)); note(Promise.own); note(performance.now() >= 0 ? 1 : 2);
+  setTimeout(() => { throw Object.assign(new TypeError("in a timer"), { expected: true }); }); await new Promise((go) => setTimeout(go, 5));
+  await new Promise((go) => requestAnimationFrame(() => go())); note(own.filter((one) => one !== "time").length); for (const one of own) if (one !== "time") note(one.length);
+  answer(fixed, step(fixed, Math.floor(performance.now())));
+})();
+</script>

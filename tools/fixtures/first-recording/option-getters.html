@@ -1,0 +1,43 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>options that are getters</title>
+<script src="answer.js"></script>
+<script>
+let fixed = seed;
+// Which options the browser asks for, in which order, is part of the answer.
+const lazy = (values) => {
+  const options = {};
+  for (const [name, value] of Object.entries(values)) {
+    Object.defineProperty(options, name, { enumerable: true, get() { fixed = step(fixed, name.length); return value; } });
+  }
+  return options;
+};
+const target = new EventTarget();
+target.addEventListener("tick", (event) => { fixed = step(fixed, event.detail.n); }, lazy({ once: true, passive: true }));
+for (let n = 0; n < 2; n += 1) target.dispatchEvent(new CustomEvent("tick", lazy({ detail: { n: n + 3 }, bubbles: false })));
+class SizedBox extends HTMLElement {
+  static get observedAttributes() { fixed = step(fixed, 31); return ["size", "name"]; }
+  static get formAssociated() { fixed = step(fixed, 33); return true; }
+  get value() { return this.getAttribute("size"); }
+  attributeChangedCallback(name, before, after) { fixed = step(fixed, name.length + Number(after)); }
+}
+customElements.define("sized-box", SizedBox);
+const box = document.createElement("sized-box");
+box.setAttribute("size", String(seed % 9));
+box.setAttribute("title", "not observed");
+box.attachShadow(lazy({ mode: "open", delegatesFocus: false }));
+document.documentElement.append(box);
+fixed = step(fixed, (box.shadowRoot ? 1 : 2) + Number(box.value));
+new MutationObserver((records) => { fixed = step(fixed, records.length); })
+  .observe(box, lazy({ attributes: true, attributeFilter: ["name"] }));
+box.setAttribute("name", "n");
+const copy = structuredClone(lazy({ a: 1, b: "two" }));
+fixed = step(fixed, copy.a + copy.b.length);
+fixed = step(fixed, new MouseEvent("click", lazy({ clientX: 5, screenX: 7 })).clientX);
+fixed = step(fixed, new Blob(["x"], lazy({ type: "text/plain" })).type.length);
+let crossed = 0;
+new IntersectionObserver((entries) => {
+  crossed = entries.length;
+  setTimeout(() => answer(step(fixed, crossed), step(fixed, Math.floor(entries[0].time))), 0);
+}, lazy({ rootMargin: "1px", threshold: [0, 0.5] })).observe(box);
+</script>

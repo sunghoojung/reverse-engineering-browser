@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>text a visitor edits, and files</title>
+<script src="answer.js"></script>
+<div id="text" contenteditable>one <b>two</b> three</div><input id="line" value="some words"><input id="file" type="file" multiple>
+<script>
+(async () => {
+  let fixed = seed; const text = document.getElementById("text"), line = document.getElementById("line"), note = (value) => { fixed = step(fixed, value); };
+  const seen = []; new MutationObserver((records) => { for (const { type, addedNodes, target } of records) seen.push(type + addedNodes.length + target.nodeName); })
+    .observe(text, { childList: true, characterData: true, subtree: true, characterDataOldValue: true });
+  text.addEventListener("beforeinput", (event) => { note(event.inputType.length); const [range] = event.getTargetRanges(); if (range) note(range.startOffset); if (event.inputType === "insertParagraph") event.preventDefault(); });
+  text.addEventListener("input", (event) => note((event.data ?? "").length + 1));
+  document.addEventListener("selectionchange", () => { seen.push("selection"); });
+  const selection = getSelection(), range = document.createRange(); range.setStart(text.firstChild, 1); range.setEnd(text.querySelector("b").firstChild, 2);
+  selection.removeAllRanges(); selection.addRange(range); note(String(selection).length + selection.rangeCount);
+  text.focus(); for (const [command, value] of [["insertText", "new " + seed], ["bold"], ["insertParagraph"], ["selectAll"], ["undo"]]) note(document.execCommand(command, false, value) ? 1 : 2);
+  const walker = document.createTreeWalker(text, NodeFilter.SHOW_TEXT, { acceptNode: (node) => node.data.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP });
+  let words = 0; while (walker.nextNode()) words += walker.currentNode.data.trim().split(/\s+/).length; note(words);
+  const copy = range.cloneContents(); note(copy.childNodes.length); const box = document.createElement("div"); box.append(copy); note(box.innerHTML.length);
+  line.setSelectionRange(5, 10, "forward"); note(line.selectionEnd); line.setRangeText("text"); note(line.value.length);
+  // What a drop or a paste brings, made here.
+  const brought = new DataTransfer(); brought.setData("text/plain", "pasted " + seed); brought.items.add(new File(["a,b\n1,2"], "own.csv", { type: "text/csv", lastModified: 5 }));
+  text.addEventListener("paste", (event) => { event.preventDefault(); note(event.clipboardData.getData("text/plain").length); for (const item of event.clipboardData.items) note(item.kind.length + (item.getAsFile()?.size ?? 0)); });
+  text.dispatchEvent(new ClipboardEvent("paste", { clipboardData: brought, bubbles: true, cancelable: true }));
+  const input = document.getElementById("file"); input.files = brought.files; note(input.files.length + input.files[0].name.length);
+  const read = (file, way) => new Promise((go, no) => { const reader = new FileReader(); reader.onload = () => go(reader.result); reader.onerror = () => no(reader.error); reader.onprogress = ({ loaded, total }) => { note(loaded === total ? 3 : 4); }; reader[way](file); });
+  for (const way of ["readAsText", "readAsDataURL", "readAsArrayBuffer"]) { const got = await read(input.files[0], way); note(got.length ?? got.byteLength); }
+  const address = URL.createObjectURL(input.files[0]); note((await (await fetch(address)).text()).split("\n").length); URL.revokeObjectURL(address);
+  await new Promise(requestAnimationFrame); note(seen.filter((one) => one !== "selection").length);
+  answer(fixed, step(fixed, Math.floor(performance.now())));
+})();
+</script>

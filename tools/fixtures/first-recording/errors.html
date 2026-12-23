@@ -1,0 +1,44 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>errors nobody catches</title>
+<script>
+// Before answer.js, whose own listener would send the first error.
+const heard = [];
+window.onerror = (message, source, line, column, error) => {
+  heard.push(message.length + line + (error && error.name ? error.name.length : 0) + source.slice(-11).length);
+  return true;
+};
+addEventListener("error", (event) => {
+  heard.push(event.message.length + (event.error instanceof Error ? 1 : 2) + event.colno % 2);
+  event.stopImmediatePropagation();
+});
+</script>
+<script src="answer.js"></script>
+<script>
+class OwnError extends Error { constructor(code) { super("own " + code); this.name = "OwnError"; this.code = code; } }
+undefinedName.call();
+</script>
+<script>
+const target = new EventTarget();
+target.addEventListener("tick", () => { null.field; });
+target.addEventListener("tick", () => { heard.push(3); });
+target.dispatchEvent(new Event("tick"));
+setTimeout(() => { throw new OwnError(seed); }, 5);
+setTimeout(() => { throw "only text"; }, 10);
+queueMicrotask(() => { heard.push(5); throw new TypeError("in a microtask"); });
+requestAnimationFrame(() => { heard.push(7); throw { message: "no error at all" }; });
+reportError(new RangeError("told by the page"));
+customElements.define("bad-box", class extends HTMLElement { connectedCallback() { throw new OwnError(2); } });
+document.head.append(document.createElement("bad-box"));
+const script = document.createElement("script");
+script.textContent = "this is no script";
+document.head.append(script);
+function finish() {
+  if (heard.length < 21) return setTimeout(finish, 20);
+  let fixed = seed;
+  // Whether the frame or the timers come first is not the page's to say.
+  for (const value of heard.sort((a, b) => a - b)) fixed = step(fixed, value);
+  answer(fixed, step(fixed, Date.now() % 1000));
+}
+finish();
+</script>

@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>plain objects as headers and as parameters</title>
+<script src="answer.js"></script>
+<div id="names" data-first="1" data-second-name="two"></div>
+<script>
+(async () => {
+  let fixed = seed;
+  const count = (pairs) => { for (const [name, value] of pairs) fixed = step(fixed, name.length * 100 + value.length); };
+  const source = "data.json?seed=" + seed;
+  const { values } = await (await fetch(source, { headers: { Accept: "application/json", "X-Part": "a" } })).json();
+  for (const value of values) fixed = step(fixed, value);
+  const headers = new Headers({ b: "22", a: "1" });
+  headers.append("a", "3");
+  count(headers);
+  count(new Headers([["x", "y"]]));
+  count(new URLSearchParams({ q: "x y", n: seed }));
+  const { dataset } = document.getElementById("names");
+  count(new URLSearchParams(dataset));
+  count(new Headers(dataset));
+  // The browser asks the object for its names and then for each value.
+  const shown = new Proxy({ one: "1", two: "2" }, {
+    ownKeys(target) { fixed = step(fixed, 5); return Reflect.ownKeys(target); },
+    get(target, name) { fixed = step(fixed, String(name).length); return target[name]; },
+  });
+  count(new URLSearchParams(shown));
+  const request = new Request(source, { method: "POST", headers: { "Content-Type": "text/plain" }, body: "12345" });
+  count(request.headers);
+  fixed = step(fixed, (await request.text()).length);
+  const made = new Response("body", { status: 201, headers: { "X-Made": "here" } });
+  count(made.headers);
+  fixed = step(fixed, made.status + (await (await fetch(location)).text()).length);
+  answer(fixed, step(fixed, Math.floor(performance.now())));
+})();
+</script>

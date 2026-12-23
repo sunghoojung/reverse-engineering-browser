@@ -1224,8 +1224,9 @@ browser_action {"body": {"action": "close_tab", "index": "<index of the popup>"}
 
 `switch_tab` goes back to the opener and leaves the popup open; `close_tab`
 closes it like a tab. `navigate` replaces what is in front, so a popup too. When
-no popup came, look for `browser_marks` in the click's answer: it has the
-browser's own words for a popup it blocked.
+no popup came, look for `browser_marks` in the click's answer, or in
+`get_browser_tabs` with that page in front: it has the browser's own words for a
+popup it blocked.
 
 When someone closes the capture browser by hand, the session ends and its
 evidence stays. The next call says so with the session's folder, and

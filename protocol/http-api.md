@@ -943,7 +943,8 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   nothing loads, since the page's own accessibility element keeps the old
   address after a step back within one document. `browser_marks` lists what the
   browser marks in the address bar in its own words, such as a popup window it
-  blocked; a click that made the browser block one has it too.
+  blocked. A click that made the browser block one has it too, while that page
+  is still the one in front.
 - `GET /api/browser/snapshot` (`get_browser_snapshot`) walks the active page,
   cross-origin frames included, into `nodes`: links (with `url`), every
   control role `list_inputs` knows (with `name`, the states above and

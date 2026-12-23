@@ -77,7 +77,9 @@ Response and real completion/error callbacks preserve existing metadata. Shields
 stub responses carry `synthetic_shields; <mime>` rather than masquerading as an
 observed remote response. Destructor teardown and Chromium redirect handoff emit
 at most one terminal observation with `ERR_ABORTED` and exact dispositions
-`proxy_destroyed` / `redirect_handoff`. They use the existing v3 failed-event
+`proxy_destroyed` / `redirect_handoff`, the first with `; redirect_not_followed`
+after it when the last redirect's target was never asked for
+([network v3](native-network-v3.md#redirects-that-are-not-followed)). They use the existing v3 failed-event
 transport shape, but mean observation ended, **not** proof of network failure.
 Traffic renders them as incomplete; evidence labels explain that the final
 network outcome is unavailable. A real error retains ordinary failure semantics.

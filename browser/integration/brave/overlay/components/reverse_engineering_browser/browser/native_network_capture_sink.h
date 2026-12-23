@@ -176,6 +176,8 @@ class NativeNetworkCaptureSink final {
       const net::HttpResponseHeaders* network_headers = nullptr,
       bool has_body = true,
       std::string_view answer_url = {}) noexcept;
+  // `redirect_not_followed` says that nothing asked for the target of the last
+  // redirect recorded, so the request that was made is the one before it.
   void RecordRequestCompleted(std::uint64_t request_id,
                               std::int32_t initiator_request_id,
                               std::uint32_t initiator_process_id,
@@ -184,7 +186,8 @@ class NativeNetworkCaptureSink final {
                               std::uint64_t browser_context_id_high,
                               std::uint64_t browser_context_id_low,
                               const network::URLLoaderCompletionStatus& status,
-                              std::string_view disposition = {}) noexcept;
+                              std::string_view disposition = {},
+                              bool redirect_not_followed = false) noexcept;
   // The network_headers_hook observer while a content session is active:
   // the request and response blocks the network stack reported and the sent
   // and received cookie lists of each hop.

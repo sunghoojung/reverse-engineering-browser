@@ -363,6 +363,10 @@ class NativeArtifactCaptureSink {
     return sink;
   }
   bool IsEnabled() const { return enabled; }
+  void EndResponse(std::uint64_t request_id, int error_code) {
+    ends.emplace_back(request_id, error_code);
+  }
+  std::vector<std::pair<std::uint64_t, int>> ends;
   NativeRequestContentAdmission CaptureRequestContent(NativeRequestContent content,
                                                       std::uint64_t& artifact_id) {
     artifact_id = 0;

@@ -317,6 +317,13 @@ Chromium patch `0058-observe-early-hints-preload-headers` asks the hook's
 `NativeNetworkHeadersObserved` (a current content session with the Network
 category, before its expiry) before giving the early-hints preload factory an
 agentless observer, so that factory is built unchanged outside such a session.
+A redirect past the limit or to an invalid URL ends its request without the raw
+answer a followed one has; Chromium patch `0083-record-answers-the-network-stack-refuses`
+has the network service report it for a `reb-` request, so a DevTools session
+sees what it always saw. Whether a redirect's target was ever asked for only the
+proxy knows: Brave patch `0032-say-when-a-redirect-is-not-followed` keeps that and
+adds `; redirect_not_followed` to the end of a request that stopped at one
+([redirects that are not followed](../../../../../../protocol/native-network-v3.md#redirects-that-are-not-followed)).
 Header blocks and cookie lists take shares of the same in-flight pool. In the
 renderer, `renderer/native_script_cookie_sink.h` records `document.cookie` and
 Cookie Store API calls from Chromium patch `0028-record-script-cookie-access`,

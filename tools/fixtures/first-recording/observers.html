@@ -1,0 +1,21 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>observers and microtasks</title>
+<script src="answer.js"></script>
+<div id="root"></div>
+<script>
+const root = document.getElementById("root");
+let fixed = seed, seen = 0, sized = 0, crossed = 0;
+new MutationObserver((records) => {
+  for (const record of records) fixed = step(fixed, record.addedNodes.length + record.type.length);
+  if ((seen += 1) < 4) root.append(document.createElement("p"));
+}).observe(root, { childList: true, attributes: true, subtree: true });
+for (let i = 0; i < 8; i += 1) root.append(document.createElement("span"));
+root.setAttribute("data-seed", String(seed));
+queueMicrotask(() => { fixed = step(fixed, 3); root.append("text"); });
+Promise.resolve().then(() => { fixed = step(fixed, 5); });
+queueMicrotask(() => { fixed = step(fixed, 7); });
+new ResizeObserver((entries) => { sized += entries[0].contentRect.width; }).observe(root);
+new IntersectionObserver((entries) => { crossed += entries.length; }).observe(root);
+setTimeout(() => answer(fixed, step(fixed, Math.floor(sized) + crossed + seen)), 100);
+</script>

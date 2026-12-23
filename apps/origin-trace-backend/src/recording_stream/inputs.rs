@@ -540,6 +540,17 @@ impl<'a> Reader<'a> {
         }
     }
 
+    /// The data of an embedder's microtask callback, which the embedder alone
+    /// gets back. The page can never see that object, so one V8 cannot
+    /// describe (reason 6) is nothing the page was given and the stream lost.
+    fn embedders_own(&mut self) -> Result<()> {
+        const UNSUPPORTED: u64 = 0x0d06;
+        if self.rest() > 0 && self.rec.words[self.at] >> 48 == UNSUPPORTED {
+            self.raw()?;
+        }
+        Ok(())
+    }
+
     fn value(&mut self) -> Result<Cell> {
         let cell = self.cell()?;
         if !cell.is_value() {
@@ -748,11 +759,11 @@ impl Inputs {
             // What an entity holds is content, and an entity whose content
             // the stream does not record (flag bit 3: the page made it and the
             // page replays it) has none of it after the name. A `Date` has its
-            // time value as a double cell; the other objects of kind 10 have
+            // time value, a number like any other; the other objects of kind 10 have
             // nothing, and those whose content the contract does not describe
             // (flag bit 6) say so in their size.
             ENTITY_OTHER if flags & NO_CONTENT == 0 && flags & UNDESCRIBED == 0 => {
-                r.expect("a double", |c| c == Cell::Double)?;
+                r.expect("a number", |c| matches!(c, Cell::Int | Cell::Double))?;
             }
             // A Wasm module or instance has no content: the cells say which.
             ENTITY_OTHER
@@ -1241,7 +1252,10 @@ fn write(r: &mut Reader) -> Result<Option<u32>> {
             // inputs no object of the page receives), then cells that depend
             // on the function.
             r.string()?;
-            r.value()?;
+            let target = r.value()?;
+            if target == Cell::Undefined && r.rest() > 0 && r.value()? == Cell::Int {
+                r.embedders_own()?;
+            }
             while r.rest() > 0 {
                 r.value()?;
             }

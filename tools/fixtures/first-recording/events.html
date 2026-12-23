@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>events, clones, addresses</title>
+<script src="answer.js"></script>
+<script>
+let fixed = seed;
+const target = new EventTarget();
+target.addEventListener("tick", (event) => { fixed = step(fixed, event.detail.n); });
+target.addEventListener("tick", { handleEvent(event) { fixed = step(fixed, event.detail.n * 2); } }, { once: true });
+for (let n = 0; n < 5; n += 1) target.dispatchEvent(new CustomEvent("tick", { detail: { n } }));
+class Ticker extends EventTarget { go() { this.dispatchEvent(new Event("go")); } }
+const ticker = new Ticker(); ticker.addEventListener("go", () => { fixed = step(fixed, 21); }); ticker.go();
+const copy = structuredClone({ a: [1, 2, { b: new Map([[seed, new Date(5)]]) }], bytes: new Uint8Array([1, 2, 3]) });
+fixed = step(fixed, copy.a[2].b.get(seed).getTime() + copy.bytes.length);
+history.replaceState({ seed }, "", "#part");
+fixed = step(fixed, location.hash.length + history.state.seed);
+const address = new URL("../x?y=1&y=2#z", location.href);
+address.searchParams.append("w", "é");
+fixed = step(fixed, address.search.length + [...address.searchParams].length);
+const form = new FormData(); form.set("k", "v"); for (const [key, value] of form) fixed = step(fixed, key.length + value.length);
+const abort = new AbortController(); abort.signal.onabort = () => { fixed = step(fixed, 33); }; abort.abort();
+answer(fixed, step(fixed, Math.floor(performance.timeOrigin % 1000)));
+</script>

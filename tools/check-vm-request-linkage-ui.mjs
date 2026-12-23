@@ -12,6 +12,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import {runInNewContext} from 'node:vm';
 import {evidenceModelsSource} from './evidence-models-source.mjs';
 import {readResearchUiApp} from './research-ui-app.mjs';
+import {responseErrorSource} from './response-error-source.mjs';
 
 const repository = fileURLToPath(new URL('..', import.meta.url));
 const copy = value => structuredClone(value);
@@ -84,6 +85,7 @@ async function loadHarness(root) {
     .map(name => readFile(join(root, 'apps/research-ui', name), 'utf8'))]);
   const model = evidenceModelsSource(root);
   const code = chips + '\n' + model + '\n' + initial.slice(0, initial.indexOf('      const elements =')) + '\n' +
+    responseErrorSource +
     section(app, '      function acceptVmOpcodeWorkspace(', '      function vmField(') +
     section(app, '      function textElement(', '      function emptyListboxOption(') +
     section(app, '      function setVmNotice(', '      function requestOriginLabel(') +
@@ -98,7 +100,7 @@ async function loadHarness(root) {
       isVmAnalysisDocument, vmAnalysisMatchesSelection, vmFindingsFromAnalysis, vmVisibleFindings,
       vmSourceArtifactForFinding, vmOpcodeWorkspaceForFinding, isVmOpcodeWorkspaceDocument,
       isBrokerResponse, isBrokerEvent, isArtifactResponse, requestsFromEvents,
-      refreshSessionWasmSampling, renderVmWasmSampling})`;
+      followVmAnalysis, vmAnalysisShown, refreshSessionWasmSampling, renderVmWasmSampling})`;
   return function fixture() {
     let api;
     const notices = [], calls = [], sourceSelections = [], pending = [];
@@ -123,16 +125,17 @@ async function loadHarness(root) {
       focus() { document.activeElement = this; }
     }
     const elements = Object.fromEntries(['requestVmCandidates', 'vmDetail', 'vmNotice', 'vmList', 'vmCount', 'requestRows', 'requestFilter',
-      'vmWasmSampling', 'vmWasmSamplingPolicy', 'vmWasmSamplingStatus', 'vmWasmSamplingReset'].map(name => [name, new Element()]));
+      'vmAnalysisScope', 'vmWasmSampling', 'vmWasmSamplingPolicy', 'vmWasmSamplingStatus', 'vmWasmSamplingReset'].map(name => [name, new Element()]));
     elements.requestVmCandidates.id = 'request-vm-candidates';
-    const screens = ['traffic', 'vm', 'sources'].map(name => Object.assign(new Element(), {id: `screen-${name}`, hidden: name !== 'traffic'}));
+    const screens = ['traffic', 'vm', 'sources', 'analyst'].map(name => Object.assign(new Element(), {id: `screen-${name}`, hidden: name !== 'traffic'}));
+    const analystElements = {includeVm: {checked: false}};
     const nav = Object.assign(new Element('button'), {id: 'nav-vm-workspace', className: 'nav-button', dataset: {screen: 'vm'}});
     const symbols = new Element();
     const document = {activeElement: null, createElement: tag => new Element(tag),
       getElementById: id => screens.find(screen => screen.id === id) ?? null,
       querySelectorAll: selector => selector === '.screen' ? screens : selector === '.nav-button' ? [nav] : [],
-      querySelector: selector => selector === '#vm-symbol-list' ? symbols : null};
-    const fixture = {calls, notices, sourceSelections, elements, nav, document,
+      querySelector: selector => selector === '#vm-symbol-list' ? symbols : screens.find(screen => `#${screen.id}` === selector) ?? null};
+    const fixture = {calls, notices, sourceSelections, elements, analystElements, screens, nav, document,
       reply: (url) => url.includes('/opcodes') ? response(opcodeDocument()) : url.includes('/host-links') ? response(null, 404) : response(analysisDocument()),
       get screen() { return screens.find(screen => !screen.hidden)?.id.replace('screen-', ''); },
       async settle() { while (pending.length) await Promise.all(pending.splice(0)); }};
@@ -140,7 +143,7 @@ async function loadHarness(root) {
     api = runInNewContext(code, {
       TextEncoder, TextDecoder, Uint8Array, URLSearchParams, URL, TypeError, SyntaxError,
       AbortController, setTimeout, clearTimeout,
-      location: {protocol: 'http:', search: ''}, document, elements,
+      location: {protocol: 'http:', search: ''}, document, elements, analystElements,
       fetch: (url, options) => {
         calls.push({url, options: copy(options)});
         const result = Promise.resolve().then(() => fixture.reply(url, options));
@@ -279,7 +282,7 @@ export async function checkVmRequestLinkageUI(root = repository) {
   await Promise.resolve();
   const queried = new URL(f.calls[0].url, 'http://localhost');
   assert.deepEqual(Object.fromEntries(queried.searchParams), {request_id: A.request_id, session_id: A.root_event.session_id,
-    root_process_id: '42', root_sequence_number: A.root_event.sequence_number, view: 'findings'});
+    root_process_id: '42', root_sequence_number: A.root_event.sequence_number, view: 'findings', wait_ms: '2000'});
   assert.equal(f.calls[0].options.headers['If-None-Match'], undefined);
   f.showScreen('sources', f.nav);
   held.resolve(response(valid)); await clicking;
@@ -316,7 +319,7 @@ export async function checkVmRequestLinkageUI(root = repository) {
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.state.vmAnalysisSelection, null, 'Explicit VM navigation is still session-wide');
   assert(f.state.vmFindings.some(item => item.findingId === 'session-only'));
-  assert.equal(f.calls.at(-1).url, '/api/analysis/vm?view=findings');
+  assert.equal(f.calls.at(-1).url, '/api/analysis/vm?view=findings&wait_ms=2000');
   {
     const plain = create();
     plain.reply = () => response({...analysisDocument(null, '101', 'e'), results: [],
@@ -363,8 +366,10 @@ export async function checkVmRequestLinkageUI(root = repository) {
   }
 
   await checkCacheAndRaces(create);
+  await checkFollowingTheSession(create);
   await checkWasmSamplingStrip(create);
   console.log('PASS exact Traffic→VM production models, click/navigation, finding/source DOM adapter, full-scope identity, cache and stale async isolation (not rendered browser QA)');
+  console.log('PASS VM analysis reads: none while no screen shows it, one run per refresh, a rest in a growing session, progress of a running analysis, and the label for the part of the session it holds (function model)');
   return {create};
 }
 
@@ -511,6 +516,15 @@ async function checkCacheAndRaces(create) {
   assert.equal(polled.calls.findLast(call => call.url.includes('/opcodes')).options.headers['If-None-Match'], 'opcodes-a');
   assert.equal(polled.state.vmOpcodeWorkspaceStatus, 'ready');
 
+  // Any refusal shows the reason the backend gave, not only a failed worker's.
+  const refused = create();
+  refused.reply = () => response({code: 'storage_failed', error: 'the evidence disk is full'}, 507);
+  await refused.refreshVmAnalysis(A);
+  assert.equal(refused.state.vmAnalysisError, 'the evidence disk is full');
+  refused.reply = () => response(null, 500);
+  await refused.refreshVmAnalysis(A);
+  assert.equal(refused.state.vmAnalysisError, 'Analyzer returned 500', 'a refusal without a reason keeps its status');
+
   for (const detail of ['timeout', 'crash', 'spawn', 'protocol']) {
     const current = create();
     await current.refreshVmAnalysis(A);
@@ -600,6 +614,123 @@ async function checkCacheAndRaces(create) {
     held.resolve(response(analysisDocument(selected, '102', 'b'), 200, 'fresh')); await pending;
     assert.equal(current.calls.at(-1).options.headers['If-None-Match'], undefined);
   }
+}
+
+const runningAnswer = progress => response({status: 'running', progress, next_step: 'Send the same request again.'}, 202);
+
+// The page asks for the analysis only while something shows it, never faster
+// than its size allows, and says for which part of the session it holds.
+async function checkFollowingTheSession(create) {
+  const show = (f, name) => f.screens.forEach(screen => { screen.hidden = screen.id !== `screen-${name}`; });
+  const vmCalls = f => f.calls.filter(call => call.url.startsWith('/api/analysis/vm?'));
+  const separate = (tag = 'a') => { const document = analysisDocument(null, '101', tag); delete document.opcode_workspace; return document; };
+  const drain = () => new Promise(resolve => setImmediate(resolve));
+  const poll = async f => { f.state.evidenceRevision += 1; await f.followVmAnalysis(); };
+
+  // No screen of the page but these two reads it, however often the store changes.
+  const f = create();
+  f.reply = url => url.includes('/opcodes') ? response(opcodeDocument()) : url.includes('/host-links') ? response(hostDocument()) : response(separate());
+  for (const name of ['traffic', 'sources']) { show(f, name); for (let index = 0; index < 5; index++) await poll(f); }
+  show(f, 'analyst'); await poll(f);
+  assert.equal(f.calls.length, 0, 'A screen that does not show the analysis never asks for it');
+  f.analystElements.includeVm.checked = true;
+  await poll(f);
+  assert.equal(vmCalls(f).length, 1, 'The Analyst asks once its script takes the analysis');
+  f.analystElements.includeVm.checked = false; show(f, 'traffic');
+  f.document.querySelector = (find => selector => selector === '#command-palette' ? {open: true} : find(selector))(f.document.querySelector);
+  assert.equal(f.vmAnalysisShown(), true, 'The open palette lists findings');
+
+  // One refresh reads the workspace and the host links of the analysis it read,
+  // so a record stored in between starts no second one.
+  const own = new URLSearchParams({wait_ms: '2000', analysis_digest: digest('a')});
+  assert.deepEqual(f.calls.map(call => call.url), ['/api/analysis/vm?view=findings&wait_ms=2000',
+    `/api/analysis/vm/opcodes?${own}`, `/api/analysis/vm/host-links?${own}`]);
+
+  // In a growing session the next read rests, and the label says up to when
+  // the findings hold. Opening the screen reads at once.
+  const growing = create(), scope = () => growing.elements.vmAnalysisScope;
+  growing.reply = f.reply;
+  show(growing, 'vm'); growing.renderVmLab();
+  assert.equal(scope().hidden, true, 'Without an analysis there is nothing to say');
+  await poll(growing);
+  assert.equal(scope().hidden, false);
+  assert.equal(scope().textContent, 'Whole session analyzed');
+  assert(growing.state.vmAnalysisRestUntil >= Date.now() - 1000 && growing.state.vmAnalysisRestUntil <= Date.now() + 30000);
+  growing.state.vmAnalysisRestUntil = Date.now() + 20000;
+  for (let index = 0; index < 5; index++) await poll(growing);
+  assert.equal(vmCalls(growing).length, 1, 'Appended records alone start no new read while it rests');
+  assert.equal(scope().textContent, `Analyzed up to ${growing.state.vmAnalysisTime}`);
+  assert.match(scope().title, /Records stored since then are not in these findings yet/);
+  await growing.followVmAnalysis(true);
+  assert.equal(vmCalls(growing).length, 2, 'A view that opens does not wait for the rest to end');
+  assert.equal(scope().textContent, 'Whole session analyzed');
+  growing.state.vmAnalysisRestUntil = Date.now() + 20000;
+  await poll(growing); growing.state.vmAnalysisRestUntil = 0; await poll(growing);
+  assert.equal(vmCalls(growing).length, 3, 'After the rest the next poll reads again');
+
+  // An answer marked `store_changed` is of an earlier state. It is shown with
+  // its own time, never called whole, and the page asks again until an answer
+  // holds every record stored when it first asked.
+  const outrun = create(), label = () => outrun.elements.vmAnalysisScope, asked = [];
+  outrun.reply = (url, options) => {
+    if (!url.startsWith('/api/analysis/vm?')) return f.reply(url);
+    const answer = deferred(); asked.push(Object.assign(answer, {tag: options.headers['If-None-Match']})); return answer.promise;
+  };
+  const clock = time => `Analyzed up to ${new Date(time).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit'})}`;
+  const marked = (name, upTo, fields = {}) => response({...separate(name), store_changed: true, analyzed_up_to_ms: upTo, ...fields}, 200, `tag-${name}-${upTo}`);
+  show(outrun, 'vm');
+  const first = poll(outrun); await drain();
+  const old = new Date(2026, 0, 2, 3, 4, 5).getTime();
+  asked.shift().resolve(marked('b', old, {results: []})); await drain();
+  assert.equal(label().textContent, clock(old));
+  assert.match(label().title, /^Records stored since then are not in these findings yet/);
+  assert.match(outrun.elements.vmNotice.textContent, /^No VM findings yet\. The newest records are still being analyzed\./);
+  assert.equal(asked[0].tag, `tag-b-${old}`, 'The earlier answer is shown, and asked again for the newer one');
+  asked.shift().resolve(response(null, 304)); await drain();
+  assert.equal(label().textContent, clock(old), 'An unchanged marked answer stays one of an earlier state');
+  asked.shift().resolve(response(separate('c'))); await first;
+  assert.equal(label().textContent, 'Whole session analyzed');
+  const second = outrun.followVmAnalysis(true); await drain();
+  const now = Date.now() + 1000;
+  asked.shift().resolve(marked('d', now)); await second;
+  assert.equal(label().textContent, clock(now));
+  assert.equal(asked.length, 0, 'A session that goes on growing does not keep the read going');
+
+  // A running analysis says how far it is. The page asks again until it is
+  // there, a poll meanwhile joins that read, and a record that arrived during
+  // it leaves the label at the time of the question.
+  const running = create(), notice = () => running.elements.vmNotice.textContent;
+  const answers = [];
+  running.reply = url => {
+    if (!url.startsWith('/api/analysis/vm?')) return f.reply(url);
+    const answer = deferred(); answers.push(answer); return answer.promise;
+  };
+  show(running, 'vm');
+  const reading = poll(running); await drain();
+  answers.shift().resolve(runningAnswer({phase: 'events', done: 30, total: 120})); await drain();
+  assert.match(notice(), /^Analyzing the stored session: 25% of the event store read\. /);
+  assert.equal(answers.length, 1, 'An answer without the document is asked for again');
+  running.state.evidenceRevision += 1;
+  const joined = running.followVmAnalysis(); await drain();
+  assert.equal(answers.length, 1, 'A poll joins the read in flight');
+  answers.shift().resolve(runningAnswer({phase: 'artifacts', done: 1200, total: 3400})); await drain();
+  assert.match(notice(), /: 1,200 of 3,400 artifacts analyzed\. /);
+  answers.shift().resolve(response(separate())); await Promise.all([reading, joined]);
+  assert.equal(running.state.vmAnalysisStatus, 'ready');
+  assert.equal(running.state.vmAnalysisProgress, null);
+  assert.match(running.elements.vmAnalysisScope.textContent, /^Analyzed up to /, 'A record stored during the read is not claimed');
+
+  // Leaving the screen ends the questions, and what was read stays on screen.
+  running.state.vmAnalysisRestUntil = 0;
+  const left = poll(running); await drain();
+  show(running, 'traffic');
+  answers.shift().resolve(runningAnswer({phase: 'events', done: 30, total: 120})); await left;
+  assert.equal(answers.length, 0, 'Nobody shows the analysis, so nobody asks for it again');
+  assert.equal(running.state.vmAnalysisStatus, 'ready');
+  assert(running.state.vmFindings.length > 0);
+  const calls = running.calls.length;
+  await poll(running);
+  assert.equal(running.calls.length, calls);
 }
 
 export async function checkVmRequestLinkagePipeline(root = repository, options = {}) {

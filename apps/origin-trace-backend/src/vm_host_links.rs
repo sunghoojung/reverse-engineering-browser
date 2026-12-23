@@ -2,112 +2,119 @@
 //! Host events whose direct parent is a VM record are listed, as only those
 //! can carry a guest position; the rest of the frame is counted, with the
 //! `get_events` filter that lists it, so a busy frame never grows a row list.
-use crate::{error::Result, vm};
+use crate::{
+    error::Result,
+    vm::{
+        self,
+        identity::{Identity, Place, id, identity, place, reference},
+    },
+};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
-/// (session, process, sequence number) as JSON text, which is equal exactly
-/// when the values are.
-type Dispatch = (String, String, String);
+const CATEGORIES: [&str; 9] = [
+    "canvas",
+    "webgl",
+    "web_audio",
+    "navigator",
+    "permissions",
+    "storage",
+    "webrtc",
+    "network",
+    "runtime",
+];
+const TYPES: [&str; 9] = [
+    "api_call",
+    "property_read",
+    "request_started",
+    "request_initiated",
+    "request_redirected",
+    "response_started",
+    "response_completed",
+    "request_completed",
+    "request_failed",
+];
 
-fn reference(event: &Value) -> Value {
-    json!({"session_id":event["session_id"], "process_id":event["process_id"],
-        "sequence_number":event["sequence_number"]})
+/// The category and type of a host event.
+fn kind(event: &Value) -> Option<(&'static str, &'static str)> {
+    let known = |names: &[&'static str], value: &Value| {
+        let name = value.as_str()?;
+        names.iter().copied().find(|known| *known == name)
+    };
+    known(&TYPES, &event["type"])
+        .and_then(|kind| Some((known(&CATEGORIES, &event["category"])?, kind)))
 }
 pub(crate) fn host_event(event: &Value) -> bool {
-    matches!(
-        event["category"].as_str(),
-        Some(
-            "canvas"
-                | "webgl"
-                | "web_audio"
-                | "navigator"
-                | "permissions"
-                | "storage"
-                | "webrtc"
-                | "network"
-                | "runtime"
-        )
-    ) && matches!(
-        event["type"].as_str(),
-        Some(
-            "api_call"
-                | "property_read"
-                | "request_started"
-                | "request_initiated"
-                | "request_redirected"
-                | "response_started"
-                | "response_completed"
-                | "request_completed"
-                | "request_failed"
-        )
-    )
+    kind(event).is_some()
+}
+/// A host event that names an artifact, by what the report says of it.
+pub(crate) struct Host {
+    event: Identity,
+    place: Place,
+    artifact: u64,
+    /// The record it names as its parent.
+    parent: Option<u64>,
+    category: &'static str,
+    kind: &'static str,
+}
+impl Host {
+    pub(crate) fn of(event: &Value) -> Option<Self> {
+        let (category, kind) = kind(event)?;
+        Some(Self {
+            event: identity(event)?,
+            place: place(event)?,
+            artifact: id(&event["artifact_id"])?,
+            parent: id(&event["parent_event_id"]),
+            category,
+            kind,
+        })
+    }
 }
 /// Samples by the dispatch event that a host event can name as its parent.
-fn by_dispatch(samples: &[Value]) -> HashMap<Dispatch, Vec<&Value>> {
-    let mut index = HashMap::<Dispatch, Vec<&Value>>::new();
+fn by_dispatch<'a>(samples: &[&'a Value]) -> HashMap<Identity, Vec<&'a Value>> {
+    let mut index = HashMap::<Identity, Vec<&Value>>::new();
     for sample in samples {
-        let event = &sample["event"];
-        index
-            .entry((
-                event["session_id"].to_string(),
-                event["process_id"].to_string(),
-                event["sequence_number"].to_string(),
-            ))
-            .or_default()
-            .push(sample);
+        if let Some(event) = identity(&sample["event"]) {
+            index.entry(event).or_default().push(sample);
+        }
     }
     index
 }
 
-fn position(
-    host: &Value,
-    artifact: &Value,
-    samples: &HashMap<Dispatch, Vec<&Value>>,
-) -> Option<Value> {
-    if host["artifact_id"] != artifact["artifact_id"] {
-        return None;
-    }
-    let sequence = host["sequence_number"].as_str()?.parse::<u64>().ok()?;
-    let parent = (
-        host["session_id"].to_string(),
-        host["process_id"].to_string(),
-        host["parent_event_id"].to_string(),
-    );
-    samples.get(&parent)?.iter().find_map(|sample| {
-        let event = &sample["event"];
-        let before = event["sequence_number"].as_str()?.parse::<u64>().ok()?;
-        (sample["invocation_id"].is_string()
-            && sample["invocation_event"].is_object()
-            && sample.get("provenance").is_none()
-            && sample
-                .get("interpretation")
-                .is_none_or(|v| v == "verified-dataflow")
-            && sample
-                .get("host_import_call_offsets")
-                .is_none_or(|v| v.as_array().is_some_and(|a| !a.is_empty()))
-            && sample["instruction_pointer_units"] != "unknown"
-            && event["session_id"] == host["session_id"]
-            && event["process_id"] == host["process_id"]
-            && event["sequence_number"] == host["parent_event_id"]
-            && before < sequence)
-            .then(|| {
-                json!({
-                    "sample_event": event, "invocation_event":sample["invocation_event"],
-                    "invocation_id":sample["invocation_id"],
-                    "instruction_pointer":sample["instruction_pointer"],
-                    "instruction_pointer_units":sample["instruction_pointer_units"]
-                })
+fn position(host: &Host, samples: &HashMap<Identity, Vec<&Value>>) -> Option<Value> {
+    let (session, process, sequence) = host.event;
+    let parent = host.parent.filter(|parent| *parent < sequence)?;
+    samples
+        .get(&(session, process, parent))?
+        .iter()
+        .find(|sample| {
+            sample["invocation_id"].is_string()
+                && sample["invocation_event"].is_object()
+                && sample.get("provenance").is_none()
+                && sample
+                    .get("interpretation")
+                    .is_none_or(|v| v == "verified-dataflow")
+                && sample
+                    .get("host_import_call_offsets")
+                    .is_none_or(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+                && sample["instruction_pointer_units"] != "unknown"
+        })
+        .map(|sample| {
+            json!({
+                "sample_event": sample["event"], "invocation_event":sample["invocation_event"],
+                "invocation_id":sample["invocation_id"],
+                "instruction_pointer":sample["instruction_pointer"],
+                "instruction_pointer_units":sample["instruction_pointer_units"]
             })
-    })
+        })
 }
 
-/// Builds the report from the retained host events and the frame counts.
+/// Builds the report from the positioned host events and the frame counts.
 /// vm::store_documents publishes it with the workspace document it names.
 pub(crate) fn document(
     workspace_document: &Value,
     artifacts: &[Value],
-    events: &[Value],
+    hosts: &[Host],
     runtime: &vm::Runtime,
 ) -> Result<Value> {
     // Artifacts and host events by artifact ID, so the report is linear in
@@ -118,11 +125,12 @@ pub(crate) fn document(
             by_id.entry(id).or_default().push(artifact);
         }
     }
-    let mut hosts = HashMap::<&str, Vec<&Value>>::new();
-    for event in events.iter().filter(|event| host_event(event)) {
-        if let Some(id) = event["artifact_id"].as_str() {
-            hosts.entry(id).or_default().push(event);
-        }
+    let mut named = HashMap::<(u64, Place), Vec<&Host>>::new();
+    for host in hosts {
+        named
+            .entry((host.artifact, host.place))
+            .or_default()
+            .push(host);
     }
     let mut workspaces = Vec::new();
     for workspace in workspace_document["workspaces"]
@@ -151,7 +159,6 @@ pub(crate) fn document(
                     .into_iter()
                     .flatten(),
             )
-            .cloned()
             .collect::<Vec<_>>();
         let mut links = Vec::new();
         let mut omissions = Vec::new();
@@ -175,16 +182,11 @@ pub(crate) fn document(
             omissions.push("dispatch-sample-retention-limit");
         }
         let samples = by_dispatch(&samples);
-        let artifact_hosts = artifact["artifact_id"]
-            .as_str()
-            .and_then(|id| hosts.get(id))
-            .map_or(&[][..], Vec::as_slice);
-        for event in artifact_hosts.iter().copied().filter(|event| {
-            ["session_id", "navigation_id", "frame_id"]
-                .iter()
-                .all(|key| event[*key] == artifact[*key])
-        }) {
-            let guest = position(event, artifact, &samples);
+        let own = id(&artifact["artifact_id"])
+            .zip(place(artifact))
+            .and_then(|key| named.get(&key));
+        for host in own.into_iter().flatten() {
+            let guest = position(host, &samples);
             let (state, reason) = if guest.is_some() {
                 ("observed", "direct-dispatch-parent")
             } else if !native_samples_available {
@@ -192,7 +194,7 @@ pub(crate) fn document(
             } else {
                 ("correlated", "guest-position-unproven")
             };
-            links.push(json!({"host_event":reference(event), "category":event["category"], "type":event["type"],
+            links.push(json!({"host_event":reference(host.event), "category":host.category, "type":host.kind,
                 "state":state, "reason":reason, "guest_position":guest}));
         }
         let (frame_hosts, named_hosts) = runtime.hosts(artifact);
@@ -230,7 +232,8 @@ mod tests {
     }
     fn analyze(workspace: &Value, artifacts: &[Value], events: &[Value]) -> Value {
         let runtime = vm::Runtime::of(events);
-        let document = super::document(workspace, artifacts, events, &runtime).unwrap();
+        let hosts = events.iter().filter_map(Host::of).collect::<Vec<_>>();
+        let document = super::document(workspace, artifacts, &hosts, &runtime).unwrap();
         let schema: Value = serde_json::from_str(include_str!(
             "../../../protocol/vm-host-links-v1.schema.json"
         ))

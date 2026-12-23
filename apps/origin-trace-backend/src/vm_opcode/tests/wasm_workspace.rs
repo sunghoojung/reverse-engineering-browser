@@ -611,18 +611,15 @@ fn wasm_and_javascript_list_every_linked_snapshot() {
             })
         })
         .collect::<Vec<_>>();
-    let workspace = workspace(
+    let result = &analysis["results"][0];
+    let roles = vm::dispatch_roles(result["runtime"].as_str().unwrap(), &bytes);
+    let workspace = static_workspace(
         root.path(),
         &interpreter,
         &bytes,
-        Analysis {
-            result: &analysis["results"][0],
-            roles: vm::dispatch_roles(analysis["results"][0]["runtime"].as_str().unwrap(), &bytes)
-                .as_ref(),
-        },
+        result,
+        roles.as_ref(),
         &snapshots,
-        &[],
-        Losses::default(),
     )
     .unwrap();
     // Producers before 2.21.0 listed 16 and named the rest `snapshot-limit`.

@@ -52,9 +52,6 @@ fn digest(value: &Value) -> bool {
     })
 }
 
-pub(crate) fn provenance(value: &Value, artifact: &Value) -> bool {
-    valid_provenance(value) && value["source_artifact_sha256"] == artifact["sha256"]
-}
 fn valid_provenance(value: &Value) -> bool {
     value.as_object().is_some_and(|object| object.len() == 3)
         && value["source"] == "caller-supplied"

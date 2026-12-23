@@ -1,0 +1,17 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>elements and frames by name on window and document</title>
+<script src="answer.js"></script>
+<div id="box">text</div>
+<form name="login"><input name="user" value="a"><input name="pass" value="bc"></form>
+<img name="logo" alt="">
+<script>
+let fixed = seed;
+fixed = step(fixed, window.box.textContent.length);
+fixed = step(fixed, box.id.length);
+fixed = step(fixed, document.login.user.value.length + document.forms.login.pass.value.length);
+fixed = step(fixed, document.logo.tagName.length + document.images.length);
+fixed = step(fixed, window.length + (window[0] === undefined ? 1 : 2));
+fixed = step(fixed, "nothing" in window ? 1 : 2);
+answer(fixed, step(fixed, Math.floor(Math.random() * 1000)));
+</script>

@@ -555,8 +555,9 @@ it.
   actions none of these tools is listed, and a call is refused before anything
   is sent.
 - The recording replay (`tools/replay-recording.py`, which starts `reb-replay`)
-  runs the code of one thread of a complete recording again, offline, to observe
-  that same run: the steps it took, and the values the researcher's recipe names.
+  runs the code of the threads of a complete or a light recording again, offline
+  and one after the other, to observe that same run: the steps it took, and the
+  values the researcher's recipe names.
 
   Rules the researcher follows. No program checks them.
   - Replay only a session on a target you own or are authorized to test, never
@@ -568,12 +569,15 @@ it.
     from itself: it refuses to replay without `--isolated-by-launcher yes`, which
     anyone who starts it by hand can type.
   - An agent may start a replay or read its files only when the researcher gave
-    it Full access.
+    it Full access. The API reads a replay (`replay`) at the levels it reads a
+    recording at: counts and places at every level, source text only at Full
+    access.
 
   What the launcher does (not the program):
   - It runs only with `--confirm-offline-execution`. It takes `--session`,
-    `--program`, `--stream`, `--global`, `--values`, `--v8-flags` and
-    `--seconds`, and hands the recorded code no environment and no input.
+    `--program`, `--stream`, `--global`, `--worker-global`, `--values`,
+    `--v8-flags` and `--seconds`, and hands the recorded code no environment and
+    no input.
   - It takes the network away, and runs nothing where it cannot. On macOS the
     sandbox also lets the program read only itself and what lies beside it, the
     recording, its own output folder and the system's libraries, write only that

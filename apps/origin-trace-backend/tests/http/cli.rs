@@ -1,6 +1,8 @@
 //! reb-api against the backend: error reasons, HTTP 200 application
 //! failures, legacy and foreign responses, offline discovery and the
 //! read-only mode.
+#[cfg(unix)]
+use crate::support::program;
 use crate::support::{Server, assert_contract_response, specification};
 use serde_json::{Value, json};
 use std::{
@@ -83,26 +85,21 @@ async fn error_reasons_preserve_http_text_targets_limits_and_cli_contracts() {
 #[cfg(unix)]
 #[tokio::test]
 async fn http_200_application_failures_have_reasons_and_keep_cli_transport_exit_status() {
-    use std::os::unix::fs::PermissionsExt;
     let helper_root = tempfile::tempdir().unwrap();
     let helper = helper_root.path().join("analyst-fixture");
     let failure = json!({"protocol_version":1,"run_id":1,"script_id":1,"library_generation":1,
         "ok":false,"outcome":"failed","result_type":"error","result_text":"","result_truncated":false,
         "logs":[],"logs_truncated":false,"duration_ms":1,"error":"Synthetic application failure"});
-    std::fs::write(
+    program(
         &helper,
-        format!("#!/bin/sh\n/bin/cat >/dev/null\nprintf '%s\\n' '{failure}'\n"),
-    )
-    .unwrap();
-    std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        &format!("/bin/cat >/dev/null\nprintf '%s\\n' '{failure}'\n"),
+    );
     let decoder = helper_root.path().join("decoder-fixture");
     let rejected_token = json!({"protocol_version":1,"ok":false,"algorithm":"","signature_status":"invalid","header_json":"","payload_json":"","token_bytes":12,"signature_bytes":0,"error":"Synthetic token failure"});
-    std::fs::write(
+    program(
         &decoder,
-        format!("#!/bin/sh\n/bin/cat >/dev/null\nprintf '%s\\n' '{rejected_token}'\n"),
-    )
-    .unwrap();
-    std::fs::set_permissions(&decoder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        &format!("/bin/cat >/dev/null\nprintf '%s\\n' '{rejected_token}'\n"),
+    );
     let server = Server::start_with_args(&[
         "--analyst-runner".into(),
         helper.display().to_string(),
@@ -163,11 +160,7 @@ async fn http_200_application_failures_have_reasons_and_keep_cli_transport_exit_
 
     // The synthetic helper consumes input but neither evaluates source nor
     // replies. A run has no deadline, so only cancellation ends it.
-    std::fs::write(
-        &helper,
-        "#!/bin/sh\n/bin/cat >/dev/null\nexec /bin/sleep 60\n",
-    )
-    .unwrap();
+    program(&helper, "/bin/cat >/dev/null\nexec /bin/sleep 60\n");
 
     let client = server.client.clone();
     let url = format!("{}/api/local-analyst/actions", server.url);

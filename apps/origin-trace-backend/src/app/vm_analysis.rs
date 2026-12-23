@@ -1,76 +1,105 @@
-//! The VM analysis routes: its streamed document, findings and pages, host
-//! links and the opcode workspace.
+//! The VM analysis documents: the streamed analysis and its findings, the
+//! host links and the opcode workspace, each as the analysis worker published
+//! it. When the wait for it ran out, a read gets the last one published, marked
+//! `store_changed`, or without one how far the first analysis is.
 
-use super::response::{bytes_response, etag_json, matches_etag, not_modified};
-use super::vm_documents::{VmDocumentsCache, VmRead};
+use super::recording::wait_of;
+use super::response::{bytes_response, matches_etag, not_modified};
 use super::{App, Query};
 use crate::{
-    error::{Error, Result},
-    list_page::ListPage,
-    request_har, vm,
+    error::{Code, Error, Result},
+    request_har,
+    vm::{
+        document::{self, Mark},
+        service::{Answer, DEFAULT_WAIT_MS, Published},
+    },
 };
 use axum::{
     body::Body,
     http::{HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
 };
-use serde_json::{Value, json};
-use std::{sync::Arc, time::Duration};
+use serde_json::Value;
+use std::{io::Read, sync::Arc, time::Duration};
 
-/// The longest `wait_ms`, as `wait_for_events` bounds its own.
-const MAX_WAIT_MS: u64 = 60_000;
-
-/// Documents a route answers from, and whether the stores have changed since
-/// they were read, which only a request that bounds its wait is ever given.
+/// The documents a read answers from.
 struct Documents {
-    documents: Arc<VmDocumentsCache>,
-    store_changed: bool,
+    published: Arc<Published>,
+    /// Up to when they hold every record, when the stores have changed since.
+    earlier: Option<u64>,
 }
 
 impl Documents {
-    fn mark(store_changed: bool, value: &mut Value) {
-        if store_changed {
-            value["store_changed"] = json!(true);
-        }
+    fn etag(&self, form: &str) -> String {
+        let changed = self
+            .earlier
+            .map_or(String::new(), |up_to| format!("-changed-{up_to}"));
+        format!("\"{form}{changed}\"")
     }
 
-    /// The ETag of a document with this digest and form.
-    fn etag(&self, form: &str) -> String {
-        let changed = if self.store_changed { "-changed" } else { "" };
-        format!("\"{form}{changed}\"")
+    fn mark(&self) -> Mark {
+        self.earlier.map(Mark::earlier).unwrap_or_default()
+    }
+
+    /// A derived document as its analysis holds it, sent without a copy, or
+    /// 304 Not Modified.
+    fn derived(&self, document: &Value, headers: &HeaderMap) -> Result<Response> {
+        let digest = document["document_digest"]
+            .as_str()
+            .ok_or_else(|| Error::new(500, "VM analysis document is malformed"))?;
+        let etag = self.etag(digest);
+        if matches_etag(headers, Some(&etag)) {
+            return Ok(not_modified(&etag));
+        }
+        let bytes = marked_json(self.mark(), document)?;
+        let mut response = bytes_response(bytes, "application/json");
+        response
+            .headers_mut()
+            .insert("etag", HeaderValue::from_str(&etag).unwrap());
+        Ok(response)
     }
 }
 
+fn marked_json(mark: Mark, document: &Value) -> Result<Vec<u8>> {
+    let document = serde_json::to_vec(document)?;
+    let mut bytes = Vec::with_capacity(document.len() + mark.added() as usize);
+    mark.on(&*document).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 impl App {
-    /// The documents a route answers from, or its answer that they are still
-    /// being computed: `wait_ms` bounds how long the request takes, and a
-    /// request without it waits until they are done.
-    async fn vm_read(&self, q: &Query) -> Result<std::result::Result<Documents, Response>> {
-        let wait = match q.one("wait_ms")? {
-            None => None,
-            Some(_) => Some(Duration::from_millis(
-                q.number("wait_ms", None, 32, false)?.min(MAX_WAIT_MS),
-            )),
-        };
-        Ok(match self.vm_documents(wait).await? {
-            VmRead::Ready {
-                documents,
-                store_changed,
-            } => Ok(Documents {
-                documents,
-                store_changed,
+    /// The analysis of the stores as they are now, waited for as long as the
+    /// read's `wait_ms` says, or what answers the read when it was not done.
+    async fn vm_documents(&self, q: &Query) -> Result<std::result::Result<Documents, Response>> {
+        let wait = wait_of(q, DEFAULT_WAIT_MS)?.unwrap_or_default();
+        Ok(match self.vm_analysis.documents(wait).await? {
+            Answer::Ready(published) => Ok(Documents {
+                published,
+                earlier: None,
             }),
-            VmRead::Running(progress) => Err((
+            Answer::Earlier(published, up_to_ms) => Ok(Documents {
+                published,
+                earlier: Some(up_to_ms),
+            }),
+            Answer::Running(waiting) => Err((
                 StatusCode::ACCEPTED,
                 [("cache-control", "no-store")],
-                axum::Json(json!({
-                    "status": "running",
-                    "progress": progress,
-                    "next_step": "The session is still being analyzed for the first time since it changed. The analysis goes on and its answer is kept: send the same request again to wait for it.",
-                })),
+                axum::Json(waiting.document()),
             )
                 .into_response()),
         })
+    }
+    /// The opcode workspace an owned experiment binds to. Without the one of
+    /// the stores as they are now nothing is run.
+    pub(super) async fn experiment_workspace(&self, wait: Duration) -> Result<Arc<Published>> {
+        match self.vm_analysis.documents(wait).await? {
+            Answer::Ready(documents) => Ok(documents),
+            Answer::Earlier(..) | Answer::Running(_) => Err(Error::new(
+                503,
+                "No experiment was run: it needs the opcode workspace of the session as it is now, which is still being analyzed. Try again.",
+            )
+            .with_code(Code::DependencyUnavailable)),
+        }
     }
     pub(super) async fn vm_analysis_route(
         &self,
@@ -106,13 +135,13 @@ impl App {
             Some(_) => return Err(Error::bad("view must be findings")),
         };
         let page = q.page()?;
-        let read = match self.vm_read(&q).await? {
-            Ok(read) => read,
+        let documents = match self.vm_documents(&q).await? {
+            Ok(documents) => documents,
             Err(running) => return Ok(running),
         };
-        let store_changed = read.store_changed;
-        let analysis = read.documents.analysis.clone();
-        let etag = read.etag(&format!(
+        let mark = documents.mark();
+        let analysis = documents.published.analysis.clone();
+        let etag = documents.etag(&format!(
             "{}-{}-{}-{}-{}{}{}",
             analysis.digest(),
             request.unwrap_or("all"),
@@ -125,12 +154,6 @@ impl App {
                 page.offset, page.limit
             ))
         ));
-        // The published bytes cannot say that the stores have changed, so
-        // then the document is written out as one page of every result.
-        let page = page.or(store_changed.then_some(ListPage {
-            offset: 0,
-            limit: u32::MAX as usize,
-        }));
         if matches_etag(headers, Some(&etag)) {
             return Ok(not_modified(&etag));
         }
@@ -144,23 +167,18 @@ impl App {
                     let mut document =
                         analysis.select(&request, &session, process_id, &sequence)?;
                     if findings {
-                        vm::document::findings_of(&mut document);
+                        document::findings_of(&mut document);
                     }
                     if let Some(page) = page {
                         page.cut(&mut document, &["results"]);
                     }
-                    Documents::mark(store_changed, &mut document);
-                    Ok(serde_json::to_vec(&document)?)
+                    marked_json(mark, &document)
                 })
                 .await?;
             bytes_response(bytes, "application/json")
         } else if let Some(page) = page {
             let bytes = self
-                .blocking(move || {
-                    let mut document = analysis.page(findings, page)?;
-                    Documents::mark(store_changed, &mut document);
-                    Ok(serde_json::to_vec(&document)?)
-                })
+                .blocking(move || marked_json(mark, &analysis.page(findings, page)?))
                 .await?;
             bytes_response(bytes, "application/json")
         } else {
@@ -169,8 +187,8 @@ impl App {
                 analysis.findings_length()?
             } else {
                 analysis.byte_length()
-            };
-            tokio::task::spawn_blocking(move || vm::document::stream(analysis, findings, sender));
+            } + mark.added();
+            tokio::task::spawn_blocking(move || document::stream(analysis, findings, mark, sender));
             let mut response = bytes_response(
                 Body::from_stream(request_har::Chunks(receiver)),
                 "application/json",
@@ -185,37 +203,63 @@ impl App {
             .insert("etag", HeaderValue::from_str(&etag).unwrap());
         Ok(response)
     }
+    /// `vm_documents` for a document derived from an analysis the caller has
+    /// read: `analysis_digest` names it, and while it is the published one it
+    /// answers, whatever was stored since. The documents of one analysis then
+    /// come from one run, also while the session grows.
+    async fn derived_documents(
+        &self,
+        q: &Query,
+    ) -> Result<std::result::Result<Documents, Response>> {
+        if let Some(digest) = q.one("analysis_digest")? {
+            if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err(Error::bad("analysis_digest must be a SHA-256 in hex"));
+            }
+            if let Some(published) = self.vm_analysis.latest()
+                && published.analysis.digest() == digest
+            {
+                return Ok(Ok(Documents {
+                    published,
+                    earlier: None,
+                }));
+            }
+        }
+        self.vm_documents(q).await
+    }
     pub(super) async fn host_links_route(&self, q: Query, headers: &HeaderMap) -> Result<Response> {
-        let read = match self.vm_read(&q).await? {
-            Ok(read) => read,
-            Err(running) => return Ok(running),
-        };
-        let mut value = read.documents.host_links.clone()?;
-        let etag = read.etag(value["document_digest"].as_str().unwrap());
-        Documents::mark(read.store_changed, &mut value);
-        etag_json(value, headers, Some(etag))
+        match self.derived_documents(&q).await? {
+            Ok(documents) => documents.derived(
+                documents
+                    .published
+                    .host_links
+                    .as_ref()
+                    .map_err(Clone::clone)?,
+                headers,
+            ),
+            Err(running) => Ok(running),
+        }
     }
     pub(super) async fn opcode_workspace_route(
         &self,
         q: Query,
         headers: &HeaderMap,
     ) -> Result<Response> {
-        let read = match self.vm_read(&q).await? {
-            Ok(read) => read,
-            Err(running) => return Ok(running),
-        };
-        let mut value = read.documents.opcode_workspace.clone().map_err(|error| {
-            Error::new(
-                error.status,
-                format!("VM opcode workspace is unavailable: {}", error.message),
-            )
-        })?;
-        let etag = read.etag(
-            value["document_digest"]
-                .as_str()
-                .ok_or_else(|| Error::new(500, "VM opcode workspace is malformed"))?,
-        );
-        Documents::mark(read.store_changed, &mut value);
-        etag_json(value, headers, Some(etag))
+        match self.derived_documents(&q).await? {
+            Ok(documents) => documents.derived(
+                documents
+                    .published
+                    .opcode_workspace
+                    .as_ref()
+                    .map_err(|error| {
+                        Error::new(
+                            error.status,
+                            format!("VM opcode workspace is unavailable: {}", error.message),
+                        )
+                        .with_reason(error.reason.clone())
+                    })?,
+                headers,
+            ),
+            Err(running) => Ok(running),
+        }
     }
 }

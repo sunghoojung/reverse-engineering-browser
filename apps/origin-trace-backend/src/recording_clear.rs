@@ -33,6 +33,17 @@ fn refuse(message: String) -> Error {
     Error::conflict(message).with_code(Code::StateConflict)
 }
 
+#[cfg(unix)]
+fn unreadable(error: std::io::Error) -> Error {
+    Error::new(
+        500,
+        format!(
+            "Cannot read the recording folder: {error}. Nothing was cleared. Give your user access to the folder, then clear again."
+        ),
+    )
+    .with_code(Code::EvidenceUnavailable)
+}
+
 /// Removes the recording folder `directory`. `Ok(None)` when there is none.
 /// Nothing is removed unless the whole folder passes the checks.
 #[cfg(unix)]
@@ -50,10 +61,7 @@ pub fn clear(directory: &Path) -> Result<Option<Removed>> {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => {
-            return Err(Error::new(
-                500,
-                format!("Cannot read the recording folder: {error}"),
-            ));
+            return Err(unreadable(error));
         }
     };
     if !metadata.file_type().is_dir() || !own(&metadata) {
@@ -91,12 +99,9 @@ pub fn clear(directory: &Path) -> Result<Option<Removed>> {
     let mut removed = Removed::default();
     survey(directory, &own, &mut removed, 0)?;
     fs::remove_dir_all(directory).map_err(|error| {
-        Error::new(
-            500,
-            format!(
-                "The recording folder could not be removed ({error}). Clear again to finish; nothing else was cleared."
-            ),
-        )
+        Error::storage(format!(
+            "The recording folder could not be removed ({error}). Clear again to finish; nothing else was cleared."
+        ))
     })?;
     drop(lock);
     Ok(Some(removed))
@@ -116,16 +121,11 @@ fn survey(
             directory.display()
         )));
     }
-    let entries = std::fs::read_dir(directory)
-        .map_err(|error| Error::new(500, format!("Cannot read the recording folder: {error}")))?;
+    let entries = std::fs::read_dir(directory).map_err(unreadable)?;
     for entry in entries {
-        let entry = entry.map_err(|error| {
-            Error::new(500, format!("Cannot read the recording folder: {error}"))
-        })?;
+        let entry = entry.map_err(unreadable)?;
         let path = entry.path();
-        let metadata = std::fs::symlink_metadata(&path).map_err(|error| {
-            Error::new(500, format!("Cannot read the recording folder: {error}"))
-        })?;
+        let metadata = std::fs::symlink_metadata(&path).map_err(unreadable)?;
         let kind = metadata.file_type();
         if kind.is_symlink() || !own(&metadata) || !(kind.is_dir() || kind.is_file()) {
             return Err(refuse(format!(

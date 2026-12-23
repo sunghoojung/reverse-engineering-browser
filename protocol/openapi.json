@@ -255,7 +255,7 @@
         "wait_for_events": "Takes the filters of get_events and answers in the shape of a filtered page, with wait. Without after only events written after the call count, so take a cursor first (timeout_ms 1), then act (session_action open_url or click, browser_action, a Console evaluate) and wait with that cursor. On timeout there are no events, wait.timed_out is true and query.next_after is for the next wait. Waiting for request_watch_match, listener_dispatch, timer_observation, csp_violation, exception_observation or dom_mutation breaks on one without pausing. Such a wait can time out with nothing lost: rules match only the main thread of the documents they are armed on, and navigation clears them unless they were armed with keep; get_native_debugger watch says what is armed. At most eight waits run at once.",
         "get_request_stack": "Names one renderer request by process_id and request_id as its request_initiated record carries them, one browser navigation by navigation_sequence, or one debugger observation by observation_sequence; the stack_read of an observation holds these arguments. Frames come innermost first, then await frames, then task_segments, nearest first: the stacks that scheduled each timer, message or promise reaction. JavaScript frames resolve to a retained artifact with line, column, artifact_line, artifact_column and function name, Wasm frames to module_sha256, function index and module byte offset, with analyst_name when the researcher named the function. A frame that does not resolve keeps its raw identity and a reason; nothing is guessed. A stack deeper than 1,024 frames lost its middle after omitted_after_index, and task_chain_cut says an earlier caller was not recorded. status not_recorded means the read covered every place the record could be, outside_scan that it did not.",
         "get_recording_dispatchers": "Without offset, a ranking of the places that went on in many different ways, the likeliest interpreter dispatcher first, each with its handlers and how often each was chosen: a call that entered many functions (form call), or a br_table, a switch or tests on one value (form branch). It is a ranking and no verdict: a tokenizer's switch and the one that resumes a generator look the same. With the sequence_call of a row (kind, id, function for Wasm, offset), what that place chose each time, in order, with the stack depth; handler is null when the call entered no recorded function. Pass next_cursor back as cursor until exhausted is true; 409 means the place is read another way by now, so start again. format=compact returns columns, with limit up to 10000. handler_keys says what is known of the key behind each handler: selected_by gives it for a br_table or switch, and otherwise the recording does not prove it. source_call holds the arguments of get_recording_function_source. complete and incomplete say whether the answer covers the whole stream; wait_ms waits for the index.",
-        "list_recording_streams": "Each stream with its state and verdict, and recording, the verdict of the recording as a whole: complete only when the manifest is closed and lists no incomplete reason and every stream is whole, as reb-recording-verify says. A verdict has five conditions, each with its state and the first failing word and bit; one is pending while the index still reads the stream. coverage says whether JavaScript, Wasm and outside inputs are recorded: whole needs the first two, and inputs is a verdict of its own for the outside inputs, with its marks counted by reason. A light stream (records inputs_only) holds the outside inputs and no step, so it is inputs_complete at best and never whole. recording.verdict_rests_on names the checks behind the verdict. recorded false means the session has no recording. index says how far the index is; pass wait_ms (30000 is a good value) to wait for it.",
+        "list_recording_streams": "Each stream with its state and verdict, and recording, the verdict of the recording as a whole: complete only when the manifest is closed and lists no incomplete reason and every stream is whole, as reb-recording-verify says. A verdict has five conditions, each with its state and the first failing word and bit; one is pending while the index still reads the stream. coverage says whether JavaScript, Wasm and outside inputs are recorded: whole needs the first two, and inputs is a verdict of its own for the outside inputs, with its marks counted by reason. A light stream (records inputs_only) holds the outside inputs and no step, so it is inputs_complete at best and never whole. recording.verdict_rests_on names the checks behind the verdict. recorded false means the session has no recording. index says how far the index is; pass wait_ms (30000 is a good value) to wait for it. replays lists the replays of the recording with their verdicts; replay opens one in the recording tools.",
         "get_recording_steps": "At detail call the calls and returns (kind call, return, unwind, tail_call), at branch those and each decision with its outcome, at instruction every instruction with its outcome and no call items. An outcome is none when a switch had no case for its value. Each item names its function, the Wasm instance, the module or bytecode offset, the JavaScript source position and the stack depth; function_names gives the names the source uses. Start anywhere with from_step or from_word and go on with the step and skip in next, or read what comes before a page by passing its previous step and skip as before_step and before_skip. budget_exhausted means the time budget cut the page short, and next goes on from there.",
         "get_recording_functions": "Without function, the functions the stream ran, JavaScript first, with how often each was entered and how many steps it ran, filtered by kind and id and paged by next_cursor. With kind wasm, id (the module) and function, or kind js and id, the summary of one function: every branch site with how often each outcome was taken (the count of a loop's back edge is its iterations), and its callers and callees with counts, null for the host. For a JavaScript function text_location and source_range say where its text is stored, never the text itself; missing true means V8 had no source. The counts cover the stream up to index.indexed_words.",
         "get_recording_site_executions": "The instruction at one module offset (Wasm) or bytecode offset (JavaScript) of one function, each time it ran, in order, with the stack depth and the decision a branch took. Until exhausted is true, go on with next_after_step as after_step.",
@@ -285,7 +285,7 @@
         "get_browser_tabs": "The tabs and popup windows of the capture browser with index, title and which one is active, and the URL and page_state (loaded, loading, network_error, crashed or browser_page) of the active page. A popup window follows the window that opened it and has popup true. The index is what browser_action switch_tab and close_tab take.",
         "get_native_console": "First Console step: lists the HTTP(S) documents of the capture browser and the binding_id. Each target has an id, valid only with this binding_id, frame (top or child), origin, url and label, and a child also top_relation and out_of_process. There is no parent link, so evaluate location.ancestorOrigins after connecting to confirm the parents. Next: native_console_action connect_live with binding_id, target_id and confirm_live true. While connected, selection stale means the document navigated, reloaded or was removed: stop, then connect_live with a current id. document_start_supported says whether arm_document_start is permitted. live_available false means there is no Console binding: restart the capture.",
         "get_artifact_text": "Captured content: one page of an artifact's bytes as UTF-8 text, hex or base64, checked against its digest. A page holds at most 65,536 source bytes as utf-8, 49,152 as base64 and 32,768 as hex. Go on with next_offset, which is null at the end. A utf-8 page that starts inside a character begins at the next one, and invalid bytes become U+FFFD and are counted in replacements.",
-        "get_vm_analysis": "Ranks every analyzed artifact by how much it looks like a virtual machine. view=findings lists only candidates, likely machines and failed results and counts the rest; offset and limit give one page. On a long session pass wait_ms: 202 with progress means the analysis goes on, so call again. request_id, session_id, root_process_id and root_sequence_number together narrow it to the response body that request received; with no such link there are no results, never a guess. runtime_context counts frame records as correlation, not as cause.",
+        "get_vm_analysis": "Ranks every analyzed artifact by how much it looks like a virtual machine. view=findings lists only candidates, likely machines and failed results and counts the rest; offset and limit give one page. When the analysis outlasts wait_ms, status running holds no result, and store_changed marks an answer without the records stored after analyzed_up_to_ms: the same call again waits on. request_id, session_id, root_process_id and root_sequence_number together narrow it to the response body that request received; with no such link there are no results, never a guess. runtime_context counts frame records as correlation, not as cause.",
         "capture_action": "stop ends the running capture. One that times out stays stop_requested and may be repeated. clear deletes the stored evidence of a capture that is not running, its complete recording and derived stores included, and can be repeated when it did not finish. Idle and demo backends refuse both. A refusal names what is missing, and then nothing was signaled or removed.",
         "get_flow_graph_paths": "The stacks of get_flow_graph that walk one node, that started one renderer request (process_id and request_id, as its request_initiated record carries them) or that have one digest. nodes and edges list the ID of every graph node and the index of every edge any of them walks; paths is one page of the stacks in the order they were first recorded, each with its own nodes and edges, its occurrences and the requests it started, and next_cursor goes on. Pass the generation get_flow_graph gave: 409 means the graph has moved on, so read it again.",
         "get_wasm_function_graph": "The static basic blocks and edges of one defined function, without running anything. Every edge has a kind, and an unresolved target stays as an edge with no destination. complete is always false, because reachable here is not observed execution. Returns every block, edge and row, or a page of each with offset and limit. Exception edges run from each instruction that may throw to the handlers that may catch it. A partial status with omissions names a label that points past the frames. Researcher names are analyst_name and analyst_names, comments analyst_comments.",
@@ -299,6 +299,24 @@
         "start_live_session": "Starts a visibly labeled live capture session: the capture browser, an Origin Trace window and every helper. Only for an authorized target. When it is ready this connection moves to that session, and starting again first ends the one this connection started. An option left out takes its default, and false turns a default off. Allowing this tool is the researcher's consent to its sensitive defaults: request_content keeps paths, queries, bodies and headers with their cookies and credentials, and canvas_images keeps Canvas pictures. The session runs until session_action end, until its browser is closed or for duration_seconds. With url the result reports capture_observed: false means nothing was recorded, so end the session. Next: get_session_context, then get_session_summary; get_native_console for the Console."
       },
       "fields": {
+        "list_recording_streams": {
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew."
+        },
+        "get_recording_functions": {
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew."
+        },
+        "get_recording_steps": {
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew."
+        },
+        "get_recording_site_executions": {
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew."
+        },
+        "get_recording_dispatchers": {
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew."
+        },
+        "get_recording_function_source": {
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew."
+        },
         "start_live_session": {
           "wasm_dispatch": "Sample Wasm br_table dispatch, at most 1,024 full records a second in each renderer. The wasm_samples and filter options pace it.",
           "wasm_call_indirect": "Sample Wasm call_indirect targets, paced like wasm_dispatch.",
@@ -3755,6 +3773,15 @@
               "maximum": 60000,
               "default": 0
             }
+          },
+          {
+            "name": "replay",
+            "in": "query",
+            "required": false,
+            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
           }
         ],
         "responses": {
@@ -3918,6 +3945,15 @@
               "maximum": 1000,
               "default": 100
             }
+          },
+          {
+            "name": "replay",
+            "in": "query",
+            "required": false,
+            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
           }
         ],
         "responses": {
@@ -3959,7 +3995,7 @@
             }
           },
           "409": {
-            "description": "The stream is a light recording, which holds no step: a replay with full recording on is the way to get them.",
+            "description": "The stream is a light recording, which holds no step: a replay of it (tools/replay-recording.py) has them, read with replay.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4131,6 +4167,15 @@
               "maximum": 10000,
               "default": 2000
             }
+          },
+          {
+            "name": "replay",
+            "in": "query",
+            "required": false,
+            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
           }
         ],
         "responses": {
@@ -4165,7 +4210,7 @@
             }
           },
           "409": {
-            "description": "The stream is a light recording, which holds no step: a replay with full recording on is the way to get them.",
+            "description": "The stream is a light recording, which holds no step: a replay of it (tools/replay-recording.py) has them, read with replay.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4331,6 +4376,15 @@
               "maximum": 10000,
               "default": 2000
             }
+          },
+          {
+            "name": "replay",
+            "in": "query",
+            "required": false,
+            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
           }
         ],
         "responses": {
@@ -4365,7 +4419,7 @@
             }
           },
           "409": {
-            "description": "The stream is a light recording, which holds no step: a replay with full recording on is the way to get them.",
+            "description": "The stream is a light recording, which holds no step: a replay of it (tools/replay-recording.py) has them, read with replay.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4561,6 +4615,15 @@
               "maximum": 60000,
               "default": 0
             }
+          },
+          {
+            "name": "replay",
+            "in": "query",
+            "required": false,
+            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
           }
         ],
         "responses": {
@@ -4602,7 +4665,7 @@
             }
           },
           "409": {
-            "description": "The place chooses between other handlers now than when the cursor's page was read: more of the recording is indexed. Or: The stream is a light recording, which holds no step: a replay with full recording on is the way to get them.",
+            "description": "The place chooses between other handlers now than when the cursor's page was read: more of the recording is indexed. Or: The stream is a light recording, which holds no step: a replay of it (tools/replay-recording.py) has them, read with replay.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4748,6 +4811,15 @@
               "maximum": 98304,
               "default": 65536
             }
+          },
+          {
+            "name": "replay",
+            "in": "query",
+            "required": false,
+            "description": "Read what this replay of the recording wrote, not the recording: a number from replays in list_recording_streams. The answer then has replay, which says that nothing in it was captured from the page. A replay has one stream, with the number of the recorded one and every step, also of a light recording. Its words and steps are counted anew: a word of the recording is another place in it.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
           }
         ],
         "responses": {
@@ -4782,7 +4854,7 @@
             }
           },
           "409": {
-            "description": "The stream is a light recording, which holds no step.",
+            "description": "The stream is a light recording, which holds no step: a replay of it (tools/replay-recording.py) has them, read with replay.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4924,7 +4996,7 @@
             }
           },
           "409": {
-            "description": "The stream is a light recording, which holds no step: a replay with full recording on is the way to get them.",
+            "description": "The stream is a light recording, which holds no step. A replay of it has the steps and no copy of an event.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5825,7 +5897,7 @@
       "get": {
         "operationId": "get_vm_analysis",
         "summary": "get vm analysis",
-        "description": "May calculate and write local analysis cache even on GET. Lists every analyzed artifact: the full document is streamed from the published canonical bytes, so a long session's read costs no more memory than a short one's. With offset and limit it is one page of results. view=findings lists only failed results and candidate or likely-vm tiers and counts the rest in results_view. Optional exact native request projection requires request_id, session_id, root_process_id and root_sequence_number together, or all four omitted. It selects only an explicit request-start to response-start to acknowledged captured response-body chain; absent or ambiguous linkage yields no matching results, never a URL/time/CDP heuristic or frame-correlation fallback. runtime_context counts frame records as correlation, not causation. The analysis goes on when its reader leaves and is kept for the next one, so with wait_ms a read of a long session answers 202 with its progress and is repeated until it is done. A 304 check happens after loading analysis; the full selector and the view are included in the ETag.",
+        "description": "May calculate and write local analysis cache even on GET. Lists every analyzed artifact: the full document is streamed from the published canonical bytes, so a long session's read costs no more memory than a short one's. With offset and limit it is one page of results. view=findings lists only failed results and candidate or likely-vm tiers and counts the rest in results_view. Optional exact native request projection requires request_id, session_id, root_process_id and root_sequence_number together, or all four omitted. It selects only an explicit request-start to response-start to acknowledged captured response-body chain; absent or ambiguous linkage yields no matching results, never a URL/time/CDP heuristic or frame-correlation fallback. runtime_context counts frame records as correlation, not causation. One analysis runs for one state of the stores, whatever number of readers wait, and goes on when they leave. When it is not done within wait_ms, the last one published answers with store_changed, or a 202 says how far the first one is; the same request sent again waits on. A 304 check happens after loading analysis; the full selector and the view are included in the ETag.",
         "tags": [
           "analysis"
         ],
@@ -5854,7 +5926,7 @@
             }
           },
           "202": {
-            "description": "The analysis is still running and goes on without this request. Only a request with wait_ms gets this answer.",
+            "description": "The wait ran out while the first analysis of the session runs. It goes on without this request.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5910,7 +5982,7 @@
             }
           },
           "400": {
-            "description": "Invalid, blank, duplicate, zero, out-of-range, or incomplete exact request selectors, or a view other than findings; supply all four selectors together or omit all four.",
+            "description": "Invalid, blank, duplicate, zero, out-of-range, or incomplete exact request selectors, a view other than findings, or a wait_ms outside 0..60000; supply all four selectors together or omit all four.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5922,6 +5994,18 @@
         },
         "x-source": "apps/origin-trace-backend/src/app.rs",
         "parameters": [
+          {
+            "name": "wait_ms",
+            "in": "query",
+            "required": false,
+            "description": "Milliseconds to wait, 0..60000, for the analysis of the session as it is at the time of the call. It goes on when the wait runs out.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000,
+              "default": 20000
+            }
+          },
           {
             "name": "request_id",
             "in": "query",
@@ -6000,17 +6084,6 @@
               "minimum": 1,
               "maximum": 4294967295
             }
-          },
-          {
-            "name": "wait_ms",
-            "in": "query",
-            "required": false,
-            "description": "Longest wait in milliseconds, at most 60000. An analysis that takes longer answers 202 with how far it is, goes on, and is kept for the next request. Without it the request waits until the analysis is done.",
-            "schema": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 60000
-            }
           }
         ],
         "x-reb-mcp-page": {
@@ -6030,7 +6103,7 @@
                 "local-state-write",
                 "filesystem-write"
               ],
-              "when": "When the in-memory cache is absent or either artifact-manifest or event-store identity/signature changes, App::get calls vm::store_documents, publishes artifacts/analysis/vm-analysis-v1.json, vm-opcode-workspace-v2.json and vm-host-links-v1.json as one chain under the cooperative vm-analysis-v1.json.reb-workspace-lock-v1 writer lock, removing dependants before their source is replaced, and caches the result. Unix signatures include file identity and change time; non-Unix platforms recompute every request."
+              "when": "When no analysis of the current artifact manifest, event store and capture provenance is published, the analysis worker goes on from the records it read last (vm::analyze_again) and publishes artifacts/analysis/vm-analysis-v1.json, vm-opcode-workspace-v2.json and vm-host-links-v1.json as one chain under the cooperative vm-analysis-v1.json.reb-workspace-lock-v1 writer lock, removing dependants before their source is replaced. It does so even when every caller left. Non-Unix platforms analyze again for every request."
             }
           ],
           "uncertainties": [],
@@ -6056,8 +6129,8 @@
               "symbol": "App::vm_analysis_route"
             },
             {
-              "path": "apps/origin-trace-backend/src/app/vm_documents.rs",
-              "symbol": "App::vm_documents"
+              "path": "apps/origin-trace-backend/src/vm/service.rs",
+              "symbol": "Service::documents"
             }
           ]
         },
@@ -6070,7 +6143,7 @@
       "get": {
         "operationId": "get_vm_opcode_workspace",
         "summary": "get VM opcode workspace",
-        "description": "May calculate and write the local derived workspace on GET. A workspace failure does not hide the base VM analysis document. The analysis goes on when its reader leaves and is kept for the next one, so with wait_ms a read of a long session answers 202 with its progress and is repeated until it is done. A 304 check happens after loading analysis.",
+        "description": "May calculate and write the local derived workspace on GET. A workspace failure does not hide the base VM analysis document. One analysis runs for one state of the stores, whatever number of readers wait, and goes on when they leave. When it is not done within wait_ms, the last one published answers with store_changed, or a 202 says how far the first one is; the same request sent again waits on. A 304 check happens after loading analysis.",
         "tags": [
           "analysis"
         ],
@@ -6099,7 +6172,7 @@
             }
           },
           "202": {
-            "description": "The analysis is still running and goes on without this request. Only a request with wait_ms gets this answer.",
+            "description": "The wait ran out while the first analysis of the session runs. It goes on without this request.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6120,6 +6193,16 @@
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "wait_ms is not a number of milliseconds from 0 to 60000, analysis_digest is not a SHA-256 in hex, or one of them is given twice.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -6158,23 +6241,34 @@
         "x-source": "apps/origin-trace-backend/src/app.rs",
         "parameters": [
           {
-            "name": "If-None-Match",
-            "in": "header",
+            "name": "analysis_digest",
+            "in": "query",
             "required": false,
-            "description": "Exact server ETag from a previous response.",
+            "description": "document_digest of the get_vm_analysis answer this document is to be joined with. While that analysis is the published one it answers, whatever was stored since; otherwise the analysis of the session as it is now does, so compare the digest the answer names.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
             }
           },
           {
             "name": "wait_ms",
             "in": "query",
             "required": false,
-            "description": "Longest wait in milliseconds, at most 60000. An analysis that takes longer answers 202 with how far it is, goes on, and is kept for the next request. Without it the request waits until the analysis is done.",
+            "description": "Milliseconds to wait, 0..60000, for the analysis of the session as it is at the time of the call. It goes on when the wait runs out.",
             "schema": {
               "type": "integer",
               "minimum": 0,
-              "maximum": 60000
+              "maximum": 60000,
+              "default": 20000
+            }
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "required": false,
+            "description": "Exact server ETag from a previous response.",
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -6191,7 +6285,7 @@
                 "local-state-write",
                 "filesystem-write"
               ],
-              "when": "When the in-memory cache is absent or either artifact-manifest or event-store identity/signature changes, App::get calls vm::store_documents, publishes artifacts/analysis/vm-analysis-v1.json, vm-opcode-workspace-v2.json and vm-host-links-v1.json as one chain under the cooperative vm-analysis-v1.json.reb-workspace-lock-v1 writer lock, removing dependants before their source is replaced, and caches the result. Unix signatures include file identity and change time; non-Unix platforms recompute every request."
+              "when": "When no analysis of the current artifact manifest, event store and capture provenance is published, the analysis worker goes on from the records it read last (vm::analyze_again) and publishes artifacts/analysis/vm-analysis-v1.json, vm-opcode-workspace-v2.json and vm-host-links-v1.json as one chain under the cooperative vm-analysis-v1.json.reb-workspace-lock-v1 writer lock, removing dependants before their source is replaced. It does so even when every caller left. Non-Unix platforms analyze again for every request."
             }
           ],
           "uncertainties": [],
@@ -6206,7 +6300,7 @@
           "sources": [
             {
               "path": "apps/origin-trace-backend/src/vm.rs",
-              "symbol": "store_documents"
+              "symbol": "analyze_again"
             },
             {
               "path": "apps/origin-trace-backend/src/vm_opcode.rs",
@@ -6221,8 +6315,8 @@
               "symbol": "App::opcode_workspace_route"
             },
             {
-              "path": "apps/origin-trace-backend/src/app/vm_documents.rs",
-              "symbol": "App::vm_documents"
+              "path": "apps/origin-trace-backend/src/vm/service.rs",
+              "symbol": "Service::documents"
             }
           ]
         },
@@ -13926,7 +14020,7 @@
             }
           },
           "503": {
-            "description": "Helper or bounded admission unavailable.",
+            "description": "Helper or bounded admission unavailable, or the opcode workspace the experiment binds to is still being analyzed after 20 seconds; nothing was run.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14279,7 +14373,7 @@
       "get": {
         "operationId": "get_vm_host_links",
         "summary": "Read host-event links to retained guest dispatch positions",
-        "description": "May calculate and write the local derived workspace on GET. A workspace failure does not hide the base VM analysis document. The analysis goes on when its reader leaves and is kept for the next one, so with wait_ms a read of a long session answers 202 with its progress and is repeated until it is done. A 304 check happens after loading analysis. state=unknown, reason=dispatch-samples-unavailable, and guest_position null means no dispatch samples were retained. That is static-only correlation for the shared session, navigation, and frame, not an empty workspace and not a guest program counter. Rows list host events whose direct parent is a VM record; frame_host_records and attributed_host_records count the rest, and events_filter lists them through get_events.",
+        "description": "May calculate and write the local derived workspace on GET. A workspace failure does not hide the base VM analysis document. One analysis runs for one state of the stores, whatever number of readers wait, and goes on when they leave. When it is not done within wait_ms, the last one published answers with store_changed, or a 202 says how far the first one is; the same request sent again waits on. A 304 check happens after loading analysis. state=unknown, reason=dispatch-samples-unavailable, and guest_position null means no dispatch samples were retained. That is static-only correlation for the shared session, navigation, and frame, not an empty workspace and not a guest program counter. Rows list host events whose direct parent is a VM record; frame_host_records and attributed_host_records count the rest, and events_filter lists them through get_events.",
         "tags": [
           "analysis"
         ],
@@ -14308,7 +14402,7 @@
             }
           },
           "202": {
-            "description": "The analysis is still running and goes on without this request. Only a request with wait_ms gets this answer.",
+            "description": "The wait ran out while the first analysis of the session runs. It goes on without this request.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14329,6 +14423,16 @@
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "wait_ms is not a number of milliseconds from 0 to 60000, analysis_digest is not a SHA-256 in hex, or one of them is given twice.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -14364,22 +14468,33 @@
             }
           }
         },
+        "x-reb-wait-parameter": "wait_ms",
+        "x-reb-mcp-defaults": {"wait_ms": 10000},
         "x-source": "apps/origin-trace-backend/src/app.rs",
         "parameters": [
+          {
+            "name": "analysis_digest",
+            "in": "query",
+            "required": false,
+            "description": "document_digest of the get_vm_analysis answer this document is to be joined with. While that analysis is the published one it answers, whatever was stored since; otherwise the analysis of the session as it is now does, so compare the digest the answer names.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          },
           {
             "name": "wait_ms",
             "in": "query",
             "required": false,
-            "description": "Longest wait in milliseconds, at most 60000. An analysis that takes longer answers 202 with how far it is, goes on, and is kept for the next request. Without it the request waits until the analysis is done.",
+            "description": "Milliseconds to wait, 0..60000, for the analysis of the session as it is at the time of the call. It goes on when the wait runs out.",
             "schema": {
               "type": "integer",
               "minimum": 0,
-              "maximum": 60000
+              "maximum": 60000,
+              "default": 20000
             }
           }
         ],
-        "x-reb-wait-parameter": "wait_ms",
-        "x-reb-mcp-defaults": {"wait_ms": 10000},
         "x-reb-execution": {
           "kind": "operation",
           "effects": [
@@ -14391,7 +14506,7 @@
                 "local-state-write",
                 "filesystem-write"
               ],
-              "when": "When the in-memory cache is absent or either artifact-manifest or event-store identity/signature changes, App::get calls vm::store_documents, publishes artifacts/analysis/vm-analysis-v1.json, vm-opcode-workspace-v2.json and vm-host-links-v1.json as one chain under the cooperative vm-analysis-v1.json.reb-workspace-lock-v1 writer lock, removing dependants before their source is replaced, and caches the result. Unix signatures include file identity and change time; non-Unix platforms recompute every request."
+              "when": "When no analysis of the current artifact manifest, event store and capture provenance is published, the analysis worker goes on from the records it read last (vm::analyze_again) and publishes artifacts/analysis/vm-analysis-v1.json, vm-opcode-workspace-v2.json and vm-host-links-v1.json as one chain under the cooperative vm-analysis-v1.json.reb-workspace-lock-v1 writer lock, removing dependants before their source is replaced. It does so even when every caller left. Non-Unix platforms analyze again for every request."
             }
           ],
           "uncertainties": [],
@@ -14406,7 +14521,7 @@
           "sources": [
             {
               "path": "apps/origin-trace-backend/src/vm.rs",
-              "symbol": "store_documents"
+              "symbol": "analyze_again"
             },
             {
               "path": "apps/origin-trace-backend/src/vm_host_links.rs",
@@ -14421,8 +14536,8 @@
               "symbol": "App::host_links_route"
             },
             {
-              "path": "apps/origin-trace-backend/src/app/vm_documents.rs",
-              "symbol": "App::vm_documents"
+              "path": "apps/origin-trace-backend/src/vm/service.rs",
+              "symbol": "Service::documents"
             }
           ]
         },
@@ -19014,7 +19129,12 @@
           },
           "store_changed": {
             "const": true,
-            "description": "Present when the event store, artifact manifest or capture mode changed after this analysis read them. Only a request with wait_ms is given such an answer; send it again to start one of the stores as they are. Outside the stored document digest."
+            "description": "Present when the event store, artifact manifest or capture mode changed after this analysis read them, and the analysis of the stores as they are now outlasted wait_ms. That one goes on: send the request again for it. Outside the stored document digest."
+          },
+          "analyzed_up_to_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "With store_changed: this analysis holds every record stored before this Unix time in milliseconds."
           }
         },
         "$defs": {
@@ -23871,7 +23991,12 @@
           },
           "store_changed": {
             "const": true,
-            "description": "Present when the event store, artifact manifest or capture mode changed after this analysis read them. Only a request with wait_ms is given such an answer; send it again to start one of the stores as they are. Outside the stored document digest."
+            "description": "Present when the event store, artifact manifest or capture mode changed after this analysis read them, and the analysis of the stores as they are now outlasted wait_ms. That one goes on: send the request again for it. Outside the stored document digest."
+          },
+          "analyzed_up_to_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "With store_changed: this analysis holds every record stored before this Unix time in milliseconds."
           }
         },
         "$defs": {
@@ -25649,14 +25774,18 @@
           },
           "api_calls": {
             "type": "object",
-            "description": "The API calls this backend is answering, other than health itself. A call counts as answered once its response starts, so a body that is still streaming is not listed, though it can hold a reader slot.",
+            "description": "The API calls this backend is answering, other than health itself. A call counts as answered once its response starts. A body that is still being sent never holds a reader slot; while it holds one of the export places it is counted in streaming.",
             "additionalProperties": false,
             "required": [
               "reader_slots",
               "free_reader_slots",
               "answered",
               "unanswered",
-              "oldest_unanswered"
+              "oldest_unanswered",
+              "export_places",
+              "free_export_places",
+              "streaming",
+              "oldest_streaming"
             ],
             "properties": {
               "reader_slots": {
@@ -25699,6 +25828,51 @@
                       "waiting_ms": {
                         "type": "integer",
                         "minimum": 0
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "export_places": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "How many request exports and backend maps run at once. A call past them answers 429."
+              },
+              "free_export_places": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "streaming": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Exports whose body is being sent and that hold an export place. One whose client takes nothing for two seconds gives its place up and is not counted until it goes on."
+              },
+              "oldest_streaming": {
+                "description": "The one of them that started first, or null.",
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "method",
+                      "path",
+                      "open_ms"
+                    ],
+                    "properties": {
+                      "method": {
+                        "type": "string"
+                      },
+                      "path": {
+                        "type": "string",
+                        "description": "The route, without its query."
+                      },
+                      "open_ms": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Time since its answer started."
                       }
                     }
                   },
@@ -31448,7 +31622,7 @@
               "not_complete",
               "pending"
             ],
-            "description": "inputs_complete: nothing failed, and at least one stream is light, so the outside inputs are all held and the steps are not recorded. complete is false then: a replay with full recording on is the way to get the steps."
+            "description": "inputs_complete: nothing failed, and at least one stream is light, so the outside inputs are all held and the steps are not recorded. complete is false then: a replay (tools/replay-recording.py) is the way to get the steps."
           },
           "complete": {
             "type": "boolean"
@@ -31559,6 +31733,62 @@
           }
         }
       },
+      "RecordingReplay": {
+        "type": "object",
+        "description": "A replay of a recording (tools/replay-recording.py). In an answer it says that what was read was written by the replay and not captured from the page.",
+        "additionalProperties": false,
+        "required": [
+          "number",
+          "derived",
+          "verdict",
+          "recorded_stream",
+          "agreed_to_word"
+        ],
+        "properties": {
+          "number": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "derived": {
+            "const": true
+          },
+          "verdict": {
+            "description": "matched; matched_incomplete, a match with a recording that is not whole; left, where the replay took another way than the recording; refused, where it could not go on; failed and unfinished, which are listed and never read.",
+            "enum": [
+              "matched",
+              "matched_incomplete",
+              "left",
+              "refused",
+              "failed",
+              "unfinished"
+            ]
+          },
+          "recorded_stream": {
+            "description": "The stream of the recording that was played.",
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "agreed_to_word": {
+            "description": "The word of that stream up to which the replay agreed with it. What a replay that left or was refused ran after it is its own.",
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "RecordingStreams": {
         "type": "object",
         "additionalProperties": false,
@@ -31568,6 +31798,16 @@
           "streams"
         ],
         "properties": {
+          "replay": {
+            "$ref": "#/components/schemas/RecordingReplay"
+          },
+          "replays": {
+            "type": "array",
+            "description": "Every replay of the recording that the session folder holds, oldest first. Absent in the answer about a replay.",
+            "items": {
+              "$ref": "#/components/schemas/RecordingReplay"
+            }
+          },
           "schema": {
             "const": "recording-streams-v1"
           },
@@ -31724,6 +31964,9 @@
           "index"
         ],
         "properties": {
+          "replay": {
+            "$ref": "#/components/schemas/RecordingReplay"
+          },
           "schema": {
             "const": "recording-functions-v1"
           },
@@ -31795,6 +32038,9 @@
           "index"
         ],
         "properties": {
+          "replay": {
+            "$ref": "#/components/schemas/RecordingReplay"
+          },
           "schema": {
             "const": "recording-function-summary-v1"
           },
@@ -31970,6 +32216,9 @@
           "index"
         ],
         "properties": {
+          "replay": {
+            "$ref": "#/components/schemas/RecordingReplay"
+          },
           "schema": {
             "const": "recording-steps-v1"
           },
@@ -32168,6 +32417,9 @@
           "index"
         ],
         "properties": {
+          "replay": {
+            "$ref": "#/components/schemas/RecordingReplay"
+          },
           "schema": {
             "const": "recording-site-v1"
           },
@@ -32275,6 +32527,9 @@
           "index"
         ],
         "properties": {
+          "replay": {
+            "$ref": "#/components/schemas/RecordingReplay"
+          },
           "schema": {
             "const": "recording-dispatchers-v1"
           },
@@ -32512,6 +32767,9 @@
           "budget_exhausted"
         ],
         "properties": {
+          "replay": {
+            "$ref": "#/components/schemas/RecordingReplay"
+          },
           "schema": {
             "const": "recording-dispatch-sequence-v1"
           },
@@ -32808,6 +33066,9 @@
           "index"
         ],
         "properties": {
+          "replay": {
+            "$ref": "#/components/schemas/RecordingReplay"
+          },
           "incomplete": {
             "x-reb-content": false,
             "type": "string",
@@ -44630,10 +44891,13 @@
           "native_capture_unavailable",
           "debugger_unavailable",
           "artifact_integrity",
+          "evidence_unavailable",
+          "index_unavailable",
+          "storage_failed",
           "confirmation_required",
           "dialog_open"
         ],
-        "description": "Stable bounded application reason. artifact_integrity means retained bytes no longer match the size or SHA-256 in their manifest record, so reading them again cannot help. confirmation_required means the stored state behind the request, such as a sensitive selected artifact, needs the confirmation that details.confirmation names; nothing was read or run, and a retry needs the researcher's confirmation, never a default. dialog_open means a dialog of the page is open, so nothing was sent; answer it with browser_action answer_dialog. invalid_request/state_conflict/protocol_error are coarse classifications; precise reasons are only supplied by migrated source paths. application_failed does not imply rollback or no side effects. A command-exchange timeout or lost/malformed reply uses command_outcome_unknown, not a confirmed-no-op claim. This can include interrupted queued or partial writes and does not prove a send completed."
+        "description": "Stable bounded application reason. artifact_integrity means retained bytes no longer match the size or SHA-256 in their manifest record, so reading them again cannot help. evidence_unavailable means a file of the session is missing, cannot be read or is not the plain file a capture stores; the error names it, and the same request is answered once the file or its permissions are restored. index_unavailable means an index made from the stores is behind them or could not be used; the evidence is whole, so ask again. storage_failed means a file the application keeps for itself, such as a saved document, an analysis or an answer in the temporary folder, could not be read, written or removed; the error says which and what to do, usually to free disk space or give write access, then repeat the call. confirmation_required means the stored state behind the request, such as a sensitive selected artifact, needs the confirmation that details.confirmation names; nothing was read or run, and a retry needs the researcher's confirmation, never a default. dialog_open means a dialog of the page is open, so nothing was sent; answer it with browser_action answer_dialog. invalid_request/state_conflict/protocol_error are coarse classifications; precise reasons are only supplied by migrated source paths. application_failed does not imply rollback or no side effects. A command-exchange timeout or lost/malformed reply uses command_outcome_unknown, not a confirmed-no-op claim. This can include interrupted queued or partial writes and does not prove a send completed."
       },
       "ErrorDetails": {
         "type": "object",
@@ -51552,7 +51816,12 @@
           },
           "store_changed": {
             "const": true,
-            "description": "Present when the event store, artifact manifest or capture mode changed after this analysis read them. Only a request with wait_ms is given such an answer; send it again to start one of the stores as they are. Outside the stored document digest."
+            "description": "Present when the event store, artifact manifest or capture mode changed after this analysis read them, and the analysis of the stores as they are now outlasted wait_ms. That one goes on: send the request again for it. Outside the stored document digest."
+          },
+          "analyzed_up_to_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "With store_changed: this analysis holds every record stored before this Unix time in milliseconds."
           }
         },
         "$defs": {
@@ -58766,14 +59035,13 @@
             "properties": {
               "phase": {
                 "enum": [
-                  "store_digest",
                   "artifact_manifest",
                   "events",
                   "conflicting_events",
                   "artifacts",
                   "documents"
                 ],
-                "description": "The part that runs now. store_digest reads a store of over 16 MiB to know whether it changed. conflicting_events is a second read of the event store, only when records of one identity disagree."
+                "description": "The part that runs now. conflicting_events is a second read of the event store, only when records of one identity disagree."
               },
               "phases": {
                 "type": "array",

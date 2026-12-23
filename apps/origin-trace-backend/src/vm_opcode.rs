@@ -3,10 +3,11 @@
 //! linked snapshots, each cited to exact evidence. Children own one stage
 //! each; this module keeps the shared event decoders and assembles the
 //! versioned document.
-use crate::{error::Result, evidence, vm};
+use crate::{error::Result, vm};
 use serde_json::{Value, json};
 
 mod evidence_class;
+mod facts;
 mod gate;
 #[path = "vm_opcode_native_guest.rs"]
 mod native_guest;
@@ -25,9 +26,11 @@ mod static_handlers;
 mod wasm;
 mod workspace;
 
-pub(crate) use samples::dispatch_budget_loss;
-pub(crate) use snapshots::{is_snapshot_candidate, validate_snapshot_artifact};
-pub(crate) use workspace::{Analysis, Losses, has_workspace, workspace};
+pub(crate) use facts::{Again, Facts};
+#[cfg(test)]
+pub(crate) use native_wasm::tests as wasm_dispatch;
+pub(crate) use snapshots::{SnapshotArtifacts, is_snapshot_candidate, validate_snapshot_artifact};
+pub(crate) use workspace::{Evidence, Recovered, has_workspace, recover, workspace};
 
 /// Puts `wasm_observation` beside the raw payload of a native Wasm dispatch or
 /// call_indirect event, and `wasm_overflow` beside an overflow identity. Other
@@ -58,35 +61,12 @@ pub(crate) fn annotate_wasm_observations(events: &mut [Value]) {
 const PRODUCER_VERSION: &str = "2.25.0";
 const MAX_SAMPLES: usize = 4096;
 
-fn event_identity(event: &Value) -> Option<(String, u32, String)> {
-    if !["session_id", "sequence_number"]
-        .iter()
-        .all(|key| evidence::canonical(&event[*key], 64, true))
-    {
-        return None;
-    }
-    let process = event["process_id"].as_u64()?;
-    if process == 0 || process > u64::from(u32::MAX) {
-        return None;
-    }
-    Some((
-        event["session_id"].as_str()?.into(),
-        process as u32,
-        event["sequence_number"].as_str()?.into(),
-    ))
-}
-
-fn event_reference(event: &Value) -> Value {
-    json!({"session_id":event["session_id"], "process_id":event["process_id"],
-           "sequence_number":event["sequence_number"]})
-}
-
 /// The 128-byte payload of a VM record whose payload version is listed.
 fn event_payload_versions(event: &Value, kind: &str, versions: &[u8]) -> Option<Vec<u8>> {
     if event["category"] != "vm"
         || event["type"] != kind
         || !matches!(event["protocol_version"].as_u64(), Some(2 | 3))
-        || (event_identity(event).is_none()
+        || (vm::identity::identity(event).is_none_or(|(_, process, _)| process == 0)
             && crate::vm_dispatch_input::report_reference(event).is_none())
         || event
             .get("payload_truncated")
@@ -150,6 +130,7 @@ pub(crate) fn document(analysis: &Value, workspaces: Vec<Value>) -> Result<Value
         .iter()
         .map(|workspace| workspace["unknowns"].as_array().map_or(0, Vec::len))
         .sum::<usize>();
+    let workspace_count = workspaces.len();
     let mut document = json!({
         "contract_version": 2,
         "document_kind": "vm-opcode-workspace",
@@ -160,9 +141,8 @@ pub(crate) fn document(analysis: &Value, workspaces: Vec<Value>) -> Result<Value
         "inputs": {"artifact_manifest_digest":analysis["inputs"]["artifact_manifest_digest"],
             "event_store_digest":analysis["inputs"]["event_store_digest"],
             "capture_provenance_digest":analysis["inputs"]["capture_provenance_digest"]},
-        "workspaces": workspaces,
         "summary": {
-            "workspace_count": workspaces.len(),
+            "workspace_count": workspace_count,
             "handler_count": handler_count,
             "snapshot_count": snapshot_count,
             "sample_count": sample_count,
@@ -170,6 +150,7 @@ pub(crate) fn document(analysis: &Value, workspaces: Vec<Value>) -> Result<Value
             "empty_reason": empty_reason,
         },
     });
+    document["workspaces"] = Value::Array(workspaces);
     document["document_digest"] = json!(vm::digest(&document)?);
     Ok(document)
 }

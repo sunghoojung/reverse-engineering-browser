@@ -1,6 +1,7 @@
 //! Observed claims from JavaScript dispatch samples and native JavaScript
 //! dispatch rows, and native JavaScript nesting.
 use super::*;
+use crate::vm_opcode::{facts::over, native_js};
 
 /// One native `vm_dispatch_sample` naming interpreter artifact `artifact`.
 fn dispatch_sample(seq: u64, artifact: u64, opcode: u32, handler: u32) -> Value {
@@ -482,7 +483,12 @@ fn native_javascript_nesting_refuses_unknown_parents_threads_and_reentry() {
                 1,
             );
             let artifact = json!({"kind":"javascript","session_id":"41","frame_id":"43"});
-            super::super::super::native_js::collect(&artifact, threaded.as_bytes(), &[event]).rows
+            over(&[event], |facts, again| {
+                let text = threaded.as_bytes();
+                native_js::collect(&artifact, text, &facts.javascript, again)
+                    .unwrap()
+                    .rows
+            })
         })
         .concat();
     assert_eq!(rows.len(), 2);
@@ -498,7 +504,7 @@ fn native_javascript_nesting_refuses_unknown_parents_threads_and_reentry() {
         javascript: &rows,
         indirect: &[],
         tables: None,
-        events: &[],
+        facts: &Default::default(),
     });
     assert!(derived.nested.is_empty());
     assert!(

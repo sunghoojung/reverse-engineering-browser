@@ -254,19 +254,8 @@ fn downstream_budget_exhaustion_withholds_claims_and_is_counted() {
     ] {
         let (mut result, roles) = vm::analyze_with_meter(&artifact, source, &[], &meter);
         let root = tempfile::tempdir().unwrap();
-        let mut workspace = workspace(
-            root.path(),
-            &artifact,
-            source,
-            Analysis {
-                result: &result,
-                roles: roles.as_ref(),
-            },
-            &[],
-            &[],
-            Losses::default(),
-        )
-        .unwrap();
+        let mut workspace =
+            static_workspace(root.path(), &artifact, source, &result, roles.as_ref(), &[]).unwrap();
         vm::finish_classification(&mut result, Some(&mut workspace), &meter);
         assert_eq!(workspace["handlers"], json!([]));
         assert!(

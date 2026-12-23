@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>a promise nobody handles</title>
+<script>
+// Before answer.js, whose own listener would send an error.
+let reasons = 0;
+addEventListener("unhandledrejection", (event) => {
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  reasons += event.reason.code;
+});
+</script>
+<script src="answer.js"></script>
+<script>
+Promise.reject({ code: 7 });
+const late = Promise.reject({ code: 11 });
+setTimeout(() => late.catch(() => {}), 20);
+(async () => { throw { code: 13 }; })();
+setTimeout(() => answer(step(seed, reasons), step(seed, Date.now() % 1000)), 60);
+</script>

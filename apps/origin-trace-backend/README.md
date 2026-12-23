@@ -36,6 +36,22 @@ decoding, saved collections and evidence export remain local workflows.
 Only `reb-api mcp` exposes the existing versioned HTTP contract; effectful tools
 remain opt-in, not authorization to inspect an unowned target.
 
+## VM analysis
+
+[`src/vm/service.rs`](src/vm/service.rs) runs the analysis on one worker thread,
+one run for one state of the stores, outside the readers other requests share.
+Callers join a run, and it is published for the next call when they left. A run
+([`src/vm_store.rs`](src/vm_store.rs)) streams the event store, folds each record
+into what the documents need of it (`Facts`, `Runtime`, the request links) and
+lets it go, so memory follows the distinct sites, functions, opcodes, requests
+and sampled guest dispatches and not the length of the session. The next run
+goes on from where the last one stopped and must answer as one that reads the
+store from its start; `src/vm/continuation_tests.rs` holds it to that after
+every line and inside each. A line that is no record, or too long to be one,
+is skipped, counted and named by its line in `input_coverage.omissions`. The
+waits and the answer before a run ends are in
+[`protocol/http-api.md`](../../protocol/http-api.md#vm-analysis-runs).
+
 ## Locks and reader slots
 
 Reads of the stores and artifacts run on blocking threads, four at a time: each
@@ -57,6 +73,11 @@ the backend for good.
   and fails when one gets no answer.
 - `src/app/api_calls.rs` lists the unanswered calls for `/api/health`, which
   takes no slot and no lock that is held during a read.
+- A client can stop reading an answer and stay connected, so no answer holds
+  what others wait for while its body is sent. `src/app/streamed.rs` has the two
+  ways to send one too large for memory: `Spool` writes it to a temporary file
+  under the slot and sends it after, and `placed` writes it while the client
+  reads and gives its export place up when the client stops.
 
 ## Graph layout
 

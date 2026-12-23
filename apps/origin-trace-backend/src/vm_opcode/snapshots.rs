@@ -5,13 +5,60 @@
 use crate::{
     error::{Error, Result},
     evidence,
+    vm::identity::id,
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::Path,
+};
 
 /// The inline window of each runtime snapshot. The snapshot artifact itself
 /// is stored whole and Sources reads all of it.
 const SNAPSHOT_PREVIEW_BYTES: usize = 4096;
+
+/// The manifest's snapshot and adapter artifacts, found by their own ID and by
+/// the artifact they name as parent.
+#[derive(Default)]
+pub(crate) struct SnapshotArtifacts {
+    artifacts: Vec<Value>,
+    /// None where two artifacts share the ID.
+    by_id: HashMap<u64, Option<usize>>,
+    by_parent: HashMap<u64, Vec<usize>>,
+}
+
+impl SnapshotArtifacts {
+    pub(crate) fn new(artifacts: Vec<Value>) -> Self {
+        let mut index = Self::default();
+        for (at, artifact) in artifacts.iter().enumerate() {
+            if let Some(id) = id(&artifact["artifact_id"]) {
+                index
+                    .by_id
+                    .entry(id)
+                    .and_modify(|known| *known = None)
+                    .or_insert(Some(at));
+            }
+            if let Some(parent) = id(&artifact["parent_artifact_id"]) {
+                index.by_parent.entry(parent).or_default().push(at);
+            }
+        }
+        index.artifacts = artifacts;
+        index
+    }
+
+    /// The artifact with this ID, when only one has it.
+    pub(super) fn only(&self, id: u64) -> Option<&Value> {
+        (*self.by_id.get(&id)?).map(|at| &self.artifacts[at])
+    }
+
+    fn children(&self, parent: u64) -> impl Iterator<Item = &Value> {
+        self.by_parent
+            .get(&parent)
+            .into_iter()
+            .flatten()
+            .map(|at| &self.artifacts[*at])
+    }
+}
 
 pub(crate) fn is_snapshot_candidate(value: &Value) -> bool {
     value["kind"] == "bytecode_buffer" || value["capture_origin"] == "runtime_typed_array"
@@ -61,10 +108,11 @@ pub(crate) fn validate_snapshot_artifact(value: &Value) -> Result<()> {
 pub(super) fn snapshots(
     root: &Path,
     interpreter: &Value,
-    artifacts: &[Value],
+    artifacts: &SnapshotArtifacts,
 ) -> (Vec<Value>, Vec<Value>) {
-    let linked = artifacts
-        .iter()
+    let linked = id(&interpreter["artifact_id"])
+        .into_iter()
+        .flat_map(|parent| artifacts.children(parent))
         .filter(|artifact| {
             // `preview_hex` returns these bytes, and a manifest link alone must
             // not turn a body or header block into an interpreter snapshot.

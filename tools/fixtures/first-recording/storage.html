@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>storage and cookies</title>
+<script src="answer.js"></script>
+<script>
+(async () => {
+  let fixed = seed;
+  localStorage.setItem("count", String(Number(localStorage.getItem("count") || 0) + 1));
+  localStorage.last = String(seed);
+  fixed = step(fixed, localStorage.last.length + localStorage.length + localStorage.getItem("count").length);
+  fixed = step(fixed, Object.keys(localStorage).join().length + (localStorage.nothing === undefined ? 1 : 2));
+  sessionStorage.setItem("a", "b".repeat(100));
+  fixed = step(fixed, sessionStorage.getItem("a").length);
+  document.cookie = "name=value" + seed + "; SameSite=Lax";
+  fixed = step(fixed, document.cookie.length);
+  const database = await new Promise((resolve, reject) => {
+    const request = indexedDB.open("words", 1);
+    request.onupgradeneeded = () => request.result.createObjectStore("all", { keyPath: "id" });
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  const change = database.transaction("all", "readwrite");
+  for (let id = 0; id < 5; id += 1) change.objectStore("all").put({ id, text: "word " + id * seed });
+  await new Promise((resolve) => { change.oncomplete = resolve; });
+  const rows = await new Promise((resolve) => {
+    const request = database.transaction("all").objectStore("all").getAll();
+    request.onsuccess = () => resolve(request.result);
+  });
+  for (const row of rows) fixed = step(fixed, row.id + row.text.length);
+  answer(fixed, step(fixed, Date.now() % 1000));
+})();
+</script>

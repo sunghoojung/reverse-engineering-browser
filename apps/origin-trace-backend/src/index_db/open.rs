@@ -4,7 +4,7 @@
 //! private temporary folder, and to memory when that cannot hold it either, as
 //! on a machine whose only disk is full.
 use super::{CACHE_KIB, META, drop_tables, health, health::Cause, new_epoch, remove, sidecar_path};
-use crate::error::{Error, Result};
+use crate::error::{Code, Error, Result};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::{
     io::{ErrorKind, Write},
@@ -107,7 +107,7 @@ pub(super) fn elsewhere(
         .execute_batch("PRAGMA temp_store=MEMORY")
         .map_err(health::error)?;
     prepare(&connection, &source.display().to_string(), format, schema)
-        .map_err(|refused| Error::new(500, refused.message))?;
+        .map_err(|refused| Error::new(500, refused.message).with_code(Code::IndexUnavailable))?;
     Ok(Opened {
         connection,
         reopened: false,

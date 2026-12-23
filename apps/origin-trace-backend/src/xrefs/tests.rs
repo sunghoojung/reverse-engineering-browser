@@ -471,6 +471,10 @@ fn a_page_its_deadline_cut_short_says_so() {
     assert_eq!(cut["pages"]["out"]["next_offset"], 1);
     // The next answer is not marked by the one that ran out of time.
     assert_eq!(read(Instant::now() + SCAN_DEADLINE), whole);
+    // Nor is it held to the totals of a first page that did.
+    cursors.clear();
+    assert_ne!(read(Instant::now())["counts"], whole["counts"]);
+    assert_eq!(read(Instant::now() + SCAN_DEADLINE), whole);
 }
 
 #[test]

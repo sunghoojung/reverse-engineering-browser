@@ -10,17 +10,14 @@ use std::{path::Path, process::Command};
 /// index the test writes, and notes each request in `index-requests`.
 #[cfg(unix)]
 fn invocation_site_worker(directory: &Path) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let worker = directory.join("invocation-site-worker");
-    std::fs::write(
+    crate::support::program(
         &worker,
-        format!(
-            "#!/bin/sh\nrequest=$(/bin/cat)\ncase \"$request\" in *'\"operation\":\"invocation_site_index\"'*) ;; *) exit 2;; esac\nprintf x >> '{0}/index-requests'\nexec /bin/cat '{0}/index.json'\n",
+        &format!(
+            "request=$(/bin/cat)\ncase \"$request\" in *'\"operation\":\"invocation_site_index\"'*) ;; *) exit 2;; esac\nprintf x >> '{0}/index-requests'\nexec /bin/cat '{0}/index.json'\n",
             directory.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o700)).unwrap();
+    );
     worker
 }
 

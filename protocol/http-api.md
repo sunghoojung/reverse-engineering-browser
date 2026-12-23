@@ -273,9 +273,9 @@ to an answer that has changed. A call with effects is never repeated, so its cut
 result has no parts. An `incomplete` sentence of the answer stays whole beside
 `document`.
 
-A VM analysis of a long session takes longer than one call may. Its three reads
-pass `wait_ms` and answer `status: running` with `progress` until it is done: see
-[VM analysis of a long session](#vm-analysis-of-a-long-session).
+A VM analysis of a long session takes longer than one call may. When its
+`wait_ms` runs out, each of its three reads says so in the answer: see
+[VM analysis runs](#vm-analysis-runs).
 
 ### Tool schemas and arguments
 
@@ -326,11 +326,12 @@ fields, for example `connect_live(binding_id, confirm_live=true, target_id)`. A
 field fixed to `true` is a confirmation the researcher gives, not a default.
 
 An operation with `x-reb-wait-parameter` waits on the server for up to that
-many milliseconds. The client adds that wait to its own `--timeout`, so the
-timeout still bounds transport time. When that timeout ends a call, the error of
-the tool and of `reb-api call` says so, with how long the client waited, that
-the backend may still be working on the call, and that `--timeout` changes it.
-Nothing else is reported as the client's timeout. An operation with `x-reb-filter-echo`
+many milliseconds, its schema `default` when a call does not say. The client
+adds that wait to its own `--timeout`, so the timeout still bounds transport
+time. When that timeout ends a call, the error of the tool and of `reb-api call`
+says so, with how long the client waited, that the backend may still be working
+on the call, and that `--timeout` changes it. Nothing else is reported as the
+client's timeout. An operation with `x-reb-filter-echo`
 returns that key whenever it applied a filter. If a filtered call comes back
 without it, the backend predates filtered reads and returned unfiltered
 records; the tool reports an error and discards that result rather than let an
@@ -356,8 +357,11 @@ the stores and artifacts that run at once. Between two reads of health a busy
 backend answers more calls and a stuck one does not. Health takes no reader slot
 and waits for no read, so it answers while everything else waits. A call that
 waits on purpose, such as `wait_for_events`, is named only once it is past the
-wait it asked for, and an answer that streams its body counts as answered when
-the stream starts, though it can hold a slot until it ends.
+wait it asked for. An answer counts as answered when its body starts to be sent.
+No body holds a reader slot while it is sent, however slowly its client reads.
+A request export holds one of the `export_places` instead: `streaming` counts
+those that do, `oldest_streaming` names the first (`method`, `path`, `open_ms`),
+and with no `free_export_places` the next export or backend map answers 429.
 
 The last call stops capture. A server without configured live services still
 exposes stored-evidence operations and returns explicit unavailable state or 409
@@ -366,7 +370,8 @@ for live controls. Every retired `/api/debugger` route returns 410
 
 A retained artifact whose bytes no longer match the size or SHA-256 in its
 manifest record answers 500 with `artifact_integrity`. Reading it again cannot
-help, unlike any other 500.
+help. The other codes of a 500 that a caller can act on are listed under
+[error reasons](#error-reasons-and-uncertain-outcomes).
 
 A request whose target needs a confirmation that only stored state shows, such
 as an analyst run over a sensitive artifact, answers 400 with
@@ -796,7 +801,7 @@ agent session.
 | `shields_lists` | `REB_BRAVE_COMPONENTS` | Shields' filter lists, from the folder of this name under `~/.config/origin-trace/shields-lists`. A name of 1 to 64 letters, digits, `.`, `_` or `-` that starts with a letter or digit, never a path, so that a start can only use lists the researcher put there; the folder must not be a link. The launcher refuses one without the catalog, the default list, or a catalog that enables it. Not with `localhost_only`. With lists, blocked scripts do not run and Brave runs scripts of its own in pages ([filter lists](../docs/development/brave-filter-lists.md)). |
 | `native_debugger` | `REB_NATIVE_DEBUGGER=1` | The pausing debugger experiment: Brave gets `--reb-native-debugger` with a socket in a fresh 0700 directory and the backend `--native-debugger-socket`. Arms nothing: a document can stop only after a confirmed `select_document`, and `native_debugger_action` still needs `--allow-effects`. Pausing changes the page's timing and the page can detect it. Never for passive observation ([SAFETY.md](../SAFETY.md)). |
 | `complete_recording` | `REB_COMPLETE_RECORDING=1` | The complete recording experiment: Brave gets `--reb-complete-recording`, and the session keeps request content, request stacks and every step, and lets a page wait for room instead of dropping a record. It takes no Wasm dispatch samples, because its stream holds every branch (`wasm_sampling` is then `null`); `wasm_dispatch`, `wasm_call_indirect` or `wasm_every_record` set `true` samples as well, keeping every record. It sets `request_content` and `request_stacks`, so asking for it beside one of them `false`, beside sampling with `wasm_every_record` `false`, beside a Wasm count, filter or module allowlist, or beside a `category_mask` other than 4095, is refused with the contradicting name. It needs the consent (`confirm_sensitive_capture`), and a Brave without the recorder (it does not define `--reb-recorder-socket`) refuses the start with a message saying a newer build is needed. The page runs much slower, a script can notice that, and a busy page can fill the disk. Only for a target the researcher owns or is authorized to test, never for passive observation of public pages ([SAFETY.md](../SAFETY.md)). Off unless named; an inherited `REB_COMPLETE_RECORDING` never reaches an agent session. |
-| `light_recording` | `REB_LIGHT_RECORDING=1` | The light recording experiment: the recorder of `complete_recording` stores only what came into the page from outside (V8 flag `--reb-recording-inputs`), so the compilers stay on and no step is written. The recording says which inputs the page got, not what it ran; a later replay is the way to steps, and no replay tool ships yet. It keeps request content, so asking for it beside `request_content: false`, beside `complete_recording`, beside either Wasm sampling switch `true` (sampling keeps Wasm out of the optimizing compiler) or beside a `category_mask` other than 4095 is refused with the contradicting name; left unset, both Wasm sampling switches are off. The same consent, browser requirement, owned-target rule and inheritance rule as `complete_recording` apply, and a Brave whose V8 lacks the flag refuses the start. |
+| `light_recording` | `REB_LIGHT_RECORDING=1` | The light recording experiment: the recorder of `complete_recording` stores only what came into the page from outside (V8 flag `--reb-recording-inputs`), so the compilers stay on and no step is written. The recording says which inputs the page got, not what it ran; [a later replay](../docs/product/replay-tool-v1.md#a-light-recording) is the way to steps. It keeps request content, so asking for it beside `request_content: false`, beside `complete_recording`, beside either Wasm sampling switch `true` (sampling keeps Wasm out of the optimizing compiler) or beside a `category_mask` other than 4095 is refused with the contradicting name; left unset, both Wasm sampling switches are off. The same consent, browser requirement, owned-target rule and inheritance rule as `complete_recording` apply, and a Brave whose V8 lacks the flag refuses the start. |
 | `js_invocation_sites` | `REB_NATIVE_JS_INVOCATION_SITES` | Absolute path of a `native-js-invocation-sites-v1` file. Checked, then armed from a private copy under the agent session directory. Needs category bit 512. |
 | `js_invocation_saved_sites` | `REB_NATIVE_JS_INVOCATION_SITES` | Arms the agent sessions' own saved set, `~/.config/origin-trace/agent-sessions/js-invocation-sites-v1.json`, which `js_invocation_site_action` edits in an agent session, and follows it while the session runs: an empty set starts with nothing armed. Never the app's set. Not with `js_invocation_sites`. |
 | `js_invocation_digests` | `REB_NATIVE_JS_INVOCATION_DIGESTS=1` | Sensitive: needs named sites and the consent; on by default with both and request content. |
@@ -1309,8 +1314,21 @@ JSON error responses retain their existing HTTP status and human `error` text,
 and add `code` and bounded `details`. `ErrorCode` and `ErrorDetails` in the
 OpenAPI document own these fields. Precise reasons are assigned only where the
 source establishes the failure; legacy cases may use `unspecified` or a coarse
-reason. A request-body timeout is before action dispatch. Interrupted command
-writes, missing/malformed replies, or workspace directory-sync failure after
+reason. Three codes name what a caller can put right when a read or a save
+fails (500, or 503 while an index catches up). The `error` text names the file
+and says what to do:
+
+| Code | What failed | What to do |
+| --- | --- | --- |
+| `evidence_unavailable` | A file of the session is missing, cannot be read, or is a link or folder where a capture stores a file | Restore the file from another copy of the session, or give your user read access, then ask again |
+| `index_unavailable` | An index made from the stores is behind them or could not be used. The evidence is whole | Ask again. If it stays so, delete the index files the text names; they are built again |
+| `storage_failed` | A file the application keeps for itself (a saved document or site, an analysis, an answer in the temporary folder, the clear journal) could not be read, written or removed | Free disk space or give your user write access, then repeat the call |
+
+A 500 that stays `unspecified` leaves a caller nothing to put right: it is a
+fault of the backend, or an I/O error whose file is not known.
+
+A request-body timeout is before action dispatch. Interrupted command writes,
+missing/malformed replies, or workspace directory-sync failure after
 publication can have `command_outcome_unknown`; this never proves no effect or
 authorizes a retry. Dynamic failure reasons do not
 replace the [advisory effects and common guards](#execution-metadata).
@@ -1910,6 +1928,8 @@ then each row's byte range of the event store is read, and a body is read from
 its artifact in 96 KiB pieces while it is written. So memory holds one batch, one
 row's records and one piece of a body, however long the session and however
 large the body is. At most two exports run at once; a third is refused with 429.
+An export whose client takes nothing for two seconds gives its place up, and
+waits for one when its client reads on.
 
 - Each hop is one entry. A redirect keeps its own entry with the redirect
   status and `redirectURL`, the next hop's URL. A request that failed, was
@@ -2123,6 +2143,16 @@ five operations below that read steps or counts of steps
 first word on, never with an empty list: "no steps" would read as "nothing ran".
 The message names a replay of the recording as the way to get them.
 
+`tools/replay-recording.py` leaves such a [replay](../docs/product/replay-tool-v1.md#beside-the-session)
+in `recording-replays/<n>/` beside `recording/`. Every operation below but
+`locate_recording_event` takes `replay=<n>` and then reads the stream that replay
+wrote, which has every step, in place of the recording. The answer has `replay`: `number`, `derived` (always true:
+nothing in the answer was captured from the page), `verdict`, `recorded_stream` and
+`agreed_to_word`, the word of the recorded stream up to which the replay agreed with
+it. An answer without `replay` is about the recording. The stream of a replay keeps
+the recorded number, and its words and steps are counted anew. A replay that `failed`
+or is `unfinished` answers 404, and nothing starts a replay from here.
+
 - `GET /api/recording/streams` (`list_recording_streams`): `recording`, the
   verdict of the recording as a whole, and `streams`, each stream with the
   manifest state and the verdict of the five conditions of a whole stream, each
@@ -2131,7 +2161,10 @@ The message names a replay of the recording as the way to get them.
   clears the JavaScript bit from the first one on, which fails condition 3 at
   that word); counts of outside input records, crossings left open and values
   the recording did not keep, no value; and `inputs`, the verdict of the
-  outside inputs, apart from `whole` (below). `recorded: false` for a session without a recording. A reason
+  outside inputs, apart from `whole` (below). `recorded: false` for a session without a recording. `replays` lists every
+  replay beside the recording (`verdict` is `matched`, `matched_incomplete`, `left`,
+  `refused`, `failed` or `unfinished`); why and where one stopped can name what the
+  page held, so that stays in its files. A reason
   a stream is not whole names the place. A kind or sub-kind of record this
   reader does not decode is a failure of condition 5 ("this reader is older than
   the recording"), never a skip, and so is a reserved field that is not 0, a second `stream_end`, any word after it, a return bit of 1, and a
@@ -2380,8 +2413,12 @@ response's `snapshot` to page within one list; each list has its own
 `next_offset`, null at its last row. The first page of a selection reads the
 whole store for its totals. Until another selection is read, its later pages
 start near their first row and stop at their last, in one read for both
-directions. Without `snapshot`, a page of a store that grew counts it again, so
-its totals include the new links. A store scan that exceeds its
+directions. Without `snapshot`, a page is counted again when the store grew, or
+when something else the list was made from changed: the artifact manifest for
+`api` and `artifact`, the loaded VM analysis for `vm_handler`. So a selection
+that was `unavailable` is found by the next call once its artifact or its
+analysis is there. With `snapshot`, a list keeps to what it was on its first
+page. A store scan that exceeds its
 30-second deadline sets `coverage.status` to `partial` with `scan-deadline`, and
 counts cover only what was read; a later page the deadline cut short says the
 same and can lack rows its totals count. A malformed record is counted and
@@ -2617,24 +2654,49 @@ incrementally and verifies its hash in that read, so the response stays near
 states the 256-byte minimum window, the 7.0 bits per byte threshold, the kind
 sources and the error statuses.
 
-## VM analysis of a long session
+## VM analysis runs
 
 `GET /api/analysis/vm`, `/api/analysis/vm/opcodes` and
-`/api/analysis/vm/host-links` share one analysis of the session's stores. It
-belongs to the backend: a reader that leaves does not stop it, and its result is
-kept for the next one until the stores change.
+`/api/analysis/vm/host-links` answer from one analysis of the artifact manifest,
+the event store and the capture provenance as they are at the time of the call.
+A worker of the backend runs it, one run for one state of those files and one
+run at a time: a call whose state is published gets it at once, one whose state
+is being analyzed joins that run, and any other gets the next run. The worker
+takes none of the readers other reads share. It finishes and publishes a run
+whose callers all left, because a client that gave up asks again. A run goes on
+from the records the last one read, so an appended record costs that record and
+not the store; a store that was replaced, cleared or changed in place is read
+from its start.
 
-- Without `wait_ms` a request waits for the whole answer, as the local UI does.
-- With `wait_ms` (at most 60,000) it waits that long. If the analysis is not done
-  it answers 202 with `status: running` and `progress`: the part that runs now
-  (`phase` of `phases`), `done` of `total` in `unit`, and `elapsed_ms`. Send the
-  same request again. `reb-api mcp` passes 10,000. The first phase,
-  `store_digest`, reads a store of over 16 MiB to know whether it has changed.
-- When the stores changed while it ran, the waiting caller still gets that answer,
-  once, with `store_changed: true`. The next request starts one of the stores as
-  they are.
-- `offset` and `limit` page `results` of `/api/analysis/vm`, with the total and
-  `next_offset` in `page`.
+`wait_ms` (0 to 60000, default 20000) is how long a call waits for its run;
+`reb-api mcp` passes 10,000. When it runs out:
+
+- The last analysis published answers with `store_changed: true`, so a session
+  that grows faster than it is analyzed still has an answer. It holds every
+  record stored before `analyzed_up_to_ms` (Unix milliseconds). The run goes on:
+  send the request again for the newer one. A client that needs all that was
+  stored at some time repeats it until that time is reached or the mark is gone.
+  Both fields are outside the document digest.
+- While the first analysis runs there is none, and the answer is 202 with
+  `status: running` and `progress`: the part that runs now (`phase` of `phases`),
+  `done` of `total` in `unit`, and `elapsed_ms`. It holds nothing of the analysis,
+  so never read it as a session without findings; send the same request again.
+
+These waits do not count against the eight waiting reads.
+`POST /api/analysis/vm/experiments` needs the opcode workspace of the session as
+it is and answers 503, with nothing run, when that is not done within 20 seconds.
+
+The opcode workspace and the host links name the digest of the document they were
+derived from. To join them with an analysis just read while the session grows,
+pass its `document_digest` as `analysis_digest`: while that analysis is the
+published one, it answers instead of a new run. Otherwise the current analysis
+does, so compare the digests. `offset` and `limit` page `results` of
+`/api/analysis/vm`, with the total and `next_offset` in `page`.
+
+A run folds each record into what the documents need of it and lets the record
+go. What it keeps grows with the distinct sites, modules, functions and opcodes
+of the session, its requests and its sampled guest dispatches; of any other
+record it keeps a bit or two that say it was read.
 
 ## Exact native Traffic to VM selection
 

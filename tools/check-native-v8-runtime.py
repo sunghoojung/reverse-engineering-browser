@@ -207,6 +207,10 @@ TEST_NAMES = [
     "test-reb-host-inputs/RebHostReadsThatBringBackAnObjectMakeItAnEntity",
     "test-reb-host-inputs/RebHostTemplateObjectsAndTheirAccessors",
     "test-reb-host-inputs/RebHostEmbedderObjectsWithoutEmbedderFieldsAreHostObjects",
+    "test-reb-host-inputs/RebHostWritesToAHostObjectBeforeItCrosses",
+    "test-reb-host-inputs/RebHostEveryWriteToAHostObjectIsThereWhenItCrosses",
+    "test-reb-host-inputs/RebHostALazyPropertyOfAnUncrossedObjectIsNotKept",
+    "test-reb-host-inputs/RebHostObjectsThatCrossFrozenOrSealedSaySo",
     "test-reb-host-inputs/RebHostTheTextOfAnObjectIsAskedOfItsOwnFunctions",
     "test-reb-host-inputs/RebHostAnUndetectableObjectCrossesByItsClass",
     "test-reb-host-inputs/RebHostCodeGenerationFromStringsIsAskedAndAnswered",
@@ -618,8 +622,8 @@ def check_every_listed_test_file_runs():
     # A later patch may add tests to a file an earlier one made.
     for patch_names, test_file, least in (
         (("0031-record-outside-inputs.patch", "0042-name-wrappers-as-host-objects.patch",
-          "0044-name-wasm-modules-in-light-recordings.patch"),
-         "test-reb-host-inputs", 41),
+          "0044-name-wasm-modules-in-light-recordings.patch", "0046-play-what-pages-of-real-sites-do.patch"),
+         "test-reb-host-inputs", 43),
         (("0032-record-interpreter-shapes.patch",), "test-reb-dispatch", 3),
         (("0033-read-values-during-a-replay.patch",), "test-reb-replay-values", 5),
         (("0034-observe-the-read-that-picks-a-handler.patch",), "test-reb-js-dispatch-reads", 6),

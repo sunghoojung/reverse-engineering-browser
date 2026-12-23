@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>a window of another site</title>
+<script src="answer.js"></script>
+<script>
+const frame = document.createElement("iframe");
+frame.onload = () => {
+  const other = frame.contentWindow;
+  let fixed = seed;
+  fixed = step(fixed, other.length + (other.closed ? 1 : 2));
+  fixed = step(fixed, other.parent === window ? 1 : 2);
+  for (const name of ["document", "origin", "nothing"]) {
+    try { fixed = step(fixed, typeof other[name] === "undefined" ? 3 : 4); } catch (error) { fixed = step(fixed, error.name.length); }
+  }
+  try { other.nothing = 1; } catch (error) { fixed = step(fixed, error.code); }
+  fixed = step(fixed, Reflect.ownKeys(other).length);
+  fixed = step(fixed, frame.contentDocument === null ? 1 : 2);
+  fixed = step(fixed, Object.prototype.toString.call(other).length);
+  other.postMessage("hello", "*");
+  answer(fixed, step(fixed, Math.floor(Math.random() * 1000)));
+};
+frame.src = "http://localhost:" + location.port + "/first-recording/frame.html?seed=" + seed;
+document.documentElement.append(frame);
+</script>

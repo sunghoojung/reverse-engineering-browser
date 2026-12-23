@@ -1,8 +1,11 @@
 //! Analysis of one artifact: dispatch classification under a meter, rule
 //! ranking, handler recovery and the content cache shared by identical bytes.
 use super::{
-    ANTI, Runtime, dispatch_shape, document, event_node, event_value, failure, finding, input,
-    js_rules::js, rank, runtime_weights, wasm_rules::wasm,
+    ANTI, Runtime, dispatch_shape, document, event_node, event_value, finding,
+    identity::{id, place},
+    js_rules::js,
+    rank, runtime_weights,
+    wasm_rules::wasm,
 };
 use crate::{error::Result, lone_surrogates};
 use serde_json::{Value, json};
@@ -177,7 +180,10 @@ fn analyze_in(
 ) -> (Value, Option<dispatch_shape::Roles>) {
     match analyze_content(artifact, bytes, meter) {
         Ok((content, roles)) => (artifact_result(artifact, &content, context), roles),
-        Err(message) => (failure(artifact, "malformed-artifact", &message), None),
+        Err(message) => (
+            super::failure(artifact, "malformed-artifact", &message),
+            None,
+        ),
     }
 }
 
@@ -203,11 +209,6 @@ impl Content {
         crate::vm_opcode::has_workspace(self.runtime, self.tier, &self.frontend)
     }
 }
-
-/// Distinct contents whose analysis the session pass keeps for reuse. A
-/// session loads far fewer contents than artifacts; past this many, the
-/// oldest is analyzed again if it reappears.
-pub(super) const CONTENT_CACHE: usize = 1024;
 
 /// Results as they are produced: spooled whole, with the counts the summary
 /// reports and the findings a mixed finding joins.
@@ -257,21 +258,6 @@ impl Results {
         }
         self.findings.push(result);
         Ok(())
-    }
-}
-
-/// One content as the session pass keeps it for the next artifact with the
-/// same bytes: its analysis or failure, and its native JavaScript source key.
-pub(super) struct Analyzed {
-    pub(super) source: Option<([u8; 32], u32)>,
-    pub(super) outcome: std::result::Result<Content, (&'static str, String)>,
-}
-impl Analyzed {
-    pub(super) fn result(&self, artifact: &Value, context: &Runtime) -> Value {
-        match &self.outcome {
-            Ok(content) => artifact_result(artifact, content, context),
-            Err((code, message)) => failure(artifact, code, message),
-        }
     }
 }
 
@@ -366,12 +352,12 @@ pub(super) fn artifact_result(artifact: &Value, content: &Content, context: &Run
     }
     let mut anti = content.anti.clone();
     let mut omissions = content.omissions.clone();
-    let id = &content.finding_id;
+    let finding_id = &content.finding_id;
     let artifact_node = format!("artifact:{}", artifact["artifact_id"].as_str().unwrap());
-    let finding_node = format!("finding:{id}");
+    let finding_node = format!("finding:{finding_id}");
     let mut nodes = vec![
         json!({"id":artifact_node,"kind":"artifact","label":artifact["url"]}),
-        json!({"id":finding_node,"kind":"vm-candidate","label":id}),
+        json!({"id":finding_node,"kind":"vm-candidate","label":finding_id}),
     ];
     let mut edges = vec![
         json!({"from":artifact_node,"to":finding_node,"state":"inferred","reason":"Deterministic static analysis produced this candidate."}),
@@ -380,15 +366,13 @@ pub(super) fn artifact_result(artifact: &Value, content: &Content, context: &Run
     // of a frame shares its records, so none of them is copied per artifact.
     // A zero frame ID means attribution is unavailable (for example a
     // worker), not a shared frame; only records naming the artifact count.
-    let frame = input::frame_of(artifact);
+    let frame = place(artifact);
     let available = artifact["frame_id"] != "0";
     let frame_context = frame
-        .as_ref()
         .filter(|_| available)
         .and_then(|frame| context.frame(frame));
     let own = frame
-        .as_ref()
-        .zip(artifact["artifact_id"].as_str().filter(|id| *id != "0"))
+        .zip(id(&artifact["artifact_id"]).filter(|id| *id != 0))
         .and_then(|(frame, id)| context.attributed(frame, id));
     let empty = BTreeMap::new();
     let own_rules = own.unwrap_or(&empty);
@@ -412,7 +396,6 @@ pub(super) fn artifact_result(artifact: &Value, content: &Content, context: &Run
         0
     } else {
         frame
-            .as_ref()
             .and_then(|frame| context.frame(frame))
             .map_or(0, |frame| {
                 (frame.requests + frame.rules.values().map(|rule| rule.count).sum::<u64>())
@@ -465,7 +448,7 @@ pub(super) fn artifact_result(artifact: &Value, content: &Content, context: &Run
         );
     }
     let observations = &content.observations;
-    let mut result = json!({"artifact_id":artifact["artifact_id"],"artifact_sha256":artifact["sha256"],"runtime":content.runtime,"status":if omissions.is_empty() {"complete"} else {"partial"},"finding_id":id,"tier":content.tier,"vm_score":content.score,"vm_threshold":60,"required_family_count":3,"evidence_families":observations.iter().map(|o|o["family"].as_str().unwrap()).collect::<BTreeSet<_>>(),"observations":observations,"anti_bot_score":anti.iter().map(|o|o["weight"].as_u64().unwrap()).sum::<u64>().min(100),"anti_bot_observations":anti,"runtime_context":runtime_context,"graph":{"nodes":nodes,"edges":edges},"coverage":{"complete":omissions.is_empty(),"observed_bytes":content.byte_count,"total_bytes":content.byte_count,"omissions":omissions,"residual_unknowns":["Static evidence does not confirm guest dispatch at runtime.","Frame context is correlation, not exact value provenance."]},"frontend":frontend});
+    let mut result = json!({"artifact_id":artifact["artifact_id"],"artifact_sha256":artifact["sha256"],"runtime":content.runtime,"status":if omissions.is_empty() {"complete"} else {"partial"},"finding_id":finding_id,"tier":content.tier,"vm_score":content.score,"vm_threshold":60,"required_family_count":3,"evidence_families":observations.iter().map(|o|o["family"].as_str().unwrap()).collect::<BTreeSet<_>>(),"observations":observations,"anti_bot_score":anti.iter().map(|o|o["weight"].as_u64().unwrap()).sum::<u64>().min(100),"anti_bot_observations":anti,"runtime_context":runtime_context,"graph":{"nodes":nodes,"edges":edges},"coverage":{"complete":omissions.is_empty(),"observed_bytes":content.byte_count,"total_bytes":content.byte_count,"omissions":omissions,"residual_unknowns":["Static evidence does not confirm guest dispatch at runtime.","Frame context is correlation, not exact value provenance."]},"frontend":frontend});
     if let Some(snapshot) = &content.bytecode_snapshot {
         let mut snapshot = snapshot.clone();
         snapshot["artifact_id"] = artifact["artifact_id"].clone();

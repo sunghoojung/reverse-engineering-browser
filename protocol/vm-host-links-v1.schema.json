@@ -33,7 +33,12 @@
     },
     "store_changed": {
       "const": true,
-      "description": "Present when the event store, artifact manifest or capture mode changed after this analysis read them. Only a request with wait_ms is given such an answer; send it again to start one of the stores as they are. Outside the stored document digest."
+      "description": "Present when the event store, artifact manifest or capture mode changed after this analysis read them, and the analysis of the stores as they are now outlasted wait_ms. That one goes on: send the request again for it. Outside the stored document digest."
+    },
+    "analyzed_up_to_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "With store_changed: this analysis holds every record stored before this Unix time in milliseconds."
     }
   },
   "$defs": {

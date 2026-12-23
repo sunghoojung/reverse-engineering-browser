@@ -6,8 +6,11 @@ The real program is built from V8 and is checked by its CI jobs
 what recorded code must not reach: the network, another folder, another process,
 the caller's environment. The rest is where results go and what is refused.
 """
+import contextlib
 import fcntl
 import gzip
+import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -16,6 +19,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / "tools/replay-recording.py"
@@ -40,9 +44,12 @@ int main(int argc, char** argv) {
   int code = 0, port = 0, victim = 0;
   char secret[1024] = "";
   const char* out = option(argc, argv, "--out");
-  /* What to do stands in the recording: verdict, exit code, port to call. */
-  snprintf(path, sizeof path, "%s/script", option(argc, argv, "--recording"));
+  /* What to do stands in the recording, for one stream or for all: verdict, exit
+     code, port to call. */
+  snprintf(path, sizeof path, "%s/script-%s", option(argc, argv, "--recording"), option(argc, argv, "--stream"));
   FILE* script = fopen(path, "r");
+  snprintf(path, sizeof path, "%s/script", option(argc, argv, "--recording"));
+  if (!script) script = fopen(path, "r");
   if (!script || fscanf(script, "%255s %d %d", line, &code, &port) != 3) return 2;
   /* Then, when given: a process to signal and a file of the user's to read. */
   if (fscanf(script, "%d %1023[^\n]", &victim, secret) != 2) victim = 0;
@@ -73,6 +80,14 @@ int main(int argc, char** argv) {
     fclose(told);
     return 0;
   }
+  /* A stream of the replay that is a link to a file of the user's. */
+  if (!strcmp(line, "stream-link")) {
+    snprintf(path, sizeof path, "%s/recording", out);
+    mkdir(path, 0700);
+    snprintf(path, sizeof path, "%s/recording/0.rebr", out);
+    if (symlink(secret, path)) return 2;
+    strcpy(line, "matched");
+  }
   snprintf(path, sizeof path, "%s/replay.json", out);
   FILE* report = fopen(path, "wx");
   if (!report) return 2;
@@ -81,13 +96,14 @@ int main(int argc, char** argv) {
   for (int at = 1; at + 1 < argc; ++at)
     if (!strcmp(argv[at], "--recording-lacks"))
       snprintf(lacks + strlen(lacks), sizeof lacks - strlen(lacks), "[%s]", argv[at + 1]);
-  fprintf(report, "{\"lacks\": \"%s\", \"ended_by\": \"process_exit\", \"verdict\": \"%s\", \"network\": %s, \"outside\": %s, \"secret\": %s, \"signalled\": %s, \"read\": %s, \"global\": \"%s\"}\n",
-          lacks, line, called == 0 ? "true" : "false", outside >= 0 ? "true" : "false",
+  fprintf(report, "{\"why\": \"another word\", \"word\": 12, \"place\": \"a.js:1\", \"stream\": \"%s\", \"lacks\": \"%s\", \"ended_by\": \"process_exit\", \"verdict\": \"%s\", \"network\": %s, \"outside\": %s, \"secret\": %s, \"signalled\": %s, \"read\": %s, \"global\": \"%s\"}\n",
+          option(argc, argv, "--stream"), lacks, line, called == 0 ? "true" : "false", outside >= 0 ? "true" : "false",
           getenv("REB_TEST_SECRET") ? "true" : "false", signalled ? "true" : "false",
           read_it ? "true" : "false", strrchr(option(argc, argv, "--global"), '/') ?
           strrchr(option(argc, argv, "--global"), '/') + 1 : "");
   fclose(report);
-  printf("reb-replay: %s\n", line);
+  /* With a title for the terminal, as a script's name could hold. */
+  printf("reb-replay: %s\033]0;x\007\n", line);
   return code;
 }
 """
@@ -231,6 +247,15 @@ def check(scratch):
     assert done.returncode == 0 and "SECRET" not in done.stdout + done.stderr, done
     assert "reb-replay: log-link" in done.stdout, done.stdout
 
+    # A stream of the replay that leads out of its folder is one the backend must
+    # not get.
+    (session / "recording/script").write_text(f"stream-link 0 {port} 0 {private}")
+    done = run(session, program, "--stream", "1")
+    assert done.returncode == 1 and "something else than files" in done.stdout, done
+    folder = Path(done.stdout.splitlines()[-1])
+    assert json.loads((folder / "run.json").read_text())["verdict"] == "failed"
+    check_every_stream(scratch, program, port)
+
     # A recorder that still writes, and a recording that is a link or readable.
     busy = make_session(scratch, "busy", f"matched 0 {port}")
     with open(busy / "recording/recorder.lock") as lock:
@@ -243,13 +268,92 @@ def check(scratch):
     (linked / "recording").symlink_to(session / "recording")
     refused(run(linked, program), linked, "not a private folder")
     (linked / "recording").unlink()
-    refused(run(linked, program), linked, "no complete recording")
+    refused(run(linked, program), linked, "no recording")
     server.close()
     return True
 
 
+def check_every_stream(scratch, program, port):
+    """Without --stream each stream is replayed, whatever became of the one before."""
+    session = make_session(scratch, "several", f"matched 0 {port}")
+    recording = session / "recording"
+    for stream in (2, 17, 40):
+        (recording / f"streams/{stream}").mkdir()
+        (recording / f"streams/{stream}/0.rebr").write_bytes(b"x" * 100)
+    (recording / "manifest.json").write_text(json.dumps({"session_id": "7", "streams": [
+        {"stream": 1, "thread_kind": 1}, {"stream": 2, "thread_kind": 2}, {"stream": 17, "thread_kind": 1}]}))
+    (recording / "script-2").write_text(f"left 3 {port}")
+    (recording / "script-17").write_text(f"refused 4 {port}")
+    dumps = {}
+    for name in ("page", "worker"):
+        dumps[name] = scratch / f"{name}.json"
+        dumps[name].write_text(name)
+    done = run(session, program, "--global", str(dumps["page"]), "--worker-global", str(dumps["worker"]))
+    assert done.returncode == 3, done
+    lines = done.stdout.splitlines()
+    assert lines[-1] == "4 streams: 2 matched, 1 left, 1 refused", lines
+    replays = session / "recording-replays"
+    for at, (stream, thread, verdict, described) in enumerate([
+            (1, "main thread", "matched", "page"), (2, "dedicated worker", "left", "worker"),
+            (17, "main thread", "refused", "page"), (40, "thread of unknown kind", "matched", "page")]):
+        assert lines[2 * at].startswith(f"stream {stream} ({thread}): reb-replay: {verdict}"), lines
+        assert lines[2 * at + 1] == f"  {replays / str(at + 1)}", lines
+        record = json.loads((replays / str(at + 1) / "run.json").read_text())
+        assert (record["stream"], record["verdict"]) == (stream, verdict), record
+        assert (record["word"], record["why"], record["place"]) == (12, "another word", "a.js:1"), record
+        assert json.loads((replays / str(at + 1) / "replay.json").read_text())["stream"] == str(stream)
+        assert (replays / str(at + 1) / "input-global.json").read_text() == described
+    assert "\033" not in done.stdout and "\007" not in done.stdout, done.stdout
+    # One stream by its number, and one there is not.
+    done = run(session, program, "--stream", "17")
+    assert done.returncode == 4 and done.stdout.splitlines()[-1] == str(replays / "5"), done
+    done = run(session, program, "--stream", "3")
+    assert done.returncode == 2 and "no stream 3: it has 1, 2, 17, 40" in done.stderr, done
+    # A stream that fails is worse than one that left, and the rest still runs.
+    (recording / "script-1").write_text(f"left 0 {port}")
+    done = run(session, program)
+    assert done.returncode == 1 and done.stdout.splitlines()[-1] == "4 streams: 1 matched, 1 left, 1 refused, 1 failed", done
+
+
+def loaded_tool():
+    found = importlib.util.spec_from_file_location("replay_recording", TOOL)
+    tool = importlib.util.module_from_spec(found)
+    found.loader.exec_module(tool)
+    return tool
+
+
+def check_no_isolation(scratch):
+    """Where nothing can take the network away, the tool says so once and tries no
+    stream. Run on every machine, for only some CI machines are of that kind."""
+    tool = loaded_tool()
+
+    def isolated(*_):
+        raise tool.Refused("no way to run the program without a network")
+
+    tool.isolated = isolated
+    session = make_session(scratch, "not isolated", "")
+    (session / "recording/streams/2").mkdir()
+    said, wrong = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(said), contextlib.redirect_stderr(wrong):
+        code = tool.main(["--session", str(session), "--program", sys.executable, "--confirm-offline-execution"])
+    refused(subprocess.CompletedProcess([], code, said.getvalue(), wrong.getvalue()), session, "without a network")
+    assert not said.getvalue(), said.getvalue()
+
+
+def check_full_disk(scratch):
+    """A replay ends when it would take the disk that a session needs."""
+    tool = loaded_tool()
+    tool.RESERVE = 1 << 62
+    began = time.monotonic()
+    with open(scratch / "full.log", "x+b") as log:
+        code, why = tool.watched([shutil.which("sleep"), "60"], log, scratch, 60)
+    assert code is None and "of disk was free" in why and time.monotonic() - began < 30, (code, why)
+
+
 def main():
     with tempfile.TemporaryDirectory() as directory:
+        check_full_disk(Path(directory).resolve())
+        check_no_isolation(Path(directory).resolve())
         isolates = check(Path(directory).resolve())
     if isolates:
         print("PASS a replay runs confirmed, offline and in its own folder, and refuses a recording in use")

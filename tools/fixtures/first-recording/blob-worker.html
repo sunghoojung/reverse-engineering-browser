@@ -1,0 +1,10 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>a worker made from a blob</title>
+<script src="answer.js"></script>
+<script>
+const source = "onmessage = (event) => { let v = event.data; for (let i = 0; i < 1000; i += 1) v = (v * 31 + i) % 1000003; postMessage(v); };";
+const worker = new Worker(URL.createObjectURL(new Blob([source], { type: "text/javascript" })));
+worker.onmessage = (event) => { answer(step(seed, event.data), step(event.data, Math.floor(Math.random() * 1000))); worker.terminate(); };
+worker.postMessage(seed);
+</script>

@@ -217,6 +217,7 @@ pub fn artifacts(root: &Path) -> Result<Value> {
                 error.message
             ),
         )
+        .with_reason(error.reason)
     })?;
     let items = wasm
         .newest

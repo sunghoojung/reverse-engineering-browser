@@ -235,14 +235,14 @@ struct NativeServiceWorkerAnswer {
 // queue. Mojo carries lifecycle changes and one coalesced wake-up per batch.
 interface NativeProbeHost {
   EventsAvailable();
-  // Answered when this configuration's stream ends. A renderer that paces its
-  // Wasm records asks once per configuration, from its IO thread, so the answer
-  // reaches it while a page keeps its main thread busy. `write_counts` is true
-  // when the capture is stopped by hand and the queue is still open: the
-  // renderer then ends its sampling, writes the omitted counts of the open
-  // window into the queue and calls NativeProbeQueue::NoteLastCountsWritten,
-  // which the browser waits for, within a bound
-  // (protocol/native-wasm-dispatch-v1.md, The last window).
+  // Answered when this configuration's stream ends. A renderer with the VM
+  // category, whose records are what can leave a count held, asks once per
+  // configuration, from its IO thread, so the answer reaches it while a page
+  // keeps its main thread busy. `write_counts` is true when the capture is
+  // stopped by hand and the queue is still open: the renderer then ends its
+  // counted sampling, writes what it holds into the queue and calls
+  // NativeProbeQueue::NoteLastCountsWritten, which the browser waits for, within
+  // a bound (protocol/native-stream-end-v1.md, The last counts).
   AwaitStreamEnd() => (bool write_counts);
   // A renderer thread's Wasm records, in the order they took their sequence
   // slots: one message per batch, not per record, so a session that keeps

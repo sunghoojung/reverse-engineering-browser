@@ -378,7 +378,7 @@ struct TestIoTaskRunner {
   inline static std::vector<Task> tasks;
   const TestIoTaskRunner* operator->() const { return this; }
   bool PostTask(Location where, OnceClosure task) const {
-    return PostDelayedTask(where, std::move(task), {});
+    return PostDelayedTask(where, std::move(task), Nanoseconds(0));
   }
   bool PostDelayedTask(Location, OnceClosure task, const TimeDelta delay) const {
     const std::lock_guard<std::mutex> hold(lock);

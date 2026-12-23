@@ -58490,13 +58490,14 @@
             "properties": {
               "phase": {
                 "enum": [
+                  "store_digest",
                   "artifact_manifest",
                   "events",
                   "conflicting_events",
                   "artifacts",
                   "documents"
                 ],
-                "description": "The part that runs now. conflicting_events is a second read of the event store, only when records of one identity disagree."
+                "description": "The part that runs now. store_digest reads a store of over 16 MiB to know whether it changed. conflicting_events is a second read of the event store, only when records of one identity disagree."
               },
               "phases": {
                 "type": "array",

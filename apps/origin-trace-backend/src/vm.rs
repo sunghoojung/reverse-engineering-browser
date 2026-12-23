@@ -39,8 +39,7 @@ pub(crate) use artifact::{
 };
 use build::build_documents;
 pub(crate) use js_rules::{closings, mask};
-use progress::Phase;
-pub(crate) use progress::Progress;
+pub(crate) use progress::{Phase, Progress};
 use publish::publish;
 
 const PROFILE: &str = "anti-bot-vm-detection-v1";

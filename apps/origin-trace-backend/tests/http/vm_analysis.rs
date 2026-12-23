@@ -574,3 +574,59 @@ async fn a_bounded_wait_reports_progress_and_the_next_one_collects_the_analysis(
         assert_eq!(waited, get(route, "").await, "{route}");
     }
 }
+
+/// Telling whether a long event store has changed takes reading it whole,
+/// which alone can outlast a caller's wait. It is a part of the analysis, so a
+/// store that grows between the calls still gets an answer.
+#[tokio::test]
+async fn a_bounded_wait_also_covers_reading_a_long_store_for_its_digest() {
+    let server = Server::start().await;
+    let mut events = Vec::new();
+    let mut sequence = 0;
+    let mut grow = |least: usize| {
+        while events.len() <= least {
+            sequence += 1;
+            let mut event = vm_event("canvas", sequence, 10, "0");
+            event["evidence"] = json!("e".repeat(4_000));
+            events.extend(jsonl(&[event]));
+        }
+        server.file("events.jsonl", &events);
+        events.len()
+    };
+    let get = async |query: &str| -> (u16, Value) {
+        let route = "/api/analysis/vm/opcodes";
+        let response = server.get(&format!("{route}?{query}")).await;
+        let status = response.status().as_u16();
+        let bytes = assert_contract_response(response, "get", route, status).await;
+        (status, serde_json::from_slice(&bytes).unwrap())
+    };
+    let length = grow(16 * 1024 * 1024);
+    let (status, running) = get("wait_ms=0").await;
+    let progress = &running["progress"];
+    assert_eq!(
+        (status, &progress["phase"]),
+        (202, &json!("store_digest")),
+        "{running}"
+    );
+    assert!(progress["done"].as_u64() <= progress["total"].as_u64());
+    let (status, first) = get("wait_ms=60000").await;
+    assert_eq!(status, 200, "{first}");
+    assert!(first.get("store_changed").is_none(), "{first}");
+    // Unchanged, but written too recently for that to be known without a read.
+    assert_eq!(get("wait_ms=60000").await, (200, first.clone()));
+    let length = grow(length);
+    assert_eq!(get("wait_ms=0").await.0, 202);
+    let mut answer = (202, json!(null));
+    for _ in 0..1_200 {
+        answer = get("wait_ms=0").await;
+        if answer.0 != 202 {
+            break;
+        }
+        if answer.1["progress"]["phase"] != "store_digest" {
+            grow(length);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(answer.0, 200, "{}", answer.1);
+    assert_eq!(answer.1["store_changed"], true, "{}", answer.1);
+}

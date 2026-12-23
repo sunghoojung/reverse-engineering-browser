@@ -2569,7 +2569,8 @@ kept for the next one until the stores change.
 - With `wait_ms` (at most 60,000) it waits that long. If the analysis is not done
   it answers 202 with `status: running` and `progress`: the part that runs now
   (`phase` of `phases`), `done` of `total` in `unit`, and `elapsed_ms`. Send the
-  same request again. `reb-api mcp` passes 10,000.
+  same request again. `reb-api mcp` passes 10,000. The first phase,
+  `store_digest`, reads a store of over 16 MiB to know whether it has changed.
 - When the stores changed while it ran, the waiting caller still gets that answer,
   once, with `store_changed: true`. The next request starts one of the stores as
   they are.

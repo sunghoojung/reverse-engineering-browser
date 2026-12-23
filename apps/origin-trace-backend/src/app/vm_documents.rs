@@ -10,14 +10,20 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio::sync::watch;
 
+/// A store this small is read for its digest while the caller waits, in less
+/// time than an analysis takes to start. A longer one is read by the analysis:
+/// the event store of a long session is gigabytes.
+const PROMPT_DIGEST_BYTES: u64 = 16 * 1024 * 1024;
+
 pub(super) struct VmDocumentsCache {
-    signature: String,
+    /// The stores before the analysis read them.
+    stores: Signature,
     /// Shared, never copied per read: a long session's analysis lists every
     /// artifact, so its results stay on disk and a full read streams them.
     pub(super) analysis: Arc<vm::Analysis>,
@@ -27,8 +33,81 @@ pub(super) struct VmDocumentsCache {
 
 type Outcome = Result<Arc<VmDocumentsCache>>;
 
+/// The files an analysis reads.
+struct Stores([PathBuf; 3]);
+
+/// What tells one state of the stores from another. The digests are the
+/// answer; the metadata alone can already say that a file has changed.
+struct Signature {
+    metadata: String,
+    digests: String,
+}
+
+impl Stores {
+    fn metadata(&self) -> String {
+        self.each(|path| Some(evidence::observed_metadata(path)))
+            .expect("metadata takes no read")
+    }
+
+    /// The digests, or None when a long store has to be read for one.
+    fn prompt_digests(&self) -> Option<String> {
+        self.each(|path| {
+            if cfg!(unix) {
+                evidence::observed_identity_within(path, false, PROMPT_DIGEST_BYTES)
+            } else {
+                Some(String::new())
+            }
+        })
+    }
+
+    fn digests(&self, progress: &vm::Progress) -> String {
+        let sizes = self.0.iter().map(|path| path.metadata());
+        let total = sizes.map(|metadata| metadata.map_or(0, |metadata| metadata.len()));
+        progress.start(vm::Phase::StoreDigest, total.sum());
+        self.each(|path| {
+            Some(if cfg!(unix) {
+                evidence::observed_identity(path, false, &mut |read| progress.advance(read))
+            } else {
+                String::new()
+            })
+        })
+        .expect("a store is read at any length")
+    }
+
+    // Evidence can be restored or atomically replaced with the same length and
+    // mtime. Unix identity includes change time and a content hash so a
+    // same-size rewrite still misses the cache when ctime does not advance.
+    // The hash is not taken through a symlink. Other platforms recompute
+    // analysis rather than relying on a weaker key.
+    fn each(&self, identity: impl Fn(&Path) -> Option<String>) -> Option<String> {
+        let etags = self
+            .0
+            .iter()
+            .map(|path| Some(evidence::resource_etag(path, &identity(path)?)));
+        Some(etags.collect::<Option<Vec<_>>>()?.join(":"))
+    }
+}
+
+/// The stores as a request finds them, without reading a long one.
+struct Observed {
+    metadata: String,
+    digests: Option<String>,
+}
+
+impl Observed {
+    /// Whether an analysis read these stores. None when only reading a long
+    /// store again could tell.
+    fn read_by(&self, documents: &VmDocumentsCache) -> Option<bool> {
+        match &self.digests {
+            Some(digests) => Some(*digests == documents.stores.digests),
+            None => (self.metadata != documents.stores.metadata).then_some(false),
+        }
+    }
+}
+
+#[derive(Clone)]
 struct Running {
-    started: Instant,
+    started: tokio::time::Instant,
     progress: Arc<vm::Progress>,
     done: watch::Receiver<Option<Outcome>>,
 }
@@ -73,47 +152,55 @@ impl App {
     /// The documents of the stores as they are now. With `wait` the caller
     /// takes at most that long and otherwise learns how far the analysis is.
     pub(super) async fn vm_documents(&self, wait: Option<Duration>) -> Result<VmRead> {
-        let deadline = wait.map(|wait| tokio::time::Instant::now() + wait);
+        let asked = tokio::time::Instant::now();
+        let deadline = wait.map(|wait| asked + wait);
+        let ready = |documents: &Arc<VmDocumentsCache>, current: bool| {
+            Ok(VmRead::Ready {
+                documents: documents.clone(),
+                store_changed: !current,
+            })
+        };
         loop {
-            let signature = self.vm_signature();
-            let ready = |documents: Arc<VmDocumentsCache>| VmRead::Ready {
-                store_changed: documents.signature != signature,
-                documents,
-            };
-            let (joined, started, progress, mut done) = {
+            let mut stores = self.observed_stores();
+            let mut running = {
                 let mut state = self.vm_documents.state();
                 if let Some(cached) = &state.cached
                     && cfg!(unix)
-                    && cached.signature == signature
+                    && stores.read_by(cached) == Some(true)
                 {
-                    let cached = cached.clone();
+                    let answer = ready(cached, true);
                     state.unread = None;
-                    return Ok(ready(cached));
+                    return answer;
                 }
                 if wait.is_some()
-                    && let Some(outcome) = state.unread.take()
+                    && let Some(outcome) = &state.unread
                 {
-                    return outcome.map(ready);
+                    let answer = match outcome {
+                        Ok(documents) => stores
+                            .read_by(documents)
+                            .map(|current| ready(documents, current)),
+                        Err(error) => Some(Err(error.clone())),
+                    };
+                    if let Some(answer) = answer {
+                        state.unread = None;
+                        return answer;
+                    }
                 }
-                let joined = state.running.is_some();
-                let running = state
+                let cached = state.cached.clone();
+                state
                     .running
-                    .get_or_insert_with(|| self.analyze(signature.clone()));
-                (
-                    joined,
-                    running.started,
-                    running.progress.clone(),
-                    running.done.clone(),
-                )
+                    .get_or_insert_with(|| self.analyze(&stores, cached))
+                    .clone()
             };
-            let ended = done.wait_for(Option::is_some);
+            let ended = running.done.wait_for(Option::is_some);
             let outcome = match deadline {
                 None => ended.await,
                 Some(deadline) => match tokio::time::timeout_at(deadline, ended).await {
                     Ok(ended) => ended,
                     Err(_) => {
-                        let mut progress = progress.value();
-                        progress["elapsed_ms"] = json!(started.elapsed().as_millis() as u64);
+                        let mut progress = running.progress.value();
+                        let elapsed = running.started.elapsed();
+                        progress["elapsed_ms"] = json!(elapsed.as_millis() as u64);
                         return Ok(VmRead::Running(progress));
                     }
                 },
@@ -123,10 +210,18 @@ impl App {
             .expect("an ended analysis");
             self.vm_documents.state().unread = None;
             let documents = outcome?;
+            if running.started >= asked {
+                return ready(&documents, true);
+            }
             // An analysis another request started can have read the stores
             // before this one was sent, so one that is not current is made anew.
-            if !joined || wait.is_some() || (cfg!(unix) && documents.signature == signature) {
-                return Ok(ready(documents));
+            if stores.digests.is_none() {
+                stores = self.observed_stores();
+            }
+            match stores.read_by(&documents) {
+                Some(true) if cfg!(unix) || wait.is_some() => return ready(&documents, true),
+                Some(false) if wait.is_some() => return ready(&documents, false),
+                _ => {}
             }
         }
     }
@@ -139,17 +234,39 @@ impl App {
         }
     }
 
-    /// Starts an analysis no request can end.
-    fn analyze(&self, signature: String) -> Running {
+    fn analyzed_stores(&self) -> Stores {
+        let artifacts = &self.options.artifacts;
+        Stores([
+            artifacts.join("manifest.jsonl"),
+            self.options.store.clone(),
+            artifacts.join(vm::capture_mode::FILE_NAME),
+        ])
+    }
+
+    fn observed_stores(&self) -> Observed {
+        let stores = self.analyzed_stores();
+        Observed {
+            metadata: stores.metadata(),
+            digests: stores.prompt_digests(),
+        }
+    }
+
+    /// Starts an analysis no request can end. When it first has to read a long
+    /// store to know that `cached` is of the same stores, that is its answer.
+    fn analyze(&self, observed: &Observed, cached: Option<Arc<VmDocumentsCache>>) -> Running {
         let progress = Arc::new(vm::Progress::default());
+        if observed.digests.is_some() {
+            progress.start(vm::Phase::ArtifactManifest, 0);
+        }
         let (sender, done) = watch::channel(None);
         let running = Running {
-            started: Instant::now(),
+            started: tokio::time::Instant::now(),
             progress: progress.clone(),
             done,
         };
         let (io, state) = (self.io.clone(), self.vm_documents.clone());
         let (root, store) = (self.options.artifacts.clone(), self.options.store.clone());
+        let (stores, prompt) = (self.analyzed_stores(), observed.digests.clone());
         tokio::spawn(async move {
             let analysis = async {
                 let permit = io
@@ -158,19 +275,28 @@ impl App {
                     .map_err(|_| Error::new(503, "Evidence reader is unavailable"))?;
                 tokio::task::spawn_blocking(move || {
                     let _permit = permit;
-                    vm::store_documents_reporting(&root, &store, &progress)
+                    let signature = Signature {
+                        metadata: stores.metadata(),
+                        digests: prompt.unwrap_or_else(|| stores.digests(&progress)),
+                    };
+                    if let Some(cached) = cached
+                        && cfg!(unix)
+                        && cached.stores.digests == signature.digests
+                    {
+                        return Ok(cached);
+                    }
+                    let documents = vm::store_documents_reporting(&root, &store, &progress)?;
+                    Ok(Arc::new(VmDocumentsCache {
+                        stores: signature,
+                        analysis: Arc::new(documents.analysis),
+                        opcode_workspace: documents.opcode_workspace,
+                        host_links: documents.host_links,
+                    }))
                 })
                 .await
                 .map_err(|error| Error::new(500, error.to_string()))?
             };
-            let outcome = analysis.await.map(|documents| {
-                Arc::new(VmDocumentsCache {
-                    signature,
-                    analysis: Arc::new(documents.analysis),
-                    opcode_workspace: documents.opcode_workspace,
-                    host_links: documents.host_links,
-                })
-            });
+            let outcome: Outcome = analysis.await;
             let mut state = state.state();
             if let Ok(documents) = &outcome {
                 state.cached = Some(documents.clone());
@@ -182,26 +308,4 @@ impl App {
         });
         running
     }
-
-    fn vm_signature(&self) -> String {
-        format!(
-            "{}:{}:{}",
-            analysis_input_signature(&self.options.artifacts.join("manifest.jsonl")),
-            analysis_input_signature(&self.options.store),
-            analysis_input_signature(&self.options.artifacts.join(vm::capture_mode::FILE_NAME)),
-        )
-    }
-}
-
-fn analysis_input_signature(path: &Path) -> String {
-    // Evidence can be restored or atomically replaced with the same length and
-    // mtime. Unix identity includes change time and a content hash so a
-    // same-size rewrite still misses the cache when ctime does not advance.
-    // The hash is not taken through a symlink. Other platforms recompute
-    // analysis rather than relying on a weaker key.
-    #[cfg(unix)]
-    let identity = evidence::observed_identity(path, false);
-    #[cfg(not(unix))]
-    let identity = String::new();
-    evidence::resource_etag(path, &identity)
 }

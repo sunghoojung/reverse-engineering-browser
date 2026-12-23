@@ -5,6 +5,8 @@ use std::sync::atomic::{AtomicU8, AtomicU64, Ordering::Relaxed};
 /// The parts of an analysis, in the order it does them.
 #[derive(Clone, Copy)]
 pub(crate) enum Phase {
+    /// The stores read for the digests that say whether they have changed.
+    StoreDigest,
     ArtifactManifest,
     Events,
     /// The event store read again, because records of one identity disagree.
@@ -13,7 +15,8 @@ pub(crate) enum Phase {
     Documents,
 }
 
-const PHASES: [(&str, &str); 5] = [
+const PHASES: [(&str, &str); 6] = [
+    ("store_digest", "bytes"),
     ("artifact_manifest", "bytes"),
     ("events", "bytes"),
     ("conflicting_events", "bytes"),

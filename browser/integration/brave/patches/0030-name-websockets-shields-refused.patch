@@ -1,0 +1,140 @@
+diff --git a/browser/net/brave_proxying_web_socket.cc b/browser/net/brave_proxying_web_socket.cc
+index 6291e09..5f3fc2f 100644
+--- a/browser/net/brave_proxying_web_socket.cc
++++ b/browser/net/brave_proxying_web_socket.cc
+@@ -15,6 +15,7 @@
+ #include "brave/browser/net/brave_request_handler.h"
+ #include "brave/browser/net/url_context.h"
+ #include "brave/components/constants/network_constants.h"
++#include "brave/components/reverse_engineering_browser/common/native_websocket.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "net/cookies/site_for_cookies.h"
+@@ -516,6 +517,14 @@ void BraveProxyingWebSocket<T>::OnError(int error_code) {
+     is_done_ = true;
+   }
+ 
++  // Say so when it was Shields that refused the connection. Blink does not read
++  // the reason, so the page cannot tell it from any other failure.
++  if (ctx_ && ctx_->blocked_by() == brave::kAdBlocked &&
++      forwarding_handshake_client_.is_bound()) {
++    forwarding_handshake_client_.ResetWithReason(
++        reb::kNativeWebSocketShieldsReason, std::string());
++  }
++
+   // Deletes |this|.
+   std::move(on_disconnect_).Run(this);
+ }
+diff --git a/browser/net/brave_proxying_web_socket_unittest.cc b/browser/net/brave_proxying_web_socket_unittest.cc
+index d0acc5e..4f23fdf 100644
+--- a/browser/net/brave_proxying_web_socket_unittest.cc
++++ b/browser/net/brave_proxying_web_socket_unittest.cc
+@@ -19,6 +19,7 @@
+ #include "base/test/test_future.h"
+ #include "brave/browser/net/fake_brave_request_handler.h"
+ #include "brave/browser/net/url_context.h"
++#include "brave/components/reverse_engineering_browser/common/native_websocket.h"
+ #include "chrome/test/base/testing_profile.h"
+ #include "content/public/browser/content_browser_client.h"
+ #include "content/public/browser/global_routing_id.h"
+@@ -60,9 +61,17 @@ class TestWebSocket : public network::mojom::WebSocket {
+ class TestHandshakeClient : public network::mojom::WebSocketHandshakeClient {
+  public:
+   mojo::PendingRemote<network::mojom::WebSocketHandshakeClient> CreateRemote() {
+-    return receiver_.BindNewPipeAndPassRemote();
++    auto remote = receiver_.BindNewPipeAndPassRemote();
++    receiver_.set_disconnect_with_reason_handler(base::BindLambdaForTesting(
++        [&](uint32_t reason, const std::string& description) {
++          disconnect_reason_ = reason;
++        }));
++    return remote;
+   }
+ 
++  const std::optional<uint32_t>& disconnect_reason() const {
++    return disconnect_reason_;
++  }
+   bool connection_established() const { return connection_established_; }
+   const network::mojom::WebSocketHandshakeResponsePtr& response() const {
+     return response_;
+@@ -86,9 +95,27 @@ class TestHandshakeClient : public network::mojom::WebSocketHandshakeClient {
+  private:
+   mojo::Receiver<network::mojom::WebSocketHandshakeClient> receiver_{this};
+   network::mojom::WebSocketHandshakeResponsePtr response_;
++  std::optional<uint32_t> disconnect_reason_;
+   bool connection_established_ = false;
+ };
+ 
++// Refuses every request, for Shields or for something else.
++class RefusingRequestHandler : public FakeBraveRequestHandler<std::shared_ptr> {
++ public:
++  explicit RefusingRequestHandler(brave::BlockedBy blocked_by)
++      : blocked_by_(blocked_by) {}
++
++  int OnBeforeURLRequest(std::shared_ptr<brave::BraveRequestInfo> ctx,
++                         net::CompletionOnceCallback callback,
++                         GURL* new_url) override {
++    ctx->set_blocked_by(blocked_by_);
++    return net::ERR_BLOCKED_BY_CLIENT;
++  }
++
++ private:
++  const brave::BlockedBy blocked_by_;
++};
++
+ class TestTrustedHeaderClient : public network::mojom::TrustedHeaderClient {
+  public:
+   mojo::PendingRemote<network::mojom::TrustedHeaderClient> CreateRemote() {
+@@ -125,12 +152,13 @@ class TestTrustedHeaderClient : public network::mojom::TrustedHeaderClient {
+ class BraveProxyingWebSocketTest : public testing::Test {
+  protected:
+   std::unique_ptr<BraveProxyingWebSocket<std::shared_ptr>> CreateProxy(
+-      content::ContentBrowserClient::WebSocketFactory factory) {
++      content::ContentBrowserClient::WebSocketFactory factory,
++      std::unique_ptr<FakeBraveRequestHandler<std::shared_ptr>> handler =
++          std::make_unique<FakeBraveRequestHandler<std::shared_ptr>>()) {
+     network::ResourceRequest request;
+     request.url = GURL("wss://example.test/socket");
+ 
+-    request_handler_ =
+-        std::make_unique<FakeBraveRequestHandler<std::shared_ptr>>();
++    request_handler_ = std::move(handler);
+     profile_ = TestingProfile::Builder().Build();
+ 
+     return std::make_unique<BraveProxyingWebSocket<std::shared_ptr>>(
+@@ -248,4 +276,36 @@ TEST_F(BraveProxyingWebSocketTest,
+   // header processing has run.
+ }
+ 
++TEST_F(BraveProxyingWebSocketTest, NamesOnlyWhatShieldsRefused) {
++  for (const auto blocked_by : {brave::kAdBlocked, brave::kOtherBlocked}) {
++    TestHandshakeClient downstream_handshake_client;
++    auto proxy = CreateProxy(
++        base::BindLambdaForTesting(
++            [&](const GURL& url,
++                std::vector<network::mojom::HttpHeaderPtr> additional_headers,
++                mojo::PendingRemote<network::mojom::WebSocketHandshakeClient>
++                    handshake_client,
++                mojo::PendingRemote<
++                    network::mojom::WebSocketAuthenticationHandler>
++                    auth_handler,
++                mojo::PendingRemote<network::mojom::TrustedHeaderClient>
++                    trusted_header_client) { ADD_FAILURE(); }),
++        std::make_unique<RefusingRequestHandler>(blocked_by));
++
++    proxy->CreateWebSocketFactory().Run(
++        GURL("wss://example.test/socket"),
++        /*additional_headers=*/{}, downstream_handshake_client.CreateRemote(),
++        mojo::NullRemote(), mojo::NullRemote());
++    // The proxy's owner destroys it when it is told of the error.
++    proxy.reset();
++    ASSERT_TRUE(base::test::RunUntil([&] {
++      return downstream_handshake_client.disconnect_reason().has_value();
++    }));
++    EXPECT_EQ(blocked_by == brave::kAdBlocked
++                  ? reb::kNativeWebSocketShieldsReason
++                  : 0u,
++              downstream_handshake_client.disconnect_reason());
++  }
++}
++
+ }  // namespace

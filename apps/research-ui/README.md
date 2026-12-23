@@ -2575,6 +2575,7 @@ capture, fetch anything or change a row.
 | `evidence_models.js` | Evidence validation and projection, loaded before its parts: the event vocabulary and field ranges, payload and integer checks, sequence gaps and queue drops, named gaps and their chip glossary, the capture gap classes and the event window |
 | `evidence_models_vm_records.js` | Native Wasm br_table, call_indirect and execution outcome, JavaScript dispatch, JavaScript invocation and Wasm guest record decoders |
 | `evidence_models_request_records.js` | Request child record decoders: request_target, request_body, response_body, header blocks, cookie lists, script cookies and memory_cache_reuse |
+| `evidence_models_sockets.js` | WebSocket record decoders: the recorder's own record, opened, message log segments and closed |
 | `evidence_models_responses.js` | Checks of what the backend serves: broker events and refusals, artifacts and canvas captures, the API Collection, the Origin Trace, request signal profiles and Wasm inspection windows |
 | `evidence_models_requests.js` | Traffic rows from native network records: request identity, resource type, target and timing, each row's lifecycle and the child records and watch match joined to it |
 | `evidence_models_vm.js` | VM findings, the request a VM view follows, the VM analysis document, owned opcode experiment records, host links and the session source join |

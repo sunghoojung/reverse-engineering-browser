@@ -49,6 +49,10 @@ inline constexpr std::uint8_t kNativeMemoryCacheReuseExclusion = 70;
 // Reuses in a page that is not ordinary (an SVG image's own document or a
 // page popup), which no tab owns.
 inline constexpr std::uint8_t kNativeNonOrdinaryPageReuseExclusion = 71;
+// Connections the browser counts and does not record
+// (protocol/native-websocket-v1.md).
+inline constexpr std::uint8_t kNativeWebTransportExclusion = 73;
+inline constexpr std::uint8_t kNativeWebRtcConnectionExclusion = 74;
 inline constexpr std::uint16_t kNativeCaptureExclusionPayloadVersion = 1;
 inline constexpr std::uint32_t kNativeCaptureExclusionPayloadSize = 16;
 // One counter per browser-internal scheme class, 16 to 20.

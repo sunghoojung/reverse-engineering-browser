@@ -19,7 +19,7 @@ import urllib.request
 
 from live_acceptance import (accounts, backlog, baseline, bodies, buffers, console_tables, cookies, debugger, endless,
                              ends, guest_tables, headers, limits, metadata, modules, nostacks, pausing, posts, recorded,
-                             reserve, stacks, tabs, tracked, volume, wasm, wasm_every, workers)
+                             reserve, sockets, stacks, tabs, tracked, volume, wasm, wasm_every, workers)
 from live_acceptance.evidence import Session, StartError, start_session
 from live_acceptance.fixture import Fixture
 from live_acceptance.pages import document
@@ -79,7 +79,7 @@ KINDS = {
 }
 AREAS = {area.NAME: area for kind in KINDS.values() for area in kind.areas}
 # Areas that start and end sessions of their own, each with a fixture of its own.
-OWN_SESSIONS = {area.NAME: area for area in (ends, workers, accounts, recorded, pausing)}
+OWN_SESSIONS = {area.NAME: area for area in (ends, workers, accounts, recorded, pausing, sockets)}
 
 
 def index_page(areas: list[ModuleType]) -> str:

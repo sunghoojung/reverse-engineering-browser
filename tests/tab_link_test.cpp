@@ -134,7 +134,11 @@ reb::EventRecord Request(const reb::EventType type, const std::uint8_t loader_ki
 }
 
 void LoaderKinds() {
-  for (std::uint8_t kind = 1; kind <= 10; ++kind) {
+  // 11 is a CORS preflight's, which has a check of its own.
+  for (std::uint8_t kind = 1; kind <= 12; ++kind) {
+    if (kind == 11) {
+      continue;
+    }
     Case("browser loader kind " + std::to_string(kind),
          Request(reb::EventType::kRequestStarted, kind), true);
   }
@@ -144,7 +148,7 @@ void LoaderKinds() {
   }
   Case("browser kind on a renderer start", Request(reb::EventType::kRequestInitiated, 3), false);
   Case("renderer kind on a browser start", Request(reb::EventType::kRequestStarted, 16), false);
-  Case("loader kind 11", Request(reb::EventType::kRequestStarted, 11), false);
+  Case("loader kind 13", Request(reb::EventType::kRequestStarted, 13), false);
   Case("loader kind 23", Request(reb::EventType::kRequestInitiated, 23), false);
   Case("loader kind on a completion", Request(reb::EventType::kRequestCompleted, 3), false);
   std::string json;

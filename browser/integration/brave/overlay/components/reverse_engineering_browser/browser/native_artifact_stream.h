@@ -57,8 +57,10 @@ class NativeArtifactStream final {
   // for and returns how many it took. Fewer than all means the pool is full:
   // the caller waits with WaitForSpace() and offers the rest, holding its
   // source rather than a copy. A stream that is not open takes every byte and
-  // keeps none.
-  [[nodiscard]] std::size_t Offer(std::span<const std::uint8_t> data);
+  // keeps none. A caller that cannot wait, as at the end of capture, passes
+  // kWhole for the pool's headroom.
+  [[nodiscard]] std::size_t Offer(std::span<const std::uint8_t> data,
+                                  NativeArtifactPoolUse use = NativeArtifactPoolUse::kStream);
   // Runs `resume` on the calling sequence once a stream may queue again: at
   // once when it already may, or when it is not open.
   void WaitForSpace(base::OnceClosure resume);

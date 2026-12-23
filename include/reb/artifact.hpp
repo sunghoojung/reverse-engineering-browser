@@ -59,6 +59,9 @@ enum class ArtifactKind : std::uint16_t {
   // The text of the error V8 gave for a WebAssembly module it refused, kept
   // beside the module's bytes (protocol/native-compiled-scripts-v3.md).
   kWasmError = 14,
+  // One segment of a WebSocket connection's message log
+  // (protocol/native-websocket-v1.md).
+  kWebSocketMessages = 15,
 };
 
 enum class ArtifactCaptureOrigin : std::uint16_t {
@@ -90,6 +93,7 @@ enum class ArtifactCaptureOrigin : std::uint16_t {
   kWebAssemblyValidate = 19,
   // A script Brave's Shields injected into the page: not the page's own.
   kShieldsInjected = 20,
+  kWebSocket = 21,
 };
 
 struct ArtifactHeader final {

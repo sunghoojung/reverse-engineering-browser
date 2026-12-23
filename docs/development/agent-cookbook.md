@@ -1147,7 +1147,10 @@ browser_action {"body": {"action": "answer_dialog", "accept": true, "text": "Ada
 Read the message before you accept: a confirm may delete something. After a
 `navigate`, `close_tab` or `reload` that left the page where it was, look for
 `dialog` with kind `beforeunload`. Kind `browser` is the browser's own dialog, such as a
-permission request or a sign-in; ask the researcher to answer that one.
+permission request or a sign-in; ask the researcher to answer that one. A
+download asks where to save its file: that box has `holds_window`, clicks and
+keys answer `dialog_open` while it is open, and `press` with `Escape` cancels
+it, and the download with it. What had arrived by then stays recorded.
 
 Every `browser_action` result has `events_after`, the store position before
 it. Pass it as `after` to `get_events` or `wait_for_events` to see the

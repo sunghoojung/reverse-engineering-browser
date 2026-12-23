@@ -724,10 +724,15 @@ pub fn act(pid: i32, input: Input, until: Instant) -> Result<Value> {
         return Ok(document);
     }
     let open = open_dialog(&app, &window);
-    if let Some((dialog, _)) = &open
-        && dialog.kind.is_from_page()
-    {
-        return Err(dialog_open(dialog.kind));
+    if let Some((dialog, on)) = &open {
+        if dialog.kind.is_from_page() {
+            return Err(dialog_open(dialog.kind));
+        }
+        // The wheel still scrolls the page behind a sheet, and Escape closes it.
+        let held = !matches!(input, Input::Press(_, ESCAPE) | Input::Scroll { .. });
+        if dialog.holds_window && held && on.same(&window) {
+            return Err(sheet_open(&dialog.title));
+        }
     }
     let mut result = send(
         pid,

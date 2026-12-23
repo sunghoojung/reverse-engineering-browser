@@ -57086,12 +57086,17 @@
               "beforeunload",
               "browser"
             ],
-            "description": "alert, confirm and prompt are the page's script dialogs, beforeunload the question before leaving or reloading it. browser is a dialog of the browser's own, such as a permission request or a sign-in, which answer_dialog refuses."
+            "description": "alert, confirm and prompt are the page's script dialogs, beforeunload the question before leaving or reloading it. browser is a dialog of the browser's own, such as a permission request, a sign-in or the question where to save a download, which answer_dialog refuses."
           },
           "title": {
             "type": "string",
             "maxLength": 480,
-            "description": "The dialog's own heading, which names the page or frame that opened it. Absent for beforeunload."
+            "description": "The dialog's own heading, which names the page or frame that opened it. Absent for beforeunload. The question where to save a download is titled save."
+          },
+          "holds_window": {
+            "const": true,
+            "type": "boolean",
+            "description": "Only on a box of kind browser that lies on the window and takes every click and key until it closes, such as the question where to save a download. click, type and press answer dialog_open meanwhile. press Escape cancels the box, and the download with it."
           },
           "message": {
             "x-reb-content": true,

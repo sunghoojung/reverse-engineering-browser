@@ -1,0 +1,874 @@
+diff --git a/src/execution/reb-host-inputs.cc b/src/execution/reb-host-inputs.cc
+index a2cc82c9..ad084903 100644
+--- a/src/execution/reb-host-inputs.cc
++++ b/src/execution/reb-host-inputs.cc
+@@ -73,6 +73,8 @@ constexpr size_t kSlotsRecordWords = 200;
+ // group is written as it grows, so what an entity holds costs time and disk,
+ // never memory in proportion to it.
+ constexpr uint64_t kPendingLimitWords = uint64_t{1} << 16;
++// Records of a group whose room is kept for the next one.
++constexpr size_t kPendingKept = 64;
+ 
+ uint64_t Int(int64_t value) { return reb_input::IntCell(value); }
+ uint64_t UndefinedCell() { return reb_input::MakeCell(Tag::kUndefined); }
+@@ -80,7 +82,7 @@ uint64_t NotKept(NotKeptReason reason, uint64_t measure) {
+   return reb_input::NotKeptCell(reason, measure);
+ }
+ 
+-void AddDouble(double value, std::vector<uint64_t>* cells) {
++void AddDouble(double value, RebHostInputs::Words* cells) {
+   if (reb_input::FitsIntCell(value)) {
+     cells->push_back(Int(static_cast<int64_t>(value)));
+     return;
+@@ -325,6 +327,11 @@ void RebHostInputs::WritePending() {
+   for (const PendingRecord& record : pending) {
+     Append(record.kind, record.payload, record.words);
+   }
++  // The room for a few records serves the next group.
++  if (pending_.empty() && pending.capacity() <= kPendingKept) {
++    pending.clear();
++    pending_.swap(pending);
++  }
+ }
+ 
+ void RebHostInputs::FlushGroup() {
+@@ -747,7 +754,7 @@ class RebSlotsWriter {
+       : inputs_(inputs), number_(number) {}
+   // |advance| is how many indices the item stands for: a run of holes is one
+   // cell and moves the index by the length of the run.
+-  void Add(const std::vector<uint64_t>& item, uint64_t advance = 1) {
++  void Add(const RebHostInputs::Words& item, uint64_t advance = 1) {
+     if (!words_.empty() && words_.size() + item.size() > kSlotsRecordWords) {
+       Flush();
+     }
+@@ -756,7 +763,7 @@ class RebSlotsWriter {
+   }
+   void Flush() {
+     if (words_.empty()) return;
+-    std::vector<uint64_t> record;
++    RebHostInputs::Words record;
+     record.reserve(words_.size() + 1);
+     record.push_back(first_);
+     record.insert(record.end(), words_.begin(), words_.end());
+@@ -1783,11 +1790,20 @@ uint64_t RebHostInputs::CallbackEntity(Address callback, uint32_t kind,
+   if (RebReplayHooks* hooks = RebReplayHooks::Get(); V8_UNLIKELY(hooks)) {
+     callback = hooks->NameCallback(callback, kind);
+   }
++  FoundCallback& last = found_callbacks_[CallbackIndex(callback)];
++  if (V8_LIKELY(last.number != 0 && last.callback == callback &&
++                last.kind == kind)) {
++    return last.number;
++  }
+   const auto key = std::make_pair(callback, kind);
+   auto found = callbacks_.find(key);
+-  if (found != callbacks_.end()) return found->second;
++  if (found != callbacks_.end()) {
++    last = {callback, kind, found->second};
++    return found->second;
++  }
+   const uint64_t number = next_entity_++;
+   callbacks_.emplace(key, number);
++  last = {callback, kind, number};
+   Words record;
+   record.push_back(reb_input::Descriptor(EntityKind::kCallback, 0, kind));
+   if (name.is_null()) {
+@@ -1800,6 +1816,19 @@ uint64_t RebHostInputs::CallbackEntity(Address callback, uint32_t kind,
+   return number;
+ }
+ 
++void* RebHostInputs::TakeCallRoom() {
++  if (call_rooms_.empty()) {
++    return new uint64_t[kCallRoomBytes / sizeof(uint64_t)];
++  }
++  void* room = call_rooms_.back().release();
++  call_rooms_.pop_back();
++  return room;
++}
++
++void RebHostInputs::LeaveCallRoom(void* room) {
++  call_rooms_.emplace_back(static_cast<uint64_t*>(room));
++}
++
+ void RebHostInputs::BeginCall(Call* call, const CallView& view) {
+   HandleScope scope(isolate_);
+   busy_ = true;
+@@ -1814,29 +1843,24 @@ void RebHostInputs::BeginCall(Call* call, const CallView& view) {
+   } else {
+     AddCell(view.key, Direction::kFromPage, &words);
+   }
+-  Words args;
+-  uint64_t count = 0;
++  words.push_back(static_cast<uint64_t>(view.argc) +
++                  (view.value.is_null() ? 0 : 1) + view.more.size() +
++                  (view.getter.is_null() ? 0 : 3));
+   for (int i = 0; i < view.argc; ++i) {
+     Handle<Object> argument(Tagged<Object>(view.arguments[i]), isolate_);
+-    AddCell(argument, Direction::kFromPage, &args);
+-    ++count;
++    AddCell(argument, Direction::kFromPage, &words);
+   }
+   if (!view.value.is_null()) {
+-    AddCell(view.value, Direction::kFromPage, &args);
+-    ++count;
++    AddCell(view.value, Direction::kFromPage, &words);
+   }
+   for (Handle<Object> more : view.more) {
+-    AddCell(more, Direction::kFromPage, &args);
+-    ++count;
++    AddCell(more, Direction::kFromPage, &words);
+   }
+   if (!view.getter.is_null()) {
+-    AddCell(view.getter, Direction::kFromPage, &args);
+-    AddCell(view.setter, Direction::kFromPage, &args);
+-    args.push_back(Int(view.flags));
+-    count += 3;
++    AddCell(view.getter, Direction::kFromPage, &words);
++    AddCell(view.setter, Direction::kFromPage, &words);
++    words.push_back(Int(view.flags));
+   }
+-  words.push_back(count);
+-  words.insert(words.end(), args.begin(), args.end());
+   // Snapshot the bytes the callback may write. Before the group is written: a
+   // buffer that is new is defined with the group, by a handle that is still
+   // good.
+@@ -1868,6 +1892,7 @@ void RebHostInputs::CollectSpans(Handle<Object> receiver, Address* arguments,
+     add(Handle<Object>(Tagged<Object>(arguments[i]), isolate_));
+   }
+   add(value);
++  if (spans->size() < 2) return;
+   // One range where two overlap or touch, so that a byte is compared once.
+   std::sort(spans->begin(), spans->end(),
+             [](const SpanEntry& a, const SpanEntry& b) {
+@@ -2498,7 +2523,12 @@ InfoSlots SlotsOf(v8::ExceptionContext context, const void* raw) {
+ 
+ void RebHostCall::Begin(Isolate* isolate, v8::ExceptionContext context,
+                         Address callback, const void* info) {
+-  if (info == nullptr || RebHostInputs::IsV8Callback(callback)) return;
++  if (info == nullptr) return;
++  RebHostInputs* inputs = isolate->reb_host_inputs();
++  if (inputs != nullptr ? inputs->IsCallOfV8(callback)
++                        : RebHostInputs::IsV8Callback(callback)) {
++    return;
++  }
+   if (IsFunctionContext(context)) {
+     // A function V8 made for the Wasm API carries a private symbol as its data
+     // (wasm-js.cc), which the snapshot keeps; it is V8's own, not a crossing.
+@@ -2512,7 +2542,7 @@ void RebHostCall::Begin(Isolate* isolate, v8::ExceptionContext context,
+       return;
+     }
+   }
+-  RebHostInputs* inputs = RebHostInputs::Get(isolate);
++  inputs = RebHostInputs::Get(isolate);
+   if (inputs == nullptr) return;
+   if (RebReplayHooks* hooks = RebReplayHooks::Get();
+       V8_UNLIKELY(hooks) && hooks->Quiet()) {
+@@ -2522,7 +2552,9 @@ void RebHostCall::Begin(Isolate* isolate, v8::ExceptionContext context,
+     inputs->NoteLostCrossing();
+     return;
+   }
+-  state_ = new State();
++  static_assert(sizeof(State) <= RebHostInputs::kCallRoomBytes &&
++                alignof(State) <= alignof(uint64_t));
++  state_ = new (inputs->TakeCallRoom()) State();
+   state_->isolate = isolate;
+   state_->inputs = inputs;
+   state_->context = context;
+@@ -2598,7 +2630,12 @@ void RebHostCall::NoteIntercepted(bool intercepted) {
+ }
+ 
+ void RebHostCall::End() {
+-  std::unique_ptr<State> state(state_);
++  auto leave = [](State* ended) {
++    RebHostInputs* room_of = ended->inputs;
++    ended->~State();
++    room_of->LeaveCallRoom(ended);
++  };
++  std::unique_ptr<State, decltype(leave)> state(state_, leave);
+   state_ = nullptr;
+   Isolate* isolate = state->isolate;
+   RebHostInputs* inputs = state->inputs;
+@@ -2694,7 +2731,7 @@ struct RebHostCallbackScope::State {
+   RebHostInputs* inputs = nullptr;
+   uint32_t kind = 0;
+   RebSide previous_side = RebSide::kEmbedder;
+-  std::vector<uint64_t> words;
++  RebHostInputs::Words words;
+   size_t answers_at = 0;
+   size_t answers = 0;
+ };
+diff --git a/src/execution/reb-host-inputs.h b/src/execution/reb-host-inputs.h
+index 03e19938..d467337a 100644
+--- a/src/execution/reb-host-inputs.h
++++ b/src/execution/reb-host-inputs.h
+@@ -10,6 +10,7 @@
+ // page's code (--reb-recording): see "Outside inputs" in
+ // protocol/native-recording-stream-v1.md. Isolate thread only.
+ 
++#include <array>
+ #include <cstdint>
+ #include <deque>
+ #include <map>
+@@ -22,6 +23,7 @@
+ 
+ #include "include/v8-native-recording.h"
+ #include "include/v8-persistent-handle.h"
++#include "src/base/small-vector.h"
+ #include "src/base/timezone-cache.h"
+ #include "src/base/vector.h"
+ #include "src/execution/reb-call-places.h"
+@@ -63,7 +65,8 @@ enum class RebEntryKind : uint8_t {
+ 
+ class V8_EXPORT_PRIVATE RebHostInputs final {
+  public:
+-  using Words = std::vector<uint64_t>;
++  // The words of one record. Those of a call with a few arguments fit in place.
++  using Words = base::SmallVector<uint64_t, 12>;
+ 
+   // How a value crosses: towards the page its content is written, from the
+   // page only its identity.
+@@ -123,6 +126,16 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+   // calls are not crossings.
+   static void NoteV8Callback(Address callback);
+   static bool IsV8Callback(Address callback);
++  // The same for a callback that is called now: a page calls the same few again
++  // and again, so an answer of no is remembered. V8 names its callbacks before
++  // anything can call them.
++  bool IsCallOfV8(Address callback) {
++    Address& known = embedder_callbacks_[CallbackIndex(callback)];
++    if (V8_LIKELY(known == callback)) return false;
++    if (IsV8Callback(callback)) return true;
++    known = callback;
++    return false;
++  }
+   // The memory limit an error says refused page code, as an int of
+   // MessageTemplate.
+   static void NoteErrorTemplate(Isolate* isolate, int message_template);
+@@ -191,6 +204,12 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+ 
+   // --- Crossings ----------------------------------------------------------
+ 
++  // Room for what is kept of a call until it ends, and used again for the next:
++  // calls only nest, so a page needs little more than one.
++  static constexpr size_t kCallRoomBytes = 128;
++  void* TakeCallRoom();
++  void LeaveCallRoom(void* room);
++
+   void BeginCall(Call* call, const CallView& view);
+   void EndCall(Call& call, uint32_t flags, Handle<Object> result,
+                Handle<Object> receiver, Address* arguments, int argc);
+@@ -277,6 +296,7 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+   uint64_t buffer_bytes_read() const { return buffer_bytes_read_; }
+   // Records written for a record that did not fit in 255 words.
+   uint64_t continued_records() const { return continued_records_; }
++  size_t kept_call_rooms() const { return call_rooms_.size(); }
+   // Ranges of buffers the stream compares at every crossing.
+   size_t held_range_count() const;
+   uint64_t held_range_bytes() const;
+@@ -422,6 +442,21 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+   Address* weak_map_ = nullptr;
+   uint64_t next_entity_ = 1;
+   std::map<std::pair<Address, uint32_t>, uint64_t> callbacks_;
++  // What was found last in |callbacks_|, by the callback's address, and the
++  // callbacks a page called that are not V8's.
++  struct FoundCallback {
++    Address callback = 0;
++    uint32_t kind = 0;
++    uint64_t number = 0;
++  };
++  static constexpr size_t kFoundCallbacks = 256;
++  static size_t CallbackIndex(Address callback) {
++    return static_cast<size_t>((callback >> 2) ^ (callback >> 10)) %
++           kFoundCallbacks;
++  }
++  std::array<FoundCallback, kFoundCallbacks> found_callbacks_;
++  std::array<Address, kFoundCallbacks> embedder_callbacks_ = {};
++  std::vector<std::unique_ptr<uint64_t[]>> call_rooms_;
+   std::map<std::u16string, uint64_t> registered_symbols_;
+   std::unordered_map<uint64_t, std::unique_ptr<BufferState>> buffers_;
+   // Buffers the embedder detached through the API (host_write kind 18).
+diff --git a/src/execution/reb-recorder.cc b/src/execution/reb-recorder.cc
+index ce06fdcb..0b8596ef 100644
+--- a/src/execution/reb-recorder.cc
++++ b/src/execution/reb-recorder.cc
+@@ -110,9 +110,26 @@ void RebRecorder::AppendRecord(v8::NativeRecordKind kind, uint64_t payload,
+   const uint64_t index = Load(cursor_->finished);
+   const bool names_itself = kind == v8::NativeRecordKind::kCheckpoint ||
+                             kind == v8::NativeRecordKind::kStreamEnd;
++  const uint64_t header = Header(kind, payload, count);
++  if (V8_LIKELY(!names_itself &&
++                static_cast<size_t>(cursor_->limit - cursor_->slot) >
++                    count + 1)) {
++    // Room for the record and the slot behind it: a reader sees all of the
++    // record or nothing. Until then it may look at the word at the slot, which
++    // is why that one is stored last.
++    Word* const slot = cursor_->slot;
++    for (size_t i = 0; i < count; ++i) {
++      slot[1 + i].store(words[i], std::memory_order_relaxed);
++    }
++    slot[1 + count].store(kEmptyBits, std::memory_order_relaxed);
++    slot->store(header, std::memory_order_relaxed);
++    cursor_->slot = slot + 1 + count;
++    cursor_->finished->store(index + 1 + count, std::memory_order_release);
++    return;
++  }
+   // The header goes first, so a reader that finds fewer words than it names
+   // knows the writer died inside this record.
+-  Put(Header(kind, payload, count));
++  Put(header);
+   for (size_t i = 0; i < count; ++i) {
+     Put(i == 0 && names_itself ? index : words[i]);
+   }
+@@ -151,10 +168,12 @@ uint64_t RebRecorder::AppendBlobFrom(v8::NativeBlobKind kind, size_t size,
+                begin, std::size(begin));
+   for (size_t offset = 0; offset < size;) {
+     const size_t taken = std::min(size - offset, kBlobBytesPerRecord);
+-    uint64_t words[kMaxRecordWords] = {};
++    const size_t count = (taken + sizeof(uint64_t) - 1) / sizeof(uint64_t);
++    // Every byte is written but those behind the last one.
++    uint64_t words[kMaxRecordWords];
++    words[count - 1] = 0;
+     fill(context, reinterpret_cast<uint8_t*>(words), offset, taken);
+-    AppendRecord(v8::NativeRecordKind::kBlobData, taken, words,
+-                 (taken + sizeof(uint64_t) - 1) / sizeof(uint64_t));
++    AppendRecord(v8::NativeRecordKind::kBlobData, taken, words, count);
+     offset += taken;
+   }
+   AppendRecord(v8::NativeRecordKind::kBlobEnd, 0);
+diff --git a/src/heap/factory.cc b/src/heap/factory.cc
+index 729c3902..0cfbd92c 100644
+--- a/src/heap/factory.cc
++++ b/src/heap/factory.cc
+@@ -2966,16 +2966,23 @@ Handle<JSObject> Factory::CopyJSObjectWithAllocationSite(
+     clone->set_elements(elem);
+   }
+ 
+-  // Update properties if necessary.
++  // Update properties if necessary. The clone is another object, so it has no
++  // identity hash until something asks for one: objects that share the hash of
++  // their source share one chain in every table keyed by objects. The hash
++  // stands in the properties: as a Smi in their place when there are none, or in
++  // a word of the array or the dictionary.
+   if (source->HasFastProperties()) {
+     Tagged<PropertyArray> properties = source->property_array();
+     if (properties->length().value() > 0) {
+-      // TODO(gsathya): Do not copy hash code.
++      // Makes an array without a hash.
+       DirectHandle<PropertyArray> prop =
+           CopyArrayWithMap(direct_handle(properties, isolate()),
+                            direct_handle(properties->map(), isolate()));
+       clone->set_raw_properties_or_hash(
+           UncheckedCast<JSReceiver::PropertiesOrHash>(*prop), kRelaxedStore);
++    } else if (IsSmi(clone->raw_properties_or_hash())) {
++      clone->set_raw_properties_or_hash(
++          ReadOnlyRoots(isolate()).empty_fixed_array(), kRelaxedStore);
+     }
+   } else {
+     DirectHandle<Object> copied_properties;
+@@ -2990,7 +2997,17 @@ Handle<JSObject> Factory::CopyJSObjectWithAllocationSite(
+     clone->set_raw_properties_or_hash(
+         UncheckedCast<JSReceiver::PropertiesOrHash>(*copied_properties),
+         kRelaxedStore);
++    // Without a hash the copy may be the shared empty dictionary.
++    if (!IsUndefined(clone->GetIdentityHash())) {
++      if (V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
++        clone->property_dictionary_swiss()->SetHash(
++            PropertyArray::kNoHashSentinel);
++      } else {
++        clone->property_dictionary()->SetHash(PropertyArray::kNoHashSentinel);
++      }
++    }
+   }
++  DCHECK(IsUndefined(clone->GetIdentityHash()));
+   return clone;
+ }
+ 
+diff --git a/test/cctest/BUILD.gn b/test/cctest/BUILD.gn
+index 6f36ab20..14ad8e7b 100644
+--- a/test/cctest/BUILD.gn
++++ b/test/cctest/BUILD.gn
+@@ -159,6 +159,7 @@ v8_cluster_source_set("cctest_sources") {
+     "test-ptr-compr-cage.cc",
+     "test-random-number-generator.cc",
+     "test-reb-js-recording.cc",
++    "test-reb-recording-cost.cc",
+     "test-reb-recording.cc",
+     "test-reb-replay-globals.cc",
+     "test-reb-replay-values.cc",
+diff --git a/test/cctest/test-reb-recording-cost.cc b/test/cctest/test-reb-recording-cost.cc
+new file mode 100644
+index 00000000..399e4044
+--- /dev/null
++++ b/test/cctest/test-reb-recording-cost.cc
+@@ -0,0 +1,472 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++// What keeps a recording cheap however many objects a page has, and that the
++// stream holds the same words for it: a clone has no identity hash of its
++// source, a call keeps its state and its words in room that is used again, and
++// a record is published in one step.
++
++#include <set>
++#include <utility>
++
++#include "src/api/api-inl.h"
++#include "src/heap/factory-inl.h"
++#include "src/objects/dictionary-inl.h"
++#include "src/objects/js-objects-inl.h"
++#include "src/objects/property-array-inl.h"
++#include "test/cctest/cctest.h"
++
++// The embedder and the stream reader are those of test-reb-host-inputs.cc. Its
++// tests are compiled here as plain functions that nothing registers, so each
++// still runs once, from its own file.
++#pragma push_macro("UNINITIALIZED_TEST")
++#undef UNINITIALIZED_TEST
++#define UNINITIALIZED_TEST(Name) [[maybe_unused]] static void Test##Name()
++#include "test/cctest/test-reb-host-inputs.cc"
++#pragma pop_macro("UNINITIALIZED_TEST")
++
++namespace {
++
++// --- Clones ----------------------------------------------------------------------
++
++constexpr int kClones = 2000;
++
++// The hash of |object|, or 0 when it has none: no object is given a hash of 0.
++int HashOf(i::DirectHandle<i::JSReceiver> object) {
++  i::Tagged<i::Object> hash = object->GetIdentityHash();
++  return i::IsUndefined(hash) ? 0 : i::Smi::ToInt(hash);
++}
++
++// Gives |source| a hash, clones it and checks that no clone has a hash until it
++// is asked for one, that each then has its own, and that nothing else of the
++// objects changed.
++void CheckClones(i::Isolate* isolate, i::DirectHandle<i::JSObject> source) {
++  i::HandleScope scope(isolate);
++  CHECK_EQ(0, HashOf(source));
++  const int hash =
++      i::Smi::ToInt(source->GetOrCreateIdentityHash(isolate));
++  CHECK_NE(0, hash);
++  std::set<int> hashes;
++  for (int n = 0; n < kClones; ++n) {
++    i::HandleScope inner(isolate);
++    i::DirectHandle<i::JSObject> clone =
++        isolate->factory()->CopyJSObject(source);
++    CHECK_EQ(0, HashOf(clone));
++    CHECK_EQ(source->HasFastProperties(), clone->HasFastProperties());
++    hashes.insert(i::Smi::ToInt(clone->GetOrCreateIdentityHash(isolate)));
++    // To write a hash into the clone leaves the source's alone.
++    CHECK_EQ(hash, HashOf(source));
++  }
++  // Hashes are random numbers of 21 bits: a few of them may meet.
++  CHECK_LT(kClones - 50, hashes.size());
++}
++
++i::DirectHandle<i::JSObject> RunObject(const char* source) {
++  return i::Cast<i::JSObject>(v8::Utils::OpenDirectHandle(*CompileRun(source)));
++}
++
++}  // namespace
++
++// Where the hash of an object stands depends on its properties: all four places.
++TEST(RebCloneHasNoHashOfItsSource) {
++  LocalContext context;
++  i::Isolate* isolate = CcTest::i_isolate();
++  v8::HandleScope scope(context.isolate());
++
++  // No properties outside the object: the hash is in their place.
++  i::DirectHandle<i::JSObject> object = RunObject("({a: 1, b: 'two'})");
++  CHECK(object->HasFastProperties());
++  CHECK_EQ(0, object->property_array()->length().value());
++  CheckClones(isolate, object);
++
++  // An array of properties: in a field of it.
++  object = RunObject(
++      "var many = {}; for (var n = 0; n < 40; ++n) many['p' + n] = n; many");
++  if (object->HasFastProperties()) {
++    CHECK_LT(0, object->property_array()->length().value());
++  }
++  CheckClones(isolate, object);
++  object = RunObject("function F() {}; var f = new F();"
++                     "f.a = 1; f.b = 2; f.c = 3; f.d = 4; f.e = 5; f.f = 6;"
++                     "f.g = 7; f.h = 8; f.i = 9; f.j = 10; f.k = 11; f.l = 12;"
++                     "f");
++  CHECK(object->HasFastProperties());
++  CHECK_LT(0, object->property_array()->length().value());
++  CheckClones(isolate, object);
++
++  // A dictionary: in an element of it.
++  object = RunObject("var slow = {a: 1, b: 2, c: 3}; delete slow.a; slow");
++  CHECK(!object->HasFastProperties());
++  CheckClones(isolate, object);
++
++  // A dictionary that is still the empty one all objects share: a hash replaces
++  // it, as it does where there are no properties.
++  if (!V8_ENABLE_SWISS_NAME_DICTIONARY_BOOL) {
++    object = RunObject("Object.create(null)");
++    CHECK(!object->HasFastProperties());
++    object->SetProperties(
++        i::ReadOnlyRoots(isolate).empty_property_dictionary());
++    CheckClones(isolate, object);
++    CHECK(i::IsSmi(object->raw_properties_or_hash()));
++  }
++}
++
++// What a page can see of a clone is what it was.
++TEST(RebCloneOfAHashedObjectIsTheSameToAPage) {
++  LocalContext context;
++  v8::Isolate* isolate = context.isolate();
++  v8::HandleScope scope(isolate);
++  const char* sources[] = {
++      "({a: 1, b: {c: 2}})",
++      "var o = {}; for (var n = 0; n < 40; ++n) o['p' + n] = n; o",
++      "var d = {a: 1, b: 2, c: 3}; delete d.a; d",
++      "var e = {a: 1}; e[3] = 'x'; e[100000] = 'y'; e",
++      "[1, 2.5, 'three']",
++  };
++  for (const char* source : sources) {
++    v8::Local<v8::Object> object = CompileRun(source).As<v8::Object>();
++    CHECK(context->Global()
++              ->Set(context.local(), v8_str("source"), object)
++              .FromJust());
++    CompileRun("var weak = new WeakMap([[source, 'source']]);"
++               "var map = new Map([[source, 'source']]);");
++    CHECK(context->Global()
++              ->Set(context.local(), v8_str("clone"), object->Clone(isolate))
++              .FromJust());
++    ExpectString(
++        "[JSON.stringify(clone) === JSON.stringify(source),"
++        " weak.has(clone), map.has(clone),"
++        " weak.set(clone, 'clone').get(clone), weak.get(source),"
++        " map.set(clone, 'clone').get(clone), map.get(source)].join()",
++        "true,false,false,clone,source,clone,source");
++  }
++}
++
++namespace {
++
++void NodeNew(const Info& info) { CHECK(info.IsConstructCall()); }
++
++v8::Global<v8::Object> g_boilerplate;
++
++// What Blink does for an object of an interface: the first is made by its
++// constructor, and that one and all others are clones of it.
++void HostNode(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  if (g_boilerplate.IsEmpty()) {
++    v8::Local<v8::FunctionTemplate> node =
++        v8::FunctionTemplate::New(isolate, NodeNew);
++    node->SetClassName(Str(isolate, "Node"));
++    node->InstanceTemplate()->SetInternalFieldCount(2);
++    v8::Local<v8::Context> context = isolate->GetCurrentContext();
++    g_boilerplate.Reset(isolate, node->GetFunction(context)
++                                     .ToLocalChecked()
++                                     ->NewInstance(context)
++                                     .ToLocalChecked());
++  }
++  info.GetReturnValue().Set(g_boilerplate.Get(isolate)->Clone(isolate));
++}
++
++}  // namespace
++
++// The recorder asks every object that crosses for a hash, the first one of an
++// interface too. The others must not share it: each lookup of one of them, by
++// the recorder or in a page's own WeakMap, would walk past all the others.
++UNINITIALIZED_TEST(RebHostClonesOfARecordedObjectHaveTheirOwnHash) {
++  RebHost host(true, nullptr, 1 << 16);
++  CurrentHost current(&host);
++  std::vector<NamedCallback> functions = CommonFunctions();
++  functions.push_back({"hostNode", HostNode});
++  host.Open(functions);
++  CHECK_EQ(std::string("2000"),
++           host.Run("var nodes = [], numbers = new WeakMap();\n"
++                    "for (var i = 0; i < 2000; i++) {\n"
++                    "  nodes.push(hostNode());\n"
++                    "  numbers.set(nodes[i], i);\n"
++                    "}\n"
++                    "var right = 0;\n"
++                    "for (var i = 0; i < 2000; i++) {\n"
++                    "  if (numbers.get(hostEcho(nodes[i])) === i) right++;\n"
++                    "}\n"
++                    "right"));
++  {
++    v8::Isolate::Scope isolate_scope(host.isolate());
++    v8::HandleScope handle_scope(host.isolate());
++    v8::Local<v8::Context> context = host.context();
++    v8::Context::Scope context_scope(context);
++    v8::Local<v8::Array> nodes =
++        context->Global()
++            ->Get(context, Str(host.isolate(), "nodes"))
++            .ToLocalChecked()
++            .As<v8::Array>();
++    std::set<int> hashes;
++    for (uint32_t n = 0; n < nodes->Length(); ++n) {
++      hashes.insert(HashOf(i::Cast<i::JSReceiver>(v8::Utils::OpenDirectHandle(
++          *nodes->Get(context, n).ToLocalChecked()))));
++    }
++    CHECK_EQ(0, hashes.count(0));
++    CHECK_LT(1950, hashes.size());
++  }
++  // The page saw 2,000 objects, and so does the stream: what the echo was given
++  // and gave back is the object the call before it made.
++  const Stream stream = host.Decode();
++  std::set<std::string> made;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordReturn)) {
++    const ReturnRecord result = ParseReturn(stream, *record);
++    if (!result.result.empty()) made.insert(result.result);
++  }
++  size_t echoed = 0;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordCall)) {
++    const CallRecord call = ParseCall(stream, *record);
++    if (call.args.size() != 1) continue;
++    CHECK_EQ(1, made.count(call.args[0]));
++    ++echoed;
++  }
++  CHECK_EQ(2000, echoed);
++  CHECK(!HasLimitCell(stream));
++  g_boilerplate.Reset();
++}
++
++// --- Calls -------------------------------------------------------------------------
++
++// The words of a call with few arguments stand in place and those of a longer
++// one do not. Every length around that, with cells of one word and of two.
++UNINITIALIZED_TEST(RebHostCallsOfEveryLengthKeepTheirWords) {
++  RebHost host(true, nullptr, 1 << 16);
++  CurrentHost current(&host);
++  host.Open(CommonFunctions());
++  constexpr size_t kLongest = 60;
++  host.Run("for (var length = 0; length <= 60; length++) {\n"
++           "  var args = [];\n"
++           "  for (var i = 0; i < length; i++) {\n"
++           "    args.push(i % 3 === 1 ? i + 0.5 : i);\n"
++           "  }\n"
++           "  hostEcho.apply(null, args);\n"
++           "}");
++  const Stream stream = host.Decode();
++  const std::vector<const HostRecord*> calls = OfKind(stream, reb::kRecordCall);
++  const std::vector<const HostRecord*> returns =
++      OfKind(stream, reb::kRecordReturn);
++  CHECK_EQ(kLongest + 1, calls.size());
++  CHECK_EQ(kLongest + 1, returns.size());
++  for (size_t length = 0; length <= kLongest; ++length) {
++    const CallRecord call = ParseCall(stream, *calls[length]);
++    CHECK_EQ(length, call.args.size());
++    for (size_t i = 0; i < length; ++i) {
++      CHECK_EQ(std::to_string(i) + (i % 3 == 1 ? ".5" : ""), call.args[i]);
++    }
++    const ReturnRecord result = ParseReturn(stream, *returns[length]);
++    CHECK_EQ(call.callback, result.callback);
++    if (length > 0) CHECK_EQ(call.args[length - 1], result.result);
++  }
++  CHECK(!HasLimitCell(stream));
++  host.DumpRecording(__func__);
++}
++
++// Calls that nest each have a room of their own, whether they return or throw,
++// and calls that follow each other use one again.
++UNINITIALIZED_TEST(RebHostCallsUseTheirRoomAgain) {
++  RebHost host(true, nullptr, 1 << 16);
++  CurrentHost current(&host);
++  host.Open(CommonFunctions());
++  CHECK_EQ(std::string("499500"),
++           host.Run("var sum = 0;\n"
++                    "for (var i = 0; i < 1000; i++) sum += hostSum(i, 0);\n"
++                    "sum"));
++  CHECK_EQ(1, host.internal()->reb_host_inputs()->kept_call_rooms());
++  CHECK_EQ(std::string("40"),
++           host.Run("function down(n) {\n"
++                    "  return n === 0 ? 0 : hostSum(hostCall(down, n - 1), 1);\n"
++                    "}\n"
++                    "down(40)"));
++  // The innermost call is a sum inside forty entries.
++  const size_t kept = host.internal()->reb_host_inputs()->kept_call_rooms();
++  CHECK_LE(40, kept);
++  CHECK_GE(41, kept);
++  CHECK_EQ(std::string("caught 1 2"),
++           host.Run("function fail(n) {\n"
++                    "  if (n === 0) hostThrow('deep');\n"
++                    "  return hostCall(fail, n - 1);\n"
++                    "}\n"
++                    "fail(20) + ' ' + hostSum(1, 0) + ' ' + hostSum(1, 1)"));
++  CHECK_EQ(kept, host.internal()->reb_host_inputs()->kept_call_rooms());
++  // Each call has one return, the innermost first, with the callback it named.
++  const Stream stream = host.Decode();
++  std::vector<uint64_t> open;
++  size_t calls = 0;
++  for (const HostRecord& record : stream.records) {
++    if (record.kind == reb::kRecordCall) {
++      open.push_back(ParseCall(stream, record).callback);
++      ++calls;
++    } else if (record.kind == reb::kRecordReturn) {
++      CHECK(!open.empty());
++      CHECK_EQ(open.back(), ParseReturn(stream, record).callback);
++      open.pop_back();
++    }
++  }
++  CHECK(open.empty());
++  CHECK_EQ(1000 + 80 + 21 + 2, calls);
++  host.DumpRecording(__func__);
++}
++
++namespace {
++
++constexpr int kNumbered = 700;
++
++template <int kNumber>
++void HostNumbered(const Info& info) {
++  info.GetReturnValue().Set(kNumber);
++}
++
++template <int... kNumbers>
++void AddNumbered(std::vector<NamedCallback>* functions,
++                 std::vector<std::string>* names,
++                 std::integer_sequence<int, kNumbers...>) {
++  (names->push_back("numbered" + std::to_string(kNumbers)), ...);
++  (functions->push_back(
++       {(*names)[kNumbers].c_str(), HostNumbered<kNumbers>}),
++   ...);
++}
++
++}  // namespace
++
++// More callbacks than the recorder remembers at a time: each keeps the one
++// number it was given, and V8's own are never taken for the embedder's.
++UNINITIALIZED_TEST(RebHostManyCallbacksKeepTheirNumbers) {
++  RebHost host(true, nullptr, 1 << 16);
++  CurrentHost current(&host);
++  std::vector<NamedCallback> functions = CommonFunctions();
++  std::vector<std::string> names;
++  names.reserve(kNumbered);
++  AddNumbered(&functions, &names,
++              std::make_integer_sequence<int, kNumbered>());
++  host.Open(functions);
++  CHECK_EQ(std::string("true"),
++           host.Run("var right = true;\n"
++                    "for (var round = 0; round < 3; round++) {\n"
++                    "  for (var n = 0; n < 700; n++) {\n"
++                    // The length of an array and of a string object, and the
++                    // name of a function, are read through callbacks of V8's.
++                    "    if ([n, n].length !== 2) right = false;\n"
++                    "    if (new String('abc').length !== 3) right = false;\n"
++                    "    if ((function name() {}).name !== 'name') right = false;\n"
++                    "    if (globalThis['numbered' + n]() !== n) right = false;\n"
++                    "  }\n"
++                    "}\n"
++                    "right"));
++  const Stream stream = host.Decode();
++  const std::vector<const HostRecord*> calls = OfKind(stream, reb::kRecordCall);
++  const std::vector<const HostRecord*> returns =
++      OfKind(stream, reb::kRecordReturn);
++  CHECK_EQ(3 * kNumbered, calls.size());
++  CHECK_EQ(3 * kNumbered, returns.size());
++  std::set<uint64_t> numbers;
++  for (int n = 0; n < kNumbered; ++n) {
++    const uint64_t number = ParseCall(stream, *calls[n]).callback;
++    CHECK(numbers.insert(number).second);
++    const HostRecord* entity = FindEntity(stream, number);
++    CHECK_NOT_NULL(entity);
++    CHECK(ParseEntity(stream, *entity).kind == reb::EntityKind::kCallback);
++    for (int round = 0; round < 3; ++round) {
++      const size_t at = static_cast<size_t>(round * kNumbered + n);
++      CHECK_EQ(number, ParseCall(stream, *calls[at]).callback);
++      const ReturnRecord result = ParseReturn(stream, *returns[at]);
++      CHECK_EQ(number, result.callback);
++      CHECK_EQ(std::to_string(n), result.result);
++    }
++  }
++}
++
++// --- Records -------------------------------------------------------------------------
++
++namespace {
++
++// A mix of what a stream is made of, with a reader that looks after each step:
++// what it finds is always the start of the whole stream.
++std::vector<uint64_t> WriteMix(size_t ring_words,
++                               const std::vector<uint64_t>* whole) {
++  i::FlagScope<bool> recording(&i::v8_flags.reb_recording, true);
++  RebRing ring(ring_words);
++  v8::Isolate::CreateParams params;
++  params.array_buffer_allocator = CcTest::array_buffer_allocator();
++  v8::Isolate* isolate = v8::Isolate::New(params);
++  CHECK(v8::SetNativeRecordingSink(isolate, &ring));
++  // The words before this hold the clock.
++  const size_t from = ring.Words().size() - 1;
++  Recorder& recorder = reinterpret_cast<i::Isolate*>(isolate)->reb_recorder();
++  uint64_t payload[Recorder::kMaxRecordWords];
++  uint64_t value = 1;
++  for (int step = 0; step < 120; ++step) {
++    const size_t counts[] = {0, 1, 2, 3, 7, 14, 40, 254, 255};
++    const size_t count = counts[step % std::size(counts)];
++    for (size_t i = 0; i < count; ++i) payload[i] = value++ * 0x9e3779b97f4a7c15;
++    // Branches before the record on some steps, so that a record both closes a
++    // word of them and follows a finished one.
++    if (step % 4 != 0) recorder.AppendBits(step & 7, 3);
++    recorder.AppendRecord(v8::NativeRecordKind::kTime, step, payload, count);
++    if (whole == nullptr) continue;
++    const std::vector<uint64_t> words = ring.Words();
++    const size_t finished = words.size() - 1 - from;
++    CHECK_LE(finished, whole->size());
++    CHECK(std::equal(words.begin() + from, words.end() - 1, whole->begin()));
++    // The word in progress holds no branch, and is there.
++    CHECK_EQ(1, words.back());
++  }
++  std::vector<uint64_t> words = ring.Words();
++  words.pop_back();
++  words.erase(words.begin(), words.begin() + from);
++  isolate->Dispose();
++  return words;
++}
++
++}  // namespace
++
++// A record that fits what is left of the ring is written in one step and one
++// that does not word by word. The words are the same wherever the ring ends.
++UNINITIALIZED_TEST(RebRecordingSameWordsForEveryRingSize) {
++  const std::vector<uint64_t> whole = WriteMix(1 << 16, nullptr);
++  CHECK_LT(4000, whole.size());
++  for (size_t ring_words = 1; ring_words < 600; ring_words += 1 + ring_words / 40) {
++    CHECK(WriteMix(ring_words, &whole) == whole);
++  }
++}
++
++// The bytes behind the last one of a blob are zero, whatever the stack held.
++UNINITIALIZED_TEST(RebRecordingBlobEndsInZeros) {
++  i::FlagScope<bool> recording(&i::v8_flags.reb_recording, true);
++  RebRing ring(1 << 14);
++  v8::Isolate::CreateParams params;
++  params.array_buffer_allocator = CcTest::array_buffer_allocator();
++  v8::Isolate* isolate = v8::Isolate::New(params);
++  CHECK(v8::SetNativeRecordingSink(isolate, &ring));
++  const std::vector<uint8_t> bytes(4200, 0xff);
++  std::vector<size_t> sizes;
++  for (size_t size = 0; size <= 17; ++size) sizes.push_back(size);
++  for (size_t size = 2030; size <= 2050; ++size) sizes.push_back(size);
++  sizes.push_back(bytes.size());
++  for (size_t size : sizes) {
++    CHECK_NE(0, v8::AppendNativeRecordingBlob(
++                    isolate, v8::NativeBlobKind::kWasmModuleBytes, bytes.data(),
++                    size));
++  }
++  const std::vector<uint64_t> words = ring.Words();
++  size_t ended = 0;
++  for (size_t at = 0; at + 1 < words.size();) {
++    const uint64_t header = words[at++];
++    if ((header & Recorder::kRecordBit) == 0) continue;
++    const size_t count = (header >> Recorder::kRecordCountShift) & 0xff;
++    if (((header >> Recorder::kRecordKindShift) & 0x3f) ==
++        static_cast<uint8_t>(v8::NativeRecordKind::kBlobData)) {
++      const size_t rest = (header & Recorder::kMaxPayload) % sizeof(uint64_t);
++      const uint64_t last = words[at + count - 1];
++      if (rest != 0) {
++        ++ended;
++        CHECK_EQ((uint64_t{1} << (8 * rest)) - 1, last);
++      }
++    }
++    at += count;
++  }
++  CHECK_LT(20, ended);
++  isolate->Dispose();
++}

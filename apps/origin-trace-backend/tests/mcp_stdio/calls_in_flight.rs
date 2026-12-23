@@ -263,6 +263,9 @@ fn the_messages_of_a_cancelled_poll_are_not_lost() {
     backend.wait_came("poll 1");
     mcp.cancel(cancelled);
     let next = mcp.begin_tool("native_console_action", poll.clone());
+    // Read after the cancellation. One that is read after the answer it is for
+    // comes too late, and that answer is written with its messages.
+    mcp.request("ping", json!({}));
     backend.release("poll 1");
     let runtime = |texts: &[&str]| {
         let message = |text: &&str| json!({"level": "log", "text": text});

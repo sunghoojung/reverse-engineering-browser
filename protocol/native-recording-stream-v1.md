@@ -1352,7 +1352,8 @@ thread in which nothing ran. `--reb-recording` together with
 `--reb-recording-inputs` writes a stream of version 1, unchanged.
 A fixed sample of a version 1 stream of an owned test program
 (`apps/origin-trace-backend/src/recording_stream/tests/vectors/v8-version1-stream.words`)
-is compared byte for byte with what V8 writes in CI, its clock readings set to 0.
+is compared byte for byte with what V8 writes in CI, its clock readings and the
+digest of the recorder's sources set to 0.
 
 **What it holds.** The common records except `task_begin` and `task_end`, the
 records of [Outside inputs](#outside-inputs), `js_script`, and `host_place`. It

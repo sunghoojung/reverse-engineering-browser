@@ -10,10 +10,11 @@ from live_acceptance.run import Options, Run
 
 ISSUE = "exchanges"
 NAME = "exchanges"
-# The path of each cross-origin case, the status of its preflight, and whether
-# the browser reports the answer: it ends a redirected preflight without one.
-PREFLIGHTS = (("/exchanges/cors/allowed", 204, True), ("/exchanges/cors/refused", 403, True),
-              ("/exchanges/cors/redirected", 302, False))
+# The path of each cross-origin case, the status of its preflight, and the net
+# error the browser ends it with: a preflight may not be redirected
+# (ERR_INVALID_REDIRECT), and nothing is asked for where the redirect goes.
+PREFLIGHTS = (("/exchanges/cors/allowed", 204, None), ("/exchanges/cors/refused", 403, None),
+              ("/exchanges/cors/redirected", 302, -303))
 SHARED = "/exchanges/cors/shared"
 
 
@@ -120,7 +121,7 @@ def verify_preflights(run: Run) -> None:
     want = ["answered", "answered", "refused", "refused", "answered"]
     problems = [] if ok and answers == want else [f"the page got {answers}, expected {want}"]
     rows = run.rows()
-    for path, status, answered in PREFLIGHTS:
+    for path, status, error in PREFLIGHTS:
         sent = [r for r in run.fixture.receipts(path) if r.request.method == "OPTIONS"]
         found = find_rows(rows, target=f"{path}?r=1", method="OPTIONS")
         if len(sent) != 1 or len(found) != 1:
@@ -129,19 +130,21 @@ def verify_preflights(run: Run) -> None:
         row = found[0]
         if row["initiator"] != "preflight":
             problems.append(f"{path}: initiator {row['initiator']}")
-        if row["status"] != (status if answered else "failed"):
+        if row["status"] != status:
             problems.append(f"{path}: status {row['status']}, the server sent {status}")
+        if error and (not row["failed"] or row["error_code"] != error or not row["unfollowed_redirect"]):
+            problems.append(f"{path}: failed {row['failed']} with {row['error_code']}, redirect "
+                            f"{row['unfollowed_redirect']}, expected {error} and a redirect that was not followed")
         asked = find_rows(rows, target=f"{path}?r=1", method="PUT")
         if not asked or (row.get("preflight_for") or {}).get("id") != asked[0]["id"]:
             problems.append(f"{path}: sent for {row.get('preflight_for')}, expected the page's PUT")
         elif [peer["id"] for peer in asked[0].get("preflights", [])] != [row["id"]]:
             problems.append(f"{path}: the page's PUT names {asked[0].get('preflights')}")
-        if answered:
-            hops = per_request(run.api, "/api/request-headers", row).get("hops", [])
-            if len(hops) != 1:
-                problems.append(f"{path}: {len(hops)} header hops, expected one")
-            else:
-                check_hop(run, path, hops[0], sent[0], problems)
+        hops = per_request(run.api, "/api/request-headers", row).get("hops", [])
+        if len(hops) != 1:
+            problems.append(f"{path}: {len(hops)} header hops, expected one")
+        else:
+            check_hop(run, path, hops[0], sent[0], problems)
     counted = {item["class"]: item["count"] for item in run.api.summary().get("exclusions", [])}
     if find_rows(rows, target=f"{SHARED}?r=1", method="OPTIONS") or counted.get("cors_preflight") != "1":
         problems.append(f"a shared worker's preflight: {counted.get('cors_preflight')} counted, expected 1 and no row")

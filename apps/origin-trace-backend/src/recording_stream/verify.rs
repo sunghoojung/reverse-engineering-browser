@@ -130,6 +130,9 @@ pub struct Verdict {
     pub first_failure: Option<Failure>,
     pub coverage: Option<CoverageBits>,
     pub frames_left: usize,
+    /// The producer's process went away with an entry into page code open: it
+    /// crashed, or was ended in the middle of a task.
+    pub ended_in_page_code: bool,
     /// Index of a record a killed producer's stream ends inside.
     pub cut_at: Option<u64>,
     pub ended_at: Option<u64>,
@@ -724,6 +727,9 @@ pub fn assemble(
             "pending"
         },
         whole,
+        ended_in_page_code: walk_ok
+            && state == "producer_gone"
+            && report.is_some_and(|r| r.inputs.open_crossings > 0),
         records: coverage.map(|_| {
             if light {
                 "inputs_only"

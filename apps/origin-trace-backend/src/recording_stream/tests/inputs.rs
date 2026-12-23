@@ -1082,9 +1082,23 @@ fn crossings_left_open_are_counted() {
         s.call(2, cb, &[&[UNDEF, UNDEF, 0]]);
         s.rec(0x34, 1, &[&[UNDEF, UNDEF, 0]]);
     }
-    let (v, report) = read(s.words());
+    let words = s.words();
+    let (v, report) = read(words.clone());
     assert!(report.error.is_none(), "{:?}", report.error);
     assert_eq!(v.outside_inputs.open_crossings, 100);
+    // Its process went away inside page code, and that of an ended stream or of
+    // one with no crossing open did not.
+    assert!(!v.ended_in_page_code);
+    let mut closed = S::new();
+    closed.rec(0x34, 1, &[&[UNDEF, UNDEF, 0]]);
+    closed.rec(0x35, 0, &[&[UNDEF]]);
+    for (words, inside) in [(words, true), (closed.words(), false)] {
+        let disk = Disk::new();
+        disk.write(&[StreamSpec::new(1, words, "producer_gone")], true);
+        let v = open(&disk, 1).verdict(None).unwrap();
+        assert!(v.whole, "{v:#?}");
+        assert_eq!(v.ended_in_page_code, inside, "{v:#?}");
+    }
 }
 
 /// A crossing is not limited in size: a group of tens of thousands of

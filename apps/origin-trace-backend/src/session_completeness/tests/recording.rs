@@ -26,7 +26,7 @@ fn at(seconds: u64) -> SystemTime {
     SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)
 }
 
-fn stream(number: u64, whole: bool) -> Value {
+pub(super) fn stream(number: u64, whole: bool) -> Value {
     json!({"stream": number, "process_id": 500 + number, "thread_id": 7, "thread_kind": 1,
         "state": if whole { "ended" } else { "gave_up" }, "words": 100, "records": 12,
         "whole": whole, "conditions": [whole, true, true, true],
@@ -35,7 +35,7 @@ fn stream(number: u64, whole: bool) -> Value {
 }
 
 /// The report of a recording of these streams, in the shape the verifier writes.
-fn report_of(streams: Vec<Value>) -> Value {
+pub(super) fn report_of(streams: Vec<Value>) -> Value {
     let whole = streams
         .iter()
         .filter(|stream| stream["whole"] == true)
@@ -58,7 +58,7 @@ fn broken(streams: Vec<Value>, change: impl FnOnce(&mut Value)) -> Value {
 /// A session of a complete recording whose files say `report`: the broker and
 /// the manifest are of session 7, the manifest was written at second 10 and
 /// the report at second 20.
-fn recorded(report: &Value) -> Case {
+pub(super) fn recorded(report: &Value) -> Case {
     let mut case = Case::complete();
     case.files.configuration = Record::Present({
         let mut configuration = configuration();

@@ -786,6 +786,24 @@ contract names one more limit, renderers of a browser context the session does
 not own; nothing the browser writes names them today, so the verdict cannot
 list them, and says so under "What it cannot see".
 
+**A page that ended in its own code is named.** A page that crashes leaves a
+whole stream: every word up to there is stored, and the manifest says
+`producer_gone`, as it does for a tab that was closed. Two records together tell
+it from a page that ended between two tasks. The verifier's report says of a
+stream `ended_in_page_code` when its process went away and the last entry of the
+browser into page code has no exit, and the browser's end record says that the
+process exited (`process_exit`) and not that the session was stopped. The cause
+`rest_of_crashed_or_closed_page` names those processes and streams. It costs the
+session nothing but the word `complete`: what is not there is what the page did
+not do. `list_recording_streams` gives `ended_in_page_code` for each stream, and
+the app's list of stored sessions shows `Page ended mid-task`.
+
+The records do not say more than that. A tab that is closed while its code runs
+ends the same way as a crash. The browser knows which it was
+(`ChildProcessTerminationInfo`: the status and the exit code its
+`RenderProcessExited` observer is given) and puts neither in the end record,
+whose reason 2 is the same for both.
+
 **Nothing changes without `complete_recording`.** A configuration that says
 false, or that does not say, adds no recording cause, and the three gap events
 are `named_gap` as before. A `recording/` folder or a report in the folder of
@@ -926,6 +944,7 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `recording_report_stale` | unproven | The report is older than the manifest or counts another number of streams. |
 | `recording_steps_not_recorded` | exclusion | A light recording: the outside inputs are stored and the steps are not, by choice. |
 | `recording_renderers_excluded` | exclusion | Renderer processes of the browser's own pages, which get no ring. |
+| `rest_of_crashed_or_closed_page` | exclusion | A page's process exited before the session was stopped, while the page's code ran: it crashed, or was closed in the middle of a task. What happened up to there is recorded. |
 | `no_event_store` | unproven | There is no event store and no broker stop record that says there was one. |
 | `captures_disabled` | exclusion | Captures the configuration switched off. |
 | `captures_unsupported` | exclusion | Captures asked for from a browser that does not have them. |
@@ -994,6 +1013,9 @@ so it can show only what those records and the store agree on:
   or by the ten-minute re-read of a finished pass.
 - A process that died without a browser to write its end record is
   `browser_end_missing`.
+- A page that crashed is told from one that was closed only by a recording, and
+  there only from one that was closed between two tasks. Without a recording
+  both are `process_exit`.
 - A connection the broker never accepted because the stop signal arrived
   first is not seen; the launcher stops the browser before the broker so the
   connection is normally made and drained long before.

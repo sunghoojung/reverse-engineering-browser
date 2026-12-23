@@ -1,0 +1,62 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>older code in a new browser</title>
+<script src="answer.js"></script>
+<script>
+"use strict";
+var fixed = seed, note = function (value) { fixed = step(fixed, value); };
+// What a bundle of polyfills does before the page's own code: it finds the
+// global object, tries each built-in thing, and wraps or replaces it.
+var check = function (it) { return it && it.Math === Math && it; }, world = check(typeof globalThis == "object" && globalThis) || check(typeof window == "object" && window) || (function () { return this; })() || Function("return this")();
+var fails = function (work) { try { return !!work(); } catch (error) { return true; } }, bare = !fails(function () { var test = (function () {}).bind(); return typeof test != "function" || Object.prototype.hasOwnProperty.call(test, "prototype"); });
+note(bare ? 1 : 2); note(fails(function () { return Object.defineProperty(document.createElement("div"), "a", { get: function () { return 7; } }).a !== 7; }) ? 1 : 2);
+note(fails(function () { return Object.defineProperty(function () {}, "prototype", { value: 42, writable: false }).prototype !== 42; }) ? 1 : 2);
+var empty = (function () { var frame = document.createElement("iframe"); frame.style.display = "none"; document.documentElement.appendChild(frame); frame.src = String("javascript:"); var inside = frame.contentWindow.document; inside.open(); inside.write("<script>document.F=Object<\/script>"); inside.close(); var F = inside.F; delete F.prototype.toString; frame.remove(); return F; })();
+note(new empty() instanceof Object ? 2 : 1); note(typeof new empty().toString); note(Object.keys(new empty()).length);
+var version = (function () { var agent = navigator.userAgent, found = agent.match(/Chrome\/(\d+)/), kept = world.process || world.Deno; return kept ? 0 : +found[1]; })(); note(version > 80 ? 1 : 2);
+note(fails(function () { var promise = new Promise(function (go) { go(1); }), Fake = function (run) { run(function () {}, function () {}); }; (promise.constructor = {})[Symbol.species] = Fake; return !(promise.then(function () {}) instanceof Fake); }) ? 1 : 2);
+note(fails(function () { var link = new URL("b?a=1&b=2&c=3", "http://a"), left = link.searchParams, text = ""; link.pathname = "c%20d"; left.forEach(function (value, key) { left.delete("b"); text += key + value; }); return !left.sort || link.href !== "http://a/c%20d?a=1&c=3" || left.get("c") !== "3" || String(new URLSearchParams("?a=1")) !== "a=1" || !left[Symbol.iterator] || new URL("https://a@b").username !== "a" || new URL("http://тест").host !== "xn--e1aybc" || text !== "a1c3"; }) ? 1 : 2);
+note(fails(function () { var set = new Set([7]), test = structuredClone(Object(set)); return !test.has(7) || typeof structuredClone(new Error("own")).stack != "string"; }) ? 1 : 2);
+note(fails(function () { var frozen = Object.preventExtensions([]); try { frozen.push(1); } catch (error) { return !(error instanceof TypeError); } }) ? 1 : 2);
+// Classes and generators as a compiler writes them for older browsers.
+function inherits(child, parent) { child.prototype = Object.create(parent && parent.prototype, { constructor: { value: child, writable: true, configurable: true } }); Object.setPrototypeOf(child, parent); }
+function wrapNative(Class) { var cache = new Map(); if (cache.has(Class)) return cache.get(Class); function Wrapper() { return Reflect.construct(Class, arguments, Object.getPrototypeOf(this).constructor); } Wrapper.prototype = Object.create(Class.prototype, { constructor: { value: Wrapper, enumerable: false, writable: true, configurable: true } }); return Object.setPrototypeOf(Wrapper, Class); }
+var OwnError = (function (Parent) { inherits(OwnError, Parent); function OwnError(message) { var self = Reflect.construct(Parent, [message], Object.getPrototypeOf(this).constructor); self.name = "OwnError"; return self; } return OwnError; })(wrapNative(Error));
+var OwnElement = (function (Parent) { inherits(OwnElement, Parent); function OwnElement() { return Reflect.construct(Parent, [], this.constructor); } OwnElement.prototype.connectedCallback = function () { this.textContent = "own"; }; return OwnElement; })(wrapNative(HTMLElement));
+customElements.define("own-old", OwnElement); document.documentElement.appendChild(document.createElement("own-old")); note(document.querySelector("own-old").textContent.length);
+note(new OwnError("own").message.length + (new OwnError("a") instanceof OwnError ? 1 : 2) + (new OwnError("a") instanceof Error ? 1 : 2));
+var generator = function (body, self) { var at = { label: 0, sent: function () { if (got[0] & 1) throw got[1]; return got[1]; }, trys: [], ops: [] }, running, inner, got, made = Object.create(Object.prototype); made.next = verb(0); made["throw"] = verb(1); made["return"] = verb(2); made[Symbol.iterator] = function () { return this; }; return made;
+  function verb(n) { return function (value) { return go([n, value]); }; }
+  function go(op) { if (running) throw new TypeError("Generator is already executing."); while (at) try { if (running = 1, inner && (got = op[0] & 2 ? inner["return"] : op[0] ? inner["throw"] || ((got = inner["return"]) && got.call(inner), 0) : inner.next) && !(got = got.call(inner, op[1])).done) return got; if (inner = 0, got) op = [op[0] & 2, got.value]; switch (op[0]) { case 0: case 1: got = op; break; case 4: at.label++; return { value: op[1], done: false }; case 5: at.label++; inner = op[1]; op = [0]; continue; case 7: op = at.ops.pop(); at.trys.pop(); continue; default: if (!(got = at.trys, got = got.length > 0 && got[got.length - 1]) && (op[0] === 6 || op[0] === 2)) { at = 0; continue; } if (op[0] === 3 && (!got || (op[1] > got[0] && op[1] < got[3]))) { at.label = op[1]; break; } if (op[0] === 6 && at.label < got[1]) { at.label = got[1]; got = op; break; } if (got && at.label < got[2]) { at.label = got[2]; at.ops.push(op); break; } if (got[2]) at.ops.pop(); at.trys.pop(); continue; } op = body.call(self, at); } catch (error) { op = [6, error]; inner = 0; } finally { running = got = 0; } if (op[0] & 5) throw op[1]; return { value: op[0] ? op[1] : void 0, done: true }; } };
+var awaiter = function (body) { return new Promise(function (resolve, reject) { var steps = generator(body); function done(value) { try { move(steps.next(value)); } catch (error) { reject(error); } } function failed(value) { try { move(steps["throw"](value)); } catch (error) { reject(error); } } function move(result) { result.done ? resolve(result.value) : new Promise(function (go) { go(result.value); }).then(done, failed); } move(steps.next()); }); };
+// A zone: every callback of the page runs in the zone that asked for it, so the
+// promises, the timers and the listeners of the browser are all replaced.
+var zone = { name: "root", runs: 0 }, natively = { then: Promise.prototype.then, setTimeout: window.setTimeout, add: EventTarget.prototype.addEventListener, remove: EventTarget.prototype.removeEventListener, frame: window.requestAnimationFrame, Promise: Promise };
+var bound = function (work) { if (typeof work !== "function") return work; if (work.zoned) return work.zoned; var here = zone, made = function () { var old = zone; zone = here; here.runs += 1; try { return work.apply(this, arguments); } finally { zone = old; } }; try { Object.defineProperty(work, "zoned", { value: made, configurable: true }); } catch (error) {} return made; };
+var inZone = function (name, work) { var old = zone; zone = { name: name, runs: 0 }; try { work(zone); } finally { zone = old; } };
+function ZonePromise(run) { var self = this; if (!(self instanceof ZonePromise)) throw new Error("Must be an instanceof Promise."); self.state = null; self.queue = []; var once = false, settle = function (state) { return function (value) { if (once) return; once = true; if (state && value && typeof value.then === "function") return value.then(finish(self, true), finish(self, false)); finish(self, state)(value); }; }; try { run && run(settle(true), settle(false)); } catch (error) { settle(false)(error); } }
+function finish(promise, state) { return function (value) { promise.state = state; promise.value = value; promise.queue.splice(0).forEach(function (one) { one(); }); }; }
+ZonePromise.prototype = { constructor: ZonePromise, get [Symbol.toStringTag]() { return "Promise"; }, then: function (yes, no) { var self = this, next = new ZonePromise(function () {}), work = bound(function () { var handler = self.state ? yes : no; try { if (typeof handler !== "function") return finish(next, self.state)(self.value); var result = handler(self.value); result && typeof result.then === "function" ? result.then(finish(next, true), finish(next, false)) : finish(next, true)(result); } catch (error) { finish(next, false)(error); } }), later = function () { natively.then.call(natively.Promise.resolve(0), work); }; self.state === null ? self.queue.push(later) : later(); return next; }, "catch": function (no) { return this.then(null, no); }, "finally": function (work) { return this.then(function (value) { work(); return value; }, function (error) { work(); throw error; }); } };
+ZonePromise.resolve = function (value) { return value instanceof ZonePromise ? value : new ZonePromise(function (go) { go(value); }); }; ZonePromise.reject = function (error) { return new ZonePromise(function (go, stop) { stop(error); }); };
+ZonePromise.all = function (list) { return new ZonePromise(function (go, stop) { var left = 0, values = []; Array.from(list).forEach(function (one, i) { left += 1; ZonePromise.resolve(one).then(function (value) { values[i] = value; if (!--left) go(values); }, stop); }); }); };
+natively.Promise.prototype.then = function (yes, no) { var self = this; return new ZonePromise(function (go, stop) { natively.then.call(self, go, stop); }).then(yes, no); };
+window.Promise = ZonePromise; window.setTimeout = function (work, time) { return natively.setTimeout.call(window, bound(work), time); }; window.requestAnimationFrame = function (work) { return natively.frame.call(window, bound(work)); };
+EventTarget.prototype.addEventListener = function (type, work, options) { return natively.add.call(this, type, work && work.handleEvent ? bound(function (event) { work.handleEvent(event); }) : bound(work), options); };
+EventTarget.prototype.removeEventListener = function (type, work, options) { return natively.remove.call(this, type, work && work.zoned || work, options); };
+["onclick", "onload"].forEach(function (name) { var own = Object.getOwnPropertyDescriptor(HTMLElement.prototype, name); Object.defineProperty(HTMLElement.prototype, name, { configurable: true, enumerable: true, get: function () { return own.get.call(this); }, set: function (work) { own.set.call(this, bound(work)); } }); });
+inZone("own", function (own) {
+  awaiter(function (at) { switch (at.label) {
+    case 0: return [4, fetch("data.json?seed=" + seed)];
+    case 1: return [4, at.sent().json()];
+    case 2: note(at.sent().values[5]); note(zone.name.length); return [4, new Promise(function (go) { setTimeout(function () { note(zone.name.length); go(8); }, 2); })];
+    case 3: note(at.sent()); at.label = 4;
+    case 4: at.trys.push([4, 6, 7, 8]); return [4, fetch("http://127.0.0.1:1/")];
+    case 5: at.sent(); return [3, 8];
+    case 6: note(at.sent().name.length); return [3, 8];
+    case 7: note(41); return [7];
+    case 8: return [4, Promise.all([new Promise(function (go) { requestAnimationFrame(function () { note(zone.name.length); go(1); }); }), document.fonts.ready, 3])];
+    case 9: note(at.sent().length); return [4, new Promise(function (go) { var button = document.createElement("button"), hear = function () { note(zone.name.length); button.removeEventListener("click", hear); }; button.addEventListener("click", hear); button.onclick = function (event) { note(event.type.length); }; button.click(); button.click(); button.addEventListener("own", { handleEvent: function (event) { go(event.detail); } }); button.dispatchEvent(new CustomEvent("own", { detail: 6 })); })];
+    case 10: note(at.sent()); note(own.runs > 10 ? 1 : 2); return [2, 12]; } })
+  .then(function (value) { note(value); answer(fixed, step(fixed, Date.now() % 1000)); }, function (error) { send({ error: String(error && error.stack) }); });
+});
+</script>

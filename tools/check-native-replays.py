@@ -68,6 +68,12 @@ REFUSED = {
     "host-inputs-Light-WasmBytesOfAnotherThread": "missed calls between the page and the browser",
 }
 
+# Recordings in which the likeliest answer, where the stream does not say, is the
+# wrong one. The replay has to notice, and to say what it chose.
+LEFT = {
+    "host-inputs-WrongGuess": "which of several proxies",
+}
+
 # Recordings that end matched_incomplete: the page was given something the stream
 # says it does not hold. The replay goes on without it, and has to name it.
 LACKS = {
@@ -96,6 +102,8 @@ def flags_of(name):
 
 # A light recording, and the complete recording of the same scripts and inputs.
 LIGHT, TWIN = "host-inputs-Light-", "host-inputs-Twin-"
+# Here the browser did the same things in another order in the two.
+OTHER_ORDER = {"host-inputs-Light-PageCompilesSeveral"}
 
 
 def words_of(folder):
@@ -247,6 +255,7 @@ def check_recording(replays, folder):
     recorded = words_of(folder)
     refused = REFUSED.get(name)
     lacks = LACKS.get(name)
+    chose = LEFT.get(name)
     wrong = None
     if answer["verdict"] == ("matched_incomplete" if lacks else matched_as(recorded)):
         replayed = words_of(answer["out"] / "recording")
@@ -259,6 +268,11 @@ def check_recording(replays, folder):
             wrong = "matched, and it is one that is refused"
         if not wrong and lacks and lacks not in answer["why"]:
             wrong = f"does not name what the recording lacks: {answer['why']}"
+        if not wrong and chose:
+            wrong = "matched, and its guess is wrong"
+    elif answer["verdict"] == "left" and chose:
+        if not any(chose in guess["what"] for guess in answer["guesses"]):
+            wrong = f"does not name its guess: {answer['guesses']}"
     elif answer["verdict"] == "refused" and name in MAY_BE_REFUSED and MAY_BE_REFUSED[name] in answer["why"]:
         pass
     elif answer["verdict"] != "refused" or not refused or refused not in answer["why"]:
@@ -279,7 +293,7 @@ def what_a_light_replay_wrote(replays, folder, answer, replayed):
             kind == HOST_CALL for _, kind, _, _ in records(words_of(folder))):
         return "no call place was compared"
     twin = folder.with_name(folder.name.replace(LIGHT, TWIN))
-    answer["twin"] = twin.is_dir()
+    answer["twin"] = twin.is_dir() and folder.name not in OTHER_ORDER
     if answer["twin"]:
         differs = first_difference(by_order(words_of(twin)), by_order(replayed))
         if differs is not None:

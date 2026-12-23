@@ -80,10 +80,10 @@ and only the sessions of failed cases are kept there.
 
 ### The site shapes
 
-`--site-shapes` runs 71 small pages, one for each thing that pages of real sites do
+`--site-shapes` runs 123 small pages, one for each thing that pages of real sites do
 and the seven do not. The first 28 do one thing each: frames of the same and of
 another site, timers, observers, custom elements, modules with `import()`, streams,
-storage, canvas and WebGL reads, 2.5 MB of obfuscated code, and more. The other 43
+storage, canvas and WebGL reads, 2.5 MB of obfuscated code, and more. The other 95
 stand for groups of pages: a bundled application, hydration, analytics, a consent
 dialog, forms, players, maps, a challenge of our own
 ([the list](../product/replay-tool-v1.md#pages-of-real-sites)). Run them after the
@@ -100,9 +100,10 @@ node tools/global-shape/collect.mjs --browser "$REB_BRAVE_BINARY" --out "$HOME/r
 
 The browser must have V8 patches `0044`, `0046`, `0050`, `0051` and `0053` for all of
 them to pass. Without `0050` a build with V8's debug checks crashes on `other-site` as
-it records. Without `0051` the replays of `challenge` and `scheduler` leave their
-recordings, and without `0053` the one of `loaders` is refused, and the inputs of
-`challenge`, `motion` and `probe` are not held. With v0.6.1 these of the first 28
+it records. Without `0051` the replays of `challenge`, `scheduler`, `codec` and `traced` leave their
+recordings, and without `0053` the one of `loaders` is refused, the inputs of
+`challenge`, `motion` and `probe` are not held, and a build with V8's debug checks
+crashes on `traced` as it records. With v0.6.1 these of the first 28
 fail, by what its recorder leaves out:
 
 | Page | With v0.6.1 |

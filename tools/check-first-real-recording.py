@@ -292,9 +292,10 @@ def wait(process, seconds):
     return True
 
 
-# Names a page uses that the server does not have: ones that must fail, one a service worker
+# Names a page uses that the server does not have: ones that must fail, ones a service worker
 # answers, one the page's policy refuses, and the names of an import map.
-NOT_SERVED = {"missing.png", "made-up.json", "own.png", "bare", "plain", "own/module-b.js"}
+NOT_SERVED = {"missing.png", "made-up.json", "own.png", "bare", "plain", "own/module-b.js", "library", "/part",
+              "kept.txt", "made.json", "streamed", "refused", "moved"}
 
 
 def check_server():

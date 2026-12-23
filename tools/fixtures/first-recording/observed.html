@@ -1,0 +1,63 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>events as streams, in code made for older browsers</title>
+<script src="answer.js"></script>
+<button id="button">more</button><input id="field">
+<script>
+// What a compiler makes of async functions, classes and spreads for older browsers.
+var __awaiter = function (that, given, P, generator) { return new (P || (P = Promise))(function (resolve, reject) { function good(value) { try { go(generator.next(value)); } catch (e) { reject(e); } } function bad(value) { try { go(generator["throw"](value)); } catch (e) { reject(e); } } function go(result) { result.done ? resolve(result.value) : (result.value instanceof P ? result.value : new P(function (own) { own(result.value); })).then(good, bad); } go((generator = generator.apply(that, given || [])).next()); }); };
+var __generator = function (that, body) { var _ = { label: 0, sent: function () { if (t[0] & 1) throw t[1]; return t[1]; }, trys: [], ops: [] }, f, y, t, g; return g = { next: verb(0), "throw": verb(1), "return": verb(2) }, g[Symbol.iterator] = function () { return this; }, g; function verb(n) { return function (v) { return step([n, v]); }; } function step(op) { if (f) throw new TypeError("Generator is already executing."); while (_) try { if (f = 1, y && (t = op[0] & 2 ? y["return"] : op[0] ? y["throw"] || ((t = y["return"]) && t.call(y), 0) : y.next) && !(t = t.call(y, op[1])).done) return t; if (y = 0, t) op = [op[0] & 2, t.value]; switch (op[0]) { case 0: case 1: t = op; break; case 4: _.label++; return { value: op[1], done: false }; case 7: op = _.ops.pop(); _.trys.pop(); continue; default: if (!(t = _.trys, t = t.length > 0 && t[t.length - 1]) && (op[0] === 6 || op[0] === 2)) { _ = 0; continue; } if (op[0] === 3 && (!t || (op[1] > t[0] && op[1] < t[3]))) { _.label = op[1]; break; } if (op[0] === 6 && _.label < t[1]) { _.label = t[1]; t = op; break; } if (t && _.label < t[2]) { _.label = t[2]; _.ops.push(op); break; } if (t[2]) _.ops.pop(); _.trys.pop(); continue; } op = body.call(that, _); } catch (e) { op = [6, e]; y = 0; } finally { f = t = 0; } if (op[0] & 5) throw op[1]; return { value: op[0] ? op[1] : void 0, done: true }; } };
+var __extends = function (child, base) { Object.setPrototypeOf(child, base); function Own() { this.constructor = child; } child.prototype = (Own.prototype = base.prototype, new Own()); };
+var fixed = seed, note = function (value) { fixed = step(fixed, Number(value)); };
+var Source = (function () {
+  function Source(start) { this.start = start; }
+  Source.prototype.subscribe = function (next, error, complete) { var ended = false, clean, end = function () { if (ended) return; ended = true; if (clean) clean(); }; clean = this.start({ next: function (value) { if (!ended) next && next(value); }, error: function (e) { if (!ended) { end(); error ? error(e) : setTimeout(function () { throw e; }); } }, complete: function () { if (!ended) { end(); complete && complete(); } } }); if (ended && clean) clean(); return { unsubscribe: end }; };
+  Source.prototype.pipe = function () { return Array.prototype.reduce.call(arguments, function (source, one) { return one(source); }, this); };
+  Source.prototype[Symbol.asyncIterator] = function () { var _this = this, ready = [], waiting = [], sub = this.subscribe(function (value) { waiting.length ? waiting.shift()({ value: value, done: false }) : ready.push(value); }, null, function () { _this.over = true; waiting.forEach(function (go) { go({ value: undefined, done: true }); }); }); return { next: function () { return new Promise(function (go) { ready.length ? go({ value: ready.shift(), done: false }) : _this.over ? go({ value: undefined, done: true }) : waiting.push(go); }); }, "return": function (value) { sub.unsubscribe(); note(4); return Promise.resolve({ value: value, done: true }); } }; };
+  return Source;
+}());
+var Subject = (function (_super) { __extends(Subject, _super); function Subject() { var _this = _super.call(this, function (to) { _this.all.push(to); return function () { _this.all.splice(_this.all.indexOf(to), 1); }; }) || this; _this.all = []; return _this; } Subject.prototype.next = function (value) { this.all.slice().forEach(function (to) { to.next(value); }); }; Subject.prototype.complete = function () { this.all.slice().forEach(function (to) { to.complete(); }); }; return Subject; }(Source));
+var from = function (target, type) { return new Source(function (to) { var heard = function (event) { to.next(event); }; target.addEventListener(type, heard); return function () { target.removeEventListener(type, heard); }; }); };
+var map = function (f) { return function (source) { return new Source(function (to) { return source.subscribe(function (value) { try { to.next(f(value)); } catch (e) { to.error(e); } }, to.error, to.complete).unsubscribe; }); }; };
+var filter = function (f) { return function (source) { return new Source(function (to) { return source.subscribe(function (value) { if (f(value)) to.next(value); }, to.error, to.complete).unsubscribe; }); }; };
+var until = function (other) { return function (source) { return new Source(function (to) { var a = source.subscribe(to.next, to.error, to.complete), b = other.subscribe(function () { to.complete(); }); return function () { a.unsubscribe(); b.unsubscribe(); }; }); }; };
+var debounce = function (ms) { return function (source) { return new Source(function (to) { var timer; var sub = source.subscribe(function (value) { clearTimeout(timer); timer = setTimeout(function () { to.next(value); }, ms); }, to.error, to.complete); return function () { clearTimeout(timer); sub.unsubscribe(); }; }); }; };
+var latest = function (f) { return function (source) { return new Source(function (to) { var stop, inner = 0, sub = source.subscribe(function (value) { if (stop) stop.abort(); stop = new AbortController(); var mine = ++inner; f(value, stop.signal).then(function (got) { if (mine === inner) to.next(got); }, function (e) { e.name === "AbortError" ? note(e.code) : to.error(e); }); }, to.error, to.complete); return function () { if (stop) stop.abort(); sub.unsubscribe(); }; }); }; };
+(function () { return __awaiter(void 0, void 0, void 0, function () {
+  var button, field, done, clicks, found, searched, wait, i, it, one, bus, seen, told, all, _i, _a, _b, e_1;
+  return __generator(this, function (_c) {
+    switch (_c.label) {
+      case 0:
+        button = document.getElementById("button"); field = document.getElementById("field"); done = new Subject(); clicks = []; found = []; wait = function (ms) { return new Promise(function (go) { return setTimeout(go, ms); }); };
+        from(button, "click").pipe(filter(function (event) { return event.isTrusted === false; }), map(function (event) { return event.detail + event.type.length; }), until(done)).subscribe(function (n) { clicks.push(n); }, null, function () { clicks.push("over"); });
+        searched = from(field, "input").pipe(map(function (event) { return event.target.value; }), debounce(3), latest(function (text, signal) { return fetch("data.json?seed=" + text.length, { signal: signal }).then(function (answer) { return answer.json(); }); }), map(function (all) { return all.values.length; })).subscribe(function (n) { found.push(n); });
+        i = 0; _c.label = 1;
+      case 1: if (!(i < 3)) return [3, 4]; button.click(); button.dispatchEvent(new CustomEvent("click", { detail: i })); field.value += "ab"; field.dispatchEvent(new InputEvent("input", { data: "ab", inputType: "insertText", bubbles: true })); return [4, wait(1)];
+      case 2: _c.sent(); _c.label = 3;
+      case 3: i++; return [3, 1];
+      case 4: done.next(1); button.click(); return [4, wait(15)];
+      case 5: _c.sent(); field.value = "x"; field.dispatchEvent(new Event("input")); return [4, wait(4)];
+      case 6: _c.sent(); field.dispatchEvent(new Event("input")); return [4, wait(30)];
+      case 7:
+        _c.sent(); searched.unsubscribe(); note(clicks.length); note(clicks.indexOf("over")); note(found.length > 0); note(found[0]);
+        bus = new Subject(); it = bus[Symbol.asyncIterator](); bus.next(1); setTimeout(function () { bus.next(2); }, 1); return [4, it.next()];
+      case 8: one = _c.sent(); note(one.value); return [4, it.next()];
+      case 9: one = _c.sent(); note(one.value); return [4, it.return(7)];
+      case 10: note(_c.sent().value); note(bus.all.length); _c.label = 11;
+      case 11: _c.trys.push([11, 13, 14, 15]); return [4, Promise.reject(new RangeError("own"))];
+      case 12: _c.sent(); return [3, 15];
+      case 13: e_1 = _c.sent(); note(e_1.name.length); return [3, 15];
+      case 14: note(3); return [7];
+      case 15:
+        // The same with what the browser has for it, where it has it.
+        seen = []; told = new AbortController();
+        if (!button.when) { seen.push(1, 5, 9); return [3, 17]; }
+        button.when("click").filter(function (event) { return event.detail > 0; }).map(function (event) { return event.detail * 4 - 3; }).subscribe({ next: function (n) { seen.push(n); }, complete: function () { note(8); } }, { signal: told.signal });
+        for (_i = 0, _a = [0, 1, 2, 3]; _i < _a.length; _i++) { _b = _a[_i]; button.dispatchEvent(new CustomEvent("click", { detail: _b })); }
+        told.abort(); button.dispatchEvent(new CustomEvent("click", { detail: 9 })); return [4, new Observable(function (to) { to.next(1); to.next(2); to.complete(); return 0; }).toArray()];
+      case 16: all = _c.sent(); note(all.length === 2); _c.label = 17;
+      case 17: note(seen.join().length); answer(fixed, step(fixed, Math.floor(performance.now()))); return [2];
+    }
+  });
+}); })();
+</script>

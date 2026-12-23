@@ -18,8 +18,118 @@ index 9526be5d..0b795b9e 100644
        "src/reb-replay/replayer-wasm.cc",
        "src/reb-replay/replayer.cc",
        "src/reb-replay/replayer.h",
+diff --git a/src/execution/futex-emulation.cc b/src/execution/futex-emulation.cc
+index bd7f74ef..704ee689 100644
+--- a/src/execution/futex-emulation.cc
++++ b/src/execution/futex-emulation.cc
+@@ -127,6 +127,9 @@ namespace {
+ // {GetWaitList} returns the lazily initialized global wait list.
+ DEFINE_LAZY_LEAKY_OBJECT_GETTER(FutexWaitList, GetWaitList)
+ 
++// Set once, before the replay program runs anything. Never in a browser.
++bool holds_async_waiters = false;
++
+ }  // namespace
+ 
+ bool FutexWaitListNode::CancelTimeoutTask() {
+@@ -207,6 +210,7 @@ void FutexEmulation::NotifyAsyncWaiter(FutexWaitListNode* node) {
+     isolate_map.insert(
+         std::make_pair(node->async_state_->isolate_for_async_waiters,
+                        FutexWaitList::HeadAndTail{node, node}));
++    if (V8_UNLIKELY(holds_async_waiters)) return;
+     auto task = std::make_unique<ResolveAsyncWaiterPromisesTask>(
+         node->async_state_->isolate_for_async_waiters);
+     node->async_state_->task_runner->PostNonNestableTask(std::move(task));
+@@ -649,6 +653,8 @@ Tagged<Object> FutexEmulation::WaitAsync(
+ 
+       if (use_timeout) {
+         node->async_state_->timeout_time = base::TimeTicks::Now() + rel_timeout;
++      }
++      if (use_timeout && V8_LIKELY(!holds_async_waiters)) {
+         auto task = std::make_unique<AsyncWaiterTimeoutTask>(
+             node->async_state_->isolate_for_async_waiters
+                 ->cancelable_task_manager(),
+@@ -1002,6 +1008,58 @@ void FutexEmulation::HandleAsyncWaiterTimeout(FutexWaitListNode* node) {
+   delete node;
+ }
+ 
++void FutexEmulation::HoldAsyncWaiters() { holds_async_waiters = true; }
++
++int FutexEmulation::SettleHeldAsyncWaiter(Isolate* isolate, bool timed_out) {
++  DCHECK(holds_async_waiters);
++  FutexWaitList* wait_list = GetWaitList();
++  FutexWaitListNode* node = nullptr;
++  int choices = 0;
++  {
++    NoGarbageCollectionMutexGuard lock_guard(wait_list->mutex());
++    if (timed_out) {
++      for (auto& [location, list] : wait_list->location_lists_) {
++        for (FutexWaitListNode* one = list.head; one; one = one->next_) {
++          if (!one->IsAsync() || !one->waiting_ ||
++              one->async_state_->isolate_for_async_waiters != isolate ||
++              one->async_state_->timeout_time.IsNull()) {
++            continue;
++          }
++          ++choices;
++          if (node == nullptr || one->async_state_->timeout_time <
++                                     node->async_state_->timeout_time) {
++            node = one;
++          }
++        }
++      }
++      if (node != nullptr) wait_list->RemoveNode(node);
++    } else {
++      auto& notified = wait_list->isolate_promises_to_resolve_;
++      auto it = notified.find(isolate);
++      if (it != notified.end()) {
++        // Those that need no more than to be deleted settle nothing.
++        node = it->second.head;
++        while (node != nullptr &&
++               node->async_state_->waiting_for_main_thread_cleanup) {
++          node = node->next_;
++        }
++      }
++      if (node != nullptr) {
++        choices = 1;  // They end in the order in which they were notified.
++        if (node == it->second.tail) it->second.tail = node->prev_;
++        if (node == it->second.head) it->second.head = node->next_;
++        if (it->second.head == nullptr) notified.erase(it);
++      }
++    }
++  }
++  if (node == nullptr) return 0;
++  HandleScope handle_scope(isolate);
++  ResolveAsyncWaiterPromise(node);
++  CleanupAsyncWaiterPromise(node);
++  FutexWaitList::DeleteAsyncWaiterNode(node);
++  return choices;
++}
++
+ void FutexEmulation::IsolateDeinit(Isolate* isolate) {
+   FutexWaitList* wait_list = GetWaitList();
+   NoGarbageCollectionMutexGuard lock_guard(wait_list->mutex());
+diff --git a/src/execution/futex-emulation.h b/src/execution/futex-emulation.h
+index a5e134ef..36638b19 100644
+--- a/src/execution/futex-emulation.h
++++ b/src/execution/futex-emulation.h
+@@ -284,6 +284,15 @@ class FutexEmulation : public AllStatic {
+   static int NumUnresolvedAsyncPromisesForTesting(
+       Tagged<JSArrayBuffer> array_buffer, size_t addr);
+ 
++  // For the replay program. From this call on, no async waiter of the process
++  // ends by itself, by a notify or by the clock: SettleHeldAsyncWaiter ends each.
++  static void HoldAsyncWaiters();
++
++  // Settles the promise of the async waiter of |isolate| that is next: the first
++  // that was notified, or with |timed_out| the one whose time is over first.
++  // Returns how many it chose from. 0 means that none waits.
++  static int SettleHeldAsyncWaiter(Isolate* isolate, bool timed_out);
++
+  private:
+   friend class FutexWaitListNode;
+   friend class ResolveAsyncWaiterPromisesTask;
 diff --git a/src/execution/reb-host-inputs.cc b/src/execution/reb-host-inputs.cc
-index caa3daa9..67868173 100644
+index caa3daa9..dd76dc9e 100644
 --- a/src/execution/reb-host-inputs.cc
 +++ b/src/execution/reb-host-inputs.cc
 @@ -1041,7 +1041,7 @@ void RebHostInputs::DefineEntity(const Item& item) {
@@ -93,7 +203,18 @@ index caa3daa9..67868173 100644
    }
    if (it->state() == LookupIterator::DATA) {
      AddCell(it->GetDataValue(), Direction::kTowardsPage, &words);
-@@ -1505,8 +1520,41 @@ void RebHostInputs::AddErrorStack(Handle<JSReceiver> error, Words* cells) {
+@@ -1476,7 +1491,9 @@ void RebHostInputs::AddErrorStack(Handle<JSReceiver> error, Words* cells) {
+   }
+   if (!IsFixedArray(*stack)) {
+     if (IsString(*stack)) {
+-      DirectHandle<String> text = Cast<String>(stack);
++      // V8 cannot compare the start of a text that is still in parts.
++      DirectHandle<String> text =
++          String::Flatten(isolate_, Cast<String>(stack));
+       if (text->length() == 0 || text->HasOneBytePrefix(kFrameSeparator)) {
+         cells->push_back(NotKept(NotKeptReason::kAccessor, 0));
+         return;
+@@ -1505,8 +1522,41 @@ void RebHostInputs::AddErrorStack(Handle<JSReceiver> error, Words* cells) {
    AddString(indirect_handle(text, isolate_), cells);
  }
  
@@ -136,7 +257,7 @@ index caa3daa9..67868173 100644
                                       RebSlotsWriter* slots_writer) {
    RebSlotsWriter& slots = *slots_writer;
    if (!readable) {
-@@ -1516,10 +1564,17 @@ void RebHostInputs::StreamProperties(Handle<JSReceiver> object,
+@@ -1516,10 +1566,17 @@ void RebHostInputs::StreamProperties(Handle<JSReceiver> object,
      slots.Add(item);
      return;
    }
@@ -154,7 +275,7 @@ index caa3daa9..67868173 100644
      Words value;
      PropertyAttributes attributes = NONE;
      if (IsSmi(*key) || IsHeapNumber(*key)) {
-@@ -1696,17 +1751,42 @@ bool RebHostInputs::SpanOf(Handle<Object> object, BufferSpan* span) {
+@@ -1696,17 +1753,42 @@ bool RebHostInputs::SpanOf(Handle<Object> object, BufferSpan* span) {
    return false;
  }
  
@@ -204,7 +325,7 @@ index caa3daa9..67868173 100644
  }
  
  RebHostInputs::BufferState* RebHostInputs::HeldState(
-@@ -1746,6 +1826,7 @@ void RebHostInputs::HoldRange(Handle<JSArrayBuffer> buffer, uint64_t number,
+@@ -1746,6 +1828,7 @@ void RebHostInputs::HoldRange(Handle<JSArrayBuffer> buffer, uint64_t number,
    length = std::min(length, total - offset);
    const bool fresh = buffers_.find(number) == buffers_.end();
    BufferState* state = HeldState(buffer, number);
@@ -212,7 +333,7 @@ index caa3daa9..67868173 100644
    if (fresh && (offset != 0 || length < total)) {
      // Another holder owns the whole memory and the embedder was given part of
      // it: the rest is not watched, and the stream says so once.
-@@ -1850,14 +1931,8 @@ bool RebHostInputs::CompareRange(uint64_t number, size_t offset,
+@@ -1850,14 +1933,8 @@ bool RebHostInputs::CompareRange(uint64_t number, size_t offset,
    size_t total = 0;
    const uint8_t* now = BufferBytes(*buffer, &total);
    if (buffer->was_detached()) {
@@ -228,7 +349,7 @@ index caa3daa9..67868173 100644
    }
    if (offset >= total) return false;
    const size_t length = std::min(known->size(), total - offset);
-@@ -1891,6 +1966,12 @@ void RebHostInputs::CompareHeldBuffers(bool only_shared) {
+@@ -1891,6 +1968,12 @@ void RebHostInputs::CompareHeldBuffers(bool only_shared) {
      std::vector<RebReplayHooks::MemoryChange> changes;
      if (hooks->ChangesHere(&changes)) {
        for (const RebReplayHooks::MemoryChange& change : changes) {
@@ -241,7 +362,7 @@ index caa3daa9..67868173 100644
          AppendBufferRange(change.number, change.offset, change.length,
                            change.bytes, false);
        }
-@@ -1919,11 +2000,24 @@ void RebHostInputs::CompareHeldBuffers(bool only_shared) {
+@@ -1919,11 +2002,24 @@ void RebHostInputs::CompareHeldBuffers(bool only_shared) {
      HandleScope buffer_scope(isolate_);
      Handle<Object> object = Utils::OpenHandle(
          *state->global->Get(reinterpret_cast<v8::Isolate*>(isolate_)));
@@ -268,7 +389,7 @@ index caa3daa9..67868173 100644
      }
    }
  }
-@@ -1963,7 +2057,8 @@ void RebHostInputs::NoteBufferDetach(Isolate* isolate, Handle<Object> buffer,
+@@ -1963,7 +2059,8 @@ void RebHostInputs::NoteBufferDetach(Isolate* isolate, Handle<Object> buffer,
    inputs->AddCell(buffer, Direction::kFromPage, &words);
    if (!key.is_null()) inputs->AddCell(key, Direction::kTowardsPage, &words);
    inputs->FlushGroup();
@@ -278,7 +399,7 @@ index caa3daa9..67868173 100644
        inputs->EntityOf(Cast<HeapObject>(buffer), Direction::kFromPage).number);
    inputs->Append(reb_input::kRecordWrite, 18, words);
    inputs->busy_ = false;
-@@ -2166,7 +2261,11 @@ bool RebHostInputs::CompareWatched(Call* call, Handle<Object> receiver,
+@@ -2166,7 +2263,11 @@ bool RebHostInputs::CompareWatched(Call* call, Handle<Object> receiver,
    // that became held during the call.
    const size_t cap = v8_flags.reb_recording_max_value_bytes;
    for (const SpanEntry& span : spans) {
@@ -291,7 +412,7 @@ index caa3daa9..67868173 100644
        HoldRange(span.buffer, span.number, span.offset, span.length);
      }
    }
-@@ -2562,11 +2661,14 @@ bool RebHostInputs::RecordOtherApi(bool write, const char* name,
+@@ -2562,11 +2663,14 @@ bool RebHostInputs::RecordOtherApi(bool write, const char* name,
      return false;
    }
    // A write matters when the target crossed, a read when it brings back an
@@ -310,7 +431,7 @@ index caa3daa9..67868173 100644
      // A DOMException gets its `stack` before the page gets the DOMException.
      if (!target.is_null() && std::strcmp(name, kCaptureStackTrace) == 0) {
        NotePutBeforeCrossing(3, target, isolate_->factory()->stack_string(), 0);
-@@ -2584,7 +2686,10 @@ bool RebHostInputs::RecordOtherApi(bool write, const char* name,
+@@ -2584,7 +2688,10 @@ bool RebHostInputs::RecordOtherApi(bool write, const char* name,
    if (target.is_null()) {
      words.push_back(UndefinedCell());
    } else {
@@ -322,7 +443,7 @@ index caa3daa9..67868173 100644
    }
    if (write) {
      if (!a.is_null()) AddCell(a, Direction::kTowardsPage, &words);
-@@ -3055,6 +3160,11 @@ RebHostCallbackScope::~RebHostCallbackScope() {
+@@ -3055,6 +3162,11 @@ RebHostCallbackScope::~RebHostCallbackScope() {
  RebApiScope::RebApiScope(Isolate* isolate, const char* name)
      : isolate_(isolate), name_(name) {
    if (!isolate->reb_recorder().recording()) return;
@@ -379,7 +500,7 @@ index 7c45a2f3..37ba2293 100644
    uint64_t pending_words_ = 0;
    // The host_write records that follow the group, with their kinds: what an
 diff --git a/src/execution/reb-replay-hooks.h b/src/execution/reb-replay-hooks.h
-index 79d6bab9..764f598e 100644
+index 79d6bab9..40febfff 100644
 --- a/src/execution/reb-replay-hooks.h
 +++ b/src/execution/reb-replay-hooks.h
 @@ -63,6 +63,11 @@ class RebReplayHooks {
@@ -394,13 +515,29 @@ index 79d6bab9..764f598e 100644
    // Whether the page's calls of the asynchronous functions of WebAssembly are
    // numbered, as V8 does while it writes a light recording: the replay of one
    // needs the same numbers, and writes a complete one.
+@@ -75,6 +80,13 @@ class RebReplayHooks {
+     go_on();
+   }
+ 
++  // The same for a call that has no number, as those of a complete recording. The
++  // replay knows it by |result|: the module, or the error it ended with.
++  virtual void HoldWasmResult(Tagged<Object> result,
++                              std::function<void()> go_on) {
++    go_on();
++  }
++
+   // V8 goes on with the page's call |call|: its compilation ended (step 0), or
+   // its instantiation did (step 1).
+   virtual void OnWasmCall(uint64_t call, uint32_t step) {}
 diff --git a/src/reb-replay/engine.cc b/src/reb-replay/engine.cc
-index 91be492b..3b44e6f7 100644
+index 91be492b..ecac7c18 100644
 --- a/src/reb-replay/engine.cc
 +++ b/src/reb-replay/engine.cc
-@@ -9,19 +9,25 @@
+@@ -8,24 +8,32 @@
+ #include "src/api/api-inl.h"
  #include "src/debug/debug-interface.h"
  #include "src/execution/frames-inl.h"
++#include "src/execution/futex-emulation.h"
  #include "src/execution/isolate-inl.h"
 +#include "src/execution/messages.h"
 +#include "src/execution/microtask-queue.h"
@@ -424,7 +561,12 @@ index 91be492b..3b44e6f7 100644
  #if V8_ENABLE_WEBASSEMBLY
  #include "src/wasm/wasm-engine.h"
  #include "src/wasm/wasm-features.h"
-@@ -134,11 +140,44 @@ void AddToSet(v8::Isolate* v8_isolate, v8::Local<v8::Set> set,
+ #include "src/wasm/wasm-objects-inl.h"
++#include "src/wasm/wasm-reb-recording.h"
+ #include "src/wasm/wasm-result.h"
+ #endif  // V8_ENABLE_WEBASSEMBLY
+ 
+@@ -134,15 +142,58 @@ void AddToSet(v8::Isolate* v8_isolate, v8::Local<v8::Set> set,
    holder->set_table(*table);
  }
  
@@ -469,7 +611,36 @@ index 91be492b..3b44e6f7 100644
  void SetContextId(v8::Local<v8::Context> context, int id) {
    v8::debug::SetContextId(context, id);
  }
-@@ -211,6 +250,24 @@ std::vector<OwnProperty> OwnPropertiesOf(v8::Isolate* v8_isolate,
+ 
++namespace {
++// Whether V8 itself makes the value when it is first read, as the prototype of a
++// function or Temporal.
++bool IsMadeAtTheFirstRead(Isolate* isolate, Tagged<AccessorInfo> accessor) {
++  return accessor == *isolate->factory()->function_prototype_accessor() ||
++         (accessor->replace_on_access() &&
++          RebHostInputs::IsV8Callback(accessor->getter(isolate)));
++}
++}  // namespace
++
+ std::vector<OwnProperty> OwnPropertiesOf(v8::Isolate* v8_isolate,
+                                          v8::Local<v8::Object> object) {
+   Isolate* isolate = Internal(v8_isolate);
+@@ -171,11 +222,11 @@ std::vector<OwnProperty> OwnPropertiesOf(v8::Isolate* v8_isolate,
+     PropertyKey lookup(isolate, key);
+     LookupIterator it(isolate, receiver, lookup, receiver,
+                       LookupIterator::OWN_SKIP_INTERCEPTOR);
++    // A window is asked through an object that checks who asks.
++    while (it.state() == LookupIterator::ACCESS_CHECK) it.Next();
+     if (it.state() == LookupIterator::ACCESSOR &&
+         IsAccessorInfo(*it.GetAccessors()) && IsJSObject(*receiver) &&
+-        // V8 makes the prototype of a function at its first read.
+-        *it.GetAccessors() !=
+-            *isolate->factory()->function_prototype_accessor()) {
++        !IsMadeAtTheFirstRead(isolate, Cast<AccessorInfo>(*it.GetAccessors()))) {
+       // Answered by a callback, V8's own or the embedder's, which a read would
+       // call. A page sees a plain property.
+       property.native = true;
+@@ -211,6 +262,24 @@ std::vector<OwnProperty> OwnPropertiesOf(v8::Isolate* v8_isolate,
    return properties;
  }
  
@@ -494,7 +665,7 @@ index 91be492b..3b44e6f7 100644
  v8::Local<v8::Value> FunctionFoundOn(
      v8::Isolate* v8_isolate, v8::Local<v8::Object> object,
      const std::string& name, uint64_t origin,
-@@ -232,29 +289,113 @@ v8::Local<v8::Value> FunctionFoundOn(
+@@ -232,29 +301,120 @@ v8::Local<v8::Value> FunctionFoundOn(
      if (IsJSProxy(*holder)) break;
      LookupIterator it(isolate, holder, lookup, holder,
                        LookupIterator::OWN_SKIP_INTERCEPTOR);
@@ -619,10 +790,105 @@ index 91be492b..3b44e6f7 100644
 +          v8::Utils::ToLocal(direct_handle(inner->handler(), isolate))};
 +}
 +
++void HoldWaits() { FutexEmulation::HoldAsyncWaiters(); }
++
++int SettleWait(v8::Isolate* isolate, bool timed_out) {
++  return FutexEmulation::SettleHeldAsyncWaiter(
++      reinterpret_cast<Isolate*>(isolate), timed_out);
++}
++
  bool IsCompiling(v8::Isolate* isolate) {
  #if V8_ENABLE_WEBASSEMBLY
    return wasm::GetWasmEngine()->HasRunningCompileJob(Internal(isolate));
-@@ -326,6 +467,35 @@ std::string StackText(v8::Isolate* v8_isolate) {
+@@ -279,26 +439,74 @@ v8::Local<v8::Value> CompileModule(v8::Isolate* isolate,
+   }
+   taken.constants_module() = constants;
+   Isolate* const internal = Internal(isolate);
+-  wasm::ErrorThrower thrower(internal, "replay");
+-  DirectHandle<WasmModuleObject> module;
+-  if (!wasm::GetWasmEngine()
+-           ->SyncCompile(internal,
+-                         wasm::WasmEnabledFeatures::FromIsolate(internal),
+-                         std::move(taken), &thrower,
+-                         base::UniqueCopyOf(
+-                             reinterpret_cast<const uint8_t*>(bytes.data()),
+-                             bytes.size()),
+-                         base::VectorOf(url))
+-           .ToHandle(&module)) {
++  // The browser compiled it before, so it asks this window nothing. What only
++  // some windows have is tried last.
++  wasm::WasmEnabledFeatures features = wasm::WasmEnabledFeatures::FromFlags();
++  for (int attempt = 0; attempt < 2; ++attempt) {
++    wasm::ErrorThrower thrower(internal, "replay");
++    DirectHandle<WasmModuleObject> module;
++    if (wasm::GetWasmEngine()
++            ->SyncCompile(internal, features, taken, &thrower,
++                          base::UniqueCopyOf(
++                              reinterpret_cast<const uint8_t*>(bytes.data()),
++                              bytes.size()),
++                          base::VectorOf(url))
++            .ToHandle(&module)) {
++      return v8::Utils::ToLocal(Cast<Object>(module));
++    }
+     thrower.Reset();
+-    return v8::Local<v8::Value>();
++    features.Add(wasm::WasmEnabledFeature::custom_descriptors);
+   }
+-  return v8::Utils::ToLocal(Cast<Object>(module));
++  return v8::Local<v8::Value>();
+ #else
+   return v8::Local<v8::Value>();
+ #endif  // V8_ENABLE_WEBASSEMBLY
+ }
+ 
++#if V8_ENABLE_WEBASSEMBLY
++namespace {
++std::array<uint64_t, 4> DigestOf(const wasm::NativeModule& module) {
++  const base::Vector<const uint8_t> bytes = module.wire_bytes();
++  std::array<uint64_t, 4> digest;
++  wasm::reb::Sha256(bytes.begin(), bytes.size(),
++                    reinterpret_cast<uint8_t*>(digest.data()));
++  return digest;
++}
++}  // namespace
++#endif  // V8_ENABLE_WEBASSEMBLY
++
++v8::Local<v8::Value> LocalOf(v8::Isolate* isolate, Tagged<Object> object) {
++  return v8::Utils::ToLocal(direct_handle(object, Internal(isolate)));
++}
++
++bool IsModuleOf(v8::Local<v8::Value> value,
++                const std::array<uint64_t, 4>& digest) {
++#if V8_ENABLE_WEBASSEMBLY
++  DirectHandle<Object> object = v8::Utils::OpenDirectHandle(*value);
++  return IsWasmModuleObject(*object) &&
++         DigestOf(*Cast<WasmModuleObject>(object)->native_module()) == digest;
++#else
++  return false;
++#endif  // V8_ENABLE_WEBASSEMBLY
++}
++
++v8::Local<v8::Value> CopyModule(v8::Isolate* isolate, uint32_t number,
++                                const std::array<uint64_t, 4>* digest) {
++#if V8_ENABLE_WEBASSEMBLY
++  for (const std::shared_ptr<wasm::NativeModule>& module :
++       wasm::GetWasmEngine()->RebModulesOf(Internal(isolate), number)) {
++    if (digest != nullptr && DigestOf(*module) != *digest) continue;
++    DirectHandle<WasmModuleObject> copy;
++    if (wasm::GetWasmEngine()
++            ->ImportNativeModule(Internal(isolate), module, {})
++            .ToHandle(&copy)) {
++      return v8::Utils::ToLocal(Cast<Object>(copy));
++    }
++  }
++#endif  // V8_ENABLE_WEBASSEMBLY
++  return v8::Local<v8::Value>();
++}
++
+ std::string StackText(v8::Isolate* v8_isolate) {
+   Isolate* isolate = Internal(v8_isolate);
+   HandleScope scope(isolate);
+@@ -326,6 +534,35 @@ std::string StackText(v8::Isolate* v8_isolate) {
    return text;
  }
  
@@ -659,18 +925,29 @@ index 91be492b..3b44e6f7 100644
    Internal(isolate)->stack_guard()->RequestApiInterrupt();
  }
 diff --git a/src/reb-replay/engine.h b/src/reb-replay/engine.h
-index 245ae5cc..bcf6f4a0 100644
+index 245ae5cc..9f972674 100644
 --- a/src/reb-replay/engine.h
 +++ b/src/reb-replay/engine.h
-@@ -17,6 +17,7 @@
+@@ -9,6 +9,7 @@
+ // What a replay does that V8's public API cannot do without leaving a record of
+ // its own, or cannot do at all.
+ 
++#include <array>
+ #include <cstdint>
+ #include <functional>
+ #include <optional>
+@@ -17,8 +18,10 @@
  
  #include "include/v8-function-callback.h"
  #include "include/v8-object.h"
 +#include "include/v8-proxy.h"
  #include "include/v8-container.h"
  #include "src/reb-replay/light.h"
++#include "src/objects/tagged.h"
  
-@@ -44,9 +45,27 @@ void AddToMap(v8::Isolate* isolate, v8::Local<v8::Map> map,
+ namespace v8::internal::reb_replay {
+ 
+@@ -44,9 +47,27 @@ void AddToMap(v8::Isolate* isolate, v8::Local<v8::Map> map,
  void AddToSet(v8::Isolate* isolate, v8::Local<v8::Set> set,
                v8::Local<v8::Value> value);
  
@@ -698,7 +975,7 @@ index 245ae5cc..bcf6f4a0 100644
  // The debug ID of the context, which names its realm in the stream.
  void SetContextId(v8::Local<v8::Context> context, int id);
  
-@@ -74,6 +93,38 @@ v8::Local<v8::Value> FunctionFoundOn(
+@@ -74,6 +95,38 @@ v8::Local<v8::Value> FunctionFoundOn(
      uint64_t origin,
      const std::function<bool(uint32_t, uint32_t)>& same_script);
  
@@ -737,7 +1014,29 @@ index 245ae5cc..bcf6f4a0 100644
  // Compiles a WebAssembly module as the embedder did that hands it in: with the
  // address |url| (empty for none), the bits of V8's compile-time imports and the
  // module name of the string constants among them. Empty when it is no module.
-@@ -87,6 +138,9 @@ bool IsCompiling(v8::Isolate* isolate);
+@@ -81,12 +134,31 @@ v8::Local<v8::Value> CompileModule(v8::Isolate* isolate,
+                                    const std::string& bytes,
+                                    const std::string& url, uint64_t imports,
+                                    const std::string& constants);
++// A copy of the module of this isolate that a recording numbers |number|, or with 0
++// of one that has no number yet and whose bytes have |digest|. Empty when there is
++// none.
++v8::Local<v8::Value> CopyModule(
++    v8::Isolate* isolate, uint32_t number,
++    const std::array<uint64_t, 4>* digest = nullptr);
++// From here on a wait of Atomics.waitAsync ends only as SettleWait says: the first
++// that was notified, or the first whose time is over. SettleWait returns how many
++// it chose from, and 0 when none waits.
++void HoldWaits();
++int SettleWait(v8::Isolate* isolate, bool timed_out);
++// What V8 has in |isolate| as |object|, for the API.
++v8::Local<v8::Value> LocalOf(v8::Isolate* isolate, Tagged<Object> object);
++// Whether |value| is a module whose bytes have |digest|.
++bool IsModuleOf(v8::Local<v8::Value> value,
++                const std::array<uint64_t, 4>& digest);
+ // Whether a compilation the page asked for is not over.
+ bool IsCompiling(v8::Isolate* isolate);
+ 
  // The stack of the page as it is now, one frame a line.
  std::string StackText(v8::Isolate* isolate);
  
@@ -1735,10 +2034,10 @@ index 3d4b73fd..f3339cb5 100644
  
 diff --git a/src/reb-replay/replayer-module.cc b/src/reb-replay/replayer-module.cc
 new file mode 100644
-index 00000000..b08b4148
+index 00000000..72d1f7e6
 --- /dev/null
 +++ b/src/reb-replay/replayer-module.cc
-@@ -0,0 +1,262 @@
+@@ -0,0 +1,467 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1751,6 +2050,7 @@ index 00000000..b08b4148
 +#include <cctype>
 +
 +#include "include/v8-script.h"
++#include "src/reb-replay/json.h"
 +#include "src/reb-replay/replayer-inl.h"
 +#include "src/reb-replay/replayer.h"
 +
@@ -1812,37 +2112,233 @@ index 00000000..b08b4148
 +             : stream_.blobs[found->second.name - 1];
 +}
 +
-+// The module of the recording at |address|, or 0.
-+uint32_t Replayer::ModuleAt(const std::string& address) const {
++// The newest module of the script |id| in this window, or nothing.
++v8::Local<v8::Module> Replayer::ModuleHere(uint32_t id) {
++  v8::Local<v8::Context> context = Context();
++  for (size_t at = modules_.size(); at > 0; --at) {
++    const LoadedModule& one = modules_[at - 1];
++    if (one.id == id && one.context == context) return one.module.Get(isolate_);
++  }
++  return v8::Local<v8::Module>();
++}
++
++v8::Local<v8::Module> Replayer::KeepModule(uint32_t id,
++                                           v8::Local<v8::Module> module) {
++  modules_.push_back({id, v8::Global<v8::Context>(isolate_, Context()),
++                      v8::Global<v8::Module>(isolate_, module)});
++  return module;
++}
++
++// The module of the recording at |address|, or 0. Each window has its own, so it is
++// one this window has, else one that no window has yet.
++uint32_t Replayer::ModuleAt(const std::string& address) {
++  uint32_t any = 0, fresh = 0;
 +  for (const auto& [id, script] : stream_.scripts) {
-+    if (IsModule(id) && !address.empty() && AddressOfModule(id) == address) {
-+      return id;
++    if (!IsModule(id) || address.empty() || AddressOfModule(id) != address) {
++      continue;
++    }
++    if (!ModuleHere(id).IsEmpty()) return id;
++    if (any == 0) any = id;
++    if (fresh == 0 && std::none_of(modules_.begin(), modules_.end(),
++                                   [&](const LoadedModule& one) {
++                                     return one.id == id;
++                                   })) {
++      fresh = id;
 +    }
 +  }
++  if (fresh != 0 || any != 0) return fresh != 0 ? fresh : any;
 +  for (uint32_t at = 0; at < made_modules_.size(); ++at) {
 +    if (made_modules_[at].name == address) return kMadeModules + at;
 +  }
 +  return 0;
 +}
 +
-+// The module an import() got, or 0 when the recording does not have one. It
-+// holds the name that the script gave and the promise; an import map of the
-+// page can make any address of a name.
++// What the module |id| of any window is in this one.
++uint32_t Replayer::ModuleOfThisWindow(uint32_t id) {
++  if (!ModuleHere(id).IsEmpty()) return id;
++  const uint32_t here = ModuleAt(AddressOfModule(id));
++  return here != 0 ? here : id;
++}
++
++// Whether an import() of the page asks for |address| as it is.
++bool Replayer::IsAskedFor(const std::string& address) const {
++  auto imports = questions_.find(3);
++  if (imports == questions_.end()) return false;
++  return std::any_of(
++      imports->second.begin(), imports->second.end(), [&](size_t question) {
++        Reader asked(stream_, records()[question].words, 0);
++        const std::string referrer = Unquoted(asked.Cell());
++        const std::string specifier = Unquoted(asked.Cell());
++        return !IsMapped(specifier) && AddressOf(referrer, specifier) == address;
++      });
++}
++
++// The module whose namespace |cell| names, when it crossed before or another
++// import() gets the same.
++uint32_t Replayer::ModuleGiven(uint64_t cell) {
++  if (!Is(cell, Tag::kObject)) return 0;
++  for (const LoadedModule& one : modules_) {
++    if (one.space == reb::ObjectNumber(cell)) return one.id;
++  }
++  for (const HostRecord& settle : records()) {
++    if (settle.kind != reb::kRecordSettle || settle.words.size() < 2 ||
++        settle.words[1] != cell || !Is(settle.words[0], Tag::kObject)) {
++      continue;
++    }
++    auto import = imports_.find(reb::ObjectNumber(settle.words[0]));
++    if (import != imports_.end()) return import->second;
++  }
++  return 0;
++}
++
++// The module that |record| begins to link or to run, or 0.
++uint32_t Replayer::ModuleRun(const HostRecord& record) const {
++  if (record.kind == reb::kRecordCallback && KindOf(record) == 14) {
++    const int64_t asks = reb::IntValue(record.words[0]);
++    return asks > 0 ? static_cast<uint32_t>(asks) : 0;
++  }
++  if (record.kind != reb::kRecordEnter || KindOf(record) != 1 ||
++      !Is(record.words[0], Tag::kObject)) {
++    return 0;
++  }
++  const uint64_t function = reb::ObjectNumber(record.words[0]);
++  const uint32_t script = ScriptOfFunction(function);
++  // Its function begins where its text does.
++  return script != 0 && IsModule(script) && bound_.count(function) == 0 &&
++                 records()[definitions_.at(function).record].words.back() >>
++                         32 ==
++                     0
++             ? script
++             : 0;
++}
++
++// The module that the embedder runs with |record|, in which V8 goes on with the
++// first module of its graph, or 0.
++uint32_t Replayer::ModuleToRun(size_t record) {
++  if (!instantiated_.empty()) return instantiated_.front();
++  // Or one that was linked for another module, which did not link or run itself.
++  const Words& words = records()[record].words;
++  if (words.size() < 2 || !Is(words[1], Tag::kObject) ||
++      bound_.count(reb::ObjectNumber(words[1])) != 0) {
++    return 0;
++  }
++  // The call of the first one that gave this generator.
++  size_t made = definitions_[reb::ObjectNumber(words[1])].record;
++  while (made > 0 && records()[made].kind != reb::kRecordEnter) --made;
++  const uint64_t function =
++      records()[made].words.empty() ? 0 : records()[made].words[0];
++  const uint32_t first =
++      Is(function, Tag::kObject) ? ScriptOfFunction(reb::ObjectNumber(function))
++                                 : 0;
++  const auto waits = [&](uint32_t id) {
++    v8::Local<v8::Module> module = ModuleHere(id);
++    return !module.IsEmpty() && module->GetStatus() == v8::Module::kInstantiated;
++  };
++  if (first == 0 || !IsModule(first) || !waits(first)) return 0;
++  for (uint32_t id : imported_) {
++    if (id == first) return first;
++  }
++  auto asked = std::find_if(imported_.begin(), imported_.end(), waits);
++  return asked != imported_.end() ? *asked : first;
++}
++
++// Whether the embedder can link the graph of the module |root| that it begins with
++// |record|: V8 then enters each module of it, the root last.
++bool Replayer::Links(uint32_t root, size_t record) const {
++  if (root >= kMadeModules) return true;
++  for (size_t at = record; at < records().size(); ++at) {
++    if (records()[at].kind == reb::kRecordEnter &&
++        ModuleRun(records()[at]) == root) {
++      return true;
++    }
++  }
++  return false;
++}
++
++// A text for a module that no recording holds, as its graph does not link. It
++// asks for the same modules in the same order, and then for a name that the first
++// of them does not have.
++std::string Replayer::TextOfUnlinked(uint32_t id) {
++  std::string text, last;
++  int64_t requests = 0;
++  for (size_t question : questions_[14]) {
++    Reader asked(stream_, records()[question].words, 0);
++    if (asked.Cell() != std::to_string(id) ||
++        asked.Cell() != std::to_string(requests)) {
++      continue;
++    }
++    ++requests;
++    asked.Cell();
++    const size_t begin = text.size();
++    text += "import" + JsonText(Unquoted(asked.Cell()));
++    const uint64_t attributes = asked.Word();
++    for (uint64_t cell = 0; cell + 2 < attributes; cell += 3) {
++      const std::string name = JsonText(Unquoted(asked.Cell()));
++      const std::string value = JsonText(Unquoted(asked.Cell()));
++      // The embedder also gets the place of the name in the text.
++      const size_t place = std::strtoul(asked.Cell().c_str(), nullptr, 10);
++      text += cell == 0 ? "with{" : ",";
++      text.resize(std::max(text.size(), place), ' ');
++      text += name + ":" + value;
++    }
++    if (attributes != 0) text += "}";
++    if (last.empty()) {
++      last = "import{\"no such name\"as none}from" + text.substr(begin + 6);
++    }
++    text += ";";
++  }
++  return text + last;
++}
++
++// The module an import() got, or 0 when the recording does not say. It holds the
++// name that the script gave and the promise. The page's import map can make any
++// address of a name and of another address, for some scripts and not for others,
++// and the server can send the browser on.
 +uint32_t Replayer::ModuleImported(size_t question, const std::string& referrer,
 +                                  const std::string& specifier,
 +                                  uint64_t promise) {
-+  if (uint32_t id = ModuleAt(AddressOf(referrer, specifier))) return id;
-+  if (!IsMapped(specifier)) return 0;
-+  // It means the same in every script of the page.
-+  for (size_t other : questions_[14]) {
-+    Reader asked(stream_, records()[other].words, 0);
-+    for (int skipped = 0; skipped < 3; ++skipped) asked.Cell();
-+    const uint64_t answer = records()[other].words.back();
-+    if (Unquoted(asked.Cell()) == specifier && Is(answer, Tag::kInt) &&
-+        reb::IntValue(answer) > 0) {
-+      return static_cast<uint32_t>(reb::IntValue(answer));
++  v8::Local<v8::Context> context = Context();
++  for (const NamedModule& one : named_modules_) {
++    if (one.referrer == referrer && one.specifier == specifier &&
++        one.context == context) {
++      return one.id;
 +    }
 +  }
++  const uint32_t id = FindImported(question, referrer, specifier, promise);
++  if (id != 0) {
++    named_modules_.push_back(
++        {v8::Global<v8::Context>(isolate_, context), referrer, specifier, id});
++  }
++  return id;
++}
++
++uint32_t Replayer::FindImported(size_t question, const std::string& referrer,
++                                const std::string& specifier,
++                                uint64_t promise) {
++  const uint32_t at_address =
++      IsMapped(specifier) ? 0 : ModuleAt(AddressOf(referrer, specifier));
++  bool has_map = IsMapped(specifier);
++  uint32_t of_another = 0;
++  for (size_t other : questions_[14]) {
++    Reader asked(stream_, records()[other].words, 0);
++    const uint64_t asks = asked.Peek();
++    for (int skipped = 0; skipped < 3; ++skipped) asked.Cell();
++    const std::string name = Unquoted(asked.Cell());
++    const uint64_t answer = records()[other].words.back();
++    has_map = has_map || IsMapped(name);
++    if (name != specifier || !Is(answer, Tag::kInt) ||
++        reb::IntValue(answer) <= 0) {
++      continue;
++    }
++    of_another = static_cast<uint32_t>(reb::IntValue(answer));
++    // One name means one module in all scripts of one address.
++    if (Is(asks, Tag::kInt) && reb::IntValue(asks) > 0 &&
++        AddressOfModule(static_cast<uint32_t>(reb::IntValue(asks))) ==
++            referrer) {
++      return ModuleOfThisWindow(of_another);
++    }
++  }
++  if (at_address != 0 && !has_map) return at_address;
 +  // The page got the namespace of a module, or an error.
 +  size_t end = question + 1;
 +  while (end < records().size() &&
@@ -1850,23 +2346,24 @@ index 00000000..b08b4148
 +          records()[end].words[0] != promise)) {
 +    ++end;
 +  }
-+  if (end == records().size() || KindOf(records()[end]) != 0) return 0;
-+  NoteGuess("which module a name of the page's import map is", question);
-+  // One that runs for the first time while the page waits.
++  if (end == records().size() || KindOf(records()[end]) != 0) return at_address;
++  if (uint32_t id = ModuleGiven(records()[end].words[1])) return id;
++  // One that runs for the first time while the page waits, and that no import()
++  // names by its address.
++  uint32_t runs = 0;
 +  for (size_t at = question + 1; at < end; ++at) {
-+    const HostRecord& record = records()[at];
-+    uint32_t root = 0;
-+    if (record.kind == reb::kRecordCallback && KindOf(record) == 14) {
-+      root = static_cast<uint32_t>(reb::IntValue(record.words[0]));
-+    } else if (record.kind == reb::kRecordEnter &&
-+               Is(record.words[0], Tag::kObject)) {
-+      root = ScriptOfFunction(reb::ObjectNumber(record.words[0]));
-+    }
-+    if (root != 0 && IsModule(root) && modules_.count(root) == 0) return root;
++    const uint32_t root = ModuleRun(records()[at]);
++    if (root == 0) continue;
++    if (root == at_address) return root;
++    if (runs == 0 && !IsAskedFor(AddressOfModule(root))) runs = root;
 +  }
++  if (at_address != 0 && runs == 0) return at_address;
++  NoteGuess("which module a script imported", question);
++  if (runs != 0) return runs;
++  if (of_another != 0) return ModuleOfThisWindow(of_another);
 +  // Or one that ran before, whose address ends like the name.
-+  for (const auto& [id, module] : modules_) {
-+    if (LastPart(AddressOfModule(id)) == LastPart(specifier)) return id;
++  for (const LoadedModule& one : modules_) {
++    if (LastPart(AddressOfModule(one.id)) == LastPart(specifier)) return one.id;
 +  }
 +  return 0;
 +}
@@ -1883,10 +2380,13 @@ index 00000000..b08b4148
 +    }
 +    auto import = imports_.find(reb::ObjectNumber(settle.words[0]));
 +    if (import == imports_.end()) return {};
-+    auto module = modules_.find(import->second);
-+    if (module == modules_.end()) return {};
-+    v8::Local<v8::Module> found = module->second.Get(isolate_);
-+    if (found->GetStatus() < v8::Module::kInstantiated) return {};
++    v8::Local<v8::Module> found = ModuleHere(import->second);
++    if (found.IsEmpty() || found->GetStatus() < v8::Module::kInstantiated) {
++      return {};
++    }
++    for (LoadedModule& one : modules_) {
++      if (one.module == found) one.space = reb::ObjectNumber(cell);
++    }
 +    return found->GetModuleNamespace();
 +  }
 +  return {};
@@ -1927,10 +2427,8 @@ index 00000000..b08b4148
 +      names.push_back(Text(name));
 +    }
 +  }
-+  v8::Local<v8::Module> made = v8::Module::CreateSyntheticModule(
-+      isolate_, Text(module.name), names, AskExports);
-+  modules_[id].Reset(isolate_, made);
-+  return made;
++  return KeepModule(id, v8::Module::CreateSyntheticModule(
++                            isolate_, Text(module.name), names, AskExports));
 +}
 +
 +void Replayer::RefuseMadeModule(size_t record) {
@@ -1950,13 +2448,19 @@ index 00000000..b08b4148
 +  const uint32_t named =
 +      ModuleAt(AddressOf(AddressOfModule(referrer), specifier));
 +  if (named >= kMadeModules) return ModuleOf(named, question);
++  if (!links_) {
++    // It never runs, so no record says what it exports.
++    const v8::Local<v8::String> names[] = {Text("default")};
++    return v8::Module::CreateSyntheticModule(isolate_, Text(specifier), names,
++                                             AskExports);
++  }
 +  // An import map named it.
 +  uint32_t found = 0;
 +  for (uint32_t at = 0; at < made_modules_.size() && found == 0; ++at) {
-+    if (modules_.count(kMadeModules + at) == 0) found = kMadeModules + at;
++    if (ModuleHere(kMadeModules + at).IsEmpty()) found = kMadeModules + at;
 +  }
 +  if (found == 0) RefuseMadeModule(question);
-+  NoteGuess("which module a name of the page's import map is", question);
++  NoteGuess("which module a script imported", question);
 +  return ModuleOf(found, question);
 +}
 +
@@ -2003,10 +2507,10 @@ index 00000000..b08b4148
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/replayer-page.cc b/src/reb-replay/replayer-page.cc
 new file mode 100644
-index 00000000..15106688
+index 00000000..d87ca8d4
 --- /dev/null
 +++ b/src/reb-replay/replayer-page.cc
-@@ -0,0 +1,568 @@
+@@ -0,0 +1,582 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2568,19 +3072,33 @@ index 00000000..15106688
 +    (void)Entity(record.payload);
 +    break;
 +  }
++  // It asks for the offset of a UTC time, and a V8 without ICU's time zones, which
++  // knows the offset from then on, for the daylight saving of one.
 +  const HostRecord& asked = records()[question];
-+  if (NextWord() == before && (asked.payload >> 8 & 7) == 4) {
++  const uint32_t flags = asked.payload >> 8 & 7;
++  if (NextWord() == before && (flags == 4 || flags == 1)) {
 +    (void)v8::Date::New(Context(), reb::BitsDouble(asked.words[0]));
++  }
++}
++
++// A wait of Atomics.waitAsync ended. The record names a promise that nothing else
++// may name, so V8 says which one it is.
++void Replayer::EndWait(size_t index) {
++  const bool timed_out = (records()[index].payload >> 8 & 0xff) != 0;
++  const int choices = SettleWait(isolate_, timed_out);
++  if (choices == 0) Left("no wait of the page ends here", index);
++  if (choices > 1) {
++    NoteGuess("which Atomics.waitAsync ran out of time first", index);
 +  }
 +}
 +
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/replayer-promise.cc b/src/reb-replay/replayer-promise.cc
 new file mode 100644
-index 00000000..e4ccaa60
+index 00000000..fee0fa63
 --- /dev/null
 +++ b/src/reb-replay/replayer-promise.cc
-@@ -0,0 +1,115 @@
+@@ -0,0 +1,190 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2598,7 +3116,8 @@ index 00000000..e4ccaa60
 +namespace v8::internal::reb_replay {
 +
 +// One of the handlers may be undefined.
-+v8::Local<v8::Promise> Replayer::Await(v8::Local<v8::Promise> promise,
++v8::Local<v8::Promise> Replayer::Await(size_t index,
++                                       v8::Local<v8::Promise> promise,
 +                                       v8::Local<v8::Value> fulfilled,
 +                                       v8::Local<v8::Value> rejected) {
 +  v8::MaybeLocal<v8::Promise> result;
@@ -2612,27 +3131,102 @@ index 00000000..e4ccaa60
 +  }
 +  v8::Local<v8::Promise> next;
 +  if (!result.ToLocal(&next)) return next;
-+  awaited_.push_back({v8::Global<v8::Promise>(isolate_, next), played_, false});
++  awaited_.push_back(
++      {v8::Global<v8::Promise>(isolate_, next), index, played_, false});
 +  return next;
++}
++
++// Whether the embedder began a wait, for a promise that has a number.
++bool Replayer::IsWait(const HostRecord& record) const {
++  if (record.kind != reb::kRecordWrite || KindOf(record) != 14) return false;
++  const std::string name = Unquoted(Reader(stream_, record.words, 0).Cell());
++  return name == "Promise::Then" || name == "Promise::Catch";
++}
++
++// Whether |call|, whose last act was to begin a wait, returned what V8 gave it for
++// that. V8 settles such a promise without a record. A promise of the embedder's own
++// has no such record either when it was pending at the end of the recording.
++bool Replayer::ReturnsTheWait(size_t call, size_t wait) {
++  // Who drops the result of a wait hears of both ends of it: else V8 would report
++  // an error there as one that nobody handles.
++  const Words& words = records()[wait].words;
++  size_t at = 0;
++  SkipCell(words, &at);
++  const uint64_t awaited = words[at++];
++  SkipCell(words, &at);
++  if (at >= words.size()) return true;
++  constexpr uint64_t kFunction = (uint64_t{1} << 42) - 1;
++  const uint64_t function = records()[call].payload & kFunction;
++  if (returns_waits_.count(function) != 0) return true;
++  // What it gave at other times: what a wait for a promise without a number gave
++  // it, or, right after a wait, one of its own that was settled.
++  for (at = 1; at < records().size(); ++at) {
++    const HostRecord& answer = records()[at];
++    if (answer.kind != reb::kRecordReturn ||
++        (answer.payload & kFunction) != function || answer.words.empty() ||
++        !Is(answer.words[0], Tag::kObject)) {
++      continue;
++    }
++    size_t before = at - 1;
++    while (before > 0 && (records()[before].kind == reb::kRecordEntity ||
++                          records()[before].kind == reb::kRecordSlots)) {
++      --before;
++    }
++    auto given = definitions_.find(reb::ObjectNumber(answer.words[0]));
++    if (records()[before].kind == reb::kRecordExit) {
++      size_t entry = before;
++      while (entry > 0 && exit_of_[entry] != before) --entry;
++      const HostRecord& wait_of_v8 = records()[entry];
++      if (wait_of_v8.kind == reb::kRecordEnter && KindOf(wait_of_v8) == 1 &&
++          wait_of_v8.words.size() == 6 &&
++          wait_of_v8.words.back() == answer.words[0]) {
++        returns_waits_.insert(function);
++        return true;
++      }
++    } else if (given != definitions_.end() && given->second.settled &&
++               IsWait(records()[before])) {
++      return false;
++    }
++  }
++  // And who asks page code for a part waits for its answer, as streams do. When
++  // that is no promise, or the embedder is the source, it has one that is done.
++  for (size_t own = call + 1; own < wait; ++own) {
++    const HostRecord& record = records()[own];
++    if ((record.kind == reb::kRecordExit && record.words[0] == awaited) ||
++        (record.kind == reb::kRecordSettle && record.words[0] == awaited &&
++         Is(record.words[1], Tag::kUndefined))) {
++      return false;
++    }
++  }
++  returns_waits_.insert(function);
++  return true;
 +}
 +
 +// The result of a wait that the embedder began in the same act, if the promise
 +// |number| can be that. No record says what the wait gave it, and V8 settles such
-+// a promise itself, without a record. One it uses at once is it; one it |waits|
-+// for can be that of an earlier wait too.
++// a promise itself, without a record. One it uses at once is it, unless a call
++// returns it, which can be one of its own. One it |waits| for can be that of an
++// earlier wait too.
 +v8::Local<v8::Promise> Replayer::ResultOfWait(uint64_t number, bool waits) {
 +  auto definition = definitions_.find(number);
 +  if (definition == definitions_.end() || definition->second.settled) {
 +    return v8::Local<v8::Promise>();
 +  }
 +  while (!awaited_.empty()) {
-+    v8::Local<v8::Promise> promise = awaited_.back().promise.Get(isolate_);
-+    const bool at_once = played_ <= awaited_.back().at + 1;
++    const Awaited& last = awaited_.back();
++    v8::Local<v8::Promise> promise = last.promise.Get(isolate_);
++    const bool at_once = played_ <= last.at + 1;
 +    if (!at_once && !waits) break;
-+    const bool of_this_act = !awaited_.back().over;
++    if (returning_.has_value()) {
++      if (last.record < *returning_) break;
++      NoteGuess("whether a promise it returned is its own or that of its wait",
++                definition->second.record);
++      if (!ReturnsTheWait(*returning_, last.record)) break;
++    }
++    const bool of_this_act = !last.over;
 +    awaited_.pop_back();
 +    if (IsNamed(promise) || (!at_once && !of_this_act)) continue;
-+    if (!at_once) {
++    if (!returning_.has_value()) {
 +      NoteGuess("which promise of its own it waited for",
 +                definition->second.record);
 +    }
@@ -2663,9 +3257,8 @@ index 00000000..e4ccaa60
 +  if (!made && evaluation_.IsEmpty()) {
 +    // import() of a module that ran before: V8 runs none of its code again.
 +    for (uint32_t id : std::vector<uint32_t>(imported_)) {
-+      auto known = modules_.find(id);
-+      if (known == modules_.end() ||
-+          known->second.Get(isolate_)->GetStatus() < v8::Module::kEvaluated) {
++      v8::Local<v8::Module> known = ModuleHere(id);
++      if (known.IsEmpty() || known->GetStatus() < v8::Module::kEvaluated) {
 +        continue;
 +      }
 +      Evaluate(id, index);
@@ -2690,7 +3283,7 @@ index 00000000..e4ccaa60
 +  };
 +  Need(handles(fulfilled) && handles(rejected) &&
 +       (fulfilled->IsFunction() || rejected->IsFunction()));
-+  v8::Local<v8::Promise> result = Await(promise, fulfilled, rejected);
++  v8::Local<v8::Promise> result = Await(index, promise, fulfilled, rejected);
 +  if (!result.IsEmpty()) BindCell(words[at], result);
 +  return true;
 +}
@@ -2698,10 +3291,10 @@ index 00000000..e4ccaa60
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/replayer-realm.cc b/src/reb-replay/replayer-realm.cc
 new file mode 100644
-index 00000000..47f81106
+index 00000000..65647336
 --- /dev/null
 +++ b/src/reb-replay/replayer-realm.cc
-@@ -0,0 +1,115 @@
+@@ -0,0 +1,158 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2754,18 +3347,58 @@ index 00000000..47f81106
 +    v8::Local<v8::Context> context = RealmOfCell(record.words[at]);
 +    if (!context.IsEmpty()) return context;
 +  }
-+  return RealmNear(static_cast<size_t>(&record - records().data()));
++  const size_t index = static_cast<size_t>(&record - records().data());
++  // The handler of an attribute, which the replay does not have yet, belongs to a
++  // window that shows a document. An extension's world in it has none here.
++  const bool shows = record.kind == reb::kRecordEnter && kind == 1 &&
++                     Is(record.words[0], Tag::kObject) &&
++                     bound_.count(reb::ObjectNumber(record.words[0])) == 0 &&
++                     ScriptOfFunction(reb::ObjectNumber(record.words[0])) != 0;
++  return RealmNear(index, shows);
++}
++
++// Notes the window of a function of V8's own that has no name, which runs here for
++// the embedder or for V8.
++void Replayer::KeepRealmOf(uint64_t function) {
++  if (bound_.count(function) != 0 || ScriptOfFunction(function) != 0) return;
++  const HostRecord& entity = records()[definitions_[function].record];
++  if (Unquoted(ParseEntity(stream_, entity).name).empty()) {
++    realm_of_builtin_[function].Reset(isolate_, Context());
++  }
++}
++
++// The window of the event that the entry |index| gives a listener, or nothing: that
++// of the object which has the listener. The listener can be a function of another.
++v8::Local<v8::Context> Replayer::RealmOfEvent(size_t index) const {
++  constexpr uint32_t kEvent = 2;
++  const HostRecord& entry = records()[index];
++  size_t before = index;
++  while (before > 0 && Skippable(records()[before - 1])) --before;
++  if (KindOf(entry) == 1 && before > 0 &&
++      records()[before - 1].kind == reb::kRecordLabel &&
++      KindOf(records()[before - 1]) == kEvent) {
++    size_t at = 0;
++    SkipCell(entry.words, &at);
++    return RealmOfCell(entry.words[at]);
++  }
++  return v8::Local<v8::Context>();
 +}
 +
 +// The window of an act that names no object the replay has: that of the page
 +// code which called the embedder, and outside such a call that of the next
 +// object the embedder touches. A task of the browser is about one window, and
 +// what it makes first, such as a promise, mostly goes to an object it had.
-+v8::Local<v8::Context> Replayer::RealmNear(size_t index) {
-+  if (in_call_) return Context();
-+  for (size_t at = index; at < records().size(); ++at) {
++v8::Local<v8::Context> Replayer::RealmNear(size_t index, bool shows) {
++  if (in_call_ && !shows) return Context();
++  // A handler that the page's own call sets off is mostly of the same window.
++  const size_t end = in_call_ ? exit_of_[index] : records().size();
++  // The replay knows the documents that were handed over.
++  const bool any = !shows || documents_.empty();
++  for (size_t at = index; at < end; ++at) {
 +    v8::Local<v8::Context> context = RealmOfTouched(records()[at]);
-+    if (!context.IsEmpty()) return context;
++    if (!context.IsEmpty() && (any || !DocumentOf(context).IsEmpty())) {
++      return context;
++    }
 +  }
 +  v8::Local<v8::Context> context = Context();
 +  if (!context.IsEmpty() && IsAttached(context)) return context;
@@ -2809,7 +3442,10 @@ index 00000000..47f81106
 +    }
 +    // The answer of the call the embedder is in.
 +    if (record.kind == reb::kRecordReturn) break;
-+    if (record.kind == reb::kRecordEnter && made) return RealmOf(record);
++    if (record.kind == reb::kRecordEnter && made) {
++      v8::Local<v8::Context> context = RealmOfEvent(at);
++      return context.IsEmpty() ? RealmOf(record) : context;
++    }
 +    if (record.kind == reb::kRecordEnter) at = exit_of_[at];
 +    if (record.kind == reb::kRecordWrite && made) return RealmOf(record);
 +  }
@@ -2817,11 +3453,129 @@ index 00000000..47f81106
 +}
 +
 +}  // namespace v8::internal::reb_replay
+diff --git a/src/reb-replay/replayer-wasm.cc b/src/reb-replay/replayer-wasm.cc
+index 2ad77c32..85bf2efd 100644
+--- a/src/reb-replay/replayer-wasm.cc
++++ b/src/reb-replay/replayer-wasm.cc
+@@ -44,6 +44,7 @@ bool Replayer::LetV8Settle(const HostRecord& record) {
+       v8::base::TimeTicks::Now() + v8::base::TimeDelta::FromSeconds(60);
+   while (NextWord() <= record.at) {
+     host_->CheckFollows();
++    if (GoOnWithResult(value, made->second, RecordAt(record.at))) continue;
+     if (host_->RunTask()) continue;
+     // The browser rejects promises of its own with errors too.
+     if (failed && !IsCompiling(isolate_)) return false;
+@@ -61,6 +62,71 @@ void Replayer::HoldWasmCall(uint64_t call, std::function<void()> go_on) {
+   held_wasm_calls_[call] = std::move(go_on);
+ }
+ 
++void Replayer::HoldWasmResult(Tagged<Object> result,
++                              std::function<void()> go_on) {
++  v8::HandleScope scope(isolate_);
++  held_wasm_results_.push_back(
++      {v8::Global<v8::Value>(isolate_, LocalOf(isolate_, result)),
++       std::move(go_on)});
++}
++
++// Goes on with the call of the page whose result the recording has here, once V8
++// has it: |made| defines that result, |value|. False when no call has it.
++bool Replayer::GoOnWithResult(const EntityRecord& value, const Definition& made,
++                              size_t record) {
++  v8::HandleScope scope(isolate_);
++  size_t found = held_wasm_results_.size();
++  bool several = false;
++  for (size_t i = 0; i < held_wasm_results_.size(); ++i) {
++    if (!IsResult(held_wasm_results_[i].result.Get(isolate_), value, made)) {
++      continue;
++    }
++    several = found < i;
++    found = std::min(found, i);
++  }
++  if (found == held_wasm_results_.size()) return false;
++  if (several) NoteGuess("which compilation of the same bytes was over", record);
++  const std::function<void()> go_on =
++      std::move(held_wasm_results_[found].go_on);
++  held_wasm_results_.erase(held_wasm_results_.begin() + found);
++  go_on();
++  return true;
++}
++
++// A module is known by its bytes and an error by its message.
++bool Replayer::IsResult(v8::Local<v8::Value> result, const EntityRecord& value,
++                        const Definition& made) {
++  if (value.kind != EntityKind::kError) {
++    if (value.extra.size() < 2) return false;
++    auto module = stream_.modules.find(static_cast<uint32_t>(
++        std::strtoul(value.extra[1].c_str(), nullptr, 10)));
++    return module != stream_.modules.end() &&
++           IsModuleOf(result, module->second.digest);
++  }
++  if (!result->IsNativeError()) return false;
++  const QuietScope quiet(this);
++  v8::Local<v8::Value> message;
++  if (!result.As<v8::Object>()
++           ->Get(Context(), Text("message"))
++           .ToLocal(&message)) {
++    return false;
++  }
++  for (size_t index : made.slots) {
++    const Words& words = records()[index].words;
++    for (size_t at = 1; at < words.size(); SkipCell(words, &at)) {
++      if (Is(words[at], Tag::kAttributes)) ++at;
++      const bool names_it =
++          Unquoted(Reader(stream_, words, at).Cell()) == "message";
++      SkipCell(words, &at);
++      if (names_it) {
++        size_t text = at;
++        return Value(words, &text)->StrictEquals(message);
++      }
++    }
++  }
++  return false;
++}
++
+ // Has V8 compile until it has the result of the call of the page that |record|
+ // says ended, and go on with it. V8 settles the promise of the call itself.
+ void Replayer::EndWasmCall(size_t record) {
+@@ -97,14 +163,29 @@ void Replayer::OnWasmCall(uint64_t call, uint32_t step) {
+   host_->PassWasmCall(record);
+ }
+ 
+-// A module that no call of the page made: another agent posted it, say.
++// A module that no call of the page made: the browser copied one of the page's, or
++// another agent posted it.
+ v8::Local<v8::Value> Replayer::MakeModule(const EntityRecord& entity,
+                                           const HostRecord& record) {
+   const std::vector<std::string>& extra = entity.extra;
+   if (extra.size() < 2 || extra[0] != "1") return v8::Local<v8::Value>();
+-  auto module = stream_.modules.find(
+-      static_cast<uint32_t>(std::strtoul(extra[1].c_str(), nullptr, 10)));
+-  if (module == stream_.modules.end() || module->second.bytes == 0 ||
++  const uint32_t number =
++      static_cast<uint32_t>(std::strtoul(extra[1].c_str(), nullptr, 10));
++  if (v8::Local<v8::Value> copy = CopyModule(isolate_, number);
++      !copy.IsEmpty()) {
++    return copy;
++  }
++  auto module = stream_.modules.find(number);
++  if (module == stream_.modules.end()) return v8::Local<v8::Value>();
++  // The recording gives a module its number when it first needs one.
++  if (v8::Local<v8::Value> copy =
++          CopyModule(isolate_, 0, &module->second.digest);
++      !copy.IsEmpty()) {
++    NoteGuess("whether a module is a copy of the page's own",
++              RecordAt(record.at));
++    return copy;
++  }
++  if (module->second.bytes == 0 ||
+       module->second.bytes > stream_.blobs.size()) {
+     return v8::Local<v8::Value>();
+   }
 diff --git a/src/reb-replay/replayer.cc b/src/reb-replay/replayer.cc
-index 693ff68f..08277ebc 100644
+index 693ff68f..ab1be715 100644
 --- a/src/reb-replay/replayer.cc
 +++ b/src/reb-replay/replayer.cc
-@@ -70,21 +70,25 @@ Replayer::~Replayer() {
+@@ -70,21 +70,28 @@ Replayer::~Replayer() {
  void Replayer::Reset() {
    for (auto& entry : bound_) entry.second.Reset();
    for (auto& entry : privates_) entry.second.Reset();
@@ -2832,7 +3586,10 @@ index 693ff68f..08277ebc 100644
    streaming_.reset();
    streamings_.clear();
    for (auto& entry : scripts_) entry.second.Reset();
-   for (auto& entry : modules_) entry.second.Reset();
+-  for (auto& entry : modules_) entry.second.Reset();
++  modules_.clear();
++  named_modules_.clear();
++  held_wasm_results_.clear();
    for (auto& entry : bound_scripts_) entry.second.Reset();
    guarded_.Reset();
 -  kept_.clear();
@@ -2841,6 +3598,7 @@ index 693ff68f..08277ebc 100644
  
  void Replayer::Attach(v8::Isolate* isolate) {
    isolate_ = isolate;
++  HoldWaits();
    // The microtasks run where the stream says, never because a call ended.
    isolate->SetMicrotasksPolicy(v8::MicrotasksPolicy::kExplicit);
 +  isolate->AddMessageListener(OnMessage);
@@ -2848,7 +3606,7 @@ index 693ff68f..08277ebc 100644
    if (questions_.count(1) != 0) {
      isolate->SetModifyCodeGenerationFromStringsCallback(AskCodeGeneration);
    }
-@@ -113,6 +117,15 @@ void Replayer::Attach(v8::Isolate* isolate) {
+@@ -113,6 +120,15 @@ void Replayer::Attach(v8::Isolate* isolate) {
    }
  }
  
@@ -2864,7 +3622,7 @@ index 693ff68f..08277ebc 100644
  // What the stream says before anything runs.
  void Replayer::Index() {
    group_buffer_.assign(records().size(), false);
-@@ -125,6 +138,7 @@ void Replayer::Index() {
+@@ -125,6 +141,7 @@ void Replayer::Index() {
    // The first entity of the group before this record, 0 when there is none.
    uint64_t first_of_group = 0;
    double last_clock = 0;
@@ -2872,7 +3630,7 @@ index 693ff68f..08277ebc 100644
    for (size_t at = 0; at < records().size(); ++at) {
      const HostRecord& record = records()[at];
      switch (record.kind) {
-@@ -156,10 +170,24 @@ void Replayer::Index() {
+@@ -156,10 +173,24 @@ void Replayer::Index() {
        case reb::kRecordCall:
          if (record.payload >> 42 >= 5 && record.payload >> 42 <= 17 &&
              !record.words.empty() && Is(record.words[0], Tag::kObject)) {
@@ -2898,7 +3656,7 @@ index 693ff68f..08277ebc 100644
          if ((record.payload & 0xff) == 14 &&
              Unquoted(Cells(stream_, record)[0])
                  .starts_with("WasmStreaming::")) {
-@@ -177,6 +205,9 @@ void Replayer::Index() {
+@@ -177,6 +208,9 @@ void Replayer::Index() {
            continue;
          }
          break;
@@ -2908,7 +3666,7 @@ index 693ff68f..08277ebc 100644
        case reb::kRecordEnter:
          open.push_back(at);
          break;
-@@ -223,6 +254,7 @@ void Replayer::Index() {
+@@ -223,6 +257,7 @@ void Replayer::Index() {
      previous_is_group = false;
      first_of_group = 0;
    }
@@ -2916,7 +3674,7 @@ index 693ff68f..08277ebc 100644
  }
  
  // --- Where it is ---------------------------------------------------------------
-@@ -279,6 +311,7 @@ Address Replayer::NameCallback(Address callback, uint32_t kind) {
+@@ -279,6 +314,7 @@ Address Replayer::NameCallback(Address callback, uint32_t kind) {
      if (records()[at].payload >> 42 != kind) break;
      return static_cast<Address>(records()[at].payload & kLow42);
    }
@@ -2924,7 +3682,7 @@ index 693ff68f..08277ebc 100644
    // No such call: any number the recording cannot have.
    return static_cast<Address>(kLow42);
  }
-@@ -401,6 +434,7 @@ v8::Local<v8::Value> Replayer::Entity(uint64_t number) {
+@@ -401,6 +437,7 @@ v8::Local<v8::Value> Replayer::Entity(uint64_t number) {
  void Replayer::Bind(uint64_t number, v8::Local<v8::Value> value) {
    if (bound_.count(number) != 0) return;
    bound_[number].Reset(isolate_, value);
@@ -2932,7 +3690,7 @@ index 693ff68f..08277ebc 100644
    auto definition = definitions_.find(number);
    if (definition == definitions_.end()) return;
    const HostRecord& record = records()[definition->second.record];
-@@ -430,6 +464,29 @@ void Replayer::BindCell(uint64_t cell, v8::Local<v8::Value> value) {
+@@ -430,6 +467,29 @@ void Replayer::BindCell(uint64_t cell, v8::Local<v8::Value> value) {
    Bind(reb::ObjectNumber(cell), value);
  }
  
@@ -2962,7 +3720,7 @@ index 693ff68f..08277ebc 100644
  v8::Local<v8::Value> Replayer::Materialize(uint64_t number) {
    auto found = definitions_.find(number);
    if (found == definitions_.end()) {
-@@ -447,23 +504,7 @@ v8::Local<v8::Value> Replayer::Materialize(uint64_t number) {
+@@ -447,23 +507,7 @@ v8::Local<v8::Value> Replayer::Materialize(uint64_t number) {
    if (entity.kind == EntityKind::kHostObject &&
        (entity.name.empty() || entity.name.front() != '"') &&
        asked_by_name_.count(number) != 0) {
@@ -2987,18 +3745,18 @@ index 693ff68f..08277ebc 100644
    }
    if (entity.kind == EntityKind::kHostObject &&
        (entity.name.empty() || entity.name.front() != '"') &&
-@@ -576,6 +617,10 @@ v8::Local<v8::Value> Replayer::Materialize(uint64_t number) {
+@@ -576,6 +620,10 @@ v8::Local<v8::Value> Replayer::Materialize(uint64_t number) {
      case EntityKind::kView:
        return bind(MakeView(record, entity));
      case EntityKind::kPromise:
-+      if (v8::Local<v8::Promise> result = ResultOfWait(number, false);
++      if (v8::Local<v8::Promise> result = ResultOfWait(number, hands_on_);
 +          !result.IsEmpty()) {
 +        return bind(result);
 +      }
        return bind(
            v8::Promise::Resolver::New(context).ToLocalChecked()->GetPromise());
      case EntityKind::kOther: {
-@@ -669,7 +714,7 @@ v8::Local<v8::Value> Replayer::Materialize(uint64_t number) {
+@@ -669,7 +717,7 @@ v8::Local<v8::Value> Replayer::Materialize(uint64_t number) {
      case EntityKind::kBoxed:
        return bind(MakeBoxed(record));
      case EntityKind::kProxy:
@@ -3007,7 +3765,7 @@ index 693ff68f..08277ebc 100644
      default:
        break;
    }
-@@ -898,10 +943,9 @@ void Replayer::ApplyBuffer(const HostRecord& record,
+@@ -898,10 +946,9 @@ void Replayer::ApplyBuffer(const HostRecord& record,
    if ((flags & 2) != 0) {
      if (record.words[2] ==
          static_cast<uint64_t>(reb::NotKeptReason::kUnwatched)) {
@@ -3021,7 +3779,7 @@ index 693ff68f..08277ebc 100644
        return;
      }
      Refuse("the recording did not keep the bytes of a buffer the embedder "
-@@ -946,25 +990,46 @@ std::shared_ptr<v8::BackingStore> Replayer::MemoryOf(size_t buffer_record) {
+@@ -946,25 +993,46 @@ std::shared_ptr<v8::BackingStore> Replayer::MemoryOf(size_t buffer_record) {
    return StoreOf(buffer);
  }
  
@@ -3070,7 +3828,7 @@ index 693ff68f..08277ebc 100644
      ApplyBufferRecord(at);
      if (((record.payload >> 42) & 2) != 0) break;
      const std::shared_ptr<v8::BackingStore> store = MemoryOf(at);
-@@ -977,10 +1042,30 @@ bool Replayer::ChangesHere(std::vector<MemoryChange>* changes) {
+@@ -977,10 +1045,30 @@ bool Replayer::ChangesHere(std::vector<MemoryChange>* changes) {
      changes->push_back({record.payload & kLow42, offset, length,
                          static_cast<const uint8_t*>(store->Data()) + offset});
    }
@@ -3102,7 +3860,7 @@ index 693ff68f..08277ebc 100644
  bool Replayer::IsShared(size_t buffer_record) const {
    auto found =
        definitions_.find(records()[buffer_record].payload & kLow42);
-@@ -1030,6 +1115,7 @@ size_t Replayer::BeginAnswer(int function) {
+@@ -1030,6 +1118,7 @@ size_t Replayer::BeginAnswer(int function) {
    const size_t call = next - 1;
    pos_ = next;
    ++answered_;
@@ -3110,7 +3868,7 @@ index 693ff68f..08277ebc 100644
    if (function >= 0) {
      const uint64_t callback = records()[call].payload & kLow42;
      // One entry for each realm: the browser answers a function of an isolated
-@@ -1059,10 +1145,15 @@ size_t Replayer::MatchingReturn(size_t call) const {
+@@ -1059,10 +1148,15 @@ size_t Replayer::MatchingReturn(size_t call) const {
  void Replayer::EndAnswer(size_t call, bool interceptor, bool* declined,
                           v8::Local<v8::Value>* value, bool* threw) {
    const size_t end = MatchingReturn(call);
@@ -3127,7 +3885,32 @@ index 693ff68f..08277ebc 100644
    const HostRecord& result = records()[end];
    const uint64_t flags = result.payload >> 42;
    *declined = false;
-@@ -1287,6 +1378,10 @@ size_t Replayer::Play(size_t stop) {
+@@ -1079,7 +1173,9 @@ void Replayer::EndAnswer(size_t call, bool interceptor, bool* declined,
+   } else {
+     pos_ = end;
+     size_t at = 0;
++    returning_ = call;
+     *value = Value(result.words, &at);
++    returning_.reset();
+     *threw = (flags & 1) != 0;
+   }
+   pos_ = end + 1;
+@@ -1124,6 +1220,14 @@ v8::Intercepted Replayer::AnswerProperty(
+       reinterpret_cast<const v8::PropertyCallbackInfo<v8::Value>&>(typed);
+   if (quiet_) return v8::Intercepted::kNo;
+   v8::HandleScope scope(isolate_);
++  // V8 asks in the window of the page code. What the embedder makes to answer
++  // belongs to the window of the object that is asked. One that shows a frame in
++  // another process has none.
++  v8::Local<v8::Context> context;
++  if (!info.Holder()->GetCreationContext(isolate_).ToLocal(&context)) {
++    context = Context();
++  }
++  const v8::Context::Scope realm(context);
+   const size_t index = BeginAnswer(-1);
+   const HostRecord& call = records()[index];
+   size_t at = 0;
+@@ -1287,6 +1391,14 @@ size_t Replayer::Play(size_t stop) {
        isolate_->DateTimeConfigurationChangeNotification(
            v8::Isolate::TimeZoneDetection::kSkip);
      }
@@ -3135,10 +3918,14 @@ index 693ff68f..08277ebc 100644
 +      MakeDateOf(index);
 +      continue;
 +    }
++    if (record.kind == reb::kRecordRead && KindOf(record) == 9) {
++      EndWait(index);
++      continue;
++    }
      if (IsWasmCall(record)) {
        EndWasmCall(index);
        continue;
-@@ -1306,9 +1401,11 @@ size_t Replayer::Play(size_t stop) {
+@@ -1306,9 +1418,11 @@ size_t Replayer::Play(size_t stop) {
          Enter(index);
          break;
        }
@@ -3151,7 +3938,7 @@ index 693ff68f..08277ebc 100644
        case reb::kRecordWrite: {
          v8::Context::Scope realm(RealmOf(record));
          Write(index);
-@@ -1323,6 +1420,11 @@ size_t Replayer::Play(size_t stop) {
+@@ -1323,36 +1437,22 @@ size_t Replayer::Play(size_t stop) {
          Label(record);
          break;
        case reb::kRecordCallback: {
@@ -3163,7 +3950,8 @@ index 693ff68f..08277ebc 100644
          // V8 asks for the modules of a graph while the embedder instantiates
          // the one that asks first.
          const uint32_t root =
-@@ -1330,29 +1432,9 @@ size_t Replayer::Play(size_t stop) {
+             static_cast<uint32_t>(reb::IntValue(record.words[0]));
++        v8::Context::Scope realm(RealmNear(index, true));
          Instantiate(root, index);
          break;
        }
@@ -3195,7 +3983,7 @@ index 693ff68f..08277ebc 100644
        default:
          Refuse("a record of kind " + Hex(record.kind, 2) + " out of place",
                 index);
-@@ -1395,32 +1477,8 @@ bool Replayer::IsNamedProperties(uint64_t number) const {
+@@ -1395,32 +1495,8 @@ bool Replayer::IsNamedProperties(uint64_t number) const {
               "WindowProperties";
  }
  
@@ -3229,7 +4017,7 @@ index 693ff68f..08277ebc 100644
    Play(records().size());
  }
  
-@@ -1431,7 +1489,10 @@ void Replayer::Enter(size_t index) {
+@@ -1431,7 +1507,10 @@ void Replayer::Enter(size_t index) {
      RunScript(index);
      return;
    }
@@ -3240,7 +4028,7 @@ index 693ff68f..08277ebc 100644
      if (((record.payload >> 8) & 1) != 0) {
        RunAutomaticMicrotasks(isolate_);
      } else {
-@@ -1442,45 +1503,39 @@ void Replayer::Enter(size_t index) {
+@@ -1442,45 +1521,34 @@ void Replayer::Enter(size_t index) {
    v8::Local<v8::Context> context = Context();
    size_t at = 0;
    const uint64_t callee_cell = record.words[0];
@@ -3258,15 +4046,12 @@ index 693ff68f..08277ebc 100644
        Instantiate(script, index);
        return;
      }
+-    if (script == 0 && !instantiated_.empty()) {
+-      Evaluate(instantiated_.front(), index);
 +    if (script == 0 && RunsRegExp(index)) return;
-+    if (script == 0 && Unquoted(ParseEntity(stream_, records()[definitions_[
-+                                    reb::ObjectNumber(callee_cell)].record])
-+                                    .name)
-+                           .empty()) {
-+      realm_of_builtin_[reb::ObjectNumber(callee_cell)].Reset(isolate_, context);
-+    }
-     if (script == 0 && !instantiated_.empty()) {
-       Evaluate(instantiated_.front(), index);
++    KeepRealmOf(reb::ObjectNumber(callee_cell));
++    if (const uint32_t root = script == 0 ? ModuleToRun(index) : 0; root != 0) {
++      Evaluate(root, index);
        return;
      }
 -    if (script == 0 && AwaitEvaluation(index)) return;
@@ -3306,15 +4091,35 @@ index 693ff68f..08277ebc 100644
      // An interface's constructor, which the embedder calls to make the object
      // that stands for one of its own, is the one the global has by that name.
      if (found.IsEmpty() && script == 0) {
-@@ -1517,6 +1572,7 @@ void Replayer::Enter(size_t index) {
-     arguments.push_back(Value(record.words, &at));
+@@ -1513,10 +1581,15 @@ void Replayer::Enter(size_t index) {
+   }
+   const uint64_t count = record.words[at++];
+   std::vector<v8::Local<v8::Value>> arguments;
+-  for (uint64_t k = 0; k < count; ++k) {
+-    arguments.push_back(Value(record.words, &at));
++  {
++    v8::Local<v8::Context> of_event = RealmOfEvent(index);
++    const v8::Context::Scope realm(of_event.IsEmpty() ? context : of_event);
++    for (uint64_t k = 0; k < count; ++k) {
++      arguments.push_back(Value(record.words, &at));
++    }
    }
    v8::TryCatch try_catch(isolate_);
 +  try_catch.SetVerbose(true);
    v8::Local<v8::Value> result;
    bool finished;
    if (kind == 1) {
-@@ -1606,10 +1662,11 @@ void Replayer::Write(size_t index) {
+@@ -1565,7 +1638,9 @@ void Replayer::Settle(const HostRecord& record) {
+   if (LetV8Settle(record)) return;
+   size_t at = 0;
+   v8::Local<v8::Value> promise = Value(record.words, &at);
++  hands_on_ = true;
+   v8::Local<v8::Value> value = Value(record.words, &at);
++  hands_on_ = false;
+   if (!promise->IsPromise()) {
+     Refuse("the embedder settled an object that is no promise",
+            RecordAt(record.at));
+@@ -1606,10 +1681,11 @@ void Replayer::Write(size_t index) {
    size_t at = 0;
    if (kind == 18 && Is(words[0], Tag::kObject) &&
        bound_.count(reb::ObjectNumber(words[0])) == 0) {
@@ -3330,7 +4135,7 @@ index 693ff68f..08277ebc 100644
    }
    v8::Local<v8::Value> target_value = Value(words, &at);
    if (!target_value->IsObject()) {
-@@ -1681,9 +1738,18 @@ void Replayer::Write(size_t index) {
+@@ -1681,9 +1757,18 @@ void Replayer::Write(size_t index) {
        }
        return;
      }
@@ -3350,7 +4155,7 @@ index 693ff68f..08277ebc 100644
      case 5:
        (void)target->SetPrototype(context, Value(words, &at));
        return;
-@@ -1697,24 +1763,8 @@ void Replayer::Write(size_t index) {
+@@ -1697,24 +1782,8 @@ void Replayer::Write(size_t index) {
        if (!Is(key, Tag::kObject)) {
          Refuse("a private property without its symbol", index);
        }
@@ -3377,7 +4182,7 @@ index 693ff68f..08277ebc 100644
        if (value->IsObject() &&
            Unquoted(ParseEntity(
                         stream_,
-@@ -1802,13 +1852,30 @@ void Replayer::WriteOther(size_t index) {
+@@ -1802,13 +1871,30 @@ void Replayer::WriteOther(size_t index) {
    const std::string name =
        *v8::String::Utf8Value(isolate_, Value(words, &at));
    v8::Local<v8::Value> target = Value(words, &at);
@@ -3409,7 +4214,7 @@ index 693ff68f..08277ebc 100644
      if (Is(words[at], Tag::kObject)) {
        v8::Local<v8::Value> function = Value(words, &at);
        if (function->IsFunction()) {
-@@ -1865,26 +1932,16 @@ void Replayer::WriteOther(size_t index) {
+@@ -1865,26 +1951,16 @@ void Replayer::WriteOther(size_t index) {
      }
    } else if (name == "Promise::Then" && target->IsPromise()) {
      v8::Local<v8::Value> fulfilled = Value(words, &at);
@@ -3429,7 +4234,7 @@ index 693ff68f..08277ebc 100644
 -                                             fulfilled.As<v8::Function>());
 -        return;
 -      }
-+      Await(target.As<v8::Promise>(), fulfilled, rejected);
++      Await(index, target.As<v8::Promise>(), fulfilled, rejected);
 +      return;
      }
    } else if (name == "Promise::Catch" && target->IsPromise()) {
@@ -3437,11 +4242,11 @@ index 693ff68f..08277ebc 100644
      if (rejected->IsFunction()) {
 -      (void)target.As<v8::Promise>()->Catch(context,
 -                                            rejected.As<v8::Function>());
-+      Await(target.As<v8::Promise>(), v8::Undefined(isolate_), rejected);
++      Await(index, target.As<v8::Promise>(), v8::Undefined(isolate_), rejected);
        return;
      }
    } else if (name == "Context::SetSecurityToken") {
-@@ -1934,7 +1991,7 @@ void Replayer::Get(size_t index) {
+@@ -1934,7 +2010,7 @@ void Replayer::Get(size_t index) {
        if (Is(global, Tag::kObject)) {
          const uint64_t number = reb::ObjectNumber(global);
          if (globals_.insert(number).second && globals_.size() > 1) {
@@ -3450,7 +4255,7 @@ index 693ff68f..08277ebc 100644
            if (context.IsEmpty()) {
              Refuse("the browser made a second realm in this thread", index);
            }
-@@ -1955,6 +2012,9 @@ void Replayer::Get(size_t index) {
+@@ -1955,6 +2031,9 @@ void Replayer::Get(size_t index) {
        result = holder.As<v8::Proxy>()->GetTarget();
      } else if (name == "Proxy::GetHandler" && holder->IsProxy()) {
        result = holder.As<v8::Proxy>()->GetHandler();
@@ -3460,7 +4265,7 @@ index 693ff68f..08277ebc 100644
      } else if (name == "Module::GetModuleNamespace") {
        result = NamespaceFor(index);
        known = !result.IsEmpty();
-@@ -1968,6 +2028,15 @@ void Replayer::Get(size_t index) {
+@@ -1968,6 +2047,15 @@ void Replayer::Get(size_t index) {
      const uint64_t key_cell = words[at];
      switch (kind) {
        case 1:
@@ -3476,7 +4281,7 @@ index 693ff68f..08277ebc 100644
          (void)object->Get(context, Value(words, &at)).ToLocal(&result);
          break;
        case 2:
-@@ -2011,6 +2080,10 @@ void Replayer::Get(size_t index) {
+@@ -2011,6 +2099,10 @@ void Replayer::Get(size_t index) {
  const ScriptRecord& Replayer::ScriptOfId(uint32_t id, size_t record) {
    auto found = stream_.scripts.find(id);
    if (found == stream_.scripts.end()) {
@@ -3487,7 +4292,7 @@ index 693ff68f..08277ebc 100644
      Refuse("the recording does not hold script " + std::to_string(id), record);
    }
    return found->second;
-@@ -2108,7 +2181,9 @@ void Replayer::RunScript(size_t index) {
+@@ -2108,7 +2200,9 @@ void Replayer::RunScript(size_t index) {
    if (id == 0) Refuse("a script without its number", index);
    // The receiver is the page's global.
    BindCell(record.words[1], GlobalOf(context));
@@ -3497,7 +4302,7 @@ index 693ff68f..08277ebc 100644
    v8::Local<v8::Script> script;
    auto known = bound_scripts_.find(reb::ObjectNumber(callee));
    if (known != bound_scripts_.end()) {
-@@ -2124,13 +2199,13 @@ void Replayer::RunScript(size_t index) {
+@@ -2124,13 +2218,13 @@ void Replayer::RunScript(size_t index) {
                                             : std::numeric_limits<size_t>::max();
    uint32_t first = 0;
    size_t first_at = to;
@@ -3516,17 +4321,65 @@ index 693ff68f..08277ebc 100644
    }
    // In a light recording it is the first that was named, not the first made.
    if (first != 0 && !stream_.light()) CompileNumber(first);
-@@ -2155,6 +2230,9 @@ void Replayer::RunScript(size_t index) {
+@@ -2153,32 +2247,48 @@ void Replayer::RunScript(size_t index) {
+ }
+ 
  v8::Local<v8::Module> Replayer::ModuleOf(uint32_t id, size_t record) {
-   auto found = modules_.find(id);
-   if (found != modules_.end()) return found->second.Get(isolate_);
+-  auto found = modules_.find(id);
+-  if (found != modules_.end()) return found->second.Get(isolate_);
+-  const ScriptRecord& script = ScriptOfId(id, record);
++  if (v8::Local<v8::Module> known = ModuleHere(id); !known.IsEmpty()) {
++    return known;
++  }
++  return NewModule(id, record);
++}
++
++v8::Local<v8::Module> Replayer::NewModule(uint32_t id, size_t record) {
 +  if (!IsModule(id) && !AddressOfModule(id).empty()) {
 +    return MadeModuleOf(id, record);
 +  }
-   const ScriptRecord& script = ScriptOfId(id, record);
++  // A complete recording has the text of what ran.
++  const bool ran = links_ || IsModule(id);
++  const ScriptRecord script = ran ? ScriptOfId(id, record) : ScriptRecord();
    v8::Local<v8::Value> name;
    if (script.name != 0) name = Text(stream_.blobs[script.name - 1]);
-@@ -2186,8 +2264,9 @@ void Replayer::Evaluate(uint32_t root, size_t record) {
+   v8::ScriptOrigin origin(name, script.line_offset, script.column_offset, false,
+                           -1, v8::Local<v8::Value>(), false, false, true);
+-  v8::ScriptCompiler::Source source(SourceOf(script, record), origin);
++  v8::ScriptCompiler::Source source(
++      ran ? SourceOf(script, record) : Text(TextOfUnlinked(id)), origin);
+   const ScriptNumber number(isolate_, id, stream_.light());
+   v8::Local<v8::Module> compiled;
+   if (!v8::ScriptCompiler::CompileModule(isolate_, &source).ToLocal(&compiled)) {
+     Refuse("module " + std::to_string(id) + " does not compile", record);
+   }
+-  modules_[id].Reset(isolate_, compiled);
+-  return compiled;
++  return KeepModule(id, compiled);
+ }
+ 
+ void Replayer::Instantiate(uint32_t root, size_t record) {
++  // One can ask another for a name that this one does not have. The recording
++  // says what the embedder does with the error then.
++  links_ = Links(root, record);
+   v8::Local<v8::Module> module = ModuleOf(root, record);
+   if (module->GetStatus() != v8::Module::kUninstantiated) {
+-    Refuse("a module that is instantiated twice", record);
++    module = NewModule(root, record);
+   }
+-  if (!module->InstantiateModule(Context(), AskModule).FromMaybe(false)) {
++  v8::TryCatch try_catch(isolate_);
++  if (module->InstantiateModule(Context(), AskModule).FromMaybe(false)) {
++    instantiated_.push_back(root);
++  } else if (links_ && !try_catch.HasTerminated()) {
+     Refuse("a module graph that does not link", record);
+   }
+-  instantiated_.push_back(root);
++  links_ = true;
+ }
+ 
+ void Replayer::Evaluate(uint32_t root, size_t record) {
+@@ -2186,10 +2296,22 @@ void Replayer::Evaluate(uint32_t root, size_t record) {
    std::erase(imported_, root);
    v8::TryCatch try_catch(isolate_);
    v8::Local<v8::Value> promise;
@@ -3536,8 +4389,21 @@ index 693ff68f..08277ebc 100644
 +      promise->IsPromise() && !IsNamed(promise)) {
      evaluation_.Reset(isolate_, promise.As<v8::Promise>());
    }
++  // V8 waits in this window for a module that waits, with a function of its own,
++  // and the embedder may use the same one next.
++  const size_t end = std::min(RecordAt(NextWord()), records().size());
++  for (size_t at = record; at < end; ++at) {
++    const HostRecord& entry = records()[at];
++    if (entry.kind != reb::kRecordEnter) continue;
++    if (Is(entry.words[0], Tag::kObject)) {
++      KeepRealmOf(reb::ObjectNumber(entry.words[0]));
++    }
++    at = exit_of_[at];
++  }
  }
-@@ -2245,11 +2324,13 @@ v8::MaybeLocal<v8::Promise> Replayer::AskImport(v8::Local<v8::Context>,
+ 
+ // --- What V8 asks ---------------------------------------------------------------------------
+@@ -2245,11 +2367,13 @@ v8::MaybeLocal<v8::Promise> Replayer::AskImport(v8::Local<v8::Context>,
                                                  v8::Local<v8::String>,
                                                  v8::Local<v8::FixedArray>) {
    Replayer* self = Current();
@@ -3553,7 +4419,7 @@ index 693ff68f..08277ebc 100644
    size_t at = words.size() - 1;
    if (!Is(words[at], Tag::kObject)) return {};
    if (module != 0) {
-@@ -2309,8 +2390,11 @@ v8::MaybeLocal<v8::Module> Replayer::AskModule(v8::Local<v8::Context>,
+@@ -2309,8 +2433,11 @@ v8::MaybeLocal<v8::Module> Replayer::AskModule(v8::Local<v8::Context>,
    const size_t index = self->NextQuestion(14);
    const Words& words = self->records()[index].words;
    const int64_t answer = reb::IntValue(words.back());
@@ -3566,7 +4432,7 @@ index 693ff68f..08277ebc 100644
    }
    return self->ModuleOf(static_cast<uint32_t>(answer), index);
  }
-@@ -2319,10 +2403,9 @@ v8::MaybeLocal<v8::Module> Replayer::AskModule(v8::Local<v8::Context>,
+@@ -2319,10 +2446,9 @@ v8::MaybeLocal<v8::Module> Replayer::AskModule(v8::Local<v8::Context>,
  // everything up to the end of its task.
  void Replayer::PlayMicrotask() {
    v8::HandleScope scope(isolate_);
@@ -3578,7 +4444,7 @@ index 693ff68f..08277ebc 100644
    pos_ = RecordAt(word);
    std::vector<uint64_t> handed;
    if (!queued_microtasks_.empty()) {
-@@ -2333,7 +2416,11 @@ void Replayer::PlayMicrotask() {
+@@ -2333,7 +2459,11 @@ void Replayer::PlayMicrotask() {
      Play(EndOfLightMicrotask(handed));
      return;
    }
@@ -3592,10 +4458,18 @@ index 693ff68f..08277ebc 100644
  
  void Replayer::Microtask(void*) { Current()->PlayMicrotask(); }
 diff --git a/src/reb-replay/replayer.h b/src/reb-replay/replayer.h
-index 96926d2f..211c750e 100644
+index 96926d2f..203daa2a 100644
 --- a/src/reb-replay/replayer.h
 +++ b/src/reb-replay/replayer.h
-@@ -37,12 +37,15 @@
+@@ -20,6 +20,7 @@
+ #include <deque>
+ #include <map>
+ #include <memory>
++#include <optional>
+ #include <set>
+ #include <string>
+ #include <unordered_map>
+@@ -37,12 +38,15 @@
  #include "include/v8-promise.h"
  #include "include/v8-script.h"
  #include "include/v8-template.h"
@@ -3611,7 +4485,7 @@ index 96926d2f..211c750e 100644
  // How a replay ended.
  enum class Verdict {
    kMatched,  // the same run, to the last word
-@@ -64,6 +67,10 @@ class ReplayHost {
+@@ -64,6 +68,10 @@ class ReplayHost {
    // right while the replay follows it. Does not return when it does not.
    virtual void CheckFollows() {}
  
@@ -3622,7 +4496,7 @@ index 96926d2f..211c750e 100644
    // Compares the words V8 has finished, and not the one in progress.
    virtual void CompareFinished() {}
  
-@@ -104,7 +111,12 @@ class ReplayHost {
+@@ -104,7 +112,12 @@ class ReplayHost {
  
    // The embedder made another window in this thread, whose global is the
    // object |global|. The context it has here, or an empty handle for none.
@@ -3636,7 +4510,7 @@ index 96926d2f..211c750e 100644
  
    // Runs one task V8 has posted to its own thread, such as the end of a
    // compilation. False when none is waiting.
-@@ -194,13 +206,40 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -194,13 +207,42 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    bool Quiet() const override { return quiet_; }
    void OnPageRuns() override;
    bool ChangesHere(std::vector<MemoryChange>* changes) override;
@@ -3645,6 +4519,8 @@ index 96926d2f..211c750e 100644
      return stream_.light() && stream_.names_wasm();
    }
    void HoldWasmCall(uint64_t call, std::function<void()> go_on) override;
++  void HoldWasmResult(Tagged<Object> result,
++                      std::function<void()> go_on) override;
    void OnWasmCall(uint64_t call, uint32_t step) override;
 -  // While quiet, the interceptors of a global answer nothing.
 -  void set_quiet(bool quiet) { quiet_ = quiet; }
@@ -3679,7 +4555,7 @@ index 96926d2f..211c750e 100644
    bool OnStackCheck(Isolate* isolate, Tagged<Object>* result) override;
  
    // Functions of the embedder that stood for the same recorded function, by the
-@@ -230,6 +269,7 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -230,6 +272,7 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
      std::vector<size_t> buffers;
      // 1 sealed and 2 frozen, when it crossed so.
      int64_t level = 0;
@@ -3687,7 +4563,7 @@ index 96926d2f..211c750e 100644
    };
    using Words = std::vector<uint64_t>;
  
-@@ -258,9 +298,16 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -258,9 +301,17 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    v8::Local<v8::String> Text(const std::string& utf8);
    v8::Local<v8::Value> Entity(uint64_t number);
    v8::Local<v8::Value> Materialize(uint64_t number);
@@ -3701,10 +4577,11 @@ index 96926d2f..211c750e 100644
 +  void FindStacks();
 +  void MakeErrorsOfThisStack();
 +  void MakeDateOf(size_t question);
++  void EndWait(size_t index);
    void FillProperties(v8::Local<v8::Object> object,
                        const Definition& definition);
    void FillElements(v8::Local<v8::Array> array, const Definition& definition);
-@@ -271,8 +318,11 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -271,8 +322,11 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    v8::Local<v8::Value> MakeView(const HostRecord& record,
                                  const EntityRecord& entity);
    v8::Local<v8::Value> MakeBoxed(const HostRecord& record);
@@ -3716,7 +4593,7 @@ index 96926d2f..211c750e 100644
    void ApplyBufferRecord(size_t index);
    bool IsShared(size_t buffer_record) const;
    std::shared_ptr<v8::BackingStore> MemoryOf(size_t buffer_record);
-@@ -293,15 +343,40 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -293,15 +347,53 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    void AskForAccess(const HostRecord& record);
    size_t Play(size_t stop);
    void PlayStrayTasks();
@@ -3731,9 +4608,11 @@ index 96926d2f..211c750e 100644
 -  bool AwaitEvaluation(size_t index);
 +  bool AwaitPromise(size_t index);
 +  bool RunsRegExp(size_t index);
-+  v8::Local<v8::Promise> Await(v8::Local<v8::Promise> promise,
++  v8::Local<v8::Promise> Await(size_t index, v8::Local<v8::Promise> promise,
 +                               v8::Local<v8::Value> fulfilled,
 +                               v8::Local<v8::Value> rejected);
++  bool IsWait(const HostRecord& record) const;
++  bool ReturnsTheWait(size_t call, size_t wait);
 +  v8::Local<v8::Promise> ResultOfWait(uint64_t number, bool waits);
 +  // A module that the embedder made: its name, and what it exports.
 +  struct MadeModule {
@@ -3742,7 +4621,18 @@ index 96926d2f..211c750e 100644
 +  };
 +  static constexpr const char* kSetExport = "Module::SetSyntheticModuleExport";
 +  std::string AddressOfModule(uint32_t id) const;
-+  uint32_t ModuleAt(const std::string& address) const;
++  uint32_t ModuleAt(const std::string& address);
++  v8::Local<v8::Module> ModuleHere(uint32_t id);
++  v8::Local<v8::Module> KeepModule(uint32_t id, v8::Local<v8::Module> module);
++  uint32_t ModuleOfThisWindow(uint32_t id);
++  bool IsAskedFor(const std::string& address) const;
++  uint32_t ModuleGiven(uint64_t cell);
++  uint32_t ModuleRun(const HostRecord& record) const;
++  uint32_t ModuleToRun(size_t record);
++  bool Links(uint32_t root, size_t record) const;
++  std::string TextOfUnlinked(uint32_t id);
++  uint32_t FindImported(size_t question, const std::string& referrer,
++                        const std::string& specifier, uint64_t promise);
 +  uint32_t ModuleImported(size_t question, const std::string& referrer,
 +                          const std::string& specifier, uint64_t promise);
    v8::Local<v8::Value> NamespaceFor(size_t record);
@@ -3760,13 +4650,15 @@ index 96926d2f..211c750e 100644
    v8::Local<v8::Value> MakeHandler(const EntityRecord& entity,
                                     const Definition& definition);
    v8::Local<v8::Object> DocumentOf(v8::Local<v8::Context> context);
-@@ -311,9 +386,32 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -311,9 +403,34 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    // object it did it to.
    v8::Local<v8::Context> RealmOf(const HostRecord& record);
    v8::Local<v8::Context> RealmOfWrapper(size_t index, const std::string& name);
 +  v8::Local<v8::Context> RealmOfCell(uint64_t cell) const;
++  v8::Local<v8::Context> RealmOfEvent(size_t index) const;
++  void KeepRealmOf(uint64_t function);
 +  v8::Local<v8::Context> RealmOfTouched(const HostRecord& record);
-+  v8::Local<v8::Context> RealmNear(size_t index);
++  v8::Local<v8::Context> RealmNear(size_t index, bool shows = false);
    v8::Local<v8::Value> MakeConstructor(size_t index, const EntityRecord& entity);
    void Enter(size_t index);
    void RunScript(size_t index);
@@ -3793,7 +4685,23 @@ index 96926d2f..211c750e 100644
    // True when the record is V8's own to settle, the promise of a compilation,
    // and V8 has now done so.
    bool LetV8Settle(const HostRecord& record);
-@@ -366,6 +464,63 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -330,6 +447,7 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+   v8::Local<v8::String> SourceOf(const ScriptRecord& script, size_t record);
+   v8::Local<v8::UnboundScript> UnboundOf(uint32_t id, size_t record);
+   v8::Local<v8::Module> ModuleOf(uint32_t id, size_t record);
++  v8::Local<v8::Module> NewModule(uint32_t id, size_t record);
+   void Instantiate(uint32_t root, size_t record);
+   void Evaluate(uint32_t root, size_t record);
+   uint32_t ScriptOfFunction(uint64_t number) const;
+@@ -362,10 +480,72 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+   void PlayMicrotask();
+   std::vector<uint64_t> HandedTo(size_t record) const;
+   void EndWasmCall(size_t record);
++  bool GoOnWithResult(const EntityRecord& value, const Definition& made,
++                      size_t record);
++  bool IsResult(v8::Local<v8::Value> result, const EntityRecord& value,
++                const Definition& made);
+   v8::Local<v8::Value> MakeModule(const EntityRecord& entity,
                                    const HostRecord& record);
    size_t EndOfLightMicrotask(const std::vector<uint64_t>& handed);
  
@@ -3818,10 +4726,11 @@ index 96926d2f..211c750e 100644
 +    Replayer* const replayer_;
 +  };
 +
-+  // What V8 gave the embedder for each wait in the act that it is in, and after
-+  // how many records.
++  // What V8 gave the embedder for each wait in the act that it is in, the record of
++  // the wait, and after how many records it was.
 +  struct Awaited {
 +    v8::Global<v8::Promise> promise;
++    size_t record;
 +    size_t at;
 +    bool over;  // the call that waited is over, and can have returned it
 +  };
@@ -3857,7 +4766,19 @@ index 96926d2f..211c750e 100644
    const Stream& stream_;
    ReplayHost* const host_;
    v8::Isolate* isolate_ = nullptr;
-@@ -391,21 +546,37 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -381,6 +561,11 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+   // with, and what gives a compiled one its result, by the number of the call.
+   size_t past_wasm_call_ = 0;
+   std::map<uint64_t, std::function<void()>> held_wasm_calls_;
++  struct HeldResult {
++    v8::Global<v8::Value> result;
++    std::function<void()> go_on;
++  };
++  std::vector<HeldResult> held_wasm_results_;  // of calls without a number
+   std::map<uint64_t, Definition> definitions_;
+   std::vector<bool> group_buffer_;
+   // Whether the recording has changes of memory that no group holds, and of
+@@ -391,21 +576,55 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    std::set<const HostRecord*> levels_;
    std::vector<bool> applied_;
    std::vector<size_t> exit_of_;
@@ -3890,25 +4811,47 @@ index 96926d2f..211c750e 100644
    std::vector<v8::Global<v8::Object>> documents_;
 -  std::vector<std::shared_ptr<v8::BackingStore>> kept_;
    std::map<uint32_t, v8::Global<v8::UnboundScript>> scripts_;
-   std::map<uint32_t, v8::Global<v8::Module>> modules_;
+-  std::map<uint32_t, v8::Global<v8::Module>> modules_;
++  // One script can be a module of several windows, and of one twice, when the
++  // server sends two addresses on to it.
++  struct LoadedModule {
++    uint32_t id;
++    v8::Global<v8::Context> context;
++    v8::Global<v8::Module> module;
++    uint64_t space = 0;  // the number of its namespace, when the embedder got it
++  };
++  std::vector<LoadedModule> modules_;
++  // Whether the graph that the embedder links has all that its modules ask for.
++  bool links_ = true;
 +  std::vector<MadeModule> made_modules_;
++  // What each import() got, by its window, the script that asked and the name.
++  struct NamedModule {
++    v8::Global<v8::Context> context;
++    std::string referrer;
++    std::string specifier;
++    uint32_t id;
++  };
++  std::vector<NamedModule> named_modules_;
 +  v8::Global<v8::Module> running_made_;  // while its steps run
    std::map<uint64_t, v8::Global<v8::Script>> bound_scripts_;
    std::vector<uint32_t> instantiated_;
    // The compilation the embedder was handed last, and the ones it feeds by the
-@@ -416,6 +587,7 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -416,6 +635,10 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    // What Evaluate() gave the embedder last and it has not used yet, and the
    // modules that import() asked for and it has not evaluated yet.
    v8::Global<v8::Promise> evaluation_;
 +  std::vector<Awaited> awaited_;
++  std::optional<size_t> returning_;  // the call whose answer is being made
++  std::set<uint64_t> returns_waits_;  // functions that return what a wait gives
++  bool hands_on_ = false;  // what a promise is resolved with is being made
    std::vector<uint32_t> imported_;
    // The promise of each import(), and the module it asked for.
    std::unordered_map<uint64_t, uint32_t> imports_;
 diff --git a/src/reb-replay/session.cc b/src/reb-replay/session.cc
-index 3c635469..01c510c0 100644
+index 3c635469..5a303694 100644
 --- a/src/reb-replay/session.cc
 +++ b/src/reb-replay/session.cc
-@@ -69,6 +69,26 @@ bool IsAnActOfTheEmbedder(uint64_t word) {
+@@ -69,6 +69,32 @@ bool IsAnActOfTheEmbedder(uint64_t word) {
    }
  }
  
@@ -3932,10 +4875,16 @@ index 3c635469..01c510c0 100644
 +  return reb::ObjectNumber(cell);
 +}
 +
++// Whether the embedder takes the global of a window it has made.
++bool TakesAGlobal(const Stream& stream, const HostRecord& record) {
++  return record.kind == reb::kRecordGet && (record.payload & 0xff) == 5 &&
++         Reader(stream, record.words, 0).Cell() == "\"Context::Global\"";
++}
++
  // Whether the record around |at| only defines what an act of the embedder right
  // after it names, or is that act.
  bool LeadsToAnActOfTheEmbedder(const std::vector<uint64_t>& words, size_t at) {
-@@ -93,6 +113,30 @@ bool LeadsToAnActOfTheEmbedder(const std::vector<uint64_t>& words, size_t at) {
+@@ -93,6 +119,30 @@ bool LeadsToAnActOfTheEmbedder(const std::vector<uint64_t>& words, size_t at) {
    return false;
  }
  
@@ -3966,17 +4915,22 @@ index 3c635469..01c510c0 100644
  // The records that only say how frames went away, or define what those name.
  bool TellsAnUnwind(uint8_t kind) {
    switch (static_cast<Kind>(kind)) {
-@@ -157,7 +201,9 @@ void Session::FindWalls() {
+@@ -157,11 +207,10 @@ void Session::FindWalls() {
    // Windows are made as the embedder takes their globals. A realm beyond them
    // is one the recording shows nothing to make from.
    std::set<uint64_t> globals, names;
 +  size_t windows = 0;  // that took the place of others
    for (const HostRecord& record : stream_.records) {
+-    if (record.kind == reb::kRecordGet && (record.payload & 0xff) == 5 &&
+-        Cells(stream_, record)[0] == "\"Context::Global\"") {
+-      globals.insert(record.words.back());
+-    }
 +    if (TakesThePlaceOf(stream_, record)) ++windows;
-     if (record.kind == reb::kRecordGet && (record.payload & 0xff) == 5 &&
-         Cells(stream_, record)[0] == "\"Context::Global\"") {
-       globals.insert(record.words.back());
-@@ -174,7 +220,7 @@ void Session::FindWalls() {
++    if (TakesAGlobal(stream_, record)) globals.insert(record.words.back());
+   }
+   for (const WordRecord& record : RecordsOf(words)) {
+     const uint64_t payload = words[record.at] & Recorder::kMaxPayload;
+@@ -174,7 +223,7 @@ void Session::FindWalls() {
          continue;
        case Kind::kJsRealm:
          names.insert(payload);
@@ -3985,6 +4939,16 @@ index 3c635469..01c510c0 100644
            wall("the page enters a second realm that the browser took no global "
                 "of, and this version cannot make it");
          }
+@@ -193,9 +242,6 @@ void Session::FindWalls() {
+           wall("another thread can write to the page's memory from here on "
+                "(shared memory)");
+           break;
+-        case 9:
+-          wall("Atomics.waitAsync ended, which this version cannot play");
+-          break;
+         case 11:
+           wall("the recorder missed calls between the page and the browser "
+                "here (host_read kind 11)");
 @@ -214,6 +260,7 @@ void Session::FindWalls() {
          case 9:
          case 10:
@@ -3993,11 +4957,17 @@ index 3c635469..01c510c0 100644
          case 16:
            break;
          case 6:
-@@ -237,9 +284,13 @@ void Session::FindWalls() {
+@@ -235,17 +282,26 @@ void Session::FindWalls() {
+ 
+ // A script's entry has its window's global as the receiver, and the stream
  // names the realm before the first step taken in it unless it already stands.
++// A window that runs only modules or the handler of an attribute has no such
++// entry. Realms are named in the order in which the windows are made.
  void Session::FindRealms() {
    std::optional<uint64_t> name, entering;
 +  std::map<uint64_t, size_t> before;  // windows of each global object
++  std::vector<std::pair<uint64_t, size_t>> made;
++  std::set<uint64_t> names;
    size_t host_at = 0;
    auto entered = [&] {
 -    if (entering && name) realm_of_global_.emplace(*entering, *name);
@@ -4008,16 +4978,50 @@ index 3c635469..01c510c0 100644
      entering.reset();
    };
    for (const WordRecord& record : RecordsOf(expected_.words)) {
-@@ -258,6 +309,7 @@ void Session::FindRealms() {
+     if (record.at + 1 + record.count > expected_.words.size()) break;
+     if (static_cast<Kind>(record.kind) == Kind::kJsRealm) {
+       name = expected_.words[record.at] & Recorder::kMaxPayload;
++      names.insert(*name);
+       entered();
+       continue;
+     }
+@@ -258,6 +314,11 @@ void Session::FindRealms() {
        continue;
      }
      const HostRecord& host = stream_.records[host_at];
-+    if (const auto global = TakesThePlaceOf(stream_, host)) ++before[*global];
++    if (const auto global = TakesThePlaceOf(stream_, host)) {
++      made.emplace_back(*global, ++before[*global]);
++    } else if (TakesAGlobal(stream_, host)) {
++      made.emplace_back(reb::ObjectNumber(host.words.back()), 0);
++    }
      if (host.kind == reb::kRecordExit) {
        entered();
      } else if (host.kind == reb::kRecordEnter) {
-@@ -271,19 +323,32 @@ void Session::FindRealms() {
+@@ -269,21 +330,55 @@ void Session::FindRealms() {
+       }
+     }
    }
++  for (const auto& window : realm_of_global_) names.erase(window.second);
++  uint64_t last = 0;
++  for (size_t at = 0; at < made.size(); ++at) {
++    if (auto known = realm_of_global_.find(made[at]);
++        known != realm_of_global_.end()) {
++      last = known->second;
++      continue;
++    }
++    uint64_t next = kNamelessRealm;
++    for (size_t later = at + 1; later < made.size(); ++later) {
++      auto known = realm_of_global_.find(made[later]);
++      if (known == realm_of_global_.end()) continue;
++      next = known->second;
++      break;
++    }
++    auto free = names.upper_bound(last);
++    if (free == names.end() || *free >= next) continue;
++    last = *free;
++    realm_of_global_.emplace(made[at], last);
++    names.erase(free);
++  }
  }
  
 -v8::Local<v8::Context> Session::MakeRealm(std::optional<uint64_t> name) {
@@ -4055,7 +5059,7 @@ index 3c635469..01c510c0 100644
    v8::Context::Scope context_scope(context);
    if (name && *name < kNamelessRealm) {
      SetContextId(context, static_cast<int>(*name));
-@@ -300,9 +365,8 @@ v8::Local<v8::Context> Session::MakeRealm(std::optional<uint64_t> name) {
+@@ -300,9 +395,8 @@ v8::Local<v8::Context> Session::MakeRealm(std::optional<uint64_t> name) {
    realm.context.Reset(isolate_, context);
    realms_.push_back(std::move(realm));
    if (realms_.back().builder != nullptr) {
@@ -4066,7 +5070,7 @@ index 3c635469..01c510c0 100644
    }
    return scope.Escape(context);
  }
-@@ -318,16 +382,41 @@ bool Session::CompilesWhileLoading() {
+@@ -318,16 +412,41 @@ bool Session::CompilesWhileLoading() {
  std::vector<v8::Local<v8::Context>> Session::Realms() {
    std::vector<v8::Local<v8::Context>> all;
    for (const Realm& realm : realms_) {
@@ -4112,7 +5116,7 @@ index 3c635469..01c510c0 100644
  }
  
  void Session::FindCuts() {
-@@ -426,7 +515,9 @@ bool Session::Agrees(size_t at, uint64_t replayed) const {
+@@ -426,7 +545,9 @@ bool Session::Agrees(size_t at, uint64_t replayed) const {
  bool Session::Consume(uint64_t word, size_t* at, int* taken) const {
    if (!IsBranch(word) || word <= Recorder::kEmptyBits) return false;
    for (int bit = BitsIn(word) - 1; bit >= 0; --bit) {
@@ -4123,7 +5127,7 @@ index 3c635469..01c510c0 100644
      const uint64_t recorded = expected_.words[*at];
      const int left = BitsIn(recorded) - *taken;
      if (((recorded >> (left - 1)) & 1) != ((word >> bit) & 1)) return false;
-@@ -505,6 +596,7 @@ void Session::Compare() {
+@@ -505,6 +626,7 @@ void Session::Compare() {
    }
    const size_t finished = finished_.load(std::memory_order_relaxed);
    while (compared_ < finished) {
@@ -4131,7 +5135,7 @@ index 3c635469..01c510c0 100644
      const Window& window = windows_[compared_window_];
      if (compared_ >= window.first + window.count) {
        ++compared_window_;
-@@ -521,9 +613,16 @@ void Session::Compare() {
+@@ -521,9 +643,16 @@ void Session::Compare() {
        taken_ = taken;
      } else {
        const bool more = next_ < expected_.words.size();
@@ -4149,7 +5153,7 @@ index 3c635469..01c510c0 100644
                          LeadsToAnActOfTheEmbedder(expected_.words, next_);
        Outcome outcome =
            At(acts || !cannot.empty() ? Verdict::kRefused : Verdict::kLeft,
-@@ -560,7 +659,14 @@ void Session::CheckFollows() {
+@@ -560,7 +689,14 @@ void Session::CheckFollows() {
        IsStartOf(open, expected_.words[at])) {
      return;
    }
@@ -4165,7 +5169,7 @@ index 3c635469..01c510c0 100644
    Outcome outcome = At(Verdict::kLeft,
                         next_ < expected_.words.size()
                             ? "the page took a branch the recording did not"
-@@ -575,6 +681,9 @@ void Session::CheckFollows() {
+@@ -575,6 +711,9 @@ void Session::CheckFollows() {
  }
  
  v8::NativeRecordingWords Session::MoreWords(uint64_t word) {
@@ -4175,7 +5179,7 @@ index 3c635469..01c510c0 100644
    if (!ending_) Compare();
    if (light_ != nullptr) {
      Window window;
-@@ -591,11 +700,7 @@ v8::NativeRecordingWords Session::MoreWords(uint64_t word) {
+@@ -591,11 +730,7 @@ v8::NativeRecordingWords Session::MoreWords(uint64_t word) {
    if (!ending_) {
      auto wall = walls_.find(at);
      if (wall != walls_.end()) End(At(Verdict::kRefused, wall->second, at));
@@ -4188,7 +5192,7 @@ index 3c635469..01c510c0 100644
      // Page code sees the limit at its next check, which is where the recorded
      // page ran out.
      if (stack_limit_ != 0) {
-@@ -723,6 +828,7 @@ void Session::EndLight(const LightFollower::Difference& difference) {
+@@ -723,6 +858,7 @@ void Session::EndLight(const LightFollower::Difference& difference) {
    const bool acts =
        !past_the_end && !difference.other_types &&
        difference.at == light_->next_word() &&
@@ -4196,7 +5200,7 @@ index 3c635469..01c510c0 100644
        LeadsToAnActOfTheEmbedder(expected_.words, light_->next_word());
    Outcome outcome =
        At(acts || difference.other_types ? Verdict::kRefused : Verdict::kLeft,
-@@ -745,10 +851,9 @@ void Session::CompareLight() {
+@@ -745,10 +881,9 @@ void Session::CompareLight() {
    // The last thing the recording has is where its process ended: what the page
    // did after that is not known.
    auto end = [&] {
@@ -4210,7 +5214,7 @@ index 3c635469..01c510c0 100644
    };
    while (compared_ < finished) {
      const Window& window = windows_[compared_window_];
-@@ -945,16 +1050,40 @@ Outcome Session::At(Verdict verdict, const std::string& why, size_t at) const {
+@@ -945,16 +1080,40 @@ Outcome Session::At(Verdict verdict, const std::string& why, size_t at) const {
    return outcome;
  }
  
@@ -4252,7 +5256,7 @@ index 3c635469..01c510c0 100644
    End(At(verdict, why, at));
  }
  
-@@ -962,10 +1091,8 @@ v8::Local<v8::Value> Session::Make(const EntityRecord& entity) {
+@@ -962,10 +1121,8 @@ v8::Local<v8::Value> Session::Make(const EntityRecord& entity) {
    v8::Local<v8::Context> current = isolate_->GetCurrentContext();
    for (const Realm& realm : realms_) {
      if (realm.builder != nullptr && realm.context.Get(isolate_) == current) {
@@ -4265,17 +5269,20 @@ index 3c635469..01c510c0 100644
      }
    }
    return v8::Local<v8::Value>();
-@@ -1134,7 +1261,8 @@ Outcome Session::Run(v8::ArrayBuffer::Allocator* allocator) {
+@@ -1132,9 +1289,9 @@ Outcome Session::Run(v8::ArrayBuffer::Allocator* allocator) {
+     // stream in which it takes none runs its first realm there.
+     std::optional<uint64_t> first;
      for (const HostRecord& record : stream_.records) {
-       if (record.kind == reb::kRecordGet && (record.payload & 0xff) == 5 &&
-           Cells(stream_, record)[0] == "\"Context::Global\"") {
+-      if (record.kind == reb::kRecordGet && (record.payload & 0xff) == 5 &&
+-          Cells(stream_, record)[0] == "\"Context::Global\"") {
 -        auto found = realm_of_global_.find(reb::ObjectNumber(record.words.back()));
++      if (TakesAGlobal(stream_, record)) {
 +        auto found = realm_of_global_.find(
 +            {reb::ObjectNumber(record.words.back()), 0});
          if (found != realm_of_global_.end()) first = found->second;
          break;
        }
-@@ -1146,7 +1274,8 @@ Outcome Session::Run(v8::ArrayBuffer::Allocator* allocator) {
+@@ -1146,7 +1303,8 @@ Outcome Session::Run(v8::ArrayBuffer::Allocator* allocator) {
          break;
        }
      }
@@ -4285,7 +5292,7 @@ index 3c635469..01c510c0 100644
      v8::Context::Scope context_scope(context);
      replayer_->Run();
  
-@@ -1157,10 +1286,10 @@ Outcome Session::Run(v8::ArrayBuffer::Allocator* allocator) {
+@@ -1157,10 +1315,10 @@ Outcome Session::Run(v8::ArrayBuffer::Allocator* allocator) {
          End(At(Verdict::kRefused, wall->second, light_->next_word()));
        }
      }
@@ -4450,15 +5457,157 @@ index 6e4d0713..7aa2b006 100644
  // Whether the decisions in |partial|, a branch word in progress, are the oldest
  // ones of |whole|.
  bool IsStartOf(uint64_t partial, uint64_t whole);
+diff --git a/src/wasm/wasm-engine.cc b/src/wasm/wasm-engine.cc
+index ec745537..a14b9d17 100644
+--- a/src/wasm/wasm-engine.cc
++++ b/src/wasm/wasm-engine.cc
+@@ -1731,6 +1731,28 @@ uint32_t WasmEngine::RebModuleNumber(Isolate* isolate,
+   return entry->second;
+ }
+ 
++std::vector<std::shared_ptr<NativeModule>> WasmEngine::RebModulesOf(
++    Isolate* isolate, uint32_t number) {
++  // Outlives the lock, which a module takes when it dies.
++  std::vector<std::shared_ptr<NativeModule>> found;
++  base::MutexGuard guard(&mutex_);
++  DCHECK(isolates_.contains(isolate));
++  const IsolateInfo& info = *isolates_.find(isolate)->second;
++  for (NativeModule* native_module : info.native_modules) {
++    auto entry = info.reb_module_numbers.find(native_module);
++    if ((entry == info.reb_module_numbers.end() ? 0 : entry->second) !=
++        number) {
++      continue;
++    }
++    DCHECK(native_modules_.contains(native_module));
++    if (std::shared_ptr<NativeModule> module =
++            native_modules_.find(native_module)->second->weak_ptr.lock()) {
++      found.push_back(std::move(module));
++    }
++  }
++  return found;
++}
++
+ uint32_t WasmEngine::RebStackNumber(Isolate* isolate, const void* stack) {
+   base::MutexGuard guard(&mutex_);
+   DCHECK(isolates_.contains(isolate));
+diff --git a/src/wasm/wasm-engine.h b/src/wasm/wasm-engine.h
+index 319c5c75..5d7762b5 100644
+--- a/src/wasm/wasm-engine.h
++++ b/src/wasm/wasm-engine.h
+@@ -405,6 +405,10 @@ class V8_EXPORT_PRIVATE WasmEngine {
+   // number; the counter never goes back.
+   uint32_t RebModuleNumber(Isolate* isolate, NativeModule* native_module,
+                            bool* is_new);
++  // The live modules of the isolate that have |number|, or with 0 those that have
++  // none yet.
++  std::vector<std::shared_ptr<NativeModule>> RebModulesOf(Isolate* isolate,
++                                                          uint32_t number);
+   uint32_t RebNextInstanceNumber(Isolate* isolate);
+   // A stack that JSPI switches from or to, numbered by first use. A pooled
+   // stack that serves another suspender keeps its number.
+diff --git a/src/wasm/wasm-js.cc b/src/wasm/wasm-js.cc
+index c984968e..5a26cfaf 100644
+--- a/src/wasm/wasm-js.cc
++++ b/src/wasm/wasm-js.cc
+@@ -70,8 +70,8 @@ void ToUtf8Lossy(Isolate* isolate, DirectHandle<String> string,
+ 
+ namespace {
+ 
+-// The resolver of a compilation in the replay of a light recording. The result
+-// waits until the replay comes to where the recorded page got it.
++// The resolver of a compilation in a replay. The result waits until the replay
++// comes to where the recorded page got it.
+ class ResolverInRecordedOrder final
+     : public i::wasm::CompilationResultResolver {
+  public:
+@@ -86,7 +86,7 @@ class ResolverInRecordedOrder final
+       i::DirectHandle<i::WasmModuleObject> result) override {
+     i::IndirectHandle<i::WasmModuleObject> held =
+         isolate_->global_handles()->Create(*result);
+-    Hold([isolate = isolate_, resolver = resolver_, held] {
++    Hold(held, [isolate = isolate_, resolver = resolver_, held] {
+       resolver->OnCompilationSucceeded(i::direct_handle(*held, isolate));
+       i::GlobalHandles::Destroy(held.location());
+     });
+@@ -95,7 +95,7 @@ class ResolverInRecordedOrder final
+   void OnCompilationFailed(i::DirectHandle<i::JSAny> error_reason) override {
+     i::IndirectHandle<i::JSAny> held =
+         isolate_->global_handles()->Create(*error_reason);
+-    Hold([isolate = isolate_, resolver = resolver_, held] {
++    Hold(held, [isolate = isolate_, resolver = resolver_, held] {
+       resolver->OnCompilationFailed(i::direct_handle(*held, isolate));
+       i::GlobalHandles::Destroy(held.location());
+     });
+@@ -103,16 +103,21 @@ class ResolverInRecordedOrder final
+ 
+  private:
+   // |go_on| runs in the context V8 finished the compilation in.
+-  void Hold(std::function<void()> go_on) {
++  void Hold(i::IndirectHandle<i::Object> result, std::function<void()> go_on) {
+     i::IndirectHandle<i::NativeContext> context =
+         isolate_->global_handles()->Create(*isolate_->native_context());
+-    i::RebReplayHooks::Get()->HoldWasmCall(
+-        reb_call_, [isolate = isolate_, context, go_on = std::move(go_on)] {
+-          i::HandleScope scope(isolate);
+-          i::SaveAndSwitchContext saved_context(isolate, *context);
+-          go_on();
+-          i::GlobalHandles::Destroy(context.location());
+-        });
++    auto in_context = [isolate = isolate_, context, go_on = std::move(go_on)] {
++      i::HandleScope scope(isolate);
++      i::SaveAndSwitchContext saved_context(isolate, *context);
++      go_on();
++      i::GlobalHandles::Destroy(context.location());
++    };
++    i::RebReplayHooks* hooks = i::RebReplayHooks::Get();
++    if (reb_call_ != 0) {
++      hooks->HoldWasmCall(reb_call_, std::move(in_context));
++    } else {
++      hooks->HoldWasmResult(*result, std::move(in_context));
++    }
+   }
+ 
+   i::Isolate* const isolate_;
+@@ -120,13 +125,16 @@ class ResolverInRecordedOrder final
+   const std::shared_ptr<i::wasm::CompilationResultResolver> resolver_;
+ };
+ 
+-// What V8 compiles for the page's call |reb_call| answers. A live run, and a
+-// call that has no number, answer as soon as they can.
++// What V8 compiles for the page's call |reb_call| answers. A live run answers as
++// soon as it can, and so does a |streaming| compilation without a number, whose
++// end goes on to the page's own code.
+ std::shared_ptr<i::wasm::CompilationResultResolver> InRecordedOrder(
+     i::Isolate* isolate, uint64_t reb_call,
+-    std::shared_ptr<i::wasm::CompilationResultResolver> resolver) {
++    std::shared_ptr<i::wasm::CompilationResultResolver> resolver,
++    bool streaming = false) {
+   const i::RebReplayHooks* hooks = i::RebReplayHooks::Get();
+-  if (reb_call == 0 || hooks == nullptr || !hooks->NumbersWasmCalls()) {
++  if (hooks == nullptr ||
++      (reb_call == 0 && (streaming || hooks->NumbersWasmCalls()))) {
+     return resolver;
+   }
+   return std::make_shared<ResolverInRecordedOrder>(isolate, reb_call,
+@@ -148,7 +156,7 @@ class WasmStreaming::WasmStreamingImpl {
+         streaming_decoder_(i::wasm::GetWasmEngine()->StartStreamingCompilation(
+             WasmEnabledFeatures::FromIsolate(i_isolate_),
+             std::move(compile_imports), api_method_name,
+-            InRecordedOrder(isolate, reb_call, resolver))),
++            InRecordedOrder(isolate, reb_call, resolver, true))),
+         resolver_(std::move(resolver)),
+         input_number_(reb_call) {
+     streaming_decoder_->InitializeIsolateSpecificInfo(isolate);
 diff --git a/test/cctest/BUILD.gn b/test/cctest/BUILD.gn
-index 14ad8e7b..59e638c9 100644
+index 14ad8e7b..8a6fdc83 100644
 --- a/test/cctest/BUILD.gn
 +++ b/test/cctest/BUILD.gn
-@@ -162,6 +162,9 @@ v8_cluster_source_set("cctest_sources") {
+@@ -162,6 +162,10 @@ v8_cluster_source_set("cctest_sources") {
      "test-reb-recording-cost.cc",
      "test-reb-recording.cc",
      "test-reb-replay-globals.cc",
 +    "test-reb-replay-page-memory.cc",
++    "test-reb-replay-page-modules.cc",
 +    "test-reb-replay-page-objects.cc",
 +    "test-reb-replay-pages.cc",
      "test-reb-replay-values.cc",
@@ -4486,10 +5635,10 @@ index 0d78ba76..833b309d 100644
  #include "src/reb-replay/json.h"
 diff --git a/test/cctest/test-reb-replay-page-memory.cc b/test/cctest/test-reb-replay-page-memory.cc
 new file mode 100644
-index 00000000..dce33eb8
+index 00000000..40c0533b
 --- /dev/null
 +++ b/test/cctest/test-reb-replay-page-memory.cc
-@@ -0,0 +1,124 @@
+@@ -0,0 +1,273 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -4497,13 +5646,19 @@ index 00000000..dce33eb8
 +
 +// Replaying a page and a browser that share memory: the page lets go of memory the
 +// browser still has, a Wasm memory grows under it, and the browser hands out memory
-+// of its own, as WebGPU does with a buffer it maps.
++// of its own, as WebGPU does with a buffer it maps. And Wasm modules, which windows and
++// workers of a site share.
 +//
 +// The embedder and the way a page is recorded and replayed are those of
 +// test-reb-replay-pages.cc.
 +
 +#define REB_REPLAY_PAGES_INCLUDED
 +#include "test/cctest/test-reb-replay-pages.cc"
++
++#include <algorithm>
++#include <optional>
++
++#include "include/v8-wasm.h"
 +#undef UNINITIALIZED_TEST
 +#define UNINITIALIZED_TEST(Name)                                        \
 +  static void Test##Name();                                             \
@@ -4539,6 +5694,81 @@ index 00000000..dce33eb8
 +  g_mapped.Reset();
 +  g_memory.reset();
 +}
++
++#if V8_ENABLE_WEBASSEMBLY
++// A module whose f() adds |more|.
++std::vector<uint8_t> ModuleThatAdds(uint8_t more) {
++  return {0, 97,  115, 109, 1, 0, 0, 0,   1, 6,  1, 96, 1, 127, 1,  127, 3,   2, 1,
++          0, 7,   5,   1,   1, 102, 0, 0, 10, 9, 1, 7,  0, 32,  0,  65,  more, 106, 11};
++}
++
++std::string TextOfBytes(const std::vector<uint8_t>& bytes) {
++  std::string text = "new Uint8Array([";
++  for (uint8_t one : bytes) text += std::to_string(one) + ",";
++  return text + "])";
++}
++
++// What V8 has compiled for the page, until the browser hands it on.
++struct Compiled {
++  v8::Global<v8::Promise::Resolver> resolver;
++  v8::Global<v8::Value> result;
++  std::string bytes;  // none for an error
++};
++std::vector<Compiled> g_compiled;
++void SettleOneCompiled(v8::Local<v8::Context> context) {
++  v8::Isolate* isolate = v8::Isolate::GetCurrent();
++  Compiled one = std::move(g_compiled.back());
++  g_compiled.pop_back();
++  v8::Local<v8::Promise::Resolver> resolver = one.resolver.Get(isolate);
++  (one.bytes.empty() ? resolver->Reject(context, one.result.Get(isolate))
++                     : resolver->Resolve(context, one.result.Get(isolate)))
++      .Check();
++}
++void KeepCompiled(v8::Isolate* isolate, v8::Local<v8::Context> context,
++                  v8::Local<v8::Promise::Resolver> resolver,
++                  v8::Local<v8::Value> result, v8::WasmAsyncSuccess success) {
++  std::string bytes;
++  if (success == v8::WasmAsyncSuccess::kSuccess) {
++    v8::CompiledWasmModule module =
++        result.As<v8::WasmModuleObject>()->GetCompiledModule();
++    bytes.assign(module.GetWireBytesRef().begin(),
++                 module.GetWireBytesRef().end());
++  }
++  g_compiled.push_back({v8::Global<v8::Promise::Resolver>(isolate, resolver),
++                        v8::Global<v8::Value>(isolate, result), bytes});
++  // A light recording says where V8 was done, and a browser settles it there.
++  if (i::v8_flags.reb_recording_inputs) SettleOneCompiled(context);
++}
++
++// copied(module): another object of the same module, as structuredClone() makes it.
++void Copied(const Info& info) {
++  info.GetReturnValue().Set(
++      v8::WasmModuleObject::FromCompiledModule(
++          info.GetIsolate(),
++          info[0].As<v8::WasmModuleObject>()->GetCompiledModule())
++          .ToLocalChecked());
++}
++// posted(): the module that a worker of the page compiled and posted.
++void Posted(const Info& info) {
++  v8::Isolate::CreateParams params;
++  params.array_buffer_allocator = CcTest::array_buffer_allocator();
++  v8::Isolate* worker = v8::Isolate::New(params);
++  std::optional<v8::CompiledWasmModule> compiled;
++  {
++    v8::Isolate::Scope isolate_scope(worker);
++    v8::HandleScope handle_scope(worker);
++    v8::Local<v8::Context> context = v8::Context::New(worker);
++    v8::Context::Scope context_scope(context);
++    compiled.emplace(v8::WasmModuleObject::Compile(worker, ModuleThatAdds(2))
++                         .ToLocalChecked()
++                         ->GetCompiledModule());
++  }
++  worker->Dispose();
++  info.GetReturnValue().Set(
++      v8::WasmModuleObject::FromCompiledModule(info.GetIsolate(), *compiled)
++          .ToLocalChecked());
++}
++#endif  // V8_ENABLE_WEBASSEMBLY
 +
 +// Records a page that runs |first| and then |then|, replays it, and gives how many
 +// buffers the recording says it did not watch.
@@ -4614,12 +5844,623 @@ index 00000000..dce33eb8
 +                          "view = new Uint8Array(mapped()); report(view[3]);",
 +                          "5678\n12\n0\n8\n"));
 +}
++
++// A page that waits without stopping: for a notify of its own, and until a time is
++// over.
++UNINITIALIZED_TEST(RebReplayPageWaitsWithoutStopping) {
++  CheckPage(
++      "WaitsAsync",
++      [](PageHost* browser) {
++        browser->Run(R"JS(
++          var view = new Int32Array(new SharedArrayBuffer(16));
++          for (const [at, time] of [[0], [1], [2, 1], [3, 1e9]]) {
++            Atomics.waitAsync(view, at, 0, time).value.then((how) => {
++              report(at + how);
++            });
++          }
++          Atomics.notify(view, 1);
++          Atomics.notify(view, 0);
++          report(Atomics.waitAsync(view, 0, 5).value);
++        )JS");
++        browser->RunTasksOfV8([=] { return browser->reports().size() == 4; });
++        browser->Run("Atomics.notify(view, 3); report('later');");
++        browser->RunTasksOfV8([=] { return browser->reports().size() == 6; });
++      },
++      "not-equal\n1ok\n0ok\n2timed-out\nlater\n3ok");
++}
++
++#if V8_ENABLE_WEBASSEMBLY
++// The browser gives the page a copy of a module that the page made, and one that a
++// worker posted. It compiles neither, so it asks the page's window nothing.
++UNINITIALIZED_TEST(RebReplayPageGetsAWasmModule) {
++  PageHost::MoreFunctions() = {{"copied", Copied}, {"posted", Posted}};
++  static std::string code;
++  code = "var made = new WebAssembly.Module(" + TextOfBytes(ModuleThatAdds(1)) +
++         "), copy = copied(made);"
++         " var f = (module) => new WebAssembly.Instance(module).exports.f;"
++         " report([copy === made, f(copy)(1), f(made)(2)].join());"
++         " report(f(posted())(3)); report(f(copied(copy))(4));";
++  CheckPage(
++      "WasmModules", [](PageHost* browser) { browser->Run(code.c_str()); },
++      "false,2,3\n5\n5");
++  PageHost::MoreFunctions().clear();
++}
++
++// Several compile at once. In the recorded browser the modules were there before V8
++// was told that the first bytes are none, which it knows first.
++UNINITIALIZED_TEST(RebReplayPageCompilesSeveralAtOnce) {
++  static std::string code;
++  code = "Promise.allSettled([" + TextOfBytes({0, 1, 2}) + ", " +
++         TextOfBytes(ModuleThatAdds(1)) + ", " + TextOfBytes(ModuleThatAdds(2)) +
++         "].map((bytes) => WebAssembly.compile(bytes))).then((all) =>"
++         " report(all.map(({value, reason}) => value === undefined ? reason.name"
++         " : new WebAssembly.Instance(value).exports.f(1)).join()));";
++  CheckPage(
++      "CompilesSeveral",
++      [](PageHost* browser) {
++        browser->SetWasmResults(KeepCompiled);
++        browser->Run(code.c_str());
++        browser->RunTasksOfV8([=] {
++          return browser->reports().size() == 1 || g_compiled.size() == 3;
++        });
++        std::sort(g_compiled.begin(), g_compiled.end(),
++                  [](const Compiled& a, const Compiled& b) {
++                    return a.bytes < b.bytes;
++                  });
++        while (!g_compiled.empty()) browser->Do(SettleOneCompiled);
++      },
++      "CompileError,2,3");
++}
++#endif  // V8_ENABLE_WEBASSEMBLY
+diff --git a/test/cctest/test-reb-replay-page-modules.cc b/test/cctest/test-reb-replay-page-modules.cc
+new file mode 100644
+index 00000000..7d2198e5
+--- /dev/null
++++ b/test/cctest/test-reb-replay-page-modules.cc
+@@ -0,0 +1,537 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++// Replaying a page's modules, which the browser finds, links and runs, and what the
++// browser waits for in between.
++//
++// The embedder and the way a page is recorded and replayed are those of
++// test-reb-replay-pages.cc. What is added here has an import map in which one
++// name means a library or its older version, by the script that asks, makes
++// modules of data, and loads what import() asks for in a task of its own, in each
++// window anew. It waits for several promises at once, and gives the page a
++// promise of its own or what a wait gives.
++
++#define REB_REPLAY_PAGES_INCLUDED
++#include "test/cctest/test-reb-replay-pages.cc"
++
++#include "include/v8-container.h"
++#include "include/v8-json.h"
++#undef UNINITIALIZED_TEST
++#define UNINITIALIZED_TEST(Name)                                        \
++  static void Test##Name();                                             \
++  CcTest register_test_##Name(Test##Name, __FILE__, #Name, true, false, \
++                              nullptr, nullptr);                        \
++  static void Test##Name()
++
++namespace {
++
++// A module of one window, and an import() that a page waits for.
++struct Loaded {
++  v8::Global<v8::Context> window;
++  std::string address;
++  v8::Global<v8::Module> module;
++};
++struct Asked {
++  v8::Global<v8::Promise::Resolver> resolver;
++  v8::Global<v8::Context> window;
++  std::string address;
++};
++// What the browser keeps between two calls, for one page.
++struct PageKept {
++  std::vector<Loaded> modules;
++  std::vector<Asked> imports;
++  size_t imports_done = 0;
++  std::vector<v8::Global<v8::Promise::Resolver>> later;
++  v8::Global<v8::Function> soon;
++};
++PageKept* g_made = nullptr;
++
++v8::Local<v8::Context> ContextOf(const Info& info) {
++  return info.GetIsolate()->GetCurrentContext();
++}
++
++// --- Modules -------------------------------------------------------------------------
++
++// Gives a module made of data what it exports, as Blink does for a JSON file.
++v8::MaybeLocal<v8::Promise> ExportData(v8::Local<v8::Context> context,
++                                       v8::Local<v8::Module> module) {
++  v8::Isolate* isolate = v8::Isolate::GetCurrent();
++  CHECK(module
++            ->SetSyntheticModuleExport(
++                isolate, Str(isolate, "default"),
++                module->GetSyntheticModuleHostDefinedOptions().As<v8::Value>())
++            .FromJust());
++  v8::Local<v8::Promise::Resolver> resolver =
++      v8::Promise::Resolver::New(context).ToLocalChecked();
++  resolver->Resolve(context, v8::Undefined(isolate)).Check();
++  return resolver->GetPromise();
++}
++
++// The import map of the page knows "own/" for the folder "/lib/", and "library"
++// for a file, which is an older one for the scripts in "/lib/old/".
++std::string AddressFor(const std::string& referrer,
++                       const std::string& specifier) {
++  const std::string folder = "http://127.0.0.1/lib/";
++  const bool old = referrer.starts_with(folder + "old/");
++  if (specifier == "library") {
++    return folder + (old ? "library-1.js" : "library-2.js");
++  }
++  if (specifier.starts_with("./old/")) return folder + specifier.substr(2);
++  return folder + specifier.substr(specifier.rfind('/') + 1);
++}
++std::string SourceAt(const std::string& address) {
++  const std::string name = address.substr(address.rfind('/') + 1);
++  if (name.starts_with("library-")) {
++    return "export const version = " + name.substr(8, 1) + ";";
++  }
++  if (name == "asks.js") {
++    return "export const ask = () => import('library');";
++  }
++  if (name == "count.js") return "export const count = {is: 0};";
++  if (name == "needs.js") {
++    return "import {count} from './count.js'; import {two} from './broken.js';"
++           " import {last} from './last.js'; report('never');";
++  }
++  if (name == "broken.js") {
++    return "import data from './one.json' with {type: 'json'};"
++           " import {none} from './count.js'; export const two = 2;";
++  }
++  if (name == "last.js") return "export const last = 3;";
++  if (name == "throws.js") return "throw new RangeError('own');";
++  if (name == "after.js") return "import './throws.js'; import './count.js';";
++  return "import data from './one.json'; export const seen = data.list.length +"
++         " '/" + name + "'; report(seen);";
++}
++Loaded& Keep(v8::Local<v8::Context> window, const std::string& address,
++             v8::Local<v8::Module> module) {
++  v8::Isolate* isolate = v8::Isolate::GetCurrent();
++  g_made->modules.push_back({v8::Global<v8::Context>(isolate, window), address,
++                             v8::Global<v8::Module>(isolate, module)});
++  return g_made->modules.back();
++}
++v8::Local<v8::Module> ModuleAt(v8::Local<v8::Context> context,
++                               const std::string& address) {
++  v8::Isolate* isolate = v8::Isolate::GetCurrent();
++  for (const Loaded& one : g_made->modules) {
++    if (one.window == context && one.address == address) {
++      return one.module.Get(isolate);
++    }
++  }
++  v8::Local<v8::Module> module;
++  if (address.ends_with(".json")) {
++    v8::Local<v8::Value> data =
++        v8::JSON::Parse(context,
++                        Str(isolate, ("{\"of\": \"" + address +
++                                      "\", \"list\": [1, {\"n\": 2}]}")
++                                         .c_str()))
++            .ToLocalChecked();
++    const v8::Local<v8::String> names[] = {Str(isolate, "default")};
++    module = v8::Module::CreateSyntheticModule(
++        isolate, Str(isolate, address.c_str()), names, ExportData, data);
++  } else {
++    module = CompileModule(isolate, address.c_str(), SourceAt(address).c_str());
++  }
++  return Keep(context, address, module).module.Get(isolate);
++}
++v8::MaybeLocal<v8::Module> Resolve(v8::Local<v8::Context> context,
++                                   v8::Local<v8::String> specifier,
++                                   v8::Local<v8::FixedArray>,
++                                   v8::Local<v8::Module> referrer) {
++  std::string asks;
++  for (const Loaded& one : g_made->modules) {
++    if (one.module == referrer) asks = one.address;
++  }
++  return ModuleAt(
++      context,
++      AddressFor(asks,
++                 *v8::String::Utf8Value(v8::Isolate::GetCurrent(), specifier)));
++}
++v8::MaybeLocal<v8::Promise> ImportLater(v8::Local<v8::Context> context,
++                                        v8::Local<v8::Data>,
++                                        v8::Local<v8::Value> referrer,
++                                        v8::Local<v8::String> specifier,
++                                        v8::Local<v8::FixedArray>) {
++  v8::Isolate* isolate = v8::Isolate::GetCurrent();
++  v8::Local<v8::Promise::Resolver> resolver =
++      v8::Promise::Resolver::New(context).ToLocalChecked();
++  g_made->imports.push_back(
++      {v8::Global<v8::Promise::Resolver>(isolate, resolver),
++       v8::Global<v8::Context>(isolate, context),
++       AddressFor(*v8::String::Utf8Value(isolate, referrer),
++                  *v8::String::Utf8Value(isolate, specifier))});
++  return resolver->GetPromise();
++}
++v8::Local<v8::Function> Step(v8::Local<v8::Context> context,
++                             v8::FunctionCallback callback,
++                             v8::Local<v8::Value> data = {}) {
++  return v8::Function::New(context, callback, data, 0,
++                           v8::ConstructorBehavior::kThrow)
++      .ToLocalChecked();
++}
++void Nothing(const Info&) {}
++void HandOver(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  const Asked& asked =
++      g_made->imports[info.DataV2().As<v8::Value>().As<v8::Int32>()->Value()];
++  asked.resolver.Get(isolate)
++      ->Resolve(ContextOf(info),
++                ModuleAt(ContextOf(info), asked.address)->GetModuleNamespace())
++      .Check();
++}
++void GiveError(const Info& info) {
++  g_made->imports[info.DataV2().As<v8::Value>().As<v8::Int32>()->Value()]
++      .resolver.Get(info.GetIsolate())
++      ->Reject(ContextOf(info), info[0])
++      .Check();
++}
++// Runs a module and, as a browser does, waits for its end, to hand it over to the
++// import() |which|. That one gets the error of a module that does not link or run.
++void RunModule(v8::Local<v8::Context> context, v8::Local<v8::Module> module,
++               int which = -1) {
++  v8::Isolate* isolate = v8::Isolate::GetCurrent();
++  v8::TryCatch try_catch(isolate);
++  if (module->InstantiateModule(context, Resolve).IsNothing()) {
++    CHECK_LE(0, which);
++    g_made->imports[which]
++        .resolver.Get(isolate)
++        ->Reject(context, try_catch.Exception())
++        .Check();
++    return;
++  }
++  v8::Local<v8::Value> ran = module->Evaluate(context).ToLocalChecked();
++  v8::Local<v8::Value> data = v8::Integer::New(isolate, which);
++  CHECK(!ran.As<v8::Promise>()
++             ->Then(context, Step(context, which < 0 ? Nothing : HandOver, data),
++                    Step(context, which < 0 ? Nothing : GiveError, data))
++             .IsEmpty());
++}
++// A script of the page's that is a module, in the window |context|.
++void RunMain(v8::Local<v8::Context> context, const char* source) {
++  const char* const address = "http://127.0.0.1/lib/main.js";
++  v8::Isolate* isolate = v8::Isolate::GetCurrent();
++  isolate->SetHostImportModuleDynamicallyCallback(ImportLater);
++  v8::Local<v8::Module> module = CompileModule(isolate, address, source);
++  Keep(context, address, module);
++  RunModule(context, module);
++}
++// The next import() that waits.
++void Import(v8::Local<v8::Context>) {
++  const int next = static_cast<int>(g_made->imports_done++);
++  const Asked& asked = g_made->imports[next];
++  v8::Local<v8::Context> context = asked.window.Get(v8::Isolate::GetCurrent());
++  v8::Context::Scope scope(context);
++  RunModule(context, ModuleAt(context, asked.address), next);
++}
++
++// --- Waits of the browser ----------------------------------------------------------
++
++v8::Local<v8::Promise> Resolved(v8::Local<v8::Context> context) {
++  v8::Isolate* isolate = v8::Isolate::GetCurrent();
++  v8::Local<v8::Promise::Resolver> resolver =
++      v8::Promise::Resolver::New(context).ToLocalChecked();
++  resolver->Resolve(context, v8::Undefined(isolate)).Check();
++  return resolver->GetPromise();
++}
++v8::Local<v8::Promise> MadeLater(v8::Local<v8::Context> context) {
++  v8::Local<v8::Promise::Resolver> resolver =
++      v8::Promise::Resolver::New(context).ToLocalChecked();
++  g_made->later.emplace_back(v8::Isolate::GetCurrent(), resolver);
++  return resolver->GetPromise();
++}
++void EndFirst(v8::Local<v8::Context> context) {
++  v8::Isolate* isolate = v8::Isolate::GetCurrent();
++  g_made->later[0].Get(isolate)->Resolve(context, v8::Undefined(isolate)).Check();
++}
++void CallPage(const Info& info) {
++  (void)info.DataV2().As<v8::Value>().As<v8::Function>()->Call(
++      ContextOf(info), v8::Undefined(info.GetIsolate()), 0, nullptr);
++}
++// chain(done): waits for a promise, then for one that ends later, and for the
++// result of the first wait.
++void Chain(const Info& info) {
++  v8::Local<v8::Context> context = ContextOf(info);
++  v8::Local<v8::Promise> first =
++      Resolved(context)->Then(context, Step(context, Nothing)).ToLocalChecked();
++  CHECK(!MadeLater(context)->Then(context, Step(context, Nothing)).IsEmpty());
++  CHECK(!first->Then(context, Step(context, CallPage, info[0])).IsEmpty());
++}
++// soon(f): a microtask of the browser that calls f, whose own calls of the
++// browser can run page code again, and that goes on when f is done.
++void CallAsked(v8::Local<v8::Data>) {
++  v8::Isolate* isolate = v8::Isolate::GetCurrent();
++  v8::HandleScope scope(isolate);
++  v8::Local<v8::Function> asked = g_made->soon.Get(isolate);
++  v8::Local<v8::Context> context =
++      asked->GetCreationContext(isolate).ToLocalChecked();
++  v8::Context::Scope context_scope(context);
++  (void)asked->Call(context, v8::Undefined(isolate), 0, nullptr);
++  CHECK(!Resolved(context)
++             ->Then(context, Step(context, CallPage, asked))
++             .IsEmpty());
++}
++void Soon(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  g_made->soon.Reset(isolate, info[0].As<v8::Function>());
++  ContextOf(info)->GetMicrotaskQueue()->EnqueueMicrotask(
++      isolate, CallAsked, v8::Undefined(isolate));
++}
++// fire(f, value): the browser calls a function of the page in a call of the page.
++void FireInCall(const Info& info) {
++  v8::Local<v8::Value> argument = info[1];
++  (void)info[0].As<v8::Function>()->Call(
++      ContextOf(info), v8::Undefined(info.GetIsolate()), 1, &argument);
++}
++// read(source): what a stream does when the page asks for a part. It asks the
++// page's source for one, waits for the source, and gives a promise of its own,
++// which nothing here ever settles.
++void Read(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Context> context = ContextOf(info);
++  v8::Local<v8::Promise> own = MadeLater(context);
++  v8::Local<v8::Value> asked =
++      info[0].As<v8::Function>()
++          ->Call(context, v8::Undefined(isolate), 0, nullptr)
++          .ToLocalChecked();
++  if (!asked->IsPromise()) asked = Resolved(context);
++  CHECK(!asked.As<v8::Promise>()
++             ->Then(context, Step(context, Nothing), Step(context, Nothing))
++             .IsEmpty());
++  info.GetReturnValue().Set(own);
++}
++// next(): what a wait gives, for a promise that ends later and then for one that
++// is over, as an iterator of the browser does.
++void Next(const Info& info) {
++  v8::Local<v8::Context> context = ContextOf(info);
++  v8::Local<v8::Promise> waited =
++      g_made->later.empty() ? MadeLater(context) : Resolved(context);
++  info.GetReturnValue().Set(
++      waited->Then(context, Step(context, Nothing), Step(context, Nothing))
++          .ToLocalChecked());
++}
++// done(): what a wait gives that hears of one end only.
++void Done(const Info& info) {
++  v8::Local<v8::Context> context = ContextOf(info);
++  info.GetReturnValue().Set(Resolved(context)
++                                ->Catch(context, Step(context, Nothing))
++                                .ToLocalChecked());
++}
++
++Played CheckKept(const char* name, Page page, const std::string& told) {
++  PageKept made;
++  g_made = &made;
++  PageHost::MoreFunctions() = {{"chain", Chain}, {"soon", Soon},
++                               {"fire", FireInCall}, {"read", Read},
++                               {"next", Next}, {"done", Done}};
++  // The two recordings are of two browsers.
++  static Page both;
++  both = page;
++  Played played = CheckPage(
++      name,
++      [](PageHost* browser) {
++        *g_made = PageKept();
++        both(browser);
++        *g_made = PageKept();
++      },
++      told);
++  PageHost::MoreFunctions().clear();
++  g_made = nullptr;
++  return played;
++}
++
++size_t TimesGuessed(const Played& played, const std::string& what) {
++  size_t times = 0;
++  for (const auto& [text, guess] : played.guesses) {
++    if (text.find(what) != std::string::npos) times += guess.times;
++  }
++  return times;
++}
++
++}  // namespace
++
++// A module of a JSON file has no script: what it exports is what the browser
++// gives it, whether a script imports it by name or import() asks for it.
++UNINITIALIZED_TEST(RebReplayPageImportsModulesOfData) {
++  const Played played = CheckKept(
++      "ModulesOfData",
++      [](PageHost* browser) {
++        browser->Do([](v8::Local<v8::Context> context) {
++          RunMain(context, R"JS(
++            import one from './one.json';
++            import two, * as whole from '../lib/two.json';
++            import {seen} from 'own/a.js';
++            report([one.of, one.list[1].n, two.of, Object.keys(whole), seen].join());
++            one.list.push(3);
++            (async function () {
++              var three = await import('./three.json');
++              report(three.default.of + three.default.list.length);
++              report((await import('./one.json')).default.list.length);
++              report((await import('own/a.js')).seen);
++              report((await import('own/b.js')).seen);
++            })();
++          )JS");
++        });
++        for (int at = 0; at < 4; ++at) browser->Do(Import);
++      },
++      "3/b.js");
++  // import('own/b.js'), which only the import map of the page explains.
++  CHECK_EQ(size_t{1}, played.guesses.size());
++  CHECK_EQ(size_t{1}, TimesGuessed(played, "which module"));
++}
++
++// One name is another module for another script. Only what the same script got for
++// it before is certain.
++UNINITIALIZED_TEST(RebReplayPageHasTwoVersionsOfAModule) {
++  const Played played = CheckKept(
++      "TwoVersions",
++      [](PageHost* browser) {
++        browser->Do([](v8::Local<v8::Context> context) {
++          RunMain(context, R"JS(
++            import {version} from 'library';
++            import {ask} from './old/asks.js';
++            report('main ' + version);
++            (async function () {
++              report('old ' + (await ask()).version);
++              report('again ' + (await import('library')).version);
++              report('old again ' + (await ask()).version);
++            })();
++          )JS");
++        });
++        for (int at = 0; at < 3; ++at) browser->Do(Import);
++      },
++      "main 2\nold 1\nagain 2\nold again 1");
++  CHECK_EQ(size_t{1}, played.guesses.size());
++  CHECK_EQ(size_t{1}, TimesGuessed(played, "which module"));
++}
++
++// A module asks another for a name that this one does not have. No module of the
++// graph runs from there on, so a complete recording has no text of theirs.
++UNINITIALIZED_TEST(RebReplayPageHasAModuleThatDoesNotLink) {
++  const Played played = CheckKept(
++      "NoSuchExport",
++      [](PageHost* browser) {
++        browser->Run("var got = (e) => e.name + ' ' + e.message.length;");
++        browser->Do([](v8::Local<v8::Context> context) {
++          RunMain(context, R"JS(
++            import('./needs.js').catch((error) => report(got(error)))
++                .then(() => import('./count.js'))
++                .then(({count}) => report(count.is));
++          )JS");
++        });
++        for (int at = 0; at < 2; ++at) browser->Do(Import);
++      },
++      "SyntaxError 73\n0");
++  CHECK(played.guesses.empty());
++}
++
++// Here one throws. The next one is linked and does not run, until the page asks for
++// it alone.
++UNINITIALIZED_TEST(RebReplayPageHasAModuleThatThrows) {
++  const Played played = CheckKept(
++      "ModuleThrows",
++      [](PageHost* browser) {
++        browser->Do([](v8::Local<v8::Context> context) {
++          RunMain(context, R"JS(
++            import('./after.js').catch((error) => report(error.message))
++                .then(() => import('./count.js'))
++                .then(({count}) => report(count.is));
++          )JS");
++        });
++        for (int at = 0; at < 2; ++at) browser->Do(Import);
++      },
++      "own\n0");
++  CHECK(played.guesses.empty());
++}
++
++// Two windows, and one window twice, run a module of one text: V8 has one script
++// for all, and each run has modules of its own. The second window runs nothing else.
++UNINITIALIZED_TEST(RebReplayPageRunsAModuleInTwoWindows) {
++  const auto count = [](v8::Local<v8::Context> context) {
++    RunMain(context, R"JS(
++      import {count} from './count.js';
++      count.is += 1;
++      report([count.is, typeof mark, (await import('./count.js')).count.is].join());
++    )JS");
++  };
++  static void (*const kCount)(v8::Local<v8::Context>) = count;
++  const Played played = CheckKept(
++      "TwoWindowsOfAModule",
++      [](PageHost* browser) {
++        browser->Run("var mark = 1, other = otherWindow();");
++        browser->Do(kCount);
++        browser->Do(Import);
++        browser->Do(kCount, true);
++        browser->Do(Import);
++        browser->Do(kCount);
++        browser->Do(Import);
++      },
++      "1,number,1\n1,undefined,1\n2,number,2");
++  CHECK(played.guesses.empty());
++}
++
++// The browser waits for the result of a wait that is not its last, as when it
++// waits for several things at once.
++UNINITIALIZED_TEST(RebReplayPageWaitsForAnEarlierWait) {
++  const Played played = CheckKept(
++      "EarlierWait",
++      [](PageHost* browser) {
++        browser->Run("chain(function () { report('all'); }); report('begun');");
++        browser->Do(EndFirst);
++      },
++      "begun\nall");
++  CHECK_EQ(size_t{1}, played.guesses.size());
++}
++
++// A microtask of the browser goes on after the page code it called, which called
++// the browser, which called page code.
++UNINITIALIZED_TEST(RebReplayPageIsCalledInAMicrotask) {
++  CheckKept(
++      "InAMicrotask",
++      [](PageHost* browser) {
++        browser->Run(R"JS(
++          var count = 0;
++          soon(function () { fire(function (n) { count += n; }, 1); report(count); });
++        )JS");
++      },
++      "1\n2");
++}
++
++// The page asks for a part of a stream and is done before there is one. No record
++// says that this promise was not settled, and it is not what the browser's own
++// wait gave, which V8 settles without a record too.
++UNINITIALIZED_TEST(RebReplayPageEndsWhileItWaits) {
++  const Played played = CheckKept(
++      "EndsWhileItWaits",
++      [](PageHost* browser) {
++        browser->Run(R"JS(
++          read(async function () { report('asked'); }).then(() => report('a part'));
++          read(function () { report('asked again'); }).then(() => report('a part'));
++        )JS");
++        browser->Run("report('done')");
++      },
++      "asked\nasked again\ndone");
++  CHECK_EQ(size_t{1}, played.guesses.size());
++  CHECK_EQ(size_t{2}, TimesGuessed(played, "its own or that of its wait"));
++}
++
++// Here the page gets what the wait gave.
++UNINITIALIZED_TEST(RebReplayPageGetsWhatAWaitGives) {
++  const Played played = CheckKept(
++      "WhatAWaitGives",
++      [](PageHost* browser) {
++        browser->Run(R"JS(
++          done().then(() => report('heard of one end'));
++          (async function () {
++            await next();
++            report('first');
++            await next();
++            report('second');
++          })();
++        )JS");
++        browser->Do(EndFirst);
++      },
++      "heard of one end\nfirst\nsecond");
++  CHECK_EQ(size_t{1}, played.guesses.size());
++  CHECK_EQ(size_t{2}, TimesGuessed(played, "its own or that of its wait"));
++}
 diff --git a/test/cctest/test-reb-replay-page-objects.cc b/test/cctest/test-reb-replay-page-objects.cc
 new file mode 100644
-index 00000000..af6ff54e
+index 00000000..1834c9ce
 --- /dev/null
 +++ b/test/cctest/test-reb-replay-page-objects.cc
-@@ -0,0 +1,967 @@
+@@ -0,0 +1,882 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -4633,9 +6474,9 @@ index 00000000..af6ff54e
 +// a request before the request fails, the date of a message before the page asks
 +// for the message, and the proxy that stands for a list the browser watches. It
 +// asks proxies of the page's that nothing in the page tells apart by their code,
-+// makes modules of data, and hands the parts of a stream on in new memory. It
-+// runs a regular expression where no page can reach, writes a line for each call of
-+// the console, and shows a frame in another process.
++// and hands the parts of a stream on in new memory. It runs a regular expression
++// where no page can reach, writes a line for each call of the console, shows a
++// frame in another process, and answers for a second window in that window.
 +
 +#define REB_REPLAY_PAGES_INCLUDED
 +#include "test/cctest/test-reb-replay-pages.cc"
@@ -4644,7 +6485,6 @@ index 00000000..af6ff54e
 +
 +#include "include/v8-container.h"
 +#include "include/v8-inspector.h"
-+#include "include/v8-json.h"
 +#include "include/v8-regexp.h"
 +#undef UNINITIALIZED_TEST
 +#define UNINITIALIZED_TEST(Name)                                        \
@@ -4668,10 +6508,6 @@ index 00000000..af6ff54e
 +  v8::Global<v8::RegExp> expression;
 +  v8::Global<v8::Context> frame;
 +  std::vector<v8::Global<v8::Object>> proxies;
-+  std::map<std::string, v8::Global<v8::Module>> modules;
-+  std::vector<v8::Global<v8::Promise::Resolver>> imports;
-+  std::vector<std::string> imported;
-+  int imports_done = 0;
 +  std::vector<std::string> lines;
 +  v8_inspector::V8InspectorClient client;
 +  std::unique_ptr<v8_inspector::V8Inspector> inspector;
@@ -5003,97 +6839,6 @@ index 00000000..af6ff54e
 +  }
 +}
 +
-+// --- Modules -------------------------------------------------------------------------
-+
-+// Gives a module made of data what it exports, as Blink does for a JSON file.
-+v8::MaybeLocal<v8::Promise> ExportData(v8::Local<v8::Context> context,
-+                                       v8::Local<v8::Module> module) {
-+  v8::Isolate* isolate = v8::Isolate::GetCurrent();
-+  CHECK(module
-+            ->SetSyntheticModuleExport(
-+                isolate, Str(isolate, "default"),
-+                module->GetSyntheticModuleHostDefinedOptions().As<v8::Value>())
-+            .FromJust());
-+  v8::Local<v8::Promise::Resolver> resolver =
-+      v8::Promise::Resolver::New(context).ToLocalChecked();
-+  resolver->Resolve(context, v8::Undefined(isolate)).Check();
-+  return resolver->GetPromise();
-+}
-+// The import map of the page knows "own/" for the folder "/lib/".
-+v8::Local<v8::Module> ModuleNamed(v8::Local<v8::Context> context,
-+                                  const std::string& specifier) {
-+  v8::Isolate* isolate = v8::Isolate::GetCurrent();
-+  std::string address = "http://127.0.0.1/lib/";
-+  address += specifier.substr(specifier.rfind('/') + 1);
-+  v8::Global<v8::Module>& known = g_made->modules[address];
-+  if (known.IsEmpty() && address.ends_with(".json")) {
-+    v8::Local<v8::Value> data =
-+        v8::JSON::Parse(context,
-+                        Str(isolate, ("{\"of\": \"" + address +
-+                                      "\", \"list\": [1, {\"n\": 2}]}")
-+                                         .c_str()))
-+            .ToLocalChecked();
-+    const v8::Local<v8::String> names[] = {Str(isolate, "default")};
-+    known.Reset(isolate, v8::Module::CreateSyntheticModule(
-+                             isolate, Str(isolate, address.c_str()), names,
-+                             ExportData, data));
-+  } else if (known.IsEmpty()) {
-+    const std::string source =
-+        "import data from './one.json'; export const seen = data.list.length + '"
-+        + address.substr(address.rfind('/')) + "'; report(seen);";
-+    known.Reset(isolate,
-+                CompileModule(isolate, address.c_str(), source.c_str()));
-+  }
-+  return known.Get(isolate);
-+}
-+v8::MaybeLocal<v8::Module> ResolveNamed(v8::Local<v8::Context> context,
-+                                        v8::Local<v8::String> specifier,
-+                                        v8::Local<v8::FixedArray>,
-+                                        v8::Local<v8::Module>) {
-+  return ModuleNamed(context,
-+                     *v8::String::Utf8Value(v8::Isolate::GetCurrent(), specifier));
-+}
-+v8::MaybeLocal<v8::Promise> ImportNamed(v8::Local<v8::Context> context,
-+                                        v8::Local<v8::Data>,
-+                                        v8::Local<v8::Value>,
-+                                        v8::Local<v8::String> specifier,
-+                                        v8::Local<v8::FixedArray>) {
-+  v8::Isolate* isolate = v8::Isolate::GetCurrent();
-+  v8::Local<v8::Promise::Resolver> resolver =
-+      v8::Promise::Resolver::New(context).ToLocalChecked();
-+  g_made->imports.emplace_back(isolate, resolver);
-+  g_made->imported.push_back(*v8::String::Utf8Value(isolate, specifier));
-+  return resolver->GetPromise();
-+}
-+void HandOver(const Info& info) {
-+  v8::Isolate* isolate = info.GetIsolate();
-+  const int which = info.DataV2().As<v8::Value>().As<v8::Int32>()->Value();
-+  g_made->imports[which]
-+      .Get(isolate)
-+      ->Resolve(ContextOf(info),
-+                ModuleNamed(ContextOf(info), g_made->imported[which])
-+                    ->GetModuleNamespace())
-+      .Check();
-+}
-+// Runs a module, and calls HandOver() when it has run.
-+void RunModule(v8::Local<v8::Context> context, v8::Local<v8::Module> module,
-+               int which) {
-+  CHECK(module->InstantiateModule(context, ResolveNamed).FromJust());
-+  v8::Local<v8::Value> ran = module->Evaluate(context).ToLocalChecked();
-+  if (which < 0) return;
-+  v8::Local<v8::Function> then =
-+      v8::Function::New(context, HandOver,
-+                        v8::Integer::New(v8::Isolate::GetCurrent(), which), 0,
-+                        v8::ConstructorBehavior::kThrow)
-+          .ToLocalChecked();
-+  CHECK(!ran.As<v8::Promise>()->Then(context, then).IsEmpty());
-+}
-+// The next import() that waits.
-+void Import(v8::Local<v8::Context> context) {
-+  const int next = g_made->imports_done++;
-+  RunModule(context, ModuleNamed(context, g_made->imported[next]), next);
-+}
-+
 +// part(): some bytes, which the browser had in other memory before.
 +void Part(const Info& info) {
 +  v8::Isolate* isolate = info.GetIsolate();
@@ -5105,78 +6850,58 @@ index 00000000..af6ff54e
 +      v8::ArrayBuffer::New(isolate, std::move(memory)), 0, 4));
 +}
 +
-+// --- Waits of the browser ----------------------------------------------------------
++// --- Several windows ----------------------------------------------------------------
 +
-+v8::Local<v8::Promise> Resolved(v8::Local<v8::Context> context) {
++// Calls the handler |text| of an attribute of |target|, which the browser compiles
++// when it is first asked for, in the window of the target.
++void CallHandler(v8::Local<v8::Object> target, const char* text) {
 +  v8::Isolate* isolate = v8::Isolate::GetCurrent();
-+  v8::Local<v8::Promise::Resolver> resolver =
-+      v8::Promise::Resolver::New(context).ToLocalChecked();
-+  resolver->Resolve(context, v8::Undefined(isolate)).Check();
-+  return resolver->GetPromise();
-+}
-+// A function that runs one of the page's: chain(done) waits for a promise, then
-+// for one that ends later, and for the result of the first wait.
-+v8::Local<v8::Function> Step(v8::Local<v8::Context> context,
-+                             v8::FunctionCallback callback,
-+                             v8::Local<v8::Value> data) {
-+  return v8::Function::New(context, callback, data, 0,
-+                           v8::ConstructorBehavior::kThrow)
-+      .ToLocalChecked();
-+}
-+void Nothing(const Info&) {}
-+void CallPage(const Info& info) {
-+  (void)info.DataV2().As<v8::Value>().As<v8::Function>()->Call(
-+      ContextOf(info), v8::Undefined(info.GetIsolate()), 0, nullptr);
-+}
-+void Chain(const Info& info) {
-+  v8::Isolate* isolate = info.GetIsolate();
-+  v8::Local<v8::Context> context = ContextOf(info);
-+  v8::Local<v8::Value> none = v8::Undefined(isolate);
-+  v8::Local<v8::Promise> first =
-+      Resolved(context)
-+          ->Then(context, Step(context, Nothing, none))
-+          .ToLocalChecked();
-+  v8::Local<v8::Promise::Resolver> later =
-+      v8::Promise::Resolver::New(context).ToLocalChecked();
-+  g_made->imports.emplace_back(isolate, later);
-+  CHECK(!later->GetPromise()
-+             ->Then(context, Step(context, Nothing, none))
-+             .IsEmpty());
-+  CHECK(!first->Then(context, Step(context, CallPage, info[0])).IsEmpty());
-+}
-+void EndChain(v8::Local<v8::Context> context) {
-+  v8::Isolate* isolate = v8::Isolate::GetCurrent();
-+  g_made->imports[0].Get(isolate)->Resolve(context, v8::Undefined(isolate)).Check();
-+}
-+// soon(f): a microtask of the browser that calls f, whose own calls of the
-+// browser can run page code again, and that goes on when f is done.
-+void CallAsked(v8::Local<v8::Data>) {
-+  v8::Isolate* isolate = v8::Isolate::GetCurrent();
-+  v8::HandleScope scope(isolate);
-+  v8::Local<v8::Function> asked =
-+      g_made->proxies.back().Get(isolate).As<v8::Function>();
 +  v8::Local<v8::Context> context =
-+      asked->GetCreationContext(isolate).ToLocalChecked();
-+  v8::Context::Scope context_scope(context);
-+  (void)asked->Call(context, v8::Undefined(isolate), 0, nullptr);
-+  CHECK(!Resolved(context)
-+             ->Then(context, Step(context, CallPage, asked))
-+             .IsEmpty());
++      target->GetCreationContext(isolate).ToLocalChecked();
++  v8::Context::Scope scope(context);
++  v8::ScriptCompiler::Source source(Str(isolate, text));
++  v8::Local<v8::String> parameter = Str(isolate, "event");
++  v8::Local<v8::Function> handler =
++      v8::ScriptCompiler::CompileFunction(context, &source, 1, &parameter)
++          .ToLocalChecked();
++  handler->SetName(Str(isolate, "onclick"));
++  CHECK(!handler->Call(context, target, 0, nullptr).IsEmpty());
 +}
-+void Soon(const Info& info) {
-+  v8::Isolate* isolate = info.GetIsolate();
-+  g_made->proxies.emplace_back(isolate, info[0].As<v8::Object>());
-+  ContextOf(info)->GetMicrotaskQueue()->EnqueueMicrotask(
-+      isolate, CallAsked, v8::Undefined(isolate));
++// click(target): in a call of the page.
++void Click(const Info& info) {
++  CallHandler(info[0].As<v8::Object>(), "report('clicked ' + typeof mark);");
 +}
 +
++// lazyWindow(): a window of the same site, with a function that the browser makes
++// when it is first read.
++void LazyWindow(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Context> made = g_page->NewWindow();
++  made->SetSecurityToken(ContextOf(info)->GetSecurityToken());
++  v8::Context::Scope scope(made);
++  CHECK(made->Global()
++            ->SetLazyDataProperty(
++                made, Str(isolate, "Later"),
++                [](v8::Local<v8::Name> name,
++                   const v8::PropertyCallbackInfo<v8::Value>& asked) {
++                  asked.GetReturnValue().Set(
++                      v8::FunctionTemplate::New(asked.GetIsolate(), Escape)
++                          ->GetFunction(asked.GetIsolate()->GetCurrentContext())
++                          .ToLocalChecked());
++                },
++                v8::Local<v8::Value>(), v8::DontEnum)
++            .FromJust());
++  info.GetReturnValue().Set(made->Global());
++}
 +Played CheckObjects(const char* name, Page page, const std::string& told) {
 +  PageHost::MoreFunctions() = {
 +      {"request", Request}, {"giveUp", GiveUp}, {"reason", Reason},
 +      {"received", Received}, {"newWindow", OpenWindow}, {"fire", FireInCall},
 +      {"watched", Watched}, {"names", Names}, {"match", Match},
 +      {"frame", Frame}, {"hold", Hold}, {"ask", Ask},
-+      {"part", Part}, {"chain", Chain}, {"soon", Soon}};
++      {"part", Part}, {"shown", PageHost::Give<PageHost::kDocument>},
++      {"pair", PageHost::Give<PageHost::kPair>},
++      {"click", Click}, {"lazyWindow", LazyWindow}};
 +  Played played = CheckPage(name, page, told);
 +  PageHost::MoreFunctions().clear();
 +  return played;
@@ -5463,6 +7188,31 @@ index 00000000..af6ff54e
 +           played.guesses.begin()->first.find("which of several proxies"));
 +}
 +
++// Here the replay takes the wrong one. It goes on to where the code of the page
++// does what the recording does not have, and says there that it left: the program
++// does in tools/check-native-replays.py.
++UNINITIALIZED_TEST(RebReplayPageIsLeftByAWrongGuess) {
++  PageHost::MoreFunctions() = {{"hold", Hold}, {"ask", Ask}};
++  const std::string dump = DumpOfAPage();
++  RebHost host(true, nullptr, 1 << 16);
++  CurrentHost current(&host);
++  PageHost browser(&host);
++  PageKept made;
++  g_made = &made;
++  browser.Run(R"JS(
++    var asked = [];
++    var counted = (name) => new Proxy({}, {get() { asked.push(name); return 1; }});
++    hold(counted('first'), counted('second'));
++    ask(0);
++    report(asked.join());
++  )JS");
++  CHECK_EQ("first", browser.reports().back());
++  host.set_description(dump);
++  host.DumpRecording("WrongGuess");
++  PageHost::MoreFunctions().clear();
++  g_made = nullptr;
++}
++
 +// A page that uses nothing of a browser's needs no description of a window, and
 +// what the browser does to its second document is recorded in the replay too.
 +UNINITIALIZED_TEST(RebReplayPageNavigatesWithoutADescription) {
@@ -5505,44 +7255,6 @@ index 00000000..af6ff54e
 +  CHECK(PlayBack(host.Words(), "").empty());
 +}
 +
-+// A module of a JSON file has no script: what it exports is what the browser
-+// gives it, whether a script imports it by name or import() asks for it.
-+UNINITIALIZED_TEST(RebReplayPageImportsModulesOfData) {
-+  const Played played = CheckObjects(
-+      "ModulesOfData",
-+      [](PageHost* browser) {
-+        PageKept made;
-+        g_made = &made;
-+        browser->Do([](v8::Local<v8::Context> context) {
-+          v8::Isolate::GetCurrent()->SetHostImportModuleDynamicallyCallback(
-+              ImportNamed);
-+          RunModule(context,
-+                    CompileModule(v8::Isolate::GetCurrent(),
-+                                  "http://127.0.0.1/lib/main.js", R"JS(
-+            import one from './one.json';
-+            import two, * as whole from '../lib/two.json';
-+            import {seen} from 'own/a.js';
-+            report([one.of, one.list[1].n, two.of, Object.keys(whole), seen].join());
-+            one.list.push(3);
-+            (async function () {
-+              var three = await import('./three.json');
-+              report(three.default.of + three.default.list.length);
-+              report((await import('./one.json')).default.list.length);
-+              report((await import('own/a.js')).seen);
-+              report((await import('own/b.js')).seen);
-+            })();
-+          )JS"),
-+                    -1);
-+        });
-+        for (int at = 0; at < 4; ++at) browser->Do(Import);
-+        g_made = nullptr;
-+      },
-+      "3/b.js");
-+  // import('own/b.js'), which only the import map of the page explains.
-+  CHECK_EQ(size_t{1}, played.guesses.size());
-+  CHECK_EQ(size_t{1}, played.guesses.begin()->second.times);
-+}
-+
 +// The browser hands each part of a stream on in memory that was another buffer's.
 +UNINITIALIZED_TEST(RebReplayPageReadsAStreamOfParts) {
 +  const Played played = CheckObjects(
@@ -5555,44 +7267,88 @@ index 00000000..af6ff54e
 +  CHECK_EQ(size_t{1}, played.guesses.size());
 +}
 +
-+// The browser waits for the result of a wait that is not its last, as when it
-+// waits for several things at once.
-+UNINITIALIZED_TEST(RebReplayPageWaitsForAnEarlierWait) {
-+  const Played played = CheckObjects(
-+      "EarlierWait",
++// The browser gives a function of one window an event for an object of another: the
++// event is one of the window of that object.
++UNINITIALIZED_TEST(RebReplayPageHearsAnEventOfAnotherWindow) {
++  CheckObjects(
++      "EventOfAnotherWindow",
 +      [](PageHost* browser) {
-+        PageKept made;
-+        g_made = &made;
-+        browser->Run("chain(function () { report('all'); }); report('begun');");
-+        browser->Do(EndChain);
-+        g_made = nullptr;
++        browser->Run(R"JS(
++          var other = otherWindow();
++          addListener(function (event) {
++            report([this === other, event instanceof Event,
++                    event instanceof other.Event].join());
++          });
++        )JS");
++        browser->Fire();
++        browser->Fire(true);
 +      },
-+      "begun\nall");
-+  CHECK_EQ(size_t{1}, played.guesses.size());
++      "false,true,false\ntrue,false,true");
 +}
 +
-+// A microtask of the browser goes on after the page code it called, which called
-+// the browser, which called page code.
-+UNINITIALIZED_TEST(RebReplayPageIsCalledInAMicrotask) {
++// What the browser makes to answer for an object is of the window of that object.
++UNINITIALIZED_TEST(RebReplayPageReadsItemsOfAnotherWindow) {
 +  CheckObjects(
-+      "InAMicrotask",
++      "ItemsOfAnotherWindow",
++      [](PageHost* browser) {
++        browser->Run(R"JS(
++          var mine = pair(), theirs = otherWindow().pair();
++          report([mine[0] instanceof Object, theirs[1] instanceof Object,
++                  theirs[1] instanceof otherWindow().Object, theirs[1].at].join());
++        )JS");
++      },
++      "true,false,true,1");
++}
++
++// A window that runs nothing but the handlers of attributes, one of them in a call
++// that another window makes.
++UNINITIALIZED_TEST(RebReplayPageHasHandlersInAnotherWindow) {
++  CheckObjects(
++      "HandlersInAnotherWindow",
 +      [](PageHost* browser) {
 +        PageKept made;
 +        g_made = &made;
 +        browser->Run(R"JS(
-+          var count = 0;
-+          soon(function () { fire(function (n) { count += n; }, 1); report(count); });
++          var mark = 1, mine = shown(), theirs = otherWindow().shown();
++          hold(theirs);
++          report('begun');
 +        )JS");
++        browser->Do(
++            [](v8::Local<v8::Context>) {
++              CallHandler(g_made->proxies[0].Get(v8::Isolate::GetCurrent()),
++                          "report('called ' + typeof mark);");
++            },
++            true);
++        browser->Run("click(theirs); click(mine);");
 +        g_made = nullptr;
 +      },
-+      "1\n2");
++      "begun\ncalled undefined\nclicked undefined\nclicked number");
++}
++
++// Some values of a window are made when they are first read, by the browser or by V8.
++// The replay leaves those of the browser for the page, and has those of V8.
++UNINITIALIZED_TEST(RebReplayPageReadsWhatIsMadeAtTheFirstRead) {
++  CheckObjects(
++      "MadeAtTheFirstRead",
++      [](PageHost* browser) {
++        browser->Run(R"JS(
++          var other = lazyWindow();
++          Object.defineProperties(other, {
++            headers: {get() { return {a: 1}; }}, method: {get() { return 'POST'; }}
++          });
++          send('/a', other);
++          report([typeof other.Later, other.Later(5), 'Temporal' in globalThis &&
++                  String(Temporal.PlainDate.from('2024-02-29')).length].join());
++        )JS");
++      },
++      "function,5,");
 +}
 diff --git a/test/cctest/test-reb-replay-pages.cc b/test/cctest/test-reb-replay-pages.cc
 new file mode 100644
-index 00000000..1081ab0e
+index 00000000..56c4fcea
 --- /dev/null
 +++ b/test/cctest/test-reb-replay-pages.cc
-@@ -0,0 +1,794 @@
+@@ -0,0 +1,891 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -5609,8 +7365,11 @@ index 00000000..1081ab0e
 +// ones, and of all of them when they are cut short, run in the program reb-replay
 +// (tools/check-native-replays.py).
 +
++#include <functional>
++
 +#include "include/v8-message.h"
 +#include "include/v8-proxy.h"
++#include "src/debug/debug-interface.h"
 +
 +// The embedder that records and the walker are in the files of the tests before.
 +#undef UNINITIALIZED_TEST
@@ -5638,7 +7397,9 @@ index 00000000..1081ab0e
 +// browser's.
 +class PageHost final {
 + public:
-+  enum Interface { kEvent, kHeaders, kImageElement, kImage, kPipe, kCount };
++  enum Interface {
++    kEvent, kHeaders, kImageElement, kImage, kPipe, kDocument, kPair, kCount
++  };
 +
 +  // What the pages of another file call, in every window.
 +  static std::vector<NamedCallback>& MoreFunctions() {
@@ -5654,9 +7415,11 @@ index 00000000..1081ab0e
 +    isolate->SetMicrotasksPolicy(v8::MicrotasksPolicy::kExplicit);
 +    isolate->AddMessageListener(Uncaught);
 +    static const char* const kNames[] = {"Event", "Headers", "HTMLImageElement",
-+                                         "Image", "Pipe"};
++                                         "Image", "Pipe", "HTMLDocument",
++                                         "Pair"};
 +    static const v8::FunctionCallback kConstructors[] = {
-+        MakeEvent, MakeHeaders, MakeImageElement, MakeImage, MakePipe};
++        MakeEvent, MakeHeaders, NotByPages, MakeImage, MakePipe,
++        NotByPages, NotByPages};
 +    std::vector<v8::Local<v8::FunctionTemplate>> made;
 +    v8::Local<v8::ObjectTemplate> global = v8::ObjectTemplate::New(isolate);
 +    for (int k = 0; k < kCount; ++k) {
@@ -5687,6 +7450,8 @@ index 00000000..1081ab0e
 +        Str(isolate, "isTrusted"),
 +        method("get isTrusted", IsTrusted, of(kEvent)),
 +        v8::Local<v8::FunctionTemplate>(), v8::DontDelete);
++    made[kPair]->InstanceTemplate()->SetHandler(
++        v8::IndexedPropertyHandlerConfiguration(ItemOfPair));
 +    made[kPipe]->PrototypeTemplate()->SetAccessorProperty(
 +        Str(isolate, "written"), method("get written", Written, of(kPipe)));
 +    made[kPipe]->PrototypeTemplate()->Set(
@@ -5717,11 +7482,12 @@ index 00000000..1081ab0e
 +  }
 +
 +  // A browser takes the global object of each window it makes, and tells V8 the
-+  // site of it, which is the same for every window here. Image makes the objects
-+  // of HTMLImageElement, whose prototype it is given.
++  // site of it, which is the same for every window here, and a number for tools.
++  // Image makes the objects of HTMLImageElement, whose prototype it is given.
 +  void Finish(v8::Local<v8::Context> context, bool same_site = true) {
 +    v8::Isolate* isolate = host_->isolate();
 +    CHECK(!context->Global().IsEmpty());
++    v8::debug::SetContextId(context, ++windows_);
 +    if (same_site) {
 +      context->SetSecurityToken(v8::String::NewFromUtf8Literal(
 +          isolate, "http://127.0.0.1", v8::NewStringType::kInternalized));
@@ -5762,14 +7528,17 @@ index 00000000..1081ab0e
 +    }
 +    isolate->PerformMicrotaskCheckpoint();
 +  }
-+  // A task that gives the page's listeners an event of the browser's.
-+  void Fire() {
++  // A task that gives the page's listeners an event of the browser's, for an
++  // object of its own window or of the second one. The browser says which it is.
++  void Fire(bool in_other = false) {
 +    v8::Isolate* isolate = host_->isolate();
 +    v8::Isolate::Scope isolate_scope(isolate);
 +    {
 +      v8::HandleScope scope(isolate);
-+      v8::Local<v8::Context> context = Document();
++      v8::Local<v8::Context> context =
++          in_other ? other_.Get(isolate) : Document();
 +      v8::Context::Scope context_scope(context);
++      if (in_other) v8::AppendNativeHostLabel(isolate, 2, "message", 7);
 +      v8::Local<v8::Object> event = Make(kEvent);
 +      event->SetInternalField(0, v8::Integer::New(isolate, 1));
 +      v8::Local<v8::Value> argument = event;
@@ -5782,13 +7551,14 @@ index 00000000..1081ab0e
 +    }
 +    isolate->PerformMicrotaskCheckpoint();
 +  }
-+  // Any other task of the browser about the page's window.
-+  void Do(void (*work)(v8::Local<v8::Context> context)) {
++  // Any other task of the browser about the page's window, or the second one.
++  void Do(void (*work)(v8::Local<v8::Context> context), bool in_other = false) {
 +    v8::Isolate* isolate = host_->isolate();
 +    v8::Isolate::Scope isolate_scope(isolate);
 +    {
 +      v8::HandleScope scope(isolate);
-+      v8::Local<v8::Context> context = Document();
++      v8::Local<v8::Context> context =
++          in_other ? other_.Get(isolate) : Document();
 +      v8::Context::Scope context_scope(context);
 +      work(context);
 +    }
@@ -5800,6 +7570,19 @@ index 00000000..1081ab0e
 +        host_->isolate(), nullptr, global_.Get(host_->isolate()));
 +    Finish(made, false);
 +    return made;
++  }
++  // The tasks that V8 itself posted, until |done|.
++  void RunTasksOfV8(const std::function<bool()>& done) {
++    v8::Isolate* isolate = host_->isolate();
++    v8::Isolate::Scope isolate_scope(isolate);
++    while (!done()) {
++      v8::platform::PumpMessageLoop(CcTest::default_platform(), isolate);
++      isolate->PerformMicrotaskCheckpoint();
++    }
++  }
++  // What the browser does with the result of a compilation, to settle it itself.
++  void SetWasmResults(v8::WasmAsyncResolvePromiseCallback callback) {
++    host_->isolate()->SetWasmAsyncResolvePromiseCallback(callback);
 +  }
 +  // Settles what the pages wait for, each in a task of its own.
 +  void Answer() {
@@ -5835,6 +7618,12 @@ index 00000000..1081ab0e
 +        v8::Context::New(isolate, nullptr, global_.Get(isolate), window);
 +    document_.Reset(isolate, next);
 +    Finish(next);
++  }
++
++  // A function that gives an object of |kind| of the window it belongs to.
++  template <Interface kind>
++  static void Give(const Info& info) {
++    info.GetReturnValue().Set(g_page->Make(kind));
 +  }
 +
 +  const std::vector<std::string>& reports() const { return reports_; }
@@ -5899,12 +7688,27 @@ index 00000000..1081ab0e
 +        info.This()->GetInternalField(0).As<v8::Value>().As<v8::Int32>()
 +                ->Value() == 1);
 +  }
-+  static void MakeImageElement(const Info& info) {
++  static void NotByPages(const Info& info) {
 +    info.GetIsolate()->ThrowException(
 +        v8::Exception::TypeError(Str(info.GetIsolate(), "Illegal constructor")));
 +  }
 +  static void MakeImage(const Info& info) {
 +    info.GetReturnValue().Set(g_page->Make(kImageElement));
++  }
++  // The browser makes an item when it is read, in the window of the pair.
++  static v8::Intercepted ItemOfPair(
++      uint32_t index, const v8::PropertyCallbackInfo<v8::Value>& info) {
++    if (index > 1) return v8::Intercepted::kNo;
++    v8::Isolate* isolate = info.GetIsolate();
++    v8::Local<v8::Context> context =
++        info.Holder()->GetCreationContext(isolate).ToLocalChecked();
++    v8::Context::Scope scope(context);
++    v8::Local<v8::Object> item = v8::Object::New(isolate);
++    item->Set(context, Str(isolate, "at"),
++              v8::Integer::NewFromUnsigned(isolate, index))
++        .Check();
++    info.GetReturnValue().Set(item);
++    return v8::Intercepted::kYes;
 +  }
 +  static void AddListener(const Info& info) {
 +    g_page->listeners_.emplace_back(info.GetIsolate(),
@@ -6108,6 +7912,7 @@ index 00000000..1081ab0e
 +  }
 +
 +  RebHost* const host_;
++  int windows_ = 0;
 +  v8::Global<v8::FunctionTemplate> interfaces_[kCount];
 +  v8::Global<v8::ObjectTemplate> global_;
 +  v8::Global<v8::Context> document_;  // when not the first
@@ -6135,9 +7940,15 @@ index 00000000..1081ab0e
 +
 +using Guesses = std::map<std::string, replay::Replayer::Guess>;
 +
++struct PlayedBack {
++  replay::Outcome outcome;
++  bool compared_all;
++  Guesses guesses;  // what the replay chose where the recording does not say
++};
++
 +// Replays a recording here, on the global that |dump| describes or, without one,
-+// on V8's own. Returns what the replay chose where the recording does not say.
-+Guesses PlayBack(const std::vector<uint64_t>& words, const std::string& dump) {
++// on V8's own.
++PlayedBack Replay(const std::vector<uint64_t>& words, const std::string& dump) {
 +  replay::Json file;
 +  replay::GlobalShape shape;
 +  std::string error;
@@ -6149,16 +7960,29 @@ index 00000000..1081ab0e
 +  Watchdog watchdog;
 +  replay::Session session(Ended(words), EndedEarly);
 +  if (!dump.empty()) session.set_global(&shape);
-+  const replay::Outcome outcome = session.Run(CcTest::array_buffer_allocator());
-+  CHECK(outcome.verdict == replay::Verdict::kMatched);
-+  CHECK_EQ(session.compared(), session.expected().words.size());
++  session.set_run_task([](v8::Isolate* isolate) {
++    return v8::platform::PumpMessageLoop(CcTest::default_platform(), isolate);
++  });
++  PlayedBack replayed;
++  replayed.outcome = session.Run(CcTest::array_buffer_allocator());
++  replayed.compared_all =
++      session.compared() == session.expected().words.size();
 +  if (!dump.empty()) {
 +    for (const std::string& problem : session.builder()->problems()) {
 +      std::printf("reb replay pages, not rebuilt: %s\n", problem.c_str());
 +    }
 +    CHECK(session.builder()->problems().empty());
 +  }
-+  return session.replayer()->guesses();
++  replayed.guesses = session.replayer()->guesses();
++  return replayed;
++}
++
++// The same for one that has to match.
++Guesses PlayBack(const std::vector<uint64_t>& words, const std::string& dump) {
++  PlayedBack replayed = Replay(words, dump);
++  CHECK(replayed.outcome.verdict == replay::Verdict::kMatched);
++  CHECK(replayed.compared_all);
++  return std::move(replayed.guesses);
 +}
 +
 +struct Played {
@@ -6231,6 +8055,35 @@ index 00000000..1081ab0e
 +        browser->Run("report('after ' + count)");
 +      },
 +      "Uncaught RangeError: of a listener");
++}
++
++// A library writes the page's stacks. The browser hands the error with that text to
++// the page's listener.
++UNINITIALIZED_TEST(RebReplayPageWritesItsOwnStacks) {
++  CheckPage(
++      "OwnStacks",
++      [](PageHost* browser) {
++        browser->Run(R"JS(
++          Error.prepareStackTrace = (error, sites) =>
++              error.message + ' in a script, after calls: ' + sites.length;
++          addListener((message, line, error) => report(error.stack));
++          var error = (() => new TypeError('own'))();
++          report(error.stack.length);
++          throw error;
++        )JS");
++        browser->Run(R"JS(
++          Error.prepareStackTrace = undefined;
++          Error.stackTraceLimit = 10;
++          throw new Error('plain');
++        )JS");
++        browser->Run(R"JS(
++          var plain = {};
++          Error.captureStackTrace(plain);
++          report(typeof Object.getOwnPropertyDescriptor(plain, 'stack').get);
++          throw new Error('described');
++        )JS");
++      },
++      "own in a script, after calls: 2");
 +}
 +
 +// The browser goes through the names of an object, asks for a descriptor of each,

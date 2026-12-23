@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>one module and one picture, shared out to workers</title>
+<script src="answer.js"></script>
+<canvas id="tiles" width="32" height="16"></canvas><iframe id="frame" srcdoc="<script>onmessage = async ({ data, ports: [port] }) => { const { exports } = await WebAssembly.instantiate(data.module); port.postMessage([exports.sum(9), data.module instanceof WebAssembly.Module]); port.onmessage = ({ data }) => port.postMessage({ again: data }); };</script>"></iframe>
+<script>
+(async () => {
+  let fixed = seed;
+  const note = (value) => { fixed = step(fixed, Number(value)); }, once = (target) => new Promise((go) => { target.onmessage = (event) => go(event); });
+  // sum(n): 1 + 2 + ... + n, in a loop; and the memory it has of its own.
+  const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 6, 1, 96, 1, 127, 1, 127, 3, 2, 1, 0, 5, 3, 1, 0, 1, 7, 16, 2, 3, 115, 117, 109, 0, 0, 6, 109, 101, 109, 111, 114, 121, 2, 0, 10, 42, 1, 40, 1, 1, 127, 2, 64, 3, 64, 32, 0, 69, 13, 1, 32, 1, 32, 0, 106, 33, 1, 32, 0, 65, 1, 107, 33, 0, 12, 0, 11, 11, 65, 0, 32, 1, 54, 2, 0, 32, 1, 11]);
+  const module = await WebAssembly.compile(bytes); note((await WebAssembly.instantiate(module)).exports.sum(4));
+  // The same module in each worker, with a port from one to the other.
+  const workers = [1, 2].map((number) => new Worker("threads-worker.js", { name: "part " + number })), between = new MessageChannel();
+  workers[0].postMessage({ kind: "start", module, port: between.port1, from: 1 }, [between.port1]); workers[1].postMessage({ kind: "start", module, port: between.port2, from: 100 }, [between.port2]);
+  const started = await Promise.all(workers.map(once)); note(started.map(({ data }) => data.sum).join().length); note(started[0].data.sum + started[1].data.sum); note(started[1].data.heard);
+  // Work handed out as it is asked for.
+  const work = Array.from({ length: 12 }, (_, at) => at), results = []; await Promise.all(workers.map((worker) => new Promise((done) => { worker.onmessage = ({ data }) => { if (data.kind === "part") results[data.at] = data.value; const at = work.shift(); if (at === undefined) done(); else worker.postMessage({ kind: "part", at }); }; worker.onmessage({ data: {} }); }))); note(results.length); note(results.reduce((all, one) => all + one, 0));
+  // Memory that goes there and back, a stream that is read there, and a canvas that is drawn there.
+  const lent = new Float64Array(1000).fill(seed); workers[0].postMessage({ kind: "lend", lent }, [lent.buffer]); note(lent.length); const { data: { lent: back } } = await once(workers[0]); note(back.length); note(back[7]);
+  let left = 5; const source = new ReadableStream({ pull(controller) { if (left-- > 0) controller.enqueue("part " + left); else controller.close(); } }), into = new TransformStream(); workers[1].postMessage({ kind: "read", source, target: into.writable }, [source, into.writable]); let text = ""; for await (const part of into.readable) text += part; note(text.length); note(source.locked);
+  const away = document.getElementById("tiles").transferControlToOffscreen(); workers[0].postMessage({ kind: "draw", canvas: away }, [away]); const { data: { picture } } = await once(workers[0]); note(picture.width); const seen = new OffscreenCanvas(8, 8).getContext("2d"); seen.drawImage(picture, 0, 0); note(seen.getImageData(1, 1, 1, 1).data[3]); picture.close();
+  // The module in a frame, in a clone, and one worker that has a worker of its own.
+  const frame = document.getElementById("frame"); if (frame.contentDocument.readyState !== "complete" || !frame.contentWindow.onmessage) await new Promise((go) => { frame.onload = go; }); const channel = new MessageChannel(); frame.contentWindow.postMessage({ module }, "*", [channel.port2]); const { data: [sum, own] } = await once(channel.port1); note(sum); note(own); const again = once(channel.port1); channel.port1.postMessage(new Map([[1, module]])); note(await Promise.race([again.then(({ data }) => data.again.get(1) instanceof WebAssembly.Module)])); channel.port1.close();
+  note(structuredClone({ deep: [module] }).deep[0] === module); workers[1].postMessage({ kind: "nest", module }); note((await once(workers[1])).data);
+  // Errors of a worker, one that is ended and one that ends itself.
+  const failed = new Promise((go) => { workers[0].onerror = (event) => { event.preventDefault(); go(event); }; }); workers[0].postMessage({ kind: "throw" }); const event = await failed; note(event.message.length); note(event.lineno); workers[0].terminate(); workers[1].postMessage({ kind: "end" }); note((await once(workers[1])).data.length);
+  answer(fixed, step(fixed, Math.floor(performance.now())));
+})();
+</script>

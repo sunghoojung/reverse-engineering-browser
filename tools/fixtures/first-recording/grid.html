@@ -1,0 +1,47 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>a large table, of which only what is seen exists</title>
+<script src="answer.js"></script>
+<style>#box { height: 200px; width: 400px; overflow: auto; position: relative } .row { position: absolute; height: 20px; width: 380px } .row span { display: inline-block; width: 90px } .on { background: #cde }</style>
+<div id="box" tabindex="0"><div id="all"></div></div>
+<math><mfrac><mi>a</mi><mn>2</mn></mfrac></math>
+<script>
+(async () => {
+  let fixed = seed;
+  const note = (value) => { fixed = step(fixed, Number(value)); };
+  const box = document.getElementById("box"), all = document.getElementById("all"), frameOf = () => new Promise((go) => requestAnimationFrame(() => setTimeout(go, 0)));
+  const rows = Array.from({ length: 5000 }, (_, at) => ({ id: at, name: "row " + ((at * seed) % 997), value: (at * 7919) % 1000 })), shown = new Map(), spare = [];
+  all.style.height = rows.length * 20 + "px"; let order = rows, picked = new Set(), draws = 0;
+  // Rows are made for what is seen, and used again for others.
+  const draw = () => {
+    draws += 1; const first = Math.max(0, Math.floor(box.scrollTop / 20) - 2), last = Math.min(order.length, first + 14);
+    for (const [at, row] of shown) if (at < first || at >= last || row.of !== order[at]) { shown.delete(at); row.remove(); spare.push(row); }
+    for (let at = first; at < last; at += 1) if (!shown.has(at)) {
+      const row = spare.pop() ?? Object.assign(document.createElement("div"), { className: "row", innerHTML: "<span></span><span></span><span></span>" });
+      row.of = order[at]; row.dataset.id = row.of.id; row.style.transform = `translateY(${at * 20}px)`; row.classList.toggle("on", picked.has(row.of.id));
+      [row.of.id, row.of.name, row.of.value].forEach((value, n) => { row.children[n].firstChild ? row.children[n].firstChild.data = value : row.children[n].append(value); }); shown.set(at, row); all.append(row);
+    }
+  };
+  box.addEventListener("scroll", () => requestAnimationFrame(draw), { passive: true }); draw(); note(all.children.length);
+  for (const top of [400, 4000, 99999]) { box.scrollTop = top; await frameOf(); await frameOf(); note(all.children.length); note(box.querySelector(".row").dataset.id); }
+  order = rows.toSorted((a, b) => a.value - b.value || a.id - b.id); box.scrollTo({ top: 0, behavior: "instant" }); await frameOf(); draw(); note(shown.get(0).of.id); note(shown.get(3).textContent.length);
+  // A visitor's hand and keys, as a test or a script makes them.
+  box.addEventListener("pointerdown", (event) => { const row = event.target.closest(".row"); if (!row) return; const id = row.of.id; event.shiftKey ? order.slice(0, order.indexOf(row.of) + 1).forEach((one) => picked.add(one.id)) : picked = new Set([id]); try { box.setPointerCapture(event.pointerId); } catch (error) { note(error.name.length); } draw(); });
+  box.addEventListener("keydown", (event) => { if (event.key === "ArrowDown") { event.preventDefault(); box.scrollTop += 20; } note(event.code.length + event.getModifierState("Control")); });
+  const at = shown.get(4).children[1], where = at.getBoundingClientRect(); note(document.elementFromPoint(where.x + 2, where.y + 2) === at);
+  at.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 5, clientX: where.x, clientY: where.y })); note(picked.size); shown.get(7).dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, shiftKey: true, pointerId: 5 })); note(picked.size);
+  box.focus(); note(box.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", code: "ArrowDown", ctrlKey: true, bubbles: true, cancelable: true }))); note(new WheelEvent("wheel", { deltaY: 3 }).deltaY); note(new PointerEvent("pointermove", { coalescedEvents: [new PointerEvent("pointermove")] }).getCoalescedEvents().length);
+  // What is copied, dragged and marked.
+  const data = new DataTransfer(); box.addEventListener("copy", (event) => { event.clipboardData.setData("text/plain", [...picked].join("\n")); event.clipboardData.setData("text/html", "<b>own</b>"); event.preventDefault(); });
+  box.dispatchEvent(new ClipboardEvent("copy", { clipboardData: data, bubbles: true, cancelable: true })); note(data.getData("text/plain").length); note(data.types.join().length); note([...data.items].map((item) => item.kind).join().length);
+  const drag = new DragEvent("drop", { dataTransfer: data, bubbles: true, cancelable: true }); box.ondrop = (event) => { event.preventDefault(); note(event.dataTransfer.getData("text/html").length); }; note(box.dispatchEvent(drag));
+  const marked = document.createRange(); marked.setStartBefore(shown.get(1)); marked.setEndAfter(shown.get(2)); getSelection().removeAllRanges(); getSelection().addRange(marked); note(getSelection().toString().length > 5); note(getSelection().containsNode(shown.get(1))); note(marked.cloneContents().children.length);
+  // Questions in two older languages, one of which asks the page what a name means.
+  const found = document.evaluate("//own:span[position() = 2][starts-with(., 'row')]", document, { lookupNamespaceURI(name) { note(name.length); return "http://www.w3.org/1999/xhtml"; } }, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null); note(found.snapshotLength); note(found.snapshotItem(0).parentNode === all.children[0]);
+  const each = document.evaluate("//mn | //mi", document.documentElement, () => null, XPathResult.UNORDERED_NODE_ITERATOR_TYPE); let one, many = 0; while ((one = each.iterateNext())) many += one.textContent.length; note(many); note(document.evaluate("count(//*[@class='row'])", document).numberValue); note(document.querySelector("math").namespaceURI.length);
+  if (window.XSLTProcessor) { const parse = (text) => new DOMParser().parseFromString(text, "text/xml"), sheet = new XSLTProcessor(); sheet.importStylesheet(parse(`<x:stylesheet version="1.0" xmlns:x="http://www.w3.org/1999/XSL/Transform"><x:param name="more"/><x:template match="/all"><ul><x:for-each select="one"><x:sort select="@n" data-type="number" order="descending"/><li><x:value-of select="@n * 2"/><x:value-of select="$more"/></li></x:for-each></ul></x:template></x:stylesheet>`)); sheet.setParameter(null, "more", "!"); note(sheet.transformToFragment(parse("<all><one n='3'/><one n='11'/></all>"), document).textContent.length); }
+  const walk = document.createNodeIterator(box, NodeFilter.SHOW_TEXT, { acceptNode: (node) => node.data.startsWith("row") ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT }); let texts = 0; while (walk.nextNode()) texts += 1; note(texts);
+  if (all.moveBefore) { all.moveBefore(all.lastChild, all.firstChild); note(all.children.length); } note(draws > 3);
+  answer(fixed, step(fixed, Math.floor(performance.now())));
+})();
+</script>

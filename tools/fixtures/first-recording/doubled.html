@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>the same modules in three windows</title>
+<script src="answer.js"></script>
+<body>
+<script type="module">
+// A page and two frames of its own site load one application, each for itself.
+import { twice } from "./module-b.js";
+let fixed = step(seed, twice(seed));
+const heard = [];
+addEventListener("message", (event) => { heard.push(event.data); });
+for (let i = 1; i <= 2; i += 1) {
+  const frame = document.createElement("iframe");
+  frame.src = `doubled-frame.html?of=${i}&seed=${seed}`;
+  document.body.append(frame);
+  while (heard.length < i) await new Promise((go) => setTimeout(go, 1));
+  fixed = step(fixed, heard[i - 1].value);
+  fixed = step(fixed, frame.contentWindow.shared === twice ? 1 : 2);
+  fixed = step(fixed, (await frame.contentWindow.later()).add(i, seed));
+}
+fixed = step(fixed, (await import("./module-a.js")).default === undefined ? 1 : 2);
+answer(fixed, step(fixed, Math.floor(performance.now())));
+</script>

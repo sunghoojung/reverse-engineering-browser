@@ -147,7 +147,27 @@ function trafficHeaderCoverage(requests, events = typeof state === 'object' ? st
 
 const TRAFFIC_NOT_RETAINED_LABELS = Object.freeze({not_captured_block_limit: 'too large',
   not_captured_artifact_unavailable: 'file storage was off', not_captured_transfer_refused: 'the queue was full',
-  not_captured_session_budget: 'past the limit of an older browser', not_captured_url: 'no HTTP(S) address'});
+  not_captured_session_budget: 'past the limit of an older browser', not_captured_url: 'no followed hop or no HTTP(S) address'});
+
+// What the index says the capture lost of one row's headers and cookies.
+const TRAFFIC_LOST_PARTS = Object.freeze({request_headers: 'request headers', response_headers: 'response headers',
+  sent_cookies: 'sent cookies', received_cookies: 'received cookies'});
+const TRAFFIC_LOST_REASONS = Object.freeze({...TRAFFIC_NOT_RETAINED_LABELS, no_record: 'no record of them arrived',
+  download: 'the browser does not report those of a download'});
+
+function trafficHeadersLostLabel(request) {
+  return request.headersLost.some(lost => lost.part.endsWith('_headers')) ? 'Headers lost' : 'Cookies lost';
+}
+
+// One sentence, its parts grouped by reason, or '' for a row that lost none.
+function trafficHeadersLostText(request) {
+  const reasons = new Map();
+  for (const lost of request?.headersLost ?? []) {
+    reasons.set(lost.reason, [...reasons.get(lost.reason) ?? [], TRAFFIC_LOST_PARTS[lost.part] ?? lost.part]);
+  }
+  const named = [...reasons].map(([reason, parts]) => `${parts.join(', ')} (${TRAFFIC_LOST_REASONS[reason] ?? reason.replaceAll('_', ' ')})`);
+  return named.length ? `Not recorded: ${named.join('; ')}.` : '';
+}
 
 // "reason" for one reason, else "n reason, m reason".
 function trafficReasonList(reasons, labels) {

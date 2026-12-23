@@ -67,11 +67,14 @@
         [18, 'brave'], [19, 'devtools'], [20, 'chrome-search']]);
       const schemeClassTypes = new Set(['request_initiated', 'request_started', 'request_completed', 'request_failed',
         'memory_cache_reuse']);
-      // Loader kinds: browser 1..10 and 12 on request_started, renderer 16..21 on
-      // request_initiated and memory_cache_reuse.
+      // Loader kinds: browser 1..12 on request_started, renderer 16..22 on
+      // request_initiated and memory_cache_reuse. 11 is a CORS preflight, which
+      // names the request_started of the request it was sent for.
       const loaderKindValid = event => event.protocol_version === 3 && event.category === 'network' &&
         Number.isInteger(event.loader_kind) && (event.type === 'request_started'
-          ? (event.loader_kind >= 1 && event.loader_kind <= 10) || event.loader_kind === 12
+          ? event.loader_kind >= 1 && event.loader_kind <= 12 && (event.loader_kind !== 11 ||
+            (event.request_id !== '0' && event.initiator_process_id === 0 && event.initiator_request_id === 0 &&
+              BigInt(event.parent_event_id) > 0n && BigInt(event.parent_event_id) < BigInt(event.sequence_number)))
           : ['request_initiated', 'memory_cache_reuse'].includes(event.type) && event.loader_kind >= 16 &&
             event.loader_kind <= 22);
       const uint64Fields = [
@@ -666,6 +669,8 @@
         refusals_unrecorded: 'Records refused without a marker', broker_refusals: 'Records refused',
         queue_drops: 'Records dropped', broker_queue_drops: 'Records dropped', named_gap: 'Records not kept',
         sample_policy_excluded: 'Steps filtered out', network_headers_unattributed: 'Headers that belong to no request',
+        worker_answers_not_recorded: 'Answers of service workers not recorded',
+        worker_race_undecided: 'Not known whether a service worker or the server answered',
         counters_saturated: 'A counter reached its maximum', browser_end_missing: 'A process sent no final counts',
         no_streams: 'No records to judge', stream_records_missing: 'Records missing',
         stream_starts_late: 'A process starts late', stream_ledger_overclaims: 'A process counted more than it sent',
@@ -699,6 +704,8 @@
         no_event_store: 'No session file', captures_disabled: 'Captures that were switched off',
         captures_unsupported: 'Captures this browser does not have', capture_support_unconfirmed: 'Captures that may not have run',
         capture_limits: 'Limits set for this session', capture_exclusion: 'The browser\'s own activity',
+        long_data_urls: 'Long data: URLs, kept by their first 116 bytes',
+        script_data_urls: 'Long data: URLs a script asked for, not kept whole',
         buffers_left_out: 'Buffers with no sign of a VM', category_mask: 'Kinds of record that were switched off',
         sensitive_artifacts_withheld: 'Files that hold credentials', artifact_streams_not_needed: 'Empty or repeated files'
       };

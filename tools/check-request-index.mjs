@@ -15,7 +15,7 @@ const view = load(['apps/research-ui/count_text.js', 'apps/research-ui/evidence_
   'apps/research-ui/traffic_view_coverage.js', 'apps/research-ui/traffic_filter.js',
   'apps/research-ui/traffic_response.js', 'apps/research-ui/traffic_messages.js'], `trafficSortedRequests, trafficSearchRequests,
   trafficRequestDomain, trafficIndexRequest, trafficParseFilter, trafficApplyFilter, trafficBrowserInternal, trafficSizeCell, trafficWaterfall,
-  trafficInitiatorFrame, trafficStatusCell, responseBodyCase, trafficWatchText`);
+  trafficInitiatorFrame, trafficStatusCell, trafficHeadersLostText, responseBodyCase, trafficWatchText`);
 
 const model = requestsFromEvents(golden.events, 'live');
 // Tabs and the unresolved reason come from tab sets and links, as Traffic attaches them.
@@ -28,7 +28,7 @@ golden.rows.forEach((row, index) => {
   for (const field of ['id', 'path', 'method', 'status', 'time', 'type', 'targetKind', 'hostOnly', 'failed', 'interrupted',
     'tabId', 'operation', 'targetMalformed', 'transferSize', 'resourceSize', 'fromCache', 'fromServiceWorker', 'memoryCache',
     'staticData', 'raceNetwork', 'endLost', 'mimeType', 'protocol', 'responseTimestamp', 'errorCode', 'loaderObserved', 'initiator', 'mainFrame',
-    'tabReason', 'memoryCacheSource', 'watch']) {
+    'tabReason', 'memoryCacheSource', 'watch', 'preflightFor', 'preflights', 'shields', 'blockedReason']) {
     assert.deepEqual(shown[field], expected[field], `${expected.id} ${field}`);
   }
   // Why the body is or is not retained, decided from the row's own records.
@@ -72,7 +72,29 @@ const lost = shownRows.find(row => row.endLost);
 assert(lost && lost.status === 'incomplete' && view.trafficStatusCell(lost).text === 'End lost');
 const raced = shownRows.find(row => row.raceNetwork);
 assert(raced && raced.status === 'failed' && raced.fromServiceWorker && view.trafficStatusCell(raced).text === 'Failed');
-assert.equal(shownRows.filter(row => row.endLost || row.raceNetwork).length, 2);
+assert.equal(shownRows.filter(row => row.endLost || row.raceNetwork).length, 3);
+// A request the renderer refused says why, in both models, and never reads as
+// one the network failed.
+const refusals = shownRows.filter(row => row.blockedReason);
+assert.deepEqual(refusals.map(row => row.blockedReason).sort(), ['csp', 'csp', 'other', 'too_many_sockets'], 'the golden holds two refused requests and two refused WebSockets');
+for (const row of refusals) {
+  assert.equal(view.trafficStatusCell(row).text, 'Blocked');
+  assert.match(view.trafficStatusCell(row).title, row.socket ? /^Refused in the page: .+\. The browser was never asked\.$/
+    : /^Blocked before it was sent: .+\. It never reached the network\.$/);
+}
+// What the index says was lost of a row reads in the words of the interface.
+const lossy = shownRows.filter(row => row.headersLost.length);
+assert(lossy.length >= 2, 'the golden holds rows that lost headers');
+for (const row of lossy) {
+  assert.match(view.trafficHeadersLostText(row), /^Not recorded: /);
+  assert.doesNotMatch(view.trafficHeadersLostText(row), /_|undefined/, `${row.id}: every part and reason has words`);
+}
+// What a service worker answered is the row's response and body, although the
+// network attempt that raced it was answered later.
+const answered = model.filter(row => row.fromServiceWorker && row.responseStarted);
+assert.deepEqual(answered.filter(row => row.path.startsWith('made.test')).map(row => [row.mimeType, row.responseBody?.artifactId ?? null, row.raceNetwork]),
+  [['application/json', '601', false], ['text/javascript', null, false], ['text/plain', null, false], ['text/plain', '602', true]],
+  'a worker\'s answer decides its row');
 // A watched request names its rule and its first match record, from the backend's decode.
 const watched = shownRows.filter(row => row.watch);
 const matches = golden.events.filter(event => event.type === 'request_watch_match');
@@ -90,7 +112,7 @@ assert.match(view.trafficWatchText({...bare.watch, ruleRead: true}), /names no r
 // A WebSocket the browser opened, one that was lost and one the page refused
 // are rows of one type, and an end without a byte is known, not unknown.
 const sockets = shownRows.filter(row => row.type === 'socket');
-assert.deepEqual(sockets.map(row => [row.failed, row.transferSize]), [[false, 120], [true, 0], [true, 0]], 'three WebSockets');
+assert.deepEqual(sockets.map(row => [row.failed, row.transferSize]), [[true, 0], [false, 120], [true, 0], [true, 0]], 'four WebSockets');
 // An MHTML archive reuse has no HTTP status, yet it finished: never No loader.
 const archive = shownRows.find(row => row.memoryCache && row.status === 'finished');
 const archiveCell = archive && view.trafficStatusCell(archive);
@@ -101,7 +123,7 @@ assert(archiveCell && archiveCell.text === 'Finished' && archiveCell.title.start
 const cases = new Set(golden.rows.map(row => row.response_body.case));
 for (const kind of ['captured', 'not_modified', 'malformed', 'redirected', 'cancelled_before_response', 'service_worker',
   'memory_cache', 'failed_before_response', 'renderer_answered', 'pending', 'end_lost', 'no_record', 'partial',
-  'captured_truncated', 'aborted', 'cancelled', 'empty', 'no_response', 'not_captured_session_budget', 'websocket']) {
+  'captured_truncated', 'aborted', 'cancelled', 'empty', 'no_response', 'not_captured_session_budget', 'preflight', 'blocked_by_orb', 'websocket']) {
   assert(cases.has(kind), `the fixture has a ${kind} row`);
 }
 const named = golden.rows.find(row => row.memory_cache_source);

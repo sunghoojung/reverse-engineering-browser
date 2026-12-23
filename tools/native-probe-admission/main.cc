@@ -2762,6 +2762,7 @@ void NativeWasmExecutionOutcomes() {
 #include "request_stack_tests.h"
 #include "script_cookie_tests.h"
 #include "sequence_publish_tests.h"
+#include "service_worker_answer_tests.h"
 #include "source_recording_tests.h"
 #include "source_storage_tests.h"
 #include "stream_end_tests.h"
@@ -2906,6 +2907,7 @@ int main(int argc, char** argv) {
   Run<&NativeRequestStacks>();
   Run<&NativeStackScriptSourceBacklog>();
   Run<&NativeTaskChainsAndNavigations>();
+  Run<&NativeRequestStarters>();
   Run<&NativeAsyncSegmentNotAdmitted>();
   Run<&NativeAsyncSegmentArtifactRefused>();
   Run<&NativeRefusedStacksResend>();
@@ -2930,9 +2932,11 @@ int main(int argc, char** argv) {
   Run<&SequenceWordsFollowIssuedNumbers>();
   Run<&BrowserInternalExclusion>();
   Run<&RendererAnsweredRequests>();
+  Run<&RequestsBlockedBeforeTheNetwork>();
   Run<&RendererFetchOwners>();
   Run<&ServiceWorkerRequestEnds>();
   Run<&ServiceWorkerStartSequenceLock>();
+  Run<&ServiceWorkerAnswers>();
   Run<&RequestTargetRanges>();
   Run<&MemoryCacheReuses>();
   Run<&ScriptCookieAccess>();

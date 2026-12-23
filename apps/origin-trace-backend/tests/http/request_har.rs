@@ -10,14 +10,21 @@ const ROUTE: &str = "/api/requests/har";
 
 /// A store built record by record: sequence numbers count up from 1.
 #[derive(Default)]
-struct Store {
+pub(crate) struct Store {
     events: Vec<Value>,
-    manifest: Vec<Value>,
+    pub(crate) manifest: Vec<Value>,
     blobs: Vec<(String, Vec<u8>)>,
 }
 impl Store {
     /// Appends a record of browser process 7 and returns its sequence number.
-    fn event(&mut self, request: u64, kind: &str, parent: u64, payload: &[u8], set: Value) -> u64 {
+    pub(crate) fn event(
+        &mut self,
+        request: u64,
+        kind: &str,
+        parent: u64,
+        payload: &[u8],
+        set: Value,
+    ) -> u64 {
         let sequence = self.events.len() as u64 + 1;
         let mut event = json!({"protocol_version":3,"session_id":"1","sequence_number":sequence.to_string(),
             "monotonic_time_ns":(1_000_000 * sequence).to_string(),"navigation_id":"0","frame_id":"9","artifact_id":"0",
@@ -32,7 +39,13 @@ impl Store {
         sequence
     }
     /// Retains `bytes` as an artifact the next record, or `creator`, created.
-    fn artifact(&mut self, kind: &str, origin: &str, creator: u64, bytes: &[u8]) -> String {
+    pub(crate) fn artifact(
+        &mut self,
+        kind: &str,
+        origin: &str,
+        creator: u64,
+        bytes: &[u8],
+    ) -> String {
         let id = (self.manifest.len() + 100).to_string();
         let hash = hex::encode(Sha256::digest(bytes));
         self.manifest.push(json!({"protocol_version":1,"artifact_id":id,"session_id":"1","navigation_id":"0",
@@ -43,7 +56,7 @@ impl Store {
         self.blobs.push((hash, bytes.to_vec()));
         id
     }
-    fn next(&self) -> u64 {
+    pub(crate) fn next(&self) -> u64 {
         self.events.len() as u64 + 1
     }
     fn start(&mut self, request: u64, method: &str, resource: u64) -> u64 {
@@ -106,7 +119,7 @@ impl Store {
         }
         response
     }
-    fn write(&self, server: &Server) {
+    pub(crate) fn write(&self, server: &Server) {
         server.file("events.jsonl", &jsonl(&self.events));
         server.file("artifacts/manifest.jsonl", &jsonl(&self.manifest));
         for (hash, bytes) in &self.blobs {
@@ -116,7 +129,7 @@ impl Store {
 }
 
 /// The archive of `query` once the index covers the store.
-async fn archive(server: &Server, query: &str) -> Value {
+pub(crate) async fn archive(server: &Server, query: &str) -> Value {
     for _ in 0..240 {
         let response = server.get(&format!("{ROUTE}?{query}")).await;
         let bytes = assert_contract_response(response, "get", ROUTE, 200).await;
@@ -129,7 +142,7 @@ async fn archive(server: &Server, query: &str) -> Value {
     panic!("the export never covered the store");
 }
 
-fn entries(log: &Value, request: u64) -> Vec<&Value> {
+pub(crate) fn entries(log: &Value, request: u64) -> Vec<&Value> {
     let id = Value::from(request.to_string());
     log["entries"]
         .as_array()
@@ -140,7 +153,7 @@ fn entries(log: &Value, request: u64) -> Vec<&Value> {
 }
 
 /// The reasons an entry gives for `part`.
-fn reasons<'a>(entry: &'a Value, part: &str) -> Vec<&'a str> {
+pub(crate) fn reasons<'a>(entry: &'a Value, part: &str) -> Vec<&'a str> {
     entry["_reb"]["missing"]
         .as_array()
         .unwrap()
@@ -441,6 +454,144 @@ async fn an_unlinked_har_entry_adds_up_and_names_what_it_lacks() {
     assert_eq!(reasons(entry, "request_headers"), ["no_record"]);
     assert_eq!(reasons(entry, "response_body").len(), 1);
     assert_eq!(log["_reb"]["complete"], false);
+}
+
+/// A request Blink refused was never on the wire, so an entry of one that would
+/// have sent no body misses nothing.
+#[tokio::test]
+async fn a_refused_request_leaves_the_archive_complete() {
+    let mut store = Store::default();
+    let page = json!({"process_id": 9});
+    let start = store.event(
+        41,
+        "request_initiated",
+        0,
+        b"GET example.test",
+        page.clone(),
+    );
+    let mut target = vec![0u8; 128];
+    (target[0], target[2], target[8]) = (2, 128, 2);
+    target[4..8].copy_from_slice(&5u32.to_le_bytes());
+    target[12..17].copy_from_slice(b"/sent");
+    store.event(41, "request_target", start, &target, page);
+    let failed = json!({"process_id": 9, "error_code": -30});
+    store.event(
+        41,
+        "request_failed",
+        start,
+        b"blocked_before_network; csp",
+        failed,
+    );
+
+    let server = Server::start().await;
+    store.write(&server);
+    let log = archive(&server, "").await;
+    let entry = &log["entries"][0];
+    assert_eq!(entry["request"]["url"], "https://example.test/sent");
+    assert_eq!(entry["response"]["status"], 0);
+    assert_eq!(entry["_reb"]["blocked_reason"], "csp", "{entry}");
+    assert_eq!(entry["_reb"]["missing"], json!([]));
+    assert_eq!(log["_reb"]["complete"], true, "{}", log["_reb"]);
+}
+
+/// What a service worker answered is under a request ID of its own, and is the
+/// response of the entry all the same: also of one a network attempt raced.
+#[tokio::test]
+async fn a_service_workers_answer_is_the_response_of_its_har_entry() {
+    let mut store = Store::default();
+    let page = |set: Value| {
+        let mut value = json!({"process_id": 9, "flags": 4});
+        for (key, field) in set.as_object().unwrap() {
+            value[key] = field.clone();
+        }
+        value
+    };
+    let answer = |store: &mut Store, asked: u64, number: u64, state: u8, block: &[u8]| {
+        let id = (1 << 52) + (1 << 51) + number;
+        // Every record of the answer names the request it is for.
+        let link = |field: &str, value: Value| {
+            let mut link = json!({"initiator_process_id": 9, "initiator_request_id": asked});
+            link[field] = value;
+            link
+        };
+        let mut head = link("status_code", json!(200));
+        head["flags"] = json!(4);
+        let response = store.event(id, "response_started", 0, b"text/plain", head);
+        let mut headers = vec![0u8; 128];
+        (headers[0], headers[2], headers[4], headers[5]) = (2, 128, 1, state);
+        headers[8] = 2;
+        headers[12] = block.len() as u8;
+        headers[20..22].copy_from_slice(&200u16.to_le_bytes());
+        headers[48..80].copy_from_slice(&Sha256::digest(block));
+        let creator = store.next();
+        let artifact = store.artifact("response_headers", "network_request", creator, block);
+        let kept = if state == 1 { &artifact } else { "0" };
+        let set = link("artifact_id", json!(kept));
+        store.event(id, "response_headers", response, &headers, set);
+        let mut out = vec![0u8; 128];
+        (out[0], out[2], out[4], out[8], out[16]) = (3, 128, 1, 4, 4);
+        out[32..64].copy_from_slice(&Sha256::digest(b"made"));
+        let creator = store.next();
+        let artifact = store.artifact("response_body", "network_response", creator, b"made");
+        store.manifest.last_mut().unwrap()["creator_event_id"] = json!(response.to_string());
+        let set = link("artifact_id", json!(artifact));
+        store.event(id, "response_body", response, &out, set);
+    };
+    let block = b"Content-Type: text/plain\r\nX-Made-By: worker\r\n";
+    let set = page(json!({"flags": 0}));
+    let start = store.event(41, "request_initiated", 0, b"GET example.test", set);
+    answer(&mut store, 41, 1, 1, block);
+    let set = page(json!({"status_code": 200, "decoded_body_length": "4"}));
+    store.event(41, "request_completed", start, b"completed", set.clone());
+    // 42: the block was not kept. 43: the network was asked as well.
+    let start = store.event(
+        42,
+        "request_initiated",
+        0,
+        b"GET example.test",
+        page(json!({})),
+    );
+    answer(&mut store, 42, 2, 5, block);
+    store.event(42, "request_completed", start, b"completed", set.clone());
+    let start = store.event(
+        43,
+        "request_initiated",
+        0,
+        b"GET example.test",
+        page(json!({})),
+    );
+    let sent = store.start(60, "GET", 13);
+    answer(&mut store, 43, 3, 1, block);
+    store.finish(60, sent, b"text/html", 1, b"from the network");
+    let raced = store.events.iter_mut();
+    for event in raced.filter(|event| event["request_id"] == "60") {
+        event["initiator_process_id"] = json!(9);
+        event["initiator_request_id"] = json!(43);
+    }
+    store.event(43, "request_completed", start, b"completed", set);
+
+    let server = Server::start().await;
+    store.write(&server);
+    let log = archive(&server, "credential_values=1").await;
+    let entries = log["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 3, "{log}");
+    let made = json!([{"name": "Content-Type", "value": "text/plain"},
+        {"name": "X-Made-By", "value": "worker"}]);
+    for (entry, headers, missing) in [
+        (&entries[0], &made, vec![]),
+        (
+            &entries[1],
+            &json!([]),
+            vec!["not_captured_artifact_unavailable"],
+        ),
+        (&entries[2], &made, vec![]),
+    ] {
+        let response = &entry["response"];
+        assert_eq!(&response["headers"], headers, "{entry}");
+        assert_eq!(response["content"]["text"], "made", "{entry}");
+        assert_eq!(response["content"]["mimeType"], "text/plain", "{entry}");
+        assert_eq!(reasons(entry, "response_headers"), missing, "{entry}");
+    }
 }
 
 /// The memory of the backend in megabytes.

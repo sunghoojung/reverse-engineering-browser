@@ -275,7 +275,7 @@ std::pair<NativeProbeEvent, NativeProbeEvent> Start(NativeProbeQueue& queue,
   // The first active walk made the main thread's tables and Blink's buffer.
   assert(fixture_frames_made == 1);
   auto payload = StackPayload(stack);
-  assert(payload.protocol_version == reb::kNativeRequestStackScopePayloadVersion &&
+  assert(payload.protocol_version == reb::kNativeRequestStackStarterPayloadVersion &&
          reb::NativeStackScopeOf(payload.reserved1).thread == 1 && payload.state == 1 &&
          payload.recorded == 150 && payload.total_depth == 150 && payload.omitted == 0 &&
          payload.scripts == 3 && payload.task_segments == 0 &&
@@ -434,5 +434,6 @@ std::pair<NativeProbeEvent, NativeProbeEvent> Start(NativeProbeQueue& queue,
 #include "request_stack_async_tests.h"
 #include "request_stack_dedicated_worker_tests.h"
 #include "request_stack_message_tests.h"
+#include "request_stack_starter_tests.h"
 #include "request_stack_worker_refusal_tests.h"
 }  // namespace

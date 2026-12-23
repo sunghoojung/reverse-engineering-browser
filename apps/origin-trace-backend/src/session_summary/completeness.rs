@@ -6,8 +6,8 @@ use crate::{
     event_index::{self, Ends, Indexes},
     index_db::{Position, SqlResult},
     session_completeness::{
-        self, ArtifactNames, Connections, Files, IndexState, Inputs, LeftOut, ScriptTexts,
-        Unattributed,
+        self, ArtifactNames, Connections, DataUrls, Files, IndexState, Inputs, LeftOut,
+        ScriptTexts, Unattributed, WorkerAnswers,
         files::{self, Record, Stores},
     },
     websocket::store::{self, Loss},
@@ -45,6 +45,7 @@ fn label(class: u8) -> LeftOut {
         Some("memory_cache_reuse" | "non_ordinary_page_reuse") => {
             ("memory-cache reuse", "memory-cache reuses")
         }
+        Some("cors_preflight") => ("CORS preflight", "CORS preflights"),
         Some("webui_renderer" | "webui_request") => {
             ("browser-internal page", "browser-internal pages")
         }
@@ -227,6 +228,13 @@ pub(super) fn assess(
             blocks: stored.unattributed_blocks,
             lists: stored.unattributed_lists,
         },
+        // A content session records the headers of every request.
+        worker_answers: WorkerAnswers {
+            unrecorded: stored.worker_answers.answers,
+            races: stored.worker_answers.races,
+            content: stored.count("request_headers") > 0,
+        },
+        data_urls: stored.data_urls,
         index: &index,
         broker_connected,
     })
@@ -252,6 +260,8 @@ pub(super) fn without_store(files: &Files, broker_connected: bool) -> Value {
         unanswered: 0,
         content: &[],
         unattributed: Unattributed::default(),
+        worker_answers: WorkerAnswers::default(),
+        data_urls: DataUrls::default(),
         index: &IndexState::default(),
         broker_connected,
     })
@@ -299,7 +309,7 @@ pub fn completeness(
     let Some(index) = indexes.summary_index(deadline)? else {
         return Ok(without_store(files, broker_connected));
     };
-    let stored = Stored::read(index.connection, &index.position)?;
+    let stored = Stored::read(index.connection, &index.position, artifacts, files)?;
     let ends = event_index::ends(index.connection)?;
     let stopped = index.stopped.as_ref().map(|error| error.message.clone());
     let texts = script_sources::join(index.connection, artifacts, deadline)?.texts();

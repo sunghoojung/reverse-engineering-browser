@@ -10,6 +10,7 @@ use crate::{
     error::Result,
     event_query::RecordRange,
     index_db::{self, Indexed, Position, SqlResult},
+    request_cookies::RequestsWithoutLists,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -23,6 +24,7 @@ use std::{
 
 mod batch;
 mod fold;
+mod lost_headers;
 mod query;
 mod records;
 mod selection;
@@ -33,12 +35,15 @@ mod tests;
 mod view;
 
 pub use query::RequestQuery;
-pub(crate) use records::{decode_target, network_target, reuse_host, scheme_name};
+pub(crate) use records::{
+    decode_target, network_target, response_metadata, reuse_host, scheme_name,
+};
 pub(crate) use selection::{Socket, SocketQuery};
 pub use shared::SharedIndex;
 pub(crate) use view::{reuse_host_differs, site};
 
 use batch::Batch;
+use lost_headers::{HeaderFacts, Lists};
 use query::TabScope;
 use sql::{SCHEMA, collect, register};
 
@@ -47,7 +52,7 @@ pub const SIDECAR_SUFFIX: &str = ".requests-v2";
 const LEGACY_SUFFIX: &str = ".requests-v1";
 const FORMAT: &str = "reb-request-index-v2";
 /// The index's row layout; an index of another layout is rebuilt from byte 0.
-const LAYOUT: &str = "reb-request-index-v2/8";
+const LAYOUT: &str = "reb-request-index-v2/10";
 const RECORD_BYTES: usize = 4096;
 /// How long a read folds new records before it answers from what is indexed.
 /// The backend's indexer folds the rest in the background, so a long store
@@ -61,6 +66,9 @@ const HELD_ROWS: usize = 4096;
 const HELD_KEYS: usize = 65_536;
 const DEFAULT_PAGE: usize = 100;
 const MAX_PAGE: usize = 500;
+/// The browser numbers the answers of service workers from here up, far past
+/// every other request ID and below 2^53.
+pub(crate) const FIRST_WORKER_ANSWER: u64 = 0b11 << 51;
 /// What Chromium names a connection that negotiated no protocol, as plain HTTP
 /// does. The record keeps it; a row answers null, as it does for no protocol.
 const NO_ALPN: &str = "unknown";
@@ -210,6 +218,8 @@ struct Row {
     /// Shields refused the request (`blocked`) or answered it themselves
     /// (`replaced`); protocol/native-network-v3.md.
     shields: Option<String>,
+    /// Why Blink refused the request before it reached the network.
+    blocked: Option<String>,
     /// A `memory_cache_reuse` row (protocol/native-network-v3.md) and its
     /// static-data flag.
     memory_cache: bool,
@@ -227,6 +237,8 @@ struct Row {
     /// A renderer completion with from_service_worker: what the page received,
     /// as failed, status code and error (protocol/native-network-v3.md).
     worker_answer: Option<(bool, i64, i64)>,
+    /// `response` is what a service worker answered with.
+    worker_response: bool,
     /// A record of the row carries a BrowserContext: the browser proxy saw it.
     browser: bool,
     /// A service_worker_end_lost gap names the row.
@@ -247,8 +259,10 @@ struct Row {
     /// A navigation_initiator_link names the renderer stack that started it.
     navigation_script: bool,
     stack_frame: Option<(String, u32, u64, [u8; 16])>,
-    /// The thread a version 3 stack names: 1 document, 2-4 a worker; else 0.
+    /// The thread a stack names from version 3 on: 1 document, 2-4 a worker; else 0.
     stack_thread: u8,
+    /// Byte 96 of a version 4 stack with no script: what asked for the request.
+    stack_starter: u8,
     /// The newest `request_tab_link`: its set key, kind and tab count.
     tab_set: Option<String>,
     tab_link: (u8, u32),
@@ -261,6 +275,15 @@ struct Row {
     /// why a row without an owner has none (`request_tabs::unresolved_reason`).
     renderer_start: Option<(u8, bool)>,
     browser_start: Option<u8>,
+    /// A CORS preflight: the `request_started` of the request it was sent for.
+    preflight_of: Option<(String, u32, String)>,
+    /// Every `request_started` after the row's first, which a preflight can
+    /// name as well.
+    later_starts: Vec<Root>,
+    /// What the browser recorded of the request's end (`Lifecycle::bits`).
+    lifecycle: u8,
+    /// Its header blocks and cookie lists; None in a metadata session.
+    headers: Option<HeaderFacts>,
 }
 
 struct View {
@@ -539,6 +562,37 @@ impl RequestIndex {
         }))
     }
 
+    /// Who answered `request` in a service worker's place: the process and the
+    /// request ID its answer's records have, which are not the request's own.
+    /// None for the answer's own ID, and for a request nothing says that of.
+    pub fn service_worker_answer(
+        &mut self,
+        session: &str,
+        request: &str,
+    ) -> Result<Option<(u32, String)>> {
+        self.read()?;
+        let row: Option<i64> = self
+            .db()
+            .prepare_cached(
+                "SELECT m.ordinal FROM members m JOIN rows r ON r.ordinal = m.ordinal
+                WHERE m.request = ?1 AND m.session = ?2
+                ORDER BY r.loader = 1 DESC, m.ordinal LIMIT 1",
+            )
+            .sql()?
+            .query_row([request, session], |row| row.get(0))
+            .optional()
+            .sql()?;
+        let Some(row) = row else { return Ok(None) };
+        let members = sql::load(self.db(), row)?.members;
+        let answer = members.into_iter().find(|member| {
+            let number = member.request.parse::<u64>();
+            member.session == session
+                && member.request != request
+                && number.is_ok_and(|number| number > FIRST_WORKER_ANSWER)
+        });
+        Ok(answer.map(|member| (member.process, member.request)))
+    }
+
     /// Identifies how far the index has reached while it is behind the store,
     /// so a validator on a detail answer changes as its coverage can change.
     /// The record boundary the index has folded to and the store's length,
@@ -601,6 +655,27 @@ impl RequestIndex {
             "SELECT start, end FROM cookie_lists WHERE session = ?1 ORDER BY start",
             session,
         )
+    }
+
+    /// The requests of a session that the browser sent and whose cookie lists
+    /// are not all recorded.
+    pub fn requests_without_lists(&mut self, session: &str) -> Result<RequestsWithoutLists> {
+        self.read()?;
+        let db = self.db();
+        let count = |lists: Lists| {
+            db.prepare_cached(
+                "SELECT COUNT(*) FROM rows WHERE root_session = ?1 AND cookie_lists = ?2
+                     AND cookie_lists != 0",
+            )
+            .sql()?
+            .query_row(params![session, lists as u8], |row| row.get::<_, i64>(0))
+            .sql()
+            .map(|count| count as u64)
+        };
+        Ok(RequestsWithoutLists {
+            lost: count(Lists::Missing)?,
+            open: count(Lists::Open)?,
+        })
     }
 
     fn session_ranges(&mut self, query: &str, session: &str) -> Result<(Vec<RecordRange>, bool)> {

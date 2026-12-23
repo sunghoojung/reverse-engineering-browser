@@ -276,6 +276,17 @@ class NativeResponseBodyCapture {
   bool OnStreamRefused(std::uint64_t, NativeArtifactReceiveStatus) { return false; }
   void Flush() {}
 };
+// Nor any WebSocket.
+class NativeWebSocketCapture {
+ public:
+  static NativeWebSocketCapture& Get() {
+    static NativeWebSocketCapture value;
+    return value;
+  }
+  void OnTransferCompleted(std::uint64_t, bool) {}
+  bool OnStreamRefused(std::uint64_t, NativeArtifactReceiveStatus) { return false; }
+  void Flush() {}
+};
 // This pipeline carries no header blocks and no deferred request bodies; the
 // real network sink runs against the artifact sink in tools/check-native-artifact-capture.py.
 class NativeNetworkCaptureSink {

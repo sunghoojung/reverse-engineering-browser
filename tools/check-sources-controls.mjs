@@ -6,10 +6,11 @@
 // Requires: npm ci --prefix tools/ui-startup-deps --ignore-scripts --no-audit --no-fund
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {setTimeout, clearTimeout, setInterval, clearInterval} from 'node:timers';
 import {pathToFileURL} from 'node:url';
-import {runInContext} from 'node:vm';
+import {runInContext, runInThisContext} from 'node:vm';
 
 const sha256 = text => createHash('sha256').update(text).digest('hex');
 const artifact = (id, text, extra = {}) => ({protocol_version: 1, artifact_id: id, session_id: '7', navigation_id: '1', frame_id: '1', parent_artifact_id: '0',
@@ -55,7 +56,7 @@ async function withSources(artifacts, run) {
       target.dispatchEvent(event);
       return event;
     };
-    await run({window, value, $, key, until, focused: () => focused});
+    await run({window, context, value, $, key, until, focused: () => focused});
     assert.deepEqual(asyncErrors, []);
   } finally { release(); }
 }
@@ -197,6 +198,154 @@ async function checkMenuFocus() {
   });
 }
 
+// Coloring a page of 1,000 rows costs the DOM model about a second, and these cases read no colors.
+const plainRows = value => value("createSourceHighlighter = () => ({language: 'javascript', ready: () => false, advance() {}, done: () => true, rows: () => null})");
+
+// A layout of one statement per line, served in pages the check lets through.
+function pagedLayout(statements) {
+  const text = statements.join(''), at = [0];
+  for (const statement of statements) at.push(at.at(-1) + statement.length);
+  const stride = 1000, held = new Map(), anchors = [];
+  for (let line = 0; line < statements.length; line += stride) anchors.push(at[line]);
+  const answer = (source, start) => new Response(JSON.stringify({schema: 'source-format-v2', status: 'formatted', mapping: 'whitespace-only', language: 'javascript',
+    source: {artifact_id: source.artifact_id, sha256: source.sha256}, line_count: statements.length, anchors: {lines: stride, source_utf16: anchors},
+    window: {start_line: start, line_count: Math.min(stride, statements.length - start + 1)},
+    text: statements.slice(start - 1, start - 1 + stride).join('\n') + (start - 1 + stride < statements.length ? '\n' : '')}), {status: 200});
+  return {text, at, fetch: source => url => {
+    const start = Number(/start_line=(\d+)/.exec(String(url))?.[1]);
+    if (!String(url).startsWith('/api/source-format') || !start) return Promise.reject(new Error('Offline fixture'));
+    return new Promise(resolve => held.set(start, () => { held.delete(start); resolve(answer(source, start)); }));
+  }, asked: () => [...held.keys()], serve: start => held.get(start)()};
+}
+
+// { }, Show original and static cleanup keep the reader at the same code, also
+// when the page that holds it is still to be read. A move made meanwhile wins,
+// and Go to line drops a Find that waits for its page.
+async function checkReadingPlace() {
+  const statements = Array.from({length: 4500}, (_, line) => `call${line}();`), layout = pagedLayout(statements), source = artifact('13', layout.text);
+  await withSources([source], async ({window, value, $, key, until}) => {
+    window.fetch = layout.fetch(source); plainRows(value);
+    value("state.sourceFormatChoices.set(sourceIdentity(selectedSource()), false)");
+    const current = () => $('#source-code .current-line').querySelector('.source-text').textContent, line = () => value('state.sourceEditorView.window.line');
+    const settled = () => value("state.sourceEditorView.view.formatted?.paged && state.sourceEditorView.view.pageLoadingLine == null");
+    assert(value(`moveSourceWindow(0, ${layout.at[2100]}, {focus: false})`));
+    $('#source-pretty').click();
+    assert.equal(value('state.sourceEditorView.window.column'), layout.at[2100], 'The captured text stays at the place while the layout is made');
+    await until(() => layout.asked().includes(1), 'The first page is asked for'); layout.serve(1);
+    await until(() => layout.asked().includes(2001), 'Then the page that holds the place'); assert.match($('#source-position').textContent, /reading this part of the layout/);
+    layout.serve(2001); await until(settled);
+    assert.deepEqual([line(), current()], [2100, 'call2100();'], 'Pretty print goes to the line that holds the same code');
+    $('#source-pretty').click();
+    assert.deepEqual([line(), value('state.sourceEditorView.window.column')], [0, layout.at[2100]], 'Show original returns to it');
+    $('#source-pretty').click(); assert.deepEqual([line(), current()], [2100, 'call2100();'], 'A page read earlier shows at once');
+
+    // Find waits for page 2; Go to line on the page shown gives it up.
+    const find = $('#source-search'), go = to => { $('#source-window-line').value = String(to + 1); $('#source-window-column').value = '1'; $('#source-window').dispatchEvent(new window.Event('submit', {bubbles: true, cancelable: true})); };
+    find.value = 'call1500'; find.dispatchEvent(new window.Event('input', {bubbles: true}));
+    await until(() => layout.asked().includes(1001), 'Find asks for the page of its match'); assert.match($('#source-position').textContent, /1 of 1 match .* reading its part of the layout/);
+    go(2300); assert.deepEqual([line(), current()], [2300, 'call2300();']);
+    assert.doesNotMatch($('#source-position').textContent, /reading/);
+    layout.serve(1001); await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual([line(), current()], [2300, 'call2300();'], 'The page Find waited for does not move the editor when it arrives');
+    assert.match($('#source-position').textContent, /^Line 2301, Column 1 /);
+    key(find, 'Enter'); assert.deepEqual([line(), current()], [1500, 'call1500();'], 'Next goes to the match'); find.value = '';
+
+    // The same for a place: a line chosen while its page is read wins.
+    $('#source-pretty').click(); assert(value(`moveSourceWindow(0, ${layout.at[3200]}, {focus: false})`)); $('#source-pretty').click();
+    await until(() => layout.asked().includes(3001), 'The page of the place is asked for'); go(5);
+    layout.serve(3001); await new Promise(resolve => setTimeout(resolve, 20)); assert.deepEqual([line(), current()], [5, 'call5();']);
+    go(4200); await until(() => layout.asked().includes(4001), 'Go to line reads an unread page'); layout.serve(4001); await until(settled);
+    assert.deepEqual([line(), current()], [4200, 'call4200();'], 'and stays on the line once it is read');
+  });
+
+  // Cleanup and its report. Lines before the replaced span keep their place in
+  // either text, and Next change moves the code to that change.
+  const text = Array.from({length: 40}, (_, row) => `const v${row} = "\\x4${row % 10}";\n`).join(''), cleaned = artifact('14', text);
+  const payload = cleanup(cleaned, '"\\x45"', '"E"'), third = cleanup({...cleaned, content: payload.representation.text}, 'v30', 'renamed\n30').representation;
+  const middle = text.indexOf('"\\x45"'), late = text.indexOf('v30');
+  payload.representation = {...third, segments: [
+    {kind: 'verbatim', original_start: 0, original_end: middle, derived_start: 0, derived_end: middle},
+    {kind: 'replacement', original_start: middle, original_end: middle + 6, derived_start: middle, derived_end: middle + 3},
+    {kind: 'verbatim', original_start: middle + 6, original_end: late, derived_start: middle + 3, derived_end: late - 3},
+    {kind: 'replacement', original_start: late, original_end: late + 3, derived_start: late - 3, derived_end: late + 7},
+    {kind: 'verbatim', original_start: late + 3, original_end: text.length, derived_start: late + 7, derived_end: text.length + 4}]};
+  await withSources([cleaned], async ({window, value, $, until, focused}) => {
+    window.fetch = async url => { if (!/^\/api\/deobfuscation/.test(String(url))) throw new Error('Offline fixture'); return new Response(JSON.stringify(payload), {status: 200, headers: {'Content-Type': 'application/json'}}); };
+    value("state.sourceFormatChoices.set(sourceIdentity(selectedSource()), false)");
+    const current = () => $('#source-code .current-line').querySelector('.source-text').textContent, button = label => [...$('#deobfuscation-report').querySelectorAll('button')].find(node => node.textContent === label);
+    assert(value('moveSourceWindow(35, 6, {focus: false})')); $('#source-deob').click();
+    await until(() => $('#source-view-kind').textContent === 'Rewritten');
+    assert.deepEqual([value('state.sourceEditorView.window.line'), current()], [36, 'const v35 = "\\x45";'], 'The cleaned text shows the same code, one line further down');
+    button('Next change').focus(); button('Next change').click();
+    assert.deepEqual([current(), value('state.sourceEditorView.window.column')], ['const renamed', 6], 'Next change moves the code to it');
+    assert(focused() === button('Previous change'), 'and leaves the focus in the report');
+    button('Previous change').click(); assert.equal(current(), 'const v5 = "E";');
+    // In the captured text the report moves to the captured side of a change.
+    $('#source-deob').click(); assert.equal(current(), 'const v5 = "\\x45";'); button('Next change').click();
+    assert.deepEqual([current(), value('state.sourceEditorView.window.column')], ['const v30 = "\\x40";', 6]);
+  });
+}
+
+// The line numbers of a mapped view are one Tab stop; the arrows move in it.
+async function checkGutterStop() {
+  await withSources([artifact('13', Array.from({length: 60}, (_, line) => `f(${line});g(${line});`).join('\n'))], async ({window, value, $, key, until, focused}) => {
+    window.fetch = async () => { throw new Error('Offline fixture'); };
+    $('#source-pretty').click(); if (!value('state.sourceFormatted')) $('#source-pretty').click();
+    await until(() => /Show original/.test($('#source-pretty').textContent) && value('Boolean(state.sourceEditorView?.view.formatted)'));
+    const gutters = () => [...$('#source-code').querySelectorAll('.source-gutter:not([disabled])')], stops = () => gutters().filter(node => node.getAttribute('tabindex') === '0').map(node => node.textContent);
+    assert(gutters().length > 100); assert.deepEqual(stops(), ['1'], 'One line number is in the Tab order');
+    assert(value('moveSourceWindow(40, 0)')); assert.deepEqual(stops(), ['41'], "It is the current line's");
+    gutters()[40].focus();
+    for (const [name, line] of [['ArrowDown', '42'], ['ArrowUp', '41'], ['ArrowUp', '40'], ['PageDown', '60'], ['Home', '1'], ['ArrowUp', '1'], ['End', gutters().at(-1).textContent], ['PageUp', gutters().at(-21).textContent]]) {
+      assert.equal(key(focused(), name).defaultPrevented, true); assert.equal(focused().textContent, line, name); assert.deepEqual(stops(), [line]);
+    }
+    assert.equal(key(focused(), 'a').defaultPrevented, false);
+    // A line number focused by another view becomes the stop.
+    gutters()[3].dispatchEvent(new window.Event('focusin', {bubbles: true})); assert.deepEqual(stops(), ['4']);
+  });
+}
+
+// A function opened from Compare shows beside its graph in the hex pane, also
+// when the module's bytes arrive after the graph, and Graph keeps the focus.
+async function checkOpenedFunction() {
+  const file = name => readFileSync(new URL(`../apps/research-ui/${name}`, import.meta.url), 'utf8');
+  runInThisContext(file('graph_layout_client.js')); runInThisContext(file('block_graph_model.js'));
+  const layout = createRequire(import.meta.url)('../apps/research-ui/block_graph_layout.js'), rows = '540 i32.const 1\n542 end\n';
+  const graph = {count: 1, offsets: Float64Array.of(0x540), ends: Float64Array.of(0x543), firstRow: new Uint32Array(1), rowCount: Uint32Array.of(2), instructionCount: Uint32Array.of(2), flags: Uint32Array.of(2),
+    from: new Int32Array(0), to: new Int32Array(0), kind: new Uint8Array(0), labels: [], rows, roots: [0], title: 'func 1', status: 'decoded', instructions: 2, omissions: [], evidence: 'declared', functionIndex: 1, byteOffset: 0x540, comments: null};
+  const starts = layout.rowStarts(rows), bytes = new Uint8Array(4096), sha = createHash('sha256').update(bytes).digest('hex');
+  const module = artifact('30', '', {kind: 'wasm', url: 'https://fixture.invalid/a.wasm', mime_type: 'application/wasm', byte_size: bytes.length, sha256: sha});
+  delete module.content;
+  await withSources([artifact('13', 'const a = 1;\n'), module], async ({window, context, value, $, until, focused}) => {
+    const noop = new Proxy({}, {get: (_, name) => name === 'measureText' ? () => ({width: 8}) : () => noop, set: () => true});
+    window.HTMLCanvasElement.prototype.getContext = () => noop; window.Path2D ??= class { rect() {} moveTo() {} lineTo() {} arcTo() {} closePath() {} };
+    context.openedResult = {graph, starts, layout: {...layout.layoutGraph(graph, layout.nodeSizes(graph, starts, layout.METRICS), layout.METRICS), engine: {name: 'layered'}}};
+    value("readWasmFunctionIndex = async () => ({index: [0, 1], size: new Map([[0, 9], [1, 3]]), names: new Map(), status: 'decoded', omissions: []}); loadWasmFunctionGraph = async () => openedResult;");
+    plainRows(value);
+    let deliver; window.fetch = url => String(url).startsWith('/api/artifacts/30/content') ? new Promise(resolve => { deliver = () => resolve(new Response(bytes, {headers: {'X-Artifact-Total-Bytes': '4096', 'X-Artifact-Offset': '0', 'X-Artifact-Truncated': 'false'}})); }) : Promise.reject(new Error('Offline fixture'));
+    assert.equal(value("openWasmFunction('30', 1)"), true);
+    await until(() => /func 1/.test($('#source-graph-host').textContent) && deliver && value('state.sourceReveal'), 'The graph is drawn before the bytes are read');
+    const canvas = $('#source-graph-host .block-graph-canvas'); assert(focused() === canvas);
+    deliver(); await until(() => value('Boolean(state.sourceEditorView?.view.hex)') && !value('state.sourceReveal'));
+    assert.deepEqual([value('state.sourceEditorView.window.line'), $('#source-code .current-line').querySelector('.source-text').textContent.slice(0, 8)], [0x54, '00000540'], 'Hex shows the function');
+    assert(focused() === canvas, 'Graph keeps the focus');
+    // Choosing another function in Graph leaves the hex pane to the researcher.
+    assert(value('moveSourceWindow(3, 0, {focus: false})')); $('#source-graph-host [aria-label="Previous function"]').click(); await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(value('state.sourceEditorView.window.line'), 3);
+  });
+}
+
+// Facts stay with each open source: another tab and back shows them again.
+async function checkFactsKept() {
+  await withSources([artifact('13', 'const a = 1;\n'), artifact('14', 'const b = 2;\n')], async ({value, $}) => {
+    value("sourceFactsPanel.model.report = {counts: {bindings: 0, scopes: 0, operations: 0, regions: 0, frontiers: 0}, coverage: {status: 'complete', diagnostics: []}, cached: false}; sourceFactsPanel.model.page = {table: 'operations', offset: 0, total: 0, rows: [], bindings: [], view: sourceFactsPanel.model.view};");
+    const report = value('sourceFactsPanel.model.report');
+    value("selectArtifact('14')"); assert.equal(value('sourceFactsPanel.model.report'), null);
+    value("selectArtifact('13')"); assert.equal(value('sourceFactsPanel.model.report'), report);
+    value("selectArtifact('14'); closeSource(state.artifacts[0]); selectArtifact('13')"); assert.equal(value('sourceFactsPanel.model.report'), null, 'A closed tab starts again');
+  });
+}
+
 // Graph's Linear button says whether the linear pane is on screen, Find
 // answers for the view that returns, and a function opened from Compare moves
 // focus to the drawing, because the table that held it is closed.
@@ -229,7 +378,11 @@ export async function checkSourcesControls() {
   await checkQuickOpen();
   await checkMenuFocus();
   await checkGraph();
-  console.log("PASS Sources controls in the shipped scripts: Show original returns to the captured bytes, rewritten code is named and keeps its own size and digest, the map keeps the captured ones, an original range leaves the controls usable, Open file by keyboard and every way to close it, a match in view keeps the line numbers, focus back on More after its items, Graph's Linear state, Find and focus around it (offline DOM model; not rendered QA)");
+  await checkReadingPlace();
+  await checkGutterStop();
+  await checkOpenedFunction();
+  await checkFactsKept();
+  console.log("PASS Sources controls in the shipped scripts: Show original returns to the captured bytes, pretty print and cleanup keep the reader's place, Next change moves the code, Go to line drops a waiting Find, one Tab stop for the line numbers, a function opened from Compare in the hex pane, Facts kept per open source, rewritten code is named and keeps its own size and digest, the map keeps the captured ones, an original range leaves the controls usable, Open file by keyboard and every way to close it, a match in view keeps the line numbers, focus back on More after its items, Graph's Linear state, Find and focus around it (offline DOM model; not rendered QA)");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await checkSourcesControls();

@@ -1861,6 +1861,16 @@ large the body is. At most two exports run at once; a third is refused with 429.
 - A hop's URL is its `request_target` child, read whole from its verified
   artifact past 116 bytes. Without request content the session kept only the
   host, and `_reb.url_complete` is false.
+- `httpVersion` is the protocol the final response negotiated, in the form
+  HAR 1.2 shows and Firefox writes: `HTTP/1.1`, `HTTP/2` for `h2` or `HTTP/3`
+  for `h3`. Readers do not know the captured tokens: ZAP drops an `h2` entry and
+  mitmproxy reads it as HTTP/1.1. HAR 1.2 has no value for an unknown version. A
+  request to an `http:` URL, and a response that negotiated nothing, is
+  `HTTP/1.1`, as Chrome's export says too: Chromium speaks only HTTP/1.x there,
+  and the capture has no status line to tell HTTP/1.0 apart. It is empty, as
+  Chrome, Firefox and Safari write it, where nothing says which: on a redirect
+  or an unanswered request over `https:`. `_reb.protocol` holds only what was
+  captured, else null.
 - Headers come from the hop's header blocks (`get_request_headers`): the
   `network` block that was sent, else the browser's provisional block,
   named in `_reb.request_headers`. Credential values are written only with

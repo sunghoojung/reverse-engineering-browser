@@ -4,7 +4,7 @@
  * runner (block_graph.js). */
 
 /* Sources view mode for one captured WASM artifact. */
-function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, findQuery = null, onFind = null, onClosed = null}) {
+function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, findQuery = null, onFind = null, onClosed = null, onOpened = null}) {
   const runner = createBlockGraphRunner();
   const view = createBlockGraphView(host, {
     runner, onFind,
@@ -27,6 +27,8 @@ function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, fi
   let source = null, isOpen = false, functions = null, names = new Map(), functionIndex = null, generation = 0, abort = null, indexStatus = 'idle', screenVisible = true;
   /* A function another view asked for, drawn once the index lists it. */
   let requested = null;
+  /* The same function until it is drawn; its first bytes then show in the linear pane. */
+  let opened = null;
   const key = () => `${source?.artifact_id}:${source?.sha256}`;
   const cache = new Map(); let cacheBytes = 0;
   const layoutBytes = layout => (layout ? layout.x.byteLength * 4 + layout.points.byteLength + layout.pointStart.byteLength + layout.box.byteLength : 0);
@@ -42,7 +44,7 @@ function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, fi
     cache.set(cacheKey, {result, bytes}); cacheBytes += bytes;
     while (cacheBytes > BLOCK_GRAPH_CACHE_BYTES) { const first = cache.keys().next().value; cacheBytes -= cache.get(first).bytes; cache.delete(first); }
   };
-  const release = () => { cache.clear(); cacheBytes = 0; functions = null; names = new Map(); functionIndex = null; abort?.abort(); abort = null; runner.cancel(); generation += 1; };
+  const release = () => { cache.clear(); cacheBytes = 0; functions = null; names = new Map(); functionIndex = null; opened = null; abort?.abort(); abort = null; runner.cancel(); generation += 1; };
   const isWasmSource = candidate => candidate?.kind === 'wasm' && candidate?.source_type === 'artifact';
   function displayName(index) { const name = names.get(index); return name ? `${name} (func ${index})` : `func ${index}`; }
   // Researcher names (wasm_function_names.js), keyed by module SHA-256 and
@@ -251,6 +253,7 @@ function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, fi
     if (!source || !isOpen) return;
     if (index === null) { loadIndex(); return; }
     if (retry && indexStatus !== 'ready') { loadIndex(); return; }
+    if (opened !== index) opened = null;
     functionIndex = index; drawn = null; renderTools(); showAnalystName();
     // A cached function also replaces a read still in flight.
     const current = claim(), cacheKey = `${key()}:${index}`;
@@ -271,6 +274,9 @@ function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, fi
   function applyResult(result) {
     drawn = result.graph; remarks()?.watch(source.sha256);
     view.setResult(result); renderTools(); showAnalystName();
+    if (opened !== functionIndex) return;
+    opened = null;
+    if (Number.isSafeInteger(result.graph.byteOffset)) onOpened?.(source, result.graph.byteOffset);
   }
   function open() {
     isOpen = true; host.hidden = false; editor.setAttribute('data-graph', 'true'); button.setAttribute('aria-pressed', 'true');
@@ -299,8 +305,8 @@ function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, fi
     /** Opens the graph on one function of the selected module. */
     openFunction(index) {
       if (!isWasmSource(source) || !Number.isSafeInteger(index)) return false;
-      if (isOpen && functions) { loadFunction(index); return true; }
-      requested = index;
+      if (isOpen && functions) { opened = index; loadFunction(index); return true; }
+      requested = opened = index;
       if (!isOpen) open();
       return true;
     },

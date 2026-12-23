@@ -298,36 +298,39 @@ export async function checkSourceTreeModel(root) {
     t.state.artifactCatalogLimit=100000;t.api.renderSourceTree();
     assert.match(t.tree.children[0].textContent,/More than 100,000 sources/);assert(rows(t).every(row=>row.getAttribute('aria-selected')!=='true'));
   }
-  // Hostile, long, deep and over-limit catalogs.
+  // Hostile, long and deep catalogs: a row is shortened, never left out.
   {
-    const t=fixture();const hostile='<img onerror=alert(1)> & "quoted"';
-    t.state.artifacts=[artifact(1,hostile),artifact(2,'https://a.invalid/'+Array.from({length:100},(_,i)=>`d${i}`).join('/')+'/leaf.js'),artifact(3,'x'.repeat(4097)),
+    const t=fixture();const hostile='<img onerror=alert(1)> & "quoted"',long=`https://a.invalid/long/entry.js?token=${'x'.repeat(9000)}`;
+    t.state.artifacts=[artifact(1,hostile),artifact(2,'https://a.invalid/'+Array.from({length:100},(_,i)=>`d${i}`).join('/')+'/leaf.js'),artifact(3,long),
       artifact(4,`https://a.invalid/${'long-'.repeat(200)}.js`)];
     t.api.renderSourceTree();const nav=t.nav();
-    assert(nav.list.some(value=>value.label.includes(hostile)));assert.equal(nav.model.limits.omitted,1);assert.equal(nav.model.limits.deep,1);
+    assert(nav.list.some(value=>value.label.includes(hostile)));assert.equal(nav.model.files.size,4);assert.equal(nav.model.limits.deep,1);
     assert(Math.max(...nav.list.map(value=>value.depth))<=20);assert.match(t.tree.children[0].textContent,/1 path is shortened/);
-    // A source the tree leaves out is named and opens from the notice.
-    assert.match(t.tree.children[0].textContent,/^1 source with a URL over 4,096 characters is not listed: artifact 3\. Open file and Search still reach it\./);
-    const [unlisted]=t.tree.children[0].children;assert.equal(unlisted.localName,'button');
-    unlisted.dispatch('click');same(t.calls.at(-1),['artifact','3']);
-    t.api.renderSourceTree();assert.equal(t.tree.children[0].children[0],unlisted,'An unchanged notice keeps its buttons, and so their focus');
+    // A long URL has its row in its folder. The tooltip is cut and says how
+    // long the URL is; the record, its filter text and what opens keep all of it.
+    const row=entry(t,file(t,3).key).row;assert.equal(file(t,3).label,'entry.js');assert.equal(nav.model.nodes.get(file(t,3).parent).label,'long');
+    assert(row.title.startsWith('https://a.invalid/long/entry.js?token=xxx'));assert(row.title.length<4200);assert.match(row.title,/x… \(9,038 characters\) · artifact 3$/);
+    assert.equal(file(t,3).source.url,long);row.dispatch('click');same(t.calls.at(-1),['artifact','3']);
+    assert.doesNotMatch(t.tree.children[0].textContent,/not listed/);
     for(const value of nav.rows.values()){assert.equal(value.row.children.length,4);assert.equal(value.raw.children.length,0,'Labels never create markup');}
     assert(entry(t,file(t,4).key).raw.textContent.length<=t.api.SOURCE_TREE_LIMITS.label);
-    // 20,000 sources each under 16 unique folders, the worst layout, are all listed; more than that can reach the bound, which is shown.
+    // 20,000 sources each under 16 unique folders, the worst layout, keep every folder; past the bound a file is listed without its folders, which is said.
     const deep=count=>Array.from({length:count},(_,i)=>artifact(i,`https://a${i}.invalid/${Array.from({length:16},(_,j)=>`p${j}`).join('/')}/leaf.js`));
     t.state.artifacts=deep(20000);t.api.renderSourceTree();
-    assert.equal(nav.model.limits.omitted,0,'20,000 sources in the deepest layout lose no row');assert.equal(nav.model.files.size,20000);
+    assert.equal(nav.model.limits.flat,0,'20,000 sources in the deepest layout keep their folders');assert.equal(nav.model.files.size,20000);
     t.state.artifacts=deep(23000);t.api.renderSourceTree();
-    assert(nav.model.limits.omitted>0);assert.match(t.tree.children[0].textContent,/node limit/);
-    t.state.artifacts=[artifact(1),...[21,22,23,24,25].map(id=>artifact(id,'x'.repeat(4097)))];t.api.renderSourceTree();
-    assert.match(t.tree.children[0].textContent,/^5 sources with a URL over 4,096 characters are not listed: artifact 21, artifact 22, artifact 23 and 2 more\. Open file and Search still reach them\.$/);
+    assert.equal(nav.model.files.size,23000,'Every source keeps a row past the bound');assert(nav.model.limits.flat>0);
+    assert.match(t.tree.children[0].textContent,/^778 files are listed without folders, because the tree already holds 400,000 entries\.$/);
+    assert.equal(nav.model.nodes.get(nav.model.files.get(nav.model.byArtifact.get('22999')[0].key).parent).kind,'origin');
+    // A record without a URL is anonymous, not left out.
+    t.state.artifacts=[artifact(1),artifact(2,undefined,{url:undefined})];t.api.renderSourceTree();assert.equal(nav.model.files.size,2);assert(nav.list.some(value=>value.label==='(anonymous)'));
     t.state.artifacts=[artifact(1),artifact(1)];t.api.renderSourceTree();assert.equal(nav.model.limits.ambiguous,1);assert.match(t.tree.children[0].textContent,/1 duplicate source identity is not shown twice; ambiguous/);
     assert(rows(t).every(row=>row.getAttribute('aria-selected')!=='true'),'An ambiguous identity cannot claim a selected document');
     t.state.artifacts=[artifact(1),{...artifact(1),session_id:'99'}];t.api.renderSourceTree();
     assert.equal(nav.list.filter(value=>value.kind==='file').length,2,'Reused IDs in distinct sessions stay separate');
     assert(rows(t).every(row=>row.getAttribute('aria-selected')!=='true'));
-    t.state.artifacts=[artifact(1),{...artifact(1,'x'.repeat(4097)),session_id:'99'}];t.api.renderSourceTree();
-    assert.equal(nav.model.limits.omitted,1);assert(rows(t).every(row=>row.getAttribute('aria-selected')!=='true'),'An omitted raw-catalog collision must not create a false selection');
+    t.state.artifacts=[artifact(1),{...artifact(1,'x'.repeat(9000)),session_id:'99'}];t.api.renderSourceTree();
+    assert.equal(nav.model.files.size,2);assert(rows(t).every(row=>row.getAttribute('aria-selected')!=='true'),'A long URL that shares the ID must not create a false selection');
   }
   {
     const t=fixture([artifact(1,'https://a.invalid/a//nested/first.js'),artifact(2,'https://a.invalid/a/nested/second.js'),artifact(3,'https://a.invalid//a/nested/third.js')]);

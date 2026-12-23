@@ -487,7 +487,7 @@ index 813e5d4..77f0b08 100644
    parser_paused_ = false;
  
 diff --git a/third_party/blink/renderer/modules/eventsource/event_source.cc b/third_party/blink/renderer/modules/eventsource/event_source.cc
-index fe222ed..3b9782a 100644
+index fe222ed..f070e63 100644
 --- a/third_party/blink/renderer/modules/eventsource/event_source.cc
 +++ b/third_party/blink/renderer/modules/eventsource/event_source.cc
 @@ -37,6 +37,7 @@
@@ -498,7 +498,7 @@ index fe222ed..3b9782a 100644
  #include "third_party/blink/public/common/features.h"
  #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom-blink.h"
  #include "third_party/blink/public/platform/task_type.h"
-@@ -139,6 +140,7 @@ void EventSource::ScheduleInitialConnect() {
+@@ -139,10 +140,13 @@ void EventSource::ScheduleInitialConnect() {
    DCHECK_EQ(kConnecting, state_);
    DCHECK(!loader_);
  
@@ -506,14 +506,12 @@ index fe222ed..3b9782a 100644
    connect_timer_.StartOneShot(base::TimeDelta(), FROM_HERE);
  }
  
-@@ -195,6 +197,7 @@ void EventSource::ScheduleReconnect() {
- }
- 
- void EventSource::ConnectTimerFired(TimerBase*) {
+ void EventSource::Connect() {
++  // REB: here, because Brave replaces ConnectTimerFired and calls only this.
 +  const reb::NativeLaterRequestScope reb_scope(reb_asked_);
-   Connect();
- }
- 
+   DCHECK_EQ(kConnecting, state_);
+   DCHECK(!loader_);
+   DCHECK(GetExecutionContext());
 diff --git a/third_party/blink/renderer/modules/eventsource/event_source.h b/third_party/blink/renderer/modules/eventsource/event_source.h
 index 7cc2c1f..fc2a75b 100644
 --- a/third_party/blink/renderer/modules/eventsource/event_source.h
@@ -773,7 +771,7 @@ index f6538bb..a369008 100644
  
    using PendingRequestMap = HeapHashMap<ClientId, Member<ClientInfo>>;
 diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_loader.cc b/third_party/blink/renderer/platform/loader/fetch/resource_loader.cc
-index e66b39c..8adf160 100644
+index e66b39c..099b99d 100644
 --- a/third_party/blink/renderer/platform/loader/fetch/resource_loader.cc
 +++ b/third_party/blink/renderer/platform/loader/fetch/resource_loader.cc
 @@ -46,6 +46,7 @@
@@ -784,7 +782,22 @@ index e66b39c..8adf160 100644
  #include "mojo/public/cpp/bindings/pending_remote.h"
  #include "net/base/load_flags.h"
  #include "services/metrics/public/cpp/metrics_utils.h"
-@@ -387,6 +388,14 @@ void ResourceLoader::DidStartLoadingResponseBodyInternal(
+@@ -125,8 +126,12 @@ reb::NativeRendererRequest RecordNativeDataUrlStart(
+   if (!reb::NativeProbeSink::Get().IsCaptureArmed()) [[likely]] {
+     return {};
+   }
+-  return reb::NativeProbeSink::Get().RecordRequestInitiated(
+-      GenerateRequestId(), request.HttpMethod().Utf8(), url::kDataScheme, "");
++  const int request_id = GenerateRequestId();
++  reb::NativeRendererRequest start =
++      reb::NativeProbeSink::Get().RecordRequestInitiated(
++          request_id, request.HttpMethod().Utf8(), url::kDataScheme, "");
++  reb::NativeRequestStackWalk::Record(request_id, start.initiated_sequence);
++  return start;
+ }
+ 
+ void FinishNativeDataUrl(reb::NativeRendererRequest& request,
+@@ -387,6 +392,14 @@ void ResourceLoader::DidStartLoadingResponseBodyInternal(
  void ResourceLoader::Run() {
    // TODO(crbug.com/1169032): Manage cookies' capability control here for the
    // Prerender2.

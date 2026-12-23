@@ -83,6 +83,8 @@ class Launched:
     launcher: int | None
     # A page process the area killed.
     killed: int | None = None
+    # The page process that still ran the area's page when the session ended.
+    page: int | None = None
 
     @property
     def api(self) -> Api:

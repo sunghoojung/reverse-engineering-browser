@@ -1902,7 +1902,7 @@ new file mode 100644
 index 0000000..b5307f2
 --- /dev/null
 +++ b/test/cctest/test-reb-inspector-pages.cc
-@@ -0,0 +1,849 @@
+@@ -0,0 +1,853 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1917,6 +1917,7 @@ index 0000000..b5307f2
 +#include <limits>
 +#include <set>
 +#include <string>
++#include <string_view>
 +#include <vector>
 +
 +#include "include/v8-function.h"
@@ -2367,7 +2368,10 @@ index 0000000..b5307f2
 +      fastest = std::min(fastest, timer.Elapsed().InMillisecondsF());
 +    }
 +    printf("REB_TEXT_COST ms=%.1f %s\n", fastest, expression);
-+    cost += fastest;
++    // A build that checks itself copies the name of each property whole in
++    // DebugPropertyIterator::attributes(); a release build does not.
++    const bool long_name = std::string_view(expression).starts_with("({[");
++    if (!DEBUG_BOOL || !long_name) cost += fastest;
 +  }
 +  // Copied whole these take well over a second, and cut less than one
 +  // millisecond.

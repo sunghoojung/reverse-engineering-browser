@@ -362,7 +362,8 @@ At a clean quit (`NativeProbeSocketClient::FlushAtQuit`, patch
 `0025-flush-native-capture-at-quit.patch`, last statement of
 `ChromeBrowserMainParts::PreShutdown`) or at a SIGTERM, which is how a live
 session is stopped by hand (patch
-`0028-flush-native-capture-at-session-end.patch`):
+`0031-end-the-capture-before-the-page-processes.patch`, before Chromium ends any
+page process):
 
 1. every page process of the session is asked for
    [the last counts](#the-last-counts), and the main thread waits, polling and

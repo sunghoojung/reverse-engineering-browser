@@ -2309,8 +2309,12 @@ memory as a small one. Pass `direction`, `offset`, `limit` and the first
 response's `snapshot` to page within one list. The first page of a selection
 reads the whole store for its totals. Until another selection is read, its later
 pages start near their first row and stop at their last, in one read for both
-directions. Without `snapshot`, a page of a store that grew counts it again, so
-its totals include the new links. A store scan that exceeds its
+directions. Without `snapshot`, a page is counted again when the store grew, or
+when something else the list was made from changed: the artifact manifest for
+`api` and `artifact`, the loaded VM analysis for `vm_handler`. So a selection
+that was `unavailable` is found by the next call once its artifact or its
+analysis is there. With `snapshot`, a list keeps to what it was on its first
+page. A store scan that exceeds its
 30-second deadline sets `coverage.status` to `partial` with `scan-deadline`, and
 counts cover only what was read; a later page the deadline cut short says the
 same and can lack rows its totals count. A malformed record is counted and

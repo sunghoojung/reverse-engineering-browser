@@ -52,6 +52,7 @@ mod wasm_inspection;
 mod wasm_names;
 mod wasm_runs;
 mod workspace_lease;
+mod xrefs;
 
 // The JavaScript worker re-runs this harness with `--ignored --exact
 // __reb_javascript_worker`, so the entry stays at the crate root, where its

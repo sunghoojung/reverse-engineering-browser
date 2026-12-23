@@ -917,6 +917,7 @@ impl App {
                 .await?;
             }
             let (gaps, sites) = (self.gaps.clone(), self.observation_sites.clone());
+            let xrefs = self.xrefs.clone();
             let indexes = self.indexes.clone();
             self.requests
                 .run(move |index| {
@@ -941,6 +942,7 @@ impl App {
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .discard()?;
                     gaps.reset();
+                    xrefs.clear();
                     // Kept observation sites belong to the evidence being cleared.
                     sites
                         .lock()

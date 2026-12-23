@@ -737,11 +737,17 @@ impl Job {
 
     /// Whether one site of the short replay is a machine.
     fn look<'a>(&self, folder: &Path, nth: usize, site: &'a Site, most: u64) -> Step<Look<'a>> {
-        let mut told = json!({"site": nth, "dispatcher": site.told, "verdict": "none", "sure": null, "steps": 0, "note": "The replay did not come to it."});
+        let mut told = json!({"site": nth, "dispatcher": site.told, "verdict": "none", "sure": null, "steps": 0, "note": null});
         let file = open_file(&folder.join(STATES))
             .map_err(|why| format!("The replay kept no states: {why}"))?;
         let machine = machine::read(file, nth as u64).map_err(|error| error.to_string())?;
-        let Some(machine) = machine.filter(|machine| machine.steps() > 1) else {
+        let steps = machine.as_ref().map_or(0, |machine| machine.steps());
+        let Some(machine) = machine.filter(|_| steps > 1) else {
+            told["steps"] = json!(steps);
+            told["note"] = json!(match not_reached(folder, nth) {
+                Some(why) => format!("{why}."),
+                None => "It chose a handler once only, which shows nothing.".into(),
+            });
             return Ok(Look {
                 site,
                 round: 0,
@@ -752,7 +758,6 @@ impl Job {
                 told,
             });
         };
-        let steps = machine.steps();
         let open = Open::new(machine, Chosen::default());
         let (verdict, note) = open.model.verdict();
         told["steps"] = json!(steps);
@@ -841,7 +846,7 @@ fn not_reached(folder: &Path, site: usize) -> Option<String> {
     let why = told["problem"].as_str().filter(|why| !why.is_empty());
     Some(why.map_or_else(
         || "The replay did not come to this place".into(),
-        |why| format!("The replay did not come to this place: {why}"),
+        |why| format!("No state could be kept at this place: {why}"),
     ))
 }
 

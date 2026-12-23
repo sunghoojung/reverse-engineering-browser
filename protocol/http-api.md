@@ -2489,8 +2489,8 @@ step `steps_unread` and `first_unread`, from where the next question goes on.
 
 A job ends with one `outcome`. `followed` has a VM and every step of it (or as many as
 `most_steps` asked for). `no_machine` and `no_dispatcher` found none; `error` then names
-the threads that could not be searched. `not_reached` means that the replay never came to
-the `dispatcher` that was named. `failed` and `stopped` keep the short look when it had
+the threads that could not be searched. `not_reached` means that no state could be kept at
+the `dispatcher` that was named, mostly as the replay never came to it. `failed` and `stopped` keep the short look when it had
 found a VM, so `replay` and `site` can be there as well; `most_steps` of that site says
 that these are its first steps only.
 

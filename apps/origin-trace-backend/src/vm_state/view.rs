@@ -278,6 +278,7 @@ impl Open {
         let mut parts = Vec::new();
         match (&told.left, &told.right) {
             (Some(left), Some(right)) => {
+                let left = self.apart(left, right, told, step);
                 let maybe = if told.sure { "" } else { "maybe " };
                 let or = told.other.iter().map(|other| format!(", or {other}"));
                 parts.push(format!("{maybe}{left} = {right}{}", or.collect::<String>()));
@@ -299,6 +300,18 @@ impl Open {
                 .or_else(|| way_words(told, next)),
         );
         (!parts.is_empty()).then(|| parts.join(", "))
+    }
+
+    /// What was written, by its own place when it is called like what was read: an
+    /// instruction that pushes the top again, or one that takes it off into the slot
+    /// below, would be `top = top`.
+    fn apart(&self, left: &str, right: &str, told: &Told, step: u32) -> String {
+        match told.writes {
+            Some(cell) if left == right && !told.reads.contains(&cell) => {
+                self.model.name(&self.machine, cell, step + 1)
+            }
+            _ => left.into(),
+        }
     }
 
     fn call_words(&self, told: &Told, step: u32) -> Option<String> {

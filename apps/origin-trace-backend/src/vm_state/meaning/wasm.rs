@@ -18,6 +18,7 @@ use crate::vm_state::{
     finder::{Sure, What, code::Cut, window::Map},
     finder_wasm::{Field, Named, Number, Region, WasmFound, WasmReading},
     machine::{Cell, Event, Key, Machine, Part},
+    model,
     spread::{some_of, spread},
 };
 use hidden::Hidden;
@@ -515,7 +516,7 @@ impl Reader<'_> {
             0 | 4 => (raw.0 as i64).to_string(),
             _ if kind == 0 => low.to_string(),
             _ if is_tagged(raw) => format!("{low} (kind {kind})"),
-            _ if number == 0.0 || number.is_normal() => number.to_string(),
+            _ if number == 0.0 || number.is_normal() => model::number_words(number),
             _ => format!("0x{:x}", raw.0),
         }
     }

@@ -1393,8 +1393,8 @@ get_vm_states {"wait_ms": 60000}
 Ask again while `job.running` is true. `job.outcome` `followed` means there are
 states, in `job.replay` and `job.site`. `no_machine` and `no_dispatcher` are answers
 too: `job.looked_at` has the reason for each place, and `vm_state_action` with
-`dispatcher` follows any of them all the same (`not_reached` when the replay never came
-to it). `job.error` beside `no_machine` names the threads that could not be searched, so
+`dispatcher` follows any of them all the same (`not_reached` when no state could be
+kept there, and `job.error` says why). `job.error` beside `no_machine` names the threads that could not be searched, so
 do not report "no VM" for these. After `failed` and `stopped`, a `job.replay` holds the
 first steps of a VM that was found: `most_steps` of the site says how many.
 `tools.missing` says when this computer has no replay program.

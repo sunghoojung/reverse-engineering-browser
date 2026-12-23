@@ -35088,7 +35088,7 @@
                 "type": "null"
               }
             ],
-            "description": "not_reached: the replay did not come to the dispatcher that was named. failed and stopped can have a replay all the same: a VM was found, and the first steps of it are there."
+            "description": "not_reached: no state could be kept at the dispatcher that was named, mostly as the replay did not come to it. failed and stopped can have a replay all the same: a VM was found, and the first steps of it are there."
           },
           "error": {
             "anyOf": [

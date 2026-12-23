@@ -137,7 +137,11 @@ pub fn stack_machine(rounds: i64) -> (File, u32, i64) {
         6, 8,                          // go to 8
         2, 0, 9,
     ];
+    stack_program(&code)
+}
 
+/// The same machine with another program. It ends at 9, and 10 pushes the top again.
+pub fn stack_program(code: &[i64]) -> (File, u32, i64) {
     let mut file = File::new();
     file.site(0, false);
     for (at, name) in (0..).zip(["code", "pc", "stack", "vars", "ticks"]) {
@@ -149,7 +153,7 @@ pub fn stack_machine(rounds: i64) -> (File, u32, i64) {
     loop {
         file.step(0, None);
         if steps == 0 {
-            file.list(0).items(0, code.len(), 0, &code);
+            file.list(0).items(0, code.len(), 0, code);
             file.list(2).items(2, 0, 0, &[]);
             file.list(3).items(3, 2, 0, &vars);
         } else {
@@ -198,6 +202,7 @@ pub fn stack_machine(rounds: i64) -> (File, u32, i64) {
                 let (a, b) = two(&mut stack);
                 stack.push(i64::from(a as i32 ^ b as i32));
             }
+            10 => stack.push(*stack.last().unwrap()),
             6 => pc = operand as usize,
             7 => {
                 wrote_stack = stack.len() - 1;

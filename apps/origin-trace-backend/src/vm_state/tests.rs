@@ -108,6 +108,43 @@ fn a_stack_machine_is_read_as_the_program_it_runs() {
 }
 
 #[test]
+fn a_value_that_moves_within_the_stack_is_told_by_its_places() {
+    #[rustfmt::skip]
+    let code = [
+        0, 7, 1, 0,               // vars[0] = 7
+        0, 0, 1, 1,               // vars[1] = 0
+        2, 1, 0, 60, 5, 7, 33,    // go to 33 if not vars[1] < 60
+        2, 0, 10, 4, 2, 1, 8, 1, 0, // vars[0] = vars[0] * vars[0] ^ vars[1]
+        2, 1, 0, 1, 3, 1, 1,      // vars[1] = vars[1] + 1
+        6, 8, 2, 0, 9,
+    ];
+    let open = open(&guests::stack_program(&code).0);
+    let program = open.program(0, Some(17), 2).unwrap();
+    assert_eq!(
+        does(&program["rows"]),
+        ["10: stack[1] = top", "4: top = Math.imul(next, top)"]
+    );
+}
+
+#[test]
+fn numbers_are_written_as_a_page_writes_them() {
+    let numbers = [1e21, -1.5e300, 1e20, 0.000001, 1e-7, 2.9355e-308, 0.5, -0.0];
+    assert_eq!(
+        numbers.map(model::number_words),
+        [
+            "1e+21",
+            "-1.5e+300",
+            "100000000000000000000",
+            "0.000001",
+            "1e-7",
+            "2.9355e-308",
+            "0.5",
+            "-0"
+        ]
+    );
+}
+
+#[test]
 fn a_program_is_paged_by_its_places() {
     let open = open(&guests::stack_machine(40).0);
     let first = open.program(0, None, 8).unwrap();

@@ -312,7 +312,7 @@ for (const [end, said] of [
   [{outcome: 'failed', error: 'The disk is full'}, /^The new search failed\. The disk is full\. What is shown is from before\./],
   [{outcome: 'stopped'}, /^The new search was stopped\. What is shown is from before\./],
   [{outcome: 'no_dispatcher'}, /found no code that chooses.*from before/],
-  [{outcome: 'not_reached', error: 'The replay did not come to this place: the script never ran'}, /^The place that was chosen could not be followed\..*the script never ran\. What is shown is from before/],
+  [{outcome: 'not_reached', error: 'No state could be kept at this place: the script never ran'}, /^The place that was chosen could not be followed\..*the script never ran\. What is shown is from before/],
   [{outcome: 'no_machine', replay: 3, looked_at: [{site: 0, dispatcher: DISPATCHER, note: 'A tokenizer'}], threads: [{stream: 1, outcome: 'no_machine', error: null}, {stream: 5, outcome: 'failed', error: 'It is damaged'}]}, /^The new search found no VM\..*Thread 5 could not be searched, so a VM can still be in it: It is damaged/],
 ]) {
   const page = screen({replays: [{replay: REPLAY, states_bytes: 9, sites: [SITE, OTHER]}]});
@@ -346,7 +346,7 @@ for (const [end, said] of [
   const page = screen({replays: [{replay: REPLAY, states_bytes: 9, sites: [none]}], job: job({running: false, outcome: 'no_machine', replay: 2, looked_at: [looked]})});
   page.view.setVisible(true); await until('the list', () => page.words('.vs-looked li').length === 1);
   page.click('Follow it anyway'); await until('its job', () => button(page, 'Stop'));
-  server.job = job({running: false, outcome: 'not_reached', error: 'The replay did not come to this place: the script never ran'});
+  server.job = job({running: false, outcome: 'not_reached', error: 'No state could be kept at this place: the script never ran'});
   await until('that it was not reached', () => page.words('.vs-blank h2')[0] === 'This place could not be followed');
   assert.match(page.words('.vs-problem')[0], /the script never ran/); assert.match(page.words('.vs-looked li')[0], /A tokenizer/);
 }

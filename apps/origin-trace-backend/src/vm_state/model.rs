@@ -540,6 +540,7 @@ pub fn words(machine: &Machine, value: Value) -> String {
     }
 }
 
+/// A number as JavaScript writes it.
 pub fn number_words(number: f64) -> String {
     if number.is_nan() {
         "NaN".into()
@@ -549,8 +550,13 @@ pub fn number_words(number: f64) -> String {
         } else {
             "-Infinity".into()
         }
-    } else if number != 0.0 && !(1e-7..1e21).contains(&number.abs()) {
-        format!("{number:e}")
+    } else if number != 0.0 && !(1e-6..1e21).contains(&number.abs()) {
+        let text = format!("{number:e}");
+        if number.abs() < 1.0 {
+            text
+        } else {
+            text.replace('e', "e+")
+        }
     } else {
         number.to_string()
     }

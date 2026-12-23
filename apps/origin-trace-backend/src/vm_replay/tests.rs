@@ -305,6 +305,10 @@ fn less_likely_places_are_looked_at_when_the_likely_ones_are_no_machine() {
         (looked[6]["site"].clone(), looked[6]["verdict"].clone()),
         (json!(0), json!("vm"))
     );
+    assert_eq!(
+        looked[7]["note"],
+        "No state could be kept at this place: this site was not reached."
+    );
 }
 
 #[test]
@@ -446,7 +450,7 @@ fn a_named_place_that_the_replay_did_not_come_to_is_not_followed() {
         }),
         ..anything()
     });
-    let why = "The replay did not come to this place: this site was not reached";
+    let why = "No state could be kept at this place: this site was not reached";
     assert_eq!(
         [&state["outcome"], &state["error"], &state["replay"]],
         [&json!("not_reached"), &json!(why), &Value::Null],

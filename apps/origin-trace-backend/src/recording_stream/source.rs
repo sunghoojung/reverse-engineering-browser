@@ -7,6 +7,7 @@
 //! sizes. A stream still being written is read the same way: its last chunk
 //! is measured again whenever a reader reaches the end of what it knew.
 use super::error::{Reason, Result, StreamError};
+use crate::count_text::plural;
 use crate::file_stamp::Stamp;
 use crate::session_completeness::recording::{REPORT_FILE, was_recorded};
 use serde_json::Value;
@@ -282,7 +283,10 @@ pub fn parse_chunk(path: &Path, number: u64) -> std::io::Result<ChunkMeta> {
         damage: None,
     };
     if file_bytes < CHUNK_HEADER_BYTES {
-        meta.damage = Some(format!("{file_bytes} bytes hold no chunk header"));
+        meta.damage = Some(format!(
+            "{} no chunk header",
+            plural(file_bytes, "byte holds", "bytes hold")
+        ));
         return Ok(meta);
     }
     let mut header = [0u8; CHUNK_HEADER_BYTES as usize];
@@ -319,8 +323,8 @@ pub fn parse_chunk(path: &Path, number: u64) -> std::io::Result<ChunkMeta> {
     };
     if meta.header_words > on_disk {
         meta.damage = Some(format!(
-            "the header says {} words and the file holds {on_disk}",
-            meta.header_words
+            "the header says {} and the file holds {on_disk}",
+            plural(meta.header_words, "word", "words")
         ));
     }
     Ok(meta)

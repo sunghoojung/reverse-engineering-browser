@@ -58,6 +58,12 @@ pub(crate) fn annotate_wasm_observations(events: &mut [Value]) {
     }
 }
 
+/// The compact identity or the count an overflow record holds, or none when the
+/// event is no such record or not a valid one.
+pub(crate) fn overflow(event: &Value) -> Option<Value> {
+    native_wasm::query_overflow(event)
+}
+
 const PRODUCER_VERSION: &str = "2.25.0";
 const MAX_SAMPLES: usize = 4096;
 

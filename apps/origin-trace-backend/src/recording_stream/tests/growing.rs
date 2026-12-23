@@ -213,12 +213,17 @@ fn a_growing_stream_built_in_slices_never_names_a_wrong_handler() {
                 }
                 before = Some(report.indexed);
             }
-            // Refused before the function is defined, and while the place still chooses between other handlers.
+            // Refused while the place still chooses between other handlers, and
+            // nothing to say of it before the function is defined.
             let from = From::Page(start);
             let Ok(page) = reader.dispatch_sequence(key_of(best), best.offset, from, 1000, LONG)
             else {
                 continue;
             };
+            if page.form.is_none() {
+                assert!(page.choices.is_empty() && !page.exhausted);
+                continue;
+            }
             let now: Vec<_> = page.choices.iter().map(choice).collect();
             assert_eq!(now, all[..now.len()], "{name}, {cut} words");
             let ran = runs(&reader, best);

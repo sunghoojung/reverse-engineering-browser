@@ -57,22 +57,112 @@ fn module_backlog_gaps_name_the_artifact_credit() {
 }
 
 #[test]
-fn unshared_service_worker_decisions_have_their_own_meaning() {
+fn a_sample_policy_exclusion_is_a_note_apart_from_the_losses() {
+    let summary = summary_of(
+        &[
+            ("vm", "native_wasm_dispatch_filtered"),
+            ("vm", "native_wasm_dispatch_filtered"),
+            ("vm", "native_wasm_dispatch_transport_unavailable"),
+        ],
+        &[],
+    );
+    let checks: Vec<_> = summary["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|check| check["category"] == "vm")
+        .map(|check| {
+            [
+                &check["code"],
+                &check["severity"],
+                &check["reason"],
+                &check["count"],
+            ]
+            .map(|value| value.as_str().unwrap())
+        })
+        .collect();
+    assert_eq!(
+        checks,
+        [
+            [
+                "sample_policy_excluded",
+                "info",
+                "native_wasm_dispatch_filtered",
+                "2"
+            ],
+            [
+                "named_gap",
+                "warning",
+                "native_wasm_dispatch_transport_unavailable",
+                "1"
+            ],
+        ]
+    );
+    let completeness = &summary["completeness"];
+    assert_eq!(
+        completeness["exclusions"],
+        json!(["sample_policy_excluded"])
+    );
+    assert_eq!(completeness["losses"], json!(["named_gap"]));
+}
+
+#[test]
+fn a_filled_window_says_how_many_executions_the_stream_left_out() {
+    use crate::event_index::refused_executions::tests::record;
+    let gaps = [
+        ("vm", "native_wasm_dispatch_budget_incomplete"),
+        ("vm", "native_wasm_indirect_site_budget_incomplete"),
+        ("vm", "native_wasm_dispatch_transport_unavailable"),
+    ];
+    let summary = summary_of(
+        &gaps,
+        &[
+            record(4, false, 1_000, 0),
+            record(5, false, 1_000, 70),
+            record(6, false, 2_000, 9),
+        ],
+    );
+    let told = |reason: &str| {
+        let checks = summary["checks"].as_array().unwrap();
+        let check = checks.iter().find(|c| c["reason"] == reason).unwrap();
+        (
+            check["stream_executions_left_out"].as_str(),
+            check["message"].as_str().unwrap(),
+        )
+    };
+    let (count, message) = told("native_wasm_dispatch_budget_incomplete");
+    assert_eq!(count, Some("80"));
+    assert!(
+        message.contains("br_table stream refused at least 80 executions in all"),
+        "{message}"
+    );
+    // No record of this stream holds a number, and one counts records.
+    let (count, message) = told("native_wasm_indirect_site_budget_incomplete");
+    assert_eq!(count, None);
+    assert!(
+        message.ends_with("No record says how many executions that is."),
+        "{message}"
+    );
+    let (count, message) = told("native_wasm_dispatch_transport_unavailable");
+    assert_eq!(count, None);
+    assert!(!message.contains("executions"), "{message}");
+}
+
+/// The summary of a live session whose store holds one gap of each reason, and
+/// `more` events after them.
+fn summary_of(gaps: &[(&str, &str)], more: &[Value]) -> Value {
     let root = tempfile::tempdir().unwrap();
     let store = root.path().join("events.jsonl");
     let artifacts = root.path().join("artifacts");
     std::fs::create_dir_all(&artifacts).unwrap();
-    let lines = [1, 2].map(|sequence| {
-        event(
-            sequence,
-            "network",
-            "gap",
-            0,
-            "service_worker_page_decision_unshared",
-        )
-        .to_string()
-    });
-    std::fs::write(&store, lines.join("\n") + "\n").unwrap();
+    let lines: String = gaps
+        .iter()
+        .zip(1..)
+        .map(|((category, reason), sequence)| event(sequence, category, "gap", 0, reason))
+        .chain(more.iter().cloned())
+        .map(|event| format!("{event}\n"))
+        .collect();
+    std::fs::write(&store, lines).unwrap();
     let state = CaptureState {
         instance_id: "1:2",
         capture_mode: "live",
@@ -81,7 +171,13 @@ fn unshared_service_worker_decisions_have_their_own_meaning() {
         artifact_receiver_configured: false,
         artifact_receiver_connected: false,
     };
-    let summary = summarize(&store, &artifacts, &state);
+    summarize(&store, &artifacts, &state)
+}
+
+#[test]
+fn unshared_service_worker_decisions_have_their_own_meaning() {
+    let reason = "service_worker_page_decision_unshared";
+    let summary = summary_of(&[("network", reason), ("network", reason)], &[]);
     let gap = summary["checks"]
         .as_array()
         .unwrap()

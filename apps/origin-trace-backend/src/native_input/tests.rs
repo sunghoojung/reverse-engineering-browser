@@ -166,6 +166,15 @@ fn targets_resolve_to_points_inside_the_page_only() {
         nth: Some(1),
     };
     assert_eq!(resolve(&listing, &second).unwrap().1, Some(1));
+    let past = Target::Element {
+        role: Some("checkbox".into()),
+        name: Some("HCAPTCHA".into()),
+        nth: Some(1),
+    };
+    assert_eq!(
+        resolve(&listing, &past).unwrap_err().message,
+        "nth 1 is past the 1 matching control. No input was sent."
+    );
 }
 
 #[test]

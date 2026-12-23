@@ -592,7 +592,11 @@
             "script_compiled",
             "memory_cache_reuse",
             "broker_refusal",
-            "capture_stream_end"
+            "capture_stream_end",
+            "debugger_attached",
+            "debugger_paused",
+            "debugger_resumed",
+            "debugger_breakpoint"
           ]
         },
         "status_code": {
@@ -791,6 +795,8 @@
             "webassembly_module",
             "webassembly_instantiate",
             "canvas_to_data_url",
+            "runtime_typed_array",
+            "runtime_allocating_script",
             "native_wasm_guest",
             "network_request",
             "request_stack",

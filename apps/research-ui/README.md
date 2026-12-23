@@ -2204,10 +2204,10 @@ reset file or keeps every record, which has no window to reset, and a
 malformed label is named rather than shown. The strip is
 hidden for every other session.
 Filter reasons (`native_wasm_dispatch_filtered`, `native_wasm_indirect_filtered`,
-and their `_browser_` counterparts) are sample-policy exclusions: the
-execution was not sampled and did not consume a sample slot. The notice chips
-and the status bar's gap chip count them separately from sampling budgets and
-from reported losses.
+their `_browser_` counterparts and any other reason that ends in `_filtered`)
+are sample-policy exclusions: the execution was not sampled and did not consume
+a sample slot. The notice chips, the status bar's gap chip and the Flow
+timeline count them separately from sampling budgets and from reported losses.
 Module backlog reasons from the next paired Brave build
 (`native_wasm_dispatch_module_backlog`, `native_wasm_indirect_module_backlog`,
 `native_wasm_execution_module_backlog` and `native_guest_module_backlog`) are
@@ -3755,8 +3755,8 @@ focus stays on the item it was on.
   record (`limit_or_invalid`), a sampling budget named as the evidence banner
   names it, an older build's call budget (`native_js_invocation_budget_incomplete`), an unavailable stage, missing linkage, code outside Liftoff,
   else a refusal. It also counts the executions `wasm_dispatch_overflow` and
-  `wasm_indirect_overflow` say their sample window refused (identities, and
-  at least the largest omitted count) and the queue-drop markers. It names
+  `wasm_indirect_overflow` say their sample windows refused (identities, and
+  each window's omitted count added up) and the queue-drop markers. It names
   other renderers that have gaps, which the renderer picker also marks, and
   the page counters `sequence_gaps` and `queue_drops`, which cover the whole
   scanned store range, every session and type. A Gaps lane marks each record

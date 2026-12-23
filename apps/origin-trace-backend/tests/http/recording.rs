@@ -141,6 +141,54 @@ async fn a_whole_stream_is_listed_with_its_verdict_and_unknown_streams_are_not_f
     assert_eq!(functions["functions"], json!([]));
 }
 
+/// An index that is damaged under a running backend is built again before the
+/// read that meets the damage is answered. The recording was never in doubt.
+#[tokio::test]
+async fn a_read_that_meets_a_damaged_index_is_answered_from_a_new_one() {
+    use std::io::{Seek, SeekFrom, Write};
+    let server = Server::start().await;
+    write_recording(&server);
+    whole_listing(&server).await;
+    let index = server.root.path().join("recording-index/1.sqlite");
+    for (table, route) in [
+        ("fn_stat", "/api/recording/functions"),
+        ("checkpoint", "/api/recording/steps"),
+    ] {
+        let connection = rusqlite::Connection::open(&index).unwrap();
+        let busy: i64 = connection
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(busy, 0);
+        let (page, size): (u32, u32) = connection
+            .query_row(
+                "SELECT rootpage, page_size FROM sqlite_schema, pragma_page_size WHERE name = ?1",
+                [table],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        drop(connection);
+        // The backend then has the sound pages in memory.
+        whole_listing(&server).await;
+        server.get(&format!("{route}?stream=1")).await;
+        let mut file = std::fs::File::options().write(true).open(&index).unwrap();
+        file.seek(SeekFrom::Start(u64::from(page - 1) * u64::from(size)))
+            .unwrap();
+        file.write_all(&vec![0xa5; size as usize]).unwrap();
+        for _ in 0..2 {
+            let response = server.get(&format!("{route}?stream=1")).await;
+            let bytes = assert_contract_response(response, "get", route, 200).await;
+            let answer: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(answer["index"]["error"], Value::Null, "{answer:#}");
+            assert_eq!(answer["index"].get("persist_error"), None, "{answer:#}");
+        }
+        let answer = whole_listing(&server).await;
+        assert_eq!(
+            answer["streams"][0]["verdict"]["verdict"], "whole",
+            "{table}"
+        );
+    }
+}
+
 /// A light recording is listed for what it is, and every read of steps is
 /// refused with the way to get them, not answered with an empty page.
 #[tokio::test]

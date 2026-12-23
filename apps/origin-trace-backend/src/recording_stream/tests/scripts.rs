@@ -133,7 +133,7 @@ fn a_length_that_is_not_the_blobs_is_refused_at_the_record() {
             let (words, at) = stream_at(&bytes, wrong, lone);
             let (reason, word, message) = refused(words);
             assert_eq!(reason, Reason::Inconsistent, "{name} {wrong}: {message}");
-            assert!(message.contains("UTF-16 units"), "{name}: {message}");
+            assert!(message.contains("UTF-16 unit"), "{name}: {message}");
             // The record that says the length is where it is found.
             assert_eq!(word, at, "{name}");
         }

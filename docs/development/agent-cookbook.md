@@ -91,6 +91,8 @@ checks:
   artifact receiver is down or the category mask lacks Artifact (1024).
 - `named_gap` with a `reason` containing `budget` or `limit`: a sampling
   budget filled and later occurrences were not sampled. Recipe 6.
+- `sample_policy_excluded`: the session's own module or function filter left
+  executions out. That is no loss, and no other site is affected.
 - `queue_drops` or `sequence_gaps`: records were lost. Counts are within the
   scanned range only. Browsers through v0.6.0 also skip one sequence number for
   each request body they read, and nothing is lost there.
@@ -261,6 +263,8 @@ For Wasm `br_table` and `call_indirect`, `get_events` with `type`
 compact identities for samples a function, module, call-site, or stream
 budget refused. The response adds `wasm_overflow` beside the hex. Those
 records are not full observations and have no parent edge or artifact id.
+`get_session_summary` adds them up: a check about full windows has
+`stream_executions_left_out`, the executions the whole stream left out.
 To sample something else, start a new session with narrower capture options
 or reset the budgets.
 

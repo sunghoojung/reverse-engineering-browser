@@ -298,7 +298,7 @@ fn a_suspend_the_stream_cannot_place_is_refused() {
     let cases: Vec<(&str, &str, Box<dyn Fn(&mut Rig)>)> = vec![
         (
             "a count larger than the frames of the stack",
-            "holds 2 Wasm frames and only 1 stand on top",
+            "holds 2 Wasm frames and the run on top has 1",
             Box::new(|r| {
                 r.enter(1);
                 r.suspend(1, 2);

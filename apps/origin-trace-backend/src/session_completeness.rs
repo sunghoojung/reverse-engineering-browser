@@ -443,7 +443,7 @@ fn stored_losses(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
         if in_recording && recording::is_recording_gap(gap) {
             continue;
         }
-        causes.push(gaps::cause(gap));
+        causes.push(gaps::cause(gap, &totals.refused_executions));
     }
     let refused: u64 = totals
         .broker_refusals

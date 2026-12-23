@@ -251,8 +251,20 @@ class Scorer(unittest.TestCase):
                      "function recovered() { return Function('return 1')(); }",
                      "function recovered() { return new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0])); }"):
             self.assertEqual(score.program(answer, code).wrong, corpus.TESTS, code)
-        with self.assertRaisesRegex(score.Malformed, "at most"):
-            score.load(answer_file({"c1": {"program": "//" + "x" * score.CODE_LIMIT}}))
+
+    def test_a_program_over_the_limit_is_not_run_and_costs_only_itself(self):
+        right = perfect(corpus.BY_ID["c1"])
+        code = right["program"] + "\n//"
+        for length, blank in ((score.CODE_LIMIT, 0), (score.CODE_LIMIT + 1, corpus.TESTS)):
+            result = self.result({"c1": {**right, "program": code.ljust(length, "x")}, "c2": perfect(corpus.BY_ID["c2"])})
+            self.assertEqual((result["cases"]["c1"]["program"].blank, result["cases"]["c1"]["program"].wrong), (blank, 0))
+            self.assertEqual("not run: 4,001 characters, the limit is 4,000" in score.show(result), blank > 0)
+            self.assertEqual((result["cases"]["c1"]["handlers"].score, result["cases"]["c2"]["program"].score), (1.0, 1.0))
+
+    def test_a_function_that_names_handlers_may_be_long(self):
+        right = perfect(corpus.BY_ID["c10"])
+        long = right["names"] + "\n//" + "x" * (3 * score.CODE_LIMIT)
+        self.assertEqual(self.result({"c10": {**right, "names": long}})["cases"]["c10"]["handlers"].score, 1.0)
 
     def test_an_answer_gets_no_file(self):
         result = node.run("function f() { return process.mainModule.require('fs').readFileSync('/etc/hosts'); }",

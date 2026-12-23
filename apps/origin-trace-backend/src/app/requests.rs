@@ -1,11 +1,9 @@
-//! Request routes: the request index, HAR export, request stacks, the
-//! backend map, header and cookie detail, cookie provenance and signal
-//! profiles.
+//! Request routes: the request index, HAR export, request stacks, header and
+//! cookie detail, cookie provenance and signal profiles.
 
 use super::response::{etag_json, matches_etag, not_modified};
-use super::{App, CancelOnDrop, Query, streamed};
+use super::{App, Query, streamed};
 use crate::{
-    backend_map,
     error::{Error, Result},
     event_query, evidence,
     list_page::ListPage,
@@ -18,11 +16,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
-use std::{
-    collections::HashMap,
-    sync::{Arc, atomic::AtomicBool},
-    time::Duration,
-};
+use std::{collections::HashMap, time::Duration};
 
 /// How long a signal profile lookup may spend bringing its index up to the
 /// signal store before it answers that indexing is still under way.
@@ -75,7 +69,7 @@ impl App {
     /// tag and cache key. The index is brought up first, so the tag names what
     /// the answer is read from; one taken before that would not match the next
     /// read of the same data.
-    async fn request_progress(&self) -> Result<String> {
+    pub(super) async fn request_progress(&self) -> Result<String> {
         self.requests
             .run(|index| {
                 index.read()?;
@@ -217,127 +211,6 @@ impl App {
             Ok((document, settled))
         })
         .await
-    }
-    pub(super) async fn backend_map_route(
-        &self,
-        q: Query,
-        raw_query: &str,
-        headers: &HeaderMap,
-    ) -> Result<Response> {
-        let etag;
-        let value = {
-            let query = request_index::RequestQuery::parse_export(&q, raw_query, &[])?;
-            let options = self.options.clone();
-            let progress = self.request_progress().await?;
-            let tag = evidence::resource_etag(
-                &options.store,
-                &format!(
-                    "backend-map:{}:{}:{progress}:{raw_query}",
-                    backend_map::FORMAT,
-                    evidence::resource_etag(&options.artifacts.join("manifest.jsonl"), ""),
-                ),
-            );
-            if matches_etag(headers, Some(&tag)) {
-                return Ok(not_modified(&tag));
-            }
-            etag = Some(tag.clone());
-            // A map walks every selected row, like an export, so it shares
-            // the export permits rather than holding a reader slot.
-            let permit = self.exports.clone().try_acquire_owned().map_err(|_| {
-                Error::new(
-                    429,
-                    "Two request exports or backend maps are already running; retry when one ends",
-                )
-            })?;
-            let (requests, gaps, cache) = (
-                self.requests.clone(),
-                self.gaps.clone(),
-                self.backend_maps.clone(),
-            );
-            // A reader that goes away stops the walk and frees the permit;
-            // a stopped walk is not cached.
-            let cancelled = Arc::new(AtomicBool::new(false));
-            let _cancel = CancelOnDrop(cancelled.clone());
-            let document = tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                let stopped = || {
-                    if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
-                        return Err(Error::cancelled("Backend map"));
-                    }
-                    Ok(())
-                };
-                crate::result_cache::kept(&cache, tag, 4, || {
-                    let (rows, index) = requests.with(|index| index.export_rows(&query))?;
-                    let mut map = backend_map::Map::default();
-                    // Cookie names need the cookie headers themselves;
-                    // backend_map drops every credential value before a
-                    // rule reads the entry and never returns one.
-                    request_har::visit_rows(
-                        &rows,
-                        &request_har::Export {
-                            requests: &requests,
-                            gaps: &gaps,
-                            store: &options.store,
-                            artifacts: &options.artifacts,
-                            credentials: request_headers::Credentials::Returned,
-                            page: None,
-                            source_bodies: false,
-                        },
-                        |row, entries| {
-                            map.add_row(row, entries);
-                            Ok(!cancelled.load(std::sync::atomic::Ordering::Relaxed))
-                        },
-                    )?;
-                    stopped()?;
-                    // Scripts are kept as source artifacts rather than
-                    // response bodies; each distinct one on a mapped host
-                    // is read whole and verified once.
-                    let hosts = map.hosts();
-                    let mut seen = std::collections::BTreeSet::new();
-                    // The whole manifest, without the bounded scan's deadline,
-                    // so a long session's scripts are all read.
-                    let (manifest, _) = evidence::manifest_from(&options.artifacts, 0)?;
-                    let from_shields = backend_map::shields_texts(&manifest);
-                    let scripts = manifest
-                        .into_iter()
-                        .filter(|artifact| artifact["kind"] == "javascript");
-                    for artifact in scripts {
-                        stopped()?;
-                        let host = url::Url::parse(artifact["url"].as_str().unwrap_or(""))
-                            .ok()
-                            .and_then(|url| {
-                                url.host_str().map(|host| match url.port() {
-                                    Some(port) => format!("{host}:{port}"),
-                                    None => host.to_owned(),
-                                })
-                            })
-                            .map(|host| host.to_ascii_lowercase());
-                        if !host.is_some_and(|host| hosts.contains(&host)) {
-                            continue;
-                        }
-                        if backend_map::from_shields(&artifact, &from_shields) {
-                            map.script_from_shields();
-                            continue;
-                        }
-                        if !seen.insert(artifact["sha256"].as_str().unwrap_or("").to_owned()) {
-                            continue;
-                        }
-                        match evidence::read(&options.artifacts, &artifact)
-                            .ok()
-                            .and_then(|bytes| String::from_utf8(bytes).ok())
-                        {
-                            Some(text) => map.add_script(&artifact, &text),
-                            None => map.script_unreadable(),
-                        }
-                    }
-                    Ok(map.document(index))
-                })
-            })
-            .await
-            .map_err(|_| Error::new(500, "The backend map stopped"))??;
-            (*document).clone()
-        };
-        etag_json(value, headers, etag)
     }
     pub(super) async fn request_headers_route(
         &self,

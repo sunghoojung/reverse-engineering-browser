@@ -33,6 +33,8 @@ const WORKER_DUMPS: [(u64, &str, &str); 4] = [
 ];
 /// V8's own data, which the browser's build leaves beside the program.
 const PROGRAM_DATA: [&str; 2] = ["icudtl.dat", "snapshot_blob.bin"];
+/// What the launcher names when no dump that was given is of the thread's global.
+const DUMPED_BY: &str = "tools/global-shape/collect.mjs";
 const PROGRAM: &str = "reb-replay/reb-replay";
 const LAUNCHER: &str = "replay-recording.py";
 
@@ -294,6 +296,12 @@ impl Tools {
             why += &format!(
                 ". There is no {} beside the program. The browser's build leaves that there, and the program plays nothing without it",
                 lacking.join(" and no ")
+            );
+        }
+        // It says which of its own options takes the dump, and a job has none.
+        if why.contains(DUMPED_BY) {
+            why += &format!(
+                ". A job finds it by itself in the folder of the replay program: a page's as {PAGE_DUMP}, a worker's under the name it has"
             );
         }
         Err(why)

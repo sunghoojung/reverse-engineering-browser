@@ -580,7 +580,7 @@ stream, one after the other, or on the one `--stream` names.
 
 ```sh
 python3 tools/replay-recording.py --session "$SESSION" --program "$REPLAY" \
-  --global window.json --worker-global worker.json --confirm-offline-execution
+  --global full.json --worker-global worker.json --confirm-offline-execution
 ```
 
 It prints one line for each stream, with the folder of that replay below it, and

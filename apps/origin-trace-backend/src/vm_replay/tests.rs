@@ -42,8 +42,9 @@ assert int(of("--owner-pid")) == os.getppid() and "--discard-failed" in given
 calls = sum(1 for line in open(here + "/calls")) + 1 if os.path.exists(here + "/calls") else 1
 with open(here + "/calls", "a") as file:
     file.write(of("--stream") + "\n")
-if any(os.path.exists(here + name) for name in ["/fail", "/fail-%d" % calls, "/fail-stream-" + of("--stream")]):
-    sys.exit("the program is not one of this browser")
+for name in ["/fail", "/fail-%d" % calls, "/fail-stream-" + of("--stream")]:
+    if os.path.exists(here + name):
+        sys.exit(open(here + name).read() or "the program is not one of this browser")
 if os.path.exists(here + "/wait"):
     open(here + "/waiting", "w").close()
     time.sleep(600)
@@ -511,6 +512,25 @@ fn a_launcher_that_fails_says_why_and_one_that_waits_is_ended() {
             json!("the program is not one of this browser")
         )
     );
+    // Where the launcher speaks of its own options, the job says where it looks.
+    let real = include_str!("../../../../tools/replay-recording.py");
+    let words = "`node tools/global-shape/collect.mjs --page full --constants` leaves one as";
+    assert!(real.contains(words));
+    std::fs::write(bench.tool("fail"), words).unwrap();
+    let error = bench.run(anything())["error"].to_string();
+    assert!(
+        error.contains("in the folder of the replay program: a page's as window.json"),
+        "{error}"
+    );
+    // The program plays nothing without the data of its V8 and does not say so.
+    std::fs::write(bench.tool("fail"), "").unwrap();
+    std::fs::remove_file(bench.tool("icudtl.dat")).unwrap();
+    let error = bench.run(anything())["error"].to_string();
+    assert!(
+        error.contains("There is no icudtl.dat beside the program"),
+        "{error}"
+    );
+    std::fs::write(bench.tool("icudtl.dat"), "").unwrap();
     std::fs::remove_file(bench.tool("fail")).unwrap();
 
     std::fs::write(bench.tool("wait"), "").unwrap();

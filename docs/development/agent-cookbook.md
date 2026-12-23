@@ -1287,7 +1287,7 @@ is there. `reasons` says what is not.
 It records only what came into the page from outside and leaves the compilers on,
 so the page runs much closer to its own speed. It holds no steps: a session gets
 one mode or the other, and the step reads answer 409. The steps come from a later
-replay. Recipe 38 starts one that also keeps the states of a guest VM. For the steps
+replay. Recipe 39 starts one that also keeps the states of a guest VM. For the steps
 alone the researcher starts
 [`tools/replay-recording.py`](../product/replay-tool-v1.md#beside-the-session) plays
 every thread offline and says for each whether it was the same run.
@@ -1487,11 +1487,14 @@ get_vm_states {"wait_ms": 60000}
 
 Ask again while `job.running` is true. `job.outcome` `followed` means there are
 states, in `job.replay` and `job.site`. `no_machine` and `no_dispatcher` are answers
-too: `job.looked_at` has the reason for each place, and `vm_state_action` with
-`dispatcher` follows any of them all the same (`not_reached` when no state could be
-kept there, and `job.error` says why). `job.error` beside `no_machine` names the threads that could not be searched, so
-do not report "no VM" for these. After `failed` and `stopped`, a `job.replay` holds the
-first steps of a VM that was found: `most_steps` of the site says how many.
+too, and are only given when every thread was searched: `job.looked_at` has the reason
+for each place, and `vm_state_action` with `dispatcher` follows any of them all the same
+(`not_reached` when no state could be kept there, and `job.error` says why). Pass the
+`stream` with the `dispatcher`: the ID of a place belongs to one thread. `failed` says in
+`job.error` which threads could not be searched and why, so do not report "no VM" for
+them. After `failed` and `stopped`, a `job.replay` holds the first steps of a VM that was
+found: `most_steps` of the site says how many. A new search that finds a VM replaces the
+replays of the ones before: take the number from its answer.
 `tools.missing` says when this computer has no replay program.
 
 Then ask what the VM is made of, and read its program and its run:
@@ -1503,9 +1506,9 @@ get_vm_steps {"replay": "<replays[0].replay.number>", "step": 0, "limit": 50}
 get_vm_state {"replay": "<replays[0].replay.number>", "step": 20}
 ```
 
-Pass `site` when the replay has more than one VM. Read `verdict`, `sure` and `why` of
-`get_vm_machine` before you rely on a name such as "registers": they are found by how
-values behave. When the position is the wrong value, pass the ID of the right one as
+Pass `site` when the replay has more than one VM. Read `note`, `verdict`, `sure` and
+`why` of `get_vm_machine` before you rely on a name such as "registers": they are found
+by how values behave. When the position is the wrong value, pass the ID of the right one as
 `position` with every read. When `other_offset` is not null, compare the program read
 with it as `operation_offset`, and keep the one whose operations make sense. The state
 at a step is what the VM held before that instruction ran; what the instruction did

@@ -2739,11 +2739,13 @@ with `--allow-content`; `vm_state_action` needs `--allow-effects` as well.
 - `POST /api/recording/states/actions` (`vm_state_action`): `start` with
   `confirm_offline_execution: true` plays the recording again, offline, and answers
   at once with the job. Without the confirmation it is 400 and nothing is read. 409
-  `state_conflict` when a job runs, here or in another backend on the same session,
-  or the replay program is not here. `stream` names a thread, `dispatcher` one place
-  of `get_recording_dispatchers`, and `most_steps` ends the states of each VM after
-  so many steps; the default is every step. `stop` ends the job and the program it
-  started.
+  `state_conflict` when the session still records or has no recording to replay, when
+  a job runs, here or in another backend on the same session, or when the replay
+  program is not here. `stream` names a thread, `dispatcher` one place of
+  `get_recording_dispatchers` (with its `stream` when the recording has more than one,
+  since the ID of a place belongs to one thread), and `most_steps` ends the states of
+  each VM after so many steps; the default is every step. `stop` ends the job and the
+  program it started.
 - `GET /api/recording/states/machine` (`get_vm_machine`): the verdict, `roles` and
   `operations`.
 - `GET /api/recording/states/program` (`get_vm_program`): the program as it ran.
@@ -2763,17 +2765,31 @@ these roles, or another distance between the position and the operation, when th
 search was wrong. They change that answer only. When two distances fit nearly as well,
 `get_vm_machine` gives the second as `other_offset`.
 
+Read `note` of `get_vm_machine` before its roles. It says what could not be told apart
+and what the search left out for its size, with how many there were. `verdict` `none`
+means that this search found no VM, which is no proof that there is none. A machine of
+which hardly an instruction is understood is never `strong`.
+
 An interpreter that ran several programs has one row for each in `codes` of
 `get_vm_machine`. A place in a program means something only with its `code`, so
 `get_vm_program`, and `get_vm_steps` with `at`, take one (default 0), and each row
-says which it is of.
+says which it is of. A program that is decrypted where it stands, once or each time it
+runs, is one program.
 
 `does` says what an instruction did, and `understood` whether that is certain: the rule
 was computed at the step that is shown and gave what the instruction left, chance would
 hardly have found a rule that fits as often (`checks` runs), a jump went where its
-condition says, and nothing else changed. Otherwise the words say `maybe`, name both
-rules when two fit, or say only what changed. `interpreter_changes` counts what changed
-in places that no answer names, mostly the interpreter's own.
+condition says, nothing else changed, and nothing was taken off the stack that `does`
+leaves out. Otherwise the words say `maybe`, name both rules when two fit, or say only
+what changed. `jumped` is null when nothing tells whether the instruction jumped.
+`interpreter_changes` counts what changed and is taken for the interpreter's own: its
+position, a copy of what the instruction worked with, an instruction it decrypts where
+it stands, and in WebAssembly a local or global without a role.
+
+A stack is listed from its bottom, `top` is its last item, and of a long list
+`items_left` counts what is not shown. A slot of eight bytes in WebAssembly is shown the
+way the rules of the machine take it: as a whole number, as a number with its kind, or as
+a floating one. When no rule tells, it is its sixteen digits after `0x`.
 
 `call` of `get_vm_state` is the call of the guest's own that the step is in. A register
 of another call is another value, so `set_by`, `next_change` and `trace_vm_value` stay
@@ -2781,11 +2797,21 @@ inside it. A trace that had to stop has `unfinished`, and one that did not read 
 step `steps_unread` and `first_unread`, from where the next question goes on.
 
 A job ends with one `outcome`. `followed` has a VM and every step of it (or as many as
-`most_steps` asked for). `no_machine` and `no_dispatcher` found none; `error` then names
-the threads that could not be searched. `not_reached` means that no state could be kept at
-the `dispatcher` that was named, mostly as the replay never came to it. `failed` and `stopped` keep the short look when it had
-found a VM, so `replay` and `site` can be there as well; `most_steps` of that site says
-that these are its first steps only.
+`most_steps` asked for). `no_machine` and `no_dispatcher` are said only when every thread
+was searched and its replay ran as the recording did. When none was found and a thread
+could not be searched, or its replay left the recording, the job is `failed`, since a VM
+can still be there: `error` names each such thread with its reason, and `threads` lists
+all. `not_reached` means that no state could be kept at the `dispatcher` that was named,
+mostly as the replay never came to it. `failed` and `stopped` keep the short look when it
+had found a VM, so `replay` and `site` can be there as well; `most_steps` of that site
+says that these are its first steps only. `error` can hold what the replay program
+printed while it ran the captured code, so it is captured content too.
+
+A search that found a VM takes the place of older ones: the replays that such jobs made
+for the same places of the same thread, with no more steps of any, are removed. A read of
+one of their numbers is 404 and names the replay that took its place. A replay that a
+person made with `tools/replay-recording.py` is never removed. All of them go with the
+session's folder.
 
 A *step* is one instruction of the guest VM, from 0. A *cell* is one thing that can
 change: `12` is what stands at place 12, `12.length` the length of its list, `12[7]`
@@ -2795,8 +2821,9 @@ Every answer has `replay`, with the verdict of that replay: nothing in it was
 captured from the page.
 
 The first read of a machine reads the whole file and works out its roles; the four
-machines read last stay in memory. A file that does not hold what the format says is
-422 with the byte it fails at. Only a replay with a verdict is read; a job removes what
+machines read last stay in memory. Reads that ask for the same machine at once share
+one search, which ends when the last of them has gone. A file that does not hold what
+the format says is 422 with the byte it fails at. Only a replay with a verdict is read; a job removes what
 a replay without one leaves. `whole` is false when the file has no end record: the steps
 it has are read, and `left_out` is not known.
 

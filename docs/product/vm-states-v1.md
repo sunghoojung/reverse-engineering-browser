@@ -22,18 +22,25 @@ steps, happens later and offline.
 3. The job reads from the steps of that replay which places of the code choose
    between many handlers. It has a short look, of 4,096 steps, at the six likeliest,
    and at the next 24 when none of them is a VM for sure. With none in a thread it
-   goes on to the next thread.
+   goes on to the next thread. "No guest VM was found" is said only when every thread
+   was searched. When none was found and a thread could not be replayed, or its replay
+   left the recording, the job has failed, and says at which word of the recording and
+   why: a VM can still be there.
 4. Where registers, a stack or a program are found, the recording is played once
    more and every step is kept, in `states.bin`
    ([format](../../protocol/vm-states-v1.md)). When the short look already had every
    step, it is the one that stays. When the long replay fails or is stopped, the short
    look stays as well, and says that it holds the first steps only.
 
-The replays stand in the session's `recording-replays/`, user-only, and go with
-`capture clear`. One job runs at a time, in one backend and on one session: a second
-backend on the same session is told so (`states-job.lock` in that folder). A replay
-that ended without a verdict cannot be read, so the job removes it, and a backend that
-dies takes the replay it started with it.
+The replays stand in the session's `recording-replays/`, user-only, and go with the
+session's folder. When a search found a VM, it takes the place of the older ones: the
+replays that such jobs made for the same places of the same thread, with no more steps of
+any, are removed, and their numbers answer which replay replaced them. A replay that a
+person made with `tools/replay-recording.py` is never removed. One job runs at a time, in
+one backend and on one session: a second backend on the same session is told so
+(`states-job.lock` in that folder). A replay that ended without a verdict or was refused
+cannot be read, so the job removes it. When the backend or the launcher dies, the replay
+program ends with it.
 
 ## What is found, and how
 
@@ -45,8 +52,8 @@ counts is how values change over some thousand steps.
 | Position | A number that walks through a list, and what it lands on tells which handler runs |
 | Program | The list, text or bytes it walks through |
 | Instruction | What was fetched from the program for this step |
-| Registers | A list whose changing slot is the one the instruction names |
-| Stack | A list that gets longer and shorter at its end, or the slots below a pointer that goes up and down |
+| Registers | A list whose changing slot is the one the instruction names, or variables of their own when each instruction names one of them |
+| Stack | A list that gets longer and shorter at its end, or the slots beside a pointer that goes up and down, whichever way it grows |
 | Variables | Slots that an instruction names and that are not where it computes |
 | Memory | A list or bytes where a register or a pointer says which slot changes |
 | Output, scratch, counter, flag, handlers | What only grows, what every instruction overwrites, what counts, what takes two values, and the table the dispatcher calls from |
@@ -64,7 +71,8 @@ This covers every way a page can build one that we know of:
 One interpreter often runs several programs: one for each function of the guest, or
 several scripts one after the other. Each is a program of its own here, with its own
 places, and a place is written `1:20` (program 1, place 20). An instruction that goes
-to another program says so.
+to another program says so. A program that is decrypted where it stands, at its first run
+or before each run and put back after it, is one program.
 
 In WebAssembly nothing has a name or a type. There are locals, one memory and what
 the dispatcher picked, and each write is explained by an address: a pointer, plus a
@@ -80,7 +88,12 @@ When the search names the wrong value, choose another: `position` and `program` 
 the ID of any value, `operation_offset` how far from the position the operation stands,
 and everything else is worked out again from there. Nothing is stored: the choice is
 part of the question. Where a second distance fits nearly as well, the answer is unsure
-and names it, and every role that rests on it is unsure too.
+and names it, and every role that rests on it is unsure too. That is so for a program
+without a single jump, where nothing tells the operation from what stands beside it.
+
+A machine is never surer than what is understood of it. In JavaScript it is strong only
+when half of its steps are understood, and unsure below one in ten. In WebAssembly the
+dispatcher is seen to read the program, so below one in ten it is likely. `note` says so.
 
 A kind of place that this reader does not know (a newer replay program may write one) is
 passed over with everything below it, and `passed_over` says how much that was.
@@ -95,7 +108,9 @@ instruction stored: a value, a conversion of one (`x | 0`, `x & 255`, `!x`), or 
 and an operator, such as `registers[3] = registers[1] ^ 77`. A rule is taken only when it
 gives the stored value on every run that was looked at, and it is computed again at each
 step that is shown. Where it does not give the value, or no rule was found, the answer
-says what changed and `understood` is false.
+says what changed and `understood` is false. It is also false when a second value of the
+program changed, and when more was taken off the stack than the rule used, which the
+answer then says.
 
 Many rules are tried, so one can fit by chance, above all after few runs or with small
 numbers. How likely that is follows from how many were tried and how many different
@@ -126,21 +141,60 @@ run, on an Apple M-series laptop.
 | The whole job, seven VMs in JavaScript and WebAssembly (Lua and QuickJS among them) | 1 to 11 seconds |
 | States of 2,077 steps of Lua in WebAssembly, memory 16 MiB | 0.5 MB |
 | Reading a run of 1,000,000 steps, once | 0.1 s |
-| Finding its roles and rules, once | 0.5 s |
+| Finding its roles and rules, once, for a VM of the size of these | 0.5 s |
+| The same for the worst we could build, on a busy machine | 4.5 s, 400 MB |
 | Any step of it, with what changed since any other | 0.1 ms |
 | A page of 100 steps | 0.5 ms |
 
 The states of a long run are kept in files without a name that the system maps, so
 they do not have to fit into memory. The four machines read last stay open.
 
+A page can hold anything, so the search has limits. They bound how long it takes and not
+how long the run may be:
+
+| What is held against the instructions | At most |
+| --- | --- |
+| Steps the roles are worked out from | 3 windows of 4,096 |
+| Lists that a program is looked for in, with the numbers that may be its position | 1,024 lists, 256 numbers, 1,024 pairs of them |
+| Lists that can be the registers, a stack or a memory, the busiest first | 128 |
+| In WebAssembly, locals and globals, and words of the memory | 1,024 and 64 |
+| Locals and globals that are listed when no role was found for them | 64 |
+
+`note` says what was left out, or `why` of the value itself. A position or a program that
+you choose is looked at whatever its place in that order.
+
+Everyone who asks for the same machine at once waits for one search. It ends when the last
+of them has gone, and at the end of the backend. While it runs it holds none of the places
+that the other reads need.
+
 ## What it cannot do
 
 - Values that live only in locals of a WebAssembly function other than the
-  dispatcher's are not reached. The answer then says the machine is unsure, and why.
+  dispatcher's are not reached. Registers in locals of its own function are: they are
+  listed as values nobody knows the use of, and a step names those that changed, but no
+  rule is worked out for them. The machine is unsure in both cases, and says why.
 - A value set and used up inside one instruction is not seen: the state is read once
   for each step, at the dispatcher.
-- A program that is decrypted as it runs is shown as `sealed`: its operations are
-  numbered by the handler the dispatcher picked.
+- A program whose operations stand nowhere in the clear, such as one with a key that
+  rolls on, has no operation to show. In WebAssembly it is `sealed`, and its operations
+  are numbered by the handler the dispatcher picked. In JavaScript the machine is unsure,
+  and `note` says that the program may be decrypted as it runs and that the operation
+  shown is then the wrong one. What each step changed is right all the same, but nothing
+  says which list is the registers.
+- A list from whose front values are taken, and at whose end they are put, is a queue. It
+  is listed as a value nobody knows the use of, and an instruction that takes from it is
+  never called understood.
+- An instruction that changes two values of the program is told by one rule. The other
+  value is named with what it became, and the step is not called understood.
+- Two instructions that always gave the same cannot be told apart. One that only ever
+  multiplied by 1, or added 0, is shown as the copy it looked like, and is called
+  understood.
+- A rule can still fit by chance. Guests built to provoke it had 32 such steps of 4,400 in
+  JavaScript and 6 of 480 in WebAssembly, called understood with a rule that is not the
+  one of the program. `checks` says how many runs speak for a rule.
+- A variable of a WebAssembly machine at a fixed address is found by how its writes line
+  up with the instructions. In 1 of 15 runs of a made-up machine they did not suffice, and
+  the variables were missing.
 - Two runs that take turns in one place, such as a script that is loaded twice or
   threads of the guest, are told apart when each goes on for some steps. At the step
   where the other goes on, the answer says what changed and not what the instruction
@@ -171,19 +225,30 @@ Brave Browser Development.app
 Origin Trace.app
 reb-replay/
   reb-replay
-  window.json          the dump of a document's global
-  worker.json          the dump of a worker's global
+  icudtl.dat           the data of its V8, which stand beside it in the build's folder
+  snapshot_blob.bin
+  window.json          the dump of a page's global, `full.json` of the collector
+  worker.json          the dump of a dedicated worker's global
+  shared-worker.json
+  service-worker.json
+  audio-worklet.json
 ```
 
 The backend looks for the folder beside Origin Trace, beside the browser the session
 uses (the app and `reb-api` say which), beside itself, and in `build/` of a source
 checkout. A program that stands where the browser's build left it, in the same output
-folder, is found too. The names of the dumps are the ones
-`tools/global-shape/collect.mjs` gives them. `--replay-program`, `--replay-global`,
-`--replay-worker-global` and `--replay-launcher` (or `REB_REPLAY_PROGRAM`,
-`REB_REPLAY_GLOBAL`, `REB_REPLAY_WORKER_GLOBAL` and `REB_REPLAY_LAUNCHER`, which the
-app passes on) name others. The launcher, `tools/replay-recording.py`, is in the app.
-It needs Python 3 at `/usr/bin/python3`, which comes with Apple's Command Line Tools.
+folder, is found too. `node tools/global-shape/collect.mjs --page full --constants` makes
+the dumps, in the browser that records. The page's is `full.json` there and has to be
+renamed; those of the workers have their names. Each kind of thread needs the dump of its
+own global: with one that is not there the thread is not replayed, the job says which file
+is missing, and it does not say that the thread has no VM. Only the dumps of the kinds a
+page uses have to be there.
+
+`--replay-program`, `--replay-global`, `--replay-worker-global` and `--replay-launcher`
+(or `REB_REPLAY_PROGRAM`, `REB_REPLAY_GLOBAL`, `REB_REPLAY_WORKER_GLOBAL` and
+`REB_REPLAY_LAUNCHER`, which the app passes on) name others. `--replay-worker-global`
+takes several files with a `:` between them. The launcher, `tools/replay-recording.py`,
+is in the app. It needs Python 3 at `/usr/bin/python3`, which comes with Apple's Command Line Tools.
 Without the program every read still works on replays that are there, and
 `tools.missing` says why no job can start.
 

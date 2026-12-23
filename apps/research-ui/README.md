@@ -134,15 +134,19 @@ and where it stops, is in
 `/api/recording/states` and works nothing out by itself.
 
 It needs an ended session with a [light or complete
-recording](../../docs/product/replay-tool-v1.md#a-light-recording). **Find the
+recording](../../docs/product/replay-tool-v1.md#a-light-recording), and `reb-replay`, which
+is built with the browser and is not part of the app
+([setting it up](../../docs/product/vm-states-v1.md#setting-it-up)). Without the dump of the
+browser's global beside it, the screen says so before a start. **Find the
 VMs** plays the recording again, offline, which runs the page's recorded code:
 nothing starts before that click, and the words beside it say so. The screen then
 shows how far the job is, with **Stop**. When there is nothing to show it names
 the reason: no recording, a session still running, a missing `reb-replay`, a job
-that failed, or a page without a VM. In the last case it lists every place that
-was looked at and why it is none, and any of them can be followed anyway. When a
-VM is already there, **Find again** leaves it on the screen: a line above it says how a
-search without a new VM ended, and a new VM opens by itself.
+that failed, or a page without a VM. In the last case, which it only says when every
+thread was searched, it lists every place that was looked at and why it is none, and any
+of them can be followed anyway. When a VM is already there, **Find again** leaves it on the screen: a line above it says how a
+search without a new VM ended, and a new VM opens by itself, also when the search ended
+while another screen was open.
 
 The bar picks the VM and says whether the replay matched the recording. A replay
 that left it has a warning above everything else, and so has a VM of which only the

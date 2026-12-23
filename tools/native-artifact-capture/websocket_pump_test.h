@@ -14,6 +14,7 @@ struct PumpEnds final : SocketPump::Ends {
   // How many records the recorder takes before it is full.
   std::size_t records_left = SIZE_MAX;
   std::vector<SocketPump::Item> forwarded{};
+  std::vector<SocketPump::Kind> noted{};
   struct Part {
     std::uint8_t type;
     bool last;
@@ -57,7 +58,12 @@ struct PumpEnds final : SocketPump::Ends {
     recorded_first = recorded_first && target.size() <= recorded_bytes;
   }
   void CloseTarget() override { target_ended = true; }
-  void Forward(const SocketPump::Item& item) override { forwarded.push_back(item); }
+  void Pass(const SocketPump::Item& item) override { forwarded.push_back(item); }
+  void Note(const SocketPump::Item& event) override { noted.push_back(event.kind); }
+  [[nodiscard]] bool Told(const SocketPump::Kind kind) const {
+    return std::any_of(forwarded.begin(), forwarded.end(),
+                       [kind](const SocketPump::Item& item) { return item.kind == kind; });
+  }
   bool Record(const SocketPump::Item& item,
               const bool last,
               const std::span<const std::uint8_t> bytes) override {
@@ -176,9 +182,131 @@ void PumpEndsEarly() {
   }
 }
 
+// The network ends a connection whose reader takes no more.
+void PumpEndsBehindUnread() {
+  using Kind = SocketPump::Kind;
+  using Step = SocketPump::Step;
+  const std::string large(200'000, 'z');
+  const auto unread = [&large](PumpEnds& ends, SocketPump& pump) {
+    ends.Feed(large);
+    ends.room = 70'000;
+    pump.Push(Frame(large.size()));
+    Check(pump.Run() == Step::kWaitTarget && !pump.ending(), "The reader is full");
+    ends.source_closed = true;
+    pump.Push(Frame(0));
+    pump.Push({.kind = Kind::kServerClose});
+    pump.Push({.kind = Kind::kDropped, .code = 1006});
+  };
+  {
+    PumpEnds ends;
+    SocketPump pump(ends);
+    unread(ends, pump);
+    Check(pump.Run() == Step::kWaitTarget && pump.ending() && pump.recorded() && !pump.idle() &&
+              ends.Recorded() == large && ends.recorded.back().last &&
+              ends.noted == std::vector<Kind>({Kind::kServerClose, Kind::kDropped}),
+          "The recorder has everything at once, the end included");
+    Check(!ends.Told(Kind::kDropped) && ends.target.size() == 70'000,
+          "The reader is told of the end after what came before it");
+    ends.room = SIZE_MAX;
+    Check(pump.Run() == Step::kIdle && pump.idle() && ends.Target() == large &&
+              ends.forwarded.size() == 4 && ends.forwarded[1].left == 0 &&
+              ends.forwarded[3].kind == Kind::kDropped && ends.recorded_first,
+          "A reader that goes on gets all of it, in order");
+    Check(ends.noted.size() == 2 && ends.recorded_bytes == large.size(),
+          "Nothing is recorded twice");
+  }
+  {
+    PumpEnds ends;
+    SocketPump pump(ends);
+    unread(ends, pump);
+    pump.PassEvents();
+    Check(ends.Told(Kind::kServerClose) && ends.Told(Kind::kDropped) && ends.noted.empty(),
+          "The end can be passed on at once");
+    Check(pump.Run() == Step::kIdle && pump.idle() && ends.Recorded() == large &&
+              ends.target.size() == 70'000 && ends.forwarded.size() == 3 && ends.noted.size() == 2,
+          "and what is in front of it is recorded and passed to nobody");
+  }
+  {
+    // The end finds the recorder full.
+    PumpEnds ends;
+    SocketPump pump(ends);
+    ends.Feed("one");
+    ends.records_left = 0;
+    pump.Push(Frame(3));
+    Check(pump.Run() == Step::kWaitRecord && ends.target.empty(), "The recorder is full");
+    ends.Feed("two");
+    ends.source_closed = true;
+    pump.Push(Frame(3));
+    pump.Push(Frame(0, 2));
+    pump.Push({.kind = Kind::kDropped, .code = 1000, .clean = true});
+    Check(pump.Run() == Step::kWaitRecord && ends.Target() == "onetwo" &&
+              ends.Told(Kind::kDropped) && ends.recorded.empty() && !pump.recorded(),
+          "After the end a full recorder holds back nobody");
+    ends.records_left = 1;
+    Check(pump.Run() == Step::kWaitRecord && ends.Recorded() == "one", "It goes on where it was");
+    ends.records_left = SIZE_MAX;
+    Check(pump.Run() == Step::kIdle && pump.idle() && ends.Recorded() == "onetwo" &&
+              ends.recorded.size() == 3 && ends.recorded[2].type == 2 && ends.recorded[2].last &&
+              ends.forwarded.size() == 4 && ends.noted.size() == 1,
+          "and misses nothing");
+  }
+  {
+    // The end comes before the last bytes, and the source ends inside a frame.
+    PumpEnds ends;
+    SocketPump pump(ends);
+    pump.Push(Frame(10));
+    pump.Push({.kind = Kind::kEnded});
+    ends.Feed("half");
+    Check(pump.Run() == Step::kWaitSource && ends.Target() == "half" && !ends.Told(Kind::kEnded),
+          "Bytes on their way are waited for");
+    ends.source_closed = true;
+    Check(pump.Run() == Step::kIdle && ends.target_ended && ends.Told(Kind::kEnded) &&
+              ends.Recorded() == "half" && !ends.recorded.back().last,
+          "A frame cut by the end is recorded as cut");
+  }
+}
+
+// Messages without a byte pass a full pipe, so only this queue bounds them.
+void PumpHoldsManyEmpty() {
+  PumpEnds ends;
+  SocketPump pump(ends);
+  ends.Feed("x");
+  ends.records_left = 0;
+  pump.Push(Frame(1));
+  Check(pump.Run() == SocketPump::Step::kWaitRecord, "The recorder is full");
+  constexpr std::size_t kMany = 10'000'000;
+  for (std::size_t index = 0; index < kMany; ++index) {
+    pump.Push(Frame(0, index % 3 == 0 ? 2 : 1));
+  }
+  Check(pump.waiting() == 1 + kMany / 64, "64 empty messages wait as one");
+  pump.Push(Frame(0, 0, false));
+  pump.Push(Frame(0, 1));
+  Check(pump.waiting() == 3 + kMany / 64, "Only whole messages are taken together");
+  // Counts instead of keeping them.
+  std::size_t count = 0;
+  bool in_order = true;
+  ends.records_left = SIZE_MAX;
+  while (pump.Run() == SocketPump::Step::kYield || !ends.recorded.empty()) {
+    for (const auto& part : ends.recorded) {
+      const std::size_t index = count++;
+      if (index != 0 && index <= kMany) {
+        in_order = in_order && part.type == ((index - 1) % 3 == 0 ? 2 : 1) && part.last;
+      }
+    }
+    in_order = in_order && ends.forwarded.size() == ends.recorded.size();
+    ends.recorded.clear();
+    ends.forwarded.clear();
+  }
+  Check(count == kMany + 3 && in_order && pump.idle(),
+        "and each is recorded and passed on, with its type and in its place");
+}
+
 void WebSocketPump() {
   PumpKeepsOrder();
   PumpHoldsBack();
   PumpEndsEarly();
-  std::cout << "PASS WebSocket pump: order, back pressure, a full recorder, early ends\n";
+  PumpEndsBehindUnread();
+  PumpHoldsManyEmpty();
+  std::cout << "PASS WebSocket pump: order, back pressure, a full recorder, early ends, an end "
+               "behind unread data, ten million empty messages\n";
 }

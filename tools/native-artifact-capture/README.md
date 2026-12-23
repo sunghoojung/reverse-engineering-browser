@@ -178,6 +178,16 @@ production receiver and broker, reads back with a reader of its own
 and compares byte for byte with the committed copy. `--write-websocket-fixture`
 writes that copy again.
 
+`websocket_pump_test.h` runs the unchanged `native_websocket_pump.cc` against
+scripted pipes, and `websocket_relay_test.h` the unchanged
+`native_websocket_relay.cc` and `native_websocket_connection.cc` between a page
+and a network service of its own. `websocket_mojo_stubs.h` is Mojo in memory for
+them: remotes, receivers, close reasons, data pipes with their real capacity,
+watchers and timers, all on one thread and in the order of the calls. They cover
+an end behind data the page has not read, every reason a page gives for its end, a
+page's process that breaks the protocol, a network service that stops, and the
+end of the capture.
+
 ## Socket transport stages
 
 With `--receiver`, the runner also exercises the socket boundary the corpus

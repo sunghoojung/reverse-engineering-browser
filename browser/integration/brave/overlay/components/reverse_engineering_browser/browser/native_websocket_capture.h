@@ -70,7 +70,7 @@ class NativeWebSocketCapture final {
                  std::uint64_t category_mask,
                  std::uint64_t expires_at_monotonic_ns,
                  bool capture_content) noexcept;
-  // Whether a connection opened now is recorded.
+  // Whether a connection opened now is recorded with its messages.
   [[nodiscard]] bool IsEnabled() const noexcept { return emitter_ != nullptr && !flushed_; }
 
   // The connection a page asked for. True when it is followed from here on.
@@ -116,8 +116,8 @@ class NativeWebSocketCapture final {
   // Nothing more will be reported: writes the rest of the log and the end.
   void Finish(std::uint64_t request_id) noexcept;
 
-  // Capture end, while the session can still record: every connection is
-  // written as still open, then the recorder's own totals.
+  // Capture end, while the session can still record: every connection that has
+  // not ended is written as still open, then the recorder's own totals.
   void Flush() noexcept;
   // As NativeResponseBodyCapture's.
   bool OnStreamRefused(std::uint64_t artifact_id, NativeArtifactReceiveStatus status) noexcept;
@@ -184,6 +184,9 @@ class NativeWebSocketCapture final {
     // The request row's end: the net error it carries and what refused it.
     std::int32_t row_error = 0;
     std::string disposition;
+    // How it ended is known, though Finish() may still wait for the page or the
+    // network service.
+    bool ended = false;
     bool finished = false;
   };
   // An ended segment the receiver has not answered for yet.

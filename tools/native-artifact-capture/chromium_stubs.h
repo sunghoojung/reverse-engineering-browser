@@ -179,7 +179,7 @@ struct ThreadPool {
 struct TimeDelta {
   std::int64_t ns = 0;
 };
-inline TimeDelta Nanoseconds(std::int64_t value) {
+constexpr TimeDelta Nanoseconds(std::int64_t value) {
   return {value};
 }
 // Records posted work so tests can run the pre-expiry flush deterministically.
@@ -199,6 +199,10 @@ struct SequencedTaskRunner {
   bool PostTask(const Location&, OnceClosure task) {
     posted.push_back(std::move(task));
     return true;
+  }
+  template <class T>
+  void DeleteSoon(const Location& from, T* object) {
+    PostTask(from, [object] { delete object; });
   }
   static std::size_t RunPosted() {
     auto& queue = GetCurrentDefault()->posted;
@@ -231,6 +235,13 @@ OnceClosure BindPostTask(const std::shared_ptr<SequencedTaskRunner>& runner, Tas
 }
 }  // namespace base
 #define FROM_HERE ::base::Location()
+namespace base {
+struct UnguessableToken {
+  std::uint64_t high = 0, low = 0;
+  std::uint64_t GetHighForSerialization() const { return high; }
+  std::uint64_t GetLowForSerialization() const { return low; }
+};
+}  // namespace base
 
 namespace content {
 class BrowserContext {
@@ -238,10 +249,12 @@ class BrowserContext {
   BrowserContext(base::FilePath path, bool otr) : path_(std::move(path)), otr_(otr) {}
   base::FilePath GetPath() const { return path_; }
   bool IsOffTheRecord() const { return otr_; }
+  const base::UnguessableToken& UniqueToken() const { return token_; }
 
  private:
   base::FilePath path_;
   bool otr_;
+  base::UnguessableToken token_{5, 6};
 };
 }  // namespace content
 // Splits an absolute spec into the components the sinks read. The pinned GURL
@@ -281,9 +294,33 @@ class GURL {
   std::string value_, scheme_, host_, path_, query_;
   bool has_query_ = false;
 };
+namespace url {
+class Origin {
+ public:
+  static Origin Create(const GURL& url) {
+    Origin origin;
+    origin.scheme_ = url.scheme();
+    origin.host_ = url.host();
+    return origin;
+  }
+  const std::string& scheme() const { return scheme_; }
+  const std::string& host() const { return host_; }
+  std::string Serialize() const { return scheme_ + "://" + host_; }
+
+ private:
+  std::string scheme_, host_;
+};
+}  // namespace url
 namespace net {
 class HttpResponseHeaders {
  public:
+  HttpResponseHeaders() = default;
+  // A status line, for example "HTTP/1.1 101".
+  explicit HttpResponseHeaders(const std::string& raw) : code(std::stoi(raw.substr(9))) {}
+  void AddHeader(std::string_view name, std::string_view value) { lines.emplace_back(name, value); }
+  static bool IsCookieResponseHeader(std::string_view name) {
+    return name == "Set-Cookie" || name == "set-cookie";
+  }
   int code = 200;
   std::optional<std::string> content_encoding;
   std::vector<std::pair<std::string, std::string>> lines;
@@ -317,6 +354,7 @@ struct ResourceRequest {
   net::HttpRequestHeaders cors_exempt_headers;
   std::shared_ptr<ResourceRequestBody> request_body;
   std::optional<std::string> devtools_request_id;
+  std::optional<url::Origin> request_initiator;
 };
 struct URLLoaderCompletionStatus {
   int error_code = 0;
@@ -340,9 +378,16 @@ class URLResponseHead {
 }  // namespace mojom
 }  // namespace network
 namespace mojo {
+// Most tests hand a number around. The WebSocket relay reads the pipe behind it
+// (websocket_mojo_stubs.h).
+class DataPipeConsumerHandle;
 struct ScopedDataPipeConsumerHandle {
   int id = 0;
+  std::shared_ptr<DataPipeConsumerHandle> handle{};
   bool is_valid() const { return id != 0; }
+  explicit operator bool() const { return is_valid(); }
+  DataPipeConsumerHandle* operator->() const { return handle.get(); }
+  DataPipeConsumerHandle* get() const { return handle.get(); }
 };
 }  // namespace mojo
 namespace mojo_base {
@@ -691,6 +736,9 @@ class NativeProbeSession {
   bool capture_extension_traffic() const { return extension_traffic; }
   bool complete_recording() const { return recording; }
   void NoteWebUiRendererExcluded() { ++webui_excluded; }
+  void NoteBrowserRequestExcluded(std::uint8_t exclusion_class) {
+    ++requests_excluded[exclusion_class];
+  }
   void EmitNamedGap(NativeProbeCategory category, std::string_view reason) {
     named_gaps.emplace_back(category, std::string(reason));
   }
@@ -728,6 +776,7 @@ class NativeProbeSession {
   bool request_content = true, browser_internal = false, extension_traffic = false;
   bool recording = false;
   unsigned webui_excluded = 0;
+  std::map<std::uint8_t, unsigned> requests_excluded;
   struct Exclusion {
     std::uint32_t process;
     std::uint8_t exclusion_class;
@@ -818,11 +867,6 @@ auto BindOnce(R (T::*method)(Params...), WeakPtr<T> target, Bound... bound) {
     }
   };
 }
-struct UnguessableToken {
-  std::uint64_t high = 0, low = 0;
-  std::uint64_t GetHighForSerialization() const { return high; }
-  std::uint64_t GetLowForSerialization() const { return low; }
-};
 }  // namespace base
 namespace mojo {
 template <class T>
@@ -1042,6 +1086,10 @@ class RenderFrameHost {
     document_token_ = {document};
     return document_token_;
   }
+  struct GlobalFrameToken {
+    TestToken frame_token;
+  };
+  GlobalFrameToken GetGlobalFrameToken() const { return {{frame}}; }
   WeakDocumentPtr GetWeakDocumentPtr() { return WeakDocumentPtr(this, alive_); }
   FrameTreeNodeId GetFrameTreeNodeId() const { return {tree_node}; }
   bool active = true;

@@ -297,6 +297,7 @@ void NativeWebSocketCapture::OnDropped(const std::uint64_t request_id,
   if (!connection->closer) {
     connection->closer = NativeWebSocketCloser::kNetwork;
   }
+  connection->ended = true;
   NativeWebSocketClosedSummary& closed = connection->closed;
   closed.code = code;
   closed.reason_length = Clamp16(reason.size());
@@ -326,6 +327,7 @@ void NativeWebSocketCapture::OnFailed(const std::uint64_t request_id,
   if (!connection->closer) {
     connection->closer = closer;
   }
+  connection->ended = true;
   if (status_code != 0) {
     connection->status_code = status_code;
   }
@@ -345,6 +347,7 @@ void NativeWebSocketCapture::OnPageGone(const std::uint64_t request_id) noexcept
   if (!connection->closer) {
     connection->closer = NativeWebSocketCloser::kPageGone;
   }
+  connection->ended = true;
   connection->row_error = kErrorAborted;
 }
 
@@ -353,6 +356,7 @@ void NativeWebSocketCapture::Finish(const std::uint64_t request_id) noexcept {
   if (!connection) {
     return;
   }
+  connection->ended = true;
   connection->finished = true;
   if (connection->segment && !EndSegment(*connection)) {
     return;
@@ -371,7 +375,7 @@ void NativeWebSocketCapture::Flush() noexcept {
       static_cast<void>(Drain(*connection.segment, NativeArtifactPoolUse::kWhole));
       WriteSegment(connection);
     }
-    WriteEnd(connection, /*still_open=*/!connection.finished);
+    WriteEnd(connection, /*still_open=*/!connection.ended);
   }
   connections_.clear();
   flushed_ = true;

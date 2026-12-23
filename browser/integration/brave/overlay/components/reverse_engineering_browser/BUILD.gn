@@ -291,6 +291,8 @@ source_set("browser") {
     "browser/native_tab_resolver.h",
     "browser/native_websocket_capture.cc",
     "browser/native_websocket_capture.h",
+    "browser/native_websocket_connection.cc",
+    "browser/native_websocket_connection.h",
     "browser/native_websocket_pump.cc",
     "browser/native_websocket_pump.h",
     "browser/native_websocket_relay.cc",

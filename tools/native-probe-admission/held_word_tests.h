@@ -221,7 +221,9 @@ void TheHeldWordOfAnOvertakenThread() {
 }
 
 // Threads that hold and write at once. When all of them are done, the word says
-// what is true, in every round.
+// what is true, in every round: nothing is left where the writers went on until
+// all was written, and in the others whatever came after their one pass, which on
+// a machine with few cores can be nothing in most of them.
 void TheHeldWordOfManyThreads() {
   constexpr unsigned kRounds = 400;
   unsigned left_over = 0;
@@ -250,14 +252,20 @@ void TheHeldWordOfManyThreads() {
         --holding;
       });
     }
-    // Every other round writes everything: room for it, and a last pass after it.
+    // Every other round writes everything: room for it, and passes until one that
+    // began after the last count was held leaves nothing. A word that stays true
+    // for no reason ends the round as well, for the check below.
     const bool everything = round % 2 == 0;
     for (int writer = 0; writer < 2; ++writer) {
-      start([generation, everything, &holding, &writing] {
-        for (bool last = false; !last;) {
-          last = !everything || holding.load() == 0;
+      start([generation, everything, &session, &holding, &writing] {
+        bool done = false;
+        for (unsigned pass = 0; !done && pass < 1'000'000; ++pass) {
+          const bool all_held = holding.load() == 0;
           static_cast<void>(sink.WriteHeldCounts(generation));
           reb::NativeScriptCookieSink::Get().WriteRemainders(generation, /*last=*/false);
+          done = !everything || (all_held && session.queue().Held() == 0);
+          if (!done)
+            std::this_thread::yield();
         }
         --writing;
       });
@@ -270,6 +278,7 @@ void TheHeldWordOfManyThreads() {
     for (auto& thread : threads)
       thread.join();
     const std::uint64_t said = session.queue().Held();
+    assert(!everything || said == 0);
     left_over += said != 0;
     // The truth is what a pass with room for everything still writes.
     static_cast<void>(session.Events());
@@ -284,7 +293,7 @@ void TheHeldWordOfManyThreads() {
       written |= reb::NativeHeldBit(NativeHeld::kCookieReads);
     assert(said == written && session.queue().Held() == 0);
   }
-  assert(left_over > kRounds / 4 && left_over < kRounds * 3 / 4);
+  assert(left_over != 0);
   std::cout << "PASS threads that hold and write at once leave the queue's held word true: "
             << kRounds << " rounds, " << left_over << " with something left\n";
 }

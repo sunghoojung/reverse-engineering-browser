@@ -2023,11 +2023,13 @@ export in their order (Traffic's selected request); `since` and `locate` are
 refused. With `offset` or `limit` it is an archive of those rows alone: it ends
 before the row that would pass 116 KiB, or after one row, and `log._reb.page`
 has the total and `next_offset`. The rows are fixed when
-the export starts. The archive is streamed while each batch of 64 rows and
-then each row's byte range of the event store is read, and a body is read from
-its artifact in 96 KiB pieces while it is written. So memory holds one batch, one
-row's records and one piece of a body, however long the session and however
-large the body is. At most two exports run at once; a third is refused with 429.
+the export starts. Requests run beside each other, so the bytes of the event
+store that hold their records overlap: one walk over those bytes finds the
+records of the next 1,024 rows (64 for one page), and the archive is streamed
+while each row's records are read, and each body from its artifact in 96 KiB
+pieces. So memory holds the documents and record offsets of those rows, the
+artifact manifest records of 64, one row's records and one piece of a body,
+however long the session and however large the body is. At most two exports run at once; a third is refused with 429.
 An export whose client takes nothing for two seconds gives its place up, and
 waits for one when its client reads on.
 
@@ -2112,11 +2114,11 @@ complete archive of its rows.
 `GET /api/backend-map` (`get_backend_map`, format `reb-backend-map-v1`) guesses
 the site's backend from the traffic the session captured. It takes the same
 selection as the HAR export (filters and sort with no page, or `rows`) and
-reads the rows through the same exact joins, one row's records at a time. It
+reads the rows through the same walk and exact joins, one row's records at a time. It
 shares the export's two permits, so a third export or map is refused with 429.
-A reader that goes away stops the walk and frees its permit; a stopped map is
-not kept. The first map of a long session reads every row and every script,
-which can take a minute, so a request can bound its wait with `wait_ms` as one of
+A reader that goes away stops the walk and frees its permit, and the next map
+goes on from the parts that were done. The first map of a long session reads
+every row and every script, so a request can bound its wait with `wait_ms` as one of
 the [VM analysis](#vm-analysis-runs) does: it answers 202 with `status: running`
 and `progress` (`request_index`, `requests`, `scripts`), and the map goes on and is
 kept for the next request with the same selection, once, with `store_changed: true`
@@ -2126,9 +2128,9 @@ session; one without `wait_ms` is of what the index has read (`coverage`).
 `reb-api mcp` passes 10,000.
 It sends no request and looks nothing up. The map is kept by the read's ETag,
 so an unchanged session answers 304 to `If-None-Match` and a repeated read
-reuses it. What it found in every 32 neighbouring rows and in each script is
-kept as well, so the map of a session that has grown reads only the rows that
-are new or have changed. Design and rule review:
+reuses it. What it found in every 32 neighbouring rows and in each script is a
+part that is kept as well, so the map of a session that has grown reads only the
+rows that are new or have changed. Design and rule review:
 [Backend map v1](../docs/product/backend-map-v1.md).
 
 - Every hop is matched against the embedded, reviewed rule set

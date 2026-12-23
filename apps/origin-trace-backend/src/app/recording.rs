@@ -21,7 +21,6 @@ use super::{App, Query};
 use crate::{
     artifact_lookup::{self, Content},
     error::{Code, Error, Result},
-    event_query,
     recording_stream::{
         dispatch::{Dispatcher, From, MAX_CHOICES, PageCursor, Sequence},
         error::{Reason, StreamError},

@@ -727,7 +727,13 @@ fn a_map_of_parts_is_the_map_of_one_walk() {
         }
         let mut row = json!({"id": id.to_string(), "type": of(&["doc", "xhr", "js"]),
             "main_frame": id == 5, "mime_type": mime});
-        row["shields"] = [Value::Null, json!("replaced"), json!("blocked"), Value::Null][id % 4].clone();
+        row["shields"] = [
+            Value::Null,
+            json!("replaced"),
+            json!("blocked"),
+            Value::Null,
+        ][id % 4]
+            .clone();
         (row, entries)
     };
     let scripts = |map: &mut Map| {

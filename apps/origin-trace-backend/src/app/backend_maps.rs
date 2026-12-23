@@ -193,11 +193,21 @@ impl Job {
         self.parts.begin();
         let epoch = index["epoch"].as_str().unwrap_or("").to_owned();
         let mut map = backend_map::Map::default();
-        let (mut drops, mut walked) = (HashMap::new(), 0);
-        for rows in rows.chunk_by(|a, b| a / PART_ROWS == b / PART_ROWS) {
-            map.append(&*self.rows(rows, &epoch, &mut drops, progress)?);
-            walked += rows.len() as u64;
-            progress.reach(walked)?;
+        let mut drops = HashMap::new();
+        let mut parts = rows.chunk_by(|a, b| a / PART_ROWS == b / PART_ROWS);
+        loop {
+            // Requests that run beside each other are looked for together.
+            let (mut together, mut count) = (Vec::new(), 0);
+            while count < request_har::WALK
+                && let Some(rows) = parts.next()
+            {
+                count += rows.len();
+                together.push(rows);
+            }
+            if together.is_empty() {
+                break;
+            }
+            self.rows(&together, &epoch, &mut drops, &mut map, progress)?;
         }
         // Scripts are kept as source artifacts rather than response bodies;
         // each distinct one on a mapped host is read whole and verified once.
@@ -234,68 +244,86 @@ impl Job {
             if !seen.insert(artifact["sha256"].as_str().unwrap_or("").to_owned()) {
                 continue;
             }
-            map.append(&*self.script(&artifact)?);
+            map.append(&self.script(&artifact));
         }
         Ok(map.document(index))
     }
 
-    /// What neighbouring rows say. A row is the same as long as its document
-    /// is: every record of its request moves the end of its byte range.
+    /// Adds what the rows of these parts say. A row is the same as long as its
+    /// document is: every record of its request moves the end of its bytes.
     fn rows(
         &self,
-        rows: &[i64],
+        parts: &[&[i64]],
         epoch: &str,
         drops: &mut HashMap<String, request_headers::Drops>,
+        map: &mut backend_map::Map,
         progress: &Progress<Part>,
-    ) -> Result<Arc<backend_map::Map>> {
-        let documents = self.requests.with(|index| index.export_documents(rows))?;
-        let bytes: Vec<Vec<u8>> = documents
-            .iter()
-            .map(serde_json::to_vec)
-            .collect::<std::result::Result<_, _>>()?;
-        let of = std::iter::once(epoch.as_bytes()).chain(bytes.iter().map(Vec::as_slice));
-        self.parts.part(backend_map::part_key("rows", of), || {
-            let (mut map, mut done) = (backend_map::Map::default(), true);
-            // Cookie names need the cookie headers themselves; backend_map
-            // drops every credential value before a rule reads the entry and
-            // never returns one.
-            request_har::visit_rows(
-                &documents,
-                drops,
-                &request_har::Export {
-                    requests: &self.requests,
-                    gaps: &self.gaps,
-                    store: &self.options.store,
-                    artifacts: &self.options.artifacts,
-                    credentials: request_headers::Credentials::Returned,
-                    page: None,
-                    source_bodies: false,
-                },
-                |row, entries| {
-                    map.add_row(row, entries);
-                    done &= !entries.iter().any(request_har::waits_for_artifact);
-                    progress.advance()
-                },
-            )?;
-            Ok((map, done))
-        })
+    ) -> Result<()> {
+        let mut found = Vec::with_capacity(parts.len());
+        for rows in parts {
+            let documents = request_har::row_documents(&self.requests, rows)?;
+            let bytes: Vec<Vec<u8>> = documents
+                .iter()
+                .map(serde_json::to_vec)
+                .collect::<std::result::Result<_, _>>()?;
+            let of = std::iter::once(epoch.as_bytes()).chain(bytes.iter().map(Vec::as_slice));
+            let key = backend_map::part_key("rows", of);
+            found.push((key, documents, self.parts.kept(&key)));
+        }
+        let new = found.iter().filter(|(_, _, kept)| kept.is_none());
+        let places = request_har::places(
+            new.flat_map(|(_, documents, _)| documents),
+            &self.options.store,
+            || progress.wanted(),
+        )?;
+        // Cookie names need the cookie headers themselves; backend_map drops
+        // every credential value before a rule reads the entry and never
+        // returns one.
+        let export = request_har::Export {
+            requests: &self.requests,
+            gaps: &self.gaps,
+            store: &self.options.store,
+            artifacts: &self.options.artifacts,
+            credentials: request_headers::Credentials::Returned,
+            page: None,
+            source_bodies: false,
+        };
+        for (key, documents, kept) in found {
+            if let Some(part) = kept {
+                map.append(&part);
+                for _ in documents {
+                    progress.advance()?;
+                }
+                continue;
+            }
+            let (mut part, mut done) = (backend_map::Map::default(), true);
+            request_har::visit_rows(&documents, &places, drops, &export, |row, entries| {
+                part.add_row(row, entries);
+                done &= !entries.iter().any(request_har::waits_for_artifact);
+                progress.advance()
+            })?;
+            map.append(&self.parts.keep(key, part, done));
+        }
+        Ok(())
     }
 
     /// What one script says.
-    fn script(&self, artifact: &Value) -> Result<Arc<backend_map::Map>> {
+    fn script(&self, artifact: &Value) -> Arc<backend_map::Map> {
         let of = ["artifact_id", "sha256", "url"]
             .map(|field| artifact[field].as_str().unwrap_or("").as_bytes());
-        self.parts.part(backend_map::part_key("script", of), || {
-            let mut map = backend_map::Map::default();
-            let text = evidence::read(&self.options.artifacts, artifact)
-                .ok()
-                .and_then(|bytes| String::from_utf8(bytes).ok());
-            match &text {
-                Some(text) => map.add_script(artifact, text),
-                None => map.script_unreadable(),
-            }
-            Ok((map, text.is_some()))
-        })
+        let key = backend_map::part_key("script", of);
+        if let Some(part) = self.parts.kept(&key) {
+            return part;
+        }
+        let mut part = backend_map::Map::default();
+        let text = evidence::read(&self.options.artifacts, artifact)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok());
+        match &text {
+            Some(text) => part.add_script(artifact, text),
+            None => part.script_unreadable(),
+        }
+        self.parts.keep(key, part, text.is_some())
     }
 
     /// The whole map of the store as it ends now, however long that takes.

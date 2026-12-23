@@ -359,7 +359,7 @@ async fn a_map_of_a_session_that_grows_reads_only_what_is_new() {
     server.file(&blob, block);
     append("artifacts/manifest.jsonl", &[artifact]);
     let arrived = map().await;
-    assert_eq!(names(&arrived), ["vercel"]);
+    assert_eq!(names(&arrived), ["vercel", "cloudflare"]);
     // Only a map that reads the old row again would miss its block now.
     std::fs::remove_file(server.root.path().join(&blob)).unwrap();
     let next: Vec<Value> = (0..100)
@@ -375,14 +375,16 @@ async fn a_map_of_a_session_that_grows_reads_only_what_is_new() {
         .collect();
     append("events.jsonl", &next);
     let grown = map().await;
-    assert_eq!(names(&grown), ["vercel"]);
+    assert_eq!(names(&grown), ["vercel", "cloudflare"]);
     assert_eq!(grown["coverage"]["entries_with_response_headers"], 1);
     assert_eq!(grown["coverage"]["rows"], 101);
-    let rows = |map: &Value, host: &str| {
-        let hosts = map["hosts"].as_array().unwrap();
-        let host = hosts.iter().find(|one| one["host"] == host);
-        host.unwrap()["rows"].clone()
+    let host = |name: &str| -> &Value {
+        let hosts = grown["hosts"].as_array().unwrap();
+        hosts.iter().find(|one| one["host"] == name).unwrap()
     };
-    assert_eq!(rows(&grown, "app.example.test"), 1);
-    assert_eq!(rows(&grown, "api.example.test"), 100);
+    assert_eq!(host("app.example.test")["rows"], 1);
+    assert_eq!(host("api.example.test")["rows"], 100);
+    // The part that was kept also says whose address the host had.
+    let address = &host("app.example.test")["addresses"][0];
+    assert_eq!(address["ranges"], json!(["cloudflare"]));
 }

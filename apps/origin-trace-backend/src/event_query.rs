@@ -25,11 +25,13 @@ use std::{
 mod detail;
 mod names;
 mod page;
+mod places;
 
 pub use detail::{read_newest_record, read_request_range, read_request_records, visit_records_at};
 pub use names::{StoredNames, names, no_such};
 use page::last_boundary;
 pub use page::{Page, read_page};
+pub use places::{Places, RequestBytes};
 
 pub const SCAN_BYTES: u64 = event_window::SCAN_BYTES as u64;
 pub const EVENT_RECORD_BYTES: usize = 4096;

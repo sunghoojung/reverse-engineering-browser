@@ -111,7 +111,10 @@ fn every_number_of_every_tool_is_read_in_either_spelling() {
         .into_iter()
         .map(|(name, (_, _, definition))| (name, input_schema(&spec, &definition).unwrap()))
         .collect::<Vec<_>>();
-    tools.push(("start_live_session".to_owned(), start_schema(&spec).unwrap()));
+    tools.push((
+        "start_live_session".to_owned(),
+        start_schema(&spec).unwrap(),
+    ));
     let mut numbers = 0;
     for (name, schema) in &tools {
         // Each action of a body is a form of its own.
@@ -160,11 +163,10 @@ fn a_confirmation_and_a_document_are_taken_as_they_came() {
         );
     }
     let package = json!({"body": {"format": "reb-evidence-package", "protocol_version": "1"}});
-    let refusal = refused("validate_evidence_package", package);
-    assert!(
-        refusal.contains("body.protocol_version must be 1."),
-        "{refusal}"
-    );
+    let spec = specification().unwrap();
+    let ops = operations(&spec).unwrap();
+    let schema = input_schema(&spec, &ops["validate_evidence_package"].2).unwrap();
+    assert_eq!(accepted(&schema, &package), package);
 }
 
 /// A number JSON readers round is not taken for an ID: the call would read

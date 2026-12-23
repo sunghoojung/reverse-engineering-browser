@@ -238,6 +238,92 @@ fn a_damaged_line_is_counted_and_read_past() {
     assert_eq!(document["query"]["malformed_lines"], 1);
 }
 
+/// Requests that run beside each other are found in one walk, and each one has
+/// the records that a read of its own bytes gives it.
+#[test]
+fn one_walk_finds_the_records_of_every_request() {
+    let of = |sequence: u64, request: u64| {
+        let mut event = event(sequence, "request_started", 1);
+        event["request_id"] = json!(request.to_string());
+        event
+    };
+    // Request 5 is used twice, as a renderer and the browser each count their
+    // own; 9 is of no row. Numbers are stored as text and as numbers.
+    let mut events: Vec<_> = [5, 6, 9, 5, 6, 7, 5, 8, 5, 6]
+        .iter()
+        .enumerate()
+        .map(|(n, request)| of(n as u64 + 1, *request))
+        .collect();
+    events[3]["request_id"] = json!(5);
+    events[3]["session_id"] = json!(1);
+    events[3]["artifact_id"] = json!("41");
+    events[9]["artifact_id"] = json!(42);
+    let (_root, path, ends) = store(&events);
+    let mut bytes = fs::read(&path).unwrap();
+    // A torn line after the last record of the first 5, and a line past the
+    // record bound that names request 6, both inside the bytes of 6.
+    let torn = b"{\"session_id\":\"1\",\"request_id\":\"5\",\"sess\n".to_vec();
+    let mut long = of(99, 6);
+    long["payload"] = json!("a".repeat(EVENT_RECORD_BYTES));
+    let mut long = serde_json::to_vec(&long).unwrap();
+    long.push(b'\n');
+    let added = torn.len() as u64 + long.len() as u64;
+    let at = ends[4] as usize;
+    bytes.splice(at..at, [torn, long].concat());
+    fs::write(&path, &bytes).unwrap();
+    let row = |request, first: usize, last: usize| {
+        let end = |n: usize| ends[n] + if n > 4 { added } else { 0 };
+        RequestBytes {
+            session: 1,
+            request,
+            first: if first == 0 { 0 } else { end(first - 1) },
+            end: end(last),
+        }
+    };
+    let rows = [
+        row(5, 0, 3),
+        row(5, 6, 8),
+        row(6, 1, 9),
+        row(7, 5, 5),
+        row(8, 7, 7),
+    ];
+    let mut asked = 0;
+    let places = Places::find(&path, rows[..4].iter().copied(), || {
+        asked += 1;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(asked, 1);
+    let sequences = |records: &[Value]| -> Vec<u64> {
+        let number = |event: &Value| event_window::unsigned(&event["sequence_number"]);
+        records.iter().map(|event| number(event).unwrap()).collect()
+    };
+    let expected = [vec![1, 4], vec![7, 9], vec![2, 5, 10], vec![6], vec![8]];
+    for (row, expected) in rows.iter().zip(expected) {
+        // 8 was not looked for, and is read from its own bytes.
+        let records = places.records(&path, *row).unwrap();
+        assert_eq!(sequences(&records), expected, "{row:?}");
+        let ids = vec![("session_id", 1), ("request_id", row.request)];
+        let range = RecordRange {
+            first: row.first,
+            end: row.end,
+            indexed: true,
+        };
+        let alone = read_request_range(&path, range, &EventFilter::exact(&[], ids)).unwrap();
+        assert_eq!(records, alone.records, "{row:?}");
+    }
+    // The artifacts the records name; 0 is none.
+    assert_eq!(
+        rows.map(|row| places.artifacts(row)),
+        [&[41][..], &[], &[42], &[], &[]]
+    );
+    // The walk ends when nobody waits for it, and needs no store for no rows.
+    let gone = Places::find(&path, rows, || Err(Error::new(503, "gone")));
+    assert_eq!(gone.err().unwrap().status, 503);
+    let missing = path.with_file_name("missing");
+    assert!(Places::find(&missing, [], || Ok(())).is_ok());
+}
+
 /// A line of any length past the record bound, anywhere in the store, is
 /// counted once in both directions, and paging with cursors reads every other
 /// line once, however the budget divides them.

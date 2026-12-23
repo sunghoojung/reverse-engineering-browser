@@ -2,7 +2,6 @@
 //! rows, or one script, and most of a session stays as it is while the session
 //! grows: a later map takes the parts that are the same and reads the rest.
 use super::{Coverage, Declared, Finding, Hits, Host, Map, Route};
-use crate::error::Result;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -49,29 +48,25 @@ impl Parts {
         state.kept.retain(|_, (used, _)| *used >= oldest);
     }
 
-    /// The part with this key, made if there is none. `make` says whether the
-    /// part is final: one with an artifact that has not arrived is not kept.
-    pub(crate) fn part(
-        &self,
-        key: Key,
-        make: impl FnOnce() -> Result<(Map, bool)>,
-    ) -> Result<Arc<Map>> {
-        {
-            let mut state = self.state();
-            let now = state.maps;
-            if let Some((used, part)) = state.kept.get_mut(&key) {
-                *used = now;
-                return Ok(part.clone());
-            }
-        }
-        let (map, done) = make()?;
+    /// The part with this key, if a recent map had it.
+    pub(crate) fn kept(&self, key: &Key) -> Option<Arc<Map>> {
+        let mut state = self.state();
+        let now = state.maps;
+        let (used, part) = state.kept.get_mut(key)?;
+        *used = now;
+        Some(part.clone())
+    }
+
+    /// Keeps a part if it is `done`: one with an artifact that has not arrived
+    /// is made again by the next map.
+    pub(crate) fn keep(&self, key: Key, map: Map, done: bool) -> Arc<Map> {
         let map = Arc::new(map);
         if done {
             let mut state = self.state();
             let now = state.maps;
             state.kept.insert(key, (now, map.clone()));
         }
-        Ok(map)
+        map
     }
 }
 
@@ -90,8 +85,7 @@ impl Map {
             coverage,
             hosts,
             findings,
-            // Only `add_row` reads it, so that it looks an address up once.
-            providers: _,
+            providers,
             declared,
             declared_request_headers,
             declared_response_headers,
@@ -105,6 +99,12 @@ impl Map {
                 .entry(*technology)
                 .or_default()
                 .append(finding);
+        }
+        for (address, ranges) in providers {
+            // What an address belongs to is the same in every part.
+            if !self.providers.contains_key(address) {
+                self.providers.insert(*address, ranges.clone());
+            }
         }
         for (host, found) in declared {
             match self.declared.get_mut(host) {

@@ -3467,7 +3467,7 @@
       "get": {
         "operationId": "get_backend_map",
         "summary": "Guess the site's backend from its captured traffic",
-        "description": "Reads every Traffic row the query selects, through the same exact joins as export_requests_har, and matches each hop against a reviewed, embedded rule set (reb-backend-signatures-v1) to guess the backend: hosting and platform, CDN and edge, proxy, web server, framework, language, API layer, backend services, auth, storage and third-party services (protocol/http-api.md, Backend map). It sends no request and looks nothing up; remote addresses are attributed only with the provider ranges bundled with it. Each technology gives a capped additive confidence, whether it was seen directly or only implied, its hosts and party, and every signal with the first and last row and hop it matched, the header name for a header signal. Credential header values and cookie values never reach a rule, cookies match by name only, and a rule returns at most a short plain token it captured, such as an edge region or a version. hosts lists each host's role, methods, statuses, protocols, remote addresses with their ranges, route templates with identifiers collapsed and query names without values, and static asset prefixes. coverage says how many entries had response headers, URLs and bodies, so a Metadata-only session reads as such. Takes the get_requests filter and sort parameters with no page, or rows. Repeated reads of an unchanged session reuse the map. The first map of a long session reads every row's records and every script, which can take a minute: with wait_ms such a read answers 202 with its progress and is repeated until the map is done, and the map first reads the request index on to the end of the store.",
+        "description": "Reads every Traffic row the query selects, through the same exact joins as export_requests_har, and matches each hop against a reviewed, embedded rule set (reb-backend-signatures-v1) to guess the backend: hosting and platform, CDN and edge, proxy, web server, framework, language, API layer, backend services, auth, storage and third-party services (protocol/http-api.md, Backend map). It sends no request and looks nothing up; remote addresses are attributed only with the provider ranges bundled with it. Each technology gives a capped additive confidence, whether it was seen directly or only implied, its hosts and party, and every signal with the first and last row and hop it matched, the header name for a header signal. Credential header values and cookie values never reach a rule, cookies match by name only, and a rule returns at most a short plain token it captured, such as an edge region or a version. hosts lists each host's role, methods, statuses, protocols, remote addresses with their ranges, route templates with identifiers collapsed and query names without values, and static asset prefixes. coverage says how many entries had response headers, URLs and bodies, so a Metadata-only session reads as such. Takes the get_requests filter and sort parameters with no page, or rows. Repeated reads of an unchanged session reuse the map. The first map of a long session reads every row's records and every script, and a later one only what is new: with wait_ms a read that takes longer answers 202 with its progress and is repeated until the map is done, and the map first reads the request index on to the end of the store.",
         "tags": [
           "events"
         ],
@@ -58318,7 +58318,8 @@
           "options",
           "url_opened",
           "capture_observed",
-          "js_dispatch_sites_left_out"
+          "js_dispatch_sites_left_out",
+          "stores"
         ],
         "properties": {
           "session_id": {
@@ -58358,6 +58359,33 @@
           "log_file": {
             "type": "string",
             "description": "CLI only."
+          },
+          "stores": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "description": "The files that outlive the session, which every session of one session root shares. Null when a launcher of an older build did not say.",
+            "properties": {
+              "names_and_comments": {
+                "type": "string",
+                "description": "Wasm names, comments and notes."
+              },
+              "api_collection": {
+                "type": "string"
+              },
+              "invocation_sites": {
+                "type": "string"
+              },
+              "not_used": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Stores an older build kept elsewhere for this root, each with the setting that goes on with it."
+              }
+            }
           },
           "page_state": {
             "oneOf": [

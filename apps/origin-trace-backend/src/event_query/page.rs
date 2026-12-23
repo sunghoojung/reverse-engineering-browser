@@ -98,8 +98,14 @@ pub fn read_page(
     let page = match cursor {
         Cursor::After(from) => {
             require_boundary(&mut file, length, from)?;
-            let (end, exhausted) =
-                forward(&mut file, length, from, budget, max_record, &mut select)?;
+            let (end, exhausted) = forward(
+                &mut file,
+                length,
+                from,
+                budget,
+                max_record,
+                &mut |_, line| select(line),
+            )?;
             Page {
                 records: Vec::new(),
                 scan_start: from,
@@ -144,7 +150,7 @@ fn cursor_error() -> Error {
     )
 }
 
-fn require_boundary(file: &mut File, length: u64, offset: u64) -> Result<()> {
+pub(super) fn require_boundary(file: &mut File, length: u64, offset: u64) -> Result<()> {
     if offset > length {
         return Err(cursor_error());
     }
@@ -193,17 +199,18 @@ fn visit_line(
     Ok(line.iter().all(u8::is_ascii_whitespace) || visit(line)?)
 }
 
-/// Visits complete records in `[from, from + budget)` in file order. Returns
-/// the end of the last record read and whether the budget stopped it. A line
-/// longer than `max_record` is read to its end whatever the budget: a page
-/// that stopped inside it could not say where the next one starts.
-fn forward(
+/// Visits complete records in `[from, from + budget)` in file order, each with
+/// where it starts. Returns the end of the last record read and whether the
+/// budget stopped it. A line longer than `max_record` is read to its end
+/// whatever the budget: a page that stopped inside it could not say where the
+/// next one starts.
+pub(super) fn forward(
     file: &mut File,
     length: u64,
     from: u64,
     budget: u64,
     max_record: usize,
-    visit: &mut impl FnMut(&[u8]) -> Result<bool>,
+    visit: &mut impl FnMut(u64, &[u8]) -> Result<bool>,
 ) -> Result<(u64, bool)> {
     let budget_end = length.min(from.saturating_add(budget));
     // `buffer` holds the bytes before `read` that belong to no visited line.
@@ -217,9 +224,10 @@ fn forward(
         let mut consumed = 0;
         while let Some(newline) = buffer[consumed..].iter().position(|byte| *byte == b'\n') {
             let end = consumed + newline;
+            let mut here = |line: &[u8]| visit(position, line);
             let more = match long_line.take() {
-                Some(prefix) => visit_line(&prefix, max_record, visit)?,
-                None => visit_line(&buffer[consumed..end], max_record, visit)?,
+                Some(prefix) => visit_line(&prefix, max_record, &mut here)?,
+                None => visit_line(&buffer[consumed..end], max_record, &mut here)?,
             };
             consumed = end + 1;
             position = read - (buffer.len() - consumed) as u64;

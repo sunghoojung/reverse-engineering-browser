@@ -28,6 +28,7 @@ fn waits_extend_the_client_timeout_and_ignored_filters_are_refused() {
         bytes: body.as_bytes().to_vec(),
         spooled: false,
         unreadable: false,
+        too_large: false,
     };
     let filtered = params(&[("type", "gap"), ("limit", "5")]);
     for unfiltered in [r#"{"events":[]}"#, "[]", "1"] {

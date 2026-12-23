@@ -173,10 +173,18 @@ async fn openapi_mcp_matches_the_live_loopback_api() {
             assert_eq!(body["wait"]["timed_out"], true);
             body["wait"]["waited_ms"] = direct["wait"]["waited_ms"].clone();
         }
-        assert_eq!(body, direct, "{name} MCP body differs from HTTP");
         if body.is_object() && name != "wait_for_events" {
             assert_eq!(response["result"]["structuredContent"], body, "{name}");
         }
+        // The projection's own member: which page this is and how to go on.
+        let page = body
+            .as_object_mut()
+            .and_then(|fields| fields.remove("mcp_page"));
+        // Without an artifact get_wasm_annotations lists the modules, whole.
+        let paged = definition["x-reb-mcp-page"].is_object() && name != "get_wasm_annotations";
+        assert_eq!(page.is_some(), paged, "{name}");
+        assert!(page.is_none_or(|page| page["next"].is_null()), "{name}");
+        assert_eq!(body, direct, "{name} MCP body differs from HTTP");
         let schema = response_schema(&spec, definition);
         let validator = jsonschema::validator_for(&schema)
             .unwrap_or_else(|error| panic!("{name} schema did not compile: {error}"));

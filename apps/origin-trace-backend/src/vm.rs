@@ -27,6 +27,7 @@ pub(crate) use input::Runtime;
 mod artifact;
 mod build;
 mod js_rules;
+mod progress;
 mod publish;
 mod wasm_rules;
 
@@ -38,6 +39,7 @@ pub(crate) use artifact::{
 };
 use build::build_documents;
 pub(crate) use js_rules::{closings, mask};
+pub(crate) use progress::{Phase, Progress};
 use publish::publish;
 
 const PROFILE: &str = "anti-bot-vm-detection-v1";
@@ -244,7 +246,16 @@ pub(crate) struct Documents {
 }
 
 pub(crate) fn store_documents(root: &Path, event_store: &Path) -> Result<Documents> {
-    let mut documents = build_documents(root, event_store)?;
+    store_documents_reporting(root, event_store, &Progress::default())
+}
+
+/// `store_documents` that says how far it is while it runs.
+pub(crate) fn store_documents_reporting(
+    root: &Path,
+    event_store: &Path,
+    progress: &Progress,
+) -> Result<Documents> {
+    let mut documents = build_documents(root, event_store, progress)?;
     publish(root, &mut documents, &mut durable::write_private_from)?;
     Ok(documents)
 }

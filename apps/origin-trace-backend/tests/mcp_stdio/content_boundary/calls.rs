@@ -87,6 +87,8 @@ impl Planted {
                 .to_vec(),
             "sha256" => vec![self.artifact(MODULE)["sha256"].clone()],
             "timeout_ms" | "budget_ms" => vec![json!(1)],
+            // The whole answer, read as a part of itself.
+            "part" => vec![json!("@0")],
             "domain" | "host" => vec![json!("owned.test")],
             _ => Vec::new(),
         };
@@ -151,6 +153,23 @@ impl Planted {
                         json!({"artifact_id": MODULE, "function": function, "offset": offset,
                             "direction": direction, "interprocedural": true})
                     })
+                })
+                .collect(),
+            // A function or a byte in it, never both or neither.
+            "get_wasm_pseudocode" => self
+                .instructions
+                .iter()
+                .flat_map(|(function, offset)| {
+                    [
+                        ("function", json!(function)),
+                        ("byte_offset", json!(offset)),
+                    ]
+                })
+                .flat_map(|(place, value)| {
+                    let whole = json!({"artifact_id": MODULE, place: value});
+                    let mut text = whole.clone();
+                    text["view"] = json!("text");
+                    [whole, text]
                 })
                 .collect(),
             "get_flow_graph_paths" => vec![

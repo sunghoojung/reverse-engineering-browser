@@ -494,3 +494,139 @@ fn response_event_for_vm_test(root: &Value) -> Value {
     response["type"] = json!("response_started");
     response
 }
+
+/// A caller that bounds its wait is told how far the analysis is. The analysis
+/// belongs to the backend, so it goes on without that caller and the next one
+/// gets its answer, which says when the stores have changed since it read them.
+#[tokio::test]
+async fn a_bounded_wait_reports_progress_and_the_next_one_collects_the_analysis() {
+    let server = Server::start().await;
+    let artifacts = server.root.path().join("artifacts");
+    let source = b"function run(code) { let pc=0, stack=[]; while (pc<code.length) { switch(code[pc++]) { case 1: stack.push(1); break; default: return; } } }";
+    let first = vm_artifact(&artifacts, source, "3");
+    let manifest = (1..=5)
+        .map(|id| {
+            let mut artifact = first.clone();
+            artifact["artifact_id"] = json!(id.to_string());
+            artifact
+        })
+        .collect::<Vec<_>>();
+    server.file("artifacts/manifest.jsonl", &jsonl(&manifest));
+    let mut events = (1..=20_000)
+        .map(|sequence| vm_event("canvas", sequence, 10, "0"))
+        .collect::<Vec<_>>();
+    server.file("events.jsonl", &jsonl(&events));
+    let route = "/api/analysis/vm";
+    let get = async |route: &str, query: &str| -> (u16, Value) {
+        let response = server.get(&format!("{route}?{query}")).await;
+        let status = response.status().as_u16();
+        let bytes = assert_contract_response(response, "get", route, status).await;
+        (status, serde_json::from_slice(&bytes).unwrap())
+    };
+    let collect = async |query: &str| -> Value {
+        for _ in 0..1_200 {
+            let (status, answer) = get(route, query).await;
+            if status == 200 {
+                return answer;
+            }
+            assert_eq!((status, &answer["status"]), (202, &json!("running")));
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("the analysis never ended");
+    };
+    let (status, running) = get(route, "wait_ms=0").await;
+    assert_eq!(status, 202, "{running}");
+    let progress = &running["progress"];
+    assert!(
+        progress["phases"]
+            .as_array()
+            .unwrap()
+            .contains(&progress["phase"]),
+        "{running}"
+    );
+    assert!(progress["done"].as_u64() <= progress["total"].as_u64());
+    // The stores grow while that analysis runs. Its answer is given once,
+    // marked, and the read after it starts one of the stores as they are.
+    events.push(vm_event("canvas", 20_001, 10, "0"));
+    server.file("events.jsonl", &jsonl(&events));
+    let earlier = collect("wait_ms=0&limit=2").await;
+    assert_eq!(earlier["store_changed"], true, "{earlier}");
+    let current = collect("wait_ms=0").await;
+    assert!(current.get("store_changed").is_none(), "{current}");
+    assert_ne!(
+        earlier["inputs"]["event_store_digest"],
+        current["inputs"]["event_store_digest"]
+    );
+    // Pages hold every result once, and a wait changes nothing in the answer.
+    let (_, whole) = get(route, "").await;
+    assert_eq!(whole, current);
+    let mut walked = Vec::new();
+    for (offset, next) in [(0, json!(2)), (2, json!(4)), (4, json!(null))] {
+        let (_, page) = get(route, &format!("offset={offset}&limit=2")).await;
+        assert_eq!(page["page"]["totals"]["results"], 5);
+        assert_eq!(page["page"]["next_offset"], next);
+        walked.extend(page["results"].as_array().unwrap().clone());
+    }
+    assert_eq!(json!(walked), whole["results"]);
+    for route in ["/api/analysis/vm/opcodes", "/api/analysis/vm/host-links"] {
+        let waited = get(route, "wait_ms=60000").await;
+        assert_eq!(waited.0, 200);
+        assert_eq!(waited, get(route, "").await, "{route}");
+    }
+}
+
+/// Telling whether a long event store has changed takes reading it whole,
+/// which alone can outlast a caller's wait. It is a part of the analysis, so a
+/// store that grows between the calls still gets an answer.
+#[tokio::test]
+async fn a_bounded_wait_also_covers_reading_a_long_store_for_its_digest() {
+    let server = Server::start().await;
+    let mut events = Vec::new();
+    let mut sequence = 0;
+    let mut grow = |least: usize| {
+        while events.len() <= least {
+            sequence += 1;
+            let mut event = vm_event("canvas", sequence, 10, "0");
+            event["evidence"] = json!("e".repeat(4_000));
+            events.extend(jsonl(&[event]));
+        }
+        server.file("events.jsonl", &events);
+        events.len()
+    };
+    let get = async |query: &str| -> (u16, Value) {
+        let route = "/api/analysis/vm/opcodes";
+        let response = server.get(&format!("{route}?{query}")).await;
+        let status = response.status().as_u16();
+        let bytes = assert_contract_response(response, "get", route, status).await;
+        (status, serde_json::from_slice(&bytes).unwrap())
+    };
+    let length = grow(16 * 1024 * 1024);
+    let (status, running) = get("wait_ms=0").await;
+    let progress = &running["progress"];
+    assert_eq!(
+        (status, &progress["phase"]),
+        (202, &json!("store_digest")),
+        "{running}"
+    );
+    assert!(progress["done"].as_u64() <= progress["total"].as_u64());
+    let (status, first) = get("wait_ms=60000").await;
+    assert_eq!(status, 200, "{first}");
+    assert!(first.get("store_changed").is_none(), "{first}");
+    // Unchanged, but written too recently for that to be known without a read.
+    assert_eq!(get("wait_ms=60000").await, (200, first.clone()));
+    let length = grow(length);
+    assert_eq!(get("wait_ms=0").await.0, 202);
+    let mut answer = (202, json!(null));
+    for _ in 0..1_200 {
+        answer = get("wait_ms=0").await;
+        if answer.0 != 202 {
+            break;
+        }
+        if answer.1["progress"]["phase"] != "store_digest" {
+            grow(length);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(answer.0, 200, "{}", answer.1);
+    assert_eq!(answer.1["store_changed"], true, "{}", answer.1);
+}

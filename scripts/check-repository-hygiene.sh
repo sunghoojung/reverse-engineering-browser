@@ -7,6 +7,9 @@ readonly script_dir
 repository_root="$(cd "${script_dir}/.." && pwd)"
 readonly repository_root
 readonly maximum_tracked_file_size=$((2 * 1024 * 1024))
+# The whole HTTP contract is one reviewed file, which grows with every operation.
+readonly contract_file=protocol/openapi.json
+readonly maximum_contract_file_size=$((4 * 1024 * 1024))
 
 cd "${repository_root}"
 
@@ -41,8 +44,12 @@ done < <(git ls-files 'browser/integration/brave/patches/*.patch' \
 
 while IFS= read -r tracked_file; do
   file_size="$(git cat-file -s ":${tracked_file}")"
-  if ((file_size > maximum_tracked_file_size)); then
-    echo "Tracked file exceeds 2 MiB: ${tracked_file} (${file_size} bytes)" >&2
+  maximum="${maximum_tracked_file_size}"
+  if [[ "${tracked_file}" == "${contract_file}" ]]; then
+    maximum="${maximum_contract_file_size}"
+  fi
+  if ((file_size > maximum)); then
+    echo "Tracked file exceeds $((maximum / 1024 / 1024)) MiB: ${tracked_file} (${file_size} bytes)" >&2
     exit 1
   fi
 done < <(git ls-files)

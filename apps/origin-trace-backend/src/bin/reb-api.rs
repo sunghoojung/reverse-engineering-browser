@@ -32,6 +32,7 @@ use session::run_session;
 // The MCP server names these through `super::`.
 use catalog::{Operation, missing_parameter, reference_target, resolve, schema_validator};
 use endpoint::probe_mcp_health;
+use exchange::{CompletedExchange, MEMORY_RESPONSE_BYTES};
 
 async fn run() -> Result<i32, Box<dyn std::error::Error>> {
     let options = Options::parse();

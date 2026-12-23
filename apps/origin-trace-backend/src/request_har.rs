@@ -25,6 +25,7 @@ use crate::artifact_lookup;
 use crate::error::{Error, Result};
 use crate::event_query::{self, EventFilter, RecordRange};
 use crate::gap_tally::GapTally;
+use crate::list_page::ListPage;
 use crate::request_headers::{self, Credentials, Drops};
 use crate::request_index::{self, SharedIndex};
 
@@ -34,7 +35,7 @@ mod stored;
 mod tests;
 
 use bodies::Gap;
-use stored::Entry;
+use stored::{Entry, bytes_within};
 
 const FORMAT: &str = "reb-request-har-v1";
 /// Rows read from the index under one lock, so a long export never holds it.
@@ -834,19 +835,31 @@ pub struct Export<'a> {
     pub store: &'a Path,
     pub artifacts: &'a Path,
     pub credentials: Credentials,
+    /// The rows an answer in pages holds; every row without one.
+    pub page: Option<ListPage>,
     /// Whether a script or Wasm response is read from its source artifact. The
     /// backend map reads each distinct script itself, once.
     pub source_bodies: bool,
 }
 
-/// Writes the whole archive of `rows`, in their order, with one row's records
-/// and one piece of a body in memory at a time. The archive is valid JSON however it ends: a failure
-/// after the first byte closes it with `_reb.complete` false and the error,
-/// since the status line has already been sent. `_reb.complete` is also false
-/// when an entry misses something, counted by part and reason in
-/// `_reb.missing`, or when the index had not read the whole store or found
-/// records in it that it could not read.
+/// A page ends before the row that would take its entries past this, unless
+/// that is its first row: rows differ by their bodies from hundreds of bytes
+/// to megabytes, so a row count alone does not bound an answer.
+const PAGE_BYTES: usize = 116 * 1024;
+
+/// Writes the archive of `rows`, or of one page of them, in their order, with
+/// one row's records and one piece of a body in memory at a time. The archive
+/// is valid JSON however it ends: a failure after the first byte closes it with
+/// `_reb.complete` false and the error, since the status line has already been
+/// sent. `_reb.complete` is also false when an entry misses something, counted
+/// by part and reason in `_reb.missing`, or when the index had not read the
+/// whole store or found records in it that it could not read.
 pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
+    let total = rows.len();
+    let rows = match export.page {
+        Some(page) => &rows[page.range(total)],
+        None => rows,
+    };
     let header = json!({"name": "Origin Trace", "version": env!("CARGO_PKG_VERSION")});
     let opening = format!(
         "{{\"log\":{{\"version\":\"1.2\",\"creator\":{header},\"comment\":{},\"pages\":[],\"entries\":[",
@@ -856,6 +869,7 @@ pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
         return;
     }
     let mut written = 0u64;
+    let (mut taken, mut taken_bytes) = (0usize, 0usize);
     let mut outcomes: HashMap<&'static str, u64> = HashMap::new();
     let mut missing: BTreeMap<(String, String), u64> = BTreeMap::new();
     let mut incomplete = 0u64;
@@ -866,7 +880,16 @@ pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
                 .requests
                 .with(|index| index.export_documents(batch))?;
             for row in &documents {
-                for entry in row_entries(row, &mut drops, export)? {
+                let entries = row_entries(row, &mut drops, export)?;
+                if export.page.is_some() {
+                    match bytes_within(&entries, PAGE_BYTES - taken_bytes) {
+                        Some(bytes) => taken_bytes += bytes,
+                        None if taken > 0 => return Ok(true),
+                        // The first row is written at any size and is alone.
+                        None => taken_bytes = PAGE_BYTES,
+                    }
+                }
+                for entry in entries {
                     let labels = &entry.document["_reb"];
                     let outcome = match labels["outcome"].as_str() {
                         Some("redirect") => "redirect",
@@ -900,6 +923,7 @@ pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
                     }
                     entry.check()?;
                 }
+                taken += 1;
             }
         }
         Ok(true)
@@ -917,12 +941,20 @@ pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
             |((part, reason), entries)| json!({"part": part, "reason": reason, "entries": entries}),
         )
         .collect();
-    let closing = json!({
-        "format": FORMAT, "complete": complete, "error": error, "rows": rows.len(),
+    let mut closing = json!({
+        "format": FORMAT, "complete": complete, "error": error,
+        "rows": if export.page.is_some() { taken } else { rows.len() },
         "entries": written, "outcomes": outcomes, "index": index,
         "incomplete_entries": incomplete, "missing": missing,
         "credential_values": export.credentials.name(),
     });
+    if let Some(page) = export.page {
+        // A row that failed is named by the error, so the next page is past it.
+        // An archive that only misses parts is not complete either, and has no
+        // error: all of its rows are here.
+        let next = page.offset + taken + usize::from(closing["error"].is_string());
+        closing["page"] = page.describe_to(next, &[("rows", total)]);
+    }
     if sink.write(format!("],\"_reb\":{closing}}}}}").as_bytes()) {
         sink.flush();
     }

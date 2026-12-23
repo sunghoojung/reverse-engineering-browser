@@ -16,8 +16,8 @@ mod blobs;
 mod identity;
 
 pub use blobs::{Blobs, VerifiedReader, verified_range, verified_range_cancellable};
-pub(crate) use identity::observed_identity;
 pub use identity::resource_etag;
+pub(crate) use identity::{observed_identity, observed_identity_within, observed_metadata};
 
 pub const PUBLIC_ARTIFACT_FIELDS: [&str; 15] = [
     "protocol_version",

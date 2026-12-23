@@ -80,7 +80,7 @@ pub(crate) fn artifact(root: &Path, id: &str) -> Result<Artifact> {
 
 /// Lists a module's functions without decoding any instruction.
 pub fn function_index(root: &Path, id: &str) -> Result<String> {
-    function_index_named(root, id, None, &AtomicBool::new(false))
+    function_index_named(root, id, None, None, &AtomicBool::new(false))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -207,6 +207,7 @@ pub fn function_graph(root: &Path, id: &str, function: u32) -> Result<String> {
         root,
         id,
         function,
+        None,
         None,
         &AtomicBool::new(false),
         String::new,

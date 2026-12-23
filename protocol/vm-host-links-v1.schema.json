@@ -30,6 +30,10 @@
     "document_digest": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$"
+    },
+    "store_changed": {
+      "const": true,
+      "description": "Present when the event store, artifact manifest or capture mode changed after this analysis read them. Only a request with wait_ms is given such an answer; send it again to start one of the stores as they are. Outside the stored document digest."
     }
   },
   "$defs": {

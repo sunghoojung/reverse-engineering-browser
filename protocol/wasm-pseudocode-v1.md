@@ -1,8 +1,10 @@
 # WASM Pseudocode v1
 
-`GET /api/wasm/pseudocode?artifact_id=<id>&function=<index>[&line_offset=<n>][&line_limit=<n>]`
+`GET /api/wasm/pseudocode?artifact_id=<id>&function=<index>[&line_offset=<n>][&line_limit=<n>][&view=text]`
 returns `wasm-pseudocode-v1`: a readable lifted listing of one defined function of
-a captured core WebAssembly module. The operation ID is `get_wasm_pseudocode`.
+a captured core WebAssembly module. `byte_offset=<n>` in place of `function` and
+`line_offset` lists the function whose body holds that module byte, from the line
+that owns it. The operation ID is `get_wasm_pseudocode`.
 The native `reb://app/api/wasm/pseudocode` route and
 `origin-trace-wasm --artifacts DIR --artifact-id ID --pseudocode-function N
 [--line-offset N] [--line-limit N]` use the same Rust provider
@@ -223,7 +225,9 @@ partial; they are counted and `omissions` says how many there are.
 - `callees` (`callee_fields`: `function_index`, `name`, `name_source`): each
   function called on a line in the window.
 - `window`: `line_offset`, `line_limit`, `lines` returned and
-  `next_line_offset`, null at the end.
+  `next_line_offset`, null at the end. With `byte_offset` it also has
+  `byte_line`, the line that owns the byte; go on with `function_index` and
+  `next_line_offset`.
 - `truncation`: `instructions`, `lines` and `deadline`, always `false`: the
   lift has no size budget or deadline, and the members stay so version 1
   readers still parse them; `clipped_lines` (lines whose text was cut at 2,048 bytes and marked
@@ -231,6 +235,10 @@ partial; they are counted and `omissions` says how many there are.
   `frames`, and `merged_ranges` (lines whose ranges were merged into a
   covering span).
 - `omissions`, `limits` and `notice`.
+
+`view=text` returns `wasm-pseudocode-text-v1`: the same window with `text`, the
+function's identity, `line_count`, `fallback_count`, `window` and `truncation`,
+without `frames`, `lines` and `callees`, which are several times its size.
 
 ## Permission levels
 
@@ -264,7 +272,8 @@ than a listing. The validator's own message can quote captured text (a
 duplicate export name, say), so it is cut at 512 bytes on a character
 boundary and marked `[text limited]`. The lift reads declared stack effects and assumes a body that
 type checks, so an invalid one would read as plausible junk. A malformed
-body or unterminated control structure also returns 422, a window past `line_count` or a `line_limit` outside 1 to 2,000
+body or unterminated control structure also returns 422. A `byte_offset` that no
+body holds returns 404, and it with `function` or `line_offset` 400. A window past `line_count` or a `line_limit` outside 1 to 2,000
 400. The native app forwards the route to its bundled backend, which runs the
 same lift.
 

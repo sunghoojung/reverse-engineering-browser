@@ -285,6 +285,16 @@ async fn request_har_carries_every_retained_body_and_names_the_rest() {
     assert_eq!(reasons(entry, "response_body"), ["source_artifact_missing"]);
     assert!(entry["response"]["content"]["comment"].is_string());
 
+    // Pages of rows that miss parts are not complete either, and still hold
+    // every row between them.
+    let (mut paged, mut next) = (Vec::new(), Some(0));
+    while let Some(offset) = next {
+        let page = archive(&server, &format!("offset={offset}&limit=3")).await;
+        paged.extend(page["entries"].as_array().unwrap().clone());
+        next = page["_reb"]["page"]["next_offset"].as_u64();
+    }
+    assert_eq!(&json!(paged), &log["entries"]);
+
     // The log counts each part and reason, and is not complete.
     let summary = &log["_reb"];
     assert_eq!(summary["complete"], false);

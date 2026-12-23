@@ -1,8 +1,33 @@
 //! Tool input schemas inlined from the OpenAPI document, and the check of call
 //! arguments against them that runs before any request.
 use super::content::hidden_parameters;
+use super::listing::binary_response;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
+
+/// The argument that reads one part of an answer too large to inline. The
+/// projection answers it, so no request carries it.
+pub(super) const PART: &str = "part";
+
+/// Whether reading more of an answer may call the operation again: every GET,
+/// and a POST that only analyzes what it is given.
+pub(super) fn reads_parts(spec: &Value, definition: &Value) -> bool {
+    !binary_response(definition)
+        && (definition.get("requestBody").is_none() || super::read_only_eligible(spec, definition))
+}
+
+/// The arguments `x-reb-mcp-defaults` has the projection send when a call
+/// leaves them out.
+pub(super) fn defaults(definition: &Value) -> impl Iterator<Item = (String, String)> {
+    definition["x-reb-mcp-defaults"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(name, value)| {
+            let text = value.as_str().map(str::to_owned);
+            (name.clone(), text.unwrap_or_else(|| value.to_string()))
+        })
+}
 
 pub(super) fn client_schema(spec: &Value, schema: &Value) -> Result<Value, String> {
     let mut stack = BTreeSet::new();
@@ -93,6 +118,11 @@ pub(super) fn input_schema(spec: &Value, definition: &Value) -> Result<Value, St
                 };
                 object.insert("description".to_owned(), json!(combined));
             }
+            if let Some(default) = definition["x-reb-mcp-defaults"].get(name)
+                && let Some(object) = schema.as_object_mut()
+            {
+                object.insert("default".to_owned(), default.clone());
+            }
             if parameter["required"] == true {
                 required.push(json!(name));
             }
@@ -110,6 +140,16 @@ pub(super) fn input_schema(spec: &Value, definition: &Value) -> Result<Value, St
             },
         );
         required.push(json!("body"));
+    }
+    if reads_parts(spec, definition) {
+        let part = json!({"type": "string", "maxLength": 4096,
+            "description": "A part a cut answer named, to read on from it."});
+        if properties.insert(PART.to_owned(), part).is_some() {
+            return Err(format!(
+                "OpenAPI operation {} already has a part parameter",
+                definition["operationId"].as_str().unwrap_or("unknown")
+            ));
+        }
     }
     Ok(json!({
         "type": "object",

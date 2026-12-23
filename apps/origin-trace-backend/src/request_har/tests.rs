@@ -1,7 +1,7 @@
 use base64::Engine;
 use sha2::Digest;
 
-use super::stored::{Entry, PIECE, Stored};
+use super::stored::{Entry, PIECE, Stored, bytes_within};
 use super::*;
 
 /// Stores `bytes` as an artifact of `root` and returns its manifest record.
@@ -74,6 +74,33 @@ fn a_body_written_from_its_artifact_is_the_text_it_has_in_memory() {
             entry.check().unwrap();
         }
         assert!(entry.whole().unwrap() == expected, "{label}");
+    }
+}
+
+/// A page is ended by the size its next row would have, body and all.
+#[test]
+fn entries_are_measured_as_they_are_written_and_only_up_to_the_limit() {
+    let root = tempfile::tempdir().unwrap();
+    let mut entries = Vec::new();
+    let mut size = 0;
+    for bytes in [
+        &b"short"[..],
+        "é\n\"".as_bytes(),
+        &vec![0xff; 2 * PIECE + 1],
+    ] {
+        let (entry, _) = entry_of(root.path(), bytes);
+        size += serde_json::to_vec(&entry).unwrap().len() + 1;
+        entries.push(entry);
+        assert_eq!(bytes_within(&entries, size), Some(size));
+        assert_eq!(bytes_within(&entries, size + 9), Some(size));
+        assert_eq!(bytes_within(&entries, size - 1), None);
+    }
+    assert_eq!(bytes_within(&entries, size - PIECE), None);
+    assert_eq!(bytes_within(&[], 0), Some(0));
+    // A body that was not read to its end is not a body that failed.
+    for entry in entries {
+        entry.check().unwrap();
+        entry.whole().unwrap();
     }
 }
 

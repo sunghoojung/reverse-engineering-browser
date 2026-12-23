@@ -225,8 +225,8 @@ the page. They are listed only
 with `--allow-content` (which `full` sets, and which conflicts with
 `--omit-content`), and a call without it is refused before any request. With
 it, `get_source_format` also lays out request and response bodies. Content is
-still read in pages, because a document above the inline limit still returns a
-structural summary: see [artifact text pages](#artifact-text-pages-and-search).
+still read in pages, because no result is larger than the inline limit: see
+[artifact text pages](#artifact-text-pages-and-search).
 
 Two operations read a stored artifact only for some arguments, and are refused
 before any request for those arguments without `--allow-content`: an analyst
@@ -236,18 +236,46 @@ run that names a `selected_artifact`, and a `compare_float32` source of type
 `--allow-effects` also lists the other operations. The flag does not authorize
 a target, redact a response, or permit sending captured data to a model
 provider. Binary success bodies are refused before a request, because the
-projection sets `binary_inline` to false. JSON whose raw bytes or pretty text
-exceed `inline_json_limit_bytes` is not inlined and is not truncated. The tool
-returns `mcp_projection: structural_summary`: short scalars, collection sizes,
-and low-cardinality histograms for object arrays longer than eight items.
-Strings longer than `summary_string_chars` are replaced with character and byte
-counts, and captured content is withheld even when short, with
-`--allow-content` too. `lower_to_inline` lists the operation's own page
-parameters, such as `limit`: a call with a lower one can return the document
-itself. The summary is not the OpenAPI response document. The projection parses a result whole to omit
-content and summarize it, so a success body over 64 MiB is a tool error that
-names the narrower read: the operation's view, filter, limit or paging
-parameters, such as `get_vm_analysis` with `view` `findings`.
+projection sets `binary_inline` to false. No result is larger than
+`inline_json_limit_bytes` (128 KiB). A larger answer is read in pages or in
+parts, and each result says what comes next.
+
+### Pages and parts of a large answer
+
+A list operation is paged. `x-reb-mcp-page.parameters` names its page size
+parameters, and the server lowers them by itself until the page fits, so a call
+with no `limit` always returns rows. Its result carries `mcp_page`:
+
+- `limits`: the page size it was read with, and `lowered_from` when a larger one
+  was asked for.
+- `next`: the whole arguments of the next page, null at the last row. It pins
+  what must not change between pages, such as `through` or `snapshot`, leaves out
+  what only the first page needs, such as the `wait_ms` of `get_requests`, and
+  asks for the page size of the call, so one large row does not shrink later
+  pages.
+
+One row over 64 MiB cannot be read here. The result is then an error that names
+the row and the `reb-api call` command that writes it to a file, and `next` goes
+on after it.
+
+An answer that is still too large, a single row or an operation without a list,
+is cut: `mcp_projection: structural_summary` with `document`, the start of the
+answer. In it a cut list is `{count, scalar_counts, rows, part}`, a cut object
+`{keys, entries, part}` and a cut text `{bytes, text, part}`. Every GET and every
+read-only POST takes a `part` argument, which no request carries: the same
+`arguments` with a `part` such as `/results@50` return the rows, entries or text
+from there, with `total`, `returned` and `next_part`, null at the end.
+Content that is [withheld](#withheld-content) is withheld from the whole answer
+first, so neither a page nor a part shows it. `next_step` says how to read on,
+and names the parameters that narrow the read. Each part reads the operation
+again. `sha256` is of the whole answer, so a part with another `sha256` belongs
+to an answer that has changed. A call with effects is never repeated, so its cut
+result has no parts. An `incomplete` sentence of the answer stays whole beside
+`document`.
+
+A VM analysis of a long session takes longer than one call may. Its three reads
+pass `wait_ms` and answer `status: running` with `progress` until it is done: see
+[VM analysis of a long session](#vm-analysis-of-a-long-session).
 
 Each tool `inputSchema` is a closed JSON Schema. Component `$ref` values are
 inlined, and OpenAPI extension keywords are omitted, so a client does not need
@@ -442,14 +470,19 @@ in the ETag. The v1 response shape, stored evidence and capture policy are uncha
 
 `get_wasm_functions` and `get_wasm_function_graph` project
 `GET /api/wasm/functions` and `GET /api/wasm/graph`. Both are read-only and
-bounded by byte budgets; a partial status names what was cut. See
+bounded by byte budgets; a partial status names what was cut. Without `offset`
+and `limit` each answers whole. With them it is one page: `page` gives the total
+of each list and `next_offset`, and the graph pages its blocks, edges and rows
+by the same offset. See
 [WASM inspection](wasm-inspection-v2.md#function-index-and-block-graph). The
 graph is declared static flow for one function at a time. Edge kinds are never
 inferred from execution, and `complete` is always false.
 
 `get_wasm_pseudocode` projects `GET /api/wasm/pseudocode`: one function's
 readable lift in line windows (`line_offset`, `line_limit`), every line mapped
-to module byte ranges. It is read-only; its `text` is content and is omitted
+to module byte ranges. `view=text` returns the listing without the ranges, and
+`byte_offset` in place of `function` starts at the line that owns a byte. It is
+read-only; its `text` is content and is omitted
 below `--allow-content`. See [WASM pseudocode](wasm-pseudocode-v1.md).
 
 ## Offline WASM function runs
@@ -506,7 +539,7 @@ slice of where one instruction operand or one local of a defined function
 comes from and where it goes, with joins at structured merges, memory cells,
 control dependence on request, and calls entered through function summaries.
 It has no node, depth or byte cap: the document is paged (`node_offset`,
-`node_limit`, `source_*`, `sink_*`, `join_*`), and `reb-api mcp` halves the
+`node_limit`, `source_*`, `sink_*`, `join_*`), and `reb-api mcp` lowers the
 page parameters an operation declares under `x-reb-mcp-page` until a result
 fits the inline limit. `get_wasm_call_sites` projects
 `GET /api/wasm/call-sites`: every direct call site of one function, paged.
@@ -1842,9 +1875,11 @@ workspace answers it through the bundled backend.
 `GET /api/requests/har` (`export_requests_har`) writes every row a
 `get_requests` selection holds, in its order and with no row limit, as one HAR
 1.2 archive (format `reb-request-har-v1` in `log._reb`). It takes the same
-filter and sort parameters and no page, or `rows` with the exact row IDs to
-export in their order (Traffic's selected request); `limit`, `offset`,
-`since` and `locate` are refused. The rows are fixed when
+filter and sort parameters, or `rows` with the exact row IDs to
+export in their order (Traffic's selected request); `since` and `locate` are
+refused. With `offset` or `limit` it is an archive of those rows alone: it ends
+before the row that would pass 116 KiB, or after one row, and `log._reb.page`
+has the total and `next_offset`. The rows are fixed when
 the export starts. The archive is streamed while each batch of 64 rows and
 then each row's byte range of the event store is read, and a body is read from
 its artifact in 96 KiB pieces while it is written. So memory holds one batch, one
@@ -1919,8 +1954,8 @@ large the body is. At most two exports run at once; a third is refused with 429.
   one that changes between that check and the end of its body is such a failure.
 
 Through MCP it is a content read, listed only with `--allow-content`, which
-also passes `credential_values=1`. A large archive returns a structural
-summary, so a model narrows it with `rows` or the filters.
+also passes `credential_values=1` and asks for 50 rows at a time. Each page is a
+complete archive of its rows.
 
 ### Backend map
 
@@ -2316,9 +2351,10 @@ with its reason. No caller is ever inferred, and this route does not replace
 Totals cover the whole store up to `snapshot`; rows are one window at a time,
 oldest first, so a selection with hundreds of thousands of links costs the same
 memory as a small one. Pass `direction`, `offset`, `limit` and the first
-response's `snapshot` to page within one list. The first page of a selection
-reads the whole store for its totals. Until another selection is read, its later
-pages start near their first row and stop at their last, in one read for both
+response's `snapshot` to page within one list; each list has its own
+`next_offset`, null at its last row. The first page of a selection reads the
+whole store for its totals. Until another selection is read, its later pages
+start near their first row and stop at their last, in one read for both
 directions. Without `snapshot`, a page of a store that grew counts it again, so
 its totals include the new links. A store scan that exceeds its
 30-second deadline sets `coverage.status` to `partial` with `scan-deadline`, and
@@ -2555,6 +2591,25 @@ incrementally and verifies its hash in that read, so the response stays near
 46 KB for an artifact of any size. The [artifact map contract](artifact-map-v1.md)
 states the 256-byte minimum window, the 7.0 bits per byte threshold, the kind
 sources and the error statuses.
+
+## VM analysis of a long session
+
+`GET /api/analysis/vm`, `/api/analysis/vm/opcodes` and
+`/api/analysis/vm/host-links` share one analysis of the session's stores. It
+belongs to the backend: a reader that leaves does not stop it, and its result is
+kept for the next one until the stores change.
+
+- Without `wait_ms` a request waits for the whole answer, as the local UI does.
+- With `wait_ms` (at most 60,000) it waits that long. If the analysis is not done
+  it answers 202 with `status: running` and `progress`: the part that runs now
+  (`phase` of `phases`), `done` of `total` in `unit`, and `elapsed_ms`. Send the
+  same request again. `reb-api mcp` passes 10,000. The first phase,
+  `store_digest`, reads a store of over 16 MiB to know whether it has changed.
+- When the stores changed while it ran, the waiting caller still gets that answer,
+  once, with `store_changed: true`. The next request starts one of the stores as
+  they are.
+- `offset` and `limit` page `results` of `/api/analysis/vm`, with the total and
+  `next_offset` in `page`.
 
 ## Exact native Traffic to VM selection
 

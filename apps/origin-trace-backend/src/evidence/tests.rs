@@ -111,18 +111,29 @@ fn a_settled_store_digest_is_read_once_and_any_change_reads_it_again() {
             .filter(|read| **read == path)
             .count()
     };
+    let identity = |path: &std::path::Path| {
+        let mut read = 0;
+        let identity = observed_identity(path, true, &mut |bytes| read += bytes);
+        assert_eq!(read, path.metadata().unwrap().len(), "bytes accounted for");
+        identity
+    };
+    // What a caller that may read at most 3 of the 4 bytes is told.
+    let prompt = || observed_identity_within(&path, true, 3);
     std::fs::write(&path, b"one\n").unwrap();
-    let first = observed_identity(&path, true);
+    assert_eq!(prompt(), None);
+    assert_eq!(reads(), 0);
+    let first = identity(&path);
+    assert_eq!(prompt(), None);
     // Read within SETTLED of the last change: a write in the same
     // change-time tick could follow, so the digest is read every time.
-    assert_eq!(observed_identity(&path, true), first);
+    assert_eq!(identity(&path), first);
     assert_eq!(reads(), 2);
     std::thread::sleep(SETTLED + std::time::Duration::from_millis(100));
-    assert_eq!(observed_identity(&path, true), first);
+    assert_eq!(identity(&path), first);
     assert_eq!(reads(), 3);
     // Settled: the same identity, size and times reuse it.
-    assert_eq!(observed_identity(&path, true), first);
-    assert_eq!(observed_identity(&path, true), first);
+    assert_eq!(identity(&path), first);
+    assert_eq!(prompt().as_ref(), Some(&first));
     assert_eq!(reads(), 3);
     // A same-size rewrite with the modification time restored.
     let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
@@ -133,6 +144,11 @@ fn a_settled_store_digest_is_read_once_and_any_change_reads_it_again() {
         .unwrap()
         .set_times(std::fs::FileTimes::new().set_modified(modified))
         .unwrap();
-    assert_ne!(observed_identity(&path, true), first);
+    assert_eq!(prompt(), None);
+    assert_ne!(identity(&path), first);
     assert_eq!(reads(), 4);
+    assert_eq!(
+        observed_identity_within(&path, true, 4),
+        Some(identity(&path))
+    );
 }

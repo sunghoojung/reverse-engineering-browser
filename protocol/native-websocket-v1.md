@@ -258,6 +258,14 @@ Entries stand in the order the browser passed them on, so sent and received
 messages, closes and the end interleave as they happened there. The time is
 when the browser saw that part.
 
+The network service reports the wire sizes of a direction when 256 have piled up,
+or 500 ms after the first unreported one, and once more when the connection ends,
+and over another pipe than the messages. So their entry can stand after or before
+the messages it is about, also in another segment. The entries of one direction
+leave no message out and are in message order, each from where the one before
+ended, so an entry that starts after a message ends the search for its size
+forward, and one that ends before it the search backward.
+
 To read a message, take its entries of one direction and number in order, across
 segments, from the one marked first to the one marked last, and join their bytes.
 A message whose parts are missing or not marked last is cut: say so. Skip an

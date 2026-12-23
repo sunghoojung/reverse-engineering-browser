@@ -4,8 +4,8 @@
 //! names its segment without reading the ones before it. A message whose
 //! segment is not stored keeps its place and is said to be missing.
 use super::{
-    log::{DROPPED, Entries, FAILED, MESSAGE, PAGE_CLOSE, SERVER_CLOSE, WIRE_SIZES, header},
-    records::u64_at,
+    log::{DROPPED, Entries, FAILED, MESSAGE, PAGE_CLOSE, SERVER_CLOSE, header},
+    sizes::Wanted,
     store::{Connection, Part, RECORD_MISSING},
 };
 use crate::{
@@ -13,21 +13,12 @@ use crate::{
     error::{Error, Result, check_cancelled},
     evidence,
 };
-use std::{
-    collections::{HashMap, HashSet},
-    path::Path,
-    sync::atomic::AtomicBool,
-    time::Instant,
-};
+use std::{collections::HashMap, path::Path, sync::atomic::AtomicBool, time::Instant};
 
 pub(super) const WHAT: &str = "The WebSocket read";
 /// The manifest names no artifact for a segment whose record does. While the
 /// session runs the receiver may still confirm it.
 pub(crate) const NOT_IN_STORE: &str = "not_in_store";
-/// Segments read past a page to find what its messages took on the wire. The
-/// network names those sizes in batches, so they can stand a little later.
-const SIZES_AHEAD: usize = 4;
-const SIZES_AHEAD_BYTES: u64 = 16 << 20;
 
 /// Segments searched from the end for how the connection ended.
 const ENDING_SEGMENTS: usize = 4;
@@ -308,14 +299,20 @@ impl<'a> Log<'a> {
             let Item::Message(message) = item else {
                 continue;
             };
-            let at = self.part_at(message.position);
+            let mut part = self.part_at(message.position);
             if !message.finished && message.lost.is_none() {
-                self.follow(at, message)?;
+                part = self.follow(part, message)?;
             }
-            wanted[message.direction].push((message.number, at));
+            wanted[message.direction].push(Wanted {
+                number: message.number,
+                start_ns: message.time_ns,
+                end_ns: message.end_ns,
+                part,
+            });
         }
-        let deflate = self.connection.opened.as_ref().map(|opened| opened.deflate);
-        let wire = if deflate == Some(true) {
+        let opened = self.connection.opened.as_ref();
+        let deflate = opened.map(|opened| opened.deflate);
+        let wire = if opened.is_some_and(|opened| opened.deflate && opened.wire_observed) {
             self.wire_sizes(&wanted)?
         } else {
             HashMap::new()
@@ -333,38 +330,11 @@ impl<'a> Log<'a> {
         Ok(())
     }
 
-    /// The sizes on the wire of these messages of each direction, each with
-    /// the part it began in and in the order of their numbers. They stand in
-    /// that part or in one of the next few.
-    fn wire_sizes(
-        &mut self,
-        wanted: &[Vec<(u64, usize)>; 2],
-    ) -> Result<HashMap<(usize, u64), u64>> {
-        let mut wire = HashMap::new();
-        let mut read = HashSet::new();
-        for (direction, messages) in wanted.iter().enumerate() {
-            for (number, from) in messages {
-                let mut ahead = 0u64;
-                for at in *from..self.parts.len().min(from + 1 + SIZES_AHEAD) {
-                    if wire.contains_key(&(direction, *number)) || ahead > SIZES_AHEAD_BYTES {
-                        break;
-                    }
-                    if read.insert(at)
-                        && let Ok(bytes) = self.open(at)?
-                    {
-                        collect_sizes(bytes, wanted, &mut wire);
-                    }
-                    ahead += self.parts[at].ranges.iter().map(|r| r.bytes).sum::<u64>();
-                }
-            }
-        }
-        Ok(wire)
-    }
-
-    /// Adds what later segments hold of a message that began in part `at`.
+    /// Adds what later segments hold of a message that began in part `at`, and
+    /// answers with the part it was followed to.
     /// A segment it only runs through is not read: its record says how long the
     /// piece is.
-    fn follow(&mut self, at: usize, message: &mut Message) -> Result<()> {
+    fn follow(&mut self, at: usize, message: &mut Message) -> Result<usize> {
         let direction = message.direction;
         if self.parts[at].cut {
             message.lost = Some("captured_cut".into());
@@ -384,10 +354,10 @@ impl<'a> Log<'a> {
             }
             if piece.last {
                 message.finished = true;
-                break;
+                return Ok(next);
             }
         }
-        Ok(())
+        Ok(self.parts.len() - 1)
     }
 
     /// What part `at` holds of a message that began before it.
@@ -632,28 +602,6 @@ impl<'a> Log<'a> {
             }
         }
         Ok(holes)
-    }
-}
-
-/// Takes the sizes one segment names for the messages in `wanted`.
-fn collect_sizes(
-    bytes: &[u8],
-    wanted: &[Vec<(u64, usize)>; 2],
-    wire: &mut HashMap<(usize, u64), u64>,
-) {
-    for entry in Entries::new(bytes).filter(|entry| entry.kind == WIRE_SIZES) {
-        let sizes = entry.bytes(bytes).as_chunks::<8>().0;
-        let wanted = &wanted[entry.direction];
-        let first = wanted.partition_point(|(number, _)| *number < entry.message);
-        for (number, _) in &wanted[first..] {
-            let Some(size) = usize::try_from(number - entry.message)
-                .ok()
-                .and_then(|at| sizes.get(at))
-            else {
-                break;
-            };
-            wire.insert((entry.direction, *number), u64_at(size, 0));
-        }
     }
 }
 

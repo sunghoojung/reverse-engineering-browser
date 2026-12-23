@@ -420,6 +420,7 @@ fn both_indexes_count_one_loss_and_the_same_connections() {
 /// A segment as the browser writes it, for logs a fixture cannot hold.
 struct Writer {
     bytes: Vec<u8>,
+    time_ns: u64,
 }
 impl Writer {
     fn new(index: u32, first: [u64; 2]) -> Self {
@@ -428,12 +429,12 @@ impl Writer {
         bytes.extend(index.to_le_bytes());
         bytes.extend(first[0].to_le_bytes());
         bytes.extend(first[1].to_le_bytes());
-        Self { bytes }
+        Self { bytes, time_ns: 7 }
     }
     fn entry(&mut self, kind: u8, direction: u8, flags: u8, number: u64, held: &[u8]) {
         self.bytes.extend([kind, direction, 1, flags, 0, 0, 0, 0]);
         self.bytes.extend(number.to_le_bytes());
-        self.bytes.extend(7u64.to_le_bytes());
+        self.bytes.extend(self.time_ns.to_le_bytes());
         self.bytes.extend((held.len() as u64).to_le_bytes());
         self.bytes.extend(held);
     }
@@ -463,6 +464,128 @@ fn a_damaged_or_newer_segment_is_read_as_far_as_it_says() {
     segment.bytes[end - 5 - 8..end - 5].copy_from_slice(&u64::MAX.to_le_bytes());
     assert_eq!(read(&segment.bytes).0.last(), Some(&(1, 5)));
     assert_eq!(log::header(b"REBWSLOG"), None);
+}
+
+enum Made<'a> {
+    /// The received message of this number.
+    Text(u64),
+    /// The sizes of the received messages from this number on.
+    Sizes(u64, &'a [u64]),
+}
+use Made::{Sizes, Text};
+
+/// The sizes on the wire of the messages of a log made of `segments`: when each
+/// begins, in seconds, and its entries.
+fn wire_sizes(segments: &[(u64, &[Made<'_>])]) -> Vec<Option<u64>> {
+    let session = Session::open("content");
+    let socket = session.socket("chat");
+    let manifest = session.artifacts().join("manifest.jsonl");
+    let mut lines = std::fs::read_to_string(&manifest).unwrap();
+    let (model, mut started) = (socket.parts[0].clone(), 0);
+    let id = model.artifact.to_string();
+    let named = lines
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|artifact| artifact["artifact_id"] == id)
+        .unwrap();
+    let mut parts = Vec::new();
+    for (index, (seconds, entries)) in segments.iter().enumerate() {
+        let mut writer = Writer::new(index as u32, [0, started]);
+        writer.time_ns = seconds * 1_000_000_000;
+        let first = started;
+        for entry in *entries {
+            match entry {
+                Text(number) => {
+                    assert_eq!(*number, started);
+                    writer.entry(log::MESSAGE, 2, 7, started, b"text");
+                    started += 1;
+                }
+                Sizes(number, sizes) => {
+                    let sizes: Vec<u8> = sizes.iter().flat_map(|size| size.to_le_bytes()).collect();
+                    writer.entry(log::WIRE_SIZES, 2, 1, *number, &sizes);
+                }
+            }
+        }
+        let digest = Sha256::digest(&writer.bytes);
+        let path = format!("blobs/{}.bin", hex::encode(digest));
+        std::fs::write(session.artifacts().join(&path), &writer.bytes).unwrap();
+        let mut artifact = named.clone();
+        artifact["artifact_id"] = (9000 + index).to_string().into();
+        artifact["byte_size"] = writer.bytes.len().into();
+        artifact["sha256"] = hex::encode(digest).into();
+        artifact["content_path"] = path.into();
+        lines.push_str(&format!("{artifact}\n"));
+        let mut part = model.clone();
+        (part.index, part.artifact) = (index as u64, 9000 + index as u64);
+        (part.sha256, part.first_ns) = (digest.into(), Some(writer.time_ns));
+        part.ranges = Default::default();
+        part.ranges[1].first = first;
+        part.ranges[1].started = started - first;
+        part.ranges[1].finished = started - first;
+        part.ranges[1].bytes = 4 * (started - first);
+        parts.push(part);
+    }
+    std::fs::write(manifest, lines).unwrap();
+    let (root, cancelled) = (session.artifacts(), AtomicBool::new(false));
+    let connection = socket.connection.unwrap();
+    let mut log = Log::new(&root, connection.clone(), parts.clone(), &cancelled);
+    let wire = |item: &Item| match item {
+        Item::Message(message) => message.wire,
+        Item::Lost { reason, .. } => panic!("{reason}"),
+    };
+    let sizes: Vec<_> = pages(&mut log, 1000).iter().map(wire).collect();
+    // A message on its own has the size it has in a page of all.
+    let mut alone = Log::new(&root, connection, parts, &cancelled);
+    assert_eq!(
+        pages(&mut alone, 1).iter().map(wire).collect::<Vec<_>>(),
+        sizes
+    );
+    sizes
+}
+
+/// Sizes come over another pipe than the messages, so an entry can stand before
+/// the message it is about, on the other side of a segment's end.
+#[test]
+fn a_size_one_segment_before_its_message_is_found() {
+    let sizes = wire_sizes(&[
+        (1, &[Text(0), Sizes(0, &[10, 11, 12])]),
+        (2, &[Text(1)]),
+        (3, &[Text(2), Text(3), Sizes(3, &[13])]),
+    ]);
+    assert_eq!(sizes, [Some(10), Some(11), Some(12), Some(13)]);
+}
+
+/// A fast connection fills many segments before the sizes of the first come.
+#[test]
+fn a_size_many_segments_after_its_message_is_found() {
+    let sizes = wire_sizes(&[
+        (1, &[Text(0)]),
+        (1, &[Text(1)]),
+        (1, &[Text(2)]),
+        (1, &[Text(3)]),
+        (1, &[Text(4)]),
+        (1, &[Text(5)]),
+        (1, &[Text(6), Sizes(0, &[10, 11, 12, 13])]),
+        (2, &[Sizes(4, &[14, 15, 16])]),
+    ]);
+    assert_eq!(sizes, [10, 11, 12, 13, 14, 15, 16].map(Some));
+}
+
+/// The entries of a direction leave no message out, so the search ends where
+/// they pass it, and where they are long gone by.
+#[test]
+fn a_size_that_is_not_there_is_null() {
+    // The sizes of 1 and 2 are left out, and those of 4 and 5 come too late.
+    let sizes = wire_sizes(&[
+        (1, &[Text(0), Sizes(0, &[10])]),
+        (2, &[Text(1), Text(2)]),
+        (3, &[Text(3), Sizes(3, &[13])]),
+        (4, &[Text(4)]),
+        (9, &[Text(5)]),
+        (20, &[]),
+        (30, &[Sizes(4, &[14, 15])]),
+    ]);
+    assert_eq!(sizes, [Some(10), None, None, Some(13), None, None]);
 }
 
 /// Damage under the reader's feet is one named hole, not a wrong message.

@@ -5,6 +5,7 @@ mod log;
 pub(crate) mod read;
 pub(crate) mod records;
 pub(crate) mod scan;
+mod sizes;
 pub(crate) mod store;
 #[cfg(test)]
 mod tests;

@@ -35,6 +35,15 @@
     blank.head.append(run);
   });
   new Worker('/worker.js');
+  new SharedWorker('/worker.js');
+  if (isSecureContext) {
+    navigator.serviceWorker.register('/worker.js');
+    const audio = new OfflineAudioContext(1, 128, 44100);
+    audio.audioWorklet.addModule('/audio-worklet.js').then(() => {
+      new AudioWorkletNode(audio, 'global-shape').port.onmessage = ({ data }) =>
+        fetch('/dump/audio-worklet', { method: 'POST', body: data });
+    });
+  }
   const loaded = new Promise((resolve) => { addEventListener('load', resolve); });
   // The late walk enters the frames through the global, so it comes last.
   Promise.all([blankDone, loaded]).then(() => reportGlobalShape('late')).then(() => {

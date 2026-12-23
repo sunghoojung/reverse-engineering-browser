@@ -41,6 +41,80 @@ fn a_missing_peer_is_unavailable_not_an_idle_debugger() {
     assert_eq!(error.status, 503);
 }
 
+/// A stand-in peer that takes one request and answers it with `reply`, or
+/// takes it and says nothing until the client gives up.
+fn stand_in(reply: Option<Value>) -> (tempfile::TempDir, NativeDebuggerPause) {
+    let directory = tempfile::tempdir().expect("a private directory");
+    std::fs::set_permissions(directory.path(), std::fs::Permissions::from_mode(0o700))
+        .expect("private");
+    let socket = directory.path().join("peer.sock");
+    let listener = UnixListener::bind(&socket).expect("bind");
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).expect("private");
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("a client");
+        let mut header = [0u8; REQUEST_HEADER];
+        stream.read_exact(&mut header).expect("a request");
+        let request = decode_request(&header).expect("the client frames correctly");
+        match reply {
+            Some(body) => {
+                let paused = body["paused"] == true;
+                let body = serde_json::to_vec(&body).expect("json");
+                let reply = encode_reply(request.id, Status::Ok, paused, false, &body);
+                write_all(&mut stream, &reply).expect("the client reads");
+            }
+            // The client closes its end once it stops waiting.
+            None => drop(stream.read(&mut header)),
+        }
+    });
+    (directory, NativeDebuggerPause::new(Some(socket)))
+}
+
+/// A browser that took the read and did not answer says nothing about the
+/// page, so the state does not say the page runs.
+#[test]
+fn a_state_that_was_not_read_is_unknown_and_never_running() {
+    let (_directory, pause) = stand_in(None);
+    let started = Instant::now();
+    let state = pause.state();
+    assert!(started.elapsed() < Duration::from_secs(4), "{state}");
+    assert_eq!(state["availability"], "unknown");
+    assert_eq!(state["reason"], "peer_not_answering");
+    assert_eq!(state["paused"], Value::Null, "not the same as running");
+    assert_eq!(state["exceptions"], Value::Null);
+
+    let (_directory, pause) = stand_in(Some(json!({"paused": true})));
+    let state = pause.state();
+    assert_eq!(state["availability"], "unknown", "an answer cut short");
+    assert_eq!(state["paused"], Value::Null);
+}
+
+/// The browser answers for a page that does not: the last state it was told,
+/// marked. An older browser says nothing about it, and stays readable.
+#[test]
+fn what_the_browser_says_for_a_silent_page_is_passed_on() {
+    let mut told = Engine::new().state_value();
+    told["paused"] = json!(true);
+    told["renderer"] = json!("not_answering");
+    let (_directory, pause) = stand_in(Some(told.clone()));
+    let state = pause.state();
+    assert_eq!(state["availability"], "available");
+    assert_eq!(state["renderer"], "not_answering");
+    assert_eq!(state["paused"], true);
+
+    for field in [
+        "renderer",
+        "replaced_document",
+        "pause_pending",
+        "stopped_elsewhere",
+    ] {
+        told.as_object_mut().expect("an object").remove(field);
+    }
+    let (_directory, pause) = stand_in(Some(told));
+    let state = pause.state();
+    assert_eq!(state["availability"], "available");
+    assert!(state.get("renderer").is_none(), "{state}");
+}
+
 #[test]
 fn a_world_readable_socket_is_refused_before_anything_is_sent() {
     let peer = Peer::spawn(Engine::new()).expect("the contract peer starts");

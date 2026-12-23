@@ -246,8 +246,14 @@ fn round(value: f64) -> f64 {
 /// Builds the versioned map document for one validated artifact record.
 ///
 /// Refuses the kinds Sources refuses, so a request body or Canvas image keeps
-/// its existing boundary even for an entropy-only summary.
-pub fn build(root: &Path, artifact: &Value, cancelled: &AtomicBool) -> Result<Value> {
+/// its existing boundary even for an entropy-only summary. `workspace` is the
+/// opcode workspace when it is not in the store, which cannot be written.
+pub fn build(
+    root: &Path,
+    artifact: &Value,
+    workspace: Option<&Value>,
+    cancelled: &AtomicBool,
+) -> Result<Value> {
     let kind = artifact["kind"].as_str().unwrap_or("");
     if matches!(kind, "request_body" | "canvas_data_url") {
         return Err(Error::bad(
@@ -268,7 +274,7 @@ pub fn build(root: &Path, artifact: &Value, cancelled: &AtomicBool) -> Result<Va
             cancelled,
         )?,
         "javascript" => script_kinds(root, artifact, byte_length, cell_count, cancelled)?,
-        "bytecode_buffer" => vm_kinds(root, artifact, byte_length, cell_count),
+        "bytecode_buffer" => vm_kinds(root, workspace, artifact, byte_length, cell_count),
         _ => unclassified(
             byte_length,
             cell_count,
@@ -347,7 +353,7 @@ pub fn build(root: &Path, artifact: &Value, cancelled: &AtomicBool) -> Result<Va
 pub fn load(root: &Path, id: &str) -> Result<Value> {
     validation::canonical(&json!(id), 64, true, "Artifact ID")?;
     let artifact = evidence::find_artifact(root, id)?;
-    build(root, &artifact, &AtomicBool::new(false))
+    build(root, &artifact, None, &AtomicBool::new(false))
 }
 
 #[cfg(test)]

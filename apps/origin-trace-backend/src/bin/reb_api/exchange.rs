@@ -127,12 +127,29 @@ pub(super) struct CompletedExchange {
     /// an operation that pages is asked for less.
     pub(super) too_large: bool,
 }
+/// What a call says when nothing listens at its endpoint any more.
+pub(super) const NO_BACKEND: &str = "Nothing answers at the session's endpoint";
+
 /// Why a call got no whole answer. reqwest reports its own deadline as "error
 /// sending request for url", which reads as if the backend had failed.
 /// `waited` is the part of the limit that the call asked the server to wait.
-pub(super) fn transport_error(error: &reqwest::Error, timeout: f64, waited: f64) -> String {
+/// A Console command runs for as long as the page lets it, so its text says
+/// what ends one.
+pub(super) fn transport_error(
+    error: &reqwest::Error,
+    operation: &Value,
+    timeout: f64,
+    waited: f64,
+) -> String {
+    if error.is_connect() {
+        return format!(
+            "{NO_BACKEND}: its backend has stopped, as it does when the session ends. What it recorded is kept. No request was sent."
+        );
+    }
     if !error.is_timeout() {
-        return error.to_string();
+        return format!(
+            "The connection to the backend closed before the answer came ({error}). Its session may have ended. The call may have been received, so check before you repeat an action."
+        );
     }
     let limit = if waited > 0.0 {
         format!(
@@ -143,7 +160,12 @@ pub(super) fn transport_error(error: &reqwest::Error, timeout: f64, waited: f64)
         format!("{timeout} s, its own --timeout")
     };
     format!(
-        "reb-api stopped waiting after {limit}. The backend may still be working on the call, so check before you repeat an action. Start reb-api with a larger --timeout SECONDS (at most 3600) to wait longer. get_health shows the call that has waited longest and the free reader slots."
+        "reb-api stopped waiting after {limit}. The backend may still be working on the call, so check before you repeat an action. Start reb-api with a larger --timeout SECONDS (at most 3600) to wait longer. get_health shows the call that has waited longest and the free reader slots.{}",
+        if operation == "native_console_action" {
+            " A Console command runs until it returns: native_console_action interrupt stops it. In a page that is paused in the debugger it waits until native_debugger_action resume."
+        } else {
+            ""
+        }
     )
 }
 /// The most of a body read into memory: an error body, or a success body
@@ -200,7 +222,9 @@ pub(super) async fn exchange(
         spool,
     } = request;
     let waited = wait_allowance(definition, params);
-    let failed = |error: reqwest::Error| transport_error(&error, timeout, waited);
+    let failed = |error: reqwest::Error| {
+        transport_error(&error, &definition["operationId"], timeout, waited)
+    };
     let mut url = root_url(base)?;
     let mut route = path.to_owned();
     let definitions = definition["parameters"]

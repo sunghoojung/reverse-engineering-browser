@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>news from the server</title>
+<script src="answer.js"></script>
+<script>
+(async () => {
+  let fixed = seed;
+  const news = new EventSource("news.events");
+  await new Promise((resolve) => {
+    news.onopen = () => { fixed = step(fixed, news.readyState); };
+    news.addEventListener("price", (event) => { fixed = step(fixed, JSON.parse(event.data).now + event.lastEventId.length); });
+    news.onmessage = (event) => { fixed = step(fixed, event.data.length); if (event.data === "last") { news.close(); resolve(); } };
+  });
+  // Nobody answers a socket here: the page hears an error and tries no more.
+  const socket = new WebSocket("ws://" + location.host + "/first-recording/missing");
+  socket.binaryType = "arraybuffer";
+  await new Promise((resolve) => {
+    socket.onerror = (event) => { fixed = step(fixed, event.type.length + socket.readyState); };
+    socket.onclose = ({ code, wasClean }) => { fixed = step(fixed, code + (wasClean ? 1 : 2)); resolve(); };
+  });
+  const request = new XMLHttpRequest(), states = [];
+  for (const type of ["readystatechange", "loadstart", "progress", "load", "loadend"]) {
+    request.addEventListener(type, (event) => states.push(event.type.length + request.readyState + (event.lengthComputable ? 1 : 0)));
+  }
+  request.responseType = "arraybuffer"; request.timeout = 60000;
+  request.open("GET", "data.json?seed=" + seed); request.setRequestHeader("Accept", "*/*");
+  await new Promise((resolve) => { request.onloadend = resolve; request.send(); });
+  for (const byte of new Uint8Array(request.response)) fixed = step(fixed, byte);
+  fixed = step(fixed, states[0] + states.at(-1) + request.getResponseHeader("content-type").length);
+  const stopped = new AbortController(), late = fetch("data.json?seed=" + seed, { signal: stopped.signal });
+  stopped.abort();
+  await late.catch((error) => { fixed = step(fixed, error.name.length + error.code + (error instanceof DOMException ? 1 : 2)); });
+  await fetch("http://127.0.0.1:1/").catch((error) => { fixed = step(fixed, error.name.length + error.message.length); });
+  await fetch("data.json", { signal: AbortSignal.timeout(1) }).then((r) => r.text()).catch(() => {});
+  answer(fixed, step(fixed, Math.floor(performance.now())));
+})().catch((error) => send({ error: String(error && error.stack) }));
+</script>

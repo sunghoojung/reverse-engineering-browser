@@ -188,4 +188,11 @@ fn joins_add_beside_and_never_replace() {
             .is_none()
     );
     assert_eq!(stack["analyst_names"]["joined"], 1);
+    // A request without a stack has no frames, and is given none.
+    let mut none = json!({"status": "not_recorded"});
+    annotate_request_stack(&mut none, &names);
+    assert_eq!(
+        none.as_object().unwrap().keys().collect::<Vec<_>>(),
+        ["analyst_names", "status"]
+    );
 }

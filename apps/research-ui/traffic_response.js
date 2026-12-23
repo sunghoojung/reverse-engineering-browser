@@ -22,7 +22,7 @@ function trafficResponseBytes(value) {
 
 const TRAFFIC_RESPONSE_STATES = new Set(['captured', 'captured_truncated', 'partial', 'aborted', 'cancelled', 'empty',
   'not_modified', 'redirected', 'not_captured_type', 'not_captured_artifact_unavailable', 'not_captured_transfer_refused',
-  'not_captured_session_budget', 'not_captured_disk_reserve']);
+  'not_captured_session_budget', 'not_captured_disk_reserve', 'blocked_by_orb']);
 
 // The request index read the whole session, so it decides when the loaded
 // records lack the final response or its body record: a live row's
@@ -87,12 +87,12 @@ function responseBodyCase(request) {
   if (request.rank === undefined && !request.responseBody && !request.responseStarted) return 'unknown';
   const record = request.responseBody;
   if (record) return record.malformed ? 'malformed' : record.state;
-  if (request.responseStarted) return ['js', 'wasm'].includes(request.type) ? 'source_artifact' : 'no_record';
+  if (request.responseStarted) return request.initiator === 'preflight' ? 'preflight' : ['js', 'wasm'].includes(request.type) ? 'source_artifact' : 'no_record';
   if (request.memoryCache) return 'memory_cache';
   if (request.fromServiceWorker && !request.failed && !request.interrupted && request.rank >= 5) return 'service_worker';
   // A failure, an ended observation or an open request after a redirect is
   // that, not a redirect whose body was discarded.
-  if (request.failed) return request.errorCode === -3 ? 'cancelled_before_response' : 'failed_before_response';
+  if (request.failed) return {'-3': 'cancelled_before_response', '-32': 'blocked_by_orb'}[request.errorCode] ?? 'failed_before_response';
   if (request.interrupted) return 'interrupted';
   if (request.endLost) return 'end_lost';
   if (!(request.rank >= 5)) return 'pending';
@@ -118,14 +118,16 @@ function trafficResponseUnseen(request, contentSession, kind = responseBodyCase(
     no_record: contentSession
       ? 'No response body record. The body may still be arriving, or its record left the retained window.'
       : 'Response bodies are retained only in content capture sessions. Scripts and Wasm are retained in every session.',
+    preflight: 'The browser reads the status and headers of a CORS preflight and drops any body.',
     memory_cache: request?.staticData
       ? 'Decoded in the renderer: Blink decoded this data: URL or MHTML archive resource itself, so no request was made and no body passed the browser. A data: URL\'s content is the URL itself.'
       : 'Reused from the memory cache: Blink answered this load from a resource it already held, so no request was made and no body passed the browser.',
-    service_worker: 'Served by a service worker: the worker answered in the renderer, which the browser network proxy never sees, so the bytes the page received are not retained for this request.',
+    service_worker: 'Served by a service worker, and its answer was not recorded, so the bytes the page received are not kept. Sessions of older browsers record no such answer.',
     redirected: 'Every response was a redirect, and the request ended without another. Chromium discards redirect bodies.',
     failed_before_response: request?.fromServiceWorker
       ? `The service worker ended this request without a response${error}, so there was no body.`
       : `Failed before any response${error}, so there was no body.`,
+    blocked_by_orb: `Blocked by the browser${error}: another origin sent this answer, and Opaque Response Blocking (ORB) gave the page a network error instead. The body is not recorded. If this session kept the server's headers, the Headers tab has them.`,
     cancelled_before_response: request?.fromServiceWorker
       ? 'Cancelled while the service worker held it, before any response, so there was no body.'
       : 'Cancelled before any response: the page or browser stopped the request, so there was no body.',
@@ -165,14 +167,24 @@ function trafficResponseCapture(request, contentSession) {
     cancelled: record.capturedLength === '0' ? 'Cancelled: the page or browser stopped the request before any byte arrived.'
       : `Cancelled: the page or browser stopped reading. The ${trafficResponseBytes(record.capturedLength)} that arrived are retained.`,
     empty: 'Empty body (0 bytes).',
+    blocked_by_orb: `Blocked by the browser: another origin sent this body, and Opaque Response Blocking (ORB) gave the page an empty one instead. ${record.bodyLength === '0' ? 'The server announced no size.' : `The server announced ${trafficResponseBytes(record.bodyLength)}.`} The body is not recorded.`,
     not_modified: 'Not modified (304): the server sent no body.',
     redirected: 'Redirect: Chromium discards redirect bodies.',
     not_captured_type: 'Not retained: the browser that recorded this session skipped images, audio, video and fonts that page elements load. Current content sessions keep them.',
     not_captured_artifact_unavailable: 'Not retained: the artifact channel was unavailable.',
-    not_captured_transfer_refused: 'Not retained: the bounded in-flight memory or artifact transfer queue refused it.',
+    not_captured_transfer_refused: 'Not retained: the bounded in-flight memory or artifact transfer queue refused it. Older browsers also gave this reason for the text of a data: document.',
     not_captured_session_budget: 'Not retained: it arrived after the response body budget was used, a limit of the browser that recorded this session. Current capture keeps every body whole.',
     not_captured_disk_reserve: 'Not retained: storing it would have left less free disk than the artifact receiver\'s reserve. Free disk space to keep later bodies.'
   }[record.state] ?? 'Unknown capture state.';
+}
+
+// The server's own number for a body the browser blocked, else what was decoded.
+function trafficResponseLength(record) {
+  if (record.state === 'blocked_by_orb') {
+    return ['Announced length', record.bodyLength === '0' ? 'None' : `${trafficResponseBytes(record.bodyLength)}, by the server's Content-Length`, 'value'];
+  }
+  return ['Body length', record.bodyLength === '0' && record.state !== 'empty' && !record.fromIndex
+    ? 'Not observed' : `${trafficResponseBytes(record.bodyLength)} decoded`, 'value'];
 }
 
 function trafficResponseRows(record) {
@@ -181,7 +193,7 @@ function trafficResponseRows(record) {
   const withheld = record.snapshotsWithheld ? [['Snapshots', 'A snapshot the schedule allowed was withheld: this body\'s snapshots had copied four times what it kept plus 64 MiB, or in an older session a snapshot share or budget was used, so the newest snapshot is older than the schedule would make it.', 'prose']] : [];
   // The index answer carries lengths and the digest, not the record's type or codings.
   if (record.fromIndex) {
-    return [['Body length', `${trafficResponseBytes(record.bodyLength)} decoded`, 'value'],
+    return [trafficResponseLength(record),
       ['SHA-256', record.sha256 ?? 'No retained bytes', record.sha256 ? 'value' : 'prose'],
       ['Record', 'Read from the request index: the loaded records lack it, so its content type and codings are not shown.', 'prose'],
       ...withheld];
@@ -193,8 +205,7 @@ function trafficResponseRows(record) {
     ['Content type', record.contentType ?? 'Not a bounded media type; not recorded', record.contentType ? 'value' : 'prose'],
     ['Content encoding', codings ? `${codings}${record.codingsOmitted ? ', more not recorded' : ''} · ${record.stillEncoded
       ? 'bytes are as transferred (client-side decoding)' : 'bytes are decoded'}` : 'None', codings ? 'value' : 'prose'],
-    ['Body length', record.bodyLength === '0' && record.state !== 'empty'
-      ? 'Not observed' : `${trafficResponseBytes(record.bodyLength)} decoded`, 'value'],
+    trafficResponseLength(record),
     ['SHA-256', record.sha256 ?? 'No retained bytes', record.sha256 ? 'value' : 'prose'],
     ...(notes.length ? [['Delivery', notes.join('; '), 'prose']] : []),
     ...withheld
@@ -333,6 +344,8 @@ function trafficResponseCaseMeaning(kind) {
     source_artifact: 'retained as a source artifact', no_record: 'no body record', memory_cache: 'itself reused from the memory cache',
     service_worker: 'itself served by a service worker', failed_before_response: 'failed before any response',
     cancelled_before_response: 'cancelled before any response', interrupted: 'observation ended first', end_lost: 'its end was lost',
+    preflight: 'the answer to a CORS preflight, whose body the browser discards unread',
+    blocked_by_orb: 'blocked by the browser (ORB)',
     pending: 'no response yet', websocket: 'a WebSocket, which has no response body', renderer_answered: 'answered in the renderer', no_response: 'no response record'
   }[kind] ?? 'unknown';
 }
@@ -434,6 +447,13 @@ function createTrafficResponse({getArtifacts, getEvents, contentSession, readabl
     if (!record || record.malformed || record.artifactId === '0') return null;
     const event = (getEvents() ?? []).find(item => trafficArtifactRefused(item, record) && (record.shared || item.parent_event_id === record.parentEventId));
     return event ? decodePayload(event) || 'unknown reason' : null;
+  }
+
+  // A service worker's script or module kept though its request reported no end
+  // (protocol/native-network-v3.md "What a service worker answers").
+  function unconfirmed(artifact) {
+    return (getEvents() ?? []).some(event => event.type === 'artifact_captured' && event.artifact_id === artifact.artifact_id &&
+      event.session_id === artifact.session_id && decodePayload(event) === 'completion_unobserved');
   }
 
   // Past the catalog's cap, or not in it yet: read the artifact by ID.
@@ -618,7 +638,9 @@ function createTrafficResponse({getArtifacts, getEvents, contentSession, readabl
     const {artifact, found} = request ? artifactOf(shownFrom, shownRecord) : {artifact: null, found: null};
     const refusal = artifact ? null : refusalOf(shownFrom) ?? (found?.status === 'refused' ? found.reason || 'unknown reason' : null);
     const view = artifact ? viewOf(artifact) : null;
-    const key = JSON.stringify([request?.id, request?.origin, tab, record, kind, request?.responseStarted?.sequenceNumber, artifact?.artifact_id,
+    const own = artifact && !record && !source;
+    const cut = own && unconfirmed(artifact) ? ' The request reported no end, so the text may be cut short.' : '';
+    const key = JSON.stringify([cut, request?.id, request?.origin, tab, record, kind, request?.responseStarted?.sequenceNumber, artifact?.artifact_id,
       tried.map(entry => [entry.item.artifactId, entry.refused]), source && [source.id, source.found, source.reason, source.body, source.mimeType],
       fetches && [fetches.status, fetches.capped, fetches.searched, fetches.rows.map(row => [row.id, row.responseBodyIndex?.case])],
       refusal, found?.status, view && [view.status, view.received, view.verifying, view.error], body.options, generation]);
@@ -639,8 +661,7 @@ function createTrafficResponse({getArtifacts, getEvents, contentSession, readabl
       container.replaceChildren(trafficNode('div', 'exchange-no-selection', 'Select a request to inspect its response.'));
       return;
     }
-    const own = artifact && !record && !source;
-    const rows = [['Capture', own ? 'Retained as a source artifact by this response.' : trafficResponseCapture(request, contentSession()), 'prose'],
+    const rows = [['Capture', own ? `Retained as a source artifact by this response.${cut}` : trafficResponseCapture(request, contentSession()), 'prose'],
       ...trafficResponseRows(record)];
     if (earlier) {
       const after = trafficResponseAfter(earlier, request);

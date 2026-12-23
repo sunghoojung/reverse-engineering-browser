@@ -8,7 +8,7 @@ use crate::{
     error::Result,
     index_db::{self, SqlResult},
 };
-use rusqlite::{Connection, OptionalExtension, types::Value as SqlValue};
+use rusqlite::{Connection, OptionalExtension, params, types::Value as SqlValue};
 
 /// One row per request: the columns queries filter, sort and count by,
 /// derived from its folded state at each write. The state itself is in
@@ -53,12 +53,36 @@ CREATE TABLE IF NOT EXISTS rows(
     first_offset INTEGER NOT NULL,
     end_offset INTEGER NOT NULL,
     loader INTEGER NOT NULL,
-    start_request TEXT);
+    start_request TEXT,
+    cookie_lists INTEGER NOT NULL,
+    -- What of its headers and cookies was lost, and why (`lost_headers::Lost`).
+    lost INTEGER NOT NULL);
 -- Each row's folded state as JSON (`encode`).
 CREATE TABLE IF NOT EXISTS states(ordinal INTEGER PRIMARY KEY, data BLOB NOT NULL);
 -- Third-party rows compare their site with their tab's latest document.
 CREATE INDEX IF NOT EXISTS rows_documents ON rows(tab, first_ns, ordinal)
     WHERE main_frame = 1 AND tab != 0;
+-- A CORS preflight names the request_started of the request it was sent for:
+-- the row that has it, as its first or as a later one, and the preflights
+-- that name one.
+CREATE INDEX IF NOT EXISTS rows_starts ON rows(root_session, root_process, root_sequence)
+    WHERE start_request IS NOT NULL;
+CREATE TABLE IF NOT EXISTS later_starts(
+    session TEXT NOT NULL,
+    process INTEGER NOT NULL,
+    sequence TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    PRIMARY KEY (session, process, sequence)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS preflights(
+    session TEXT NOT NULL,
+    process INTEGER NOT NULL,
+    sequence TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    PRIMARY KEY (session, process, sequence, ordinal)) WITHOUT ROWID;
+-- The requests of a session with a cookie list that has no record (1) or may
+-- still come (2), which the provenance of a cookie counts.
+CREATE INDEX IF NOT EXISTS rows_cookie_lists ON rows(root_session, cookie_lists)
+    WHERE cookie_lists != 0;
 -- The session summary counts every row's body case from this compact index,
 -- without reading the rows or sorting them.
 CREATE INDEX IF NOT EXISTS rows_body_cases ON rows(body_case, body_withheld, body_earlier);
@@ -150,6 +174,50 @@ pub(super) fn row_tabs(connection: &Connection, row: &Row) -> Result<Vec<u64>> {
         tabs.sort_unstable();
     }
     Ok(tabs)
+}
+
+/// The row a CORS preflight was sent for, once the index holds it.
+pub(super) fn asking_row(connection: &Connection, row: &Row) -> Result<Option<Row>> {
+    let Some((session, process, sequence)) = &row.preflight_of else {
+        return Ok(None);
+    };
+    let ordinal: Option<i64> = connection
+        .prepare_cached(
+            "SELECT ordinal FROM rows WHERE start_request IS NOT NULL
+             AND root_session = ?1 AND root_process = ?2 AND root_sequence = ?3
+             UNION ALL
+             SELECT ordinal FROM later_starts
+             WHERE session = ?1 AND process = ?2 AND sequence = ?3",
+        )
+        .sql()?
+        .query_row(params![session, process, sequence], |row| row.get(0))
+        .optional()
+        .sql()?;
+    ordinal.map(|ordinal| load(connection, ordinal)).transpose()
+}
+
+/// The CORS preflights sent for a row, one for each hop that needed one.
+pub(super) fn preflights(connection: &Connection, row: &Row) -> Result<Vec<Row>> {
+    let mut ordinals = Vec::new();
+    for start in row.roots[0].iter().chain(&row.later_starts) {
+        ordinals.extend(collect(
+            connection
+                .prepare_cached(
+                    "SELECT ordinal FROM preflights
+                     WHERE session = ?1 AND process = ?2 AND sequence = ?3",
+                )
+                .sql()?
+                .query_map(
+                    params![start.session, start.process, start.sequence],
+                    |row| row.get::<_, i64>(0),
+                ),
+        )?);
+    }
+    ordinals.sort_unstable();
+    ordinals
+        .into_iter()
+        .map(|ordinal| load(connection, ordinal))
+        .collect()
 }
 
 /// A query's condition over `rows r`, with its parameters in the order the
@@ -276,7 +344,8 @@ pub(super) fn matching(query: &RequestQuery, through: usize) -> Condition {
 }
 
 /// Nulls last in either direction, then capture order; text compares
-/// case-folded first, then exactly, as a locale collation would.
+/// case-folded first, then exactly, by code point: `trafficTextOrder` of the
+/// page is the same order.
 pub(super) fn order(sort: &str, descending: bool) -> String {
     let direction = if descending { "DESC" } else { "ASC" };
     let numeric = |column: &str| format!("{column} IS NULL, {column} {direction}, r.ordinal");

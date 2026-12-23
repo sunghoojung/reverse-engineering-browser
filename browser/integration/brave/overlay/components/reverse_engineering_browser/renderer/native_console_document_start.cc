@@ -24,6 +24,7 @@
 #include "base/task/sequenced_task_runner.h"
 #include "brave/components/reverse_engineering_browser/common/native_console_document_start.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_console_execution.h"
+#include "brave/components/reverse_engineering_browser/renderer/native_console_values.h"
 #include "content/public/renderer/render_frame.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
@@ -53,36 +54,39 @@ std::uint64_t FrameIdentity(const blink::WebLocalFrame* frame) noexcept {
   return std::rotl(token.GetHighForSerialization(), 17) ^ token.GetLowForSerialization();
 }
 
+// The document a record is about, read while its frame is there: a snippet can
+// take its own frame away before its end is reported.
+struct Place final {
+  std::uint64_t frame_id = 0;
+  base::UnguessableToken document;
+};
+Place PlaceOf(const blink::WebLocalFrame* frame) {
+  return {FrameIdentity(frame), frame->GetDocument().Token().value()};
+}
+
 // Never formats an object, invokes an accessor, or calls a page-replaceable
 // conversion: only primitives reach this function. The text is whole.
-std::string PrimitiveText(v8::Isolate* isolate,
-                          v8::Local<v8::Context> context,
-                          v8::Local<v8::Value> value) {
-  if (value->IsString() || value->IsBigInt()) {
+native_console::ShownText PrimitiveText(v8::Isolate* isolate,
+                                        v8::Local<v8::Context> context,
+                                        v8::Local<v8::Value> value) {
+  if (value->IsString())
+    return native_console::Shown(isolate, value.As<v8::String>());
+  if (value->IsBigInt()) {
+    // BigInt formatting is engine code and calls nothing the page defined.
     v8::Local<v8::String> text;
-    if (value->IsBigInt()) {
-      // BigInt formatting is engine code and calls nothing the page defined.
-      if (!value->ToString(context).ToLocal(&text))
-        return std::string();
-    } else {
-      text = value.As<v8::String>();
-    }
-    // A lone surrogate becomes U+FFFD, which has the same UTF-8 length.
-    std::string result(text->Utf8Length(isolate), '\0');
-    result.resize(text->WriteUtf8(isolate, result.data(), result.size(),
-                                  v8::String::WriteFlags::kReplaceInvalidUtf8));
-    return result;
+    return value->ToString(context).ToLocal(&text) ? native_console::Shown(isolate, text)
+                                                   : native_console::ShownText();
   }
   if (value->IsBoolean())
-    return value.As<v8::Boolean>()->Value() ? "true" : "false";
+    return {value.As<v8::Boolean>()->Value() ? "true" : "false"};
   const double number = value.As<v8::Number>()->Value();
   if (std::isnan(number))
-    return "NaN";
+    return {"NaN"};
   if (std::isinf(number))
-    return number < 0 ? "-Infinity" : "Infinity";
+    return {number < 0 ? "-Infinity" : "Infinity"};
   std::array<char, 128> buffer{};
   const auto result = std::to_chars(buffer.data(), std::to_address(buffer.end()), number);
-  return result.ec == std::errc{} ? std::string(buffer.data(), result.ptr) : std::string();
+  return {result.ec == std::errc{} ? std::string(buffer.data(), result.ptr) : std::string()};
 }
 
 const char* ValueKind(v8::Local<v8::Value> value) noexcept {
@@ -158,6 +162,9 @@ class DocumentStart final : public mojom::NativeConsoleScriptClient {
       const auto index = by_origin_[position];
       if (NativeConsoleDocumentStartMatches(scripts_[index].rule, serialized, path, top))
         Run(frame, context, index);
+      // A snippet can take its own frame away, and `state` with it.
+      if (!blink::WebLocalFrame::FrameForContext(context))
+        return;
     }
   }
 
@@ -190,20 +197,21 @@ class DocumentStart final : public mojom::NativeConsoleScriptClient {
     if (!lossless || found == scripts_.end() || found->script_id != script_id)
       return;
     const auto index = static_cast<std::size_t>(found - scripts_.begin());
+    const Place place = PlaceOf(frame);
     if (info.Length() != 1) {
-      Emit(frame, index, NativeConsoleDocumentStartRecord::kRefused,
-           "report(value) takes exactly one argument");
+      Emit(place, index, NativeConsoleDocumentStartRecord::kRefused,
+           {"report(value) takes exactly one argument"});
       return;
     }
     const auto value = info[0];
     if (!value->IsString() && !value->IsNumber() && !value->IsBoolean() && !value->IsBigInt()) {
-      Emit(frame, index, NativeConsoleDocumentStartRecord::kRefused,
-           std::string("report(value) refused ") + ValueKind(value) +
-               "; pass a string, number, boolean or bigint");
+      Emit(place, index, NativeConsoleDocumentStartRecord::kRefused,
+           {std::string("report(value) refused ") + ValueKind(value) +
+            "; pass a string, number, boolean or bigint"});
       return;
     }
     auto* const isolate = info.GetIsolate();
-    Emit(frame, index, NativeConsoleDocumentStartRecord::kReport,
+    Emit(place, index, NativeConsoleDocumentStartRecord::kReport,
          PrimitiveText(isolate, isolate->GetCurrentContext(), value));
   }
 
@@ -259,6 +267,7 @@ class DocumentStart final : public mojom::NativeConsoleScriptClient {
     v8::Context::Scope entered(context);
     if (isolate->IsExecutionTerminating())
       return;
+    const Place place = PlaceOf(frame);
     // Runs until it returns. Removing its script, a Clear, a new arm or the
     // end of the session stops it from the IO thread. A snippet that
     // synchronously creates a matching frame nests here, and stopping the
@@ -312,7 +321,7 @@ class DocumentStart final : public mojom::NativeConsoleScriptClient {
         if (compiled) {
           // Announce before calling, so this document's own records follow the
           // marker that says a snippet reached it.
-          Announce(frame, index);
+          Announce(frame, place, index);
           v8::Local<v8::Value> argv[] = {report};
           ran = wrapper.As<v8::Function>()
                     ->Call(context, v8::Undefined(isolate), 1, argv)
@@ -322,49 +331,47 @@ class DocumentStart final : public mojom::NativeConsoleScriptClient {
     }
     if (execution.Finish() != NativeConsoleExecution::End::kReturned) {
       failure.Reset();
-      Emit(frame, index, NativeConsoleDocumentStartRecord::kScriptError,
-           "Snippet stopped by removing it, a Clear, a new arm or the end of the session; changes "
-           "are not rolled back");
+      Emit(place, index, NativeConsoleDocumentStartRecord::kScriptError,
+           {"Snippet stopped by removing it, a Clear, a new arm or the end of the session; changes "
+            "are not rolled back"});
       return;
     }
     if (!ran) {
-      std::string text = "Snippet failed to compile or threw";
+      native_console::ShownText text{"Snippet failed to compile or threw"};
       const auto message = failure.Message();
       if (!message.IsEmpty()) {
         text = PrimitiveText(isolate, context, message->Get());
       }
-      Emit(frame, index, NativeConsoleDocumentStartRecord::kScriptError, text);
+      Emit(place, index, NativeConsoleDocumentStartRecord::kScriptError, text);
     }
   }
 
   // The in-browser indicator. Blink's console sink is not the page's `console`
   // object, so a page cannot read or suppress this, and it reaches a researcher
   // who opens devtools in the browser the experiment is running in.
-  void Announce(blink::WebLocalFrame* frame, std::size_t index) {
+  void Announce(blink::WebLocalFrame* frame, const Place& place, std::size_t index) {
     frame->AddMessageToConsole(blink::WebConsoleMessage(
         blink::mojom::ConsoleMessageLevel::kWarning,
         blink::WebString::FromUtf8("Reverse Engineering Browser: document-start Console script " +
                                    base::NumberToString(scripts_[index].script_id) +
                                    " runs in this document's main world before its own scripts")));
-    Emit(frame, index, NativeConsoleDocumentStartRecord::kInjected,
-         "Snippet injected before this document's own scripts");
+    Emit(place, index, NativeConsoleDocumentStartRecord::kInjected,
+         {"Snippet injected before this document's own scripts"});
   }
 
   static void Dispatch(const v8::FunctionCallbackInfo<v8::Value>& info) { Get().Report(info); }
 
-  void Emit(blink::WebLocalFrame* frame,
+  void Emit(const Place& place,
             std::size_t index,
             NativeConsoleDocumentStartRecord record,
-            const std::string& text) {
-    if (!host_.is_bound() || index >= scripts_.size())
-      return;
-    const base::UnguessableToken document = frame->GetDocument().Token().value();
-    if (document.is_empty())
+            const native_console::ShownText& shown) {
+    if (!host_.is_bound() || index >= scripts_.size() || place.document.is_empty())
       return;
     // Every record is sent whole: a document has no record budget. The
     // browser keeps what it holds for readers and counts what it evicts.
-    host_->Observed(scripts_[index].script_id, FrameIdentity(frame), document,
-                    static_cast<std::uint32_t>(record), text);
+    host_->Observed(scripts_[index].script_id, place.frame_id, place.document,
+                    static_cast<std::uint32_t>(record), shown.text,
+                    static_cast<std::uint32_t>(shown.lone_surrogates));
   }
 
   std::uint32_t epoch_ = 1;

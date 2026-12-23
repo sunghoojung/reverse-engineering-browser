@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -40,6 +41,10 @@ using scoped_refptr = std::shared_ptr<T>;
 
 namespace base {
 using OnceClosure = OnceCallback<void()>;
+template <class T, class... Args>
+scoped_refptr<T> MakeRefCounted(Args&&... args) {
+  return std::make_shared<T>(std::forward<Args>(args)...);
+}
 // Chromium 157 counts URLLoaderCompletionStatus lengths as unsigned
 // base::ByteSize; the sink converts them with base::saturated_cast.
 class ByteSize {
@@ -179,7 +184,7 @@ struct ThreadPool {
 struct TimeDelta {
   std::int64_t ns = 0;
 };
-inline TimeDelta Nanoseconds(std::int64_t value) {
+constexpr TimeDelta Nanoseconds(std::int64_t value) {
   return {value};
 }
 // Records posted work so tests can run the pre-expiry flush deterministically.
@@ -200,10 +205,14 @@ struct SequencedTaskRunner {
     posted.push_back(std::move(task));
     return true;
   }
-  static std::size_t RunPosted() {
+  template <class T>
+  void DeleteSoon(const Location& from, T* object) {
+    PostTask(from, [object] { delete object; });
+  }
+  static std::size_t RunPosted(const std::size_t most = SIZE_MAX) {
     auto& queue = GetCurrentDefault()->posted;
     std::size_t count = 0;
-    while (!queue.empty()) {
+    while (!queue.empty() && count < most) {
       OnceClosure task = std::move(queue.front());
       queue.erase(queue.begin());
       std::move(task).Run();
@@ -231,6 +240,13 @@ OnceClosure BindPostTask(const std::shared_ptr<SequencedTaskRunner>& runner, Tas
 }
 }  // namespace base
 #define FROM_HERE ::base::Location()
+namespace base {
+struct UnguessableToken {
+  std::uint64_t high = 0, low = 0;
+  std::uint64_t GetHighForSerialization() const { return high; }
+  std::uint64_t GetLowForSerialization() const { return low; }
+};
+}  // namespace base
 
 namespace content {
 class BrowserContext {
@@ -238,10 +254,12 @@ class BrowserContext {
   BrowserContext(base::FilePath path, bool otr) : path_(std::move(path)), otr_(otr) {}
   base::FilePath GetPath() const { return path_; }
   bool IsOffTheRecord() const { return otr_; }
+  const base::UnguessableToken& UniqueToken() const { return token_; }
 
  private:
   base::FilePath path_;
   bool otr_;
+  base::UnguessableToken token_{5, 6};
 };
 }  // namespace content
 // Splits an absolute spec into the components the sinks read. The pinned GURL
@@ -252,6 +270,12 @@ class GURL {
   explicit GURL(std::string value) : value_(std::move(value)) {
     const std::string_view spec(value_);
     const auto scheme_end = spec.find("://");
+    // A URL with no server: a scheme and a path, such as data:.
+    if (const auto colon = spec.find(':'); colon < scheme_end) {
+      scheme_ = spec.substr(0, colon);
+      path_ = spec.substr(colon + 1);
+      return;
+    }
     if (scheme_end == std::string_view::npos) {
       return;
     }
@@ -270,6 +294,7 @@ class GURL {
   const std::string& spec() const { return value_; }
   bool is_valid() const { return !scheme_.empty(); }
   bool SchemeIs(std::string_view scheme) const { return scheme_ == scheme; }
+  bool SchemeIsHTTPOrHTTPS() const { return scheme_ == "http" || scheme_ == "https"; }
   std::string_view scheme() const { return scheme_; }
   std::string_view host() const { return host_; }
   std::string_view path() const { return path_; }
@@ -284,6 +309,27 @@ class GURL {
 namespace net {
 class HttpResponseHeaders {
  public:
+  HttpResponseHeaders() = default;
+  // net::HttpResponseHeaders::raw_headers(): the status line, then a line for
+  // each header, each ending in a zero byte, and one more at the end. A status
+  // line alone, for example "HTTP/1.1 101", has no headers.
+  explicit HttpResponseHeaders(const std::string& raw) {
+    std::from_chars(raw.data() + 9, raw.data() + 12, code);
+    for (std::size_t at = std::min(raw.find('\0'), raw.size() - 1) + 1;
+         at < raw.size() && raw[at] != '\0';) {
+      const std::string line(raw.c_str() + at);
+      const std::size_t colon = line.find(": ");
+      lines.emplace_back(line.substr(0, colon), line.substr(colon + 2));
+      if (lines.back().first == "Content-Encoding") {
+        content_encoding = lines.back().second;
+      }
+      at += line.size() + 1;
+    }
+  }
+  void AddHeader(std::string_view name, std::string_view value) { lines.emplace_back(name, value); }
+  static bool IsCookieResponseHeader(std::string_view name) {
+    return name == "Set-Cookie" || name == "set-cookie";
+  }
   int code = 200;
   std::optional<std::string> content_encoding;
   std::vector<std::pair<std::string, std::string>> lines;
@@ -306,6 +352,7 @@ struct RedirectInfo {
   GURL new_url;
 };
 }  // namespace net
+#include "cors_preflight_stub.h"
 namespace network {
 struct ResourceRequest {
   int resource_type = 3;
@@ -317,11 +364,18 @@ struct ResourceRequest {
   net::HttpRequestHeaders cors_exempt_headers;
   std::shared_ptr<ResourceRequestBody> request_body;
   std::optional<std::string> devtools_request_id;
+  mojom::RequestMode mode = mojom::RequestMode::kNoCors;
+  mojom::RedirectMode redirect_mode = mojom::RedirectMode::kFollow;
+  std::optional<url::Origin> request_initiator;
+  bool is_revalidating = false;
 };
 struct URLLoaderCompletionStatus {
+  URLLoaderCompletionStatus() = default;
+  explicit URLLoaderCompletionStatus(int error) : error_code(error) {}
   int error_code = 0;
   base::ByteSize encoded_data_length;
   base::ByteSize decoded_body_length;
+  bool should_report_orb_blocking = false;
 };
 namespace mojom {
 class URLResponseHead {
@@ -340,9 +394,35 @@ class URLResponseHead {
 }  // namespace mojom
 }  // namespace network
 namespace mojo {
+// Most tests hand a number around. The WebSocket relay reads the pipe behind it
+// (websocket_mojo_stubs.h).
+class DataPipeConsumerHandle;
 struct ScopedDataPipeConsumerHandle {
   int id = 0;
+  std::shared_ptr<DataPipeConsumerHandle> handle{};
   bool is_valid() const { return id != 0; }
+  explicit operator bool() const { return is_valid(); }
+  DataPipeConsumerHandle* operator->() const { return handle.get(); }
+  DataPipeConsumerHandle* get() const { return handle.get(); }
+};
+// Reads a pipe to its end; a test ends it.
+class DataPipeDrainer {
+ public:
+  class Client {
+   public:
+    virtual ~Client() = default;
+    virtual void OnDataAvailable(base::span<const std::uint8_t> data) = 0;
+    virtual void OnDataComplete() = 0;
+  };
+  DataPipeDrainer(Client* client, ScopedDataPipeConsumerHandle source) {
+    reading.insert_or_assign(source.id, client);
+  }
+  static void Complete(int id) {
+    Client* const client = reading.at(id);
+    reading.erase(id);
+    client->OnDataComplete();
+  }
+  static inline std::map<int, Client*> reading;
 };
 }  // namespace mojo
 namespace mojo_base {
@@ -697,6 +777,10 @@ class NativeProbeSession {
   void EmitExclusion(std::uint32_t process, std::uint8_t exclusion_class, std::uint64_t count) {
     exclusions.push_back({process, exclusion_class, count});
   }
+  // Browser-wide counts name no renderer process.
+  void NoteBrowserRequestExcluded(std::uint8_t exclusion_class) {
+    exclusions.push_back({0, exclusion_class, 1});
+  }
   const NativeWasmSampleBudgetPolicy& wasm_sample_budget() const { return wasm_budget; }
   void Emit(const NativeProbeEvent& event) const {
     if (emitted)
@@ -818,11 +902,6 @@ auto BindOnce(R (T::*method)(Params...), WeakPtr<T> target, Bound... bound) {
     }
   };
 }
-struct UnguessableToken {
-  std::uint64_t high = 0, low = 0;
-  std::uint64_t GetHighForSerialization() const { return high; }
-  std::uint64_t GetLowForSerialization() const { return low; }
-};
 }  // namespace base
 namespace mojo {
 template <class T>
@@ -901,6 +980,15 @@ class NativeProbeClient {
   virtual void NativeSourceArtifactSettled(std::uint64_t, bool) = 0;
   virtual void GrantRecordingRings(std::uint64_t, std::vector<base::File>) = 0;
 };
+struct NativeServiceWorkerAnswer {
+  std::string url;
+  std::int32_t resource_type = 0;
+  std::string mime_type;
+  std::vector<std::uint8_t> raw_headers;
+  bool has_body = false;
+  mojo::ScopedDataPipeConsumerHandle body;
+};
+using NativeServiceWorkerAnswerPtr = std::unique_ptr<NativeServiceWorkerAnswer>;
 class NativeProbeHost {
  public:
   virtual ~NativeProbeHost() = default;
@@ -923,6 +1011,10 @@ class NativeProbeHost {
   virtual void CaptureRendererTarget(const std::vector<std::uint8_t>&,
                                      const std::string&,
                                      const std::string&) = 0;
+  virtual void CaptureServiceWorkerAnswer(std::uint64_t,
+                                          std::uint32_t,
+                                          std::uint64_t,
+                                          NativeServiceWorkerAnswerPtr) = 0;
   virtual void CaptureGeneratedArtifact(std::uint16_t,
                                         std::uint16_t,
                                         std::uint64_t,
@@ -1042,6 +1134,10 @@ class RenderFrameHost {
     document_token_ = {document};
     return document_token_;
   }
+  struct GlobalFrameToken {
+    TestToken frame_token;
+  };
+  GlobalFrameToken GetGlobalFrameToken() const { return {{frame}}; }
   WeakDocumentPtr GetWeakDocumentPtr() { return WeakDocumentPtr(this, alive_); }
   FrameTreeNodeId GetFrameTreeNodeId() const { return {tree_node}; }
   bool active = true;

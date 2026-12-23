@@ -231,6 +231,53 @@ pub fn note_followed(result: &mut Value, before: Option<&Sight>, followed: Follo
     result["unconfirmed"] = json!(reason);
 }
 
+/// Follows a tab from the page it showed to the one it goes to. The old one
+/// stays in front until the new one answers.
+pub struct Arriving {
+    before: Option<Sight>,
+    /// The tab has shown something else since.
+    left: bool,
+}
+
+impl Arriving {
+    pub fn after(before: Option<Sight>) -> Self {
+        Self {
+            before,
+            left: false,
+        }
+    }
+    /// What the tab shows of the new page, once `now` says so. `answered` when
+    /// its server did a moment ago: a page that loads again can look the same.
+    pub fn see(&mut self, now: &Sight, answered: bool) -> Option<PageState> {
+        let other = |before: &Sight| before.state != now.state || before.moved(now);
+        self.left |= self.before.as_ref().is_none_or(other);
+        ((self.left || answered) && now.state != PageState::Loading).then_some(now.state)
+    }
+}
+
+/// Adds to a history command's result what the page it went to shows, and the
+/// `dialog` open since. A page that failed did not work, though the browser
+/// took the command. Chromium draws a crash as it draws a dialog over a page
+/// that shows nothing yet, so an open dialog is not taken for a crash.
+pub fn note_arrived(result: &mut Value, state: PageState, dialog: Option<Value>) {
+    let state = match state {
+        PageState::Crashed if dialog.is_some() => PageState::Loading,
+        state => state,
+    };
+    result["page_state"] = json!(state.name());
+    if state.failed() {
+        result["ok"] = json!(false);
+        result["note"] = json!(state.explained());
+    } else if dialog.is_some() {
+        result["note"] = json!(
+            "A dialog opened with the page, and one of the page's holds it until browser_action answer_dialog answers it. dialog says which it is."
+        );
+    }
+    if let Some(dialog) = dialog {
+        result["dialog"] = dialog;
+    }
+}
+
 /// One entry of the tab list: a tab, or a popup window.
 pub struct Entry<N> {
     pub title: String,

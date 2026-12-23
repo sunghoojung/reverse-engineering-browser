@@ -248,11 +248,48 @@ projection sets `binary_inline` to false. No result is larger than
 `inline_json_limit_bytes` (128 KiB). A larger answer is read in pages or in
 parts, and each result says what comes next.
 
+### Several calls in flight
+
+A connection may have several calls in flight, and each answer comes when it is
+ready, so a client matches answers by request id. `x-reb-mcp.calls` holds the
+numbers and lists of these rules:
+
+- Reads run side by side, `reads_in_flight` (8) of them at a time.
+- Calls with effects run one at a time, in the order they were sent. A read does
+  not wait for them: send a read that needs what an action did after that
+  action is answered.
+- `own_order` (the debugger tools) waits only for its own earlier calls, since a
+  page that stands in the debugger holds up everything else.
+- `at_once` waits for nothing: `native_console_action` `interrupt`,
+  `browser_action` `answer_dialog`, `cancel_local_analyst_script`, the VM
+  debugger's `pause`, `stop` and `close`, and `session_action` `end`. So an agent
+  can stop its own Console command, answer the dialog its click opened, or end
+  its session, over the connection that waits.
+- `start_live_session` waits for the calls with effects before it, and for the
+  reads that have not started. A read in flight ends when the session it reads
+  ends. Calls sent after a start, or after `session_action` `end`, wait until
+  that is answered.
+- A call that still waits when its session ends is answered with that and is
+  never sent, neither to the ended session nor to the next one.
+- While 256 calls wait (`waiting_calls`), or `message_limit_bytes` of them, the
+  next message is read once one of them starts. No call is refused for being one
+  too many.
+
+`notifications/cancelled` takes out a call that waits. A call in flight gets no
+answer. If it only reads, its request is dropped. If it has effects, it goes on
+to its end and the calls behind it wait until then: a Console command runs until
+`interrupt`, and a cancelled `end` still ends the session. What a cancelled
+Console poll took out of the page comes with the next poll of that document, its
+count of dropped messages included. A session whose start was cancelled is ended
+once it stands. A client that closes its side of the pipe still gets the answer
+of every call.
+
 ### Pages and parts of a large answer
 
 A list operation is paged. `x-reb-mcp-page.parameters` names its page size
 parameters, and the server lowers them by itself until the page fits, so a call
-with no `limit` always returns rows. Its result carries `mcp_page`:
+with no `limit` always returns rows. A page is measured as it is sent, with its
+`mcp_page`, so only a page of one row can be cut. Its result carries `mcp_page`:
 
 - `limits`: the page size it was read with, and `lowered_from` when a larger one
   was asked for.
@@ -277,9 +314,17 @@ Content that is [withheld](#withheld-content) is withheld from the whole answer
 first, so neither a page nor a part shows it. `next_step` says how to read on,
 and names the parameters that narrow the read. Each part reads the operation
 again. `sha256` is of the whole answer, so a part with another `sha256` belongs
-to an answer that has changed. A call with effects is never repeated, so its cut
-result has no parts. An `incomplete` sentence of the answer stays whole beside
-`document`.
+to an answer that has changed. An `incomplete` sentence of the answer stays whole
+beside `document`.
+
+A call with effects is never repeated to read its answer: a Console poll has
+taken its messages out of the page, and an evaluation has run. The connection
+keeps the whole answer instead, and the parts of its cut result start with the
+answer's name, such as `kept1:/runtime/messages@50`. The same tool with such a
+`part` reads from the kept answer and sends nothing, also when a session has
+ended since. `x-reb-mcp.kept_answers` says how many answers are kept (16, or 64
+MiB of them, and always the newest). An answer that takes the place of an older
+one names it, and a part of an answer that is gone is refused.
 
 A VM analysis or a [backend map](#backend-map) of a long session takes longer
 than one call may. When its `wait_ms` runs out, the answer says so: see
@@ -298,13 +343,19 @@ operation or parameter has a shorter text in `x-reb-mcp.list`, and a versioned
 request document, such as an evidence package, is named there and not spelled
 out. The server checks the arguments against the whole schema, so a listed one
 is never stricter, and `reb-api describe OPERATION` prints the operation with
-nothing left out.
+nothing left out. `written_for` holds, for each shorter text, the start of the
+SHA-256 of the long one it was written for. When a long text changes, a test of
+`reb-api` names it: read the shorter one again, then put in the digest the test
+prints.
 
 Counts and offsets are listed as integers. Identifiers, cursors and times are
 listed as decimal strings, since a 64-bit number does not fit every client's
-number type. The server reads a query or path value in either spelling, `10` or
-`"10"`, when the listed type holds it exactly: an identifier above 2^53 - 1 that
-arrives as a JSON number is refused, because the client may have rounded it.
+number type. The server reads every value in either spelling, `10` or `"10"`,
+in a request body too, so a number out of one answer goes into the next call as
+it is. The listed type has to hold it exactly: an identifier above 2^53 - 1 that
+arrives as a JSON number is refused, because the client may have rounded it. A
+confirmation is `true` and nothing like it, and an evidence package is judged as
+it came. `reb-api call` sends the body of `--body-file` unchanged.
 
 Arguments that do not fit send no request. The tool error names each parameter,
 the type, bounds or values it accepts, and for an unknown name the nearest known
@@ -360,16 +411,17 @@ curl --fail-with-body --json '{"action":"stop"}' "$REB_API/api/capture/actions"
 Health also says whether a slow backend is busy or stuck. `api_calls` counts the
 calls `answered` since the start and those `unanswered` now, names the
 `oldest_unanswered` one (`method`, `path` without its query, `waiting_ms`; null
-when there is none) and gives `free_reader_slots` of `reader_slots`, the reads of
-the stores and artifacts that run at once. Between two reads of health a busy
+when there is none) and gives `free_reader_slots` of `reader_slots`, the reads
+of the stores and artifacts that run at once. Between two reads of health a busy
 backend answers more calls and a stuck one does not. Health takes no reader slot
 and waits for no read, so it answers while everything else waits. A call that
 waits on purpose, such as `wait_for_events`, is named only once it is past the
 wait it asked for. An answer counts as answered when its body starts to be sent.
-No body holds a reader slot while it is sent, however slowly its client reads.
-A request export holds one of the `export_places` instead: `streaming` counts
+No body holds a reader slot while it is sent, however slowly its client reads. A
+request export holds one of the `export_places` instead: `streaming` counts
 those that do, `oldest_streaming` names the first (`method`, `path`, `open_ms`),
-and with no `free_export_places` the next export or backend map answers 429.
+and with no `free_export_places` a page of an export waits for its turn and a
+whole archive answers 429.
 
 The last call stops capture. A server without configured live services still
 exposes stored-evidence operations and returns explicit unavailable state or 409
@@ -797,7 +849,8 @@ content, `js_invocation_digests` are on; `promise_stacks`, `browser_internal`,
 whose bits the mask lacks stays off, except that both recordings are refused with a mask that
 lacks any category. `duration_seconds` left unset runs the session until it is
 ended. Sessions use one persistent agent research profile,
-`~/.config/origin-trace/agent-sessions/research-profiles`, so a sign-in
+`~/.config/origin-trace/agent-sessions/research-profiles` unless the caller
+[names a session root](#which-stores-a-session-uses), so a sign-in
 carries over. The tabs of an earlier session do not: a session opens `url` and
 nothing else (Chromium patch `0075`; a browser without it brings back every
 earlier tab). `fresh_profile` gives one session a new, empty profile in its
@@ -824,7 +877,7 @@ agent session.
 | `complete_recording` | `REB_COMPLETE_RECORDING=1` | The complete recording experiment: Brave gets `--reb-complete-recording`, and the session keeps request content, request stacks and every step, and lets a page wait for room instead of dropping a record. It takes no Wasm dispatch samples, because its stream holds every branch (`wasm_sampling` is then `null`); `wasm_dispatch`, `wasm_call_indirect` or `wasm_every_record` set `true` samples as well, keeping every record. It sets `request_content` and `request_stacks`, so asking for it beside one of them `false`, beside sampling with `wasm_every_record` `false`, beside a Wasm count, filter or module allowlist, or beside a `category_mask` other than 4095, is refused with the contradicting name. It needs the consent (`confirm_sensitive_capture`), and a Brave without the recorder (it does not define `--reb-recorder-socket`) refuses the start with a message saying a newer build is needed. The page runs much slower, a script can notice that, and a busy page can fill the disk. Only for a target the researcher owns or is authorized to test, never for passive observation of public pages ([SAFETY.md](../SAFETY.md)). Off unless named; an inherited `REB_COMPLETE_RECORDING` never reaches an agent session. |
 | `light_recording` | `REB_LIGHT_RECORDING=1` | The light recording experiment: the recorder of `complete_recording` stores only what came into the page from outside (V8 flag `--reb-recording-inputs`), so the compilers stay on and no step is written. The recording says which inputs the page got, not what it ran; [a later replay](../docs/product/replay-tool-v1.md#a-light-recording) is the way to steps. It keeps request content, so asking for it beside `request_content: false`, beside `complete_recording`, beside either Wasm sampling switch `true` (sampling keeps Wasm out of the optimizing compiler) or beside a `category_mask` other than 4095 is refused with the contradicting name; left unset, both Wasm sampling switches are off. The same consent, browser requirement, owned-target rule and inheritance rule as `complete_recording` apply, and a Brave whose V8 lacks the flag refuses the start. |
 | `js_invocation_sites` | `REB_NATIVE_JS_INVOCATION_SITES` | Absolute path of a `native-js-invocation-sites-v1` file. Checked, then armed from a private copy under the agent session directory. Needs category bit 512. |
-| `js_invocation_saved_sites` | `REB_NATIVE_JS_INVOCATION_SITES` | Arms the agent sessions' own saved set, `~/.config/origin-trace/agent-sessions/js-invocation-sites-v1.json`, which `js_invocation_site_action` edits in an agent session, and follows it while the session runs: an empty set starts with nothing armed. Never the app's set. Not with `js_invocation_sites`. |
+| `js_invocation_saved_sites` | `REB_NATIVE_JS_INVOCATION_SITES` | Arms the agent sessions' own saved set, `js-invocation-sites-v1.json` in [the agents' folder](#which-stores-a-session-uses) of the session root, which `js_invocation_site_action` edits in an agent session, and follows it while the session runs: an empty set starts with nothing armed. Never the app's set. Not with `js_invocation_sites`. |
 | `js_invocation_digests` | `REB_NATIVE_JS_INVOCATION_DIGESTS=1` | Sensitive: needs named sites and the consent; on by default with both and request content. |
 | `canvas_images` | `REB_CAPTURE_CANVAS_IMAGES=1` | Sensitive: on by default with the consent and category bits 1 and 1024. |
 | `wasm_every_record` | `REB_NATIVE_WASM_EVERY_RECORD=1` | Every `br_table`, `call_indirect` and execution record the filters admit, with no one-second window, browser ceiling or per-function count. Needs `wasm_dispatch` or `wasm_call_indirect`; not with either count below. A hot loop can write millions of records. |
@@ -869,22 +922,70 @@ process group. By
 default the session publishes its endpoint only to a private file, so it does
 not replace the canonical endpoint other connections use. The session uses the
 mock Keychain, since an agent cannot answer a Keychain prompt. The CLI prints
-the session directory, endpoint file and launch log; the MCP result omits
-them and shows the home folder in launcher errors as `~`.
+the session directory, endpoint file and launch log; of these the MCP result
+has the session directory alone, and it writes the home folder in every path as
+`~`, which `reb-api` and `tools/vmre.py` take back in each path they are given.
+
+### Which stores a session uses
+
+A session's evidence is in its own folder, `<session root>/<session id>`. What
+outlives it belongs to the session root: the names, comments and notes, the
+saved API collection, the saved invocation sites and the browser profile. All
+sessions of one root share these, and a session of another root never reads or
+writes them.
+
+| Session root | Where its shared stores are |
+| --- | --- |
+| The app's own, `~/Library/Application Support/Origin Trace/sessions/live`, which the packaged `reb-api` uses too | `~/Library/Application Support/Origin Trace` |
+| A checkout's own, `build/sessions/live` | `build/sessions` |
+| Any other, named by `--sessions-root` or `REB_LIVE_SESSION_ROOT` | in that root |
+
+The files are `local-analyst-workspace-v1.json` (with the folder
+`local-analyst-workspace-v1.json.wasm-annotations-v1` for names and comments),
+`api-collection-v1.json`, `js-invocation-sites-v1.json` and the folder
+`research-profiles`. `REB_LOCAL_ANALYST_STORE` and `REB_API_COLLECTION_STORE`
+name a store itself and win over a root that is the default or comes from
+`REB_LIVE_SESSION_ROOT`. A root named by `--sessions-root` wins over both, as
+what the command line names beats what the environment brought along: the
+session then keeps its names and its collection in that root. `~` in
+`REB_LIVE_SESSION_ROOT` is the home folder, for the launcher, `reb-api` and the
+app. The window the launcher opens gets the root and the stores of its session,
+so what is opened or started in it later belongs to them too.
+
+Sessions started with `reb-api session start` or `start_live_session` keep the
+invocation sites, the browser profile and the private files of each start (its
+log, its endpoint, the site file it armed) in a folder of the agents' own, so
+that they never arm the app's captures or use the researcher's sign-ins:
+`~/.config/origin-trace/agent-sessions`, or `agent-sessions` inside a root of
+their own. Before this rule every root used the folder in `~/.config`, so the
+sign-ins and saved sites made there are not in a named root: sign in again, or
+start without a root of its own. `REB_JS_INVOCATION_SITE_STORE` and
+`REB_RESEARCH_PROFILE_ROOT` are the app's and are not inherited. So a session
+with a root of its own writes nothing outside that root, unless it names a store
+or a published endpoint. The one exception is the app itself: its browser
+profile stays in the app's folder, whatever the root, as the start panel says.
+
+The launcher prints the stores it uses before its ready line, and the start
+result has them as `stores`: `names_and_comments`, `api_collection`,
+`invocation_sites` and `browser_profile`, null when a launcher of an older build
+did not say. Before this rule a root named to the launcher kept them beside
+itself. Such a store is not used any more; the launcher names it with the
+setting that goes on with it, and `stores.not_used` has those lines.
 
 `reb-api mcp --allow-session-start` requires `--allow-effects`. It lists
 `start_live_session`, `session_action` and the browser tools (the operations
-named in `x-reb-mcp.session_start.operations`, hidden otherwise) and starts
-even when its endpoint is missing or not live. These operations are accepted
-only for a session this connection started; a connection bound to the researcher's
-session gets a refusal without a request. Starting again first ends the
-session this connection started. Under `--require-live`, `session_action`
-`end` stays available when capture has expired or stopped.
+named in `x-reb-mcp.session_start.operations`, hidden otherwise) and starts even
+when its endpoint is missing or not live. These operations are accepted only for
+a session this connection started; a connection bound to the researcher's
+session gets a refusal without a request. Starting again ends the session this
+connection started, once the options of the new one are accepted: a misspelled
+option or a named file that is not there ends nothing. Under `--require-live`,
+`session_action` `end` stays available when capture has expired or stopped.
 Until a session is bound, every operation tool refuses without a request. A
 successful start rebinds the connection to that session's own
 `research-ui.endpoint` and exact `instance_id`; this is the only retargeting,
-and any other endpoint or instance change still retires the connection. After
-a successful `session_action` `end`, the connection is unbound again (or, without
+and any other endpoint or instance change still retires the connection. After a
+successful `session_action` `end`, the connection is unbound again (or, without
 `--allow-session-start`, retired).
 
 ### Browser use
@@ -989,8 +1090,12 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   first page, is refused with 409 `target_unavailable`. The menu takes a press
   even when the browser does nothing with it, so `confirmed` is true only when
   a navigation was seen within 5 seconds: the browser requested a page, or the
-  tab shows another one. Otherwise `unconfirmed` says what is known. `switch_tab` brings the window of the tab or popup at `index` to the front and
-  presses the tab,
+  tab shows another one. Otherwise `unconfirmed` says what is known. A
+  navigation that was seen is followed for a moment, as for `navigate`:
+  `page_state` says what the tab shows of the page it went to, with `ok` false
+  and the next step in `note` for a crash or a dead address, and `dialog` names
+  one that opened with the page. `switch_tab` brings the window of the tab or
+  popup at `index` to the front and presses the tab,
   and answers 409 `command_outcome_unknown` when the browser does not show
   it selected in time, since the press was already sent; `close_tab` presses
   the close button of the tab at `index` or of the active tab, identified by
@@ -1167,6 +1272,8 @@ plain message:
 | `wasm_without_artifacts` | Wasm compiled, but no Wasm module was stored. |
 | `artifact_answers_missing` | Severity `warning`: the artifact receiver had not answered `count` transfers when the capture ended, and the list of stored artifacts cannot yet say whether they are stored. |
 | `artifact_capture_failed` | Some artifact bodies were not stored; `reason` names why. `capture_ended_before_acknowledgment` is counted only for artifacts the list of stored ones does not hold. `disk_reserve` is the artifact receiver's free-disk reserve, and `compiled_script_source_backlog`, `stack_script_source_backlog`, `wasm_module_backlog`, `runtime_typed_array_backlog`, `canvas_data_url_backlog` and `generated_artifact_backlog` a renderer whose 256 MiB of earlier sources, modules, buffers and canvas images the browser had not yet copied out. `complete_recording_credit_wait_expired` is a complete recording whose page thread waited 3 seconds for the browser to take earlier texts and gave up, so that record and every later one in the capture has retention `transfer_backlog`. `wasm_bytes_too_large_to_copy` is a buffer larger than V8's 1 GiB module limit handed to a failed, blocked or validate-only WebAssembly call: the record keeps its length and says unavailable, and nothing was copied. `wasm_error_text_backlog` and `wasm_error_text_not_delivered` are V8's error text for a Wasm module the renderer could not send or the transport lost; the module's record keeps the outcome. `runtime_buffer_checkpoint_limit` is a task that kept more than 256 MiB of buffers and their scripts waiting for its checkpoint; builds through v0.6.1 counted instead, at 64 buffers, or 16 through v0.6.0. Only builds through v0.6.1 report `runtime_typed_array_session_limit`, a page process or session that filled its snapshot count, and `allocating_script_registry_limit` and `runtime_buffer_snapshot_contention`, the same counts seen from the allocating scripts and from two threads. `runtime_buffer_no_vm_signal` and `allocating_script_url_unavailable` are exclusions, not losses, and have severity `info`: buffers of a script without VM structure, and of the browser's own pages and extensions. From the next paired Brave build `runtime_buffer_wasm_memory_grown` is a view of a Wasm memory that grew before its task ended, and `runtime_buffer_detached` a buffer the page transferred, which builds through v0.6.0 both name `runtime_buffer_checkpoint_invalid`. |
+| `long_data_urls` | Info: `count` URLs with no server, such as the `data:` URL of an image inside a page, are longer than the 116 bytes a row keeps of them. The row has the length and the start; nothing was refused. The message says how many are the text of a canvas image the session keeps whole |
+| `script_data_urls` | Severity `warning`: `count` such URLs that a script asked for, as with a `fetch()` of one. The rest of one is in the session only when the text of a stored script holds it |
 | `request_content_not_retained` | A content session kept less than the whole of some request bodies, full targets, response bodies, header blocks or cookie lists; `category` names which (`request_headers`, `response_headers` and `cookie_list` among them), `reason` the state and `count` how many. `not_captured_disk_reserve` means the artifact receiver's free-disk reserve refused the content. For a request or response body it also counts one whose own record says `captured` and whose artifact an `artifact_capture_failed` record then reports refused for `disk_reserve`: the browser had read the body before the refusal arrived. The budget reasons (`not_captured_session_budget`, `not_retained_session_budget`), `captured_truncated` and `not_captured_type` appear only in records an older browser wrote, and their messages say so; current capture has no budget, size limit or media exception. |
 | `network_headers_unattributed` | Severity `warning`: `blocks` network header blocks and `lists` cookie lists arrived for requests the capture no longer tracked, so no row shows them. |
 | `final_headers_missing` | `count` requests of a content session ended with provisional headers and no cookie lists, one check per `reason`: `download`, `service_worker`, `from_cache` or `failed` (`info`, no request reached the network or it failed first), `not_reported` (`warning`, no observer or an untracked block) and `record_dropped` (`warning`, a full queue dropped records while it ran, so the block may have been lost). See [missing final blocks](native-network-v3.md#missing-final-blocks). |
@@ -1178,10 +1285,11 @@ plain message:
 | `browser_internal_excluded` | Capture counted `chrome:`, `devtools:` and other browser-internal requests, requests WebUI renderers sent (`webui_request`), or WebUI renderers, instead of recording them; `count` is the requests. Not a gap. |
 | `no_tab_traffic_excluded` | Capture counted extension-worker requests, DevTools loads, requests of service workers no page used in this browser, and browser-initiated prefetches with no page, instead of recording them; `count` is the requests. Not a gap. `REB_CAPTURE_EXTENSION_TRAFFIC=1` records the extension requests instead. |
 | `memory_cache_reuse_not_recorded` | Renderers from an earlier build counted memory-cache reuses past their 4,096 records per capture configuration instead of recording them; `count` is the reuses. Not a gap. Current renderers record every reuse, so it appears only for such evidence. Reuses in pages that are not ordinary (an SVG image's own document or a page popup), which no tab owns, are the separate `non_ordinary_page_reuse` exclusion. |
+| `cors_preflight_not_recorded` | Severity `info`: `count` CORS preflights that are counted (`cors_preflight` in `exclusions`) instead of having a row. In a session without request content, and for a shared worker's requests in any session, the browser reports none, so each request and redirect that needs one by the CORS rule is counted: an upper bound, for a few of them send none ([which](native-network-v3.md#preflights-that-are-counted)). The rest were sent for a request that has no record. Not a gap. Every other preflight is a row with initiator `preflight` ([contract](native-network-v3.md#cors-preflights)). |
 | `connections_not_recorded` | Severity `info`: no `websocket_recorder` record, so this browser did not look for WebSocket, WebTransport and WebRTC connections (or, when it recorded the first, not for the last two), and the session cannot say there were none. |
 | `connections_counted_only` | Severity `info`: `count` WebTransport and WebRTC connections were opened. The capture counts them and records neither their messages nor their addresses. |
 | `websocket_messages_lost` | Severity `warning`: `count` WebSocket messages are not stored whole. The message says how many segments of the logs are not there. |
-| `response_bodies_not_observed` | `count` responses never reached the browser proxy, so their bodies are not retained under their own request: the message counts those a service worker served, those reused from the memory cache and those answered in the renderer. Traffic links a reuse to the request whose response it reused, and a service worker answer to the worker's own fetch of the same URL, where those were retained. |
+| `response_bodies_not_observed` | `count` responses never reached the browser proxy, so their bodies are not retained under their own request: the message counts those a service worker served whose answer has no record, those reused from the memory cache and those answered in the renderer. Traffic links a reuse to the request whose response it reused, and a service worker answer to the worker's own fetch of the same URL, where those were retained. |
 | `response_snapshots_withheld` | `count` response bodies had a snapshot withheld while they arrived: one body's snapshots together copy at most four times what it kept plus 64 MiB, so their newest snapshot is older than the schedule would make it ([partial bodies](native-network-v3.md#partial-bodies)). Older sessions also withheld snapshots at their response body budget's shares. The body itself is retained whole when it ends. |
 | `network_tab_unresolved` | Severity `error`: `count` request rows have no tab, and the message counts them by reason. A capture bug; `request_tabs.unresolved_requests` names up to 16 by `process_id` and `request_id`, each with its `reason`. |
 | `network_tab_no_document` | Severity `warning`: `count` request rows come from a context with no parent document (a shared storage worklet), which the capture does not link; their reason is `no_document`. |
@@ -1216,7 +1324,7 @@ the file.
 index's rows ([request index v2](request-index-v2.md)): `cases` lists each case
 with its `count` and `meaning`, such as `captured`, `partial`, `not_modified`,
 `redirected`, `aborted`, `cancelled`, `empty`, `service_worker`, `memory_cache`,
-`failed_before_response` and `cancelled_before_response`
+`failed_before_response`, `cancelled_before_response` and `blocked_by_orb`
 ([native network v3](native-network-v3.md#bodies-the-proxy-never-sees)).
 A refused or malformed body can still name an earlier snapshot of the same
 response that the receiver holds; each case's `earlier_snapshots`, and the
@@ -1336,7 +1444,8 @@ The saved set is the exact `native-js-invocation-sites-v1` file at
 `~/Library/Application Support/Origin Trace/js-invocation-sites-v1.json`;
 `make live` and `make ui` use `build/sessions/js-invocation-sites-v1.json`;
 agent-started sessions use their own
-`~/.config/origin-trace/agent-sessions/js-invocation-sites-v1.json`, which a
+`~/.config/origin-trace/agent-sessions/js-invocation-sites-v1.json`, or the one
+[in a session root of their own](#which-stores-a-session-uses), which a
 later `start_live_session` with `js_invocation_saved_sites` arms)
 plus a `js-invocation-sites-v1.labels.json` sidecar with each label, source URL
 and session, which the browser never reads. Both are written atomically with
@@ -1364,6 +1473,11 @@ and says what to do:
 
 A 500 that stays `unspecified` leaves a caller nothing to put right: it is a
 fault of the backend, or an I/O error whose file is not known.
+
+`session_ended` (503) says that the backend is closing, because its session ended
+or it was stopped. A read that waits, such as `wait_for_events`, gets it at once,
+and any other call that has no answer 1.5 seconds later gets it too. What was
+recorded is kept. For an action the text adds that what it did is not known.
 
 A request-body timeout is before action dispatch. Interrupted command writes,
 missing/malformed replies, or workspace directory-sync failure after
@@ -1706,7 +1820,7 @@ offsets (end exclusive) of the summaries' scope, `scan_limit`, separate
 cut-through record prefix is omitted, not parsed as a new record.
 
 The summaries cover the whole store. The event index
-(`events.jsonl.events-v1`, layout `reb-event-index-v1/22`) folds every appended
+(`events.jsonl.events-v1`, layout `reb-event-index-v1/23`) folds every appended
 record into per-stream sequence bounds, the drop total, every named gap pair,
 every broker refusal pair, the Wasm executions each stream's windows refused,
 every `capture_stream_end` record (one row each, so every span of a stream is
@@ -1913,9 +2027,11 @@ Without `after` it waits only for records written after the call starts. On a
 timeout it returns no events and `query.next_after`, which is the `after` for
 the next wait. `event_window` covers every byte read while waiting. The server
 checks the store length every 200 ms and holds no reader between checks. At
-most eight waits run at once, `get_requests` with `wait_ms` included; a ninth
-returns 503 `resource_limit`. Waiting
-changes nothing in the browser or the stores.
+most eight reads wait at once on one session, over all its clients: these waits,
+and reads of the request index and of a recording with `wait_ms` that are not
+ready within a moment. A ninth returns 503 `resource_limit`, which says so: send
+it again when one of the eight ends. Waiting changes nothing in the browser or
+the stores.
 
 ### Session request index
 
@@ -1940,6 +2056,7 @@ answers with what is indexed, still says `incomplete`, and has no ETag. Records
 written after the call are not waited for, so while capture runs
 `index.complete` can be false after a wait that did not time out. These waits
 and `wait_for_events` share eight slots; a ninth returns 503 `resource_limit`.
+An index that is there within 250 ms takes no slot.
 Waiting folds the index, which changes nothing in the browser or the stores.
 `reb-api mcp` returns `incomplete` again as its own text block, and adds the
 wait to the client timeout.
@@ -2017,18 +2134,28 @@ codes and states are not.
 `GET /api/requests/har` (`export_requests_har`) writes every row a
 `get_requests` selection holds, in its order and with no row limit, as one HAR
 1.2 archive (format `reb-request-har-v1` in `log._reb`). It takes the same
-filter and sort parameters, or `rows` with the exact row IDs to
-export in their order (Traffic's selected request); `since` and `locate` are
-refused. With `offset` or `limit` it is an archive of those rows alone: it ends
-before the row that would pass 116 KiB, or after one row, and `log._reb.page`
-has the total and `next_offset`. The rows are fixed when
-the export starts. The archive is streamed while each batch of 64 rows and
-then each row's byte range of the event store is read, and a body is read from
-its artifact in 96 KiB pieces while it is written. So memory holds one batch, one
-row's records and one piece of a body, however long the session and however
-large the body is. At most two exports run at once; a third is refused with 429.
-An export whose client takes nothing for two seconds gives its place up, and
-waits for one when its client reads on.
+filter and sort parameters, or `rows` with the exact row IDs to export in their
+order (Traffic's selected request); `since` and `locate` are refused. With
+`offset` or `limit` it is an archive of those rows alone: it ends before the row
+that would pass 116 KiB, or after one row, and `log._reb.page` has the total and
+`next_offset`. The rows are fixed when the export starts, and each is written as
+it is when its turn comes, with the records it got since. Requests run beside
+each other, so the bytes of the event store that hold their records overlap: an
+export walks them once, as far as the next rows need (64, and for a page 8 at
+first), and keeps where the records of all its rows are. The archive is streamed
+while each row's records are read, and each body from its artifact in 96 KiB
+pieces. So memory holds those record offsets, the documents and artifact
+manifest records of the next rows, one row's records and one piece of a body,
+however large the body is. A store that is cleared or replaced meanwhile ends
+the archive with that as its `error`: no entry is written without the records it
+had. At most two exports run at once, backend maps included. A page (`limit` or
+`offset`) waits for its turn, until its client leaves, so eight pages asked for
+at once all come. A third whole archive is refused with 429 `resource_limit`,
+since one runs for as long as its client reads. An export whose client takes
+nothing for two seconds gives its place up, and waits for one when its client
+reads on. When the backend fails while it writes, it breaks the transfer off and
+says so in its log: status 200 was already sent, so only an answer whose
+transfer ends as HTTP ends one is whole.
 
 - Each hop is one entry. A redirect keeps its own entry with the redirect
   status and `redirectURL`, the next hop's URL. A request that failed, was
@@ -2036,7 +2163,21 @@ waits for one when its client reads on.
   says which: `redirect`, `failed`, `incomplete`, `pending`, `complete`, or
   `unlinked` for a row with no request start to join hops to, such as a
   memory-cache reuse. `_reb.shields` is `blocked` or `replaced` on the final hop
-  of a request Brave Shields refused or answered themselves.
+  of a request Brave Shields refused or answered themselves. `_reb.blocked_reason`
+  is why the page's renderer refused a request before it was sent (the row's
+  field); such an entry is `unlinked` and misses no headers, since none were on
+  the wire. The body of one that is no `GET` or `HEAD` is missing
+  (`request_body`, `no_record`): the page may have tried to send one.
+- `_reb.from_service_worker` says that a service worker had a part in the
+  response, and `entry.comment` says which. Most often the worker answered, and
+  the entry is `unlinked`, for nothing went to a server. When the request asked
+  the server as well (`_reb.race_network`, a race) and the worker's answer is
+  recorded, that answer is the entry's response, as it is the page's.
+  `_reb.network_answer` then holds what the server said, or null when it gave no
+  response: `status`, `mime_type`, `protocol`, `remote_address`, `headers` in
+  the form of the entry's own, the sequence number of its `response_started`,
+  and the artifact of its body when one was kept. Without a recorded answer of
+  the worker the response is the server's.
 - A hop's URL is its `request_target` child, read whole from its verified
   artifact past 116 bytes. Without request content the session kept only the
   scheme and host, and of a redirect only the host, and `_reb.url_complete` is
@@ -2074,6 +2215,9 @@ waits for one when its client reads on.
   `malformed` when no known payload version explains it. `_reb.response_body`
   is the response's [body case](native-network-v3.md#bodies-the-proxy-never-sees).
   `request_body_artifact_id` and `response_body_artifact_id` name the bytes.
+  No record says what body a CORS preflight's answer had, so it is missing
+  (`response_body`, `preflight`) unless the status (204, 205 or 304) or a
+  recorded `Content-Length` of 0 says that it had none.
 - The entry of a [WebSocket](native-websocket-v1.md) has `_resourceType`
   `websocket` and `_webSocketMessages`, the form Chrome's export uses and other
   tools read: every message in order with its `type` (`send` or `receive`),
@@ -2091,8 +2235,9 @@ waits for one when its client reads on.
   does not say there was none.
 - `_reb.missing` lists what the entry does not hold as it was on the wire, each
   with its `part` (`url`, `request_headers`, `request_body`,
-  `response_headers`, `response_body`, `websocket_messages`), a `reason`, and the `artifact_id` of
-  what was kept, if any. A reason is a body state or case;
+  `response_headers`, `response_body`, `websocket_messages`, or `network_answer` for
+  the headers of that field), a `reason`, and the `artifact_id` of what was kept,
+  if any. A reason is a body state or case;
   `artifact_missing`, `artifact_mismatch` (its bytes no longer have their size
   or SHA-256) or `artifact_unreadable`; `source_artifact_missing` or
   `source_artifact_ambiguous`; `host_only`, `target_cut` or `scheme_unknown` for
@@ -2125,22 +2270,27 @@ complete archive of its rows.
 
 `GET /api/backend-map` (`get_backend_map`, format `reb-backend-map-v1`) guesses
 the site's backend from the traffic the session captured. It takes the same
-selection as the HAR export (filters and sort with no page, or `rows`) and
-reads the rows through the same exact joins, one row's records at a time. It
-shares the export's two permits, so a third export or map is refused with 429.
-A reader that goes away stops the walk and frees its permit; a stopped map is
-not kept. The first map of a long session reads every row and every script,
-which can take a minute, so a request can bound its wait with `wait_ms` as one of
-the [VM analysis](#vm-analysis-runs) does: it answers 202 with `status: running`
-and `progress` (`request_index`, `requests`, `scripts`), and the map goes on and is
-kept for the next request with the same selection, once, with `store_changed: true`
-and `analyzed_up_to_ms` when the session has recorded more since. Such a map first
-reads the request index on to the end of the store, so it is of the whole
-session; one without `wait_ms` is of what the index has read (`coverage`).
-`reb-api mcp` passes 10,000.
-It sends no request and looks nothing up. The map is kept by the read's ETag,
-so an unchanged session answers 304 to `If-None-Match` and a repeated read
-reuses it. Design and rule review: [Backend map v1](../docs/product/backend-map-v1.md).
+selection as the HAR export (filters and sort with no page, or `rows`) and reads
+the rows through the same walk and exact joins, one row's records at a time. It
+shares the export's two places: with both taken, a map waits for its turn for as
+long as its `wait_ms`, and is then, or without `wait_ms` at once, refused with
+429 `resource_limit`. A map that is made needs no place, so its parts are read
+beside any export. A reader that goes away stops the walk and frees its permit,
+and the next map goes on from the parts that were done. The first map of a long
+session reads every row and every script, so a request can bound its wait with
+`wait_ms` as one of the [VM analysis](#vm-analysis-runs) does: it answers 202
+with `status: running` and `progress` (`request_index`, `requests`, `scripts`),
+and the map goes on and is kept for the next request with the same selection,
+once, with `store_changed: true` and `analyzed_up_to_ms` when the session has
+recorded more since. Such a map first reads the request index on to the end of
+the store, so it is of the whole session; one without `wait_ms` is of what the
+index has read (`coverage`). `reb-api mcp` passes 10,000. It sends no request
+and looks nothing up. The map is kept by the read's ETag, so an unchanged
+session answers 304 to `If-None-Match` and a repeated read reuses it. What it
+found in every 32 neighbouring rows and in each script is a part that is kept as
+well, so the map of a session that has grown reads only the rows that are new or
+have changed. Design and rule review: [Backend map
+v1](../docs/product/backend-map-v1.md).
 
 - Every hop is matched against the embedded, reviewed rule set
   (`reb-backend-signatures-v1`, `apps/origin-trace-backend/assets/backend-signatures.json`).
@@ -2194,6 +2344,11 @@ reuses it. Design and rule review: [Backend map v1](../docs/product/backend-map-
   `coverage.shields_scripts_left_out`. A request Shields refused is the page's
   own and stays, counted in `shields_blocked_entries`; from a stand-in Shields
   answered with only the request is read (`shields_replaced_entries`).
+- Nor is what a service worker answered (`service_worker_entries`), which it may
+  have made itself: only the request is read, and the server's own answer when
+  the request asked both. A request the page's renderer refused stays with no
+  response (`page_refused_entries`), and `preflight_entries` counts the CORS
+  preflights among the entries.
 - Browser pages (new tab, theme, `chrome:` resources) are not the site's
   traffic: an entry whose URL is not http, https, ws or wss, or whose host-only
   row names no network host, is skipped and counted in
@@ -2329,9 +2484,12 @@ replay does not hold answers 404 and names the replay that does.
   failed and something is undecided: a recorder still writing, a chunk whose
   digest is `null` because the chunk is still open, an index still being built,
   chunks not compared with their digests yet (condition 2 says how many; one
-  answer hashes for up to two seconds, and a worker goes on). When a chunk file
-  is gone or cut, conditions 3 to 5 are pending too: they say how many of the
-  stream's words the files hold, and claim nothing about its end.
+  answer hashes for up to two seconds, and a worker goes on). While the recorder
+  runs it has a folder ready for each thread that may still start. Those hold no
+  word, so they are not among `streams`: `recording.waiting_folders` lists their
+  numbers. When a chunk file is gone or cut, conditions 3 to 5 are pending too:
+  they say how many of the stream's words the files hold, and claim nothing about
+  its end.
   A closed recording with no stream is `not_complete` (it recorded nothing; an
   open one is `pending`), never complete by having nothing to check. It answers
   as `reb-recording-verify` of the recorder does for the same folder, plus
@@ -2498,8 +2656,8 @@ replay does not hold answers 404 and names the replay that does.
   the two is behind. `wait_ms` (0 to 60000, default 0), on these five and on
   `list_recording_streams`, waits on the server for the index to cover
   every word the stream holds, and `index.wait` says whether it did
-  (`timed_out`) and how long that took; at most eight waiting reads run at once,
-  the event waits included (503 beyond).
+  (`timed_out`) and how long that took; at most eight reads wait at once, the
+  event waits included (503 beyond), and one whose index is there takes no slot.
   `list_recording_streams` has `index` with the percentage over all streams, a
   verdict that is pending on the decoder says how many words it has read, and
   `recording.verdict_rests_on` names the checks behind the verdict: conditions
@@ -2961,6 +3119,11 @@ published one, it answers instead of a new run. Otherwise the current analysis
 does, so compare the digests. `offset` and `limit` page `results` of
 `/api/analysis/vm`, with the total and `next_offset` in `page`.
 
+A run writes the documents to `analysis/` in the artifact store, for other
+programs that read them. Where the store is read-only, as a session opened from a
+folder nobody can write, they are kept in memory until the backend stops, its log
+says so, and every read, the artifact map's included, answers from them.
+
 A run folds each record into what the documents need of it and lets the record
 go. What it keeps grows with the distinct sites, modules, functions and opcodes
 of the session, its requests and its sampled guest dispatches; of any other
@@ -2970,7 +3133,8 @@ record it keeps a bit or two that say it was read.
 
 `GET /api/analysis/vm` without selectors remains session analysis. It lists
 every analyzed artifact. The backend spools each result to an unnamed private
-file in the artifact store as it is produced and streams the published canonical
+file in the artifact store, or in the system's temporary folder when the store is
+read-only, as it is produced and streams the published canonical
 bytes, so memory holds the document's other fields and a byte range per result,
 however long the session. `view=findings` lists only failed results and those
 with a candidate or likely-vm tier, and `results_view` counts the tier-none

@@ -223,6 +223,11 @@ rings, `browser/native_probe_host.cc` sends them, and
 over it. The path, with the limits that keep a page from hanging, is in the
 [Brave integration guide](../../../README.md#native-recording-stream-opt-in-in-progress).
 
+A CORS preflight, which the network service sends itself, is a request of its
+own that names the one it was sent for
+(`browser/native_network_capture_preflights.cc`, Chromium patch `0079`,
+[contract](../../../../../../protocol/native-network-v3.md#cors-preflights)).
+
 Request records carry a scheme class (`common/native_network_scope.h`).
 Renderers count `chrome:`, `devtools:` and other internal-scheme requests in
 the shared queue instead of recording them, and the session does not admit
@@ -241,6 +246,12 @@ pool thread that sends it. Chromium patch `0039-finish-service-worker-ends` has
 response, race network requests included, through
 `renderer/native_service_worker_starts.h`: 1,024 sequence-locked slots of
 recorded http(s) starts indexed by the request ID's low 10 bits. Chromium patch
+`0080-record-worker-answers-late-callers-and-refusals` has the same class hand each answer
+it sends to the page to `renderer/native_service_worker_answer.h`, which sends
+its headers and a copy of its body to the browser over
+`NativeProbeHost.CaptureServiceWorkerAnswer`;
+`browser/native_network_capture_answers.cc` records them as a response of the
+page's request. Chromium patch
 `0040-record-memory-cache-reuse` records each
 `ResourceFetcher::DidLoadResourceFromMemoryCache` in an ordinary page as a
 `memory_cache_reuse` record once the sink admits it, every one, with those of
@@ -346,13 +357,16 @@ content capture: `browser/native_response_body_capture.cc` takes them from the
 same tee, joins each to its loader completion, retains it as a sensitive
 `response_body` artifact deduplicated by SHA-256, and writes a
 `response_body` record (type 33) for every outcome, from
-`common/native_network_response_body.h`. See
+`common/native_network_response_body.h`. A body that Chromium's Opaque Response
+Blocking kept from the page is told from an empty one in
+`browser/native_network_capture_blocked.cc`, with the size the server
+announced. See
 [Native network v3](../../../../../../protocol/native-network-v3.md) and
 [`SAFETY.md`](../../../../../../SAFETY.md).
 
-The messages of a WebSocket pass through `browser/native_websocket_relay.cc` on
-their way between the page and the network service, only while a session records
-them. `browser/native_websocket_capture.cc` writes them to a log per connection,
+The messages of a WebSocket pass through `browser/native_websocket_connection.cc`
+on their way between the page and the network service, only while a session
+records them (`browser/native_websocket_relay.cc`). `browser/native_websocket_capture.cc` writes them to a log per connection,
 stored in segments as `websocket_messages` artifacts. See the
 [integration guide](../../../README.md#websockets) and
 [Native WebSocket records](../../../../../../protocol/native-websocket-v1.md).

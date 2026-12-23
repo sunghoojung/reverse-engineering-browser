@@ -1,6 +1,7 @@
 //! The tool list, its descriptions and input schemas, and the projection
 //! policy it requires.
 use super::*;
+use sha2::{Digest, Sha256};
 
 /// The server compiles a schema when its tool is called and skips the check
 /// against the meta-schema, so both are done here, for every schema.
@@ -27,6 +28,69 @@ fn schemas_of_no_operation_are_sound_and_a_broken_one_sends_nothing() {
         json!({"type": "object", "properties": {"id": {"$ref": "#/components/schemas/No"}}}),
     ] {
         assert!(refusal(&broken, &json!({"id": "1"})).is_err(), "{broken}");
+    }
+}
+
+/// What a start answers, with the paths of the CLI and as a tool gives it.
+#[cfg(unix)]
+#[test]
+fn the_answer_of_a_start_fits_its_contract() {
+    use origin_trace_backend::session_launch::{StartOptions, Started};
+    let spec = specification().unwrap();
+    let contract = jsonschema::validator_for(&json!({
+        "$ref": "#/components/schemas/LiveSessionStarted",
+        "components": spec["components"],
+    }))
+    .unwrap();
+    let started = Started {
+        session_id: "7".to_owned(),
+        session_dir: "/sessions/7".into(),
+        endpoint: "http://127.0.0.1:9".to_owned(),
+        endpoint_file: "/sessions/7/research-ui.endpoint".into(),
+        instance_id: "a1".to_owned(),
+        log_file: "/sessions/7.log".into(),
+        canonical_endpoint: false,
+        url_opened: None,
+        url_error: None,
+        page_state: None,
+        capture_observed: None,
+        js_invocation_sites_armed: None,
+        js_dispatch_sites_left_out: Some(0),
+        stores: json!({
+            "names_and_comments": "/sessions/local-analyst-workspace-v1.json",
+            "api_collection": "/sessions/api-collection-v1.json",
+            "invocation_sites": "/sessions/agent-sessions/js-invocation-sites-v1.json",
+            "browser_profile": "/sessions/agent-sessions/research-profiles/default",
+            "not_used": ["/local-analyst-workspace-v1.json"],
+        }),
+        records: false,
+        browser: None,
+        launcher_ended: Default::default(),
+    };
+    let every = json!({
+        "url": "http://127.0.0.1:1/", "duration_seconds": 60, "shields_lists": "default",
+        "wasm_samples_per_function": 2, "wasm_samples_per_indirect_site": 3,
+        "wasm_function_allow": [4], "wasm_function_deny": [5, 6],
+        "wasm_module_allowlist": ["ab".repeat(32)], "guest_adapter": "/adapter.json",
+        "js_dispatch_sites": "/dispatch.json", "js_invocation_sites": "/sites.json",
+        "brave_binary": "/Brave", "confirm_sensitive_capture": true,
+    });
+    for given in [json!({"url": "http://127.0.0.1:1/"}), every] {
+        let options = StartOptions::from_json(&given);
+        for paths in [false, true] {
+            let answer = started.document(&options, paths);
+            let faults = contract
+                .iter_errors(&answer)
+                .map(|fault| format!("{}: {fault}", fault.instance_path))
+                .collect::<Vec<_>>();
+            assert!(faults.is_empty(), "{faults:?}");
+        }
+        // What was given is there, and all of it starts such a session again.
+        let answered = started.document(&options, false)["options"].take();
+        for (option, value) in given.as_object().unwrap() {
+            assert_eq!(&answered[option], value, "{option}");
+        }
+        assert_eq!(StartOptions::from_json(&answered).effective(), answered);
     }
 }
 
@@ -258,6 +322,55 @@ fn every_shorter_text_replaces_one_the_contract_has() {
     }
 }
 
+/// Nothing else tells that a long text has changed and its shorter one, which
+/// is what an agent reads, has not. `written_for` holds the digest of the long text each short one was
+/// written for, so a change of the one asks for a look at the other.
+#[test]
+fn every_shorter_text_was_read_against_the_long_one_as_it_is() {
+    let spec = specification().unwrap();
+    let ops = operations(&spec).unwrap();
+    let list = &spec["x-reb-mcp"]["list"];
+    let digest = |text: &serde_json::Value| {
+        let text = text.as_str().unwrap_or("");
+        json!(hex::encode(&Sha256::digest(text)[..6]))
+    };
+    let mut written_for = serde_json::Map::new();
+    for name in list["texts"].as_object().unwrap().keys() {
+        let long = match ops.get(name) {
+            Some((_, _, definition)) => &definition["description"],
+            None => &spec["x-reb-mcp"]["session_start"]["description"],
+        };
+        written_for.insert(name.clone(), digest(long));
+    }
+    for (name, fields) in list["fields"].as_object().unwrap() {
+        let schema = match ops.get(name) {
+            Some((_, _, definition)) => {
+                crate::mcp::schema::input_schema(&spec, definition).unwrap()
+            }
+            None => spec["x-reb-mcp"]["session_start"]["input"].clone(),
+        };
+        for field in fields.as_object().unwrap().keys() {
+            let long = &schema["properties"][field]["description"];
+            written_for.insert(format!("{name}.{field}"), digest(long));
+        }
+    }
+    let known = list["written_for"].as_object().unwrap();
+    let changed: Vec<_> = written_for
+        .iter()
+        .filter(|(name, digest)| known.get(*name) != Some(digest))
+        .map(|(name, digest)| format!("\"{name}\": {digest}"))
+        .collect();
+    assert!(
+        changed.is_empty(),
+        "These texts of protocol/openapi.json changed. Bring their shorter ones in x-reb-mcp.list \
+         up to date, then put these in its written_for:\n{}",
+        changed.join(",\n")
+    );
+    for name in known.keys() {
+        assert!(written_for.contains_key(name), "{name} has no shorter text");
+    }
+}
+
 /// A description that names a tool sends the agent to it, so every such name
 /// is a tool: `list_artifacts` was not.
 #[test]
@@ -274,8 +387,8 @@ fn descriptions_name_only_real_tools() {
     }
     let spec = specification().unwrap();
     let ops = operations(&spec).unwrap();
-    // Actions and Console commands that read like tools.
-    let others = ["list_inputs", "get_properties"];
+    // Actions, Console commands and fields that read like tools.
+    let others = ["list_inputs", "get_properties", "list_coverage"];
     let mut found = Vec::new();
     texts(&spec, &mut found);
     let mut named = 0;

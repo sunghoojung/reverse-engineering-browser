@@ -38,17 +38,40 @@ inline constexpr int kNativeDebuggerPauseReplyMs = 2000;
 // execute-before, so the margin is left for writing the reply rather than
 // spent running a command the client has already given up on.
 inline constexpr int kNativeDebuggerPauseReplyMarginMs = 250;
+// How long a state read waits for the renderer. A page in a native call or
+// behind a dialog runs nothing, not even an interrupt, so past this the browser
+// answers with the state the renderer last pushed and says that it did.
+inline constexpr int kNativeDebuggerPauseStateWaitMs = 500;
 // One pause's bounds. Frames match the request-stack walker so one reader
 // fits both; see protocol/native-network-v3.md.
 inline constexpr std::uint32_t kNativeDebuggerPauseFrameLimit = 1024;
 inline constexpr std::uint32_t kNativeDebuggerPauseAsyncFrameLimit = 32;
-inline constexpr std::uint32_t kNativeDebuggerPauseScopeLimit = 8;
+// Rows of async frames one state shows; the record's count stops at the limit
+// above.
+inline constexpr std::uint32_t kNativeDebuggerPauseAsyncRowLimit = 1024;
+inline constexpr std::uint32_t kNativeDebuggerPauseScopeLimit = 64;
 inline constexpr std::uint32_t kNativeDebuggerPauseBreakpointLimit = 64;
 inline constexpr std::uint32_t kNativeDebuggerPauseValueBytes = 2048;
 inline constexpr std::uint32_t kNativeDebuggerPauseNameBytes = 128;
+// Kept per breakpoint for the whole authorization and in every state.
+inline constexpr std::uint32_t kNativeDebuggerPauseErrorBytes = 256;
+inline constexpr std::uint32_t kNativeDebuggerPauseUrlBytes = 2048;
+// The longest text V8 hands this renderer for one value, name or description,
+// in UTF-16 units. Above the two bounds before it, so a text V8 cut is always
+// one this contract cuts and says so, and a 100 MB string never crosses.
+inline constexpr std::uint32_t kNativeDebuggerPauseTextUnits = 4096;
+static_assert(kNativeDebuggerPauseTextUnits > kNativeDebuggerPauseValueBytes);
 inline constexpr std::uint32_t kNativeDebuggerPausePropertyPage = 64;
-inline constexpr std::uint32_t kNativeDebuggerPausePropertyLimit = 4096;
-inline constexpr std::uint32_t kNativeDebuggerPauseObjectLimit = 1024;
+inline constexpr std::uint32_t kNativeDebuggerPausePropertyPageLimit = 1024;
+// Ids one pause can hand out. A stop needs at most one per scope and receiver
+// of 1,024 frames, so a stop always fits; the rest is for opening objects.
+inline constexpr std::uint32_t kNativeDebuggerPauseObjectLimit = 262144;
+static_assert(kNativeDebuggerPauseObjectLimit >
+              kNativeDebuggerPauseFrameLimit * (kNativeDebuggerPauseScopeLimit + 1) + 1);
+// What the rows of one reply may take, which leaves the rest of the reply
+// bound for everything else a reply carries.
+inline constexpr std::uint32_t kNativeDebuggerPauseRowBytes = 655360;
+inline constexpr std::uint32_t kNativeDebuggerPauseAsyncRowBytes = 98304;
 inline constexpr std::uint32_t kNativeDebuggerPauseExpressionBytes = 8192;
 // An evaluation on a paused frame that has not returned by then is refused
 // with no result, so a watch cannot hold the nested loop open.
@@ -132,6 +155,9 @@ inline constexpr std::uint8_t kNativeDebuggerPauseReasonException = 2;
 inline constexpr std::uint8_t kNativeDebuggerPauseReasonStep = 3;
 inline constexpr std::uint8_t kNativeDebuggerPauseReasonPause = 4;
 inline constexpr std::uint8_t kNativeDebuggerPauseReasonDebuggerStatement = 5;
+// A stop this contract has no word for, or one whose message could not be
+// read. The page is stopped either way, and the state says so.
+inline constexpr std::uint8_t kNativeDebuggerPauseReasonOther = 6;
 
 // Set in a pause record when the stack was longer than the frame bound. The
 // core's copy is `kDebuggerPauseFramesTruncated`; a Chromium build does not
@@ -229,6 +255,24 @@ inline constexpr std::uint8_t kNativeDebuggerPauseEndElsewhere = 7;
   }
 }
 
+[[nodiscard]] constexpr const char* NativeDebuggerPauseReasonName(
+    const std::uint8_t reason) noexcept {
+  switch (reason) {
+    case kNativeDebuggerPauseReasonBreakpoint:
+      return "breakpoint";
+    case kNativeDebuggerPauseReasonException:
+      return "exception";
+    case kNativeDebuggerPauseReasonStep:
+      return "step";
+    case kNativeDebuggerPauseReasonPause:
+      return "pause";
+    case kNativeDebuggerPauseReasonDebuggerStatement:
+      return "debugger_statement";
+    default:
+      return "other";
+  }
+}
+
 [[nodiscard]] constexpr const char* NativeDebuggerPauseClearName(
     const std::uint8_t reason) noexcept {
   switch (reason) {
@@ -308,7 +352,9 @@ static_assert(offsetof(NativeDebuggerPauseReply, payload_size) == 20);
          operation == NativeDebuggerPauseOperation::kGetProperties;
 }
 
-// A command that needs the current pause and the lease the caller named.
+// A command that needs the current pause and the lease the caller named. A
+// `kResume` with no lease, 0 in the header, is the one exception: it takes back
+// a pause that was asked for and has not stopped the page.
 [[nodiscard]] constexpr bool NativeDebuggerPauseNeedsLease(
     const NativeDebuggerPauseOperation operation) noexcept {
   switch (operation) {

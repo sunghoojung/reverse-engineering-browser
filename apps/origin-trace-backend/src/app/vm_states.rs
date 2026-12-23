@@ -12,10 +12,9 @@ use crate::{
     vm_state::view::{Open, Wanted},
 };
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 const SCHEMA: &str = "vm-states-v1";
-const POLL: Duration = Duration::from_millis(100);
 /// What every question about one machine takes.
 const MACHINE: [&str; 5] = ["replay", "site", "position", "program", "operation_offset"];
 /// How far from the position the operation can be said to be.
@@ -188,13 +187,14 @@ impl App {
         q.only(&["wait_ms"], &[])?;
         let wait = wait_of(&q, 0)?;
         let began = Instant::now();
-        let _waiter = self.recording_waiter(wait)?;
+        let mut slot = None;
         while let Some(wait) = wait
             && self.vm_replay.jobs.is_running()
             && began.elapsed() < wait
         {
-            tokio::time::sleep(POLL).await;
+            self.keep_waiting(&mut slot).await?;
         }
+        drop(slot);
         let (session, states) = (self.session_folder()?, self.vm_replay.clone());
         self.blocking(move || {
             // The job first: when it says that it is over, its replay is in the list.

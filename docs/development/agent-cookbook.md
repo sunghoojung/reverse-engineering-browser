@@ -118,15 +118,22 @@ checks:
 - `final_headers_missing`: requests that ended with provisional headers only.
   Its `reason` says why; `from_cache`, `service_worker`, `download` and
   `failed` are expected, `not_reported` is a capture gap. `get_request_headers`
-  names the reason per hop as `network_block_missing`.
+  names the reason per hop as `network_block_missing`, and the
+  `get_requests` row lists the parts it lost as `headers_lost`.
 - `memory_cache_reuse_not_recorded`: a renderer from an earlier build passed
   its 4,096 memory-cache rows for the capture; later reuses were counted, not
   recorded. Current renderers record every reuse. Reuses in a
   page that is not ordinary (an SVG image's own document), which no tab owns,
   are the separate `non_ordinary_page_reuse` exclusion.
+- `cors_preflight_not_recorded`: `count` CORS preflights that have no row: all
+  of them in a session without request content, and a shared worker's. The
+  count is of requests that needed one, so it can be higher than what was sent.
+  Every other one is a `get_requests` row with `initiator`
+  `preflight`, and `preflight_for` names the request the browser sent it for.
 - `response_bodies_not_observed`: some responses never reached the browser
-  proxy (served by a service worker, reused from the memory cache, answered in
-  the renderer), so no body is retained under their own request.
+  proxy (served by a service worker whose answer has no record, reused from
+  the memory cache, answered in the renderer), so no body is retained under
+  their own request.
   `response_bodies.cases` counts every request's body case; each
   `get_requests` row names its own as `response_body.case`, and a reuse's
   `memory_cache_source` names the request whose retained body Blink reused.
@@ -412,12 +419,12 @@ Good: `session_id`, `endpoint`, `instance_id`, `url_opened: true` and
 recorded, for example because the Brave build is not a capture build: end the
 session and tell the researcher. This connection now reads that session, so
 continue with recipe 2. Starting again ends this connection's previous
-session first. Request content (request paths, queries, headers, cookies and
-bodies; read headers with `get_request_headers` and cookies with
-`get_request_cookies` and `get_cookie_provenance`), Canvas images and, with
-named sites, invocation value digests are kept by default, because the
-researcher's Full access is the consent for them; name `"request_content":
-false`, `"canvas_images": false` or `"js_invocation_digests": false` when the
+session, once the new options are accepted. Request content (request paths,
+queries, headers, cookies and bodies; read headers with `get_request_headers`
+and cookies with `get_request_cookies` and `get_cookie_provenance`), Canvas
+images and, with named sites, invocation value digests are kept by default,
+because the researcher's Full access is the consent for them; name
+`"request_content": false`, `"canvas_images": false` or `"js_invocation_digests": false` when the
 question does not need what they keep. Request content keeps every request and
 response body whole, element images, audio, video and fonts included, with no
 size or count limit; the artifact receiver refuses a body only to keep its
@@ -1034,16 +1041,20 @@ native_debugger_action {"body": {"action": "select_document", "target_id": "<id>
 ```
 
 `get_session_context` shows `capture_options.native_debugger: true`, and
-`get_native_debugger` reads `availability: available`. Without the
-experiment it reads `unsupported` with `browser_debugger_unsupported` and
-every action is `503`. After the selection every state and result carries
+`get_native_debugger` reads `availability: available`. `unknown` means that
+the browser gave no answer in time, so `paused` is null and says nothing: read
+again. Without the experiment it reads `unsupported` with
+`browser_debugger_unsupported` and every action is `503`. After the selection every state and result carries
 `active_indication: "Debugger active (detectable)"`. Turning the experiment
 on arms nothing; only `select_document` with `confirm_pause` lets that one
 document stop.
 
-Get a script id from a first stop, then set breakpoints:
+Set a breakpoint by the script's whole URL, or by its id, which a stop's
+frames name:
 
 ```text
+native_debugger_action {"body": {"action": "set_breakpoint", "target_id": "<id>", "url": "<the script's URL>",
+  "line": 12, "column": 0, "confirm_pause": true}}
 native_debugger_action {"body": {"action": "pause_on_exceptions", "target_id": "<id>", "mode": "uncaught", "confirm_pause": true}}
 native_debugger_action {"body": {"action": "pause", "target_id": "<id>", "confirm_pause": true}}
 get_native_debugger {}
@@ -1054,21 +1065,38 @@ native_debugger_action {"body": {"action": "set_breakpoint", "target_id": "<id>"
 `mode` is `none`, `uncaught` or `all`. `line` is one-based and `column`
 zero-based. Leave out `condition` for a line breakpoint, or send
 `log_message` instead for a logpoint, which never pauses and keeps 0 hits.
-The state's `breakpoints` gives each id, its bound position and `resolved`.
+The state's `breakpoints` gives each id, its bound position and `resolved`; a
+URL whose script has not loaded yet stays unresolved until it does. A
+condition that cannot parse is refused with V8's syntax error in `reason`. One
+that throws when it runs never stops the page, and the breakpoint's
+`condition_error` keeps its first error, so 0 hits without it mean the line was
+not reached.
 
 While `paused` is true, `pause.frames` lists the call stack, innermost
 first, each with `script_id`, `line`, `column` and its `scopes`, and
-`pause.lease_id` names the lease every pausing action repeats:
+`pause.lease_id` names the lease every pausing action repeats. An exception
+stop carries the thrown value in `pause.exception`, `pause.async_stack` lists
+what scheduled the running code, and `pause.note` says what could not be read:
 
 ```text
 native_debugger_action {"body": {"action": "get_properties", "target_id": "<id>", "lease_id": "<lease>",
-  "object_id": "<scope or value object_id>", "offset": 0}}
+  "object_id": "<scope or value object_id>", "offset": 0, "limit": 1024}}
 native_debugger_action {"body": {"action": "evaluate_on_frame", "target_id": "<id>", "lease_id": "<lease>",
   "call_frame_index": 0, "expression": "i * 100"}}
 native_debugger_action {"body": {"action": "step_over", "target_id": "<id>", "lease_id": "<lease>"}}
 get_native_debugger {}
 native_debugger_action {"body": {"action": "resume", "target_id": "<id>", "lease_id": "<the new lease>"}}
 ```
+
+Properties come in pages of `limit` rows, 64 without one: go on at
+`next_offset` until it is null. `total` is the object's real count, and a page
+of a 16 MiB heap view is as quick as one of a small object. `slot` tells an own
+property from a `private` field and from `internal` content, such as the
+`[[Entries]]` of a Map. `kind: unavailable` is a variable V8 kept no value for,
+which is not `undefined`. Reading runs nothing of the page: `kind: accessor` is a
+getter nobody called, and an Error says `[message not read]` where a getter or a
+Proxy holds the message or it is no string. Ask for either with `evaluate_on_frame`, which does run
+page code.
 
 A step returns no pause: read the state again for where it landed and the
 new lease. `step_into`, `step_out` and `release_lease` take the same fields.
@@ -1083,12 +1111,23 @@ lease, a resume, or a stop it ended), so read the state for the current one;
 `stale_document` or `last_clear: navigated` means the document navigated or
 was removed, so select a current id from `get_native_console`;
 `not_authorized` names a document other than the selected one; and
-`last_clear: idle` follows five minutes without a command. With a
-same-process iframe selected, `pause` stops the next JavaScript the renderer
-runs, which is usually the parent's or a sibling's; the browser ends that
-stop at once, so the selected iframe rarely pauses. Use a breakpoint or an
-exception pause there. With quiet mode on, as it is by default, the page's own
-`debugger;` never stops it; start with `"quiet": false` to let it.
+`last_clear: idle` follows five minutes without a command.
+`replaced_document` names the document whose selection yours ended.
+`renderer: not_answering` means the page is in a long native call or shows a
+dialog, and the rest of the state is what the browser was last told; answer the
+dialog with `browser_action`. A script that runs for long is no such page:
+commands interrupt it. A `pause` waits for the selected document: a stop in another
+document of the same process is ended at once and the request made again, and
+`pause_pending` stays true until the selected one runs JavaScript and stops.
+Until then each script of a busy document beside it is stopped once and let go,
+so take a pause that does not come back with `resume` and no `lease_id`: the
+breakpoints stay.
+With quiet mode on, as it is by default, the page's own `debugger;` never stops
+it; start with `"quiet": false` to let it.
+
+Every stop, resume and breakpoint is also a record. `get_events
+{"type": "debugger_paused"}` gives each one decoded in `debugger_observation`,
+with the `stack_read` arguments of the `get_request_stack` read of its stack.
 
 ## 33. Use the capture browser like a browser-use agent
 
@@ -1516,7 +1555,7 @@ captured from the page, and below `matched` it is not proved that the page did i
 | `get_browser_snapshot` | `nodes` (`ref`, `role`, `name`, `visible`, `checked`), `dialog`, `next_offset`, `truncated`, `text_nodes_withheld` |
 | `browser_action` | `ok`, `confirmed`, `unconfirmed`, `dialog`, the action's own fields, `events_after` |
 | `get_artifacts` | `artifacts`, `query` |
-| `wait_for_events` | `wait.timed_out`, `events`, `query.next_after`; `debugger_observation` on types 40 to 45 |
+| `wait_for_events` | `wait.timed_out`, `events`, `query.next_after`; `debugger_observation` on types 40 to 45 and 66 to 69 |
 | `inspect_wasm` | `coverage`, then the requested section rows; `analyst_names` for researcher names |
 | `get_wasm_annotations` | `counts`, `total`, `rows` (`function`, `analyst_name`, `analyst_comment`, `instructions`), `next_after`; without an ID, `modules` |
 | `wasm_annotation_action` | `saved`, `conflicts`, `refused`, `not_saved`; for a carry, `copied`, `skipped`, `skipped_functions` |

@@ -29,7 +29,7 @@ fn body_state(event: &Value) -> Option<(&'static str, Option<&'static str>)> {
     let bytes = payload(event).filter(|bytes| bytes.len() == 128)?;
     match event["type"].as_str()? {
         "request_body" => Some(("request_body", body_refusal(bytes[5]))),
-        "response_body" if (1..=3).contains(&bytes[0]) => {
+        "response_body" if (1..=4).contains(&bytes[0]) => {
             Some(("response_body", response_refusal(bytes[4])))
         }
         _ => None,
@@ -92,7 +92,7 @@ impl Refusals {
             (Some("network"), Some("request_target")) => {
                 if let Some(reason) = payload()
                     .filter(|b| b.len() == 128 && b[0] == 2)
-                    .and_then(|b| target_refusal(b[9]))
+                    .and_then(|b| target_refusal(b[8], b[9]))
                 {
                     *self.content.entry(("request_target", reason)).or_default() += 1;
                 }
@@ -111,7 +111,7 @@ impl Refusals {
             }
             (Some("network"), Some("cookie_list")) => {
                 if let Some(reason) =
-                    request_cookies::list_facts(event).and_then(|(state, _)| header_refusal(state))
+                    request_cookies::list_facts(event).and_then(|list| header_refusal(list.state))
                 {
                     *self.content.entry(("cookie_list", reason)).or_default() += 1;
                 }
@@ -173,9 +173,11 @@ fn body_refusal(state: u8) -> Option<&'static str> {
 }
 
 /// Version 2 request_target retention states that did not retain the full
-/// target. 4 appears only from a browser that had a session budget.
-fn target_refusal(retention: u8) -> Option<&'static str> {
+/// target. 4 appears only from a browser that had a session budget. A URL that
+/// names no server (scheme 0) is not refused: `data_urls` counts it.
+fn target_refusal(scheme: u8, retention: u8) -> Option<&'static str> {
     Some(match retention {
+        5 if scheme == 0 => return None,
         2 => "not_retained_artifact_unavailable",
         3 => "not_retained_transfer_refused",
         4 => "not_retained_session_budget",

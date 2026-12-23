@@ -68,6 +68,16 @@ calls or computed keys are evaluated. Getters, proxies and unsupported host
 properties stop native traversal. Static hints describe APIs and do not prove
 runtime availability. Completion is debounced and stale replies are discarded.
 
+A value says what it is without running page code: an object by its class name,
+with its size where it has one (`Map(2)`, `Uint8Array(4)`), an error as
+`name: message`, a Date in ISO form, a RegExp as its source. Below the own
+properties of an object come rows that are no property of it: `[[Prototype]]`,
+`[[PrimitiveValue]]`, `[[PromiseState]]`, `[[PromiseResult]]`, and `[[Entries]]`,
+which opens the entries of a Map, a Set, a weak collection or an iterator over
+one as V8 holds them, never through the page's iterator. A symbol key shows its
+description. Private fields are not listed. A lone surrogate, which UTF-8 cannot
+carry, is shown as U+FFFD, and its row says how many there were.
+
 Objects expand lazily, 16 properties per page. Previous/Next replace the rendered
 page; loading and explicit retry preserve the last successful page. A lower
 terminal offset with an empty page is valid when the live object has shrunk;
@@ -181,18 +191,34 @@ transfer that stalled, a record that retires the
 connection, unconfirmed Disconnect cleanup, or an exited bridge ends the
 binding, because an ambiguous pipe is never reused.
 
-An answer that is only late ends nothing. The browser answers a listing once
-every open page has described itself, and a page does not while it has a dialog
-open or while one of its scripts keeps running. A request that was sent whole
-and has no byte of an answer at its deadline is therefore owed: the state says
-`busy`, with the last known documents and, for a dialog, `dialog`; every action
-that needs the browser answers 408 (`dialog_open` for a page's dialog, otherwise
-`timeout`, or `command_outcome_unknown` for one that was sent, such as a Stop)
-and sends nothing; and the next request first reads the owed answer, checks it
-against its own request and drops it. The binding is `ready` or `connected`
-throughout, and nothing is ever sent twice. A connection has no
-lifetime of its own: an idle binding stays bound until one of these or the end
-of the capture.
+The browser answers a listing from what it holds itself, the frames of its tabs
+and each frame's document token, and asks no page anything: a page that
+navigates, is busy or has a dialog open delays no listing. (Before 2026-12-23 it
+asked every page to describe itself and waited for all of them, without a limit,
+so one frame that went away meanwhile held the Console for the rest of the
+session.) A command goes to one page, and three things end it besides its own
+answer: the page's process or frame going away, the document it was sent to no
+longer being that frame's document, and Stop. For the second the browser looks
+four times a second, and answers `stale_target` once it has not found the
+document for a second, so that an answer already on its way still counts.
+
+An answer that is only late ends nothing. A page does not answer while it has a
+dialog open or while one of its scripts keeps running. A request that was sent
+whole and has no byte of an answer at its deadline is therefore owed: the state
+says `busy`, with the last known documents and, for a dialog, `dialog`; every
+action that needs the browser answers 408 (`dialog_open` for a page's dialog,
+otherwise `timeout`, or `command_outcome_unknown` for one that was sent, such
+as a Stop) and sends nothing; and the next request first reads the owed answer,
+checks it against its own request and drops it. When a runtime command's answer
+is still owed at that next request, the backend sends its Stop, once, and goes
+on waiting. It does so only where the listing says that the browser answers a
+Stop whatever the page does (flag 4): a browser from before 2026-12-23 ends its
+one Console connection over a Stop its page does not answer, so its answer is
+waited for as it is. An answer owed for five minutes ends the binding, `lost`
+with that reason, because no browser that works takes that long to answer a
+Stop. Until then the binding is `ready` or `connected`, and nothing is ever
+sent twice. A connection has no lifetime of its own: an idle binding stays
+bound until one of these or the end of the capture.
 
 The `binding` file is the launcher's one-time handshake record and stays with
 the capture's files; the helper removes its socket as soon as the browser
@@ -213,7 +239,9 @@ text. The operation and response type must agree.
 A target is a 24-byte header followed by its origin, label and URL bytes, as
 [v4](native-console-v4.md#wire) lays out. Target flag 2 is top frame, and
 reserved fields remain zero. Response flags appear only on a listing: flag 1
-means the listing is partial.
+means the listing is partial, which only a browser from before 2026-12-23 sends.
+Flag 4, on every listing since then, means that the browser answers a Stop itself
+for a page that does not, and that the connection goes on.
 
 Runtime commands are evaluate, inspect, complete, poll, await, cancel, release,
 store, clear, last, source, listeners, monitor, unmonitor, traffic, watch and
@@ -240,10 +268,14 @@ answers status 7, stopped, with the text `Stopped; changes are not rolled
 back`, and the connection goes on. A Stop that crosses the answer to the
 request it names is ignored. Any other record while a command runs, or a Stop
 for another request, ends the connection, because the exchange is then
-ambiguous. A Stop that gets no answer within 5 seconds, such as for a command
-that never started because the page itself is stuck, ends the connection with
-an empty timeout record. A connection that ends while a command runs stops it,
-because nobody could read its answer.
+ambiguous. A command that gives no answer within 5 seconds of its Stop, because
+it never started or because the page is stuck outside its script, answers
+status timeout with a text that says it may still be running, and the
+connection goes on; an answer that arrives later is dropped, and a `watch` it
+confirms [is kept for no later document](native-debugger-observation-v1.md#kept-rules).
+Only a browser whose own UI thread answers nothing either ends the connection,
+with an empty timeout record. A connection that ends while a command runs stops
+it, because nobody could read its answer.
 
 Over HTTP, `interrupt` (`session_id`) sends that Stop without waiting for the
 session lock the running command holds, and answers `command: stopping`, or

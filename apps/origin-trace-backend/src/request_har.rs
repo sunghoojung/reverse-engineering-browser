@@ -21,9 +21,8 @@ use std::task::{Context, Poll};
 use serde_json::{Map, Value, json};
 use tokio::sync::mpsc;
 
-use crate::artifact_lookup;
 use crate::error::{Error, Result};
-use crate::event_query::{self, EventFilter, RecordRange};
+use crate::event_query::Places;
 use crate::gap_tally::GapTally;
 use crate::list_page::ListPage;
 use crate::request_headers::{self, Credentials, Drops};
@@ -32,17 +31,26 @@ use crate::request_index::{self, SharedIndex};
 mod address;
 mod bodies;
 mod messages;
+mod rows;
 mod stored;
 #[cfg(test)]
 mod tests;
+mod unlinked;
+pub(crate) mod worker_answer;
 
 use address::{Address, http_version};
 use bodies::Gap;
+use rows::{Artifacts, artifacts_ahead, artifacts_of, bytes_of};
+pub(crate) use rows::{Rows, requests_of};
 use stored::{Entry, bytes_within};
+use unlinked::unlinked;
 
 const FORMAT: &str = "reb-request-har-v1";
 /// Rows read from the index under one lock, so a long export never holds it.
 const BATCH: usize = 64;
+/// A page can end after any row, so it reads a few at first and then twice as
+/// many each time it goes on, up to a batch.
+const FIRST_ROWS: usize = 8;
 /// Bytes buffered before a chunk is handed to the response.
 const CHUNK: usize = 256 * 1024;
 
@@ -60,7 +68,8 @@ struct Hop<'a> {
 }
 
 /// The records of `row` that `build` reads: every record of its root
-/// request. `artifacts` are the manifest records `artifacts_of` found.
+/// request, and of the answer a service worker gave it. `artifacts` are the
+/// manifest records `artifacts_of` found.
 fn entries(
     row: &Value,
     records: &[Value],
@@ -71,8 +80,9 @@ fn entries(
     source_bodies: bool,
 ) -> Vec<Entry> {
     let Some((session, process, request)) = root_of(row) else {
-        return vec![unlinked(row, &[], artifacts, root, source_bodies)];
+        return vec![unlinked(row, &[], &[], artifacts, root, source_bodies)];
     };
+    let worker = worker_answer::blocks(row, records, drops, artifacts, root, credentials);
     let ours = |event: &Value| {
         event["session_id"] == session.as_str()
             && event["request_id"] == request.as_str()
@@ -122,7 +132,7 @@ fn entries(
         .collect();
     if hops.is_empty() {
         let own: Vec<&Value> = records.iter().filter(|event| ours(event)).collect();
-        return vec![unlinked(row, &own, artifacts, root, source_bodies)];
+        return vec![unlinked(row, &own, &worker, artifacts, root, source_bodies)];
     }
     let headers = request_headers::build(
         records,
@@ -167,9 +177,16 @@ fn entries(
                             .find(|block| block["headers"].is_array())
                     })
             });
+            // The worker's answer is the response, whatever the network said
+            // to the attempt it raced.
+            let from_worker = final_hop && !worker.is_empty();
+            let response_side = if from_worker {
+                worker.iter().collect()
+            } else {
+                side(hop_blocks, "response")
+            };
             // An early_hints block is a 103's, never this response's.
-            let received = hop_blocks.and_then(|entry| {
-                let response = entry["response"].as_array()?;
+            let received = Some(&response_side).and_then(|response| {
                 response
                     .iter()
                     .rev()
@@ -179,6 +196,7 @@ fn entries(
                             block["source"] == "browser" && block["headers"].is_array()
                         })
                     })
+                    .copied()
             });
             let request_headers = har_headers(sent);
             let response_headers = har_headers(received);
@@ -235,11 +253,10 @@ fn entries(
             // The final hop of a request that never got a response has none.
             let answered = !row["response_body"]["response_started"].is_null();
             if !final_hop || answered {
-                let blocks = side(hop_blocks, "response");
                 gaps.extend(bodies::header_gaps(
                     "response_headers",
-                    &blocks,
-                    absent.or(Some("no_raw_response")),
+                    &response_side,
+                    absent.or(Some("no_raw_response")).filter(|_| !from_worker),
                 ));
             }
             for (part, headers) in [
@@ -281,9 +298,22 @@ fn entries(
                 gaps.extend(body.gaps);
                 body.stored
             });
+            let (network_answer, network_gaps) = if from_worker {
+                worker_answer::network(records.iter().filter(|event| ours(event)), hop_blocks)
+            } else {
+                (Value::Null, Vec::new())
+            };
+            gaps.extend(network_gaps);
             let mut response_body = None;
             let (content, body_case, response_artifact) = if final_hop {
-                let body = bodies::response_body(row, &hop_method, artifacts, root, source_bodies);
+                let body = bodies::response_body(
+                    row,
+                    &hop_method,
+                    &response_headers,
+                    artifacts,
+                    root,
+                    source_bodies,
+                );
                 let content = content(row, &body);
                 gaps.extend(body.gaps);
                 response_body = body.stored;
@@ -327,6 +357,8 @@ fn entries(
                     "error_code": if final_hop { row["error_code"].clone() } else { json!(0) },
                     "from_cache": final_hop && row["from_cache"] == true,
                     "from_service_worker": final_hop && row["from_service_worker"] == true,
+                    "race_network": final_hop && row["race_network"] == true,
+                    "network_answer": network_answer,
                     "monotonic_time_ns": start.to_string(),
                     "protocol": protocol,
                     "url_complete": url_complete,
@@ -341,6 +373,12 @@ fn entries(
                     "missing": documents(&gaps),
                 },
             });
+            if let Some(comment) = final_hop
+                .then(|| worker_answer::comment(row, &entry["_reb"]["network_answer"]))
+                .flatten()
+            {
+                entry["comment"] = json!(comment);
+            }
             if index > 0 && resent {
                 // Whose record this is: this hop has none of its own.
                 entry["_reb"]["request_body_hop"] = json!(0);
@@ -449,84 +487,6 @@ fn body_record<'a>(records: &'a [Value], start: &Hop) -> Option<&'a Value> {
             && child["process_id"] == start.record["process_id"]
             && child["parent_event_id"] == start.record["sequence_number"]
     })
-}
-
-/// A row with no lifecycle start to join hops to, such as a memory-cache
-/// reuse or an answer from a service worker: one entry from the row and the
-/// root request's `own` records, labeled as such.
-fn unlinked(
-    row: &Value,
-    own: &[&Value],
-    artifacts: &[Value],
-    root: &Path,
-    source_bodies: bool,
-) -> Entry {
-    let start = number(&row["first_time_ns"]);
-    let method = row["method"].as_str().unwrap_or("GET");
-    let of = |kind: &str| own.iter().find(|event| event["type"] == kind).copied();
-    let Address {
-        url,
-        gap: url_gap,
-        comment: url_comment,
-    } = address::of_row(row, own, artifacts, root);
-    let request = bodies::request_body(of("request_body"), method, artifacts, root);
-    let response = bodies::response_body(row, method, artifacts, root, source_bodies);
-    let case = &row["response_body"]["case"];
-    let mut gaps: Vec<Gap> = url_gap.clone().into_iter().collect();
-    // Blink made no request for these, so there were no headers.
-    if row["memory_cache"] != true && row["static_data"] != true {
-        let reason = |kind: &str| match of(kind) {
-            Some(_) => "request_start_missing",
-            None => "no_record",
-        };
-        gaps.push(Gap::new("request_headers", reason("request_headers")));
-        if !matches!(
-            case.as_str(),
-            Some("pending" | "failed_before_response" | "cancelled_before_response")
-        ) {
-            gaps.push(Gap::new("response_headers", reason("response_headers")));
-        }
-    }
-    gaps.extend(request.gaps);
-    gaps.extend(response.gaps.iter().cloned());
-    // Only the whole duration is known, not where the response began.
-    let time = row["duration_ns"]
-        .as_str()
-        .and_then(|duration| duration.parse::<u64>().ok())
-        .map_or(0.0, milliseconds);
-    let protocol = row["protocol"].as_str();
-    let answered = !row["response_body"]["response_started"].is_null();
-    let version = http_version(protocol, &url, answered);
-    let mut har_request = json!({"method": row["method"], "url": url, "httpVersion": version, "cookies": [], "headers": [],
-        "queryString": query_string(&url), "headersSize": -1, "bodySize": request.size});
-    if let Some(comment) = url_comment {
-        har_request["comment"] = json!(comment);
-    }
-    if let Some(data) = request.post_data {
-        har_request["postData"] = data;
-    }
-    let document = json!({
-        "startedDateTime": iso_date(start),
-        "time": time,
-        "request": har_request,
-        "response": {"status": row["status"].as_u64().unwrap_or(0), "statusText": "", "httpVersion": version,
-            "cookies": [], "headers": [], "content": content(row, &response),
-            "redirectURL": "", "headersSize": -1, "bodySize": -1},
-        "cache": {},
-        "timings": {"send": 0, "wait": time, "receive": 0},
-        "_reb": {"row_id": row["id"], "hop": 0, "hops": 0, "outcome": "unlinked",
-            "monotonic_time_ns": start.to_string(), "protocol": protocol, "url_complete": url_gap.is_none(),
-            "memory_cache": row["memory_cache"], "target_kind": row["target_kind"],
-            "request_body": request.state, "request_body_artifact_id": request.artifact,
-            "response_body": case, "response_body_artifact_id": response.artifact,
-            "missing": documents(&gaps)},
-    });
-    Entry {
-        document,
-        request_body: request.stored,
-        response_body: response.stored,
-        messages: None,
-    }
 }
 
 /// The one manifest record of `kind` that `record` names.
@@ -657,42 +617,6 @@ pub fn iso_date(ns: u64) -> String {
     )
 }
 
-/// The manifest records that `records` and the row's response body name, and
-/// the script or module its final response created, each found in the artifact
-/// lookup index rather than by a scan of the whole manifest.
-pub fn artifacts_of(
-    root: &Path,
-    row: &Value,
-    records: &[Value],
-    source_bodies: bool,
-) -> Result<Vec<Value>> {
-    let ids: BTreeSet<&str> = records
-        .iter()
-        .chain([&row["response_body"]])
-        .filter_map(|record| record["artifact_id"].as_str())
-        .filter(|id| *id != "0")
-        .collect();
-    let ids: Vec<&str> = ids.into_iter().collect();
-    let deadline = || std::time::Instant::now() + artifact_lookup::LOOKUP_DEADLINE;
-    let mut found: Vec<Value> = if ids.is_empty() {
-        Vec::new()
-    } else {
-        artifact_lookup::find_many(root, &ids, deadline())?
-            .into_values()
-            .collect()
-    };
-    let response = &row["response_body"]["response_started"];
-    if source_bodies && row["response_body"]["case"] == "source_artifact" && !response.is_null() {
-        found.extend(artifact_lookup::response_sources(
-            root,
-            number(&response["session_id"]),
-            number(&response["sequence_number"]),
-            deadline(),
-        )?);
-    }
-    Ok(found)
-}
-
 /// The response body of a streamed export: chunks the export task writes.
 pub struct Chunks(pub mpsc::Receiver<std::io::Result<Vec<u8>>>);
 impl futures_core::Stream for Chunks {
@@ -725,6 +649,12 @@ impl Sink {
         }
         let chunk = std::mem::replace(&mut self.buffer, Vec::with_capacity(CHUNK));
         self.sender.blocking_send(Ok(chunk)).is_ok()
+    }
+    fn wanted(&self) -> Result<()> {
+        match self.sender.is_closed() {
+            true => Err(Error::new(503, "The reader has gone")),
+            false => Ok(()),
+        }
     }
 }
 /// For serde_json, which writes a body's text piece by piece. Its only error is
@@ -766,7 +696,10 @@ pub struct Export<'a> {
 const PAGE_BYTES: usize = 116 * 1024;
 
 /// Writes the archive of `rows`, or of one page of them, in their order, with
-/// one row's records and one piece of a body in memory at a time. The archive
+/// one row's records and one piece of a body in memory at a time, besides where
+/// the records of the rows are, as far as the store was walked for them, and
+/// the documents and manifest records of the next `BATCH`. Each row is read as
+/// it is then, with the records it got since the export began. The archive
 /// is valid JSON however it ends: a failure after the first byte closes it with
 /// `_reb.complete` false and the error, since the status line has already been
 /// sent. `_reb.complete` is also false when an entry misses something, counted
@@ -792,13 +725,25 @@ pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
     let mut missing: BTreeMap<(String, String), u64> = BTreeMap::new();
     let mut incomplete = 0u64;
     let result = (|| -> Result<bool> {
+        let numbered = Rows {
+            requests: export.requests,
+            epoch: index["epoch"].as_str().unwrap_or(""),
+        };
         let mut drops: HashMap<String, Drops> = HashMap::new();
-        for batch in rows.chunks(BATCH) {
-            let documents = export
-                .requests
-                .with(|index| index.export_documents(batch))?;
+        let mut places = numbered.places(rows)?;
+        let mut left = rows;
+        let mut next = match export.page {
+            Some(_) => FIRST_ROWS,
+            None => BATCH,
+        };
+        while !left.is_empty() {
+            let (batch, rest) = left.split_at(next.min(left.len()));
+            (left, next) = (rest, BATCH.min(2 * next));
+            let documents = numbered.documents(batch)?;
+            places.walk(export.store, requests_of(&documents)?, || sink.wanted())?;
+            let ahead = artifacts_ahead(&documents, &places, export.artifacts)?;
             for row in &documents {
-                let entries = row_entries(row, &mut drops, export)?;
+                let entries = row_entries(row, &places, &ahead, &mut drops, export)?;
                 if export.page.is_some() {
                     match bytes_within(&entries, PAGE_BYTES - taken_bytes) {
                         Some(bytes) => taken_bytes += bytes,
@@ -878,32 +823,34 @@ pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
     }
 }
 
-/// Calls `visit` with each row of `rows` and its entries, in order, reading
-/// one batch of rows and one row's records at a time, as `export` does. A
-/// `false` from `visit` stops the walk. Returns the rows visited.
+/// Calls `visit` with each of these row documents and its entries, in order,
+/// with one row's records in memory at a time. `drops` keeps the queue drops
+/// of the sessions the rows are of from one call to the next.
 pub(crate) fn visit_rows(
-    rows: &[i64],
+    documents: &[Value],
+    places: &Places,
+    drops: &mut HashMap<String, Drops>,
     export: &Export,
-    mut visit: impl FnMut(&Value, &[Value]) -> Result<bool>,
-) -> Result<usize> {
-    let mut drops: HashMap<String, Drops> = HashMap::new();
-    let mut visited = 0;
-    for batch in rows.chunks(BATCH) {
-        let documents = export
-            .requests
-            .with(|index| index.export_documents(batch))?;
-        for row in &documents {
-            let entries = row_entries(row, &mut drops, export)?
-                .into_iter()
-                .map(Entry::whole)
-                .collect::<Result<Vec<_>>>()?;
-            visited += 1;
-            if !visit(row, &entries)? {
-                return Ok(visited);
-            }
-        }
+    mut visit: impl FnMut(&Value, &[Value]) -> Result<()>,
+) -> Result<()> {
+    let ahead = artifacts_ahead(documents, places, export.artifacts)?;
+    for row in documents {
+        let entries = row_entries(row, places, &ahead, drops, export)?
+            .into_iter()
+            .map(Entry::with_texts)
+            .collect::<Result<Vec<_>>>()?;
+        visit(row, &entries)?;
     }
-    Ok(visited)
+    Ok(())
+}
+
+/// Whether an entry lacks something because its artifact could not be read,
+/// which can change while the row stays the same: a receiver may still write it.
+pub(crate) fn waits_for_artifact(entry: &Value) -> bool {
+    let missing = entry["_reb"]["missing"].as_array().into_iter().flatten();
+    missing
+        .filter_map(|gap| gap["reason"].as_str())
+        .any(|reason| reason.starts_with("artifact_"))
 }
 
 fn is_socket(row: &Value) -> bool {
@@ -913,61 +860,45 @@ fn is_socket(row: &Value) -> bool {
 /// One row's entries, with a WebSocket's messages in its last one.
 fn row_entries(
     row: &Value,
+    places: &Places,
+    ahead: &Artifacts,
     drops: &mut HashMap<String, Drops>,
     export: &Export,
 ) -> Result<Vec<Entry>> {
-    let mut entries = joined_entries(row, drops, export)?;
+    let mut entries = joined_entries(row, places, ahead, drops, export)?;
     if let Some(entry) = entries.last_mut().filter(|_| is_socket(row)) {
         messages::attach(entry, row, export)?;
     }
     Ok(entries)
 }
 
-/// One row's entries from every record of its root request.
+/// One row's entries from every record of its root request, and of the
+/// answer a service worker gave it.
 fn joined_entries(
     row: &Value,
+    places: &Places,
+    ahead: &Artifacts,
     drops: &mut HashMap<String, Drops>,
     export: &Export,
 ) -> Result<Vec<Entry>> {
-    let Some((session, _, request)) = root_of(row) else {
+    let Some(((session, ..), bytes)) = root_of(row).zip(bytes_of(row)?) else {
         return Ok(entries(
             row,
             &[],
             &Drops::default(),
-            &artifacts_of(export.artifacts, row, &[], export.source_bodies)?,
+            &artifacts_of(export.artifacts, row, &[], ahead, export.source_bodies)?,
             export.artifacts,
             export.credentials,
             export.source_bodies,
         ));
     };
-    let offset = |key: &str| {
-        row[key]
-            .as_str()
-            .and_then(|text| text.parse::<u64>().ok())
-            .ok_or_else(|| Error::new(500, "A request row has no byte range"))
-    };
-    let range = RecordRange {
-        first: offset("first_offset")?,
-        end: offset("end_offset")?,
-        indexed: true,
-    };
-    let ids = |text: &str| {
-        text.parse::<u64>()
-            .map_err(|_| Error::new(500, "A request row has a malformed root"))
-    };
-    let filter = EventFilter::exact(
-        &[],
-        vec![
-            ("session_id", ids(&session)?),
-            ("request_id", ids(&request)?),
-        ],
-    );
-    let records = event_query::read_request_range(export.store, range, &filter)?.records;
+    let mut records = places.records(export.store, bytes)?;
+    records.extend(worker_answer::records(export.store, places, row)?);
     if !drops.contains_key(&session) {
         let tally = export.gaps.drops(export.store, &session)?;
         drops.insert(session.clone(), tally);
     }
-    let artifacts = artifacts_of(export.artifacts, row, &records, export.source_bodies)?;
+    let artifacts = artifacts_of(export.artifacts, row, &records, ahead, export.source_bodies)?;
     Ok(entries(
         row,
         &records,

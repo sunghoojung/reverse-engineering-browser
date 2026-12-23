@@ -1,0 +1,77 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>two applications in one page, each in a sandbox</title>
+<script src="answer.js"></script>
+<main id="one"></main><main id="two"></main>
+<script>
+let fixed = seed;
+const note = (value) => { fixed = step(fixed, value); };
+// The sandbox a shell for several applications builds: a proxy in front of
+// `window`, given to the application's code through `with`.
+const native = (value) => typeof value === "function" && /^function \w*\(\) \{ \[native code\] \}$/.test(String(value)) && !/^[A-Z]/.test(value.name);
+class Sandbox {
+  constructor(name, root) {
+    this.name = name; this.running = false; this.undo = []; this.added = new Set(); this.bound = new WeakMap();
+    const own = this.own = Object.create(null), sandbox = this;
+    for (const key of Object.getOwnPropertyNames(window)) {
+      const found = Object.getOwnPropertyDescriptor(window, key);
+      if (found && !found.configurable) Object.defineProperty(own, key, "value" in found ? { ...found, configurable: true } : { get: () => key === "top" || key === "window" ? this.proxy : window[key], configurable: true, enumerable: true });
+    }
+    this.document = new Proxy(document, {
+      get: (target, key) => { if (key === "body" || key === "head") return root; if (key === "querySelector") return root.querySelector.bind(root); const value = Reflect.get(target, key, target); return native(value) ? value.bind(target) : value; },
+      set: (target, key, value) => Reflect.set(target, key, value, target),
+    });
+    this.proxy = new Proxy(own, {
+      get(target, key) {
+        if (key === Symbol.unscopables) return undefined;
+        if (key === "window" || key === "self" || key === "globalThis") return sandbox.proxy;
+        if (key === "document") return sandbox.document;
+        if (key === "eval") return eval;
+        if (key === "hasOwnProperty") return (name) => name in target || Object.hasOwn(window, name);
+        const value = key in target ? target[key] : window[key];
+        if (!native(value) || key in target) return value;
+        if (!sandbox.bound.has(value)) { const bound = value.bind(window); for (const name in value) bound[name] = value[name]; sandbox.bound.set(value, bound); }
+        return sandbox.bound.get(value);
+      },
+      set(target, key, value) { if (sandbox.running) { sandbox.added.add(key); target[key] = value; } return true; },
+      has: (target, key) => key in target || key in window,
+      getOwnPropertyDescriptor(target, key) { if (key in target) return Object.getOwnPropertyDescriptor(target, key); const found = Object.getOwnPropertyDescriptor(window, key); if (found) found.configurable = true; return found; },
+      ownKeys: (target) => [...new Set([...Reflect.ownKeys(window), ...Reflect.ownKeys(target)])],
+      deleteProperty(target, key) { sandbox.added.delete(key); return delete target[key]; },
+      getPrototypeOf: () => Object.getPrototypeOf(window),
+    });
+  }
+  start() {
+    this.running = true;
+    const { addEventListener: add, removeEventListener: remove, setInterval: repeat } = window, listeners = [], timers = [];
+    window.addEventListener = (type, work, options) => { listeners.push([type, work, options]); return add.call(window, type, work, options); };
+    window.setInterval = (work, time, ...rest) => { const id = repeat(work, time, ...rest); timers.push(id); return id; };
+    this.undo.push(() => { window.addEventListener = add; window.setInterval = repeat; for (const [type, work, options] of listeners) remove.call(window, type, work, options); timers.forEach((id) => clearInterval(id)); return listeners.length * 10 + timers.length; });
+  }
+  run(code) { return new Function("sandbox", `with (sandbox.proxy) { return (function (window, self, globalThis) { ${code}\n }).call(sandbox.proxy, sandbox.proxy, sandbox.proxy, sandbox.proxy); }`)(this); }
+  stop() { this.running = false; return this.undo.splice(0).reduce((sum, undo) => sum + undo(), 0); }
+}
+const code = `
+  window.count = (window.count || 0) + 1; shared = "own"; var made = document.createElement("section");
+  made.innerHTML = "<button>" + name_of_app + "</button><i></i>"; document.body.appendChild(made);
+  var ticks = 0; setInterval(function () { ticks += 1; }, 3);
+  window.addEventListener("message", function (event) { if (event.data && event.data.to === name_of_app) made.lastChild.textContent = event.data.text + ticks.toString().slice(0, 0); });
+  document.querySelector("button").addEventListener("click", function () { window.clicked = (window.clicked || 0) + 1; });
+  document.querySelector("button").click(); document.title = document.title + name_of_app;
+  return { count: window.count, clicked: clicked, same: window.window === window && self === window, seen: "count" in window, keys: Object.keys(window).filter(function (key) { return key === "count" || key === "shared"; }).length, ready: document.readyState.length > 0, parsed: parseInt("12px") + Math.max(1, 2), out: getComputedStyle(made).display };`;
+(async () => {
+  const before = new Set(Reflect.ownKeys(window)), apps = [["one", 1], ["two", 2]].map(([id]) => {
+    const root = document.getElementById(id).attachShadow({ mode: "open" }), app = new Sandbox(id, root); app.own.name_of_app = id; return app;
+  });
+  for (const app of apps) { app.start(); const said = app.run(code); for (const key in said) note(String(said[key]).length * 7 + Number(said[key] === true)); }
+  note(typeof count === "undefined" ? 1 : 2); note([...before].length === Reflect.ownKeys(window).length ? 1 : 2); note(document.title.length);
+  postMessage({ to: "two", text: "to the second" }, "*");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  note(apps[1].document.body.querySelector("i").textContent.length); note(apps[0].document.body.querySelector("i").textContent.length);
+  note(apps[0].run("delete window.count; return Object.getOwnPropertyDescriptor(window, 'count') === undefined ? 1 : 2;"));
+  note(Object.getOwnPropertyNames(apps[1].proxy).includes("shared") ? 1 : 2); note(apps[1].run("return fetch.name.length + typeof fetch.call + String(fetch).length;").length);
+  for (const app of apps) { note(app.added.size); note(app.stop()); app.document.body.replaceChildren(); }
+  apps[0].run("window.late = 1;"); note("late" in apps[0].own ? 1 : 2);
+  answer(fixed, step(fixed, Date.now() % 1000));
+})().catch((error) => send({ error: String(error && error.stack) }));
+</script>

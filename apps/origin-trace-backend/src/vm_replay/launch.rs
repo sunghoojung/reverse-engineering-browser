@@ -22,8 +22,15 @@ const GONE: Duration = Duration::from_secs(5);
 /// How much of what the launcher prints is kept.
 const MOST_SAID: u64 = 1 << 20;
 
-/// The kinds of threads that have the global of a worker, as in the launcher.
-const WORKERS: [u64; 3] = [2, 3, 4];
+/// The dump of a document's global, and of each kind of thread that has another
+/// one (`thread_kind` of a recording), as `collect.mjs` names them.
+const PAGE_DUMP: &str = "window.json";
+const WORKER_DUMPS: [(u64, &str, &str); 4] = [
+    (2, "worker.json", "dedicated worker"),
+    (3, "shared-worker.json", "shared worker"),
+    (4, "service-worker.json", "service worker"),
+    (6, "audio-worklet.json", "audio worklet"),
+];
 /// V8's own data, which the browser's build leaves beside the program.
 const PROGRAM_DATA: [&str; 2] = ["icudtl.dat", "snapshot_blob.bin"];
 const PROGRAM: &str = "reb-replay/reb-replay";
@@ -37,7 +44,7 @@ pub struct Tools {
     /// The program was named, and not looked for.
     pub named: bool,
     pub global: Option<PathBuf>,
-    pub worker_global: Option<PathBuf>,
+    pub worker_globals: Vec<PathBuf>,
 }
 
 /// How a replay ended.
@@ -108,14 +115,18 @@ impl Tools {
             )
         });
         // The dumps belong to one build of the browser, as the program does.
-        let dump = |named: &Option<PathBuf>, name: &str| {
-            let beside = || Some(program.with_file_name(name)).filter(|path| path.is_file());
-            named.clone().or_else(beside)
+        let beside = |name: &str| Some(program.with_file_name(name)).filter(|path| path.is_file());
+        let worker_globals = match &options.replay_worker_global[..] {
+            [] => WORKER_DUMPS
+                .iter()
+                .filter_map(|(_, name, _)| beside(name))
+                .collect(),
+            named => named.to_vec(),
         };
         Self {
             named: options.replay_program.is_some(),
-            global: dump(&options.replay_global, "window.json"),
-            worker_global: dump(&options.replay_worker_global, "worker.json"),
+            global: options.replay_global.clone().or_else(|| beside(PAGE_DUMP)),
+            worker_globals,
             launcher,
             program,
         }
@@ -138,7 +149,7 @@ impl Tools {
                 plain(&self.launcher).display()
             ));
         }
-        for dump in [&self.global, &self.worker_global].into_iter().flatten() {
+        for dump in self.global.iter().chain(&self.worker_globals) {
             if !dump.is_file() {
                 return Some(format!(
                     "The dump of the browser's global is not here: there is no {}",
@@ -153,7 +164,7 @@ impl Tools {
         let missing = self.missing();
         json!({
             "ready": missing.is_none(), "missing": missing,
-            "browser_global": self.global.is_some(), "worker_global": self.worker_global.is_some(),
+            "browser_global": self.global.is_some(), "worker_global": !self.worker_globals.is_empty(),
         })
     }
 
@@ -182,13 +193,11 @@ impl Tools {
         // answer can be read from does not stay on the disk.
         command.args(["--owner-pid", &std::process::id().to_string()]);
         command.arg("--discard-failed");
-        for (name, path) in [
-            ("--global", &self.global),
-            ("--worker-global", &self.worker_global),
-        ] {
-            if let Some(path) = path {
-                command.arg(name).arg(path);
-            }
+        if let Some(path) = &self.global {
+            command.arg("--global").arg(path);
+        }
+        for path in &self.worker_globals {
+            command.arg("--worker-global").arg(path);
         }
         if let Some(recipe) = recipe {
             command.arg("--values").arg(recipe);
@@ -300,13 +309,12 @@ impl Tools {
         if let Some(why) = run["why"].as_str().filter(|why| !why.is_empty()) {
             said += &format!(": {why}");
         }
-        let kind = run["thread_kind"].as_u64();
-        let worker = kind.is_some_and(|kind| WORKERS.contains(&kind));
-        let (dump, name, of) = match worker {
-            true => (&self.worker_global, "worker.json", "worker"),
-            false => (&self.global, "window.json", "page"),
-        };
-        if dump.is_none() {
+        // With a dump of another kind of thread the launcher replays nothing.
+        if self.global.is_none() && self.worker_globals.is_empty() {
+            let worker = WORKER_DUMPS
+                .iter()
+                .find(|(kind, _, _)| run["thread_kind"] == *kind);
+            let (name, of) = worker.map_or((PAGE_DUMP, "page"), |(_, name, of)| (*name, *of));
             said += &format!(
                 ". It ran without the dump of the browser's global ({name}, beside the replay program), which the recording of a {of} needs"
             );
@@ -432,9 +440,10 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let at = |path: &str| folder.path().join(path);
         let browser = at("Brave.app/Contents/MacOS/Brave");
-        for path in ["reb-replay/reb-replay", "reb-replay/window.json"] {
-            std::fs::create_dir_all(at(path).parent().unwrap()).unwrap();
-            std::fs::write(at(path), "").unwrap();
+        for name in ["reb-replay", "window.json", "shared-worker.json"] {
+            let path = format!("reb-replay/{name}");
+            std::fs::create_dir_all(at(&path).parent().unwrap()).unwrap();
+            std::fs::write(at(&path), "").unwrap();
         }
         let mut options = Options::parse_from([Path::new("backend")]);
         options.replay_program = None;
@@ -442,9 +451,14 @@ mod tests {
         let tools = Tools::new(&options);
         assert_eq!(tools.program, at("reb-replay/reb-replay"));
         assert_eq!(tools.global, Some(at("reb-replay/window.json")));
-        assert_eq!(tools.worker_global, None);
+        assert_eq!(tools.worker_globals, [at("reb-replay/shared-worker.json")]);
         assert!(tools.launcher.is_file(), "{}", tools.launcher.display());
         // A named one wins, and is not looked for elsewhere when it is not there.
+        options.replay_worker_global = vec![at("a.json"), at("b.json")];
+        assert_eq!(
+            Tools::new(&options).worker_globals,
+            options.replay_worker_global
+        );
         options.replay_program = Some(at("other"));
         assert!(Tools::new(&options).missing().unwrap().contains("other"));
     }

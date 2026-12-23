@@ -10,13 +10,11 @@
 #include <cmath>
 #include <limits>
 #include <memory>
-#include <optional>
 #include <string>
 
 #include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/strings/string_util.h"
-#include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
 #include "brave/components/reverse_engineering_browser/common/native_console_protocol.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_console_document_start.h"
@@ -125,12 +123,6 @@ void NativeConsoleAgent::Bind(mojo::PendingAssociatedReceiver<mojom::NativeConso
 void NativeConsoleAgent::BindControl(mojo::PendingReceiver<mojom::NativeConsoleControl> control) {
   BindNativeConsoleControl(std::move(control));
 }
-void NativeConsoleAgent::Describe(DescribeCallback callback) {
-  const auto* frame = render_frame() ? render_frame()->GetWebFrame() : nullptr;
-  std::move(callback).Run(frame && !frame->IsProvisional()
-                              ? std::optional(frame->GetDocument().Token().value())
-                              : std::nullopt);
-}
 
 // Blink creates the main-world context before any script can run in it, so a
 // matching snippet observes this document before its own scripts. Nothing runs
@@ -138,12 +130,16 @@ void NativeConsoleAgent::Describe(DescribeCallback callback) {
 void NativeConsoleAgent::DidCreateScriptContext(v8::Local<v8::Context> context, int world_id) {
   if (world_id != 0)
     return;
+  const base::WeakPtr<NativeConsoleAgent> self = weak_factory_.GetWeakPtr();
   InjectNativeConsoleDocumentStart(render_frame(), context, document_start_);
+  // A snippet can take its own frame away.
+  if (!self)
+    return;
   // After any document-start snippet, so a kept watch scope observes the
   // page's own scripts rather than the researcher's.
   auto* frame = render_frame() ? render_frame()->GetWebFrame() : nullptr;
   if (frame && !frame->IsProvisional())
-    runtime_.DocumentStarted(frame->GetAgentGroupScheduler()->Isolate(), frame);
+    runtime_->DocumentStarted(frame->GetAgentGroupScheduler()->Isolate(), frame);
 }
 
 // A same-origin commit from the initial empty document keeps that window and
@@ -152,16 +148,19 @@ void NativeConsoleAgent::DidCreateScriptContext(v8::Local<v8::Context> context, 
 // the new document. Blink still clears the window object for every commit
 // before its parser runs, which is where that document is matched instead.
 void NativeConsoleAgent::DidClearWindowObject() {
+  const base::WeakPtr<NativeConsoleAgent> self = weak_factory_.GetWeakPtr();
   InjectNativeConsoleDocumentStartIntoReusedWindow(render_frame(), document_start_);
+  if (!self)
+    return;
   auto* frame = render_frame() ? render_frame()->GetWebFrame() : nullptr;
   if (document_start_.context && frame && !frame->IsProvisional())
-    runtime_.WindowCleared(frame->GetAgentGroupScheduler()->Isolate(), frame);
+    runtime_->WindowCleared(frame->GetAgentGroupScheduler()->Isolate(), frame);
 }
 
 void NativeConsoleAgent::WillReleaseScriptContext(v8::Local<v8::Context> context, int world_id) {
   if (world_id == 0) {
-    runtime_.Reset();
-    runtime_.DocumentEnded();
+    runtime_->Reset();
+    runtime_->DocumentEnded();
     document_start_.context = false;
   }
 }
@@ -170,8 +169,7 @@ void NativeConsoleAgent::DetailedConsoleMessageAdded(const std::u16string& messa
                                                      const std::u16string& stack,
                                                      uint32_t line,
                                                      blink::mojom::ConsoleMessageLevel level) {
-  runtime_.Message(base::UTF16ToUTF8(message), base::UTF16ToUTF8(source), base::UTF16ToUTF8(stack),
-                   line, static_cast<int>(level));
+  runtime_->Message(message, source, stack, line, static_cast<int>(level));
 }
 void NativeConsoleAgent::Runtime(const base::UnguessableToken& document,
                                  std::uint64_t request_id,
@@ -210,7 +208,9 @@ void NativeConsoleAgent::Runtime(const base::UnguessableToken& document,
     // inside the command, so Stop also ends them.
     v8::MicrotasksScope microtasks(isolate, context->GetMicrotaskQueue(),
                                    v8::MicrotasksScope::kRunMicrotasks);
-    result = runtime_.Run(isolate, context, frame, command);
+    // Nothing of this agent is touched once the script has run.
+    const std::shared_ptr<NativeConsoleRuntime> runtime = runtime_;
+    result = runtime->Run(isolate, context, frame, command);
   }
   if (execution.Finish() != NativeConsoleExecution::End::kReturned) {
     terminated.Reset();

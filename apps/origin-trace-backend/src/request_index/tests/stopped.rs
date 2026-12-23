@@ -115,7 +115,7 @@ pub(super) fn left_in_place(store: &mut Store) {
     }
 }
 
-fn store(fill: impl Fn(&mut Store)) -> (tempfile::TempDir, RequestIndex) {
+pub(super) fn store(fill: impl Fn(&mut Store)) -> (tempfile::TempDir, RequestIndex) {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("events.jsonl");
     let mut store = Store {

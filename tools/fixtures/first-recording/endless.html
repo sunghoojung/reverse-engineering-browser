@@ -1,0 +1,62 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>streams that wait when the page is done</title>
+<script src="answer.js"></script>
+<script>
+(async () => {
+  let fixed = seed;
+  const note = (value) => { fixed = step(fixed, value); };
+  // A source that the page feeds, and a reader that always asks for one more.
+  let feed, went = 0;
+  const source = new ReadableStream({ async pull(controller) { feed = controller; } });
+  const reader = source.getReader();
+  const read = (async () => {
+    for (;;) { const { value, done } = await reader.read(); went += done ? 1000 : value; }
+  })();
+  for (let i = 1; i <= 3; i += 1) { await new Promise((go) => setTimeout(go, 0)); feed.enqueue(i * seed); }
+  await new Promise((go) => setTimeout(go, 0));
+  note(went);
+  // Two reads alone, which nothing ever answers: one that asks its source for
+  // the first time, and one long after its source was asked and is ready again.
+  let alone = 0;
+  new ReadableStream({ async pull() {} }).getReader().read().then(() => { alone = 1; });
+  const quiet = new ReadableStream({ async pull() { await null; } }).getReader();
+  await new Promise((go) => setTimeout(go, 1));
+  (async () => { const { value, done } = await quiet.read(); alone = done ? 2 : value; })();
+  await new Promise((go) => setTimeout(go, 1));
+  note(alone);
+  // Ending a stream waits for what the source does then.
+  const ended = [];
+  const endless = new ReadableStream({
+    async pull(controller) { controller.enqueue("part"); },
+    async cancel(reason) { ended.push(reason); await null; ended.push("cleaned"); },
+  });
+  const other = endless.getReader();
+  note((await other.read()).value.length);
+  await other.cancel("enough");
+  ended.push("cancelled");
+  note(ended.join().length);
+  // The browser's own iterator of a stream, left before the end, and read to it.
+  let sum = 0, next = 0;
+  const numbers = () => new ReadableStream({ async pull(controller) { if ((next += 1) % 5) controller.enqueue(next); else controller.close(); } });
+  for await (const value of numbers()) sum += value;
+  for await (const value of numbers()) { sum += value; if (sum > 18) break; }
+  note(sum);
+  // Writes that wait for a slow target, the last one for ever.
+  const slow = new WritableStream({ async write(part) { if (part === "last") await new Promise(() => {}); ended.push(part); } });
+  const writer = slow.getWriter();
+  await writer.write("first");
+  writer.write("last").then(() => { note(9); });
+  await new Promise((go) => setTimeout(go, 1));
+  note(ended.length);
+  // An answer of the server that the page stops reading.
+  const response = await fetch("bundle.js");
+  const parts = response.body.getReader();
+  const first = await parts.read();
+  note(first.done ? 1 : 2);
+  await parts.cancel();
+  note((await parts.read()).done ? 3 : 4);
+  answer(fixed, step(fixed, Math.floor(performance.now())));
+  void read;
+})();
+</script>

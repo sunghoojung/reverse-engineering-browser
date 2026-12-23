@@ -163,6 +163,7 @@ NativeProbeHost::NativeProbeHost(NativeProbeSession& session, const int renderer
 NativeProbeHost::~NativeProbeHost() {
   Disable();
   ReleaseRecordingRings();
+  NativeNetworkCaptureSink::Get().ForgetServiceWorkerAnswers(StreamProcessId());
   session_->RemoveHost(*this);
 }
 
@@ -999,6 +1000,48 @@ void NativeProbeHost::CaptureRendererTarget(const std::vector<std::uint8_t>& eve
   session_->Emit(event);
 }
 
+void NativeProbeHost::CaptureServiceWorkerAnswer(const std::uint64_t session_id,
+                                                 const std::uint32_t request_id,
+                                                 const std::uint64_t frame_id,
+                                                 mojom::NativeServiceWorkerAnswerPtr answer) {
+  Drain();
+  if (!queue_ || browser_internal_ || IsBrowserInternal() || !session_->IsActive() || !answer ||
+      session_id != session_->session_id() || request_id == 0 ||
+      // No renderer of ours sends a body it says is not there.
+      (!answer->has_body && answer->body.is_valid()) ||
+      std::ranges::find(excluded_requests_, request_id) != excluded_requests_.end()) {
+    return;
+  }
+  // An extension's worker answers for the extension's own files, whose
+  // requests are left out as extension traffic is.
+  GURL url(answer->url);
+  if (!url.SchemeIsHTTPOrHTTPS() && !session_->capture_extension_traffic()) {
+    return;
+  }
+  NativeNetworkCaptureSink::Get().RecordServiceWorkerAnswer(
+      {.process_id = StreamProcessId(),
+       .request_id = request_id,
+       .tab_id = FrameTab(CurrentFrameTabs(renderer_process_id_), frame_id),
+       .frame_id = frame_id},
+      {.url = std::move(url),
+       .resource_type = answer->resource_type,
+       .mime_type = std::move(answer->mime_type),
+       .raw_headers = std::string(answer->raw_headers.begin(), answer->raw_headers.end()),
+       .has_body = answer->has_body,
+       .body = std::move(answer->body)});
+}
+
+void NativeProbeHost::NoteServiceWorkerEnd(const NativeProbeEvent& event) {
+  if ((event.header.type != NativeProbeType::kRequestCompleted &&
+       event.header.type != NativeProbeType::kRequestFailed) ||
+      (event.header.flags & static_cast<std::uint16_t>(NativeProbeFlag::kFromServiceWorker)) == 0) {
+    return;
+  }
+  NativeNetworkCaptureSink::Get().EndServiceWorkerAnswer(
+      event.header.process_id, static_cast<std::uint32_t>(event.header.request_id),
+      event.header.error_code);
+}
+
 void NativeProbeHost::CaptureGeneratedArtifact(const std::uint16_t kind,
                                                const std::uint16_t capture_origin,
                                                const std::uint64_t creator_event_id,
@@ -1586,6 +1629,7 @@ void NativeProbeHost::Drain() {
         event.header.tab_id = tab;
       }
       session_->Emit(event);
+      NoteServiceWorkerEnd(event);
     }
 
     ReportQueueDrops();

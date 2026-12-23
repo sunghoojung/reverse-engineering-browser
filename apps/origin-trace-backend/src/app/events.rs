@@ -218,6 +218,13 @@ impl App {
         };
         format!(":sites-{manifest}-{index}-{generation}")
     }
+    /// A place among the reads that may wait at once.
+    pub(super) fn waiting_slot(&self) -> Result<tokio::sync::OwnedSemaphorePermit> {
+        self.waiters
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| event_query::waiters_full())
+    }
     /// Returns as soon as a record after the cursor matches, or when the
     /// timeout passes. Without `after`, only records written after the call
     /// count. No reader permit is held between polls.
@@ -233,11 +240,7 @@ impl App {
             event_query::Cursor::After(offset) => Some(offset),
             event_query::Cursor::Tail => None,
         };
-        let waiter = self
-            .waiters
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| event_query::waiters_full())?;
+        let waiter = self.waiting_slot()?;
         let began = tokio::time::Instant::now();
         let deadline = began + Duration::from_millis(timeout);
         let path = self.options.store.clone();
@@ -358,7 +361,7 @@ fn observation_sites(
     let observed = events.iter().any(|event| {
         event["type"]
             .as_str()
-            .is_some_and(|kind| crate::debugger_observation::TYPES.contains(&kind))
+            .is_some_and(|kind| crate::debugger_observation::known(kind).is_some())
     });
     if observed {
         crate::request_stack::ObservationSites::annotate(

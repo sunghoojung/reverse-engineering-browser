@@ -9,7 +9,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::debugger_observation;
-use crate::error::Result;
+use crate::error::{Error, Result};
 use crate::native_debugger_pause::NativeDebuggerPause;
 use crate::validation;
 
@@ -17,14 +17,15 @@ pub const LEASE_LIMIT_MS: u64 = 60_000;
 
 /// `console` is the Console listing; `watch` is the Console's `armed` and
 /// `kept` rules, or None while a Console action holds the session. `query` selects which observation records are listed,
-/// and `pause` owns every pausing field.
+/// and `pausing` is what `NativeDebuggerPause::state` read, which owns every
+/// pausing field.
 pub fn state(
     store: &Path,
     indexes: &std::sync::Mutex<crate::event_index::Indexes>,
     console: &Value,
     watch: Option<Value>,
     query: &debugger_observation::Query,
-    pause: &NativeDebuggerPause,
+    pausing: Value,
 ) -> Result<Value> {
     let recent = debugger_observation::recent(store, query)?;
     let threads = debugger_observation::threads(indexes)?;
@@ -55,7 +56,13 @@ pub fn state(
         "detectable": true,
         "lease_limit_ms": LEASE_LIMIT_MS,
         "threads": {
-            "console": console["binding_state"].as_str().or(console["state"].as_str()).unwrap_or("idle"),
+            // `busy`: the browser did not list its documents again, so these
+            // are the ones it listed last.
+            "console": if console["busy"] == true {
+                "busy"
+            } else {
+                console["binding_state"].as_str().or(console["state"].as_str()).unwrap_or("idle")
+            },
             "frames": frames,
             "workers": threads.workers,
             "observed": threads.observed,
@@ -70,7 +77,7 @@ pub fn state(
     });
     // The peer owns every pausing field, so an unreadable peer cannot leave a
     // stale document, breakpoint or lease behind in this view.
-    let Value::Object(pausing) = pause.state() else {
+    let Value::Object(pausing) = pausing else {
         unreachable!("the pausing half is always an object");
     };
     for (key, field) in pausing {
@@ -81,6 +88,13 @@ pub fn state(
 }
 
 pub fn action(value: &Value, pause: &NativeDebuggerPause) -> Result<Value> {
+    if value["action"] == "set_breakpoint"
+        && value.get("script_id").is_some() == value.get("url").is_some()
+    {
+        return Err(Error::bad(
+            "A breakpoint names its script by script_id or url, one of them. Nothing was sent.",
+        ));
+    }
     validation::schema("NativeDebuggerAction", value, 400)?;
     pause.action(value)
 }
@@ -129,7 +143,7 @@ mod tests {
             .unwrap();
         let every = debugger_observation::Query::default();
         let pause = NativeDebuggerPause::new(None);
-        let current = state(&path, &indexes, &json!({}), None, &every, &pause).unwrap();
+        let current = state(&path, &indexes, &json!({}), None, &every, pause.state()).unwrap();
         let threads = &current["threads"];
         assert_eq!(threads["coverage"]["scope"], "store", "{threads}");
         assert_eq!(threads["observed"][0]["frame_id"], "5", "{threads}");
@@ -201,7 +215,15 @@ mod tests {
             .unwrap()
             .catch_up(std::time::Instant::now() + std::time::Duration::from_secs(120))
             .unwrap();
-        let current = state(&path, &indexes, &console, Some(Value::Null), &every, &pause).unwrap();
+        let current = state(
+            &path,
+            &indexes,
+            &console,
+            Some(Value::Null),
+            &every,
+            pause.state(),
+        )
+        .unwrap();
         assert_eq!(current["threads"]["coverage"]["scope"], "store");
         assert_eq!(current["availability"], "unsupported");
         assert_eq!(current["lease"], Value::Null);
@@ -237,8 +259,17 @@ mod tests {
             before,
             limit,
         };
-        let read =
-            |query| state(&path, &indexes, &console, Some(Value::Null), &query, &pause).unwrap();
+        let read = |query| {
+            state(
+                &path,
+                &indexes,
+                &console,
+                Some(Value::Null),
+                &query,
+                pause.state(),
+            )
+            .unwrap()
+        };
         let exceptions = read(query(Some("exception_observation"), None, None, 32));
         assert_eq!(exceptions["observations"].as_array().unwrap().len(), 1);
         assert_eq!(
@@ -273,13 +304,18 @@ mod tests {
             &console,
             Some(json!({"armed":null,"kept":kept})),
             &every,
-            &pause,
+            pause.state(),
         )
         .unwrap();
         assert_eq!(keeping["watch"]["state"], "none");
         assert_eq!(keeping["watch"]["kept"], kept);
-        let busy = state(&path, &indexes, &json!({}), None, &every, &pause).unwrap();
+        let busy = state(&path, &indexes, &json!({}), None, &every, pause.state()).unwrap();
         assert_eq!(busy["watch"]["state"], "busy");
+        let held = json!({"busy":true,"binding_state":"connected","targets":[
+            {"id":"22","label":"top #22","origin":"https://a.test","frame":"top"}]});
+        let held = state(&path, &indexes, &held, None, &every, pause.state()).unwrap();
+        assert_eq!(held["threads"]["console"], "busy", "the last list");
+        assert_eq!(held["threads"]["frames"][0]["target_id"], "22");
         assert_eq!(busy["watch"]["kept"], Value::Null);
         assert_eq!(busy["threads"]["console"], "idle");
         let error = action(

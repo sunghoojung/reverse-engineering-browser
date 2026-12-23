@@ -3,7 +3,7 @@
 //! the next call, so a page of a filtered list never starts over and a list
 //! of an open connection grows with it.
 use super::{
-    log,
+    log::{self, Missing},
     positions::Positions,
     read::{Log, NOT_IN_STORE, WHAT},
     store::Part,
@@ -274,29 +274,33 @@ impl Scan {
                 self.open[direction] = Some(open);
             }
         }
-        self.missing(part, [0; 2], filter);
+        self.missing(part, &Missing::after([0; 2], &part.ranges), filter);
     }
 
-    /// The messages a part should hold after the `found` ones and does not.
-    fn missing(&mut self, part: &Part, found: [u64; 2], filter: &Filter) {
-        let rest = [0, 1].map(|d| part.ranges[d].started.saturating_sub(found[d]));
+    /// Messages a part should hold and does not.
+    fn missing(&mut self, part: &Part, missing: &Missing, filter: &Filter) {
+        let [sent, received] = missing.counts;
         if !filter.knows_lost() {
-            self.unjudged += rest[0] + rest[1];
+            self.unjudged += sent + received;
             return;
         }
-        let first = part.position() + found[0] + found[1];
-        for (direction, from) in [(0, first), (1, first + rest[0])] {
+        let first = part.position() + missing.place;
+        for (direction, from, count) in [(0, first, sent), (1, first + sent, received)] {
             if filter.direction.is_none_or(|wanted| wanted == direction) {
-                Arc::make_mut(&mut self.matches).add(from, from + rest[direction]);
+                Arc::make_mut(&mut self.matches).add(from, from + count);
             }
         }
     }
 
     fn stored(&mut self, part: &Part, bytes: &[u8], filter: &Filter, pattern: Option<&Regex>) {
-        let mut found = [0u64; 2];
         let overlap = filter.text.as_ref().map_or(0, |text| text.len() * 4);
-        for (entry, place) in log::messages(bytes, part.ranges) {
+        let mut entries = log::messages(bytes, part.ranges);
+        for (entry, place) in entries.by_ref() {
             let direction = entry.direction;
+            if let Some(open) = self.open[direction].as_mut().filter(|_| entry.broken) {
+                open.holed = true;
+                open.tail.clear();
+            }
             if let Some(place) = place {
                 if let Some(open) = self.open[direction].take() {
                     self.judge(direction, &open, filter);
@@ -311,7 +315,6 @@ impl Scan {
                     found: pattern.is_none(),
                     holed: false,
                 });
-                found[direction] += 1;
             }
             let Some(open) = &mut self.open[direction] else {
                 continue;
@@ -339,12 +342,15 @@ impl Scan {
                 self.judge(direction, &open, filter);
             }
         }
-        if part.cut {
-            for open in self.open.iter_mut().flatten() {
+        for (direction, open) in self.open.iter_mut().enumerate() {
+            if let Some(open) = open.as_mut().filter(|_| part.cut || entries.gap(direction)) {
                 open.holed = true;
+                open.tail.clear();
             }
         }
-        self.missing(part, found, filter);
+        for missing in entries.missing() {
+            self.missing(part, &missing, filter);
+        }
     }
 
     /// The matches with what the messages still going on say so far.

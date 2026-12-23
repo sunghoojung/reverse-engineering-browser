@@ -78,6 +78,7 @@ one shows every signal, the hosts it matched, and first and last citations that
 open their Traffic row. **Hosts & routes** lists contacted hosts with their role,
 addresses and ranges, CORS names and route table, then hosts that were only
 named. **Refresh** reads the session again; a failed refresh keeps the last map.
+While the map of a long session is made, the notice says how far it is.
 
 Agents call `get_backend_map` with the Traffic filters, or `rows`, to map one
 part of a session.

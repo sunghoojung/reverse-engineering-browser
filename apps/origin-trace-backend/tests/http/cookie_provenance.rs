@@ -171,6 +171,13 @@ async fn cookie_provenance_reads_every_list_and_script_call_of_the_session() {
         document["script_coverage"],
         json!({"complete": true, "located_outside_window": 0, "unreadable": 0})
     );
+    // None of these requests has a recorded end, so no list of theirs is lost.
+    assert_eq!(
+        document["list_coverage"],
+        json!({"complete": true, "requests_without_lists": 0, "requests_in_progress": 0,
+            "lists_not_captured": 0, "lists_without_request": 0, "lists_malformed": 0,
+            "lists_unreadable": 0})
+    );
     assert!(!document.to_string().contains("value-1"));
     // A page of each list, which says the totals and where the next one starts.
     let read = async |page: &str| {
@@ -196,4 +203,150 @@ async fn cookie_provenance_reads_every_list_and_script_call_of_the_session() {
     );
     // Another page is another document, so one never answers 304 for it.
     assert_ne!(etag, whole_etag);
+}
+
+/// A header block (`source` 1 of the browser, 2 of the network) or a cookie
+/// list (`source` 1 sent, 2 received) of a `hop`: state 1 is kept, 3 is empty
+/// and 9 is no valid record.
+type Part = (&'static str, u8, u8, u32);
+
+/// A redirect from hop 0 to hop 1, of which a store holds `parts`, and
+/// whether it holds the end.
+fn redirected(parts: &[Part], ended: bool) -> Vec<Value> {
+    let mut events = Vec::<Value>::new();
+    let mut push = |kind: &str, parent: u64, artifact: &str, payload: &[u8], set: Value| {
+        let sequence = events.len() as u64 + 1;
+        let mut event = json!({"protocol_version":3,"session_id":"1","sequence_number":sequence.to_string(),
+            "monotonic_time_ns":(1000 * sequence).to_string(),"navigation_id":"0","frame_id":"9","artifact_id":artifact,
+            "parent_event_id":parent.to_string(),"request_id":"70","process_id":7,"thread_id":1,"tab_id":1,
+            "category":"network","type":kind,"flags":0,"status_code":0,"error_code":0,"encoded_data_length":"0",
+            "decoded_body_length":"0","resource_type":13,"initiator_process_id":0,"initiator_request_id":0,
+            "browser_context_id_high":"5","browser_context_id_low":"6","loader_kind":3,"scheme_class":2,
+            "payload_encoding":"hex","payload":hex::encode(payload),"payload_size":payload.len(),"payload_truncated":false});
+        for (key, value) in set.as_object().unwrap() {
+            event[key] = value.clone();
+        }
+        events.push(event);
+        sequence
+    };
+    let mut parent = push("request_started", 0, "0", b"GET a.test", json!({}));
+    for hop in 0..=1u32 {
+        if hop == 1 {
+            let set = json!({"status_code": 302});
+            parent = push("request_redirected", parent, "0", b"GET a.test", set);
+        }
+        for (kind, source, state, _) in parts.iter().filter(|part| part.3 == hop) {
+            let mut out = vec![0u8; 128];
+            (out[0], out[2], out[4], out[5]) = (1, 128, *source, *state);
+            if *kind == "cookie_list" {
+                out[20..24].copy_from_slice(&hop.to_le_bytes());
+                out[32..64].copy_from_slice(&Sha256::digest(b""));
+            } else {
+                (out[6], out[8], out[12]) = (u8::from(*source == 1), 1, 20);
+                out[16..20].copy_from_slice(&hop.to_le_bytes());
+                out[48..80].copy_from_slice(&Sha256::digest(b"block"));
+            }
+            let artifact = if *state == 1 { "900" } else { "0" };
+            push(kind, parent, artifact, &out, json!({"resource_type": 0}));
+        }
+    }
+    if ended {
+        let set = json!({"status_code": 200});
+        let head = push("response_started", parent, "0", b"text/plain", set.clone());
+        push("request_completed", head, "0", b"completed", set);
+    }
+    events
+}
+
+/// A list the capture lost without a gap record: the request's cookies, its
+/// row and the cookie's provenance all say so, for none may read as proof
+/// that no response set the cookie.
+#[tokio::test]
+async fn a_lost_cookie_list_is_said_by_the_request_its_row_and_the_provenance() {
+    const ASKED: [Part; 2] = [("request_headers", 1, 1, 0), ("request_headers", 1, 1, 1)];
+    const BLOCK: Part = ("request_headers", 2, 1, 0);
+    const SENT: Part = ("cookie_list", 1, 3, 0);
+    const RECEIVED: Part = ("cookie_list", 2, 3, 0);
+    let next = |part: Part| (part.0, part.1, part.2, 1);
+    let last = [next(BLOCK), next(SENT), next(RECEIVED)];
+    let first = [BLOCK, SENT, RECEIVED];
+    let missing = |sent: Value, received: Value| json!([sent, received]);
+    let null = Value::Null;
+    let cases = [
+        // Everything arrived.
+        (
+            [&first[..], &last].concat(),
+            true,
+            null.clone(),
+            0,
+            "complete",
+        ),
+        // The list of what the redirect set.
+        (
+            [&[BLOCK, SENT][..], &last].concat(),
+            true,
+            json!([{"part": "received_cookies", "reason": "no_record"}]),
+            0,
+            "requests_without_lists",
+        ),
+        // The list the last hop sent, beside its headers.
+        (
+            [&first[..], &[next(BLOCK), next(RECEIVED)]].concat(),
+            true,
+            json!([{"part": "sent_cookies", "reason": "no_record"}]),
+            1,
+            "requests_without_lists",
+        ),
+        // A list that is no valid record.
+        (
+            [&[BLOCK, SENT, ("cookie_list", 2, 9, 0)][..], &last].concat(),
+            true,
+            json!([{"part": "received_cookies", "reason": "no_record"}]),
+            0,
+            "lists_malformed",
+        ),
+        // The request never ended, so its last hop's lists may still come.
+        (
+            first.to_vec(),
+            false,
+            null.clone(),
+            1,
+            "requests_in_progress",
+        ),
+    ];
+    let reasons = [
+        missing(null.clone(), null.clone()),
+        missing(null.clone(), json!("no_raw_response")),
+        missing(json!("not_reported"), null.clone()),
+        missing(null.clone(), json!("no_raw_response")),
+        missing(json!("in_progress"), null.clone()),
+    ];
+    for ((parts, ended, lost, hop, count), reason) in cases.into_iter().zip(reasons) {
+        let server = Server::start().await;
+        let parts = [&ASKED[..], &parts].concat();
+        server.file("events.jsonl", &jsonl(&redirected(&parts, ended)));
+        server.file("artifacts/manifest.jsonl", b"");
+        server.wait_for_index().await;
+        let read = async |path: &str, query: &str| -> Value {
+            let response = server.get(&format!("{path}?{query}")).await;
+            let bytes = assert_contract_response(response, "get", path, 200).await;
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        let rows = read("/api/requests", "wait_ms=20000").await;
+        let lost = if lost.is_null() { json!([]) } else { lost };
+        assert_eq!(rows["requests"][0]["headers_lost"], lost, "{count}");
+        let cookies = read("/api/request-cookies", "session_id=1&request_id=70").await;
+        let hop = &cookies["hops"][hop];
+        assert_eq!(
+            json!([hop["sent_missing"], hop["received_missing"]]),
+            reason,
+            "{count}: {cookies}"
+        );
+        let provenance = read("/api/cookie-provenance", "session_id=1&name=sid").await;
+        let coverage = &provenance["list_coverage"];
+        assert_eq!(coverage["complete"], count == "complete", "{coverage}");
+        if count != "complete" {
+            assert_eq!(coverage[count], 1, "{coverage}");
+        }
+    }
 }

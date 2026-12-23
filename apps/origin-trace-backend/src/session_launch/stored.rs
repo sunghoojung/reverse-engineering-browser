@@ -2,7 +2,7 @@
 //! started it. A live session's backend stops with the session, and a recording
 //! can be read whole, and replayed, only after that. This one captures nothing,
 //! publishes no endpoint, and ends when the process that opened it does.
-use super::{Started, agent_site_store, backend::instance, kit::home, kit::kit};
+use super::{Started, backend::instance, kit::kit, stores::saved_sites};
 use std::{
     path::PathBuf,
     process::{Child, Command, Stdio},
@@ -53,18 +53,21 @@ impl Started {
     /// Opens what the session stored. Only after `is_over`.
     pub async fn reopen(&self) -> Result<Stored, String> {
         let kit = kit()?;
-        let home = home()?;
         let missing = || "The session's folder is not where it was.".to_owned();
         let sessions = self.session_dir.parent().ok_or_else(missing)?;
         let own = self.log_file.parent().ok_or_else(missing)?;
         if !self.session_dir.is_dir() || !own.is_dir() {
             return Err(missing());
         }
-        // The same stores as the launcher's: the session's own, and the shared ones
-        // beside the folder of all sessions.
-        let shared = |name: &str, file: &str| {
-            let beside = || sessions.parent().unwrap_or(sessions).join(file);
-            kit.named(name).unwrap_or_else(beside)
+        // The stores of its session: its own, and the shared ones as the launcher
+        // printed them. One that printed none keeps them beside all sessions.
+        let shared = |name: &str, file: &str| match self.stores[name].as_str() {
+            Some(path) => PathBuf::from(path),
+            None => sessions.parent().unwrap_or(sessions).join(file),
+        };
+        let sites = match self.stores["invocation_sites"].as_str() {
+            Some(path) => PathBuf::from(path),
+            None => saved_sites(own.parent().unwrap_or(own)),
         };
         let endpoint_file = own.join("stored.endpoint");
         let _ = std::fs::remove_file(&endpoint_file);
@@ -84,14 +87,14 @@ impl Started {
         }
         command
             .arg("--api-collection")
-            .arg(shared("REB_API_COLLECTION_STORE", "api-collection-v1.json"))
+            .arg(shared("api_collection", "api-collection-v1.json"))
             .arg("--local-analyst")
             .arg(shared(
-                "REB_LOCAL_ANALYST_STORE",
+                "names_and_comments",
                 "local-analyst-workspace-v1.json",
             ))
             .arg("--js-invocation-site-store")
-            .arg(agent_site_store(&home));
+            .arg(sites);
         // The program of its replays stands beside the browser that recorded. The
         // browser itself is not for this backend to start.
         if let Some(browser) = &self.browser {

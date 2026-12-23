@@ -245,6 +245,7 @@ fn handle_connection(mut stream: UnixStream, engine: &Mutex<Engine>) -> std::io:
     let reply = json!({
         "action": action,
         "status": outcome.status.as_str(),
+        "reason": outcome.reason,
         "active_indication": if engine.authorized.is_some() {
             json!(ACTIVE_INDICATION)
         } else {

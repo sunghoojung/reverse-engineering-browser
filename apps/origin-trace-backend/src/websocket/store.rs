@@ -116,6 +116,18 @@ pub(crate) fn fold(transaction: &Transaction<'_>, event: &Value) -> Result<()> {
     Ok(())
 }
 
+/// Whether the event is a record only a connection has, which `fold` reads: it
+/// says that its request is a WebSocket, whatever became of the request's start.
+pub(crate) fn of_connection(event: &Value) -> bool {
+    let is = |decodes: fn(&[u8]) -> bool| payload(event).is_some_and(|bytes| decodes(&bytes));
+    match event["type"].as_str() {
+        Some("websocket_opened") => is(|bytes| Opened::decode(bytes).is_some()),
+        Some("websocket_messages") => is(|bytes| Segment::decode(bytes).is_some()),
+        Some("websocket_closed") => is(|bytes| Closed::decode(bytes).is_some()),
+        _ => false,
+    }
+}
+
 fn ensure(transaction: &Transaction<'_>, key: Key) -> Result<()> {
     transaction
         .prepare_cached(
@@ -316,6 +328,15 @@ pub(crate) struct Connection {
     /// Messages and bytes by direction, so far or at the end.
     pub(crate) messages: [u64; 2],
     pub(crate) bytes: [u64; 2],
+}
+
+impl Connection {
+    /// Of a connection without compression, where a message is as long on the wire
+    /// as in the log: whether the page sent one once the connection was gone. No
+    /// wire had it, and the log does not say which one it was.
+    pub(crate) fn sent_past_the_end(&self, direction: usize) -> bool {
+        direction == 0 && self.closed.as_ref().is_some_and(|end| !end.wire_complete)
+    }
 }
 
 const COLUMNS: &str = "session, process, request, refused, opened, closed, closed_sequence,

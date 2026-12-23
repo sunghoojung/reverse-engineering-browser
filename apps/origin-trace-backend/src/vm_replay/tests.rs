@@ -114,7 +114,7 @@ impl Bench {
             launcher: folder.path().join("launcher.py"),
             program: folder.path().join("program"),
             global: None,
-            worker_global: None,
+            worker_globals: Vec::new(),
         };
         let jobs = Jobs::new(
             tools,
@@ -817,7 +817,7 @@ fn two_backends_make_no_replays_of_one_session_at_once() {
         launcher: bench.tool("launcher.py"),
         program: bench.tool("program"),
         global: None,
-        worker_global: None,
+        worker_globals: Vec::new(),
     };
     let session = Some(bench.session().to_owned());
     let other = Jobs::new(tools, session, Arc::new(Service::new()));

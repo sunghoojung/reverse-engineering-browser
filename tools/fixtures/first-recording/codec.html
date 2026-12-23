@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>frames and sound in codecs of the browser</title>
+<script src="answer.js"></script>
+<script type="module">
+let fixed = seed;
+const note = (value) => { fixed = step(fixed, value); }, canvas = new OffscreenCanvas(64, 48), context = canvas.getContext("2d");
+note((await navigator.mediaCapabilities.decodingInfo({ type: "file", video: { contentType: 'video/webm; codecs="vp8"', width: 64, height: 48, bitrate: 1e5, framerate: 30 } })).supported ? 1 : 2);
+const ways = await Promise.all(["vp8", "vp09.00.10.08", "own.1"].map((codec) => VideoEncoder.isConfigSupported({ codec, width: 64, height: 48 }).then((found) => (found.supported ? 1 : 2) + found.config.codec.length, (error) => error.name.length))); ways.forEach(note);
+const chunks = [], shown = []; let about, faults = 0;
+const encoder = new VideoEncoder({ output(chunk, { decoderConfig } = {}) { if (decoderConfig) about = decoderConfig; const bytes = new Uint8Array(chunk.byteLength); chunk.copyTo(bytes); chunks.push({ type: chunk.type, timestamp: chunk.timestamp, data: bytes }); }, error() { faults += 1; } });
+encoder.configure({ codec: "vp8", width: 64, height: 48, bitrate: 200000, framerate: 30, latencyMode: "realtime" });
+encoder.addEventListener("dequeue", () => {});
+for (let i = 0; i < 8; i += 1) {
+  context.fillStyle = `rgb(${i * 30}, 90, 160)`; context.fillRect(0, 0, 64, 48); context.fillStyle = "white"; context.fillRect(i * 6, 10, 8, 8);
+  const frame = new VideoFrame(canvas, { timestamp: i * 33333, duration: 33333 }); encoder.encode(frame, { keyFrame: i % 4 === 0 }); frame.close(); if (i === 0) note(frame.codedWidth + (frame.format === null ? 1 : 2));
+}
+await encoder.flush(); note(encoder.encodeQueueSize + faults); note(chunks.length); note(chunks.filter((chunk) => chunk.type === "key").length > 0 ? 1 : 2); encoder.close(); note(encoder.state.length); note(about.codec.length + about.codedWidth);
+const decoder = new VideoDecoder({ output(frame) { shown.push(frame); }, error() { faults += 1; } }); decoder.configure({ ...about, optimizeForLatency: true });
+for (const chunk of chunks) decoder.decode(new EncodedVideoChunk(chunk)); await decoder.flush(); note(shown.length * 10 + faults); note(shown.reduce((sum, frame) => sum + frame.timestamp, 0) / 33333);
+const last = shown.at(-1), pixels = new Uint8Array(last.allocationSize({ format: "RGBA" })), layout = await last.copyTo(pixels, { format: "RGBA" }); note(layout.length + layout[0].stride); note(Math.abs(pixels[1] - 90) < 25 ? 1 : 2); note(last.visibleRect.width + last.colorSpace.toJSON().constructor.name.length);
+const bitmap = await createImageBitmap(last); context.drawImage(last, 0, 0); note(bitmap.width + bitmap.height); for (const frame of shown) frame.close(); try { last.clone(); } catch (error) { note(error.name.length); }
+decoder.configure({ codec: "vp8" }); decoder.reset(); note(decoder.state.length); decoder.close(); try { decoder.decode(new EncodedVideoChunk(chunks[0])); } catch (error) { note(error.name.length); }
+// Sound: a tone through an encoder and back.
+const rate = 48000, tone = Float32Array.from({ length: rate / 10 }, (_, i) => Math.sin(i / 20) / 2), sound = new AudioData({ format: "f32", sampleRate: rate, numberOfFrames: tone.length, numberOfChannels: 1, timestamp: 0, data: tone }); note(sound.duration / 1000 + sound.format.length);
+const part = new Float32Array(10); sound.copyTo(part, { planeIndex: 0, frameOffset: 5, frameCount: 10 }); note(Math.round(part[4] * 1000));
+let heard = 0, kept = []; const voice = new AudioEncoder({ output(chunk, more) { kept.push(chunk); if (more.decoderConfig) about = more.decoderConfig; }, error() { faults += 1; } }); voice.configure({ codec: "opus", sampleRate: rate, numberOfChannels: 1, bitrate: 32000 }); voice.encode(sound); await voice.flush(); note(kept.length > 3 ? 1 : 2);
+const ear = new AudioDecoder({ output(data) { heard += data.numberOfFrames; data.close(); }, error() { faults += 1; } }); ear.configure(about); kept.forEach((chunk) => ear.decode(chunk)); await ear.flush(); note(heard > 4000 ? 1 : 2); note(faults);
+// A picture with its parts, read with a stream.
+const file = await canvas.convertToBlob({ type: "image/png" }), images = new ImageDecoder({ type: file.type, data: file.stream(), preferAnimation: false }); await images.tracks.ready; await images.completed; note(images.tracks.selectedTrack.frameCount + images.tracks.length); const { image, complete } = await images.decode({ frameIndex: 0 }); note(image.displayWidth + (complete ? 1 : 2)); image.close(); images.close(); note(await ImageDecoder.isTypeSupported("image/own") ? 1 : 2);
+// What a player of games asks of the graphics card.
+if (navigator.gpu) { const card = await navigator.gpu.requestAdapter({ powerPreference: "low-power" }); if (card) { note(card.limits.maxTextureDimension2D > 1000 ? 1 : 2); note(card.features.has("own") ? 1 : 2); const device = await card.requestDevice(); const buffer = device.createBuffer({ size: 16, usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.MAP_WRITE, mappedAtCreation: true }); new Uint32Array(buffer.getMappedRange()).set([1, 2, 3, seed]); buffer.unmap();
+  const out = device.createBuffer({ size: 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST }), read = device.createBuffer({ size: 16, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST }), code = device.createShaderModule({ code: "@group(0) @binding(0) var<storage, read_write> own: array<u32>; @compute @workgroup_size(4) fn main(@builtin(global_invocation_id) at: vec3u) { own[at.x] = own[at.x] * 3u + 1u; }" }), line = await device.createComputePipelineAsync({ layout: "auto", compute: { module: code, entryPoint: "main" } }), group = device.createBindGroup({ layout: line.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: out } }] }), work = device.createCommandEncoder();
+  work.copyBufferToBuffer(buffer, 0, out, 0, 16); const pass = work.beginComputePass(); pass.setPipeline(line); pass.setBindGroup(0, group); pass.dispatchWorkgroups(1); pass.end(); work.copyBufferToBuffer(out, 0, read, 0, 16); device.queue.submit([work.finish()]); await read.mapAsync(GPUMapMode.READ); for (const value of new Uint32Array(read.getMappedRange())) note(value); read.unmap(); device.pushErrorScope("validation"); device.createBuffer({ size: 4, usage: 0 }); note((await device.popErrorScope()) instanceof GPUValidationError ? 1 : 2); device.destroy(); note((await device.lost).reason.length); } else note(5); }
+answer(fixed, step(fixed, Math.floor(performance.now())));
+</script>

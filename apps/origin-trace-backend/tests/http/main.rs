@@ -55,6 +55,7 @@ mod wasm_inspection;
 mod wasm_names;
 mod wasm_runs;
 mod websockets;
+mod worker_answers;
 mod workspace_lease;
 mod xrefs;
 

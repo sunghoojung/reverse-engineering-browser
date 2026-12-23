@@ -454,8 +454,7 @@ extension OriginTraceRenderedUITests {
     _ = try await ui.value("(document.querySelector('#session-start').focus({focusVisible: true}), true)")
     try await ui.screenshot("start-a-session-\(name)")
     try await lightScreenshot(ui, "start-a-session", name, scope: ".sidebar")
-    // Return loads the workspace again, so the key must not wait for this
-    // document to settle: it can be gone before the wait ends.
+    // The press replaces the document, so there is none to settle in.
     try await awaitStartPanel(ui) { try await ui.key(36, "\r", settling: false) }
     let focused = try await ui.value("document.activeElement?.id") as? String ?? ""
     XCTAssertEqual(focused, "session-panel-start", "\(name): the choices have the keyboard")
@@ -691,7 +690,7 @@ extension OriginTraceRenderedUITests {
         let reopened = try await traffic.json("({expanded: \(expanded), text: getComputedStyle(\(line)).display})")
         XCTAssertEqual(reopened["expanded"] as? String, "false", "\(size.name): the sentence does not reappear unasked: \(reopened)")
         XCTAssertEqual(reopened["text"] as? String, "none", "\(size.name): \(reopened)")
-        // Beside the footer's missing header sets item: its breakdown opens in the
+        // Beside the footer's Headers lost item: its breakdown opens in the
         // footer and the not-kept sentence above it, never over each other,
         // and each Escape closes only its own.
         let gapsOpen = "document.querySelector('#request-header-gaps').getAttribute('aria-expanded')"

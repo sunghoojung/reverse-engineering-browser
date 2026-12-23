@@ -34,7 +34,8 @@ impl Count {
             assert_eq!(rows.len(), some);
             for (row, truth) in rows.iter().zip(&truth[from..]) {
                 self.steps += 1;
-                let is_there = row["at"] == truth.at && row["op"] == truth.op.to_string();
+                let op = truth.op.to_string();
+                let is_there = row["at"] == truth.at && row["op"] == op;
                 self.misplaced += usize::from(!is_there);
                 if row["understood"] == true {
                     self.understood += 1;

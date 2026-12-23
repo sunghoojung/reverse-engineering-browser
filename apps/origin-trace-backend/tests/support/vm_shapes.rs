@@ -329,10 +329,11 @@ pub fn register_machine(shape: Shape, seed: u64) -> (File, Vec<Truth>) {
             ADD_BOTH => {
                 put = Some(x + y);
                 second = i64::from((second ^ x) as i32);
-                let is_all = x == 0;
-                is_all
-                    .then(|| both(&to, &left, "+", &right))
-                    .unwrap_or_default()
+                if x == 0 {
+                    both(&to, &left, "+", &right)
+                } else {
+                    Vec::new()
+                }
             }
             LESS => {
                 if held(a) < x {

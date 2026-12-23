@@ -40,7 +40,9 @@ Creating a folder selects it and clears the previous request selection.
 The collection is one versioned `api-collection` document. Browser development
 uses `build/sessions/api-collection-v1.json` by default. The native app uses
 `Application Support/Origin Trace/api-collection-v1.json`. Both paths can be
-overridden with `--api-collection`.
+overridden with `--api-collection`. A session root named with
+`REB_LIVE_SESSION_ROOT` has
+[a collection of its own](../../protocol/http-api.md#which-stores-a-session-uses).
 
 Every replacement includes the generation it read. A stale generation is
 rejected with a conflict instead of overwriting another window's changes. A

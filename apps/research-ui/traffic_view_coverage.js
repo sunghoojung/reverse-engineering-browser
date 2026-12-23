@@ -1,6 +1,6 @@
-/* Header coverage of the loaded Traffic rows: why a hop has no final header
- * block or cookie list, records a full queue may have dropped, and the
- * footer's count of missing header sets and its breakdown. Counts only; it reads no block. */
+/* Header coverage of the Traffic rows: why a hop has no final header block or
+ * cookie list, records a full queue may have dropped, what a row lost, and the
+ * footer's count of the rows that lost something. Counts only; it reads no block. */
 
 // Why a content session's hop has a provisional request block and no
 // `network` one ("Missing final blocks" in protocol/native-network-v3.md),
@@ -22,9 +22,6 @@ const TRAFFIC_MISSING_RECEIVED_REASONS = Object.freeze({
   record_dropped: 'A full queue dropped records while this request ran, so its response cookie list may have been reported and lost.',
   no_raw_response: 'The network stack reported what was sent for this hop but no response headers: no response arrived, or it arrived after the capture stopped tracking the request.'
 });
-const TRAFFIC_MISSING_LABELS = Object.freeze({download: 'became a download', service_worker: 'answered by a service worker',
-  from_cache: 'answered by the HTTP cache', failed: 'failed first', not_reported: 'not reported by the browser',
-  record_dropped: 'a record may have been dropped'});
 
 // The records a gap says a full queue dropped, as the backend weighs them
 // (event_window.rs): a named reason (an identifier category of at most 32
@@ -119,92 +116,103 @@ function trafficFinalBlocks(request, events = typeof state === 'object' ? state.
   return {hops, last, laterReported, life, dropped: trafficDroppedDuring(request, events, life.ended)};
 }
 
-// What the loaded rows did not retain or could not join: header blocks and
-// cookie lists in states 4 to 8, late network blocks, and requests that ended
-// without a final block, each by reason. Counts only; it reads no block.
-function trafficHeaderCoverage(requests, events = typeof state === 'object' ? state.events : []) {
-  const notRetained = new Map(), missing = new Map();
-  let unattributedBlocks = 0, unattributedLists = 0;
-  const count = (map, key) => map.set(key, (map.get(key) ?? 0) + 1);
+// Header blocks and cookie lists that arrived after their request was no
+// longer followed. They are on no row, so the counts their producer sends with
+// every later record are all there is of them.
+function trafficLateHeaderRecords(requests) {
+  const late = {blocks: 0, lists: 0};
   for (const request of Array.isArray(requests) ? requests : []) {
-    for (const block of request.headerBlocks ?? []) {
-      if (block.malformed) continue;
-      if (/^not_captured_/.test(block.state ?? '')) count(notRetained, `headers:${block.state}`);
-      unattributedBlocks = Math.max(unattributedBlocks, block.unattributedBlocks ?? 0);
-    }
-    for (const list of request.cookieLists ?? []) {
-      if (list.malformed) continue;
-      if (/^not_captured_/.test(list.state ?? '')) count(notRetained, `cookies:${list.state}`);
-      unattributedLists = Math.max(unattributedLists, list.unattributedLists ?? 0);
-    }
-    const {hops, last, life, dropped} = trafficFinalBlocks(request, events);
-    if (last === null || hops.get(last).network) continue;
-    const reason = trafficQualifiedReason(trafficMissingReason(life, true), dropped);
-    if (reason !== 'in_progress') count(missing, reason);
+    for (const block of request.headerBlocks ?? []) if (!block.malformed) late.blocks = Math.max(late.blocks, block.unattributedBlocks ?? 0);
+    for (const list of request.cookieLists ?? []) if (!list.malformed) late.lists = Math.max(late.lists, list.unattributedLists ?? 0);
   }
-  return {notRetained, missing, unattributedBlocks, unattributedLists};
+  return late;
 }
 
 const TRAFFIC_NOT_RETAINED_LABELS = Object.freeze({not_captured_block_limit: 'too large',
   not_captured_artifact_unavailable: 'file storage was off', not_captured_transfer_refused: 'the queue was full',
-  not_captured_session_budget: 'past the limit of an older browser', not_captured_url: 'no HTTP(S) address'});
+  not_captured_session_budget: 'past the limit of an older browser', not_captured_url: 'no followed hop or no HTTP(S) address'});
 
-// "reason" for one reason, else "n reason, m reason".
-function trafficReasonList(reasons, labels) {
-  const label = reason => labels[reason] ?? reason.replaceAll('_', ' ');
-  return reasons.length === 1 ? label(reasons[0][0])
-    : reasons.map(([reason, value]) => `${value} ${label(reason)}`).join(', ');
+// What the index says the capture lost of one row's headers and cookies.
+const TRAFFIC_LOST_PARTS = Object.freeze({request_headers: 'request headers', response_headers: 'response headers',
+  sent_cookies: 'sent cookies', received_cookies: 'received cookies'});
+const TRAFFIC_LOST_REASONS = Object.freeze({...TRAFFIC_NOT_RETAINED_LABELS, no_record: 'no record of them arrived',
+  download: 'the browser does not report those of a download'});
+
+function trafficHeadersLostLabel(request) {
+  return request.headersLost.some(lost => lost.part.endsWith('_headers')) ? 'Headers lost' : 'Cookies lost';
 }
 
-// What was not kept or joined, and why: one line each for the footer's
-// breakdown, as {text, raw}, `raw` the recorded reason names for its tooltip.
-function trafficHeaderCoverageParts(coverage) {
-  if (!coverage) return [];
-  const parts = [];
-  const add = (text, reasons) => parts.push({text, raw: reasons.map(([reason, value]) => `${reason} ×${value}`).join(', ')});
-  for (const [kind, noun] of [['headers', 'header set'], ['cookies', 'cookie list']]) {
-    const reasons = [...coverage.notRetained].filter(([key]) => key.startsWith(`${kind}:`))
-      .map(([key, total]) => [key.slice(kind.length + 1), total]);
-    const total = reasons.reduce((sum, [, value]) => sum + value, 0);
-    if (!total) continue;
-    add(`${countText(total, noun)} not kept: ${trafficReasonList(reasons, TRAFFIC_NOT_RETAINED_LABELS)}`, reasons);
+// One sentence, its parts grouped by reason, or '' for a row that lost none.
+function trafficHeadersLostText(request) {
+  const reasons = new Map();
+  for (const lost of request?.headersLost ?? []) {
+    reasons.set(lost.reason, [...reasons.get(lost.reason) ?? [], TRAFFIC_LOST_PARTS[lost.part] ?? lost.part]);
   }
-  // Network blocks and lists that arrived after their request ended: on no row.
-  const late = [['unattributed_header_blocks', coverage.unattributedBlocks], ['unattributed_cookie_lists', coverage.unattributedLists]].filter(([, value]) => value);
-  const lateTotal = late.reduce((sum, [, value]) => sum + value, 0);
-  if (lateTotal) add(`${countText(lateTotal, 'header set')} arrived too late to belong to a request`, late);
-  const missing = [...coverage.missing];
-  const total = missing.reduce((sum, [, value]) => sum + value, 0);
-  if (total) {
-    add(`${countText(total, 'request')} without the headers that were sent: ${trafficReasonList(missing, TRAFFIC_MISSING_LABELS)}`, missing);
+  const named = [...reasons].map(([reason, parts]) => `${parts.join(', ')} (${TRAFFIC_LOST_REASONS[reason] ?? reason.replaceAll('_', ' ')})`);
+  return named.length ? `Not recorded: ${named.join('; ')}.` : '';
+}
+
+// What these rows list in `headersLost`, counted as the request index counts
+// it over every matching row (`headers_lost` of protocol/request-index-v2.md).
+function trafficHeadersLostTotal(requests) {
+  const parts = new Map();
+  let marked = 0, cookies = 0;
+  for (const request of requests) {
+    if (!request.headersLost?.length) continue;
+    marked += 1;
+    if (trafficHeadersLostLabel(request) === 'Cookies lost') cookies += 1;
+    for (const {part, reason} of request.headersLost) {
+      const key = `${part} ${reason}`, counted = parts.get(key) ?? {part, reason, requests: 0};
+      counted.requests += 1;
+      parts.set(key, counted);
+    }
   }
-  return parts;
+  return {requests: marked, cookies_only: cookies, parts: [...parts.values()]};
 }
 
-function trafficHeaderCoverageNotice(coverage) {
-  return trafficHeaderCoverageParts(coverage).map(({text}) => text).join(' · ');
+// One line per reason for the footer's breakdown, as {text, raw}, `raw` the
+// recorded names for its tooltip. `late` counts records that no row has.
+function trafficHeadersLostLines(lost, late) {
+  const reasons = new Map();
+  for (const part of lost?.parts ?? []) reasons.set(part.reason, [...reasons.get(part.reason) ?? [], part]);
+  const lines = [...reasons].map(([reason, parts]) => {
+    // Parts that as many requests lost are named together.
+    const counts = new Map();
+    for (const {part, requests} of parts) counts.set(requests, [...counts.get(requests) ?? [], TRAFFIC_LOST_PARTS[part] ?? part.replaceAll('_', ' ')]);
+    const text = [...counts].map(([requests, names]) => `${names.join(', ').replace(/, ([^,]*)$/, ' and $1')} of ${countText(requests, 'request')}`).join(', ');
+    return {text: `${text.replace(/^./, letter => letter.toUpperCase())}: ${TRAFFIC_LOST_REASONS[reason] ?? reason.replaceAll('_', ' ')}`,
+      raw: `${reason}: ${parts.map(({part, requests}) => `${part} ×${requests}`).join(', ')}`};
+  });
+  const kinds = [['blocks', 'header set', 'unattributed_header_blocks'], ['lists', 'cookie list', 'unattributed_cookie_lists']].filter(([kind]) => late?.[kind]);
+  if (kinds.length) {
+    lines.push({text: `${trafficLateText(late)} arrived too late to belong to a request`,
+      raw: kinds.map(([kind, , name]) => `${name} ×${late[kind]}`).join(', ')});
+  }
+  return lines;
 }
 
-// Every block and list not retained, late record and request without final
-// headers: the one count the footer shows.
-function trafficHeaderGapCount(coverage) {
-  if (!coverage) return 0;
-  const sum = values => [...values].reduce((total, value) => total + value, 0);
-  return sum(coverage.notRetained.values()) + coverage.unattributedBlocks + coverage.unattributedLists +
-    sum(coverage.missing.values());
+function trafficLateText(late) {
+  return [late.blocks && countText(late.blocks, 'header set'), late.lists && countText(late.lists, 'cookie list')].filter(Boolean).join(' and ');
 }
 
-// The footer keeps one item, "N header sets missing", a button that opens its
-// breakdown below it, so the footer stays the size it was however many
-// reasons there are; the breakdown is text only.
-function renderTrafficHeaderGaps(button, detail, coverage) {
+// The footer's one item: how many rows are marked Headers lost and Cookies lost,
+// or, when none is, the records that came too late for any.
+function trafficHeadersLostNotice(lost, late) {
+  const cookies = lost?.cookies_only ?? 0, headers = (lost?.requests ?? 0) - cookies;
+  if (headers) return `Headers lost in ${countText(headers, 'request')}${cookies ? `, cookies in ${cookies.toLocaleString('en-US')}` : ''}`;
+  if (cookies) return `Cookies lost in ${countText(cookies, 'request')}`;
+  return late?.blocks || late?.lists ? `${trafficLateText(late)} too late` : '';
+}
+
+// That item is a button that opens its breakdown below it, so the footer stays
+// the size it was however many reasons there are; the breakdown is text only.
+function renderTrafficHeadersLost(button, detail, lost, late) {
   if (!button || !detail) return;
-  const count = trafficHeaderGapCount(coverage);
-  const label = `${countText(count, 'header set')} missing`;
-  button.hidden = count === 0;
+  const label = trafficHeadersLostNotice(lost, late);
+  button.hidden = !label;
   if (button.textContent !== label) button.textContent = label;
-  if (count === 0) setTrafficHeaderGapsOpen(button, detail, false);
-  const parts = trafficHeaderCoverageParts(coverage);
+  if (!label) setTrafficHeaderGapsOpen(button, detail, false);
+  const parts = trafficHeadersLostLines(lost, late);
   const key = JSON.stringify(parts);
   if (detail.dataset.renderKey === key) return;
   detail.dataset.renderKey = key;

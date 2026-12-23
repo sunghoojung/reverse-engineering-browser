@@ -19,6 +19,8 @@ static_assert(static_cast<std::uint16_t>(reb::EventType::kResponseBody) ==
 static_assert(reb::kResponseBodyPayloadVersion == reb::kNativeResponseBodyPayloadVersion);
 static_assert(static_cast<std::uint8_t>(reb::ResponseBodyState::kNotCapturedDiskReserve) ==
               static_cast<std::uint8_t>(reb::NativeResponseBodyState::kNotCapturedDiskReserve));
+static_assert(static_cast<std::uint8_t>(reb::ResponseBodyState::kBlockedByOrb) ==
+              static_cast<std::uint8_t>(reb::NativeResponseBodyState::kBlockedByOrb));
 static_assert(static_cast<std::uint8_t>(reb::ResponseBodyState::kPartial) ==
               static_cast<std::uint8_t>(reb::NativeResponseBodyState::kPartial));
 static_assert(reb::kResponseBodyContentTypePresent == reb::kNativeResponseBodyContentTypePresent);
@@ -83,7 +85,7 @@ void CheckResponseBodies() {
   }
   reb::ResponseBodyPayload decoded;
   Check(reb::DecodeResponseBodyPayload(reb::EncodeNativeResponseBodyPayload(full), decoded) &&
-            decoded.protocol_version == 3 && decoded.payload_size == 128 && decoded.state == 3 &&
+            decoded.protocol_version == 4 && decoded.payload_size == 128 && decoded.state == 3 &&
             decoded.flags == 0x5a && decoded.content_type_length == 0x3f &&
             decoded.coding_count == 3 && decoded.body_length == full.body_length &&
             decoded.captured_length == full.captured_length &&
@@ -156,8 +158,11 @@ void CheckResponseBodies() {
       {"response artifact unavailable", ResponseSummary(S::kNotCapturedArtifactUnavailable, 77), 0},
       {"response transfer refused", ResponseSummary(S::kNotCapturedTransferRefused, 0), 0},
       {"response disk reserve", ResponseSummary(S::kNotCapturedDiskReserve, 4096), 0},
+      {"response blocked by ORB", ResponseSummary(S::kBlockedByOrb, 44), 0},
+      {"response blocked by ORB, no size announced", ResponseSummary(S::kBlockedByOrb, 0), 0},
       {"response partial with snapshots withheld", withheld, 919},
       {"response refused with snapshots withheld", withheld_end, 0},
+      {"response version 3", ResponseSummary(S::kCaptured, 900, 900), 911, 3},
       // Stored version 1 and 2 records keep their 16 MiB prefix, media choice
       // and session budget.
       {"response version 1", ResponseSummary(S::kCaptured, 900, 900), 911, 1},
@@ -197,13 +202,15 @@ void CheckResponseBodies() {
     };
   };
   const Invalid invalid[] = {
-      {"response version 4", captured, 911, byte(0, std::byte{4})},
+      {"response version 5", captured, 911, byte(0, std::byte{5})},
       {"response version 0", captured, 911, byte(0, std::byte{0})},
       {"response version 1 with bit 7", captured, 911,
        summary([](auto& value) { value.flags |= reb::kNativeResponseBodySnapshotsWithheld; }), 1},
       {"response reserved", captured, 911, byte(30, std::byte{1})},
       {"response state 0", captured, 911, byte(4, std::byte{0})},
-      {"response state 14", refused, 0, byte(4, std::byte{14})},
+      {"response state 15", refused, 0, byte(4, std::byte{15})},
+      {"response blocked by ORB in version 3", ResponseSummary(S::kBlockedByOrb, 44), 0, {}, 3},
+      {"response blocked by ORB with bytes", ResponseSummary(S::kBlockedByOrb, 44, 44), 911, {}},
       {"response truncated in version 3",
        ResponseSummary(older(Older::kCapturedTruncated), kCap + 5, kCap),
        914,

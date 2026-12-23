@@ -485,9 +485,13 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
     ]
     for (flag, name) in [
       ("--replay-program", "REB_REPLAY_PROGRAM"), ("--replay-launcher", "REB_REPLAY_LAUNCHER"),
-      ("--replay-global", "REB_REPLAY_GLOBAL"), ("--replay-worker-global", "REB_REPLAY_WORKER_GLOBAL"),
+      ("--replay-global", "REB_REPLAY_GLOBAL"),
     ] {
       if let path = environment[name], !path.isEmpty { arguments += [flag, URL(fileURLWithPath: path).path] }
+    }
+    // One for each kind of worker, split as in PATH.
+    for path in (environment["REB_REPLAY_WORKER_GLOBAL"] ?? "").split(separator: ":") {
+      arguments += ["--replay-worker-global", URL(fileURLWithPath: String(path)).path]
     }
     if let browser = customBraveApplicationURL() { arguments += ["--replay-browser", browser.path] }
     return arguments
@@ -569,18 +573,8 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
     {
       return URL(fileURLWithPath: arguments[storeFlag + 1]).standardizedFileURL
     }
-    if let configuredPath = ProcessInfo.processInfo.environment["REB_API_COLLECTION_STORE"],
-      !configuredPath.isEmpty
-    {
-      return URL(fileURLWithPath: configuredPath).standardizedFileURL
-    }
-    let base = FileManager.default.urls(
-      for: .applicationSupportDirectory,
-      in: .userDomainMask
-    ).first ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
-      "Library/Application Support"
-    )
-    return base.appendingPathComponent("Origin Trace/api-collection-v1.json")
+    return RecordedSession.apiCollection(
+      environment: ProcessInfo.processInfo.environment, originTrace: originTraceSupportURL())
   }
 
   private func configuredLocalAnalystStore() -> URL {
@@ -590,20 +584,8 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
     {
       return URL(fileURLWithPath: arguments[storeFlag + 1]).standardizedFileURL
     }
-    if let configuredPath = ProcessInfo.processInfo.environment["REB_LOCAL_ANALYST_STORE"],
-      !configuredPath.isEmpty
-    {
-      return URL(fileURLWithPath: configuredPath).standardizedFileURL
-    }
-    let base = FileManager.default.urls(
-      for: .applicationSupportDirectory,
-      in: .userDomainMask
-    ).first ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
-      "Library/Application Support"
-    )
-    return base.appendingPathComponent(
-      "Origin Trace/local-analyst-workspace-v1.json"
-    )
+    return RecordedSession.localAnalyst(
+      environment: ProcessInfo.processInfo.environment, originTrace: originTraceSupportURL())
   }
 
   private func configuredBrokerSocket() -> URL? {

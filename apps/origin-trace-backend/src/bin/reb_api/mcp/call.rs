@@ -6,15 +6,17 @@ use super::content::{
     ANALYST_ARTIFACT_REFUSED, Boundary, FLOAT32_ARTIFACT_REFUSED, SOURCE_FORMAT_BODY_REFUSED,
     content_question, hidden_parameters, source_format_body,
 };
+use super::kept::shortened;
 use super::listing::binary_response;
 use super::paging::{MAX_PAGE_ROUNDS, Pages, narrowing};
+use super::polled::Poll;
 use super::results::{
     image_policy, inline, project_completed, project_document, project_image, project_part,
-    tool_message,
+    sent_len, tool_message,
 };
-use super::schema::{PART, defaults, input_schema, is_switch, reads_parts};
+use super::schema::{PART, defaults, input_schema, is_switch, reads_again};
 use super::session::START_TOOL;
-use super::summary::{CutCall, compact_len, read_part};
+use super::summary::{CutCall, KeptAs, read_part};
 use super::{Connection, Operation, projection};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -56,6 +58,7 @@ pub(super) async fn call_tool(
         admission,
         timeout,
         expected_instance,
+        kept,
     } = connection;
     let allow_content = admission.allow_content;
     let projection = match projection(spec) {
@@ -76,6 +79,14 @@ pub(super) async fn call_tool(
     } else {
         return tool_message("Tool arguments must be a JSON object", true);
     };
+    // With a part a call with effects is never sent: what it did is done.
+    let again = reads_again(spec, definition);
+    if !again && let Some(part) = arguments[PART].as_str() {
+        return match kept.part(name, part, projection.inline_limit) {
+            Ok((part, answer)) => project_part(part, &answer, projection.inline_limit),
+            Err(error) => tool_message(error, true),
+        };
+    }
     let schema = match input_schema(spec, definition) {
         Ok(schema) => schema,
         Err(error) => return tool_message(error, true),
@@ -122,9 +133,7 @@ pub(super) async fn call_tool(
             true,
         );
     }
-    let part = reads_parts(spec, definition)
-        .then(|| call_params.remove(PART))
-        .flatten();
+    let part = call_params.remove(PART);
     for (parameter, value) in defaults(definition) {
         call_params.entry(parameter).or_insert(value);
     }
@@ -171,11 +180,12 @@ pub(super) async fn call_tool(
     }
     let pages = Pages::of(spec, definition, &projection.page_extension);
     let limit = projection.inline_limit;
+    let given = arguments.as_object().expect("checked arguments");
     // A paged operation whose answer would not be inlined is asked again for
     // smaller pages until one fits or no page can shrink further. A part is
     // read from the answer to the arguments as given, so it asks once.
     let mut rounds = 0usize;
-    let document = loop {
+    let (document, page) = loop {
         let completed = match super::exchange(super::ExchangeRequest {
             method,
             path,
@@ -207,9 +217,7 @@ pub(super) async fn call_tool(
             continue;
         }
         if completed.too_large
-            && let Some(skipped) = smaller
-                .zip(arguments.as_object())
-                .and_then(|(pages, given)| pages.past_row(given, &call_params))
+            && let Some(skipped) = smaller.and_then(|pages| pages.past_row(given, &call_params))
         {
             let mut result = inline(skipped, limit);
             result["isError"] = json!(true);
@@ -229,7 +237,7 @@ pub(super) async fn call_tool(
             Ok(document) => document,
             Err(error) => return tool_message(error.to_string(), true),
         };
-        let document = admitted_document(
+        let mut document = admitted_document(
             connection,
             document,
             &Boundary::new(
@@ -241,26 +249,35 @@ pub(super) async fn call_tool(
             ),
             name,
         );
+        if let Some(poll) = Poll::of(connection.backend(), name, &arguments["body"]) {
+            kept.polled.join(&poll, &mut document);
+        }
         // Such as a 202 that says work goes on: it is no page of anything.
-        if completed.status != 200 {
+        if completed.status != 200 && again {
             let call = CutCall {
                 arguments: None,
+                kept: None,
                 narrow: String::new(),
                 page: None,
             };
             return project_document(document, limit, &call);
         }
-        if let Some(pages) = smaller
-            && let size = compact_len(&document)
+        // Measured as it is sent, with what it says of its page: a page that
+        // only its own mcp_page takes past the limit would be cut, and the next
+        // one goes on after the rows that were cut out of it.
+        let page = pages
+            .filter(|pages| pages.continues(&document))
+            .map(|pages| pages.describe(given, &call_params, &document));
+        if let Some(pages) = smaller.filter(|_| page.is_some())
+            && let size = sent_len(&document, page.as_ref())
             && size > limit
-            && pages.continues(&document)
             && let Some(mut shrunk) = pages.shrunk(&call_params, size, limit)
         {
             pages.pin(&document, &mut shrunk);
             call_params = shrunk;
             continue;
         }
-        break document;
+        break (document, page);
     };
     // A screenshot is projected as an image before the inline limit applies;
     // it is admitted only with content, as content_reads lists it.
@@ -268,27 +285,36 @@ pub(super) async fn call_tool(
         return project_image(document, &policy, limit);
     }
     if let Some(part) = part {
-        return match read_part(&document, limit, &part) {
+        return match read_part(&document, limit, "", &part) {
             Ok(part) => project_part(part, &document, limit),
             Err(error) => tool_message(error, true),
         };
     }
-    let given = arguments.as_object().expect("checked arguments");
     let settled = match pages {
         Some(pages) => pages.settled(given, &call_params, &document),
         None => given.clone(),
     };
-    let pages = pages.filter(|pages| pages.continues(&document));
-    let page = pages.map(|pages| pages.describe(given, &call_params, &document));
-    project_document(
-        document,
-        limit,
-        &CutCall {
-            arguments: reads_parts(spec, definition).then_some(&settled),
-            narrow: narrowing(spec, definition, pages, given, &call_params),
-            page,
-        },
-    )
+    let pages = pages.filter(|_| page.is_some());
+    let mut cut = CutCall {
+        arguments: Some(&settled),
+        kept: None,
+        narrow: narrowing(spec, definition, pages, given, &call_params),
+        page,
+    };
+    let short;
+    if !again && sent_len(&document, cut.page.as_ref()) > limit {
+        let (name, dropped) = kept.keep(name, &document, projection.kept);
+        cut.kept = Some(KeptAs { name, dropped });
+        short = settled
+            .iter()
+            .map(|(name, value)| {
+                let value = shortened(value, projection.summary_string_chars);
+                (name.clone(), value)
+            })
+            .collect();
+        cut.arguments = Some(&short);
+    }
+    project_document(document, limit, &cut)
 }
 
 /// What a connection may read of an answer: the session context with this

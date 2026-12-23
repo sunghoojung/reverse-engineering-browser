@@ -362,9 +362,12 @@ impl ObservationSites {
         .is_err()
         {
             for event in events.iter_mut() {
-                let site = &mut event["debugger_observation"]["site"];
-                if site["resolution"]["status"] == "deferred" {
-                    site["resolution"]["reason"] = json!("site_read_failed");
+                // Indexing would add an empty observation to every other event.
+                let resolution = event.pointer_mut("/debugger_observation/site/resolution");
+                if let Some(resolution) = resolution
+                    && resolution["status"] == "deferred"
+                {
+                    resolution["reason"] = json!("site_read_failed");
                 }
             }
         }

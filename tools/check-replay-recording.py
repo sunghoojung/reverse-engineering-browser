@@ -199,7 +199,8 @@ def check(scratch):
     shutil.rmtree(session / "recording-replays")
     before = snapshot(session)
     dump = scratch / "dump.json.gz"
-    dump.write_bytes(gzip.compress(b'{"schema": "x"}'))
+    described = b'{"schema": "x", "exposure": {"global": "Window"}}'
+    dump.write_bytes(gzip.compress(described))
     done = run(session, program, "--global", str(dump))
     assert done.returncode == 0, (done.stdout, done.stderr)
     first = session / "recording-replays/1"
@@ -207,7 +208,7 @@ def check(scratch):
     assert told["network"] is False and told["secret"] is False, told
     if sys.platform == "darwin":
         assert told["outside"] is False, told
-    assert (first / told["global"]).read_bytes() == b'{"schema": "x"}'
+    assert (first / told["global"]).read_bytes() == described
     record = json.loads((first / "run.json").read_text())
     assert record["derived"] is True and record["verdict"] == "matched" and record["exit_code"] == 0, record
     assert told["lacks"] == "" and record["ended_by"] == "process_exit", (told, record)
@@ -310,6 +311,12 @@ def check(scratch):
     return True
 
 
+def dump_of(path, name):
+    """A stand-in for a dump of tools/global-shape, which says which global it is of."""
+    path.write_text(json.dumps({"schema": "reb-global-shape-v1", "exposure": {"global": name}}))
+    return path
+
+
 def check_every_stream(scratch, program, port):
     """Without --stream each stream is replayed, whatever became of the one before."""
     session = make_session(scratch, "several", f"matched 0 {port}")
@@ -321,25 +328,24 @@ def check_every_stream(scratch, program, port):
         {"stream": 1, "thread_kind": 1}, {"stream": 2, "thread_kind": 2}, {"stream": 17, "thread_kind": 1}]}))
     (recording / "script-2").write_text(f"left 3 {port}")
     (recording / "script-17").write_text(f"refused 4 {port}")
-    dumps = {}
-    for name in ("page", "worker"):
-        dumps[name] = scratch / f"{name}.json"
-        dumps[name].write_text(name)
-    done = run(session, program, "--global", str(dumps["page"]), "--worker-global", str(dumps["worker"]))
+    dumps = {name: dump_of(scratch / f"{name}.json", name) for name in (
+        "Window", "DedicatedWorkerGlobalScope", "SharedWorkerGlobalScope", "AudioWorkletGlobalScope")}
+    page, worker, shared, audio = map(str, dumps.values())
+    done = run(session, program, "--global", page, "--worker-global", worker)
     assert done.returncode == 3, done
     lines = done.stdout.splitlines()
     assert lines[-1] == "4 streams: 2 matched, 1 left, 1 refused", lines
     replays = session / "recording-replays"
     for at, (stream, thread, verdict, described) in enumerate([
-            (1, "main thread", "matched", "page"), (2, "dedicated worker", "left", "worker"),
-            (17, "main thread", "refused", "page"), (40, "thread of unknown kind", "matched", "page")]):
+            (1, "main thread", "matched", "Window"), (2, "dedicated worker", "left", "DedicatedWorkerGlobalScope"),
+            (17, "main thread", "refused", "Window"), (40, "thread of unknown kind", "matched", "Window")]):
         assert lines[2 * at].startswith(f"stream {stream} ({thread}): reb-replay: {verdict}"), lines
         assert lines[2 * at + 1] == f"  {replays / str(at + 1)}", lines
         record = json.loads((replays / str(at + 1) / "run.json").read_text())
         assert (record["stream"], record["verdict"]) == (stream, verdict), record
         assert (record["word"], record["why"], record["place"]) == (12, "another word", "a.js:1"), record
         assert json.loads((replays / str(at + 1) / "replay.json").read_text())["stream"] == str(stream)
-        assert (replays / str(at + 1) / "input-global.json").read_text() == described
+        assert (replays / str(at + 1) / "input-global.json").read_text() == dumps[described].read_text()
     assert "\033" not in done.stdout and "\007" not in done.stdout, done.stdout
     # One stream by its number, and one there is not.
     done = run(session, program, "--stream", "17")
@@ -350,6 +356,38 @@ def check_every_stream(scratch, program, port):
     (recording / "script-1").write_text(f"left 0 {port}")
     done = run(session, program)
     assert done.returncode == 1 and done.stdout.splitlines()[-1] == "4 streams: 1 matched, 1 left, 1 refused, 1 failed", done
+    # Every kind of thread gets its own global, and none is played with another's.
+    for stream in (3, 4, 5, 6):
+        (recording / f"streams/{stream}").mkdir()
+        (recording / f"streams/{stream}/0.rebr").write_bytes(b"x" * 100)
+    manifest = json.loads((recording / "manifest.json").read_text())
+    manifest["streams"] += [{"stream": kind, "thread_kind": kind} for kind in (3, 4, 5, 6)]
+    (recording / "manifest.json").write_text(json.dumps(manifest))
+    made = len(list(replays.iterdir()))
+    for given, stream, answer in [
+            (("--worker-global", worker, "--worker-global", shared, "--worker-global", audio), 3, shared),
+            (("--worker-global", worker, "--worker-global", shared, "--worker-global", audio), 6, audio),
+            (("--global", worker), 2, worker),
+            (("--global", page), 2, "none of the dumps given is of DedicatedWorkerGlobalScope"),
+            (("--global", page, "--worker-global", worker), 3, "leaves one as shared-worker.json; pass it with --worker-global"),
+            (("--global", page, "--worker-global", worker), 4, "none of the dumps given is of ServiceWorkerGlobalScope"),
+            (("--global", page), 5, "no dump can be made of its global"),
+            (("--worker-global", worker), 1, "leaves one as full.json; pass it with --global"),
+            (("--global", page, "--worker-global", page), 1, "two dumps of Window")]:
+        done = run(session, program, "--stream", str(stream), *given)
+        if answer in map(str, dumps.values()):
+            made += 1
+            assert (replays / str(made) / "input-global.json").read_text() == Path(answer).read_text(), (given, done)
+        else:
+            assert done.returncode == 2 and "Nothing was replayed" in done.stderr and answer in done.stderr, (given, done)
+        assert len(list(replays.iterdir())) == made, (given, done)
+    # Without any dump a worker runs as a page does, with what V8 itself has.
+    done = run(session, program, "--stream", "2")
+    assert done.returncode == 3 and not (replays / str(made + 1) / "input-global.json").exists(), done
+    # Of a whole session the threads without a dump are named, and the rest is played.
+    done = run(session, program, "--global", page, "--worker-global", worker)
+    assert "stream 4 (service worker): Nothing was replayed: it is the thread of a service worker" in done.stdout, done
+    assert done.stdout.splitlines()[-1].endswith("4 not run"), done
 
 
 SITE = {"site": {"source_sha256": "ab" * 32, "anchor_offset": 9}, "names": ["x"]}

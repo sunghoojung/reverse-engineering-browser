@@ -2,6 +2,7 @@
 //! that refuse an unsafe or incomplete combination, and the options a session
 //! reports it ran with.
 
+use crate::home_path::home_path;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -78,7 +79,7 @@ pub struct StartOptions {
     /// Record extension worker traffic, otherwise excluded and counted.
     pub extension_traffic: bool,
     /// A new, empty browser profile for this session only, in place of the
-    /// agent sessions' research profile (`agent_profile_root`).
+    /// agent sessions' research profile (`stores::browser_profiles`).
     pub fresh_profile: bool,
     /// Shields' filter lists, off unless named: the name of a folder prepared
     /// under `shields_lists_root`. A name, never a path, because the lists
@@ -167,7 +168,7 @@ impl StartOptions {
     pub fn from_json(value: &Value) -> Self {
         let flag = |key: &str| value[key].as_bool().unwrap_or(false);
         let switch = |key: &str| value[key].as_bool();
-        let path = |key: &str| value[key].as_str().map(PathBuf::from);
+        let path = |key: &str| value[key].as_str().map(home_path);
         let mut wasm_budget_malformed = false;
         let cap = |key: &str, malformed: &mut bool| match &value[key] {
             Value::Null => None,
@@ -520,7 +521,9 @@ impl StartOptions {
         Ok(())
     }
 
-    /// The options the session actually ran with, defaults included.
+    /// The options the session actually ran with, defaults included. One that
+    /// was not given and has no default is left out, so this is what a start
+    /// takes (`LiveSessionStart`).
     pub fn effective(&self) -> Value {
         let mut value = json!({
             "wasm_dispatch": self.wasm_dispatch,
@@ -551,6 +554,9 @@ impl StartOptions {
             "publish_canonical_endpoint": self.publish_canonical_endpoint,
             "timeout_seconds": self.timeout(),
         });
+        let named = |option: &Value| !option.is_null() && *option != json!([]);
+        let options = value.as_object_mut().expect("an object");
+        options.retain(|_, option| named(option));
         for (key, path) in [
             ("guest_adapter", &self.guest_adapter),
             ("js_dispatch_sites", &self.js_dispatch_sites),

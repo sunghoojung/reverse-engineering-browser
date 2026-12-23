@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>canvases, pictures and ports that move to a worker</title>
+<script src="answer.js"></script>
+<script>
+(async () => {
+  let fixed = seed;
+  const worker = new Worker("transfers.js", { type: "module", name: "painter" });
+  worker.onerror = (event) => send({ error: String(event.message) });
+  const told = (wanted) => new Promise((resolve) => worker.addEventListener("message", function heard({ data }) {
+    if (data.about === wanted) { worker.removeEventListener("message", heard); resolve(data); }
+  }));
+  const shown = document.createElement("canvas"); shown.width = 32; shown.height = 8;
+  document.documentElement.append(shown);
+  const canvas = shown.transferControlToOffscreen();
+  const drawn = document.createElement("canvas"); drawn.width = drawn.height = 8;
+  drawn.getContext("2d").fillRect(0, 0, 4, 8);
+  const bitmap = await createImageBitmap(drawn);
+  const { port1, port2 } = new MessageChannel(), bytes = new Uint8Array(1000).map((_, i) => (i * seed) % 251);
+  const painted = told("painted");
+  worker.postMessage({ canvas, bitmap, port: port2, bytes }, [canvas, bitmap, port2, bytes.buffer]);
+  fixed = step(fixed, bitmap.width + bytes.length);
+  const { width, dark, sum, name } = await painted;
+  fixed = step(fixed, width + dark + sum + name.length);
+  const answers = [];
+  await new Promise((resolve) => {
+    port1.onmessage = ({ data }) => { answers.push(data); if (answers.length === 3) resolve(); };
+    for (let i = 0; i < 3; i += 1) port1.postMessage({ i, when: new Date(i), list: new Set([i, "a"]), error: new RangeError("r" + i) });
+  });
+  for (const { i, text, again } of answers) fixed = step(fixed, i + text.length + again.size + (again instanceof Set ? 1 : 2));
+  const channel = new BroadcastChannel("own"), heard = new Promise((resolve) => { channel.onmessage = resolve; });
+  worker.postMessage({ call: "own" });
+  fixed = step(fixed, (await heard).data.length);
+  worker.terminate(); channel.close();
+  answer(fixed, step(fixed, Math.floor(performance.now())));
+})().catch((error) => send({ error: String(error && error.stack) }));
+</script>

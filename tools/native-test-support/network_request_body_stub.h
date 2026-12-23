@@ -30,6 +30,8 @@ class HttpRequestHeaders {
   };
   using HeaderVector = std::vector<HeaderKeyValuePair>;
   static constexpr char kContentType[] = "Content-Type";
+  static constexpr char kOrigin[] = "Origin";
+  static constexpr char kUserAgent[] = "User-Agent";
   void SetHeader(std::string name, std::string value) {
     headers_.push_back({std::move(name), std::move(value)});
   }

@@ -23,7 +23,6 @@ use super::{App, Query};
 use crate::{
     artifact_lookup::{self, Content},
     error::{Code, Error, Result},
-    event_query,
     recording_stream::{
         dispatch::{Dispatcher, From, MAX_CHOICES, PageCursor, Sequence},
         error::{Reason, StreamError},
@@ -204,6 +203,7 @@ impl App {
                 }
                 let reader = service.reader(&folder, stream).map_err(failure)?;
                 reader.recheck(&recording).map_err(failure)?;
+                service.ask(&reader);
                 reader.expect_steps().map_err(failure)?;
                 Ok(reader)
             })
@@ -215,7 +215,7 @@ impl App {
         q.only(&["wait_ms", "replay"], &[])?;
         let wait = wait_of(&q, 0)?;
         let began = Instant::now();
-        let _waiter = self.recording_waiter(wait)?;
+        let mut slot = None;
         let folder = self.recording_folder(&q).await?;
         let listed = loop {
             let (folder, service) = (folder.clone(), self.recordings.clone());
@@ -230,7 +230,7 @@ impl App {
             if !behind || wait.is_none_or(|w| began.elapsed() >= w) {
                 break listed;
             }
-            tokio::time::sleep(WAIT_POLL).await;
+            self.keep_waiting(&mut slot).await?;
         };
         let mut answer = match listed {
             None => json!({"schema": "recording-streams-v1", "recorded": false, "streams": []}),
@@ -254,18 +254,17 @@ impl App {
         Ok(answer)
     }
 
-    /// A slot for a request that waits, shared with the event waits.
-    pub(super) fn recording_waiter(
+    /// One more pause of a read that waits for an index. The first takes the
+    /// slot it shares with the event waits: an index that is there needs none.
+    pub(super) async fn keep_waiting(
         &self,
-        wait: Option<Duration>,
-    ) -> Result<Option<tokio::sync::OwnedSemaphorePermit>> {
-        wait.map(|_| {
-            self.waiters
-                .clone()
-                .try_acquire_owned()
-                .map_err(|_| event_query::waiters_full())
-        })
-        .transpose()
+        slot: &mut Option<tokio::sync::OwnedSemaphorePermit>,
+    ) -> Result<()> {
+        if slot.is_none() {
+            *slot = Some(self.waiting_slot()?);
+        }
+        tokio::time::sleep(WAIT_POLL).await;
+        Ok(())
     }
 
     /// The reader a request names, after `wait_ms` was spent on its index: until
@@ -273,7 +272,7 @@ impl App {
     async fn waited_reader(&self, q: &Query) -> Result<Waited> {
         let wait = wait_of(q, 0)?;
         let began = Instant::now();
-        let slot = self.recording_waiter(wait)?;
+        let mut slot = None;
         let (stream, reader) = self.recording_reader(q).await?;
         while let Some(wait) = wait {
             let asked = reader.clone();
@@ -283,7 +282,8 @@ impl App {
             if progress.complete || began.elapsed() >= wait {
                 break;
             }
-            tokio::time::sleep(WAIT_POLL).await;
+            self.recordings.ask(&reader);
+            self.keep_waiting(&mut slot).await?;
         }
         Ok(Waited {
             stream,

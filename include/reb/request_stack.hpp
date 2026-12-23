@@ -18,6 +18,7 @@ namespace reb {
 inline constexpr std::uint16_t kRequestStackPayloadVersion = 1;
 inline constexpr std::uint16_t kRequestStackTaskPayloadVersion = 2;
 inline constexpr std::uint16_t kRequestStackScopePayloadVersion = 3;
+inline constexpr std::uint16_t kRequestStackStarterPayloadVersion = 4;
 inline constexpr std::uint16_t kScriptIdentityScopeVersion = 2;
 inline constexpr std::uint16_t kScriptIdentityBacklogVersion = 3;
 inline constexpr std::uint16_t kAsyncTaskStackScopeVersion = 2;
@@ -66,6 +67,12 @@ inline constexpr std::uint8_t kRequestStackAsyncTruncated = 1U << 2U;
 inline constexpr std::uint8_t kRequestStackTaskCallersNotCaptured = 1U << 3U;
 inline constexpr std::uint8_t kRequestStackTaskChainCut = 1U << 3U;
 inline constexpr std::uint8_t kRequestStackTaskChainTruncated = 1U << 4U;
+// Version 4: no script ran at the start, and script had asked for it earlier.
+// The nearest task segment is that script's stack; no frame was walked.
+inline constexpr std::uint8_t kRequestStackAskedEarlier = 1U << 5U;
+// Byte 96 of a version 4 no_script record: 0 not known, 1 the parser, 2 a
+// style rule, 3 a module's import, 4 a script whose stack is no longer held.
+inline constexpr std::uint8_t kRequestStarterLimit = 4;
 inline constexpr std::uint8_t kTaskKindMicrotask = 9;
 // Version 3 segments and version 2 async_task_stack records: kinds 10 to 12.
 inline constexpr std::uint8_t kTaskKindMessagePort = 10;
@@ -153,6 +160,8 @@ static_assert(offsetof(RequestStackPayload, wasm_frames) == 24);
 static_assert(offsetof(RequestStackPayload, digest) == 32);
 static_assert(offsetof(RequestStackPayload, innermost) == 64);
 static_assert(offsetof(RequestStackPayload, reserved1) == 80);
+// Record byte 96, in reserved1: a version 4 no_script record's RequestStarter.
+inline constexpr std::size_t kRequestStarterOffset = 16;
 
 struct ScriptIdentityPayload final {
   std::uint16_t protocol_version = kRequestStackPayloadVersion;
@@ -331,9 +340,10 @@ template <std::size_t N>
 
 [[nodiscard]] inline bool IsValidRequestStackPayload(const RequestStackPayload& v) noexcept {
   using request_stack_detail::AllZero;
-  const bool scoped = v.protocol_version == kRequestStackScopePayloadVersion;
+  const bool starters = v.protocol_version == kRequestStackStarterPayloadVersion;
+  const bool scoped = starters || v.protocol_version == kRequestStackScopePayloadVersion;
   const bool tasks = scoped || v.protocol_version == kRequestStackTaskPayloadVersion;
-  const std::uint8_t known_flags = tasks ? 0x1FU : 0x0FU;
+  const std::uint8_t known_flags = starters ? 0x3FU : tasks ? 0x1FU : 0x0FU;
   if ((v.protocol_version != kRequestStackPayloadVersion && !tasks) || v.payload_size != 128 ||
       (!tasks && v.task_segments != 0) || (!scoped && !AllZero(v.reserved1)) ||
       (v.flags & ~known_flags) != 0) {
@@ -344,10 +354,17 @@ template <std::size_t N>
     return false;
   }
   // Version 3: a thread with no worker or document isolate has no scope.
-  if (scoped && (!IsZeroAfterStackScope(v.reserved1) ||
-                 (state == RequestStackState::kUnsupportedThread
-                      ? StackScopeOf(v.reserved1) != StackScope{}
-                      : !IsValidStackScope(StackScopeOf(v.reserved1))))) {
+  std::array<std::uint8_t, 48> tail = v.reserved1;
+  if (starters && state == RequestStackState::kNoScript) {
+    if (tail[kRequestStarterOffset] > kRequestStarterLimit) {
+      return false;
+    }
+    tail[kRequestStarterOffset] = 0;
+  }
+  if (scoped &&
+      (!IsZeroAfterStackScope(tail) || (state == RequestStackState::kUnsupportedThread
+                                            ? StackScopeOf(v.reserved1) != StackScope{}
+                                            : !IsValidStackScope(StackScopeOf(v.reserved1))))) {
     return false;
   }
   if (state == RequestStackState::kNoScript || state == RequestStackState::kUnsupportedThread ||
@@ -361,6 +378,19 @@ template <std::size_t N>
       state != RequestStackState::kNotRetainedArtifactUnavailable &&
       state != RequestStackState::kNotRetainedBudget) {
     return false;
+  }
+  if ((v.flags & kRequestStackAskedEarlier) != 0) {
+    // Nothing was walked: the frames are the nearest task segment's.
+    return state != RequestStackState::kNotRetainedBudget && v.total_depth == 0 &&
+           v.recorded == 0 && v.omitted == 0 && v.async_frames == 0 && v.wasm_frames == 0 &&
+           v.scripts == 0 && v.task_segments >= 1 && v.task_segments <= kTaskSegmentLimit &&
+           v.async_segments == v.task_segments &&
+           (v.flags & (kRequestStackFramesOmitted | kRequestStackAsyncTruncated)) == 0 &&
+           ((v.flags & kRequestStackTaskChainTruncated) == 0 ||
+            v.task_segments == kTaskSegmentLimit) &&
+           ((v.flags & kRequestStackArtifactQueued) == 0 ||
+            state == RequestStackState::kCaptured) &&
+           !AllZero(v.digest) && IsValidStackFrame(v.innermost, false);
   }
   const bool omitted = v.omitted != 0;
   const std::uint64_t frames = std::uint64_t{v.recorded} + v.async_frames;

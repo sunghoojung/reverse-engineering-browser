@@ -25,11 +25,13 @@ use std::{
 mod detail;
 mod names;
 mod page;
+mod places;
 
 pub use detail::{read_newest_record, read_request_range, read_request_records, visit_records_at};
 pub use names::{StoredNames, names, no_such};
 use page::last_boundary;
 pub use page::{Page, read_page};
+pub use places::{Places, RequestBytes, store_changed};
 
 pub const SCAN_BYTES: u64 = event_window::SCAN_BYTES as u64;
 pub const EVENT_RECORD_BYTES: usize = 4096;
@@ -471,6 +473,7 @@ pub(crate) fn annotate_events(events: &mut [Value]) {
 }
 
 /// The waiting read stops at this many concurrent callers rather than queue.
+/// `waiters_full`, protocol/http-api.md and the playbook name the number.
 pub const MAX_WAITERS: usize = 8;
 pub const MAX_WAIT_MS: u64 = 60_000;
 
@@ -485,7 +488,13 @@ pub fn wait_timeout(q: &Query) -> Result<u64> {
 }
 
 pub fn waiters_full() -> Error {
-    Error::new(503, "Too many waiting reads; retry explicitly").with_code(Code::ResourceLimit)
+    Error::new(
+        503,
+        format!(
+            "{MAX_WAITERS} reads already wait on this session, which is the most: wait_for_events, and reads with wait_ms that are not ready yet. Send this one again when one of them ends, or read without waiting (get_events with after, or no wait_ms)."
+        ),
+    )
+    .with_code(Code::ResourceLimit)
 }
 
 /// Where a wait without `after` begins: the end of the complete records now,

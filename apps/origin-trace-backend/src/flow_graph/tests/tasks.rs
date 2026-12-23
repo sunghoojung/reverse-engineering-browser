@@ -314,3 +314,50 @@ fn promise_registrations_join_their_reaction() {
         .unwrap();
     assert_eq!(top["entries"], 2, "this request and arm's own record");
 }
+
+/// A load the browser started in a later task: no frame was walked, so the
+/// request hangs from the script that had asked for it, and the tasks before
+/// that script lead into it.
+#[test]
+fn a_load_started_later_hangs_from_the_script_that_asked() {
+    use crate::request_stack::tests::scoped_artifact;
+    let mut f = Fixture::new();
+    let text = "function load() {\n  new Image().src = '/late';\n}\nfunction plan() {\n  setTimeout(load, 5);\n}\n";
+    let at = |needle: &str| text.find(needle).unwrap() as u32;
+    f.artifact("javascript", "https://t.test/app.js", text.as_bytes());
+    f.event(
+        "script_identity",
+        41,
+        0,
+        7,
+        &identity_bytes(1, 2, 10, (0, 0), 99, text.as_bytes()),
+    );
+    let load = frame(1, 0, 10, at("src"), at("load(") + 4);
+    let plan = frame(1, 0, 10, at("setTimeout"), at("plan(") + 4);
+    let mut stored = |frames: &[Vec<u8>], segments: &[Vec<u8>]| {
+        let bytes = scoped_artifact(41, 1, 0, frames, segments, 0);
+        f.artifact("stack", "reb-stack:x", &bytes);
+        Sha256::digest(&bytes)
+    };
+    let planned = stored(std::slice::from_ref(&plan), &[]);
+    let asked = stored(std::slice::from_ref(&load), &[]);
+    let digest = stored(&[], &[segment(8, 1, 1, &asked), segment(1, 1, 1, &planned)]);
+    let mut record = request_record(&digest, &load, 0, 2, 0);
+    (record[0], record[5], record[28], record[80]) = (4, 0x20, 0, 1);
+    f.event("request_initiated", 41, 1, 7, b"GET t.test");
+    f.event("request_initiator_stack", 41, 1, 7, &record);
+    let g = graph(&f);
+    assert_eq!(g["coverage"]["malformed_records"], 0, "{}", g["coverage"]);
+    assert_eq!(g["stacks"]["distinct"], 1);
+    let id = |name: &str| node(&g, name)["id"].clone();
+    let edges = g["edges"].as_array().unwrap();
+    let edge = |kind: &str| edges.iter().find(|edge| edge["kind"] == kind).unwrap();
+    assert_eq!(edge("request")["from"], id("load"), "{edges:?}");
+    let task = edge("task");
+    assert_eq!((&task["from"], &task["to"]), (&id("plan"), &id("load")));
+    assert!(
+        !g["not_shown"]
+            .to_string()
+            .contains("a load the browser started")
+    );
+}

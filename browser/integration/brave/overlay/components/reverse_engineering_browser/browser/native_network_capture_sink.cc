@@ -23,6 +23,7 @@
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
 #include "brave/components/reverse_engineering_browser/browser/native_artifact_capture_sink.h"
+#include "brave/components/reverse_engineering_browser/browser/native_artifact_url.h"
 #include "brave/components/reverse_engineering_browser/browser/native_probe_session.h"
 #include "brave/components/reverse_engineering_browser/browser/native_response_body_capture.h"
 #include "brave/components/reverse_engineering_browser/browser/native_tab_resolver.h"
@@ -31,6 +32,7 @@
 #include "brave/components/reverse_engineering_browser/common/native_network_request.h"
 #include "brave/components/reverse_engineering_browser/common/native_network_response_body.h"
 #include "brave/components/reverse_engineering_browser/common/native_network_scope.h"
+#include "brave/components/reverse_engineering_browser/common/native_request_namespace.h"
 #include "brave/components/reverse_engineering_browser/common/native_request_stack.h"
 #include "content/public/browser/browser_context.h"
 #include "crypto/hash.h"
@@ -187,19 +189,6 @@ std::string OriginOf(const GURL& url, const NativeRequestTarget& target) {
   return spec;
 }
 
-// The whole URL, which fits an artifact URL as every URL Chromium carries
-// does, else the origin; empty unless HTTP(S) or WS(S).
-std::string ArtifactUrlOf(const GURL& url, const NativeRequestTarget& target) {
-  std::string spec = OriginOf(url, target);
-  if (!spec.empty() && spec.size() + target.target_length <= kNativeArtifactMaxUrlBytes) {
-    spec.append(url.path());
-    if (url.has_query()) {
-      spec.append("?").append(url.query());
-    }
-  }
-  return spec;
-}
-
 NativeRequestTargetRetention RetentionOf(const NativeRequestContentAdmission admission) {
   switch (admission) {
     case NativeRequestContentAdmission::kQueued:
@@ -278,6 +267,10 @@ void ForwardNetworkHeaders(const NativeNetworkHeadersKind kind,
                            const std::int32_t response_code) {
   NativeNetworkCaptureSink::Get().RecordNetworkHeaders(kind, devtools_request_id, headers, cookies,
                                                        response_code);
+}
+
+void ForwardCorsPreflight(const NativeCorsPreflight& preflight) {
+  NativeNetworkCaptureSink::Get().RecordCorsPreflight(preflight);
 }
 
 std::uint8_t SameSiteCode(const net::CookieSameSite same_site) noexcept {
@@ -456,7 +449,12 @@ void NativeNetworkCaptureSink::SetEmitter(const NativeProbeEmitter emitter,
     in_flight_header_blocks_.clear();
     unattributed_header_blocks_ = 0;
     unattributed_cookie_lists_ = 0;
+    open_preflights_.clear();
+    unclaimed_blocks_.clear();
   }
+  open_answers_.clear();
+  answered_processes_.clear();
+  unreported_cors_.clear();
   // Header records are Network records, so without that category nothing
   // observes them; the expiry also closes the early-hints factory gate.
   SetNativeNetworkHeadersObserver(
@@ -465,6 +463,10 @@ void NativeNetworkCaptureSink::SetEmitter(const NativeProbeEmitter emitter,
           ? &ForwardNetworkHeaders
           : nullptr,
       expires_at_monotonic_ns);
+  SetNativeCorsPreflightObserver(
+      emitter && (category_mask & NativeProbeCategoryMask(NativeProbeCategory::kNetwork)) != 0
+          ? &ForwardCorsPreflight
+          : nullptr);
   {
     base::AutoLock lock(navigation_lock_);
     navigation_initiators_ = {};
@@ -778,7 +780,7 @@ void NativeNetworkCaptureSink::EmitRequestBody(const NativeProbeEmitter emitter,
     summary.flags |= kNativeRequestBodyRead;
   } else if (!NativeArtifactCaptureSink::Get().IsEnabled()) {
     summary.state = NativeRequestBodyState::kNotCapturedArtifactUnavailable;
-  } else if (std::string url = ArtifactUrlOf(request.url, TargetOf(request.url));
+  } else if (std::string url = NativeArtifactUrl(request.url);
              url.empty() || url.size() > kNativeArtifactMaxUrlBytes) {
     summary.state = NativeRequestBodyState::kNotCapturedUrl;
   } else {
@@ -939,14 +941,16 @@ NativeProbeHeader NativeNetworkCaptureSink::RecordRequestStarted(
       static_cast<std::uint16_t>(std::clamp(request.resource_type, 0, 65535));
   event.header.scheme_class = static_cast<std::uint8_t>(ClassifyNativeScheme(request.url.scheme()));
   event.header.loader_kind = static_cast<std::uint8_t>(loader_kind);
+  event.header.parent_event_id = owner.asking_start;
   if (request.originated_from_service_worker) {
     event.header.flags |= static_cast<std::uint16_t>(NativeProbeFlag::kFromServiceWorker);
   }
   SetPayload(event, request.method, " ", request.url.host());
   // A renderer-issued record is linked through its renderer record instead.
   const NativeTabResolution clients =
-      loader_kind == NativeLoaderKind::kServiceWorkerScript && owner.service_worker_version >= 0 &&
-              !owner.extension
+      (loader_kind == NativeLoaderKind::kServiceWorkerScript ||
+       loader_kind == NativeLoaderKind::kCorsPreflight) &&
+              owner.service_worker_version >= 0 && !owner.extension
           ? NativeTabResolver::Get().ResolveVersion(owner.service_worker_version,
                                                     event.header.session_id)
           : NativeTabResolution{};
@@ -975,25 +979,35 @@ NativeProbeHeader NativeNetworkCaptureSink::RecordRequestStarted(
     EmitRequestTarget(emitter, event.header, request.url);
   }
   EmitRequestBody(emitter, event.header, request, capture_content, owner);
-  if (!capture_content) {
-    return event.header;
+  const bool tracked =
+      capture_content && TrackRequestHeaders(emitter, event.header, request, owner);
+  const bool shared_worker = loader_kind == NativeLoaderKind::kWorkerSubresource && frame_id == 0;
+  if (shared_worker || (!tracked && !request.devtools_request_id)) {
+    StartUnreportedCors(request_id, request);
   }
+  return event.header;
+}
+
+bool NativeNetworkCaptureSink::TrackRequestHeaders(const NativeProbeEmitter emitter,
+                                                   const NativeProbeHeader& start,
+                                                   const network::ResourceRequest& request,
+                                                   const NativeBrowserRequestOwner& owner) {
   // Provisional: the headers the page and browser set, before the network
   // stack adds Cookie, Host and the rest.
-  std::string url = ArtifactUrlOf(request.url, TargetOf(request.url));
+  std::string url = NativeArtifactUrl(request.url);
   NativeHeaderBlockSummary summary;
   summary.referrer_policy = ReferrerPolicyCode(request.referrer_policy);
   base::AutoLock lock(header_lock_);
   const bool tracked_request =
       tracked_headers_.size() - ended_headers_.size() < kNativeHeaderTrackedRequests ||
-      tracked_headers_.contains(request_id);
+      tracked_headers_.contains(start.request_id);
   // No DevTools ID is assigned past the limit, so the network service sends no
   // block for this request; it is counted as a block that has no home.
   if (!tracked_request &&
       unattributed_header_blocks_ != std::numeric_limits<std::uint32_t>::max()) {
     ++unattributed_header_blocks_;
   }
-  EmitHeaderBlock(emitter, NativeProbeType::kRequestHeaders, event.header, summary, url,
+  EmitHeaderBlock(emitter, NativeProbeType::kRequestHeaders, start, summary, url,
                   [&request](const auto& visit) {
                     for (const auto& header : request.headers.GetHeaderVector()) {
                       visit(header.key, header.value);
@@ -1003,19 +1017,20 @@ NativeProbeHeader NativeNetworkCaptureSink::RecordRequestStarted(
                     }
                   });
   if (tracked_request) {
-    TrackedHeaders& tracked = tracked_headers_[request_id];
+    TrackedHeaders& tracked = tracked_headers_[start.request_id];
     if (tracked.ended) {
-      std::erase(ended_headers_, request_id);
+      std::erase(ended_headers_, start.request_id);
     }
     tracked = TrackedHeaders();
-    tracked.open = HeaderHop{event.header, 0, std::move(url)};
+    tracked.open = HeaderHop{start, 0, std::move(url), request.method == "HEAD"};
+    tracked.start_sequence = start.sequence_number;
+    tracked.owner = owner;
   }
-  return event.header;
+  return tracked_request;
 }
 
 std::string NativeNetworkCaptureSink::ArtifactUrl(const GURL& url, const bool whole) {
-  const NativeRequestTarget target = TargetOf(url);
-  return whole ? ArtifactUrlOf(url, target) : OriginOf(url, target);
+  return whole ? NativeArtifactUrl(url) : OriginOf(url, TargetOf(url));
 }
 
 bool NativeNetworkCaptureSink::NoteNavigationInitiator(
@@ -1205,6 +1220,7 @@ void NativeNetworkCaptureSink::RecordRequestRedirected(
   event.header.encoded_data_length = response_head.encoded_data_length;
   SetPayload(event, redirect_info.new_method, " ", redirect_info.new_url.host());
   emitter(event);
+  RedirectUnreportedCors(request_id, redirect_info);
   if (!capture_content_.load(std::memory_order_relaxed)) {
     return;
   }
@@ -1224,8 +1240,9 @@ void NativeNetworkCaptureSink::RecordRequestRedirected(
   }
   if (entry) {
     EndHeaderHop(*entry, response_head.emitted_extra_info);
-    entry->open = HeaderHop{event.header, entry->open.hop + 1,
-                            ArtifactUrlOf(redirect_info.new_url, TargetOf(redirect_info.new_url))};
+    entry->open =
+        HeaderHop{event.header, entry->open.hop + 1, NativeArtifactUrl(redirect_info.new_url),
+                  redirect_info.new_method == "HEAD"};
     entry->open_received = false;
   }
 }
@@ -1241,7 +1258,8 @@ std::uint64_t NativeNetworkCaptureSink::RecordResponseStarted(
     const network::mojom::URLResponseHead& response_head,
     const bool synthetic,
     const net::HttpResponseHeaders* const network_headers,
-    const bool has_body) noexcept {
+    const bool has_body,
+    const std::string_view answer_url) noexcept {
   const NativeProbeEmitter emitter = emitter_.load(std::memory_order_acquire);
   if (!emitter) [[likely]] {
     return 0;
@@ -1279,8 +1297,9 @@ std::uint64_t NativeNetworkCaptureSink::RecordResponseStarted(
     return sequence_number;
   }
   auto& bodies = NativeResponseBodyCapture::Get();
-  if (!has_body) {
-    // A WebSocket handshake: what follows it is the connection's messages.
+  if (!has_body || IsNativePreflightRequest(request_id)) {
+    // What follows a WebSocket handshake is the connection's messages, and the
+    // network service reads a preflight's headers and drops its body.
   } else if (bodies.IsEnabled() && NativeArtifactCaptureSink::Get().IsEnabled()) {
     bodies.NoteResponseStarted(event.header);
   } else {
@@ -1299,10 +1318,18 @@ std::uint64_t NativeNetworkCaptureSink::RecordResponseStarted(
     summary.hop = entry ? entry->open.hop : 0;
     SetRemoteEndpoint(summary, response_head);
     EmitHeaderBlock(emitter, NativeProbeType::kResponseHeaders, event.header, summary,
-                    entry ? std::string_view(entry->open.url) : std::string_view(),
+                    entry ? std::string_view(entry->open.url) : answer_url,
                     ResponseLines(*headers));
   }
   if (entry) {
+    std::size_t line = 0;
+    std::string name;
+    std::string value;
+    entry->stripped_head = headers && !response_head.was_fetched_via_service_worker &&
+                           entry->open.url.starts_with("http") &&
+                           !headers->EnumerateHeaderLines(&line, &name, &value);
+    const int status = headers ? headers->response_code() : 0;
+    entry->no_body = entry->open.head || status == 204 || status == 205;
     EndHeaderHop(*entry, response_head.emitted_extra_info);
   }
   return sequence_number;
@@ -1322,6 +1349,7 @@ void NativeNetworkCaptureSink::RecordRequestCompleted(
   if (!emitter) [[likely]] {
     return;
   }
+  unreported_cors_.erase(request_id);
   if (capture_content_.load(std::memory_order_relaxed)) {
     base::AutoLock lock(header_lock_);
     // The blocks of a request answered at once can come after its end, so it
@@ -1360,7 +1388,9 @@ void NativeNetworkCaptureSink::RecordRequestCompleted(
              disposition.empty() ? (status.error_code == 0 ? "completed" : "failed") : disposition);
   emitter(event);
   if (capture_content_.load(std::memory_order_relaxed)) {
+    NoteBlockedBody(request_id, frame_id, status);
     NativeResponseBodyCapture::Get().OnCompleted(request_id, frame_id, status.error_code);
+    ExpirePreflightsOf(request_id);
   }
 }
 
@@ -1396,10 +1426,12 @@ void NativeNetworkCaptureSink::RecordNetworkHeaders(
     }
   };
   if (!tracked) {
-    // An unknown DevTools-owned ID, such as a CORS preflight's, is not this
-    // sink's request.
+    // An unknown DevTools-owned ID is a preflight whose request notification is
+    // still on its own pipe, or not this sink's request.
     if (RequestIdOfHeaderId(devtools_request_id) != 0) {
       lost();
+    } else {
+      KeepUnclaimedBlock(kind, devtools_request_id, headers, cookies, response_code);
     }
     return;
   }
@@ -1418,6 +1450,7 @@ void NativeNetworkCaptureSink::RecordNetworkHeaders(
       return;
     }
     entry.raw_response_due = false;
+    NoteRawResponse(entry, headers);
     // The headers the network stack received, before the response head crosses
     // Mojo: URLResponseHead's copy has no Set-Cookie, Set-Cookie2 or
     // Clear-Site-Data at the pin (HttpResponseHeaders::SerializeForMojoIpc).

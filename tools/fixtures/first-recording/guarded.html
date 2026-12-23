@@ -1,0 +1,54 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>code that guards itself</title>
+<script src="answer.js"></script>
+<script>
+// What obfuscators put around a program, written by hand: a rotated table of
+// encoded names, a check of the code's own text, silenced console methods, a
+// `debugger` trap and looks at how the page is watched.
+var names = ["CMv0DxjUicHMDw5JDgLVBIGPia", "E30Uy29UC3rYDwn0B3iOiNjLDhvYBIb0AgLZiIKOicK", "yMLUza", "ChjVDg90ExbL", "x19WCM90B19F", "B2S", "Bg9N", "D2fYBG", "Aw5MBW", "zxjYB3i", "zxHJzxb0Aw9U", "DgfIBgu", "DhjHy2u", "y29UC3rYDwn0B3i", "C2vHCMnO", "Dg9tDhjPBMC", "kcGOlISPkYKRksSK", "yxbWBhK"];
+function read(at) {
+  read.cache = read.cache || {};
+  if (read.cache[at] === undefined) {
+    var table = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/=", text = "", plain = "";
+    for (var i = 0, bits, letter, n = 0; (letter = names[at].charAt(n++)); ~letter && (bits = i % 4 ? bits * 64 + letter : letter, i++ % 4) ? (text += String.fromCharCode(255 & bits >> (-2 * i & 6))) : 0) letter = table.indexOf(letter);
+    for (var k = 0; k < text.length; k++) plain += "%" + ("00" + text.charCodeAt(k).toString(16)).slice(-2);
+    read.cache[at] = decodeURIComponent(plain);
+  }
+  return read.cache[at];
+}
+(function (list, wanted) { while (true) { try { if (read(0).length * 100 + names.length === wanted) break; list.push(list.shift()); read.cache = {}; } catch (error) { list.push(list.shift()); read.cache = {}; } } })(names, 218);
+var fixed = seed, note = function (value) { fixed = step(fixed, value); };
+var once = (function () { var first = true; return function (context, work) { var run = first ? function () { if (work) { var result = work[read(12)](context, arguments); work = null; return result; } } : function () {}; first = false; return run; }; })();
+var self_check = once(this, function () { return self_check[read(10)]()[read(9)](read(11))[read(10)]()[read(8)](self_check)[read(9)](read(11)); });
+note(String(self_check()).length);
+var quiet = once(this, function () {
+  var world; try { world = Function(read(13) + read(14) + ");")(); } catch (error) { world = window; }
+  var own = (world.console = world.console || {}), methods = [read(1), read(2), read(3), read(4), read(5), read(6), read(7)];
+  for (var i = 0; i < methods.length; i++) {
+    var made = once[read(8)][read(16)][read(15)](once), old = own[methods[i]] || made;
+    made[read(17)] = once[read(15)](once); made[read(10)] = old[read(10)][read(15)](old); own[methods[i]] = made;
+  }
+  note(methods.join().length);
+});
+quiet(); console.log("nobody hears this"); note(console.log.toString().length); note(String(console.table).indexOf("native code") > 0 ? 1 : 2);
+var trap = function (count) {
+  function run(n) {
+    if (typeof n === "string") return function () {}.constructor("while (true) {}").apply("counter");
+    if (("" + n / n).length !== 1 || n % 20 === 0) (function () { return true; }).constructor("debu" + "gger").call("action"); else (function () { return false; }).constructor("debu" + "gger").apply("stateObject");
+    if (n < count) run(++n);
+  }
+  try { run(0); } catch (error) { note(3); }
+};
+trap(30); var guard = setInterval(function () { trap(2); }, 5);
+var seen = 0, bait = new Image(); Object.defineProperty(bait, "id", { get: function () { seen += 1; return "own"; } });
+var words = /./; words.toString = function () { seen += 1; return "own"; }; var fault = new Error("own"); Object.defineProperty(fault, "stack", { configurable: true, get: function () { seen += 1; return ""; } });
+var before = performance.now(); debugger; note(performance.now() - before < 100 ? 1 : 2); console.debug(bait, words, fault); console.dir(bait); console.groupCollapsed(words);
+note(seen); note(window.outerWidth - window.innerWidth < 600 ? 1 : 2);
+note(/native code/.test(Function.prototype.toString.call(Function.prototype.toString)) ? 1 : 2); note(Object.getOwnPropertyNames(navigator).length); note(navigator.webdriver ? 2 : 1);
+note((function () { return this === undefined ? 1 : 2; })() + (function () { "use strict"; return this === undefined ? 1 : 2; })() * 10);
+note((function recurse() { return recurse.caller === null ? 1 : 2; })()); note((function () { return arguments.callee.toString().length; })());
+note(["localhost", "127.0.0.1"].some(function (host) { return location.hostname[read(9)](host) === 0; }) ? 1 : 2);
+(function flat(order, at, sum) { while (true) { switch (order[at++]) { case "2": sum = (sum ^ 0x5bd1) >>> 0; continue; case "0": sum = Math.imul(sum, 31) >>> 0; continue; case "3": note(sum % 1000); continue; case "1": sum += order.length; continue; } break; } })("0|2|1|0|3".split("|"), 0, seed);
+setTimeout(function () { clearInterval(guard); note(names.length); answer(fixed, step(fixed, Math.floor(performance.now()))); }, 40);
+</script>

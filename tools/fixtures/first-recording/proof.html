@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>work that a script does to prove something</title>
+<script src="answer.js"></script>
+<script>
+(async () => {
+  let fixed = seed;
+  const note = (value) => { fixed = step(fixed, Number(value)); };
+  // SHA-256 in plain script, as it comes with such libraries.
+  const primes = [], K = new Uint32Array(64); for (let n = 2; primes.length < 64; n += 1) if (primes.every((one) => n % one)) primes.push(n); const start = primes.slice(0, 8).map((one) => (Math.sqrt(one) % 1) * 2 ** 32 | 0); primes.forEach((one, at) => { K[at] = (Math.cbrt(one) % 1) * 2 ** 32; });
+  const turn = (value, by) => value >>> by | value << 32 - by, W = new Uint32Array(64);
+  const hash = (bytes) => { const all = new Uint8Array((bytes.length + 72) >> 6 << 6), view = new DataView(all.buffer), H = Int32Array.from(start); all.set(bytes); all[bytes.length] = 128; view.setUint32(all.length - 4, bytes.length * 8);
+    for (let block = 0; block < all.length; block += 64) { for (let i = 0; i < 64; i += 1) { if (i < 16) W[i] = view.getUint32(block + i * 4); else { const a = W[i - 15], b = W[i - 2]; W[i] = W[i - 16] + (turn(a, 7) ^ turn(a, 18) ^ a >>> 3) + W[i - 7] + (turn(b, 17) ^ turn(b, 19) ^ b >>> 10); } } let [a, b, c, d, e, f, g, h] = H; for (let i = 0; i < 64; i += 1) { const one = h + (turn(e, 6) ^ turn(e, 11) ^ turn(e, 25)) + (e & f ^ ~e & g) + K[i] + W[i] | 0, two = (turn(a, 2) ^ turn(a, 13) ^ turn(a, 22)) + (a & b ^ a & c ^ b & c) | 0; h = g; g = f; f = e; e = d + one | 0; d = c; c = b; b = a; a = one + two | 0; } [a, b, c, d, e, f, g, h].forEach((value, i) => { H[i] = H[i] + value | 0; }); }
+    return H; };
+  const text = new TextEncoder(), hex = (H) => Array.from(H, (one) => (one >>> 0).toString(16).padStart(8, "0")).join(""); note(hex(hash(text.encode("abc"))) === "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  // A number whose hash begins with enough zeros, and pauses so that the page can go on.
+  let tried = 0, found = -1, pauses = 0; while (found < 0) { for (let i = 0; i < 400 && found < 0; i += 1, tried += 1) if (hash(text.encode(seed + ":" + tried))[0] >>> 21 === 0) found = tried; pauses += 1; await new Promise((go) => { const { port1, port2 } = new MessageChannel(); port1.onmessage = () => { port1.close(); go(); }; port2.postMessage(0); }); } note(found); note(pauses); const real = new Uint32Array(await crypto.subtle.digest("SHA-256", text.encode(seed + ":" + found))); note(new DataView(real.buffer).getUint32(0) >>> 21);
+  // Large numbers: a key exchange, and a test for primes.
+  const power = (base, by, over) => { let all = 1n; for (base %= over; by; by >>= 1n) { if (by & 1n) all = all * base % over; base = base * base % over; } return all; }, P = 2n ** 521n - 1n, a = BigInt(seed) ** 20n, b = 0xfedcba9876543210n ** 5n; note(power(power(3n, a, P), b, P) === power(power(3n, b, P), a, P)); note(Number(power(3n, a, P) % 100003n)); note([2n, 3n, 5n, 7n].every((base) => power(base, P - 1n, P) === 1n)); note(BigInt.asUintN(64, -5n) >> 60n); note(BigInt.asIntN(8, 200n)); note((P * P).toString(36).length); note(new BigInt64Array([-1n, P])[1]);
+  // Numbers in many forms, a search with steps back, and text that a pattern walks through again and again.
+  const field = Float64Array.from({ length: 4096 }, (_, at) => Math.sin(at * seed) * 1e3), sorted = [...field].sort((x, y) => x - y); note(sorted.findIndex((one) => one > 0)); note(Math.round(sorted.reduce((all, one, at) => all + one * (at & 1 ? 1 : -1), 0) * 1000)); let mixed = 0; for (let i = 0; i < 30000; i += 1) { mixed = Math.imul(mixed ^ i, 16777619); if (mixed % 7 === 0) mixed ^= mixed >>> 13; else if (i % 1000 === 999) mixed = mixed * 0.5; } note(mixed >>> 8);
+  const queens = (row, columns, left, right, size) => { if (row === size) return 1; let ways = 0; for (let free = ~(columns | left | right) & (1 << size) - 1; free; free &= free - 1) { const bit = free & -free; ways += queens(row + 1, columns | bit, (left | bit) << 1, (right | bit) >> 1, size); } return ways; }; note(queens(0, 0, 0, 0, 7)); const words = "aab ".repeat(400) + "c"; note(words.replace(/(a+)+b\s(?=a|c)/g, (all, one, at) => at % 3 ? one : "").length); note(/^(?:a|ab|b|\s)+$/.test(words.slice(0, 48) + "c")); note([...words.matchAll(/(?<first>a)(?<second>b)?/g)].filter((one) => one.groups.second).length);
+  answer(fixed, step(fixed, Math.floor(performance.now())));
+})();
+</script>

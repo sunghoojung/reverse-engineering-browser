@@ -561,6 +561,35 @@ fn a_browser_closed_by_hand_leaves_a_connection_that_can_start_again() {
     );
 }
 
+/// A start ends the session before it, so one that fails leaves the connection on
+/// what that session stored. Calls that come together open it once.
+#[cfg(unix)]
+#[test]
+fn a_start_that_fails_leaves_the_ended_session_to_read() {
+    let fixture = AgentFixture::new();
+    let mut mcp = fixture.mcp_with(&["--permission", "full"]);
+    let started = mcp.begin_tool("start_live_session", json!({}));
+    assert_eq!(mcp.answer(started)["result"]["isError"], false);
+    std::fs::write(fixture.home().join("browser-is-missing"), "").unwrap();
+    let failed = mcp.begin_tool("start_live_session", json!({}));
+    let failed = mcp.answer(failed);
+    assert_eq!(failed["result"]["isError"], true);
+    let text = tool_text(&failed);
+    for part in [
+        "no browser is here",
+        "4242, was ended before that",
+        "goes on reading that",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    let calls = [(); 4].map(|()| mcp.begin_tool("get_session_context", json!({})));
+    let read = calls.map(|call| mcp.answer(call)["result"]["structuredContent"].clone());
+    assert_eq!(read[0]["capture_mode"], "idle", "{}", read[0]);
+    for other in &read[1..] {
+        assert_eq!(other["instance_id"], read[0]["instance_id"]);
+    }
+}
+
 /// A session that ends under a connection which only looks at it still ends
 /// that connection, and one that has its own to go back to goes back.
 #[cfg(unix)]

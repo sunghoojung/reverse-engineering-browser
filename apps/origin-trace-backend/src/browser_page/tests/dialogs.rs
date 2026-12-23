@@ -112,6 +112,12 @@ fn the_question_before_leaving_uses_the_buttons_macos_names() {
     alert.modal = true;
     alert.named.clear();
     assert_eq!(read(&alert).unwrap().kind, DialogKind::Browser);
+    // Its window is only ever titled "alert", so what it asks is in the text.
+    assert_eq!(
+        read(&alert).unwrap().document(true)["message"],
+        "Reload site? Changes you made may not be saved."
+    );
+    assert!(read(&alert).unwrap().document(false)["message"].is_null());
 }
 
 #[test]
@@ -132,6 +138,10 @@ fn dialogs_of_the_browser_itself_are_named_and_never_taken_for_the_pages() {
     );
     permission.children[0].subrole = Some("AXApplicationAlertDialog");
     assert_eq!(browser(&permission), title);
+    assert_eq!(
+        read(&permission).unwrap().document(true)["message"],
+        "Know your location"
+    );
     // A sign-in has a password field.
     let mut secret = node("AXTextField", "Password", AREA);
     secret.subrole = Some("AXSecureTextField");

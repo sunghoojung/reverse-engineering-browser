@@ -1,6 +1,6 @@
 //! One page of complete, newline-terminated records read forward or
 //! backward from a record-boundary cursor within a byte budget.
-use super::Cursor;
+use super::{Cursor, store_changed};
 use crate::{
     error::{Error, Result},
     evidence,
@@ -8,7 +8,7 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     fs::File,
-    io::{Read, Seek, SeekFrom},
+    io::{ErrorKind, Read, Seek, SeekFrom},
     path::Path,
 };
 
@@ -98,8 +98,14 @@ pub fn read_page(
     let page = match cursor {
         Cursor::After(from) => {
             require_boundary(&mut file, length, from)?;
-            let (end, exhausted) =
-                forward(&mut file, length, from, budget, max_record, &mut select)?;
+            let (end, exhausted) = forward(
+                &mut file,
+                length,
+                from,
+                budget,
+                max_record,
+                &mut |_, line| select(line),
+            )?;
             Page {
                 records: Vec::new(),
                 scan_start: from,
@@ -145,19 +151,34 @@ fn cursor_error() -> Error {
 }
 
 fn require_boundary(file: &mut File, length: u64, offset: u64) -> Result<()> {
+    if is_boundary(file, length, offset)? {
+        Ok(())
+    } else {
+        Err(cursor_error())
+    }
+}
+
+/// Reads the next bytes of a file that had them when its length was read. A
+/// store only grows until it is cleared, so one that ends before is another.
+fn fill(file: &mut File, buffer: &mut [u8]) -> Result<()> {
+    file.read_exact(buffer).map_err(|error| match error.kind() {
+        ErrorKind::UnexpectedEof => store_changed(),
+        _ => error.into(),
+    })
+}
+
+/// Whether a record can start at `offset`.
+pub(super) fn is_boundary(file: &mut File, length: u64, offset: u64) -> Result<bool> {
     if offset > length {
-        return Err(cursor_error());
+        return Ok(false);
     }
     if offset == 0 {
-        return Ok(());
+        return Ok(true);
     }
     file.seek(SeekFrom::Start(offset - 1))?;
     let mut byte = [0];
-    file.read_exact(&mut byte)?;
-    if byte[0] != b'\n' {
-        return Err(cursor_error());
-    }
-    Ok(())
+    fill(file, &mut byte)?;
+    Ok(byte[0] == b'\n')
 }
 
 /// The position after the last newline. A trailing record without one is
@@ -171,7 +192,7 @@ pub(super) fn last_boundary(file: &mut File, length: u64) -> Result<u64> {
         let size = end.min(CHUNK as u64) as usize;
         let start = end - size as u64;
         file.seek(SeekFrom::Start(start))?;
-        file.read_exact(&mut chunk[..size])?;
+        fill(file, &mut chunk[..size])?;
         if let Some(index) = chunk[..size].iter().rposition(|byte| *byte == b'\n') {
             return Ok(start + index as u64 + 1);
         }
@@ -193,17 +214,18 @@ fn visit_line(
     Ok(line.iter().all(u8::is_ascii_whitespace) || visit(line)?)
 }
 
-/// Visits complete records in `[from, from + budget)` in file order. Returns
-/// the end of the last record read and whether the budget stopped it. A line
-/// longer than `max_record` is read to its end whatever the budget: a page
-/// that stopped inside it could not say where the next one starts.
-fn forward(
+/// Visits complete records in `[from, from + budget)` in file order, each with
+/// where it starts. Returns the end of the last record read and whether the
+/// budget stopped it. A line longer than `max_record` is read to its end
+/// whatever the budget: a page that stopped inside it could not say where the
+/// next one starts.
+pub(super) fn forward(
     file: &mut File,
     length: u64,
     from: u64,
     budget: u64,
     max_record: usize,
-    visit: &mut impl FnMut(&[u8]) -> Result<bool>,
+    visit: &mut impl FnMut(u64, &[u8]) -> Result<bool>,
 ) -> Result<(u64, bool)> {
     let budget_end = length.min(from.saturating_add(budget));
     // `buffer` holds the bytes before `read` that belong to no visited line.
@@ -217,9 +239,15 @@ fn forward(
         let mut consumed = 0;
         while let Some(newline) = buffer[consumed..].iter().position(|byte| *byte == b'\n') {
             let end = consumed + newline;
+            // The end of a line too long is looked for past the budget, and the
+            // lines read with it are for a later read.
+            if long_line.is_none() && position + (newline as u64) >= budget_end {
+                return Ok((position, true));
+            }
+            let mut here = |line: &[u8]| visit(position, line);
             let more = match long_line.take() {
-                Some(prefix) => visit_line(&prefix, max_record, visit)?,
-                None => visit_line(&buffer[consumed..end], max_record, visit)?,
+                Some(prefix) => visit_line(&prefix, max_record, &mut here)?,
+                None => visit_line(&buffer[consumed..end], max_record, &mut here)?,
             };
             consumed = end + 1;
             position = read - (buffer.len() - consumed) as u64;
@@ -246,7 +274,7 @@ fn forward(
         let size = (limit - read).min(CHUNK as u64) as usize;
         let start = buffer.len();
         buffer.resize(start + size, 0);
-        file.read_exact(&mut buffer[start..])?;
+        fill(file, &mut buffer[start..])?;
         read += size as u64;
     }
 }
@@ -284,7 +312,7 @@ fn backward(
                 position = last_boundary(file, position)?;
                 buffer.resize(max_record + 1, 0);
                 file.seek(SeekFrom::Start(position))?;
-                file.read_exact(&mut buffer)?;
+                fill(file, &mut buffer)?;
                 position
             }
             None => {
@@ -292,7 +320,7 @@ fn backward(
                 position -= size as u64;
                 let mut chunk = vec![0; size];
                 file.seek(SeekFrom::Start(position))?;
-                file.read_exact(&mut chunk)?;
+                fill(file, &mut chunk)?;
                 chunk.extend_from_slice(&buffer);
                 buffer = chunk;
                 continue;

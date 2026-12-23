@@ -1,7 +1,16 @@
 //! The command line. Clap prints these doc comments as each subcommand's and
 //! argument's help.
-use clap::{Parser, Subcommand};
+use clap::{
+    Parser, Subcommand,
+    builder::{OsStringValueParser, TypedValueParser},
+};
+use origin_trace_backend::home_path::home_path;
 use std::path::PathBuf;
+
+/// A path that may start with `~/`, as the tools show the paths of a session.
+fn path() -> impl TypedValueParser<Value = PathBuf> {
+    OsStringValueParser::new().map(home_path)
+}
 
 #[derive(Parser)]
 #[command(about = "Call the versioned Origin Trace loopback API by operation ID")]
@@ -32,14 +41,14 @@ pub(super) enum Action {
             conflicts_with = "endpoint_file"
         )]
         base_url: Option<String>,
-        #[arg(long)]
+        #[arg(long, value_parser = path())]
         endpoint_file: Option<PathBuf>,
         #[arg(long = "param")]
         params: Vec<String>,
-        #[arg(long)]
-        body_file: Option<String>,
-        #[arg(long)]
-        output: Option<String>,
+        #[arg(long, value_parser = path())]
+        body_file: Option<PathBuf>,
+        #[arg(long, value_parser = path())]
+        output: Option<PathBuf>,
         #[arg(long)]
         show_headers: bool,
         /// Print a bounded JSON envelope to stderr for non-2xx HTTP responses.
@@ -67,12 +76,13 @@ pub(super) enum Action {
             conflicts_with_all = ["endpoint_file", "session_dir"]
         )]
         base_url: Option<String>,
-        #[arg(long, conflicts_with_all = ["base_url", "session_dir"])]
+        #[arg(long, value_parser = path(), conflicts_with_all = ["base_url", "session_dir"])]
         endpoint_file: Option<PathBuf>,
         /// Directory of one selected live session. Reads `research-ui.endpoint`
         /// there and does not search for a newer session.
         #[arg(
             long,
+            value_parser = path(),
             value_name = "DIR",
             conflicts_with_all = ["base_url", "endpoint_file"]
         )]
@@ -175,10 +185,10 @@ pub(super) enum SessionCommand {
         #[arg(long)]
         wasm_every_record: bool,
         /// Absolute path of a native Wasm guest adapter recipe. Needs --wasm-dispatch.
-        #[arg(long, value_name = "FILE")]
+        #[arg(long, value_parser = path(), value_name = "FILE")]
         guest_adapter: Option<PathBuf>,
         /// Absolute path of a JavaScript dispatch-site file.
-        #[arg(long, value_name = "FILE")]
+        #[arg(long, value_parser = path(), value_name = "FILE")]
         js_dispatch_sites: Option<PathBuf>,
         /// Ignore page debugger statements. Default: on.
         #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
@@ -266,6 +276,7 @@ pub(super) enum SessionCommand {
         /// Absolute path of a JavaScript invocation site file to arm.
         #[arg(
             long,
+            value_parser = path(),
             value_name = "FILE",
             conflicts_with = "js_invocation_saved_sites"
         )]
@@ -289,11 +300,11 @@ pub(super) enum SessionCommand {
         #[arg(long)]
         publish_canonical_endpoint: bool,
         /// Absolute path of the Brave executable.
-        #[arg(long, value_name = "FILE")]
+        #[arg(long, value_parser = path(), value_name = "FILE")]
         brave_binary: Option<PathBuf>,
         /// Directory for session directories (default: REB_LIVE_SESSION_ROOT,
         /// then the build's own root).
-        #[arg(long, value_name = "DIR")]
+        #[arg(long, value_parser = path(), value_name = "DIR")]
         sessions_root: Option<PathBuf>,
         /// Seconds to wait for capture to be ready, 10..600 (default 180).
         #[arg(long)]

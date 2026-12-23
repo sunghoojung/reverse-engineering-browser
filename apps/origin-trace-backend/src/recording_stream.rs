@@ -22,6 +22,7 @@ pub mod cursor;
 pub mod dispatch;
 pub mod dispatch_tree;
 pub mod error;
+pub mod follow;
 pub mod index;
 pub mod inputs;
 pub mod js_code;

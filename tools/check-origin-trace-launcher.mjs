@@ -252,7 +252,7 @@ await checkPackagedRecording({ app, browser, environment });
 console.log(JSON.stringify({ temporary }));
 
 async function checkLiveSessionCleanup() {
-  // Exercise the exact coordinator teardown and analyzer loop without sockets,
+  // Exercise the exact coordinator teardown and analyzer start without sockets,
   // a browser, or a native bundle. Packaged acceptance above remains separate.
   // The entry with its parts inlined, as bash runs them.
   const source = await readLiveSessionLauncher();
@@ -308,6 +308,7 @@ setInterval(() => {}, 1000);
   // before any scenario is timed. The launcher always passes some.
   await writeFile(worker, `#!/bin/sh
 [ "$#" -gt 0 ] || exit 0
+printf '%s\\n' "$*" >> "$REB_CLEANUP_TEST_ROOT/analyzer.starts"
 exec ${quote(process.execPath)} ${quote(helper)} analyzer
 `, {mode: 0o700});
   // Stands in for the recorder and the verifier of a complete recording. The
@@ -338,7 +339,7 @@ printf 'Recording %s\\n  manifest: closed, session 1, 2 streams, 10 words\\n  2 
     {name: "browser-flushed-at-quit", stubborn: [], signal: "browser", code: 0,
       log: "REB_TRANSPORT_FLUSH session=7 sent=5000 spill_dropped=0 after_close=0\n",
       note: " The browser delivered its queue to the broker at quit: session=7 sent=5000 spill_dropped=0 after_close=0."},
-    {name: "shared-grace-and-analyzer-worker", stubborn: ["broker", "ui", "analyzer"], signal: "browser", code: 0},
+    {name: "shared-grace", stubborn: ["broker", "ui", "analyzer"], signal: "browser", code: 0},
     // The browser quits slowly after SIGTERM. The broker and the receiver must
     // not hear of the stop until it has gone: they read its last records and
     // final counts while it shuts down.
@@ -416,7 +417,6 @@ ${analyzer}
 ${launch("ui")} & ui_pid=$!
 ${scenario.recording ? `${launch("recorder")} & recorder_pid=$!; recording_started=1` : ""}
 ${launch("browser")} & brave_pid=$!
-printf '%s\\n' "\${analyzer_pid}" > ${quote(join(directory, "analyzer-shell.pid"))}
 touch "\${session_handshake}"
 ${monitor}`);
     const child = spawn("bash", [script], {
@@ -441,7 +441,7 @@ ${monitor}`);
       while (true) {
         try {
           await access(handshake);
-          for (const role of ["broker", "receiver", "ui", "browser", "analyzer", "analyzer-shell", ...(scenario.recording ? ["recorder"] : [])]) {
+          for (const role of ["broker", "receiver", "ui", "browser", "analyzer", ...(scenario.recording ? ["recorder"] : [])]) {
             const pid = Number((await readFile(join(directory, `${role}.pid`), "utf8")).trim());
             assert(Number.isSafeInteger(pid) && pid > 0);
             pids[role] = pid;
@@ -452,6 +452,10 @@ ${monitor}`);
           await pause(20);
         }
       }
+      // One analyzer follows the artifacts for the whole session. The launcher
+      // starts none for a manifest that has grown.
+      assert.deepEqual((await readFile(join(directory, "analyzer.starts"), "utf8")).trim().split("\n"),
+        [`--artifacts ${directory} --events ${join(directory, "events")} --follow ${child.pid}`]);
       if (scenario.crash) {
         // The recorder crashes, and the launcher's poll starts another: its pid
         // file names a different process.

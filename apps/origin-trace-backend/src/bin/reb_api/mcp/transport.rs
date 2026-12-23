@@ -62,6 +62,27 @@ pub(super) fn read_frame(reader: &mut impl BufRead, limit: usize) -> std::io::Re
     }
 }
 
+/// Reads messages on a thread of its own, so one that stops a call is seen
+/// while that call runs. One message waits here at most: a client that sends
+/// faster than calls may start is held up by its pipe.
+pub(super) fn read_frames(limit: usize) -> tokio::sync::mpsc::Receiver<std::io::Result<Frame>> {
+    let (sender, frames) = tokio::sync::mpsc::channel(1);
+    std::thread::spawn(move || {
+        let mut reader = std::io::BufReader::new(std::io::stdin().lock());
+        loop {
+            let frame = read_frame(&mut reader, limit);
+            let last = !matches!(
+                frame,
+                Ok(Frame::Empty | Frame::Rejected(_) | Frame::Message(_))
+            );
+            if sender.blocking_send(frame).is_err() || last {
+                return;
+            }
+        }
+    });
+    frames
+}
+
 pub(super) fn decode_request(bytes: &[u8]) -> Result<Value, &'static str> {
     let text = std::str::from_utf8(bytes).map_err(|_| "Parse error")?;
     let value: Value = serde_json::from_str(text).map_err(|_| "Parse error")?;
@@ -88,12 +109,11 @@ pub(super) fn request_id(message: &Value) -> Result<Value, ()> {
 // resolves the current endpoint again.
 const RETIRED_EXIT: i32 = 3;
 
-pub(super) fn retire(message: &Value) -> Result<i32, Box<dyn std::error::Error>> {
-    write_message(message)?;
+pub(super) fn retired() -> i32 {
     eprintln!(
         "reb-api mcp: this connection was retired because its endpoint or backend instance changed, became unavailable, or its session ended. Restart the MCP server to connect to the current endpoint."
     );
-    Ok(RETIRED_EXIT)
+    RETIRED_EXIT
 }
 
 pub(super) fn write_message(message: &Value) -> std::io::Result<()> {

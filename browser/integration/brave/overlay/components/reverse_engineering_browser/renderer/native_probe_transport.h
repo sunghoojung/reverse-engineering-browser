@@ -99,6 +99,10 @@ class NativeProbeTransport final : public mojom::NativeProbeClient {
                              std::uint64_t config_generation) noexcept;
   static bool EmitNativeGuest(const NativeGuestCapture& capture, std::uint64_t generation) noexcept;
   static bool EmitNativeGuestHost(const NativeProbeEvent& event, std::uint64_t generation) noexcept;
+  static void EmitServiceWorkerAnswer(std::uint64_t session_id,
+                                      std::uint32_t request_id,
+                                      std::uint64_t frame_id,
+                                      NativeServiceWorkerAnswer& answer) noexcept;
   static bool EmitRendererTarget(const NativeProbeEvent& child,
                                  std::string_view origin,
                                  std::string_view target,

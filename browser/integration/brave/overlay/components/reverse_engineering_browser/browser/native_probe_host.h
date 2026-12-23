@@ -85,6 +85,10 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
   void CaptureRendererTarget(const std::vector<std::uint8_t>& event_record,
                              const std::string& origin,
                              const std::string& target) override;
+  void CaptureServiceWorkerAnswer(std::uint64_t session_id,
+                                  std::uint32_t request_id,
+                                  std::uint64_t frame_id,
+                                  mojom::NativeServiceWorkerAnswerPtr answer) override;
   void RequestRecordingRings(std::uint32_t count) override;
   void CaptureGeneratedArtifact(std::uint16_t kind,
                                 std::uint16_t capture_origin,
@@ -282,6 +286,9 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
   void ReportUnsharedDecisions();
   [[nodiscard]] bool IsExcludedRequestRecord(const NativeProbeEvent& event) const;
   void EmitWorkerRequest(NativeProbeEvent& event);
+  // The renderer's end of a request its service worker answered completes the
+  // copy the browser holds of that answer, or will hold.
+  void NoteServiceWorkerEnd(const NativeProbeEvent& event);
   // Reports the browser verdict for module bytes sent with the guest dispatch
   // whose sequence number is module_token, if that configuration is current.
   void SendNativeStackArtifactRefused(std::uint64_t creator_event_id);

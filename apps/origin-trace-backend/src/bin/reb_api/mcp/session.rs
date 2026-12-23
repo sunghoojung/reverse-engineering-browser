@@ -5,6 +5,9 @@ use super::arguments::{accepted, refusal};
 use super::compact;
 use super::results::tool_message;
 use super::schema::client_schema;
+use origin_trace_backend::home_path::shown;
+#[cfg(unix)]
+pub(super) use origin_trace_backend::session_launch::StartOptions;
 use serde_json::{Value, json};
 
 pub(super) const START_TOOL: &str = "start_live_session";
@@ -25,7 +28,7 @@ pub(super) fn session_operations(spec: &Value) -> Vec<String> {
 }
 
 /// The start tool's input, the same `LiveSessionStart` options as the CLI.
-fn start_schema(spec: &Value) -> Result<Value, String> {
+pub(super) fn start_schema(spec: &Value) -> Result<Value, String> {
     client_schema(spec, &spec["x-reb-mcp"]["session_start"]["input"])
 }
 
@@ -52,48 +55,46 @@ pub(super) fn session_start_tool(spec: &Value) -> Result<Value, String> {
     }))
 }
 
-/// Starts a session for `start_live_session` and returns the tool result with
-/// the session it started, so the caller can bind this connection to it.
+/// The options of a `start_live_session` call, or why it cannot start one.
 #[cfg(unix)]
-pub(super) async fn start_session(
-    spec: &Value,
-    params: &Value,
-) -> (Value, Option<origin_trace_backend::session_launch::Started>) {
-    use origin_trace_backend::session_launch::{StartOptions, launch};
+pub(super) fn start_options(spec: &Value, params: &Value) -> Result<StartOptions, String> {
     let arguments = params
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
     if !arguments.is_object() {
-        return (
-            tool_message("Tool arguments must be a JSON object", true),
-            None,
-        );
+        return Err("Tool arguments must be a JSON object".into());
     }
-    let schema = match start_schema(spec) {
-        Ok(schema) => schema,
-        Err(error) => return (tool_message(error, true), None),
-    };
+    let schema = start_schema(spec)?;
     let mut arguments = accepted(&schema, &arguments);
-    match refusal(&schema, &arguments) {
-        Ok(None) => {}
-        Ok(Some(error)) => {
-            let error = format!("{error} No session was started");
-            return (tool_message(error, true), None);
-        }
-        Err(error) => return (tool_message(error, true), None),
+    if let Some(error) = refusal(&schema, &arguments)? {
+        return Err(format!("{error} No session was started"));
     }
     // The researcher allowed this tool with --permission full or
     // --allow-session-start, and that one choice confirms the app's content
     // defaults and any sensitive option named here (x-reb-mcp.permission).
     arguments["confirm_sensitive_capture"] = json!(true);
     let options = StartOptions::from_json(&arguments);
-    match launch(&options).await {
+    options.check().map_err(|error| shown(&error))?;
+    Ok(options)
+}
+
+/// Starts a session for `start_live_session` and returns the tool result with
+/// the session it started, so the caller can bind this connection to it.
+#[cfg(unix)]
+pub(super) async fn start_session(
+    options: &StartOptions,
+) -> (Value, Option<origin_trace_backend::session_launch::Started>) {
+    match origin_trace_backend::session_launch::launch(options).await {
         Ok(started) => {
-            // Of the local paths an agent gets only the evidence folder, which
-            // the offline tools read, without the user's name in it.
-            let mut document = started.document(&options, false);
-            document["session_dir"] = json!(shown(&started.session_dir.display().to_string()));
+            // Of the local paths an agent gets the evidence folder, which the
+            // offline tools read, and the stores its names and comments go to,
+            // without the user's name in them.
+            let mut document = started.document(options, false);
+            document["session_dir"] = json!(started.session_dir.display().to_string());
+            for shared in ["session_dir", "stores"] {
+                show_paths(&mut document[shared]);
+            }
             let mut result = tool_message(
                 serde_json::to_string_pretty(&document).unwrap_or_default(),
                 false,
@@ -106,11 +107,14 @@ pub(super) async fn start_session(
     }
 }
 
-/// A local path as an agent is shown it: the home folder names the user.
-fn shown(text: &str) -> String {
-    match std::env::var("HOME") {
-        Ok(home) if home.len() > 1 => text.replace(&home, "~"),
-        _ => text.to_owned(),
+/// Every text of `value` as an agent is shown it.
+#[cfg(unix)]
+fn show_paths(value: &mut Value) {
+    match value {
+        Value::String(text) => *text = shown(text),
+        Value::Array(items) => items.iter_mut().for_each(show_paths),
+        Value::Object(fields) => fields.values_mut().for_each(show_paths),
+        _ => {}
     }
 }
 
@@ -131,6 +135,8 @@ pub(super) enum Over {
     Ended,
     /// Its backend is gone and nothing here asked for that.
     Stopped,
+    /// This connection ended it to start another.
+    Replaced,
 }
 
 /// Where the connection is when the session it started is over.
@@ -145,23 +151,24 @@ pub(super) enum After {
     Nowhere,
 }
 
-/// What a connection that reads an ended session reads it with.
-pub(super) enum Reading {
-    /// Nothing asked for it yet.
-    Closed,
-    #[cfg(unix)]
-    Open(
-        #[expect(dead_code, reason = "dropped, it ends the backend")]
-        origin_trace_backend::session_launch::Stored,
-    ),
-}
-
-/// Why an ended session cannot be read.
-#[cfg(unix)]
-pub(super) enum Refused {
-    /// It is still being stored and checked: the same call works later.
-    Ending(String),
-    Failed(String),
+impl After {
+    /// What the connection can do now, for the end of an answer.
+    fn next(self) -> &'static str {
+        match self {
+            Self::Reading { home: false } => {
+                "This connection goes on reading that: the read tools answer from it, and vm_state_action replays a recording. Nothing can be captured there any more. Call start_live_session for a new session."
+            }
+            Self::Reading { home: true } => {
+                "This connection goes on reading that, because it holds a recording: the read tools answer from it, and vm_state_action replays it. Nothing can be captured there any more. session_action end with confirm true, once more, goes back to the session the connection was opened with, and start_live_session starts a new one."
+            }
+            Self::Home => {
+                "This connection is back on the session it was opened with, so read get_session_context before you go on, or call start_live_session for a new session."
+            }
+            Self::Nowhere => {
+                "This connection has no session now: call start_live_session to start a new one."
+            }
+        }
+    }
 }
 
 impl Session {
@@ -186,30 +193,29 @@ impl Session {
         if home { After::Home } else { After::Nowhere }
     }
 
-    /// The backend over what it stored.
     #[cfg(unix)]
-    pub(super) async fn open(
-        &self,
-    ) -> Result<origin_trace_backend::session_launch::Stored, Refused> {
-        // Shorter than the shortest patience of the clients in use.
-        if !self
-            .started
-            .is_over(std::time::Duration::from_secs(20))
-            .await
-        {
-            return Err(Refused::Ending(format!(
-                "The live session {} is still ending: what it recorded is being stored and checked, which takes longer for a big recording. Send the same call again. No request was sent.",
-                self.id
-            )));
-        }
-        self.started.reopen().await.map_err(|error| {
-            Refused::Failed(format!(
-                "What the live session {} recorded is kept in {}, and cannot be read over this connection. {} No request was sent.",
-                self.id,
-                self.folder,
-                shown(&error)
-            ))
-        })
+    pub(super) fn started(&self) -> &origin_trace_backend::session_launch::Started {
+        &self.started
+    }
+
+    /// The answer of a read that came while it is still being stored.
+    #[cfg(unix)]
+    pub(super) fn ending(&self) -> String {
+        format!(
+            "The live session {} is still ending: what it recorded is being stored and checked, which takes longer for a big recording. Send the same call again. No request was sent.",
+            self.id
+        )
+    }
+
+    /// The answer when its files cannot be read over this connection.
+    #[cfg(unix)]
+    pub(super) fn unreadable(&self, error: &str) -> String {
+        format!(
+            "What the live session {} recorded is kept in {}, and cannot be read over this connection. {} No request was sent.",
+            self.id,
+            self.folder,
+            shown(error)
+        )
     }
 
     /// What ended it, from the launcher's log: it names a failure, and lists
@@ -240,20 +246,11 @@ impl Session {
         let cause = match over {
             Over::Ended => "session_action end stopped it".to_owned(),
             Over::Stopped => self.cause(),
+            Over::Replaced => "start_live_session ended it to start another".to_owned(),
         };
-        let next = match after {
-            After::Reading { home: false } => {
-                "This connection goes on reading that: the read tools answer from it, and vm_state_action replays a recording. Nothing can be captured there any more. Call start_live_session for a new session."
-            }
-            After::Reading { home: true } => {
-                "This connection goes on reading that, because it holds a recording: the read tools answer from it, and vm_state_action replays it. Nothing can be captured there any more. session_action end with confirm true, once more, goes back to the session the connection was opened with, and start_live_session starts a new one."
-            }
-            After::Home => {
-                "This connection is back on the session it was opened with, so read get_session_context before you go on, or call start_live_session for a new session."
-            }
-            After::Nowhere => {
-                "This connection has no session now: call start_live_session to start a new one."
-            }
+        let next = match over {
+            Over::Replaced => "The calls after that start are for the new session.",
+            Over::Ended | Over::Stopped => after.next(),
         };
         format!(
             "The live session this connection started (session_id {}) is over: {cause}. What it recorded is kept in {}. {next}",
@@ -266,6 +263,17 @@ impl Session {
         format!(
             "{tool} acts on a running session, and session {} is over: this connection only reads what it recorded. Call start_live_session for a new session. No request was sent.",
             self.id
+        )
+    }
+
+    /// Where a start that failed leaves the connection, after it ended this session
+    /// first.
+    pub(super) fn stays(&self, after: After) -> String {
+        format!(
+            "The session this connection had, {}, was ended before that and is kept in {}. {}",
+            self.id,
+            self.folder,
+            after.next()
         )
     }
 
@@ -332,11 +340,16 @@ pub(super) async fn end_started(base: &str, instance: Option<&str>, timeout: f64
 }
 
 #[cfg(not(unix))]
-pub(super) async fn start_session(_: &Value, _: &Value) -> (Value, Option<()>) {
-    (
-        tool_message("Live sessions start only on macOS and Linux", true),
-        None,
-    )
+pub(super) struct StartOptions;
+
+#[cfg(not(unix))]
+pub(super) fn start_options(_: &Value, _: &Value) -> Result<StartOptions, String> {
+    Err("Live sessions start only on macOS and Linux".into())
+}
+
+#[cfg(not(unix))]
+pub(super) async fn start_session(_: &StartOptions) -> (Value, Option<()>) {
+    unreachable!("start_options refuses every start")
 }
 
 /// Follows the tool's name: session_action, browser_action and the other

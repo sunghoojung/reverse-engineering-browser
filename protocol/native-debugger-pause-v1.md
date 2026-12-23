@@ -5,6 +5,9 @@ Status: this contract, the backend half, the interface and the browser half
 by maintainer decision before it had been compiled; the v0.6.0 Brave build
 (source `5d0a7972`) contains it, and the whole path was verified live on that
 build on 2026-12-13, as listed under [Live verification](#live-verification).
+The browser half needs V8 `0055`, which reads an object in pages and without
+running the page, bounds the text of a value and checks a condition before it is
+set.
 It runs only in a session that turns the experiment on (Gate below); in any
 other session `get_native_debugger` reports the pausing debugger
 `unsupported` and every pausing action is refused before anything is sent.
@@ -51,8 +54,9 @@ one until the page runs again.
 What is confined is narrower than "one document", and these are the exact
 limits:
 
-- A breakpoint is set in one script, by script id, so only code of the
-  selected document can hit one.
+- A breakpoint names one script by its id, or a URL. V8 sets one by URL in
+  every document of the group, but only a stop in the selected document is a
+  pause; one in another document is ended at once, like any foreign stop.
 - A stop that did not come from the selected document is not read: no frames,
   no values and no lease are produced for it, and a conforming browser ends
   it as described under Browser requirements. It still stopped the thread
@@ -100,20 +104,19 @@ exists can be reported `not_authorized`. Looking a target up has no side
 effect of its own, so running this guard first costs nothing and tells a
 client the more specific thing. Nothing is remapped and nothing is retried.
 
-A navigation in the authorized frame clears the authorization in the browser,
-not only in the backend: the renderer disposes its inspector session, drops
-every breakpoint it set, and resumes the page if it was paused. The next
-state read reports `document: null` and `last_clear: navigated`, answered by
-the browser from what the renderer told it rather than by asking a session
-that no longer exists.
+When the authorized document goes, its authorization goes with it, in the
+browser and not only in the backend, and [the page runs again
+first](#when-a-document-goes). The next state read reports `document: null`
+and why in `last_clear`, answered by the browser from what the renderer told
+it rather than by asking a session that no longer exists.
 
 `navigated` covers every way the authorized document itself goes away: a
-navigation, being stored into the back-forward cache, or the frame being
-detached. `peer_lost` is for one thing only, the browser process losing its
-connection to the renderer that held the session, and `idle` for the
-authorization ending on its own. A conforming browser reports them that way
-round; reporting `peer_lost` for a document that navigated would tell a
-client its connection broke when the page simply moved on.
+navigation, being stored into the back-forward cache, the frame being removed
+and the tab being closed. `peer_lost` is for one thing only, the renderer
+process ending while its document was still the one shown, which a crash does.
+`idle` is the authorization ending on its own. A client told `peer_lost` for a
+document that navigated would look for a broken connection when the page simply
+moved on.
 
 Being stored into the back-forward cache does not retire the Console document
 id: a restored document keeps the id it had, so `select_document` with it can
@@ -133,10 +136,54 @@ second selection of the same frame is discarded in the renderer before the
 new session binds. The reply is the new selection's own state, which a fresh
 session answers: nothing paused, no lease, `resumed` false. `last_clear`
 describes the authorization being read, so it is null for the document that
-replaced another; the replaced one is gone, and the records say it was
-replaced. A `release_document` reads `released`, a navigation `navigated`, an
-authorization no command touched for the idle bound `idle`, and a lost
-browser-side connection `peer_lost`.
+replaced another. `replaced_document` names the one it replaced for as long as
+the new selection lasts, so a second user of the session learns who took the
+debugger away; the event records say so too. A `release_document` reads
+`released`, a navigation `navigated`, an authorization no command touched for
+the idle bound `idle`, and a lost renderer `peer_lost`.
+
+## When a document goes
+
+**A stopped page is let go before its document goes, on every way out.** The
+renderer resumes the page and drops its breakpoints while the document still
+stands. Until 2026-12-23 it did not: a swap or a detach under a pause ended the
+inspector session in the middle of Blink's own teardown, and the renderer
+crashed. A reload, a link to another site and a closed tab all did it.
+
+Which process notices first depends on the way out. The renderer is told by
+Blink before a frame commits another document or is detached. The browser is
+told when the frame host stops being the shown one, and then drops the pipes,
+which the renderer's IO thread hears while its main thread stands still. Either
+is enough on its own, and both can come.
+
+| Way out | Who acts | `document` | `last_clear` |
+| --- | --- | --- | --- |
+| a commit in the same frame, a reload included | renderer | null | `navigated` |
+| a swap to another frame or process, a reload included, whichever process is first | either | null | `navigated` |
+| a swap whose message waits for the stopped page | browser | null | `navigated` |
+| a closed tab | renderer, else the end of its pipes | null | `navigated` |
+| a removed frame | renderer | null | `navigated` |
+| the parent of a selected child frame reloads | browser | null | `navigated` |
+| the back-forward cache | browser | null | `navigated` |
+| the renderer process ends | browser | null | `peer_lost` |
+| another document is selected | browser | the new one, `replaced_document` the old | null |
+| the same document is selected again | nobody | unchanged | unchanged |
+| `release_document` | renderer | null | `released` |
+
+What it means for the state the page is in when that happens:
+
+| State | The page | What is owed |
+| --- | --- | --- |
+| running | runs on | nothing |
+| paused | runs before the document goes | nothing |
+| paused with a command waiting | runs before the document goes | the command does not run and answers `stale_document`; one that was already sent and lost its pipe says that it may have run |
+| stepping | runs; the step lands nowhere | nothing |
+| stopped in another document | runs | nothing |
+| inside `evaluate_on_frame`, when the expression itself takes the document away | runs once the expression returns | the value, without an `object_id`, `resumed` true, and a `reason` that says the document went |
+
+Selecting the same document again is the one row that keeps a pause: the page
+stays stopped and its lease stands. `tools/check-native-debugger-pause.sh` runs
+every way out in every state against the real host, agent and session.
 
 ## Lease
 
@@ -175,6 +222,11 @@ socket that is a symlink, is group or world accessible, or has another owner,
 and the browser replaces only a socket this user already owns. One request
 and one reply per connection. Read and write deadlines are two seconds, and
 a command the browser could not answer inside them does not run afterwards.
+A `state` read never waits that long for a page: a renderer that has not
+answered within 500 ms, because it is in a long native call or shows a dialog, is
+answered for by the browser, with the state it was last told and `renderer:
+not_answering`. A long script is no such thing: commands interrupt it, so a page
+in a loop answers at once, takes a breakpoint and stops in the loop for `pause`.
 
 That deadline is derived from the moment the connection was accepted, less a
 margin for writing the reply, and it is carried to whatever runs the command.
@@ -238,11 +290,15 @@ can neither claim a deadline fired nor keep one from firing.
 | 6 | `unknown_breakpoint` | No breakpoint of this connection has that id. |
 | 7 | `unknown_object` | No object of the current pause has that id. |
 | 8 | `limit` | A breakpoint, frame or value bound was reached. |
-| 9 | `invalid_input` | A condition, expression or handle the engine refused. |
+| 9 | `invalid_input` | A position, condition or expression the engine refused. |
 | 10 | `evaluation_error` | The expression threw or ran out of time; its text is returned. |
 | 11 | `unsupported` | This browser does not serve the debugger. |
 | 12 | `busy` | A command arrived while this session was dispatching another. Nothing ran. The pinned V8 postpones interrupts inside its `DebugScope`, so this cannot happen during a paused evaluation; the guard stays because failing closed is cheaper than reasoning about every future caller, and no client should expect to see it. |
 | 13 | `expired` | The deadline carried into the renderer had already passed, so the command did not run. No client reads this: the socket thread stopped waiting first and reported the outcome unknown. |
+
+Every refusal carries `reason`, one short sentence of this program's that says
+why: which of two arguments is missing, that V8 found no statement at that
+position, or the syntax error in the condition.
 
 The reply body is JSON and always names the action it answers, including
 every refusal, so the backend reports the status it was told rather than an
@@ -269,39 +325,62 @@ and `wait_for_events` still return them at `read-only`.
 
 | Field | Meaning |
 | --- | --- |
-| `availability` | `available` only when a peer answered. |
-| `reason` | `browser_debugger_unsupported` (no socket), `peer_unavailable` (socket, no readable answer), else null. A browser without the experiment opens no socket, so there is no third answer. |
+| `availability` | `available` when the browser answered. `unknown` when it took the read and gave no readable answer in time. `unsupported` when nothing serves the debugger. |
+| `reason` | `browser_debugger_unsupported` (no socket configured), `peer_unavailable` (nothing listens on it), `peer_not_answering` (with `unknown`), else null. |
 | `policy` | `approved`: the SAFETY.md paragraph is in force. |
 | `detectable` | Always true. The page can tell. |
 | `active_indication` | The words the interface shows wherever the debugger is on, carried by every state read and every action result so an HTTP or MCP client holds the same notice. Null when no document is authorized. |
-| `quiet_mode` | True when the browser ignores the page's own `debugger;`, so those never pause. Null when unsupported. |
+| `quiet_mode` | True when the browser ignores the page's own `debugger;`, so those never pause. Null when it is not known. |
+| `renderer` | `answering`, or `not_answering` when the page's thread is in a long native call or shows a dialog and the rest is what the browser was last told. Null with no document. |
 | `document` | The authorized selection and whether it is the top frame or a same-process iframe, or null. |
+| `replaced_document` | The document this selection took the debugger from, or null. |
 | `last_clear` | Why the authorization being read ended: `navigated`, `released`, `replaced`, `peer_lost`, `idle`, or null. A fresh selection has none, so replacing a document leaves this null on the one that replaced it. |
 | `exceptions` | `none`, `uncaught` or `all`. |
-| `breakpoints` | At most 64, each with its id, kind, bound position and hit count. A hit is a stop, the only thing either side can observe, so a logpoint's stays zero. |
+| `breakpoints` | At most 64, each with its id, kind, script, bound position and hit count. A hit is a stop, the only thing either side can observe, so a logpoint's stays zero. |
 | `lease` | The current or last lease, with its state, or null. |
-| `paused` | True while the page is stopped. |
-| `pause` | The current pause: reason, lease, call frames and scopes, or null. |
+| `pause_pending` | True after `pause` until the selected document stops or the pause is taken back. |
+| `stopped_elsewhere` | True while the thread is stopped in another document of the same process and that stop is being ended. |
+| `paused` | True while the page is stopped. Null when `availability` is `unknown`: a state that was not read does not say that the page runs. |
+| `pause` | The current pause: reason, lease, call frames, async frames and scopes, or null. |
+
+The fields `renderer`, `replaced_document`, `pause_pending` and
+`stopped_elsewhere` are absent from the answer of a Brave built before
+2026-12-23.
+
+A pause has a `reason`: `breakpoint`, `exception`, `step`, `pause`,
+`debugger_statement`, or `other` for a stop V8 made for a cause of its own.
+`note` is null, or says in a sentence what could not be read or what V8 called
+an `other` stop. **A page is never held without the state saying so**: a stop
+whose message cannot be read at all is still a pause with a lease, `other`, a
+`note` and no frames, and `resume` works on it. `exception` is the thrown value
+of an `exception` pause, in the form `evaluate_on_frame` answers, with
+`uncaught`; its object can be opened with `get_properties`.
 
 A paused frame carries `index`, `function_name` (at most 128 bytes),
 `script_id`, `line`, `column`, an optional `this_object_id` and its scope
-chain of at most 8 scopes. A scope carries `type` (`global`, `local`, `with`,
-`closure`, `catch`, `block`, `script`, `eval`, `module`,
-`wasm_expression_stack`, or `other` for a type this contract has no word
-for), an optional `name` (at most 128 bytes), and `object_id`. A scope past
-the live-object bound is left out rather than given an id nothing could read.
-A frame names no URL: `script_id` resolves through the `script_identity`
-records the session already holds, the way a request stack does, so the same
-page string is not stored twice. Frames are numbered from the innermost: at
-most 1,024 synchronous frames and 32 async frames, indices 0 to 1,055, the
-same bound request stacks use
-([native network v3](native-network-v3.md)). `frames_truncated` says the
-stack was deeper. Scope contents are not in the state: they are read with
+chain of at most 64 scopes; `scopes_total` is there when a frame has more. A
+scope carries `type` (`global`, `local`, `with`, `closure`, `catch`, `block`,
+`script`, `eval`, `module`, `wasm_expression_stack`, or `other` for a type this
+contract has no word for), an optional `name` (at most 128 bytes), and
+`object_id`. A cut name has `function_name_truncated` or `name_truncated`. A
+frame names no URL: `script_id` resolves through the `script_identity` records
+the session already holds, the way a request stack does, so the same page
+string is not stored twice.
+
+Frames are numbered from the innermost, 0 to 1,023. `frames_recorded` counts
+what the pause holds and `frames_truncated` says that the stack was deeper than
+1,024. An index works in `evaluate_on_frame` whether or not the state shows its
+frame. Scope contents are not in the state: they are read with
 `get_properties`, so a state poll never pulls page values. A deep pause with
-long names can still outgrow the reply's 1 MiB bound; the state is then
-answered without its call frames and `frames_omitted` says so, rather than
-being dropped for being too large. `frames_recorded` still says how many
-there are.
+long names or many scopes can outgrow the reply's 1 MiB bound; the state then
+shows the innermost frames that fit and `frames_omitted` is true.
+
+What scheduled the running code comes in `async_stack`, nearest first: rows of
+`cause` (`Promise.then`, `await`, `setTimeout` or the like, V8's own word),
+`function_name`, `script_id`, `line` and `column`. `async_frames` counts them.
+V8 keeps up to 32 asynchronous steps from the moment a document is selected, so
+work scheduled before that has none. Async rows have no scopes and no index:
+that code has returned. `async_truncated` says that there was more.
 
 ## Actions
 
@@ -317,13 +396,14 @@ or by the browser.
 | --- | --- | --- |
 | `select_document` | `confirm_pause` | no |
 | `release_document` | | no |
-| `set_breakpoint` | `script_id`, `line`, `column`, optional `condition` or `log_message`, `confirm_pause` | no |
+| `set_breakpoint` | `script_id` or `url`, `line`, `column`, optional `condition` or `log_message`, `confirm_pause` | no |
 | `remove_breakpoint` | `breakpoint_id` | no |
 | `pause_on_exceptions` | `mode`, `confirm_pause` | no |
 | `pause` | `confirm_pause` | no |
 | `resume`, `step_over`, `step_into`, `step_out`, `release_lease` | `lease_id` | yes |
+| `resume` without `lease_id`, which takes back a waiting `pause` | | no |
 | `evaluate_on_frame` | `lease_id`, `call_frame_index`, `expression` | yes |
-| `get_properties` | `lease_id`, `object_id`, `offset` | yes |
+| `get_properties` | `lease_id`, `object_id`, `offset`, optional `limit` | yes |
 
 `confirm_pause` is on every action that can make a page stop, including a
 logpoint, which does not stop it: one confirmation covers arming the debugger
@@ -338,7 +418,41 @@ breakpoints exist for one document; the 65th is `limit`. A breakpoint is
 once V8 has bound it, and the bound `line` and `column` replace the requested
 ones when V8 moves them.
 
-A result object carries the action, the status, `active_indication`,
+`url` names a script by its whole URL, at most 2,048 bytes, and can name one
+that has not loaded: the breakpoint is then `resolved` false with `script_id` 0
+until V8 meets the script. It ends with the authorization like any other, and a
+navigation ends that, so it cannot wait for the first script of a page that has
+not begun.
+
+A condition is compiled before the breakpoint is set, so one that cannot run is
+`invalid_input` with V8's syntax error in `reason` instead of a breakpoint that
+silently never stops. A condition that compiles and throws when it is evaluated
+does not stop the page; the breakpoint's `condition_error` then holds the first
+error, at most 256 bytes. V8 reports one error for each breakpoint and never
+takes it back, so the condition may have worked since.
+
+`pause` stops the selected document at the next JavaScript it runs. A stop
+that another document of the same process makes first does not use it up: that
+stop is ended, the request is made again once that script is over, and
+`pause_pending` stays true until the selected document stops.
+
+A waiting pause costs the documents beside it time. V8 stops at the next script
+of any of them, so while the selected document runs nothing, every script that a
+busy one runs, each call of a timer for instance, is stopped once and let go at
+once. Each of these stops writes a `debugger_paused` and a `debugger_resumed`
+record, and the page can measure it. It goes on until
+the selected document runs a script, the pause is taken back, or the
+authorization ends, which is at the latest five minutes after the last command.
+
+`resume` without a `lease_id` takes a waiting pause back. It answers `ok` with
+`resumed` false and says so in `reason`, `pause_pending` is false from then on,
+and the selection, its breakpoints and the exception mode stay. A step that has
+not landed ends with it. It never ends a stop: when the page has stopped in the
+meantime it is `stale_lease`, and the reply's lease names that stop. With no
+pause waiting it is `not_paused`. A `resume` that does name a lease never takes
+a pause back, because a lease names one stop.
+
+A result object carries the action, the status, `reason`, `active_indication`,
 `paused`, `resumed`, the lease, and `pause`, `breakpoint`, `value` and
 `properties`, each null when the action does not produce it. No command
 result ever carries a pause: a step cannot know the one it lands on, and the
@@ -358,9 +472,13 @@ against this table:
 | `pause_on_exceptions` | false | unchanged | none |
 | `pause` | false | false; the stop is a later fact read from the state | none |
 | `resume`, `step_over`, `step_into`, `step_out` | true | false | none |
+| `resume` without `lease_id` | false | false | none; `reason` says that the waiting pause was taken back |
 | `release_lease` | true | false | none |
-| `evaluate_on_frame` | false | true | `value`, with `kind` `error` and `threw` true when the expression failed |
+| `evaluate_on_frame` | false, or true when the expression took its own document away | true, or false then | `value`, with `kind` `error` and `threw` true when the expression failed |
 | `get_properties` | false | true | `properties` |
+
+An expression that ran is always answered with a `value`: a result that cannot
+be read has `kind` `error` and says that the expression ran.
 
 Selecting the document that is already selected is not a replacement. The
 authorization, its breakpoints, the pause and its lease all survive, and the
@@ -381,15 +499,88 @@ Every value the page can see is bounded and ephemeral:
 | Bound | Value |
 | --- | --- |
 | Value text | 2,048 bytes, `truncated` when cut |
-| Properties per page | 64 |
-| Properties per object | 4,096 |
-| Live object ids per pause | 1,024 |
+| Property names | 128 bytes, `name_truncated` when cut |
+| Properties per page | `limit`, 1 to 1,024, 64 when absent |
+| Live object ids per pause | 262,144 |
 | Expression | 8,192 bytes |
 | Evaluation deadline | 200 ms, then `evaluation_error` with V8's own text |
 
+An object has no property bound. `offset` and `limit` go to V8, which makes
+those rows and no others, so a typed array over a WebAssembly memory opens as
+fast as a small one, and `total` is the object's real count. A page stops early
+when its rows would outgrow the reply; `next_offset` is where to go on, and null
+at the end.
+
+The rows of a page are cheap; finding them is not always. A typed array, a
+string and an array without a hole are counted, so any page of them takes under
+1 ms at any size. V8 copies all entries of a Map or Set for each page, and lists
+all keys of an array with a hole and of a plain object. One page of each,
+measured with this V8 on an Apple silicon Mac under load, 2026-12-23:
+
+| Object | One page |
+| --- | --- |
+| Map of 10,000,000 entries | 0.1 s |
+| `new Array(10_000_000).fill(1)`, which has no hole | under 1 ms |
+| The same array after `delete a[7]` | 0.9 to 2.1 s |
+| Object of 1,000,000 properties | 0.3 to 0.5 s |
+
+The length of a text costs nothing: a string, a description, a symbol, a source
+and the key and value of an entry are cut before they are copied or joined, so a
+Map of two texts of 64,000,000 characters reads in under 1 ms. Two values are
+still made whole first: the `stack` of an Error once the page has read it, 50 ms
+at that length, and a BigInt, 40 ms at 1,000,000 bits.
+
+A page that takes longer than the two seconds of the socket is answered `408`
+`command_outcome_unknown`. The page keeps its stop and its lease, and nothing of
+it changed. Until V8 is done, a state read says `renderer: not_answering` and
+other commands end the same way, without running later. Asking again does not
+help: the list is made anew for every page, so an object that is too large once
+is too large every time, whatever `offset` and `limit` are. Read a part of it
+with `evaluate_on_frame` instead, for example `a.slice(5000000, 5000064)`, and
+open the result.
+
+A row has `name`, `kind`, `text`, `truncated`, `object_id` and `slot`:
+`own`, `private` for a private field, method or accessor of a class, or
+`internal` for what an object holds without a property, such as `[[Entries]]`
+of a Map or Set, `[[PromiseState]]`, or a date's value. Own rows come first.
+`kind` is `accessor` for a getter or setter, and `unavailable` for a row without
+a value: a variable V8 has none for at this stop, which is not the same as one
+that is `undefined`, or a property whose read threw, such as an export of a
+module that has not run yet. The text of the second one gives the reason, as
+`(not available: ReferenceError: later is not defined)`, and neither has an
+`object_id`. When V8 could not list the object at all, the command is refused as
+`unknown_object` with V8's error in `value`, which `reason` says. A WebAssembly local or stack value
+reads as its number, with its type in `wasm_type`.
+
+Only `evaluate_on_frame` runs JavaScript of the page. A stop, its frames and
+scopes, the exception it stopped at and `get_properties` run none: while V8 reads
+values for this contract, JavaScript is not allowed to start, and a read that
+would need it is refused instead of made. So:
+
+- An own accessor is reported as `accessor` and not called, whoever wrote its
+  getter. That includes those of the browser, such as `document` and `location`
+  of a `window`, and the `stack` of an Error.
+- The text of an Error is made of its stored `name` and `message`, looked up along
+  its prototypes, and of the frames V8 captured when it was made. The page's
+  `Error.prepareStackTrace` is not called. A part that a getter or a Proxy stands
+  in front of is left out, and so is a stored `name` or `message` that is no
+  string. The text says so: `[name not read]`, `[message not read]` or
+  `[stack not read]`. What the page stored is in the rows of the Error. Once the
+  page has read `stack`
+  itself, the text it got is stored in the Error, and that one is shown.
+- The browser's own objects answer their `name`, `message` and `length`, a
+  `DOMException` and a `NodeList` for instance. That is code of the browser, and
+  it runs nothing of the page.
+
+A getter is read by asking for it, with `evaluate_on_frame`.
+
+Page text is not always Unicode. A lone surrogate is shown as U+FFFD, and the
+number of them is in `lone_surrogates` beside the text (`name_lone_surrogates`,
+`function_name_lone_surrogates`), present only above 0. The store and the
+Console count them the same way, so U+FFFD without a count is the page's own.
+
 Values belong to one inspector object group, which is released the moment the
-page resumes, and their ids become `unknown_object` then. An accessor is
-reported as an accessor: this contract never calls one. Nothing read while
+page resumes, and their ids become `unknown_object` then. Nothing read while
 paused is written to the event store, the artifact store, the request index,
 a log line or an export. The in-app agent's transcript file is the one place
 a tool result is kept, and a result from either debugger operation is written
@@ -422,8 +613,8 @@ receiver on its IO thread while the page runs, as
 `DevToolsSession::IOSession` does, and hand each command to the local root's
 `InspectorTaskRunner`, whose task type `FrameScheduler` never pauses.
 `AppendTask` interrupts V8 and `AppendTaskDontInterrupt` does not, and this
-contract uses the second for exactly the commands that run JavaScript,
-`evaluate_on_frame` and `get_properties`, as upstream does. A same-process
+contract uses the second for `evaluate_on_frame`, which runs JavaScript, and for
+`get_properties`, as upstream does for both. A same-process
 iframe is an ordinary selection: the session and the task runner belong to
 the local root either way, and the exact document is still pinned by its own
 token.
@@ -441,9 +632,19 @@ Requirements a conforming implementation meets:
   written. A lease therefore exists for every stop, and the deadline that
   ends it does not depend on a client. The lease a foreign stop takes is one
   no client can use: the selected document is not paused, so every command
-  that needs a pause is refused, and the state reports no pause. It exists so
-  that the browser's deadline is still the thing that ends the stop if the
-  resume below never runs.
+  that needs a pause is refused, and the state reports no pause and
+  `stopped_elsewhere`. It exists so that the browser's deadline is still the
+  thing that ends the stop if the resume below never runs. A message that
+  cannot be parsed is a stop too, and is reported as one.
+- **The page runs before its document goes**, on every way out in the table
+  above. The session ends while the frame still stands, never from a
+  destructor of the frame's own teardown.
+- **Every command is answered.** A reply callback that is moved into a task the
+  frame no longer accepts, or left in a pipe that closes, is answered as
+  `stale_document`; Mojo ends a renderer that destroys one unanswered.
+- **No read waits for a page.** The renderer sends its state to the browser
+  whenever it changes, before the thread stops in particular, so the browser
+  can answer for a page that cannot.
 - **A foreign stop is ended from inside the loop.** Calling `Debugger.resume`
   during the pause notification is not enough: V8 calls
   `runMessageLoopOnPause` afterwards regardless, and a quit requested before
@@ -461,7 +662,8 @@ Requirements a conforming implementation meets:
   callback may run after the authorization has been cleared once.
 - **The identity guards run in the contract's order** and the browser refuses
   a non-selection command naming another document with no side effect at all.
-- **Refusals carry what their maker knows**, as the reply-shape table says.
+- **Refusals carry what their maker knows**, as the reply-shape table says, and
+  a `reason`.
 - **Records name the selected document's frame**, taken once at selection,
   because they are written with no script running and a record without a
   frame is invalid.
@@ -495,10 +697,11 @@ breakpoints dropped at offset 4. An attach has reason 0 and drops nothing; a
 detach names one of the five reasons.
 
 `debugger_paused` (80): `u8` reason (1 breakpoint, 2 exception, 3 step,
-4 pause, 5 the page's own `debugger;` statement; 6 to 9 are reserved for a
-later phase and version 1 refuses them), `u8` flags (bit 0 the stack was
+4 pause, 5 the page's own `debugger;` statement, 6 other: a cause of V8's own,
+or a stop whose message could not be read; 7 to 9 are reserved for a later phase
+and version 1 refuses them), `u8` flags (bit 0 the stack was
 deeper than the bound), `u16` frames recorded (at most 1,024), `u16` async
-frames (at most 32), `u64` lease id at offset 8, `u32` breakpoint id at
+frames (at most 32; the state can show more), `u64` lease id at offset 8, `u32` breakpoint id at
 offset 16, which only a breakpoint pause carries. Reason 5 cannot occur while
 quiet mode is on, except for the stop in another document that the v0.6.0
 Brave mislabels, as [Live verification](#live-verification) describes.
@@ -508,13 +711,28 @@ expired, 5 authorization cleared, 6 a stop in another document of the same
 context group that was ended at once, 7 a pause something else continued, a
 DevTools window on the same isolate for instance), `u32` paused duration in
 milliseconds at offset 4, `u64` lease id at offset 8. End 6 carries a lease
-number that exists only to join its two records: the browser is never told of
-such a stop, so no deadline starts and no client can name it.
+number that joins its two records. The browser process is told of such a stop and
+keeps a deadline for it, as [Browser requirements](#browser-requirements) says,
+but no client can name the lease.
 
 `debugger_breakpoint` (80): `u8` phase (1 set, 2 removed, 3 refused), `u8`
 kind (1 line, 2 conditional, 3 logpoint), `u32` script id at offset 4 and
 `u32` bound line at offset 8, and `u32` breakpoint id at offset 12, zero
 exactly when the phase is refused.
+
+Reads carry each record decoded as well as in hex: filtered and waiting
+`get_events` pages add `debugger_observation` with these fields as `detail`,
+the words above in place of the numbers, and the arguments of the
+`get_request_stack` read that resolves its stack; `get_native_debugger` lists
+them when its `type` names one of the four. They are no observations: the
+reads and thread counts of the six observation types leave them out.
+
+| Record | `detail` |
+| --- | --- |
+| `debugger_attached` | `phase` (`attach`, `detach`), `clear` (`navigated`, `released`, `replaced`, `peer_lost`, `idle`, or null on an attach), `breakpoints_dropped` |
+| `debugger_paused` | `reason` (`breakpoint`, `exception`, `step`, `pause`, `debugger_statement`, `other`), `frames`, `frames_truncated`, `async_frames`, `lease_id`, `breakpoint_id` |
+| `debugger_resumed` | `end` (`resume`, `step`, `release`, `expired`, `cleared`, `other_document`, `continued_elsewhere`), `paused_ms`, `lease_id` |
+| `debugger_breakpoint` | `phase` (`set`, `removed`, `refused`), `kind` (`line`, `conditional`, `logpoint`), `script_id`, `line`, `breakpoint_id` |
 
 Types 70 to 75 are reserved for this contract and unused in version 1.
 
@@ -523,7 +741,7 @@ Types 70 to 75 are reserved for this contract and unused in version 1.
 | Check | Covers |
 | --- | --- |
 | `apps/origin-trace-backend/src/native_debugger_pause/` tests (`tests.rs`, `engine/tests.rs`) | Framing, header and body agreement, every status the peer can reach, bounds, the real lease deadline, and the contract engine |
-| `apps/origin-trace-backend/tests/native_debugger_pause.rs` | The HTTP routes against the contract peer: a conditional breakpoint, scopes read in pages, stepping, resume, navigation retiring a generation, lease expiry, a same-process iframe, an action naming a document that is not the selection, a condition the debugger cannot evaluate, replacing a selection while paused, the whole client going away mid-pause, a peer that stops answering, and the disabled path |
+| `apps/origin-trace-backend/tests/native_debugger_pause.rs` | The HTTP routes against the contract peer: a conditional breakpoint, scopes read in pages, stepping, resume, navigation retiring a generation, lease expiry, a same-process iframe, an action naming a document that is not the selection, a condition the debugger cannot evaluate, a breakpoint by URL, an object of a million rows, replacing a selection while paused, the whole client going away mid-pause, a peer that stops answering, and the disabled path |
 | `apps/origin-trace-backend/tests/mcp_stdio/native_debugger.rs` | The projection, the thirteen actions it offers and the four it deliberately does not, the tools hidden without `--allow-effects`, and that no page value or page-derived name reaches the model below `--allow-content`, including the raw-flag path that sets neither content flag |
 | `tools/check-debugger-pause-ui.mjs` | The interface sections against the same shapes |
 | `tests/debugger_observation_test.cpp` and `make debugger-observation-wire-check` | Event types 66 to 69 against the core record rules, the offline Python validator and the shipped UI poll model, including every clear and end reason and that a record without a frame is refused by the validator and counted invalid by the broker |
@@ -531,13 +749,20 @@ Types 70 to 75 are reserved for this contract and unused in version 1.
 
 The browser half's source carries two host checks of its own, both run by
 `make check`: `tests/debugger_pause_wire_test.cpp` checks the wire header it
-compiles, and `make native-debugger-pause-compile` compiles its overlay
-against stand-in declarations of the pinned Chromium, Blink and Mojo types.
-That compile is syntax-only and nothing links or runs, so neither is evidence
-that a Brave build works. Nothing in the table above depends on browser code;
-the live checks below are what show a Brave build does.
+compiles, and `make native-debugger-pause-compile` links the real host, agent
+and session with a stand-in page, task runners and pipes and runs them on real
+threads under the address and undefined-behaviour sanitizers: every way a
+document goes in every state, stops that cannot be read, a page that does not
+answer, commands that arrive in the middle of a script, breakpoints, and values. `tools/check-native-v8-runtime.py` runs the V8
+half (`test-reb-inspector-pages`) in the pinned V8. The stand-in page is not
+Blink, so none of this is evidence that a Brave build works; the live checks
+below are what show that one does.
 
 ## Live verification
+
+The browser that carries the changes of 2026-12-23 has not been run live yet.
+Its steps are in [paired release](../docs/development/paired-release.md). What
+follows was seen in builds before them, and names what they changed.
 
 Run on 2026-12-13 against the v0.6.0 Brave (source `5d0a7972`, which
 includes the browser half), each in an isolated session started through
@@ -556,7 +781,10 @@ session.
   `pause_on_exceptions uncaught`, which did not stop at a caught throw, and
   `all`, which did; `release_lease`; and a reload evaluated while paused, which
   cleared the authorization as `navigated` and made the old target
-  `stale_document`.
+  `stale_document`. That reading was wrong about the page: on 2026-12-22 a
+  reload, a navigation to another site and a closed tab while paused were each
+  seen to crash the renderer, and the `navigated` came from the crash. The page
+  now runs before its document goes.
 - Selecting a same-process iframe disarmed the top document's conditional
   breakpoint and `all` exception mode; selecting the top document again
   found nothing armed, and the `debugger_attached` records alternate between
@@ -577,12 +805,13 @@ session.
   `command_outcome_unknown` after its exchange deadline) and cleared the
   authorization as `navigated`, with nothing left paused; a breakpoint
   condition that removed its own frame did the same. The top document paused
-  normally afterwards.
+  normally afterwards. The reply is no longer lost: it holds the value and says
+  that the document went.
 - `pause` with a busy same-process iframe selected did not land in 6 s, twice:
   a pause request stops at the next JavaScript the renderer runs, which there
   was the parent's or sibling's, and that stop is not the selected document's,
-  so it is ended at once as above. A breakpoint or an exception pause stops
-  such a document reliably, and the interface says so. With quiet mode on,
+  so it is ended at once as above. The request used to be gone with it; it is
+  now made again until the selected document stops. With quiet mode on,
   the v0.6.0 Brave recorded that stop's `debugger_paused` with reason 5,
   which the record layout above rules out: in that build `OnForeignPause` in
   `native_debugger_pause_session.cc` did not consult the pending pause
@@ -601,5 +830,5 @@ session.
 pinned V8's `DebugScope` prevents by postponing interrupts, and `expired`
 needs the socket deadline to pass between the browser sending a command and
 the renderer running it, which no client observes because the socket has
-already reported the outcome unknown. Everything else in the status table is
-exercised.
+already reported the outcome unknown; the host check shows that such a command
+does not run. Everything else in the status table is exercised.

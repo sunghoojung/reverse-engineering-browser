@@ -2,9 +2,10 @@
 //! facets a page reads from it, and the whole selection an export reads.
 use super::{
     Member, NO_ALPN, RequestIndex, Row, Summary, TAB_DOMAINS, TIMELINE_BUCKETS, clamp,
+    lost_headers::{self, lost},
     query::RequestQuery,
     root, scheme_name,
-    sql::{Condition, collect, load, load_id, matching, order, row_tabs},
+    sql::{Condition, asking_row, collect, load, load_id, matching, order, preflights, row_tabs},
     view::{
         body_document, duration, initiator, main_frame, milliseconds, outcome, sizes,
         source_mismatch, view,
@@ -12,6 +13,8 @@ use super::{
 };
 use crate::{
     error::{Error, Result},
+    event_query::{RequestBytes, store_changed},
+    event_window::unsigned_text,
     index_db::{self, SqlResult},
     websocket::{document, records::Recorder, store},
 };
@@ -132,6 +135,7 @@ impl RequestIndex {
                 params_from_iter(&values),
             )
             .sql()?;
+        let headers_lost = lost_headers::total(db)?;
         let summary = Summary {
             matching,
             hidden_internal: hidden_internal as u64,
@@ -139,6 +143,7 @@ impl RequestIndex {
             resources: resources as u64,
             transferred_unknown: unknown[0] as u64,
             resources_unknown: unknown[1] as u64,
+            headers_lost,
             timeline,
         };
         self.selection = Some((key, self.generation, summary.clone()));
@@ -149,17 +154,33 @@ impl RequestIndex {
         Ok(self.document_of(ordinal)?.0)
     }
 
-    /// The connection of a WebSocket's row, by the request its records carry.
+    /// The connection of a WebSocket's row: of the browser's request, or of the
+    /// page's when its own security refused it. The browser's start may be lost,
+    /// so every request of the row is asked for, not only the one it began with.
     fn connection(&self, row: &Row) -> Result<Option<store::Connection>> {
-        let Some(root) = root(row).filter(|_| row.resource == "socket") else {
+        if row.resource != "socket" {
             return Ok(None);
-        };
-        let key = store::Key {
-            session: root.session.parse().unwrap_or(0),
-            process: u64::from(root.process),
-            request: root.request.parse().unwrap_or(0),
-        };
-        store::load(self.db(), key)
+        }
+        self.connection_of(row.members.iter().map(|member| {
+            let number = |text: &str| text.parse().ok();
+            Some(store::Key {
+                session: number(&member.session)?,
+                process: u64::from(member.process),
+                request: number(&member.request)?,
+            })
+        }))
+    }
+
+    fn connection_of(
+        &self,
+        members: impl Iterator<Item = Option<store::Key>>,
+    ) -> Result<Option<store::Connection>> {
+        for key in members.flatten() {
+            if let Some(found) = store::load(self.db(), key)? {
+                return Ok(Some(found));
+            }
+        }
+        Ok(None)
     }
 
     fn socket(&self, row: &Row) -> Result<Value> {
@@ -177,21 +198,16 @@ impl RequestIndex {
         &mut self,
         document: &Value,
     ) -> Result<Option<(store::Connection, Vec<store::Part>)>> {
-        let root = &document["root"];
         let number = |value: &Value| value.as_str().and_then(|text| text.parse().ok());
-        let (Some(session), Some(process), Some(request)) = (
-            number(&root["session_id"]),
-            root["process_id"].as_u64(),
-            number(&root["request_id"]),
-        ) else {
-            return Ok(None);
-        };
-        let key = store::Key {
-            session,
-            process,
-            request,
-        };
-        let Some(connection) = store::load(self.db(), key)? else {
+        let members = document["members"].as_array().into_iter().flatten();
+        let keys = members.map(|member| {
+            Some(store::Key {
+                session: number(&member["session_id"])?,
+                process: member["process_id"].as_u64()?,
+                request: number(&member["request_id"])?,
+            })
+        });
+        let Some(connection) = self.connection_of(keys)? else {
             return Ok(None);
         };
         let parts = store::parts(self.db(), &connection)?;
@@ -334,6 +350,13 @@ impl RequestIndex {
             "error_code": outcome(&row).3, "loader_observed": row.loader, "initiator": initiator(&row),
             "main_frame": main_frame(&row), "browser_internal": view.internal,
         });
+        document["blocked_reason"] = json!(row.blocked);
+        document["headers_lost"] = json!(
+            lost(&row)
+                .named()
+                .map(|(part, reason)| json!({"part": part, "reason": reason}))
+                .collect::<Vec<_>>()
+        );
         document["extension_id"] = json!(row.extension);
         document["watch"] = json!(row.watch.as_ref().map(|watch| json!({
             "session_id": watch.session, "process_id": watch.process,
@@ -361,6 +384,14 @@ impl RequestIndex {
                     "type": shown.map(|row| row.resource.clone()), "mime_type": shown.and_then(|row| row.mime.clone())})
             }
         };
+        let named = |row: &Row| {
+            let view = super::view::view(row);
+            json!({"id": row.id, "method": view.method, "path": view.path, "status": view.status})
+        };
+        // The request a CORS preflight was sent for, null until the index holds
+        // it, and the preflights that were sent for this row.
+        document["preflight_for"] = json!(asking_row(db, &row)?.as_ref().map(named));
+        document["preflights"] = json!(preflights(db, &row)?.iter().map(named).collect::<Vec<_>>());
         let owned = row.extension.is_some() || !tabs.is_empty();
         document["tab_reason"] = json!((!owned).then(|| {
             crate::request_tabs::unresolved_reason(
@@ -559,8 +590,44 @@ impl RequestIndex {
         Ok((ordinals, index))
     }
 
+    /// An error once the rows are no longer those of `epoch`, which `export_rows`
+    /// named: the same number is another row of a store that was cleared.
+    fn still(&self, epoch: &str) -> Result<()> {
+        match &self.position {
+            Some(position) if position.epoch == epoch => Ok(()),
+            _ => Err(store_changed()),
+        }
+    }
+
+    /// The root request of each of these rows that has one, with the answer a
+    /// service worker gave it, and the bytes the records of each are in.
+    pub fn export_requests(&self, epoch: &str, ordinals: &[i64]) -> Result<Vec<RequestBytes>> {
+        self.still(epoch)?;
+        let mut requests = Vec::with_capacity(ordinals.len());
+        for ordinal in ordinals {
+            let row = load(self.db(), *ordinal)?;
+            let Some(root) = root(&row) else { continue };
+            let answers = row
+                .members
+                .iter()
+                .filter(|member| member.answers_as_worker());
+            let ids = std::iter::once((&root.session, &root.request))
+                .chain(answers.map(|member| (&member.session, &member.request)));
+            requests.extend(ids.filter_map(|(session, request)| {
+                Some(RequestBytes {
+                    session: unsigned_text(session)?,
+                    request: unsigned_text(request)?,
+                    first: row.first_offset,
+                    end: row.end_offset,
+                })
+            }));
+        }
+        Ok(requests)
+    }
+
     /// The `get_requests` documents of these rows, read as they are now.
-    pub fn export_documents(&mut self, ordinals: &[i64]) -> Result<Vec<Value>> {
+    pub fn export_documents(&self, epoch: &str, ordinals: &[i64]) -> Result<Vec<Value>> {
+        self.still(epoch)?;
         ordinals
             .iter()
             .map(|ordinal| {

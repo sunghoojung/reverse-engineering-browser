@@ -46,6 +46,12 @@ initial empty document's window is armed when Blink clears that window. So a
 reload or a navigation is observed from its first script. Documents that
 already exist when the scope arrives are not armed by it.
 
+A `watch` whose outcome the owner was told is unknown, because the page gave no
+answer to its Stop, changes nothing that is kept, however the page answers
+later: the scope that was kept before stays, and `get_native_debugger` shows no
+rules as armed. The rules may be armed on that one document. Send `watch` or
+`unwatch` again to know.
+
 A later `watch` replaces the scope, and one without `keep` clears it. A
 replacement for the same origin and kind gives the documents it armed the new
 rules at once; one for another origin disarms them. `unwatch` forgets the
@@ -174,7 +180,8 @@ function name that `get_request_stack` returns at the same levels. At
 long script URL, is withheld like any other.
 
 `get_request_stack` with `process_id` and `observation_sequence` reads one
-record of types 40 to 45 and resolves its stack like a request's. It adds
+record of types 40 to 45, or 66 to 69 of the
+[pausing debugger](native-debugger-pause-v1.md#events), and resolves its stack like a request's. It adds
 `observation`: the type, the decoded detail and `site`, the record's own frame
 (the listener, the timer callback or the throw site) resolved alone, or null
 when the type has none or the frame is zero. A listener for a click usually

@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 pub(super) struct Kit {
     pub(super) script: PathBuf,
     pub(super) env: Vec<(&'static str, PathBuf)>,
-    pub(super) sessions_root: PathBuf,
+    /// The session root of this build, used when the caller names none.
+    pub(super) own_root: Option<PathBuf>,
+    /// Where browser profiles of this build's own root keep their cache.
+    pub(super) browser_cache: Option<PathBuf>,
     pub(super) brave: Option<PathBuf>,
 }
 
@@ -39,6 +42,11 @@ pub(super) fn home() -> Result<PathBuf, String> {
         .ok_or_else(|| "HOME is required to start a live session".into())
 }
 
+/// The session root of the packaged app.
+pub(super) fn app_root(home: &Path) -> PathBuf {
+    home.join("Library/Application Support/Origin Trace/sessions/live")
+}
+
 pub(super) fn kit() -> Result<Kit, String> {
     let executable = std::env::current_exe()
         .and_then(|path| path.canonicalize())
@@ -47,13 +55,11 @@ pub(super) fn kit() -> Result<Kit, String> {
         .parent()
         .ok_or("Cannot locate this reb-api build")?;
     if let Some(script) = std::env::var_os("REB_LIVE_SESSION_SCRIPT") {
-        let root = std::env::var_os("REB_LIVE_SESSION_ROOT")
-            .map(PathBuf::from)
-            .ok_or("REB_LIVE_SESSION_SCRIPT also needs REB_LIVE_SESSION_ROOT")?;
         return Ok(Kit {
             script: PathBuf::from(script),
             env: Vec::new(),
-            sessions_root: root,
+            own_root: None,
+            browser_cache: None,
             brave: None,
         });
     }
@@ -65,7 +71,7 @@ pub(super) fn kit() -> Result<Kit, String> {
             .and_then(Path::parent)
             .ok_or("Cannot locate the Origin Trace app bundle")?
             .to_path_buf();
-        let support = home()?.join("Library/Application Support/Origin Trace");
+        let home = home()?;
         let helper = |name: &str| directory.join(name);
         let sibling = bundle
             .parent()
@@ -92,20 +98,9 @@ pub(super) fn kit() -> Result<Kit, String> {
                 ("REB_ORIGIN_TRACE_BACKEND", helper("OriginTraceBackend")),
                 ("REB_VM_ANALYZER", helper("OriginTraceVMAnalyzer")),
                 ("REB_ORIGIN_TRACE_APP", bundle),
-                (
-                    "REB_API_COLLECTION_STORE",
-                    support.join("api-collection-v1.json"),
-                ),
-                (
-                    "REB_LOCAL_ANALYST_STORE",
-                    support.join("local-analyst-workspace-v1.json"),
-                ),
-                (
-                    "REB_BRAVE_CACHE_ROOT",
-                    home()?.join("Library/Caches/Origin Trace/sessions/live"),
-                ),
             ],
-            sessions_root: support.join("sessions/live"),
+            own_root: Some(app_root(&home)),
+            browser_cache: Some(home.join("Library/Caches/Origin Trace/sessions/live")),
             brave: sibling,
         });
     }
@@ -116,7 +111,8 @@ pub(super) fn kit() -> Result<Kit, String> {
             return Ok(Kit {
                 script,
                 env: Vec::new(),
-                sessions_root: ancestor.join("build/sessions/live"),
+                own_root: Some(ancestor.join("build/sessions/live")),
+                browser_cache: None,
                 brave: None,
             });
         }

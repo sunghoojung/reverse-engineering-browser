@@ -21,9 +21,9 @@ interface NativeConsoleControl {
 // request queued before navigation from executing in the replacement page.
 // Sources and results are BigStrings: anything large moves to shared memory,
 // so no command or value is cut to fit a Mojo message.
+// Listing the pages asks none of them, so nothing here is needed for it.
 interface NativeConsoleAgent {
-  Describe() => (mojo_base.mojom.UnguessableToken? document);
-  // Sent before any command, while the main thread is free to bind it.
+  // Sent before each command, which cannot begin until it is bound.
   BindControl(pending_receiver<NativeConsoleControl> control);
   Runtime(mojo_base.mojom.UnguessableToken document,
           uint64 request_id,
@@ -55,7 +55,8 @@ interface NativeConsoleScriptHost {
   // that is still running, while it holds the renderer's main thread.
   BindClient(pending_remote<NativeConsoleScriptClient> client,
              pending_remote<NativeConsoleControl> control);
-  // One page-JavaScript observation, its text whole. The document token
+  // One page-JavaScript observation, its text whole, with the lone surrogates
+  // it had, each U+FFFD in `text`, counted. The document token
   // resolves this record to a nonsecret document ID among the sending
   // process's own frames; it is never published and never grants console
   // execution ownership. Script ids are never reused, so the id alone says
@@ -64,5 +65,6 @@ interface NativeConsoleScriptHost {
            uint64 frame_id,
            mojo_base.mojom.UnguessableToken document,
            uint32 record,
-           mojo_base.mojom.BigString text);
+           mojo_base.mojom.BigString text,
+           uint32 lone_surrogates);
 };

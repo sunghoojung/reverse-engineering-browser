@@ -37,7 +37,12 @@
     },
     "binary_inline": false,
     "oversized_json": "structural_summary",
-    "oversized_json_description": "A result still over inline_json_limit_bytes once every page parameter is 1, or of an operation without one, is cut instead: mcp_projection structural_summary with bytes, limit, sha256, next_step, the arguments it was read with, mcp_page when it is paged, and document, the start of the result. In document a cut list is {count, scalar_counts, rows, part}, a cut object {keys, entries, part} and a cut text {bytes, text, part}. Every GET and every read-only POST takes a part argument that no request carries: with the same arguments and a part such as /results@50, the projection reads the operation again and returns the rows, entries, text or value from there, with offset, total, returned and next_part, null at the end. sha256 is of the whole result, so a part whose sha256 differs belongs to a changed answer. A call with effects is not repeated and its cut result names no part. Content that withheld_content names is withheld from the whole result before it is paged, cut or read in parts.",
+    "oversized_json_description": "A result still over inline_json_limit_bytes once every page parameter is 1, or of an operation without one, is cut instead: mcp_projection structural_summary with bytes, limit, sha256, next_step, the arguments it was read with, mcp_page when it is paged, and document, the start of the result. In document a cut list is {count, scalar_counts, rows, part}, a cut object {keys, entries, part} and a cut text {bytes, text, part}. Every GET and every read-only POST takes a part argument that no request carries: with the same arguments and a part such as /results@50, the projection reads the operation again and returns the rows, entries, text or value from there, with offset, total, returned and next_part, null at the end. sha256 is of the whole result, so a part whose sha256 differs belongs to a changed answer. A call with effects is not repeated: its whole answer is kept for the connection (kept_answers), its parts are named kept1:/result@50, and a call with such a part reads them and sends nothing. Content that withheld_content names is withheld from the whole result before it is paged, cut or read in parts.",
+    "kept_answers": {
+      "answers": 16,
+      "bytes": 67108864,
+      "description": "The cut answers of calls with effects that a connection keeps, so that no message a Console poll took out of the page and no result of an evaluation is lost. The newest one is kept whatever its size. An older one makes room for it past answers or bytes, and the new answer names it. Kept answers stay readable after their session ended, and go with the connection. The messages of a cancelled Console poll are not among them: they come with the next poll of that document."
+    },
     "summary_string_chars": 160,
     "protocols": [
       "2024-11-05",
@@ -46,6 +51,34 @@
     ],
     "batching": false,
     "message_limit_bytes": 33554432,
+    "calls": {
+      "reads_in_flight": 8,
+      "waiting_calls": 256,
+      "own_order": [
+        "native_debugger_action",
+        "vm_debugger_action"
+      ],
+      "at_once": {
+        "analyst_action": [
+          "cancel_local_analyst_script"
+        ],
+        "browser_action": [
+          "answer_dialog"
+        ],
+        "native_console_action": [
+          "interrupt"
+        ],
+        "session_action": [
+          "end"
+        ],
+        "vm_debugger_action": [
+          "pause",
+          "stop",
+          "close"
+        ]
+      },
+      "description": "One connection may have several calls in flight, and each answer comes when it is ready, so answers may come in another order than the calls. A read starts at once, up to reads_in_flight of them at a time. A call with effects starts when every call with effects sent before it has ended, so effects happen one at a time in the order they were sent. A read does not wait for an effect: send a read that needs what an effect did after that effect is answered. An operation in own_order waits only for its own earlier calls, since a page that stands in the debugger holds up everything else. An action in at_once waits for nothing: it stops, answers or ends what another call waits for. start_live_session waits for the calls with effects sent before it and for the reads that have not started; a read in flight ends when the session it reads ends. A call sent after start_live_session, or after session_action end, waits until that is answered. A call that still waits when its session ends is answered with that and is never sent. While waiting_calls calls wait, or message_limit_bytes of them, the next message is read once one of them starts. notifications/cancelled takes a call that waits out, and leaves one in flight without an answer. A read in flight is dropped. A call with effects goes on to its end, and the calls behind it wait until then: a Console command runs until native_console_action interrupt, and session_action end still ends the session. What a cancelled Console poll took out of the page comes with the next poll of that document. A session whose start was cancelled is ended once it stands."
+    },
     "permission": {
       "flag": "--permission",
       "description": "One ordered setting for clients that let a model act. Each level names the individual flags it stands for, and the server applies exactly those. read-only, ask and auto leave captured content out of every result, as every connection without --allow-content does (withheld_content); --omit-content states that default and conflicts with --allow-content. ask and auto list the same tools: whether a person approves each effectful call is the client's own setting, and get_session_context reports the level so the model can say which applies. full adds starting, driving and ending its own live capture sessions and the content reads. Those sessions take the Origin Trace app's defaults, request content and its other sensitive capture included, so choosing full is the researcher's one consent to them; no start asks again. The levels are not authorization, and the individual flags keep working on their own.",
@@ -204,7 +237,7 @@
         "start"
       ],
       "title": "Start a live capture session",
-      "description": "Starts a new visibly labeled live capture session with named capture options: the capture browser, an Origin Trace window and every helper. When it is ready this connection moves to that session; other endpoint changes still retire the connection. Starting again first ends the session this connection started. An option left unset takes the Origin Trace app's default, false turns a default off, and none is inherited from the environment. On by default: request_content, canvas_images, request_stacks (the call stack that started each renderer request, get_request_stack), wasm_dispatch, wasm_call_indirect (both off with complete_recording, whose stream holds every branch), quiet, document_start (permits document-start Console scripts; arming is a separate Console action), and js_invocation_digests with armed sites. Off by default: browser_internal, extension_traffic, fresh_profile and shields_lists (Shields' filter lists, by the name of a prepared folder). Allowing this tool is the researcher's consent to that sensitive capture, so a start needs no confirm_sensitive_capture. Agent sessions share one browser profile of their own, so a sign-in carries over; fresh_profile starts signed out in a new profile. The session runs until it is ended; duration_seconds sets a limit. request_content keeps request paths, queries and bodies, request and response headers including Cookie, Set-Cookie and Authorization, each request's cookies, and every response body, media and fonts included, each kept whole. js_invocation_sites (a site file) or js_invocation_saved_sites (the agent sessions' own saved set) arm invocation sites. wasm_samples_per_function, wasm_samples_per_indirect_site, wasm_function_allow, wasm_function_deny and wasm_module_allowlist restrict the Wasm sample windows (1024 full records per stream per second, 64 per function by default) and require wasm_dispatch or wasm_call_indirect; wasm_every_record keeps every record the filters admit instead. The result options and get_session_context capture_options show what the session runs with. With url, the result reports capture_observed; false means nothing was recorded, so end the session. Next: get_session_context, then get_session_summary; get_native_console for the Console. Start only for an authorized target. session_action, listed with this tool, acts only on a session this connection started. reset_wasm_sample_budgets opens a new Wasm sample window at once without a new session.",
+      "description": "Starts a new visibly labeled live capture session with named capture options: the capture browser, an Origin Trace window and every helper. When it is ready this connection moves to that session; other endpoint changes still retire the connection. Starting again ends the session this connection started, once the options are accepted. An option left unset takes the Origin Trace app's default, false turns a default off, and none is inherited from the environment. On by default: request_content, canvas_images, request_stacks (the call stack that started each renderer request, get_request_stack), wasm_dispatch, wasm_call_indirect (both off with complete_recording, whose stream holds every branch), quiet, document_start (permits document-start Console scripts; arming is a separate Console action), and js_invocation_digests with armed sites. Off by default: browser_internal, extension_traffic, fresh_profile and shields_lists (Shields' filter lists, by the name of a prepared folder). Allowing this tool is the researcher's consent to that sensitive capture, so a start needs no confirm_sensitive_capture. Agent sessions share one browser profile of their own, so a sign-in carries over; fresh_profile starts signed out in a new profile. The session runs until it is ended; duration_seconds sets a limit. request_content keeps request paths, queries and bodies, request and response headers including Cookie, Set-Cookie and Authorization, each request's cookies, and every response body, media and fonts included, each kept whole. js_invocation_sites (a site file) or js_invocation_saved_sites (the agent sessions' own saved set) arm invocation sites. wasm_samples_per_function, wasm_samples_per_indirect_site, wasm_function_allow, wasm_function_deny and wasm_module_allowlist restrict the Wasm sample windows (1024 full records per stream per second, 64 per function by default) and require wasm_dispatch or wasm_call_indirect; wasm_every_record keeps every record the filters admit instead. The result options and get_session_context capture_options show what the session runs with. stores in the result names the files its Wasm names, comments, saved requests and saved sites go to, which every session of one session root shares. With url, the result reports capture_observed; false means nothing was recorded, so end the session. Next: get_session_context, then get_session_summary; get_native_console for the Console. Start only for an authorized target. session_action, listed with this tool, acts only on a session this connection started. reset_wasm_sample_budgets opens a new Wasm sample window at once without a new session.",
       "input": {
         "$ref": "#/components/schemas/LiveSessionStart"
       },
@@ -255,9 +288,114 @@
       ]
     },
     "list": {
-      "description": "What tools/list shows in place of a longer text of this document, so that a client reads each fact once before its first call. texts holds the description of a tool, fields the description of one of its arguments, and documents names a request document that a client passes on as it got it. A call is still checked against the full schema, and reb-api describe returns the full texts.",
+      "description": "What tools/list shows in place of a longer text of this document, so that a client reads each fact once before its first call. texts holds the description of a tool, fields the description of one of its arguments, documents names a request document that a client passes on as it got it, and written_for is the start of the SHA-256 of the longer text each short one was written for, so that a later change of it is noticed. A call is still checked against the full schema, and reb-api describe returns the full texts.",
       "documents": {
         "#/components/schemas/EvidencePackage": "The whole document that export_evidence_package returned."
+      },
+      "written_for": {
+        "browser_action": "6047dbd7b3a7",
+        "capture_action": "e8343d4649f6",
+        "compare_evidence_packages": "0353c2bcfece",
+        "export_evidence_package": "58399fa835f4",
+        "export_requests_har": "e414ff2d8fb8",
+        "get_artifact_text": "4d250fbf2b10",
+        "get_backend_map": "7a15b2e116ec",
+        "get_browser_screenshot": "bc2e697bc18d",
+        "get_browser_snapshot": "3d91a387f70b",
+        "get_browser_tabs": "438b6980d927",
+        "get_cookie_provenance": "fd308199ca65",
+        "get_events": "805510269fad",
+        "get_flow_graph": "4d61198a5643",
+        "get_flow_graph_paths": "e42276e51d3e",
+        "get_native_console": "8ce3d99441a9",
+        "get_native_debugger": "314531ed9a1c",
+        "get_origin_trace": "6c5a4106c9c9",
+        "get_recording_dispatchers": "438afb53bbed",
+        "get_recording_dispatchers.replay": "9ff482f1ab7d",
+        "get_recording_dispatchers.wait_ms": "196a2adfdd65",
+        "get_recording_function_source": "ce46cf68d08b",
+        "get_recording_function_source.replay": "9ff482f1ab7d",
+        "get_recording_function_source.wait_ms": "196a2adfdd65",
+        "get_recording_functions": "e7b7059469c1",
+        "get_recording_functions.replay": "9ff482f1ab7d",
+        "get_recording_functions.wait_ms": "196a2adfdd65",
+        "get_recording_site_executions": "cd7bb4b339a2",
+        "get_recording_site_executions.replay": "9ff482f1ab7d",
+        "get_recording_site_executions.wait_ms": "196a2adfdd65",
+        "get_recording_steps": "70440fdbbb56",
+        "get_recording_steps.replay": "9ff482f1ab7d",
+        "get_recording_values.wait_ms": "196a2adfdd65",
+        "get_request_cookies": "e899ed198df0",
+        "get_request_headers": "9723c358e1c9",
+        "get_request_stack": "fd8a2d5c32df",
+        "get_requests": "0519376e6ff5",
+        "get_session_completeness": "1c6003a6448f",
+        "get_session_context": "4c44cce06ff1",
+        "get_session_summary": "978fefd7c65d",
+        "get_source_format": "fe4999a06fe4",
+        "get_vm_analysis": "93bdf1d5ea16",
+        "get_vm_analysis.request_id": "a2c98b967b23",
+        "get_vm_analysis.root_process_id": "8b0cbfa40e2c",
+        "get_vm_analysis.root_sequence_number": "2a2512b0d8c2",
+        "get_vm_analysis.session_id": "07abcb0d0f26",
+        "get_wasm_function_graph": "f3297199746e",
+        "get_wasm_identification": "f5d8b6b383f6",
+        "get_wasm_module_diff": "8cbf0150addd",
+        "get_wasm_pseudocode": "4497b4136c2e",
+        "get_wasm_value_flow": "35827a25bcd0",
+        "get_websocket": "edf461e86d89",
+        "get_websocket_message": "c80b023b74a4",
+        "get_websocket_messages": "2837f851e4bc",
+        "get_xrefs": "3f27fcf2b1bf",
+        "inspect_wasm": "5545c37e4ec9",
+        "list_recording_streams": "bd7f2e2b7421",
+        "list_recording_streams.replay": "9ff482f1ab7d",
+        "list_recording_streams.wait_ms": "196a2adfdd65",
+        "locate_recording_event": "55a542f4a080",
+        "locate_recording_event.wait_ms": "196a2adfdd65",
+        "post_graph_layout": "5466cd662825",
+        "run_wasm_function": "c161fd19e872",
+        "search_artifact_text": "c1c1e9873f94",
+        "search_wasm_inspection": "7aa6dd46dd54",
+        "session_action": "6047f08bb509",
+        "start_live_session": "aa691d484101",
+        "start_live_session.brave_binary": "e3b0c44298fc",
+        "start_live_session.browser_internal": "e3b0c44298fc",
+        "start_live_session.canvas_images": "e3b0c44298fc",
+        "start_live_session.category_mask": "e3b0c44298fc",
+        "start_live_session.complete_recording": "e3b0c44298fc",
+        "start_live_session.confirm_sensitive_capture": "e3b0c44298fc",
+        "start_live_session.document_start": "e3b0c44298fc",
+        "start_live_session.duration_seconds": "e3b0c44298fc",
+        "start_live_session.extension_traffic": "e3b0c44298fc",
+        "start_live_session.fresh_profile": "e3b0c44298fc",
+        "start_live_session.guest_adapter": "e3b0c44298fc",
+        "start_live_session.js_dispatch_sites": "e3b0c44298fc",
+        "start_live_session.js_invocation_digests": "e3b0c44298fc",
+        "start_live_session.js_invocation_saved_sites": "e3b0c44298fc",
+        "start_live_session.js_invocation_sites": "e3b0c44298fc",
+        "start_live_session.light_recording": "e3b0c44298fc",
+        "start_live_session.localhost_only": "e3b0c44298fc",
+        "start_live_session.native_debugger": "e3b0c44298fc",
+        "start_live_session.promise_stacks": "e3b0c44298fc",
+        "start_live_session.publish_canonical_endpoint": "e3b0c44298fc",
+        "start_live_session.quiet": "e3b0c44298fc",
+        "start_live_session.request_content": "e3b0c44298fc",
+        "start_live_session.request_stacks": "e3b0c44298fc",
+        "start_live_session.shields_lists": "e3b0c44298fc",
+        "start_live_session.timeout_seconds": "e3b0c44298fc",
+        "start_live_session.wasm_call_indirect": "e3b0c44298fc",
+        "start_live_session.wasm_dispatch": "e3b0c44298fc",
+        "start_live_session.wasm_every_record": "e3b0c44298fc",
+        "start_live_session.wasm_function_allow": "e3b0c44298fc",
+        "start_live_session.wasm_function_deny": "e3b0c44298fc",
+        "start_live_session.wasm_module_allowlist": "e3b0c44298fc",
+        "start_live_session.wasm_samples_per_function": "e3b0c44298fc",
+        "start_live_session.wasm_samples_per_indirect_site": "e3b0c44298fc",
+        "validate_evidence_package": "86e9ec17a4e7",
+        "wait_for_events": "5a9c71308722",
+        "wait_for_events.category": "b16dd8825bf5",
+        "wait_for_events.type": "567d1373a172"
       },
       "texts": {
         "get_websocket": "One WebSocket of the session, named by its request: its Traffic row with state, who closed it, close code, messages and bytes per direction and what was lost, then the handshake, every close with its reason in order, and the segments of its message log that are not stored. List the connections with get_requests and type=socket. recorder says when the browser did not look for WebSockets, so that none is never read as zero. The script line that opened it is in get_request_stack with the root of the row. Next: get_websocket_messages.",
@@ -265,9 +403,9 @@
         "get_websocket_message": "Captured content: one WebSocket message by direction and number, whole or in pages, joined over the segments it spans. Text reads as utf-8 and binary as hex unless encoding says otherwise. Go on with next_offset; holes names the bytes that are not stored.",
         "get_session_completeness": "The verdict is complete (every record that could prove it is present and agrees), complete_with_named_exclusions (the captures that were switched off are named), unproven (nothing is proven lost, but a record needed to show completeness is missing or disagrees) or incomplete (evidence is proven lost). Each cause names its certainty (loss, unproven or exclusion), a count, the stream and the evidence it touches. It checks the stop records of the broker and the artifact receiver, the browser's capture_stream_end records, sequence numbers, the capture configuration, the artifact manifest with its blobs, and the verification report of a complete recording. A burned number cannot be told from a lost event, and browsers through v0.6.0 burn one per request body, so it leaves a session unproven. Blob contents are compared only with verify=contents: before that a complete answer carries the qualifier \"stored files present, contents not checked\". A read that runs out of time says how far it got and the next call goes on. Next: get_session_summary for the counts behind a cause, get_events with type capture_stream_end for the browser's own records.",
         "get_flow_graph": "One graph of every request, navigation, async task and script-cookie stack of a session. Nodes are functions (javascript, eval, wasm) and sinks (request, navigation, cookie_write), one per realm and code; contexts are realms with their frames, tabs and origins. Edges are call, await, task (from the stack that scheduled a timer, message or promise reaction to that task's first frame), omitted (the frames a stack past 1,024 dropped) and the edges to sinks; crosses marks a change of frame or language and a call into eval code. Pages hold the nodes by context, and each edge comes with its later end: read from cursor 0 along next_cursor and pass the generation. 409 means the graph has moved on, so start again. A call folds for at most 10 seconds: while coverage.caught_up is false call again, and complete is false until everything stored is folded. A frame that does not resolve keeps its script ID and a reason, a missing scheduling stack is chain_cut and never bridged, and not_shown lists what the records cannot hold. Next: get_flow_graph_paths for the stacks through a node.",
-        "get_events": "Without filters: the newest events of the last 64 MiB and a separate network window; gap and drop counts then cover the whole store when event_window.scope is store. With any filter or cursor: up to limit matches, newest first unless after is given, with query.next_before and query.next_after to page on. Filters combine with AND. Gap fields of such a page describe only the bytes it scanned, so its sequence_gaps is no loss count, and network_events is empty. Payloads stay hex; Wasm samples also carry wasm_observation, refused samples wasm_overflow, armed calls js_invocation, and debugger observations debugger_observation with their site and stack_read, the arguments of get_request_stack. For the records of one request filter on session_id, process_id and request_id with category=network: request_body gives the body's length, type and digest, request_target the path and query, response_body whether the body was kept and as which artifact. Header blocks are read with get_request_headers. A cursor is a byte offset in this store and is invalid after a clear.",
-        "wait_for_events": "Takes the filters of get_events and answers in the shape of a filtered page, with wait. Without after only events written after the call count, so take a cursor first (timeout_ms 1), then act (session_action open_url or click, browser_action, a Console evaluate) and wait with that cursor. On timeout there are no events, wait.timed_out is true and query.next_after is for the next wait. Waiting for request_watch_match, listener_dispatch, timer_observation, csp_violation, exception_observation or dom_mutation breaks on one without pausing. Such a wait can time out with nothing lost: rules match only the main thread of the documents they are armed on, and navigation clears them unless they were armed with keep; get_native_debugger watch says what is armed. At most eight waits run at once.",
-        "get_request_stack": "Names one renderer request by process_id and request_id as its request_initiated record carries them, one browser navigation by navigation_sequence, or one debugger observation by observation_sequence; the stack_read of an observation holds these arguments. Frames come innermost first, then await frames, then task_segments, nearest first: the stacks that scheduled each timer, message or promise reaction. JavaScript frames resolve to a retained artifact with line, column, artifact_line, artifact_column and function name, Wasm frames to module_sha256, function index and module byte offset, with analyst_name when the researcher named the function. A frame that does not resolve keeps its raw identity and a reason; nothing is guessed. A stack deeper than 1,024 frames lost its middle after omitted_after_index, and task_chain_cut says an earlier caller was not recorded. status not_recorded means the read covered every place the record could be, outside_scan that it did not.",
+        "get_events": "Without filters: the newest events of the last 64 MiB and a separate network window; gap and drop counts then cover the whole store when event_window.scope is store. With any filter or cursor: up to limit matches, newest first unless after is given, with query.next_before and query.next_after to page on. Filters combine with AND. Gap fields of such a page describe only the bytes it scanned, so its sequence_gaps is no loss count, and network_events is empty. Payloads stay hex; Wasm samples also carry wasm_observation, refused samples wasm_overflow, armed calls js_invocation, and debugger records debugger_observation with their site and stack_read, the arguments of get_request_stack. For the records of one request filter on session_id, process_id and request_id with category=network: request_body gives the body's length, type and digest, request_target the path and query, response_body whether the body was kept and as which artifact. Header blocks are read with get_request_headers. A cursor is a byte offset in this store and is invalid after a clear.",
+        "wait_for_events": "Takes the filters of get_events and answers in the shape of a filtered page, with wait. Without after only events written after the call count, so take a cursor first (timeout_ms 1), then act (session_action open_url or click, browser_action, a Console evaluate) and wait with that cursor. On timeout there are no events, wait.timed_out is true and query.next_after is for the next wait. Waiting for request_watch_match, listener_dispatch, timer_observation, csp_violation, exception_observation or dom_mutation breaks on one without pausing. Such a wait can time out with nothing lost: rules match only the main thread of the documents they are armed on, and navigation clears them unless they were armed with keep; get_native_debugger watch says what is armed. At most eight reads wait at once on one session, over all its clients.",
+        "get_request_stack": "Names one renderer request by process_id and request_id as its request_initiated record carries them, one browser navigation by navigation_sequence, or one debugger record by observation_sequence; the stack_read of a debugger record holds these arguments. Frames come innermost first, then await frames, then task_segments, nearest first: the stacks that scheduled each timer, message or promise reaction. JavaScript frames resolve to a retained artifact with line, column, artifact_line, artifact_column and function name, Wasm frames to module_sha256, function index and module byte offset, with analyst_name when the researcher named the function. A frame that does not resolve keeps its raw identity and a reason; nothing is guessed. A stack deeper than 1,024 frames lost its middle after omitted_after_index, and task_chain_cut says an earlier caller was not recorded. With asked_earlier the browser started the load after its script had returned: frames is empty and the first of task_segments is the stack that asked. status not_recorded means the read covered every place the record could be, outside_scan that it did not.",
         "get_recording_dispatchers": "Without offset, a ranking of the places that went on in many different ways, the likeliest interpreter dispatcher first, each with its handlers and how often each was chosen: a call that entered many functions (form call), or a br_table, a switch or tests on one value (form branch). It is a ranking and no verdict: a tokenizer's switch and the one that resumes a generator look the same. With the sequence_call of a row (kind, id, function for Wasm, offset), what that place chose each time, in order, with the stack depth; handler is null when the call entered no recorded function. Pass next_cursor back as cursor until exhausted is true; 409 means the place is read another way by now, so start again. format=compact returns columns, with limit up to 10000. handler_keys says what is known of the key behind each handler: selected_by gives it for a br_table or switch, and otherwise the recording does not prove it. source_call holds the arguments of get_recording_function_source. complete and incomplete say whether the answer covers the whole stream; wait_ms waits for the index.",
         "list_recording_streams": "Each stream with its state and verdict, and recording, the verdict of the recording as a whole: complete only when the manifest is closed and lists no incomplete reason and every stream is whole, as reb-recording-verify says. A verdict has five conditions, each with its state and the first failing word and bit; one is pending while the index still reads the stream. coverage says whether JavaScript, Wasm and outside inputs are recorded: whole needs the first two, and inputs is a verdict of its own for the outside inputs, with its marks counted by reason. A light stream (records inputs_only) holds the outside inputs and no step, so it is inputs_complete at best and never whole. recording.verdict_rests_on names the checks behind the verdict. recorded false means the session has no recording. index says how far the index is; pass wait_ms (30000 is a good value) to wait for it. replays lists the replays of the recording with their verdicts; replay opens one in the recording tools.",
         "get_recording_steps": "At detail call the calls and returns (kind call, return, unwind, tail_call), at branch those and each decision with its outcome, at instruction every instruction with its outcome and no call items. An outcome is none when a switch had no case for its value. Each item names its function, the Wasm instance, the module or bytecode offset, the JavaScript source position and the stack depth; function_names gives the names the source uses. Start anywhere with from_step or from_word and go on with the step and skip in next, or read what comes before a page by passing its previous step and skip as before_step and before_skip. budget_exhausted means the time budget cut the page short, and next goes on from there.",
@@ -278,11 +416,11 @@
         "run_wasm_function": "Runs one function of a hash-verified captured core module in an interpreter (wasmi) inside the local backend, by export or function_index, with no file, network, clock, random numbers or page. Every import is a stub: a function import returns the results the request gives it (results, or one sequence entry per call) and otherwise traps as import_trap; imported memories and tables are fresh and empty and imported globals zero. The start function runs only with run_start. memory_writes are applied before the call and memory_reads taken after it, whatever the outcome; get_wasm_run_memory reads their bytes. outcome.status names a trap or the limit that ended the run (fuel, memory_pages, table_elements, call_depth, deadline_ms). observe keeps a row each time the run reaches a module byte offset, with the number the instruction is about to choose by and chosen memory, up to 64 MiB of rows. expect compares results and reads exactly. The first 256 import calls are kept whole. The run is stored as a derived record, never as evidence, and get_wasm_runs lists the newest 64. Needs confirm_offline_execution true. One run at a time.",
         "export_requests_har": "Captured content: every hop of the selected rows as an entry of a HAR 1.2 archive, one page at a time. Takes the filter and sort parameters of get_requests, or rows with exact row IDs; through, from log._reb.index, keeps the pages on the same requests. A redirect keeps its own entry, and a request that failed, was interrupted or is still open keeps one with status 0. The _reb of an entry names its row, hop and outcome, which header block it wrote, what Brave Shields did, and what the entry lacks and why (missing). log._reb.complete is true only when nothing is missing, no error ended the export and the index had read the whole store. A body is there when its artifact was kept whole; bytes that are not UTF-8 are base64 (content.encoding, postData._reb_base64). startedDateTime is a monotonic clock: exact in order and spacing, and no calendar date. A page ends before 116 KiB, and a row that failed is named by error and passed by next_offset.",
         "browser_action": "click, type and scroll take a ref from get_browser_snapshot, or x and y; press sends one named key. Each of the four says in confirmed whether its effect was seen, and in unconfirmed why not. While the page has a dialog open, which every result names under dialog, answer it with answer_dialog first. navigate opens a URL in place of the active tab, without back history, and new_tab beside the others; both say in page_state what loaded, and a dead address answers ok false. back, forward and reload say in confirmed whether a navigation followed. switch_tab and close_tab take an index from get_browser_tabs, and the last tab is never closed. tabs_changed means a popup window opened or closed, and the active_ fields say what is in front. wait returns once the page settles. Every action answers within 25 seconds. events_after is the event store position before the action: pass it as after to get_events or wait_for_events. No page JavaScript runs. Refused while capture is stopped.",
-        "get_requests": "One row per request of the whole session, oldest first: method, path (the host when the session kept no request content), status, type, time, tab, domain, sizes, MIME type and the root event that get_origin_trace takes. total and matching are exact for what is indexed. Page with offset and limit; pass the through of an earlier answer to stay on the same requests, and since to count rows added after it. Right after an action the index can be behind: index.complete is then false and incomplete says so. wait_ms (10000 is a good value) waits for it, and index.wait.timed_out says when the wait ran out. For the records of a row call get_events for each of its members: session_id, process_id and request_id with category=network, after=first_offset and limit set to its records. The answer also has the domains and tabs to filter by, the matching sizes, hidden_internal and a start timeline. A WebSocket is a row of type socket with its messages counted in socket; connections says whether the browser looked for them.",
+        "get_requests": "One row per request of the whole session, oldest first: method, path (the host when the session kept no request content), status, type, time, tab, domain, sizes, MIME type and the root event that get_origin_trace takes. blocked_reason says why the page's renderer refused a request before it was sent, and headers_lost names the headers and cookies of a request that the capture did not keep. total and matching are exact for what is indexed. Page with offset and limit; pass the through of an earlier answer to stay on the same requests, and since to count rows added after it. Right after an action the index can be behind: index.complete is then false and incomplete says so. wait_ms (10000 is a good value) waits for it, and index.wait.timed_out says when the wait ran out. For the records of a row call get_events for each of its members: session_id, process_id and request_id with category=network, after=first_offset and limit set to its records. The answer also has the domains and tabs to filter by, the matching sizes, hidden_internal and a start timeline. A WebSocket is a row of type socket with its messages counted in socket; connections says whether the browser looked for them.",
         "search_artifact_text": "Captured content: finds q, as literal text or with regex true as a Rust regular expression, on one line of every selected artifact, oldest first. Each artifact is searched whole and checked against its digest; ^ and $ match at line breaks, and without match_case letters fold case. The filters select artifacts as in get_artifacts. total_matches is exact, matches is one page of them from offset, and next_offset goes on. A match has its artifact, byte_offset, byte_length, line, column and up to 48 bytes of the line before and after it; files counts the matches of each artifact on the page. coverage names the artifacts that could not be read and those that are not valid UTF-8. A match in a WebSocket log names its connection, direction and number in websocket.",
         "get_request_headers": "The header blocks of one request, by redirect hop, recorded only in sessions that keep request content. The source of a block is browser (a request's provisional headers, or a response as it reached the browser, without Set-Cookie), network (what was sent or received) or early_hints; a hop is provisional when it has only browser request blocks. Each block has its state, count, length and SHA-256, its status and remote endpoint or referrer policy, and when it was kept its headers in order. Header values are returned only at Full access. coverage says what was read.",
         "get_request_cookies": "By redirect hop, the cookies sent with one request, excluded ones too, and the Set-Cookie cookies received, recorded only in sessions that keep request content. Each has its name, domain, path, expiry, size, HttpOnly, Secure, SameSite, partition key, priority and source, and its exclusion and warning reasons. Values and their digests are returned only at Full access; below it a cookie has the length of its value. coverage says what was read.",
-        "get_cookie_provenance": "What touched one cookie name anywhere in a session. script has the document.cookie and Cookie Store calls that wrote or read it, with frame, count, source position and stack digest; set_by the responses that set it, with attributes and block reasons; sent_with the requests that sent it. A sent cookie names the script writes whose value has the same SHA-256. Values are returned only at Full access. While coverage.complete or script_coverage.complete is false, what is absent is unknown. A name longer than 24 bytes matches by its length and first 24 bytes, and read_coverage counts the document.cookie reads that may hold the name without naming it.",
+        "get_cookie_provenance": "What touched one cookie name anywhere in a session. script has the document.cookie and Cookie Store calls that wrote or read it, with frame, count, source position and stack digest; set_by the responses that set it, with attributes and block reasons; sent_with the requests that sent it. A sent cookie names the script writes whose value has the same SHA-256. Values are returned only at Full access. While coverage.complete or script_coverage.complete is false, what is absent is unknown. A name longer than 24 bytes matches by its length and first 24 bytes, and read_coverage counts the document.cookie reads that may hold the name without naming it. list_coverage counts the cookie lists the capture lost: while its complete is false, another response may have set the name and another request may have sent it.",
         "get_session_summary": "One call that says whether a capture worked: capture state, event counts by type, the busiest frames, session IDs, gap counts and reasons, artifact counts by kind, and checks that name what looks wrong with a count: a full sampling budget, Wasm compiled without a stored module, artifacts, bodies, headers or cookie lists that were not kept and why, requests with only provisional headers or without a tab. Call it after get_session_context and again after an action. Counts and identifiers only. A summary_indexing check means the store is still being indexed. Next: get_events with type, frame_id or request_id for the records behind a count.",
         "inspect_wasm": "Decodes a hash-verified module as a window of rows; the module never runs. row_window names the window and total_rows. Go on with row_window.next_offset as row_offset and never with your own count: a window also stops at 98,304 bytes. byte_offset opens the window at the row of a module byte. sections limits the rows to the named ones: element lists every table slot with its function, so handlers that never ran are there too. coverage says what was decoded, left out and opaque; decoded is no claim about types or behavior. search_wasm_inspection finds text in the rows. Researcher names are analyst_name on a function's own rows and target_analyst_name on rows that call or name it, and analyst_comment is a comment on that function or instruction.",
         "get_origin_trace": "Traces one request back to what caused it, over the whole session. Take request_id, session_id, root_process_id and root_sequence_number from a get_requests row for one exact event; with fewer of them, several matches answer ambiguous and select nothing. A request that is not there is an empty document and no error. gaps lists where the chain ends and why, and counts store lines that could not be read. A step with time_adjacent confidence is a guess by time alone: it is counted only in time_adjacent_links and never as observed or correlated. 503 means the indexes are still catching up, so call again. A duplicate event identity in a store refuses every trace over it.",
@@ -293,7 +431,7 @@
         "get_backend_map": "Matches the selected Traffic rows against built-in rules to guess hosting and platform, CDN, proxy, web server, framework, language, API layer, auth, storage and third-party services. Nothing is sent or looked up. Each technology has a confidence, whether it was seen directly or only implied, its hosts, and every signal with the first and last row it matched. hosts lists the role, methods, statuses, protocols, addresses, route templates and query names of each host. coverage says how many entries had response headers, URLs and bodies: without request content there is little to go by. Takes the filter and sort parameters of get_requests, or rows.",
         "get_wasm_identification": "Static identification of one module, in three parts. toolchain: conclusions such as Rust, wasm-bindgen, Emscripten, WASI, Go or AssemblyScript, each with a confidence and the evidence it rests on. functions: suggested labels for imported and defined functions, such as JS glue, a WASI call, an allocator or a std function; they are guesses of the analyzer, never captured or researcher names, and page with row_offset and row_limit. constants: SHA, MD5, AES, ChaCha, CRC-32 and Base64 tables and the magic values of hashes and random number generators, in data segments or const instructions, complete or partial, with the functions that address a table. Nothing is concluded from absence.",
         "get_wasm_pseudocode": "Lifts one defined function into nested expressions such as l3 = i32.load(l1, offset 8) + 1, with if and else, loops, br_table as a switch and calls by name. Every instruction belongs to exactly one line, and each line has the module byte ranges it covers; what the lift does not model stays as raw instructions and is counted in fallbacks. byte_offset finds the function and line that hold a module byte, and view=text returns the listing without the per-line structure. Go on with window.next_line_offset as line_offset. The text is returned only at Full access; lines, ranges, nesting and callee names at every level. A function that does not validate gets a named 422.",
-        "get_native_debugger": "threads lists the Console documents, the recorded workers and the frames that observation records came from. watch is what the Console watch command has armed and the scope the browser keeps for later documents. observations are the newest decoded records, chosen by type and by session_id, process_id and frame_id together and paged with before; wait_for_events waits for new ones. The pausing fields come from the browser itself: availability unsupported means no debugger answered, with the reason, and is not an empty breakpoint list. Reading never pauses, steps or resumes anything.",
+        "get_native_debugger": "threads lists the Console documents, the recorded workers and the frames that observation records came from. watch is what the Console watch command has armed and the scope the browser keeps for later documents. observations are the newest decoded records, chosen by type and by session_id, process_id and frame_id together and paged with before; wait_for_events waits for new ones. A type of the pausing debugger (debugger_attached, debugger_paused, debugger_resumed or debugger_breakpoint) lists what it did instead. The pausing fields come from the browser itself: availability unsupported means no debugger is there, with the reason, and is not an empty breakpoint list; unknown means its state could not be read, so a page may be standing still. Reading never pauses, steps or resumes anything.",
         "get_browser_snapshot": "Links with their URLs, form controls with their role, name and state, the options of an open select, and frames of the active tab, cross-origin frames included; headings, text and field values only at Full access. Every node has a ref such as e12 that browser_action takes, and an element keeps its ref in later snapshots. Positions are viewport points. The value of a password field is never read. truncated says a limit was reached: 2,000 links, controls and frames, as many texts, 10,000 nodes. Page with snapshot_id and next_offset. An open dialog is named under dialog. No page JavaScript runs.",
         "get_browser_screenshot": "The web content of the active tab as an image, without browser chrome, desktop or other apps, scaled to max_width. With refs true the refs of the latest snapshot are drawn beside their controls, to match what you see to get_browser_snapshot. An open dialog is not in the image; dialog names it. macOS must grant Screen Recording to the app that started the session, and a refusal names that app.",
         "get_browser_tabs": "The tabs and popup windows of the capture browser with index, title and which one is active, and the URL and page_state (loaded, loading, network_error, crashed or browser_page) of the active page. A popup window follows the window that opened it and has popup true. The index is what browser_action switch_tab and close_tab take.",
@@ -310,7 +448,7 @@
         "get_xrefs": "What points at a selection and what it points at, from links the stores already hold: parent events, request initiators and lifecycle, host links of dispatch samples, artifact creators, and Wasm imports, exports and direct calls. A link that was not recorded is listed under gaps, and no caller is inferred. Rows come oldest first and are counted over the whole store; pass the snapshot of the first answer on later pages. A scan that passes 30 seconds answers coverage.status partial. A vm_handler selection needs a VM analysis this backend has already made and otherwise answers analysis-not-ready: call get_vm_analysis first.",
         "search_wasm_inspection": "Captured content: every case-insensitive occurrence of one line of text in the rows of inspect_wasm, with the same sections. total_matches is exact; match_offset and next_offset page. Each match names its row (a row_offset of inspect_wasm), the byte_offset of that row, and its UTF-16 column and length. Researcher names and raw bytes are not searched.",
         "get_session_context": "Read this first. live_admission ready means a live capture with its broker connected; it is availability, not authorization. capture_options says what the capture browser was started with, such as request_content, request_stacks, document_start and js_invocation. The 16 newest Wasm artifacts are listed with a count of the rest, which get_artifacts with kind=wasm pages. mcp_admission is what this connection may list and call. Next: get_session_summary.",
-        "start_live_session": "Starts a visibly labeled live capture session: the capture browser, an Origin Trace window and every helper. Only for an authorized target. When it is ready this connection moves to that session, and starting again first ends the one this connection started. An option left out takes its default, and false turns a default off. Allowing this tool is the researcher's consent to its sensitive defaults: request_content keeps paths, queries, bodies and headers with their cookies and credentials, and canvas_images keeps Canvas pictures. The session runs until session_action end, until its browser is closed or for duration_seconds. With url the result reports capture_observed: false means nothing was recorded, so end the session. Next: get_session_context, then get_session_summary; get_native_console for the Console.",
+        "start_live_session": "Starts a visibly labeled live capture session: the capture browser, an Origin Trace window and every helper. Only for an authorized target. When it is ready this connection moves to that session, and starting again ends the one this connection started, once the new options are accepted. An option left out takes its default, and false turns a default off. Allowing this tool is the researcher's consent to its sensitive defaults: request_content keeps paths, queries, bodies and headers with their cookies and credentials, and canvas_images keeps Canvas pictures. The session runs until session_action end, until its browser is closed or for duration_seconds. With url the result reports capture_observed: false means nothing was recorded, so end the session. Next: get_session_context, then get_session_summary; get_native_console for the Console.",
         "get_vm_states": "The replays that hold states, each with the VMs in it (site) and a verdict on each, and the job of vm_state_action: doing says what it does now, outcome is followed when there are states to read (job.replay and job.site name them), no_machine, no_dispatcher, not_reached, stopped or failed (job.error says why; with a replay its first steps are there). looked_at lists what the job looked at. tools.missing says why no job can start here.",
         "get_vm_machine": "What each value of the VM is for (position, program, instruction, registers, variables, stack, memory and so on), found by how it behaves, with how sure that is and why, and operations: each kind of instruction with how often it ran and what it does (top is the top of the stack, next the value below; maybe marks what only fits). codes lists the programs when it ran several.",
         "get_vm_program": "The instructions of the program that ran, in the order they stand in it: place, operation, what it did, how often it ran, the first step that ran it, and the places the program went on to. Go on with next_at as from.",
@@ -323,22 +461,27 @@
       },
       "fields": {
         "list_recording_streams": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven.",
+          "wait_ms": "Milliseconds to wait, 0..60000 (default 0), for the index to cover the whole stream. index.wait says whether it did."
         },
         "get_recording_functions": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
+          "replay": "A number from replays: read what that replay wrote, not the recording. list_recording_streams says how the two differ.",
+          "wait_ms": "Milliseconds to wait, 0..60000 (default 0), for the index to cover the whole stream. index.wait says whether it did."
         },
         "get_recording_steps": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
+          "replay": "A number from replays: read what that replay wrote, not the recording. list_recording_streams says how the two differ."
         },
         "get_recording_site_executions": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
+          "replay": "A number from replays: read what that replay wrote, not the recording. list_recording_streams says how the two differ.",
+          "wait_ms": "Milliseconds to wait, 0..60000 (default 0), for the index to cover the whole stream. index.wait says whether it did."
         },
         "get_recording_dispatchers": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
+          "replay": "A number from replays: read what that replay wrote, not the recording. list_recording_streams says how the two differ.",
+          "wait_ms": "Milliseconds to wait, 0..60000 (default 0), for the index to cover the whole stream. index.wait says whether it did."
         },
         "get_recording_function_source": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
+          "replay": "A number from replays: read what that replay wrote, not the recording. list_recording_streams says how the two differ.",
+          "wait_ms": "Milliseconds to wait, 0..60000 (default 0), for the index to cover the whole stream. index.wait says whether it did."
         },
         "start_live_session": {
           "wasm_dispatch": "Sample Wasm br_table dispatch, at most 1,024 full records a second in each renderer. The wasm_samples and filter options pace it.",
@@ -435,6 +578,12 @@
           "position": "The position, by id, when the search took the wrong value.",
           "program": "The program, by id.",
           "operation_offset": "Where the operation stands from the position (see other_offset)."
+        },
+        "get_recording_values": {
+          "wait_ms": "Milliseconds to wait, 0..60000 (default 0), for the index to cover the whole stream. index.wait says whether it did."
+        },
+        "locate_recording_event": {
+          "wait_ms": "Milliseconds to wait, 0..60000 (default 0), for the index to cover the whole stream. index.wait says whether it did."
         }
       }
     }
@@ -3648,7 +3797,7 @@
       "get": {
         "operationId": "get_request_stack",
         "summary": "Read the JavaScript and Wasm call stack that started one renderer request or script navigation",
-        "description": "Newest request_initiator_stack record (34) inside the bytes the request index names for one renderer request (or the newest 64 MiB of events when it names none), named by the renderer's process_id and request_id as its request_initiated record carries them, or with navigation_sequence the navigation_initiator_stack record (46) a browser navigation_initiator_link (47) names, or with observation_sequence one debugger observation record (40 to 45) of that renderer; a navigation or observation record is found by its identity anywhere in the store through the event index. Every recorded frame is listed innermost first. JavaScript frames resolve through their script_identity record (35) and its SHA-256 to a retained JavaScript artifact of any capture origin (network, stack_script, compiled_script or dynamic_javascript), then to one-based line and UTF-16 column, artifact_line and artifact_column for Sources, and the function name the source gives at the function start. Wasm frames name their function index, module byte offset and a name-section name when the module is retained. A frame that does not resolve keeps its raw identity and a reason; nothing is guessed. A stack deeper than 1,024 frames keeps the innermost and outermost 512 with omitted frames after omitted_after_index. Await frames follow the synchronous ones. A version 2 record adds task_segments, nearest first: each async task (timer, animation frame, idle callback, window.postMessage, XMLHttpRequest.send, scheduler.postTask, queued event or observer) with the stack that scheduled it, resolved from its async_task_stack (48) artifact, and microtask hops linked through task attribution. A version 3 record adds scope, the isolate the stack was walked in (the document main thread or a dedicated, shared or service worker), message segments (MessagePort, BroadcastChannel and worker postMessage) whose frames resolve in the posting thread's or renderer's isolate, a microtask segment's promise registration (then, catch, finally or await) when promise stacks were recorded, a no_script segment that ends the chain where a task was scheduled with no script running, and an origin_rejected segment that ends it where a received message's task origin did not validate. task_chain_cut says an earlier caller was not recorded; async_callers_not_shown lists the callers this record version cannot show. status is not_recorded when the read covered the request's indexed bytes or the whole store and found no stack record, and outside_scan when it did not reach all of them; coverage says what was read. A frame keeps reason script_identity_outside_scan when its identity was not found and not every identity was read. An observation adds observation: its type, decoded detail and its own frame (the listener, timer callback or throw site) resolved alone as site, or null when it names none; its stack is the one recorded when it fired, and the site can resolve when the stack holds no script. See protocol/native-network-v3.md and protocol/native-debugger-observation-v1.md. Wasm frames carry module_sha256 and, when the researcher named the function, analyst_name; analyst_names reports the annotation store's status.",
+        "description": "Newest request_initiator_stack record (34) inside the bytes the request index names for one renderer request (or the newest 64 MiB of events when it names none), named by the renderer's process_id and request_id as its request_initiated record carries them, or with navigation_sequence the navigation_initiator_stack record (46) a browser navigation_initiator_link (47) names, or with observation_sequence one debugger record of that renderer, an observation (40 to 45) or one of the pausing debugger (66 to 69); a navigation or observation record is found by its identity anywhere in the store through the event index. Every recorded frame is listed innermost first. JavaScript frames resolve through their script_identity record (35) and its SHA-256 to a retained JavaScript artifact of any capture origin (network, stack_script, compiled_script or dynamic_javascript), then to one-based line and UTF-16 column, artifact_line and artifact_column for Sources, and the function name the source gives at the function start. Wasm frames name their function index, module byte offset and a name-section name when the module is retained. A frame that does not resolve keeps its raw identity and a reason; nothing is guessed. A stack deeper than 1,024 frames keeps the innermost and outermost 512 with omitted frames after omitted_after_index. Await frames follow the synchronous ones. A version 2 record adds task_segments, nearest first: each async task (timer, animation frame, idle callback, window.postMessage, XMLHttpRequest.send, scheduler.postTask, queued event or observer) with the stack that scheduled it, resolved from its async_task_stack (48) artifact, and microtask hops linked through task attribution. A version 3 record adds scope, the isolate the stack was walked in (the document main thread or a dedicated, shared or service worker), message segments (MessagePort, BroadcastChannel and worker postMessage) whose frames resolve in the posting thread's or renderer's isolate, a microtask segment's promise registration (then, catch, finally or await) when promise stacks were recorded, a no_script segment that ends the chain where a task was scheduled with no script running, and an origin_rejected segment that ends it where a received message's task origin did not validate. A version 4 record adds starter, what asked for a request that no script started, and asked_earlier, for a load the browser started after the script that asked for it had returned: its frames are empty and the first of task_segments is the stack that asked. task_chain_cut says an earlier caller was not recorded; async_callers_not_shown lists the callers this record version cannot show. status is not_recorded when the read covered the request's indexed bytes or the whole store and found no stack record, and outside_scan when it did not reach all of them; coverage says what was read. A frame keeps reason script_identity_outside_scan when its identity was not found and not every identity was read. An observation adds observation: its type, decoded detail and its own frame (the listener, timer callback or throw site) resolved alone as site, or null when it names none; its stack is the one recorded when it fired, and the site can resolve when the stack holds no script. See protocol/native-network-v3.md and protocol/native-debugger-observation-v1.md. Wasm frames carry module_sha256 and, when the researcher named the function, analyst_name; analyst_names reports the annotation store's status.",
         "tags": [
           "events"
         ],
@@ -3696,7 +3845,7 @@
             "name": "observation_sequence",
             "in": "query",
             "required": false,
-            "description": "Sequence of one debugger observation record (types 40 to 45) of the renderer process_id, as get_native_debugger observations carry it. Excludes request_id and navigation_sequence.",
+            "description": "Sequence of one debugger record (types 40 to 45 and 66 to 69) of the renderer process_id, as get_native_debugger observations and stack_read carry it. Excludes request_id and navigation_sequence.",
             "schema": {
               "$ref": "#/components/schemas/NonzeroUint64String"
             }
@@ -3785,7 +3934,7 @@
       "get": {
         "operationId": "get_events",
         "summary": "Read native events, optionally filtered and paged",
-        "description": "Without filters this is the Origin Trace UI polling window: the newest events of the last 64 MiB plus an independent network window. Its gap and drop counts cover the whole store once the event index has caught up (event_window scope store), and the windows then end where the index does; read older events with before=event_window.next_before. With any filter or cursor it scans complete records from the cursor (default: newest first), returns up to limit matches unchanged, and adds a query object with next_before and next_after cursors. Filters combine with AND. Gap fields then describe only the scanned byte range (a sequence number stored outside it counts as absent, so sequence_gaps there is not a loss count), and network_events is empty: select network records with category=network. Network requests: request_body (22) gives each body's length, type and digest, and request_target (23) the path and query only when the session retains request content; response_body (33), in those sessions only, says whether each response body was retained, partial, refused or never observed, names its response_body artifact and joins its response_started parent; select one request with request_id. request_headers (30) and response_headers (31) summarize each header block in those sessions; read them with get_request_headers. Invocation sites: js_invocation_start (24), js_invocation_settle (25) and js_invocation_request (26) give armed calls and the requests made inside them. Each also includes js_invocation beside the hex (JsInvocationDecode): status decoded with kind start, settle or request, never a value digest; status invalid has no fields. wasm_execution_outcome (27) records a trap or that an instrumented Wasm call is still executing. A sample refused by a function, module, call-site, or a full one-second stream window is wasm_dispatch_overflow (28) or wasm_indirect_overflow (29): a compact identity, not a full observation. Payloads stay hex. wasm_dispatch_observation and wasm_indirect_observation also include wasm_observation beside that hex, decoded without an opcode workspace. status decoded names function_index, module_byte_offset, sample_index, js_invocation_state, and js_invocation_id. A dispatch object also has selector and table_count. An indirect object also has table_index, slot, callee_function_index, and resolution named resolved, null, out-of-bounds, foreign, or unresolved. callee_function_index is 0 unless resolution is resolved. status invalid carries no fields. Version 1 decodes as not observed. Any other payload version is invalid with no fields, not a version-2 prefix. The record is protocol 3, category vm, and flags 0.  wasm_dispatch_overflow and wasm_indirect_overflow include wasm_overflow beside that hex. status decoded names kind identity or omitted. An identity names ring_index, function_index, and module_byte_offset, plus selector and arm_count, or table_index, slot, and resolution. An omitted record names omitted_count and no site. status invalid carries no fields. With any filter or cursor, debugger observations, request_watch_match (40) through dom_mutation (45), include debugger_observation beside that hex (DebuggerObservationDecode); the unfiltered polling window does not. status decoded carries the fields get_native_debugger lists, site (the listener, timer callback or throw site, resolved to the retained script's url, line, column and function name, or a reason with its raw script_id and position; every site in up to 4 scripts per page, newest records first, the rest deferred with source_limit until the same cursor is read again) and stack_read, the exact arguments of get_request_stack (stack_read_operation) for its stack; status invalid has no fields. Unknown parameters are rejected. Page with query.next_before or query.next_after.",
+        "description": "Without filters this is the Origin Trace UI polling window: the newest events of the last 64 MiB plus an independent network window. Its gap and drop counts cover the whole store once the event index has caught up (event_window scope store), and the windows then end where the index does; read older events with before=event_window.next_before. With any filter or cursor it scans complete records from the cursor (default: newest first), returns up to limit matches unchanged, and adds a query object with next_before and next_after cursors. Filters combine with AND. Gap fields then describe only the scanned byte range (a sequence number stored outside it counts as absent, so sequence_gaps there is not a loss count), and network_events is empty: select network records with category=network. Network requests: request_body (22) gives each body's length, type and digest, and request_target (23) the path and query only when the session retains request content; response_body (33), in those sessions only, says whether each response body was retained, partial, refused or never observed, names its response_body artifact and joins its response_started parent; select one request with request_id. request_headers (30) and response_headers (31) summarize each header block in those sessions; read them with get_request_headers. Invocation sites: js_invocation_start (24), js_invocation_settle (25) and js_invocation_request (26) give armed calls and the requests made inside them. Each also includes js_invocation beside the hex (JsInvocationDecode): status decoded with kind start, settle or request, never a value digest; status invalid has no fields. wasm_execution_outcome (27) records a trap or that an instrumented Wasm call is still executing. A sample refused by a function, module, call-site, or a full one-second stream window is wasm_dispatch_overflow (28) or wasm_indirect_overflow (29): a compact identity, not a full observation. Payloads stay hex. wasm_dispatch_observation and wasm_indirect_observation also include wasm_observation beside that hex, decoded without an opcode workspace. status decoded names function_index, module_byte_offset, sample_index, js_invocation_state, and js_invocation_id. A dispatch object also has selector and table_count. An indirect object also has table_index, slot, callee_function_index, and resolution named resolved, null, out-of-bounds, foreign, or unresolved. callee_function_index is 0 unless resolution is resolved. status invalid carries no fields. Version 1 decodes as not observed. Any other payload version is invalid with no fields, not a version-2 prefix. The record is protocol 3, category vm, and flags 0.  wasm_dispatch_overflow and wasm_indirect_overflow include wasm_overflow beside that hex. status decoded names kind identity or omitted. An identity names ring_index, function_index, and module_byte_offset, plus selector and arm_count, or table_index, slot, and resolution. An omitted record names omitted_count and no site. status invalid carries no fields. With any filter or cursor, debugger observations, request_watch_match (40) through dom_mutation (45), and the records of the pausing debugger, debugger_attached (66) through debugger_breakpoint (69), include debugger_observation beside that hex (DebuggerObservationDecode); the unfiltered polling window does not. status decoded carries the fields get_native_debugger lists, site (the listener, timer callback or throw site, resolved to the retained script's url, line, column and function name, or a reason with its raw script_id and position; every site in up to 4 scripts per page, newest records first, the rest deferred with source_limit until the same cursor is read again) and stack_read, the exact arguments of get_request_stack (stack_read_operation) for its stack; status invalid has no fields. Unknown parameters are rejected. Page with query.next_before or query.next_after.",
         "tags": [
           "events"
         ],
@@ -4084,7 +4233,7 @@
             "name": "wait_ms",
             "in": "query",
             "required": false,
-            "description": "Milliseconds to wait, 0..60000, for the index to read the store up to its end as of the call, before answering. Default 0 answers from what is indexed. index.wait says whether it got there.",
+            "description": "Milliseconds to wait, 0..60000, for the index to read the store up to its end as of the call, before answering. Default 0 answers from what is indexed. index.wait says whether it got there. At most eight reads wait at once, those of wait_for_events included; an index that is there takes none of the eight.",
             "schema": {
               "type": "integer",
               "minimum": 0,
@@ -4379,7 +4528,7 @@
             }
           },
           "503": {
-            "description": "Too many waiting reads (code resource_limit).",
+            "description": "Eight reads already wait on this session (code resource_limit). Send it again when one of them ends.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4442,7 +4591,7 @@
       "get": {
         "operationId": "get_backend_map",
         "summary": "Guess the site's backend from its captured traffic",
-        "description": "Reads every Traffic row the query selects, through the same exact joins as export_requests_har, and matches each hop against a reviewed, embedded rule set (reb-backend-signatures-v1) to guess the backend: hosting and platform, CDN and edge, proxy, web server, framework, language, API layer, backend services, auth, storage and third-party services (protocol/http-api.md, Backend map). It sends no request and looks nothing up; remote addresses are attributed only with the provider ranges bundled with it. Each technology gives a capped additive confidence, whether it was seen directly or only implied, its hosts and party, and every signal with the first and last row and hop it matched, the header name for a header signal. Credential header values and cookie values never reach a rule, cookies match by name only, and a rule returns at most a short plain token it captured, such as an edge region or a version. hosts lists each host's role, methods, statuses, protocols, remote addresses with their ranges, route templates with identifiers collapsed and query names without values, and static asset prefixes. coverage says how many entries had response headers, URLs and bodies, so a Metadata-only session reads as such. Takes the get_requests filter and sort parameters with no page, or rows. Repeated reads of an unchanged session reuse the map. The first map of a long session reads every row's records and every script, which can take a minute: with wait_ms such a read answers 202 with its progress and is repeated until the map is done, and the map first reads the request index on to the end of the store.",
+        "description": "Reads every Traffic row the query selects, through the same exact joins as export_requests_har, and matches each hop against a reviewed, embedded rule set (reb-backend-signatures-v1) to guess the backend: hosting and platform, CDN and edge, proxy, web server, framework, language, API layer, backend services, auth, storage and third-party services (protocol/http-api.md, Backend map). It sends no request and looks nothing up; remote addresses are attributed only with the provider ranges bundled with it. Each technology gives a capped additive confidence, whether it was seen directly or only implied, its hosts and party, and every signal with the first and last row and hop it matched, the header name for a header signal. Credential header values and cookie values never reach a rule, cookies match by name only, and a rule returns at most a short plain token it captured, such as an edge region or a version. hosts lists each host's role, methods, statuses, protocols, remote addresses with their ranges, route templates with identifiers collapsed and query names without values, and static asset prefixes. coverage says how many entries had response headers, URLs and bodies, so a Metadata-only session reads as such. Takes the get_requests filter and sort parameters with no page, or rows. Repeated reads of an unchanged session reuse the map. The first map of a long session reads every row's records and every script, and a later one only what is new: with wait_ms a read that takes longer answers 202 with its progress and is repeated until the map is done, and the map first reads the request index on to the end of the store.",
         "tags": [
           "events"
         ],
@@ -4732,8 +4881,18 @@
               }
             }
           },
+          "409": {
+            "description": "The event store or its index was cleared or replaced while it was read. Ask again for a map of what is there now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
-            "description": "Two request exports or backend maps are already running. Retry when one ends.",
+            "description": "resource_limit: two request exports or backend maps were running for all of wait_ms, or when a request without it came. Retry when one ends.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4871,7 +5030,7 @@
             }
           },
           "503": {
-            "description": "Too many waiting reads; retry.",
+            "description": "Eight reads already wait on this session (code resource_limit). Send it again when one of them ends.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8221,7 +8380,7 @@
             }
           },
           "429": {
-            "description": "Two request exports are already running. Retry when one ends.",
+            "description": "resource_limit: two request exports or backend maps are already running, and a whole archive does not wait. Retry when one ends, or read pages: with limit or offset a request waits for its turn.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8278,7 +8437,7 @@
       "get": {
         "operationId": "wait_for_events",
         "summary": "Wait for matching events",
-        "description": "Waits up to timeout_ms for the first events after a cursor that match the same filters as get_events, then returns them in the filtered get_events shape plus a wait object. wasm_dispatch_observation and wasm_indirect_observation include wasm_observation. status decoded names function_index, module_byte_offset, sample_index, js_invocation_state, and js_invocation_id. A dispatch object also has selector and table_count. An indirect object also has table_index, slot, callee_function_index, and resolution named resolved, null, out-of-bounds, foreign, or unresolved. status invalid has no fields. A payload version other than 1 or 2 is invalid in full. The record is protocol 3, category vm, and flags 0. js_invocation_start, js_invocation_settle and js_invocation_request include js_invocation with kind start, settle or request (JsInvocationDecode); status invalid has no fields. Debugger observations (types 40 to 45) include debugger_observation with its site resolved and stack_read (DebuggerObservationDecode): wait with type request_watch_match, listener_dispatch, timer_observation, csp_violation, exception_observation or dom_mutation to break on one without pausing. Such a wait can time out with nothing missing from the store, because rules match only the main thread of the documents they are armed on (workers and documents they are not armed on never match), and navigation clears a document's own rules unless they were armed with keep: then every later document of that exact origin and frame kind is armed before its own scripts run, while documents that already existed are not; get_native_debugger watch says what is armed and kept. Records have no count; a renderer from an earlier build refused records past 1,024 per capture configuration and left one debugger_observation_budget gap. Without after, only events written after the call count, so take a cursor first (timeout_ms 1) and then act: session_action open_url or click, or a Console evaluate. On timeout it returns no events, wait.timed_out true and query.next_after for the next wait. Waiting does not change the browser or the stores. At most eight waits run at once.",
+        "description": "Waits up to timeout_ms for the first events after a cursor that match the same filters as get_events, then returns them in the filtered get_events shape plus a wait object. wasm_dispatch_observation and wasm_indirect_observation include wasm_observation. status decoded names function_index, module_byte_offset, sample_index, js_invocation_state, and js_invocation_id. A dispatch object also has selector and table_count. An indirect object also has table_index, slot, callee_function_index, and resolution named resolved, null, out-of-bounds, foreign, or unresolved. status invalid has no fields. A payload version other than 1 or 2 is invalid in full. The record is protocol 3, category vm, and flags 0. js_invocation_start, js_invocation_settle and js_invocation_request include js_invocation with kind start, settle or request (JsInvocationDecode); status invalid has no fields. Debugger records (types 40 to 45, and 66 to 69 of the pausing debugger) include debugger_observation with its site resolved and stack_read (DebuggerObservationDecode): wait with type request_watch_match, listener_dispatch, timer_observation, csp_violation, exception_observation or dom_mutation to break on one without pausing. Such a wait can time out with nothing missing from the store, because rules match only the main thread of the documents they are armed on (workers and documents they are not armed on never match), and navigation clears a document's own rules unless they were armed with keep: then every later document of that exact origin and frame kind is armed before its own scripts run, while documents that already existed are not; get_native_debugger watch says what is armed and kept. Records have no count; a renderer from an earlier build refused records past 1,024 per capture configuration and left one debugger_observation_budget gap. Without after, only events written after the call count, so take a cursor first (timeout_ms 1) and then act: session_action open_url or click, or a Console evaluate. On timeout it returns no events, wait.timed_out true and query.next_after for the next wait. Waiting does not change the browser or the stores. At most eight waits run at once.",
         "tags": [
           "events"
         ],
@@ -13295,7 +13454,8 @@
             }
           ],
           "uncertainties": [
-            "Unsupported is not an idle debugger: nothing is attached and no page is paused by this backend."
+            "Unsupported is not an idle debugger: nothing is attached and no page is paused by this backend.",
+            "Unknown is not a page that runs: the state could not be read, so a page may still be paused."
           ],
           "prerequisites": [
             {
@@ -13324,7 +13484,7 @@
             "name": "type",
             "in": "query",
             "required": false,
-            "description": "Only observations of this type.",
+            "description": "Only records of this type. Without it the six observation types are read, not the four of the pausing debugger (debugger_attached to debugger_breakpoint).",
             "schema": {
               "enum": [
                 "request_watch_match",
@@ -13332,7 +13492,11 @@
                 "timer_observation",
                 "csp_violation",
                 "exception_observation",
-                "dom_mutation"
+                "dom_mutation",
+                "debugger_attached",
+                "debugger_paused",
+                "debugger_resumed",
+                "debugger_breakpoint"
               ]
             }
           },
@@ -13391,7 +13555,7 @@
       "post": {
         "operationId": "native_debugger_action",
         "summary": "Set breakpoints, pause on exceptions, step, resume, or evaluate on a paused frame",
-        "description": "Select one live document with confirm_pause, then set breakpoints, pause on exceptions, step, resume, evaluate on a paused frame or read a scope. Every action names that document by target_id, which is one document generation: a navigation retires it, clears the authorization and hands out a new id, so a retired id is stale_document and nothing is remapped. A pause starts a lease of at most 60 seconds that the browser itself ends by resuming the page, with or without a client. Paused values are bounded, ephemeral and never added to evidence. Commands are never retried. Pausing changes the page's timing and the page can detect it. In a session that did not turn on the pausing debugger experiment (native_debugger) the response is 503 and nothing is sent. See protocol/native-debugger-pause-v1.md.",
+        "description": "Select one live document with confirm_pause, then set breakpoints, pause on exceptions, step, resume, evaluate on a paused frame or read a scope. Every action names that document by target_id, which is one document generation: a navigation retires it, clears the authorization and hands out a new id, so a retired id is stale_document and nothing is remapped. A pause starts a lease of at most 60 seconds that the browser itself ends by resuming the page, with or without a client. resume without lease_id takes back a pause that has not stopped the page yet, and the breakpoints stay. A breakpoint names its script by script_id or by its exact url, which also binds scripts of that URL this document loads later, and a condition V8 cannot compile is refused with the reason; one that fails while it runs says so in its row. get_properties reads an object of any size in pages of limit rows (64 unless given, at most 1,024) from offset. Paused values are bounded, ephemeral and never added to evidence. Commands are never retried. Pausing changes the page's timing and the page can detect it. In a session that did not turn on the pausing debugger experiment (native_debugger) the response is 503 and nothing is sent. See protocol/native-debugger-pause-v1.md.",
         "tags": [
           "native-debugger"
         ],
@@ -13586,7 +13750,7 @@
         "x-reb-execution-schema": {
           "$ref": "#/components/schemas/RebExecutionMetadata"
         },
-        "description": "First Console step. In a live capture it lists the capture browser's HTTP(S) documents (document_source live_capture) and binding_id; before connect_live, state is idle and session_id null. Each target has id (the exact native document, valid only with this binding_id), frame (top or child), origin, url and label (whole, display only, never identity), and for a child top_relation (same_origin, same_site, cross_site or undetermined) and out_of_process (true for a cross-site frame in its own renderer process). There is no parent link: choose a frame by frame, origin and url, and after connecting, evaluate location.ancestorOrigins to confirm its parents. Next: native_console_action connect_live with binding_id, target_id and confirm_live true. While connected, selection is selected, none, or stale when the document navigated, reloaded or was removed (stop, then connect_live with a current id). document_start_supported says whether this browser permits arm_document_start. Every document is listed, however many; truncated marks a listing in which a document did not describe itself in time. live_available false means no Console binding: restart the capture; no second browser is opened."
+        "description": "First Console step. In a live capture it lists the capture browser's HTTP(S) documents (document_source live_capture) and binding_id; before connect_live, state is idle and session_id null. Each target has id (the exact native document, valid only with this binding_id), frame (top or child), origin, url and label (whole, display only, never identity), and for a child top_relation (same_origin, same_site, cross_site or undetermined) and out_of_process (true for a cross-site frame in its own renderer process). There is no parent link: choose a frame by frame, origin and url, and after connecting, evaluate location.ancestorOrigins to confirm its parents. Next: native_console_action connect_live with binding_id, target_id and confirm_live true. While connected, selection is selected, none, or stale when the document navigated, reloaded or was removed (stop, then connect_live with a current id). document_start_supported says whether this browser permits arm_document_start. Every document is listed, however many, also one that is busy, shows a dialog or is navigating; truncated marks a partial listing, which only a browser from before 2026-12-23 gives. live_available false means no Console binding: restart the capture; no second browser is opened."
       }
     },
     "/api/native-console/document-start": {
@@ -19075,7 +19239,10 @@
               "scripts_unreadable",
               "shields_blocked_entries",
               "shields_replaced_entries",
-              "shields_scripts_left_out"
+              "shields_scripts_left_out",
+              "service_worker_entries",
+              "page_refused_entries",
+              "preflight_entries"
             ],
             "properties": {
               "complete": {
@@ -19164,6 +19331,21 @@
                 "type": "integer",
                 "minimum": 0,
                 "description": "Script artifacts on mapped hosts that hold code Shields ran in the page, which are not read."
+              },
+              "service_worker_entries": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Responses a service worker gave the page. Only what the page sent is read from them, and what the server answered to a request that asked both."
+              },
+              "page_refused_entries": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Requests the page's renderer refused before they were sent (blocked_reason). They stay in the map, with no response: the host was named, not asked."
+              },
+              "preflight_entries": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "CORS preflights, the OPTIONS requests the browser sent on its own. They count in a host's methods and statuses like any other."
               }
             }
           },
@@ -20398,14 +20580,29 @@
               "not_retained_budget",
               "not_walked_thread_limit"
             ],
-            "description": "not_retained_budget: written only by earlier producers, which sent at most 1,024 stack artifacts per thread and configuration; current ones send every stack. not_walked_thread_limit, version 3, also only from earlier producers: a worker found 32 other workers in its renderer holding stack tables, so nothing was walked; scope names it."
+            "description": "no_script: no script ran when the request started, and the stack of none that asked for it earlier is held; starter says what asked. not_retained_budget: written only by earlier producers, which sent at most 1,024 stack artifacts per thread and configuration; current ones send every stack. not_walked_thread_limit, also only from earlier producers: a worker found 32 other workers in its renderer holding stack tables, so nothing was walked; scope names it."
+          },
+          "starter": {
+            "enum": [
+              "not_known",
+              "parser",
+              "style",
+              "module_import",
+              "script_not_held",
+              null
+            ],
+            "description": "With state no_script, what asked for the request: the HTML or XML parser, a style rule or attribute, an import of a module script, a script whose stack the browser no longer held when the request started (script_not_held), or not_known. Null in every other state, and for a record before version 4, which did not say."
+          },
+          "asked_earlier": {
+            "type": "boolean",
+            "description": "Script asked for the request in an earlier task and the browser started it later (an image, an EventSource, a media element, or a request that waited its turn): frames is empty, and the first of task_segments is the stack that asked."
           },
           "scope": {
             "type": [
               "object",
               "null"
             ],
-            "description": "Version 3: the isolate whose script IDs the frames name; null for unsupported_thread.",
+            "description": "From version 3: the isolate whose script IDs the frames name; null for unsupported_thread.",
             "required": [
               "thread",
               "isolate_key"
@@ -20495,7 +20692,7 @@
           "task_segments": {
             "type": "array",
             "maxItems": 32,
-            "description": "Version 2 and 3 task chain, nearest first.",
+            "description": "From version 2: the task chain, nearest first.",
             "items": {
               "type": "object",
               "required": [
@@ -20647,7 +20844,7 @@
           },
           "observation": {
             "type": "object",
-            "description": "Debugger observations only.",
+            "description": "Debugger records only: an observation, or what the pausing debugger did.",
             "required": [
               "type",
               "detail",
@@ -20661,7 +20858,11 @@
                   "timer_observation",
                   "csp_violation",
                   "exception_observation",
-                  "dom_mutation"
+                  "dom_mutation",
+                  "debugger_attached",
+                  "debugger_paused",
+                  "debugger_resumed",
+                  "debugger_breakpoint"
                 ]
               },
               "detail": {
@@ -20753,12 +20954,39 @@
           "session_id",
           "request_id",
           "hops",
+          "service_worker_answer",
           "malformed_records",
           "unattached_records",
           "coverage",
           "credential_values"
         ],
         "properties": {
+          "service_worker_answer": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "required": [
+              "session_id",
+              "process_id",
+              "request_id"
+            ],
+            "description": "The answer a service worker gave to this request, when a record names one. Its records have this request_id, so the headers the worker gave are what this operation returns for it. Null when no record names an answer, for the answer's own ID, and when several renderers gave a request this request_id.",
+            "properties": {
+              "session_id": {
+                "$ref": "#/components/schemas/NonzeroUint64String"
+              },
+              "process_id": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "request_id": {
+                "$ref": "#/components/schemas/NonzeroUint64String"
+              }
+            }
+          },
           "chromium_names_note": {
             "$ref": "#/components/schemas/ChromiumNamesNote"
           },
@@ -21376,6 +21604,7 @@
           "lists_unread",
           "stacks_unresolved",
           "read_coverage",
+          "list_coverage",
           "malformed_records",
           "coverage",
           "script_coverage",
@@ -21501,6 +21730,56 @@
                 "type": "integer",
                 "minimum": 0,
                 "description": "Records a full queue dropped, from the drop counts of the session's gap records of any category anywhere in the session (a renderer's gap takes the category of the last record it drained, and a named reason is no loss); one may have named this cookie."
+              }
+            }
+          },
+          "list_coverage": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "complete",
+              "requests_without_lists",
+              "requests_in_progress",
+              "lists_not_captured",
+              "lists_without_request",
+              "lists_malformed",
+              "lists_unreadable"
+            ],
+            "description": "Cookie lists the capture lost, each of which may have set or sent this cookie. set_by and sent_with are proof of absence only when complete is true and coverage.complete is true.",
+            "properties": {
+              "complete": {
+                "type": "boolean",
+                "description": "True when every count below, lists_unread and read_coverage.records_dropped are zero."
+              },
+              "requests_without_lists": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Requests that reached the network and have no record of what they sent or received: each has a sent_cookies or received_cookies part with the reason no_record or download in headers_lost of its get_requests row. In a session without request content, which records no cookie lists, every request that was sent."
+              },
+              "requests_in_progress": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Requests that have not ended and whose last hop has no record of what it sent or received, so a list may still come: get_request_cookies gives in_progress for it."
+              },
+              "lists_not_captured": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Lists whose record says that they were not kept (states 4 to 8 in protocol/native-network-v3.md)."
+              },
+              "lists_without_request": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Lists that arrived for a request the browser no longer followed, as the last list record of each process counts them."
+              },
+              "lists_malformed": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "List records that are not valid, so nothing says what they held. malformed_records names them."
+              },
+              "lists_unreadable": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Distinct retained lists whose stored bytes are missing, damaged or not a valid list."
               }
             }
           },
@@ -29249,7 +29528,7 @@
       "Event": {
         "type": "object",
         "additionalProperties": true,
-        "description": "Native event record validated before HTTP delivery for protocol version, canonical identifiers, process ID, and bounded hexadecimal payload consistency. Additional native record fields remain extensible; see protocol/README.md. This schema does not yet describe every native event field. wasm_dispatch_observation and wasm_indirect_observation responses from get_events and wait_for_events include wasm_observation, js_invocation_start, js_invocation_settle and js_invocation_request responses include js_invocation, the six debugger observation types (40 to 45) include debugger_observation, and every read that returns broker_refusal records includes broker_refusal, and every valid script_compiled record includes compiled_script. The payload hex remains.",
+        "description": "Native event record validated before HTTP delivery for protocol version, canonical identifiers, process ID, and bounded hexadecimal payload consistency. Additional native record fields remain extensible; see protocol/README.md. This schema does not yet describe every native event field. wasm_dispatch_observation and wasm_indirect_observation responses from get_events and wait_for_events include wasm_observation, js_invocation_start, js_invocation_settle and js_invocation_request responses include js_invocation, the six debugger observation types (40 to 45) and the four of the pausing debugger (66 to 69) include debugger_observation, and every read that returns broker_refusal records includes broker_refusal, and every valid script_compiled record includes compiled_script. The payload hex remains.",
         "properties": {
           "payload": {
             "x-reb-content": true,
@@ -29468,6 +29747,8 @@
           "from_cache",
           "from_service_worker",
           "shields",
+          "blocked_reason",
+          "headers_lost",
           "memory_cache",
           "static_data",
           "race_network",
@@ -29475,6 +29756,8 @@
           "response_body",
             "socket",
           "memory_cache_source",
+          "preflight_for",
+          "preflights",
           "watch",
           "mime_type",
           "protocol",
@@ -29777,6 +30060,63 @@
             ],
             "description": "Brave Shields refused the request (blocked), or answered it with a stand-in of their own in place of the server (replaced); null otherwise (protocol/native-network-v3.md)."
           },
+          "blocked_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "csp",
+              "mixed_content",
+              "same_origin_mode",
+              "no_cors_redirect_mode",
+              "unsupported_scheme",
+              "integrity_policy",
+              "subresource_filter",
+              "inspector",
+              "url_credentials",
+              "svg_image",
+              "svg_use_data_url",
+              "too_many_sockets",
+              "other",
+              null
+            ],
+            "description": "Why the page's own renderer refused the request before it was sent, so nothing reached the network; null for every other row, and in a session of a browser that did not record such attempts (Requests blocked before the network in protocol/native-network-v3.md)."
+          },
+          "headers_lost": {
+            "type": "array",
+            "description": "The header blocks and cookie lists of this request that the capture did not keep, each with why; empty when none is known to be lost, and always in a session without request content, which keeps none. A part the request never had, such as what a cached answer would have sent, is not listed (Missing final blocks in protocol/native-network-v3.md).",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "part",
+                "reason"
+              ],
+              "properties": {
+                "part": {
+                  "enum": [
+                    "request_headers",
+                    "response_headers",
+                    "sent_cookies",
+                    "received_cookies"
+                  ]
+                },
+                "reason": {
+                  "enum": [
+                    "no_record",
+                    "download",
+                    "not_captured_block_limit",
+                    "not_captured_artifact_unavailable",
+                    "not_captured_transfer_refused",
+                    "not_captured_session_budget",
+                    "not_captured_url"
+                  ],
+                  "description": "no_record: it was sent, and no record of the part arrived. download: the browser does not report those of a download. The others are the state the part's own record has."
+                }
+              }
+            }
+          },
           "memory_cache": {
             "type": "boolean",
             "description": "The row is a memory_cache_reuse record: Blink answered the load from a resource it held and made no request (protocol/native-network-v3.md)."
@@ -29787,7 +30127,7 @@
           },
           "race_network": {
             "type": "boolean",
-            "description": "A service worker race route: the renderer's own completion flagged from_service_worker sits on a row with browser records. failed, interrupted, status and error_code are that completion's, what the page received; the worker or the network may have answered, and the records do not say which (protocol/native-network-v3.md)."
+            "description": "A service worker race route: the renderer's own completion flagged from_service_worker sits on a row with browser records. failed, interrupted, status and error_code are that completion's, what the page received. A member with a request_id above 2^52 + 2^51 is the worker's own answer: mime_type, protocol and response_body are then its. Without one, the worker or the network may have answered, and the records do not say which (protocol/native-network-v3.md)."
           },
           "end_lost": {
             "type": "boolean",
@@ -29795,6 +30135,24 @@
           },
             "response_body": {
               "$ref": "#/components/schemas/RequestRowResponseBody"
+            },
+            "preflight_for": {
+              "description": "For a CORS preflight (initiator preflight), the request the browser sent it for. Null for every other row, and for a preflight whose request is not indexed.",
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/components/schemas/RequestRowPreflightPeer"
+                }
+              ]
+            },
+            "preflights": {
+              "type": "array",
+              "description": "The CORS preflights sent for this request, in capture order: one for each hop that needed one. Empty when the browser sent none, or used an answer it still held.",
+              "items": {
+                "$ref": "#/components/schemas/RequestRowPreflightPeer"
+              }
             },
             "socket": {
               "$ref": "#/components/schemas/RequestSocket"
@@ -29961,8 +30319,13 @@
               "null"
             ],
             "enum": [
+              "preflight",
               "script",
+              "script_not_held",
               "parser",
+              "style",
+              "module_import",
+              "not_known",
               "renderer",
               "worker",
               "worker_script",
@@ -29971,7 +30334,7 @@
               "browser",
               null
             ],
-            "description": "Who started the request: script or the parser in a renderer (from its request_initiator_stack), script that started a navigation (a navigation_initiator_link), a renderer without a stack record, a service worker, or the browser process; null without a versioned record."
+            "description": "Who started the request: the network service for a CORS preflight (preflight; preflight_for names the request it asks for), script, the parser, a style rule or a module import in a renderer (from its request_initiator_stack), script_not_held when script asked earlier and its stack was no longer held, not_known when that record says no script ran but not what asked, as every one before version 4 does, script that started a navigation (a navigation_initiator_link), a renderer without a stack record, a service worker, or the browser process; null without a versioned record."
           },
           "initiator_frame": {
             "oneOf": [
@@ -30169,7 +30532,8 @@
           "request_body",
           "response_headers",
           "response_body",
-          "websocket_messages"
+          "websocket_messages",
+          "network_answer"
         ]
       },
       "RequestHarEntry": {
@@ -30671,6 +31035,7 @@
           "facets",
           "index",
           "sizes",
+          "headers_lost",
           "hidden_internal",
           "timeline",
           "connections",
@@ -30771,6 +31136,55 @@
               "resources_unknown": {
                 "type": "integer",
                 "minimum": 0
+              }
+            }
+          },
+          "headers_lost": {
+            "type": "object",
+            "required": [
+              "requests",
+              "cookies_only",
+              "parts"
+            ],
+            "additionalProperties": false,
+            "description": "How many of the matching requests list something in headers_lost, and what.",
+            "properties": {
+              "requests": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "cookies_only": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Those of them that lost cookie lists and no headers."
+              },
+              "parts": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "part",
+                    "reason",
+                    "requests"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "part": {
+                      "x-reb-content": false,
+                      "type": "string",
+                      "description": "As in headers_lost of a request."
+                    },
+                    "reason": {
+                      "x-reb-content": false,
+                      "type": "string",
+                      "description": "As in headers_lost of a request."
+                    },
+                    "requests": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                }
               }
             }
           },
@@ -31045,7 +31459,8 @@
             ]
           },
           "url": {
-            "type": "string"
+            "type": "string",
+            "description": "Where the browser had it from: the own URL of a script or a body. A Wasm module compiled from a response stream has the URL of that response, one compiled from bytes in memory the URL of the page, so match such a module to its file by sha256."
           },
           "mime_type": {
             "type": "string"
@@ -34669,6 +35084,7 @@
           "closed",
           "incomplete",
           "unlisted_streams",
+          "waiting_folders",
           "streams",
           "whole_streams",
           "inputs_complete_streams",
@@ -34719,6 +35135,15 @@
               "type": "integer",
               "minimum": 0
             }
+          },
+          "waiting_folders": {
+            "x-reb-content": false,
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "description": "Stream folders a running recorder made in advance, one for each thread that may still start. They hold no word, so they are no streams and nothing is missing from them."
           },
           "streams": {
             "type": "integer",
@@ -45619,7 +46044,7 @@
           },
           "truncated": {
             "type": "boolean",
-            "description": "True when a listed document did not describe itself in time, so the listing is partial. No document and no field is ever cut to fit a record."
+            "description": "True when the listing is partial: in a browser from before 2026-12-23, when a listed document did not describe itself in time. Later ones ask no document and list every one. No document and no field is ever cut to fit a record."
           },
           "selected_target_id": {
             "oneOf": [
@@ -45801,7 +46226,7 @@
           },
           "truncated": {
             "type": "boolean",
-            "description": "True when a listed document did not describe itself in time, so the listing is partial. No document and no field is ever cut to fit a record."
+            "description": "True when the listing is partial: in a browser from before 2026-12-23, when a listed document did not describe itself in time. Later ones ask no document and list every one. No document and no field is ever cut to fit a record."
           },
           "document_source": {
             "type": "string",
@@ -46923,8 +47348,9 @@
           },
           "script_id": {
             "type": "integer",
-            "minimum": 1,
-            "maximum": 2147483647
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": "0 for a breakpoint set by url while no script of that url has loaded."
           },
           "line": {
             "type": "integer",
@@ -46942,6 +47368,23 @@
           },
           "logpoint": {
             "type": "boolean"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-max-utf8-bytes": 2048,
+            "description": "The script URL a breakpoint was set by, or null for one set by script_id. Absent from a browser that takes no URL."
+          },
+          "condition_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-reb-content": true,
+            "x-max-utf8-bytes": 256,
+            "description": "The first error of the condition while it ran, in V8's words, told once per breakpoint: it may have worked since. A condition that fails does not stop the page. Null while it has not failed."
           }
         }
       },
@@ -46971,6 +47414,16 @@
           "name": {
             "type": "string",
             "x-max-utf8-bytes": 128
+          },
+          "name_truncated": {
+            "const": true,
+            "description": "name is the start of a longer one. Absent when it is whole."
+          },
+          "name_lone_surrogates": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "Lone surrogates in name, each shown as one U+FFFD. Absent when there is none."
           },
           "object_id": {
             "type": "string",
@@ -47002,6 +47455,16 @@
             "type": "string",
             "x-max-utf8-bytes": 128
           },
+          "function_name_truncated": {
+            "const": true,
+            "description": "function_name is the start of a longer one. Absent when it is whole."
+          },
+          "function_name_lone_surrogates": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "Lone surrogates in function_name, each shown as one U+FFFD. Absent when there is none."
+          },
           "script_id": {
             "type": "integer",
             "minimum": 0,
@@ -47024,12 +47487,77 @@
             ],
             "pattern": "^[1-9][0-9]{0,19}$"
           },
+          "scopes_total": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "How many scopes V8 has for this frame. Present only when scopes shows fewer."
+          },
           "scopes": {
             "type": "array",
-            "maxItems": 8,
+            "maxItems": 64,
             "items": {
               "$ref": "#/components/schemas/NativeDebuggerScope"
             }
+          }
+        }
+      },
+      "NativeDebuggerAsyncFrame": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "cause",
+          "function_name",
+          "script_id",
+          "line",
+          "column"
+        ],
+        "description": "One frame of the code that scheduled the paused code: the caller before an await, a timer or a promise reaction. It has no scopes: that call has ended.",
+        "properties": {
+          "cause": {
+            "x-reb-content": true,
+            "type": "string",
+            "x-max-utf8-bytes": 128,
+            "description": "What scheduled the step, in V8's words: await, Promise.then, setTimeout, or the name a page gave a task. Frames of one step share it."
+          },
+          "cause_truncated": {
+            "const": true,
+            "description": "cause is the start of a longer one. Absent when it is whole."
+          },
+          "cause_lone_surrogates": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "Lone surrogates in cause, each shown as one U+FFFD. Absent when there is none."
+          },
+          "function_name": {
+            "type": "string",
+            "x-max-utf8-bytes": 128
+          },
+          "function_name_truncated": {
+            "const": true,
+            "description": "function_name is the start of a longer one. Absent when it is whole."
+          },
+          "function_name_lone_surrogates": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "Lone surrogates in function_name, each shown as one U+FFFD. Absent when there is none."
+          },
+          "script_id": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "line": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
+          },
+          "column": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647
           }
         }
       },
@@ -47053,9 +47581,19 @@
               "exception",
               "step",
               "pause",
-              "debugger_statement"
+              "debugger_statement",
+              "other"
             ],
-            "description": "debugger_statement cannot occur while quiet_mode is true."
+            "description": "debugger_statement cannot occur while quiet_mode is true. other is a stop this contract has no word for, or one whose message could not be read; note says which."
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-reb-content": false,
+            "maxLength": 512,
+            "description": "What reason and frames cannot say: what could not be read, or V8's own word for the stop. Null when there is nothing to add."
           },
           "breakpoint_id": {
             "type": [
@@ -47076,11 +47614,12 @@
           "async_frames": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 32
+            "maximum": 1024,
+            "description": "How many rows async_stack has. A browser before v0.6.2 counts frames here that it does not list."
           },
           "frames_omitted": {
             "type": "boolean",
-            "description": "True when this view left the call stack out to stay inside the reply bound. frames_recorded still says how many there are."
+            "description": "True when frames shows fewer than frames_recorded, to stay inside the reply bound. The innermost frames are the ones shown."
           },
           "frames_truncated": {
             "type": "boolean"
@@ -47088,10 +47627,33 @@
           "frames": {
             "type": "array",
             "maxItems": 1056,
-            "description": "Innermost first. At most 1,024 synchronous and 32 async frames, the request-stack bound.",
+            "description": "Innermost first. At most 1,024 synchronous frames, the request-stack bound.",
             "items": {
               "$ref": "#/components/schemas/NativeDebuggerFrame"
             }
+          },
+          "async_stack": {
+            "type": "array",
+            "maxItems": 1024,
+            "description": "The frames of the code that scheduled the paused code, newest step first. A pause after an await finds its caller here.",
+            "items": {
+              "$ref": "#/components/schemas/NativeDebuggerAsyncFrame"
+            }
+          },
+          "async_truncated": {
+            "type": "boolean",
+            "description": "True when the chain goes on past the rows of async_stack."
+          },
+          "exception": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/NativeDebuggerValue"
+              }
+            ],
+            "description": "The thrown value of a stop at an exception, with uncaught. Null for any other stop."
           }
         }
       },
@@ -47109,12 +47671,14 @@
         "properties": {
           "kind": {
             "type": "string",
-            "maxLength": 32
+            "maxLength": 32,
+            "description": "V8's type of the value, or unavailable for a variable V8 cannot read here (the compiler dropped it, or its declaration has not run), accessor for a property whose getter was not called, error for an expression that failed. Never undefined unless the value is undefined."
           },
           "text": {
             "x-reb-content": true,
             "type": "string",
-            "x-max-utf8-bytes": 2048
+            "x-max-utf8-bytes": 2048,
+            "description": "Page text. A lone surrogate is shown as one U+FFFD and counted in lone_surrogates."
           },
           "truncated": {
             "type": "boolean"
@@ -47128,6 +47692,21 @@
           },
           "threw": {
             "type": "boolean"
+          },
+          "lone_surrogates": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "description": "Lone surrogates in text, each shown as one U+FFFD. Absent when there is none."
+          },
+          "wasm_type": {
+            "type": "string",
+            "maxLength": 128,
+            "description": "The WebAssembly type of a Wasm local, global or stack value. kind, text and object_id are then those of the value it holds."
+          },
+          "uncaught": {
+            "type": "boolean",
+            "description": "Only on the exception of a pause: whether V8 expects no handler to catch it."
           }
         }
       },
@@ -47149,7 +47728,7 @@
           "offset": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 1048576
+            "maximum": 9007199254740991
           },
           "next_offset": {
             "type": [
@@ -47162,11 +47741,12 @@
           "total": {
             "type": "integer",
             "minimum": 0,
-            "maximum": 4096
+            "maximum": 9007199254740991,
+            "description": "How many rows the object has, own properties first, then private members, then internal slots and entries. A browser before v0.6.2 counts at most 4,096 own properties and none of the others."
           },
           "items": {
             "type": "array",
-            "maxItems": 64,
+            "maxItems": 1024,
             "items": {
               "type": "object",
               "additionalProperties": false,
@@ -47183,14 +47763,39 @@
                   "type": "string",
                   "x-max-utf8-bytes": 128
                 },
+                "name_truncated": {
+                  "const": true,
+                  "description": "name is the start of a longer one. Absent when it is whole."
+                },
+                "name_lone_surrogates": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2147483647,
+                  "description": "Lone surrogates in name, each shown as one U+FFFD. Absent when there is none."
+                },
+                "slot": {
+                  "enum": [
+                    "own",
+                    "private",
+                    "internal"
+                  ],
+                  "description": "own is a property, private a #member, internal what JavaScript cannot name: the entries of a Map or Set, the state and result of a Promise, the prototype."
+                },
                 "kind": {
                   "type": "string",
-                  "maxLength": 32
+                  "maxLength": 32,
+                  "description": "As in a value: unavailable, accessor and error are not values."
                 },
                 "text": {
                   "x-reb-content": true,
                   "type": "string",
                   "x-max-utf8-bytes": 2048
+                },
+                "lone_surrogates": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2147483647,
+                  "description": "Lone surrogates in text, each shown as one U+FFFD. Absent when there is none."
                 },
                 "truncated": {
                   "type": "boolean"
@@ -47201,6 +47806,11 @@
                     "null"
                   ],
                   "pattern": "^[1-9][0-9]{0,19}$"
+                },
+                "wasm_type": {
+                  "type": "string",
+                  "maxLength": 128,
+                  "description": "The WebAssembly type of a Wasm value. kind, text and object_id are then those of the value it holds."
                 }
               }
             }
@@ -47244,6 +47854,15 @@
               "busy",
               "expired"
             ]
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-reb-content": false,
+            "maxLength": 2048,
+            "description": "Why the command was refused, for instance V8's error for a condition that cannot be compiled, or that a resume took back a pause that was still waiting. Null for any other command that ran."
           },
           "active_indication": {
             "oneOf": [
@@ -47303,7 +47922,8 @@
               {
                 "$ref": "#/components/schemas/NativeDebuggerValue"
               }
-            ]
+            ],
+            "description": "What evaluate_on_frame gave or threw. Of a get_properties that is refused because V8 could not list the object, V8's error."
           },
           "properties": {
             "oneOf": [
@@ -47398,7 +48018,7 @@
         }
       },
       "DebuggerObservationDetail": {
-        "description": "The per-type bytes 80 to 127 of a debugger observation record, decoded: identities, kinds, positions and names only, never a value.",
+        "description": "The per-type bytes 80 to 127 of a debugger record, decoded: identities, kinds, positions and names only, never a value. debugger_attached has phase, clear and breakpoints_dropped; debugger_paused reason, frames, frames_truncated, async_frames, lease_id and breakpoint_id; debugger_resumed end, paused_ms and the lease_id of the pause it ends; debugger_breakpoint phase, kind, script_id, line and breakpoint_id.",
         "type": "object",
         "additionalProperties": false,
         "properties": {
@@ -47530,7 +48150,12 @@
           "phase": {
             "enum": [
               "scheduled",
-              "fired"
+              "fired",
+              "attach",
+              "detach",
+              "set",
+              "removed",
+              "refused"
             ]
           },
           "kind": {
@@ -47542,7 +48167,10 @@
               "unhandled_rejection",
               "attribute",
               "subtree",
-              "removal"
+              "removal",
+              "line",
+              "conditional",
+              "logpoint"
             ]
           },
           "string_callback": {
@@ -47585,11 +48213,93 @@
           "attribute": {
             "type": "string",
             "pattern": "^[!-~]{0,32}$"
+          },
+          "clear": {
+            "enum": [
+              "navigated",
+              "released",
+              "replaced",
+              "peer_lost",
+              "idle",
+              null
+            ],
+            "description": "Why the authorization ended, on a detach; null on an attach."
+          },
+          "breakpoints_dropped": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "reason": {
+            "enum": [
+              "breakpoint",
+              "exception",
+              "step",
+              "pause",
+              "debugger_statement",
+              "other"
+            ],
+            "description": "Why the page stopped. other: a cause of V8's own, or a stop whose message could not be read."
+          },
+          "frames": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1024
+          },
+          "frames_truncated": {
+            "type": "boolean",
+            "description": "The stack was deeper than the bound."
+          },
+          "async_frames": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 32
+          },
+          "lease_id": {
+            "type": "string",
+            "pattern": "^[1-9][0-9]{0,19}$",
+            "description": "Joins a pause to its resume."
+          },
+          "breakpoint_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[1-9][0-9]{0,19}$",
+            "description": "Null on a pause no breakpoint made and on a refused breakpoint."
+          },
+          "end": {
+            "enum": [
+              "resume",
+              "step",
+              "release",
+              "expired",
+              "cleared",
+              "other_document",
+              "continued_elsewhere"
+            ],
+            "description": "What ended the pause. other_document: a stop in another document of the same context group, ended at once and never shown. continued_elsewhere: something else resumed the page, such as DevTools."
+          },
+          "paused_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "script_id": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295
+          },
+          "line": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 4294967295,
+            "description": "The line the breakpoint was bound to, as the renderer recorded it."
           }
         }
       },
       "DebuggerObservationDecode": {
-        "description": "Read-path decode of one debugger observation record (types 40 to 45, protocol/native-debugger-observation-v1.md), placed beside the unchanged payload hex by filtered and cursor get_events reads and by wait_for_events; the unfiltered polling window carries none. status decoded has the fields get_native_debugger lists for the record, its own frame as site and stack_read; status invalid means the core would refuse the record, and no field is returned. Identities, kinds, positions and names only, never a value, a URL path or source text, so it is returned at every MCP permission level; at read-only a string longer than 160 characters, such as a long script URL, is still withheld.",
+        "description": "Read-path decode of one debugger record (types 40 to 45, protocol/native-debugger-observation-v1.md, and 66 to 69, protocol/native-debugger-pause-v1.md), placed beside the unchanged payload hex by filtered and cursor get_events reads and by wait_for_events; the unfiltered polling window carries none. status decoded has the fields get_native_debugger lists for the record, its own frame as site and stack_read; status invalid means the core would refuse the record, and no field is returned. Identities, kinds, positions and names only, never a value, a URL path or source text, so it is returned at every MCP permission level; at read-only a string longer than 160 characters, such as a long script URL, is still withheld.",
         "oneOf": [
           {
             "type": "object",
@@ -47621,7 +48331,11 @@
                   "timer_observation",
                   "csp_violation",
                   "exception_observation",
-                  "dom_mutation"
+                  "dom_mutation",
+                  "debugger_attached",
+                  "debugger_paused",
+                  "debugger_resumed",
+                  "debugger_breakpoint"
                 ]
               },
               "session_id": {
@@ -47660,7 +48374,7 @@
                 "$ref": "#/components/schemas/DebuggerObservationDetail"
               },
               "site": {
-                "description": "The record's own frame: the listener of a listener_dispatch, the callback of a timer_observation or the throw site of an exception_observation, resolved alone as get_request_stack resolves a frame, to the retained script's url, one-based line and UTF-16 column and the function name, or a reason with the raw script_id and position. Null for the other three types, for an object or native listener and for a rejection. A read resolves every site in up to 4 scripts per page, newest records first on a backward page; every outcome is kept, one still waiting for its source artifact or its identity (source_artifact_missing, script_identity_outside_scan) until the artifact manifest or the request index moves, so reading the same cursor again resolves the next scripts at no cost for the ones already read. script_identity_outside_scan means the request index, which keeps every identity of the session, has not folded this one yet: read again once it moves, or read stack_read, which while the index is behind also scans the newest 4,096 identities in the store's newest 64 MiB.",
+                "description": "The record's own frame: the listener of a listener_dispatch, the callback of a timer_observation or the throw site of an exception_observation, resolved alone as get_request_stack resolves a frame, to the retained script's url, one-based line and UTF-16 column and the function name, or a reason with the raw script_id and position. Null for the other types, for an object or native listener and for a rejection. A read resolves every site in up to 4 scripts per page, newest records first on a backward page; every outcome is kept, one still waiting for its source artifact or its identity (source_artifact_missing, script_identity_outside_scan) until the artifact manifest or the request index moves, so reading the same cursor again resolves the next scripts at no cost for the ones already read. script_identity_outside_scan means the request index, which keeps every identity of the session, has not folded this one yet: read again once it moves, or read stack_read, which while the index is behind also scans the newest 4,096 identities in the store's newest 64 MiB.",
                 "oneOf": [
                   {
                     "type": "null"
@@ -47817,18 +48531,21 @@
           "availability": {
             "enum": [
               "unsupported",
+              "unknown",
               "available"
-            ]
+            ],
+            "description": "available: the browser answered. unknown: the debugger is there and its state could not be read, so a page may be paused. unsupported: no debugger is there, so none holds a page."
           },
           "reason": {
             "type": [
               "string",
               "null"
             ],
-            "description": "browser_debugger_unsupported: no command socket is configured, because this session did not turn on the experiment (the default). peer_unavailable: the session turned it on and the peer did not answer a readable state, for instance a Brave that predates the experiment or one that has closed. A browser without the experiment opens no socket at all, so there is no third answer.",
+            "description": "browser_debugger_unsupported: no command socket is configured, because this session did not turn on the experiment (the default). peer_unavailable: the session turned it on and nothing serves its socket, for instance a Brave that predates the experiment or one that has closed. peer_not_answering: the browser took the read and did not give a readable answer, so availability is unknown and paused is null. Read again.",
             "enum": [
               "browser_debugger_unsupported",
               "peer_unavailable",
+              "peer_not_answering",
               null
             ]
           },
@@ -47870,7 +48587,7 @@
               "string",
               "null"
             ],
-            "description": "Why the last authorization ended, for the authorization being read: a fresh selection has none, so replacing one leaves this null on the document that replaced it. navigated means the page moved on, not that the client released it; idle means no command touched it for the idle bound.",
+            "description": "Why the last authorization ended, for the authorization being read: a fresh selection has none, so replacing one leaves this null on the document that replaced it. navigated: the page moved on, its frame was removed or its tab was closed. peer_lost: the page's process ended under it. idle: no command touched it for the idle bound.",
             "enum": [
               "navigated",
               "released",
@@ -47880,12 +48597,30 @@
               null
             ]
           },
+          "replaced_document": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[1-9][0-9]{0,19}$",
+            "description": "The document whose authorization ended when this one was selected, or null. A client that finds another document selected than its own reads its own here."
+          },
+          "renderer": {
+            "enum": [
+              "answering",
+              "not_answering",
+              null
+            ],
+            "description": "not_answering: the page's thread did not answer in 500 ms, as while it is in a long native call or behind a dialog, so the state is the one it last sent. Null when no document is selected."
+          },
           "exceptions": {
             "enum": [
               "none",
               "uncaught",
-              "all"
-            ]
+              "all",
+              null
+            ],
+            "description": "Null while availability is unknown."
           },
           "pause": {
             "oneOf": [
@@ -47896,7 +48631,7 @@
                 "$ref": "#/components/schemas/NativeDebuggerPause"
               }
             ],
-            "description": "The current pause. Null whenever paused is false; never an invented frame."
+            "description": "The current pause. Null whenever paused is not true; never an invented frame."
           },
           "detectable": {
             "const": true
@@ -47916,7 +48651,19 @@
             "description": "The current or last lease of this authorization. An expired lease stays visible so the interface can say the browser resumed the page."
           },
           "paused": {
-            "type": "boolean"
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "True while the page is stopped. Null while availability is unknown: the state was not read, which is not the same as running."
+          },
+          "pause_pending": {
+            "type": "boolean",
+            "description": "A pause was asked for and the document has not run a statement since. A stop in another document of the same process does not use it up; every script of such a document is stopped once and let go until then. resume without lease_id takes the pause back."
+          },
+          "stopped_elsewhere": {
+            "type": "boolean",
+            "description": "The page's thread is stopped in another document of the same process. That stop is not this debugger's; it is ended at once."
           },
           "breakpoints": {
             "type": "array",
@@ -47943,7 +48690,8 @@
               },
               "console": {
                 "type": "string",
-                "maxLength": 32
+                "maxLength": 32,
+                "description": "The Console's binding state. busy: the browser did not list its documents again in time, so frames are the ones it listed last."
               },
               "frames": {
                 "type": "array",
@@ -48221,7 +48969,11 @@
                     "timer_observation",
                     "csp_violation",
                     "exception_observation",
-                    "dom_mutation"
+                    "dom_mutation",
+                    "debugger_attached",
+                    "debugger_paused",
+                    "debugger_resumed",
+                    "debugger_breakpoint"
                   ]
                 },
                 "session_id": {
@@ -48292,6 +49044,10 @@
                   "csp_violation",
                   "exception_observation",
                   "dom_mutation",
+                  "debugger_attached",
+                  "debugger_paused",
+                  "debugger_resumed",
+                  "debugger_breakpoint",
                   null
                 ]
               },
@@ -48579,7 +49335,6 @@
             "required": [
               "action",
               "target_id",
-              "script_id",
               "line",
               "column",
               "confirm_pause"
@@ -48596,7 +49351,14 @@
               "script_id": {
                 "type": "integer",
                 "minimum": 1,
-                "maximum": 2147483647
+                "maximum": 2147483647,
+                "description": "The script to stop in. Name one of script_id and url."
+              },
+              "url": {
+                "type": "string",
+                "minLength": 1,
+                "x-max-utf8-bytes": 2048,
+                "description": "The script's exact URL, in place of script_id. It binds to every script of that URL this document loads later too, until the document goes away."
               },
               "line": {
                 "type": "integer",
@@ -48611,7 +49373,8 @@
               "condition": {
                 "type": "string",
                 "minLength": 1,
-                "x-max-utf8-bytes": 1024
+                "x-max-utf8-bytes": 1024,
+                "description": "Compiled before the breakpoint is set: one that cannot be compiled is refused with V8's error."
               },
               "log_message": {
                 "type": "string",
@@ -48623,11 +49386,33 @@
               }
             },
             "not": {
-              "required": [
-                "condition",
-                "log_message"
+              "anyOf": [
+                {
+                  "required": [
+                    "condition",
+                    "log_message"
+                  ]
+                },
+                {
+                  "required": [
+                    "script_id",
+                    "url"
+                  ]
+                }
               ]
             },
+            "anyOf": [
+              {
+                "required": [
+                  "script_id"
+                ]
+              },
+              {
+                "required": [
+                  "url"
+                ]
+              }
+            ],
             "x-reb-execution": {
               "kind": "action",
               "effects": [
@@ -48653,7 +49438,7 @@
                   "when": {}
                 }
               ],
-              "notes": "A line, conditional (condition) or logpoint (log_message, never pauses) breakpoint, never both at once. A pause starts the lease.",
+              "notes": "A line, conditional (condition) or logpoint (log_message, never pauses) breakpoint, never both at once, in the script script_id or url names. A pause starts the lease.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/native_debugger.rs",
@@ -48780,8 +49565,7 @@
             "additionalProperties": false,
             "required": [
               "action",
-              "target_id",
-              "lease_id"
+              "target_id"
             ],
             "properties": {
               "action": {
@@ -48794,7 +49578,8 @@
               },
               "lease_id": {
                 "type": "string",
-                "pattern": "^[1-9][0-9]{0,19}$"
+                "pattern": "^[1-9][0-9]{0,19}$",
+                "description": "The stop to end. Left out, the command takes back a pause that has not stopped the page yet (pause_pending) and nothing else."
               }
             },
             "x-reb-execution": {
@@ -48815,7 +49600,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Ends the pause and its lease.",
+              "notes": "Ends the pause and its lease. Without lease_id it takes a waiting pause back instead: resumed is then false, reason says so and the breakpoints stay. With the page stopped it is stale_lease, and with no pause waiting not_paused.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/native_debugger.rs",
@@ -49113,7 +49898,13 @@
               "offset": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 1048576
+                "maximum": 9007199254740991
+              },
+              "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 1024,
+                "description": "Rows of this page, 64 when absent. A page of long texts can come back shorter; go on at next_offset."
               }
             },
             "x-reb-execution": {
@@ -49134,7 +49925,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "One page of a scope or object's properties; expand further pages by offset. Values are ephemeral.",
+              "notes": "One page of a scope or object's rows; go on at next_offset. V8 makes only the rows of the page, so an array of any length opens. Values are ephemeral.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/native_debugger.rs",
@@ -49402,7 +50193,13 @@
           },
           "text": {
             "x-reb-content": true,
-            "type": "string"
+            "type": "string",
+            "description": "What the value is, read without running page code: a class name with its size, as in Map(2) and Uint8Array(4), an error as name: message, a Date in ISO form, a RegExp as its source."
+          },
+          "lone_surrogates": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Lone surrogates the text held, each shown as U+FFFD. Absent when there were none."
           },
           "handle": {
             "type": "string",
@@ -49435,6 +50232,11 @@
           "function": {
             "x-reb-content": true,
             "type": "string"
+          },
+          "function_lone_surrogates": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Lone surrogates the function name held, each shown as U+FFFD. Absent when there were none."
           }
         },
         "required": [
@@ -49449,6 +50251,23 @@
           "name": {
             "x-reb-content": true,
             "type": "string"
+          },
+          "name_lone_surrogates": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Lone surrogates the name held, each shown as U+FFFD. Absent when there were none."
+          },
+          "symbol": {
+            "type": "boolean",
+            "description": "True for a symbol key; name is then Symbol(description)."
+          },
+          "internal": {
+            "type": "boolean",
+            "description": "True for a row that is no property of the object: [[Prototype]], [[PrimitiveValue]], [[PromiseState]], [[PromiseResult]], [[Entries]], and each entry inside [[Entries]]."
+          },
+          "key": {
+            "$ref": "#/components/schemas/NativeConsoleValue",
+            "description": "The key of a Map or WeakMap entry; name is then its position."
           },
           "accessor": {
             "type": "boolean"
@@ -49470,12 +50289,22 @@
             "x-reb-content": true,
             "type": "string"
           },
+          "lone_surrogates": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Lone surrogates the text held, each shown as U+FFFD. Absent when there were none."
+          },
           "url": {
             "type": "string"
           },
           "stack": {
             "x-reb-content": true,
             "type": "string"
+          },
+          "stack_lone_surrogates": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Lone surrogates the stack held, each shown as U+FFFD. Absent when there were none."
           },
           "line": {
             "type": "integer",
@@ -49591,6 +50420,11 @@
               "text": {
                 "x-reb-content": true,
                 "type": "string"
+              },
+              "lone_surrogates": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Lone surrogates the text held, each shown as U+FFFD. Absent when there were none."
               },
               "value": {
                 "$ref": "#/components/schemas/NativeConsoleValue"
@@ -50602,9 +51436,10 @@
           "index_unavailable",
           "storage_failed",
           "confirmation_required",
-          "dialog_open"
+          "dialog_open",
+          "session_ended"
         ],
-        "description": "Stable bounded application reason. artifact_integrity means retained bytes no longer match the size or SHA-256 in their manifest record, so reading them again cannot help. evidence_unavailable means a file of the session is missing, cannot be read or is not the plain file a capture stores; the error names it, and the same request is answered once the file or its permissions are restored. index_unavailable means an index made from the stores is behind them or could not be used; the evidence is whole, so ask again. storage_failed means a file the application keeps for itself, such as a saved document, an analysis or an answer in the temporary folder, could not be read, written or removed; the error says which and what to do, usually to free disk space or give write access, then repeat the call. confirmation_required means the stored state behind the request, such as a sensitive selected artifact, needs the confirmation that details.confirmation names; nothing was read or run, and a retry needs the researcher's confirmation, never a default. dialog_open means a dialog of the page is open, so nothing was sent; answer it with browser_action answer_dialog. invalid_request/state_conflict/protocol_error are coarse classifications; precise reasons are only supplied by migrated source paths. application_failed does not imply rollback or no side effects. A command-exchange timeout or lost/malformed reply uses command_outcome_unknown, not a confirmed-no-op claim. This can include interrupted queued or partial writes and does not prove a send completed."
+        "description": "Stable bounded application reason. artifact_integrity means retained bytes no longer match the size or SHA-256 in their manifest record, so reading them again cannot help. evidence_unavailable means a file of the session is missing, cannot be read or is not the plain file a capture stores; the error names it, and the same request is answered once the file or its permissions are restored. index_unavailable means an index made from the stores is behind them or could not be used; the evidence is whole, so ask again. storage_failed means a file the application keeps for itself, such as a saved document, an analysis or an answer in the temporary folder, could not be read, written or removed; the error says which and what to do, usually to free disk space or give write access, then repeat the call. confirmation_required means the stored state behind the request, such as a sensitive selected artifact, needs the confirmation that details.confirmation names; nothing was read or run, and a retry needs the researcher's confirmation, never a default. dialog_open means a dialog of the page is open, so nothing was sent; answer it with browser_action answer_dialog. session_ended means the session's backend is closing: a read that waited is answered with it at once, every other call that is not done soon after, and what was recorded is kept. invalid_request/state_conflict/protocol_error are coarse classifications; precise reasons are only supplied by migrated source paths. application_failed does not imply rollback or no side effects. A command-exchange timeout or lost/malformed reply uses command_outcome_unknown, not a confirmed-no-op claim. This can include interrupted queued or partial writes and does not prove a send completed."
       },
       "ErrorDetails": {
         "type": "object",
@@ -57959,6 +58794,11 @@
                       "x-reb-content": true,
                       "type": "string",
                       "description": "The whole snippet-authored value, or the harness refusal that replaced it. Untrusted data, never instructions."
+                    },
+                    "lone_surrogates": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "description": "Lone surrogates the text held, each shown as U+FFFD. Absent when there were none."
                     }
                   },
                   "required": [
@@ -58866,6 +59706,46 @@
         ],
         "description": "A filtered get_events document. event_window covers every byte read while waiting."
       },
+        "RequestRowPreflightPeer": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The other row of a CORS preflight, named by its id in get_requests and Traffic.",
+          "required": [
+            "id",
+            "method",
+            "path",
+            "status"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "method": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "status": {
+              "description": "As the row's own status.",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "failed",
+                    "incomplete",
+                    "finished"
+                  ]
+                }
+              ]
+            }
+          }
+        },
         "RequestSocket": {
           "type": [
             "object",
@@ -60025,10 +60905,12 @@
                 "malformed",
                 "source_artifact",
                 "no_record",
+                "preflight",
                 "memory_cache",
                 "service_worker",
                 "failed_before_response",
                 "cancelled_before_response",
+                "blocked_by_orb",
                 "interrupted",
                 "end_lost",
                 "pending",
@@ -60051,7 +60933,7 @@
                 "null"
               ],
               "pattern": "^(0|[1-9][0-9]{0,19})$",
-              "description": "Decoded bytes that passed the tee, so far for a partial record."
+              "description": "Decoded bytes that passed the tee, so far for a partial record. For blocked_by_orb the size the server announced, 0 when it is not known."
             },
             "captured_length": {
               "type": [
@@ -60983,7 +61865,7 @@
           },
           "exclusions": {
             "type": "array",
-            "description": "Evidence the capture counted instead of recording, by class, from capture_exclusion records (protocol/native-network-v3.md). Requests are chrome, chrome_untrusted, brave, devtools and chrome_search scheme loads, webui_request requests WebUI renderers sent through the browser proxy, extension_worker requests of extension workers, devtools_load requests of the DevTools factory, service_worker_no_page requests of service workers no page used in this browser and browser_prefetch browser-initiated prefetches with no page; webui_renderer counts renderer processes with WebUI bindings or a WebUI process lock that were not admitted; memory_cache_reuse counts the memory-cache reuses a renderer from an earlier build did not record past its 4,096 per configuration, which would have been tab rows (current renderers record every reuse); web_transport and web_rtc_connection count the connections of those kinds, whose messages and addresses are not recorded; non_ordinary_page_reuse counts its reuses in pages that are not ordinary (an SVG image's own document or a page popup), which no tab owns. These are named exclusions, never gaps or drops. Empty when nothing was excluded or REB_CAPTURE_BROWSER_INTERNAL=1 recorded browser-internal loads.",
+            "description": "Evidence the capture counted instead of recording, by class, from capture_exclusion records (protocol/native-network-v3.md). Requests are chrome, chrome_untrusted, brave, devtools and chrome_search scheme loads, webui_request requests WebUI renderers sent through the browser proxy, extension_worker requests of extension workers, devtools_load requests of the DevTools factory, service_worker_no_page requests of service workers no page used in this browser and browser_prefetch browser-initiated prefetches with no page; webui_renderer counts renderer processes with WebUI bindings or a WebUI process lock that were not admitted; memory_cache_reuse counts the memory-cache reuses a renderer from an earlier build did not record past its 4,096 per configuration, which would have been tab rows (current renderers record every reuse); web_transport and web_rtc_connection count the connections of those kinds, whose messages and addresses are not recorded; non_ordinary_page_reuse counts its reuses in pages that are not ordinary (an SVG image's own document or a page popup), which no tab owns; cors_preflight counts the CORS preflights that have no row: those sent for a request that has no record, and, where the network service reports none (every request of a session without request content, and those of a shared worker), each request and redirect that needs one by the CORS rule, which is an upper bound, for one whose answer the browser still held was not sent. These are named exclusions, never gaps or drops. Empty when nothing was excluded or REB_CAPTURE_BROWSER_INTERNAL=1 recorded browser-internal loads.",
             "items": {
               "type": "object",
               "additionalProperties": false,
@@ -61009,6 +61891,7 @@
                     "browser_prefetch",
                     "memory_cache_reuse",
                     "non_ordinary_page_reuse",
+                    "cors_preflight",
                     "web_transport",
                     "web_rtc_connection"
                   ]
@@ -61253,10 +62136,12 @@
                           "malformed",
                           "source_artifact",
                           "no_record",
+                          "preflight",
                           "memory_cache",
                           "service_worker",
                           "failed_before_response",
                           "cancelled_before_response",
+                          "blocked_by_orb",
                           "interrupted",
                           "end_lost",
                           "pending",
@@ -61646,6 +62531,8 @@
                     "wasm_without_artifacts",
                     "artifact_capture_failed",
                     "request_content_not_retained",
+                    "long_data_urls",
+                    "script_data_urls",
                     "network_headers_unattributed",
                     "final_headers_missing",
                     "queue_drops",
@@ -63071,8 +63958,8 @@
             ],
             "properties": {
               "ok": {
-                "const": true,
-                "type": "boolean"
+                "type": "boolean",
+                "description": "False when the page the tab went to crashed, or could not be opened. page_state says which, and note what to do."
               },
               "action": {
                 "type": "string",
@@ -63089,6 +63976,14 @@
               "confirmed": {
                 "type": "boolean",
                 "description": "Whether a navigation was seen after the press: a page was requested, or the tab shows another one."
+              },
+              "page_state": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/PageState"
+                  }
+                ],
+                "description": "What the tab showed of that page for the first moment. Absent when no navigation was seen."
               },
               "unconfirmed": {
                 "$ref": "#/components/schemas/InputUnconfirmed"
@@ -63875,7 +64770,7 @@
               "beforeunload",
               "browser"
             ],
-            "description": "alert, confirm and prompt are the page's script dialogs, beforeunload the question before leaving or reloading it. browser is a dialog of the browser's own, such as a permission request, a sign-in or the question where to save a download, which answer_dialog refuses."
+            "description": "alert, confirm and prompt are the page's script dialogs, beforeunload the question before leaving or reloading it. browser is a dialog of the browser's own, such as a permission request, a sign-in or the question where to save a download, or a macOS alert over the browser, which answer_dialog refuses; message says what it asks."
           },
           "title": {
             "type": "string",
@@ -63896,7 +64791,7 @@
             "x-reb-content": true,
             "type": "string",
             "maxLength": 8000,
-            "description": "What the dialog says, for one of the page's and one with holds_browser. It can hold page text, so only get_browser_snapshot with page_text returns it."
+            "description": "What the dialog says, the page's or the browser's; empty for one with holds_window. It can hold page text, so only get_browser_snapshot with page_text returns it."
           },
           "message_truncated": {
             "const": true,
@@ -64981,7 +65876,7 @@
           "fresh_profile": {
             "type": "boolean",
             "default": false,
-            "description": "Start signed out, in a new, empty browser profile kept in this session's folder. Off, the session uses the browser profile agent sessions share (~/.config/origin-trace/agent-sessions/research-profiles), so sign-ins and site data carry over; that profile is never the app's, and a session that finds it held by a running Brave is refused."
+            "description": "Start signed out, in a new, empty browser profile kept in this session's folder. Off, the session uses the browser profile agent sessions share (in ~/.config/origin-trace/agent-sessions, or in a session root of their own), so sign-ins and site data carry over; that profile is never the app's, and a session that finds it held by a running Brave is refused."
           },
           "shields_lists": {
             "type": "string",
@@ -65040,7 +65935,8 @@
           "options",
           "url_opened",
           "capture_observed",
-          "js_dispatch_sites_left_out"
+          "js_dispatch_sites_left_out",
+          "stores"
         ],
         "properties": {
           "session_id": {
@@ -65060,7 +65956,7 @@
           },
           "options": {
             "$ref": "#/components/schemas/LiveSessionStart",
-            "description": "The options this session runs with, defaults included. The launch log starts with the same line, and get_session_context capture_options reports what the launcher passed to Brave."
+            "description": "The options this session runs with, defaults included; one that was not given and has no default is left out. The launch log starts with the same line, and get_session_context capture_options reports what the launcher passed to Brave."
           },
           "url_opened": {
             "type": [
@@ -65071,7 +65967,7 @@
           },
           "session_dir": {
             "type": "string",
-            "description": "The folder that keeps this session's evidence, also after it ends. The MCP tool writes the home folder as ~."
+            "description": "The folder that keeps this session's evidence, also after it ends. The MCP tool writes the home folder as ~, and reb-api takes such a path back."
           },
           "endpoint_file": {
             "type": "string",
@@ -65080,6 +65976,37 @@
           "log_file": {
             "type": "string",
             "description": "CLI only."
+          },
+          "stores": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "description": "The files that outlive the session, which every session of one session root shares. Null when a launcher of an older build did not say.",
+            "properties": {
+              "names_and_comments": {
+                "type": "string",
+                "description": "Wasm names, comments and notes."
+              },
+              "api_collection": {
+                "type": "string"
+              },
+              "invocation_sites": {
+                "type": "string"
+              },
+              "browser_profile": {
+                "type": "string",
+                "description": "Sign-ins made in it carry over to the next session that uses it. A fresh profile is inside session_dir."
+              },
+              "not_used": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Stores an older build kept elsewhere for this root, each with the setting that goes on with it."
+              }
+            }
           },
           "page_state": {
             "oneOf": [

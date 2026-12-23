@@ -25,6 +25,7 @@ use std::{
 
 mod completeness;
 mod connections;
+mod data_urls;
 mod dispatch_sites;
 mod event_counts;
 mod exclusions;
@@ -35,8 +36,10 @@ mod script_sources;
 mod stored;
 #[cfg(test)]
 mod tests;
+mod worker_answers;
 
 pub use completeness::{completeness, read_files as completeness_files};
+use data_urls::LongUrls;
 use event_counts::EventCounts;
 use exclusions::{Exclusions, exclusion_class};
 use header_coverage::{HeaderCoverage, missing_check};
@@ -44,11 +47,14 @@ use meanings::{
     body_case_meaning, content_meaning, exclusion_meaning, failure_meaning, gap_meaning,
     refusal_meaning,
 };
-pub(crate) use meanings::{counts_windows, excluded_by_filter};
+pub(crate) use meanings::{
+    counts_windows, excluded_by_filter, long_data_url_meaning, script_data_url_meaning,
+};
 use refusals::Refusals;
 pub(crate) use refusals::{kept_body, names_disk_reserve, names_no_answer};
 use script_sources::ScriptSources;
 use stored::Stored;
+use worker_answers::WorkerAnswers;
 
 /// What the answer lists; each list says how many it leaves out.
 const FRAMES: usize = 32;
@@ -161,6 +167,8 @@ pub(crate) struct Fold {
     request_tabs: RequestTabs,
     refusals: Refusals,
     header_coverage: HeaderCoverage,
+    worker_answers: WorkerAnswers,
+    long_urls: LongUrls,
     script_sources: ScriptSources,
     dispatch_sites: dispatch_sites::Folded,
 }
@@ -171,6 +179,8 @@ impl Fold {
         self.request_tabs.record(event);
         self.refusals.record(event);
         self.header_coverage.record(event);
+        self.worker_answers.record(event);
+        self.long_urls.record(event);
         self.script_sources.record(event);
         self.dispatch_sites.record(event);
     }
@@ -181,6 +191,8 @@ impl Fold {
         self.request_tabs.write(transaction)?;
         self.refusals.write(transaction)?;
         self.header_coverage.write(transaction)?;
+        self.worker_answers.write(transaction)?;
+        self.long_urls.write(transaction)?;
         self.script_sources.write(transaction)?;
         self.dispatch_sites.write(transaction)
     }
@@ -208,7 +220,7 @@ pub fn build(
     let (position, stopped, stored, scripts, script_checks, dispatch, ends, names, indexed) =
         match indexes.summary_index(deadline)? {
             Some(index) => {
-                let stored = Stored::read(index.connection, &index.position)?;
+                let stored = Stored::read(index.connection, &index.position, artifacts, &files)?;
                 let texts = script_sources::join(index.connection, artifacts, deadline)?;
                 let (scripts, script_checks) = script_sources::document(index.connection, &texts)?;
                 let dispatch =
@@ -421,6 +433,27 @@ pub fn build(
         item["count"] = json!(count.to_string());
         checks.push(item);
     }
+    let urls = stored.data_urls;
+    for (code, severity, message, count) in [
+        (
+            "long_data_urls",
+            "info",
+            long_data_url_meaning(urls),
+            urls.left_out(),
+        ),
+        (
+            "script_data_urls",
+            "warning",
+            script_data_url_meaning(urls.asked_by_script),
+            urls.asked_by_script,
+        ),
+    ] {
+        if count > 0 {
+            let mut item = check(code, severity, message);
+            item["count"] = json!(count.to_string());
+            checks.push(item);
+        }
+    }
     let (blocks, lists) = (stored.unattributed_blocks, stored.unattributed_lists);
     if blocks > 0 || lists > 0 {
         let mut item = check(
@@ -582,6 +615,18 @@ pub fn build(
             ),
         );
         item["count"] = json!(reuses.to_string());
+        checks.push(item);
+    }
+    if let Some(&preflights) = excluded.get(&72) {
+        let mut item = check(
+            "cors_preflight_not_recorded",
+            "info",
+            format!(
+                "{} counted, not recorded, because the browser tells them only for requests whose content is recorded, and never for a shared worker's. Each request and redirect that needed one is counted, which is an upper bound: one whose answer the browser still held, or whose request Shields blocked, was not sent. This is a named exclusion, not a gap.",
+                plural(preflights, "CORS preflight was", "CORS preflights were")
+            ),
+        );
+        item["count"] = json!(preflights.to_string());
         checks.push(item);
     }
     let (sockets, socket_checks) = connections::document(
@@ -902,7 +947,7 @@ pub fn add_response_bodies(summary: &mut Value, counts: std::result::Result<Valu
             "response_bodies_not_observed",
             "info",
             format!(
-                "{} never reached the browser proxy, so {} not retained under {} own request: {worker} served by a service worker, {reused} reused from the memory cache and {local} answered in the renderer. Traffic links a reuse to the request whose response it reused, and a service worker answer to the worker's own fetch of the same URL, when those were retained.",
+                "{} never reached the browser proxy, so {} not retained under {} own request: {worker} served by a service worker whose answer has no record, {reused} reused from the memory cache and {local} answered in the renderer. Traffic links a reuse to the request whose response it reused, and a service worker answer to the worker's own fetch of the same URL, when those were retained.",
                 plural(worker + reused + local, "response", "responses"),
                 if worker + reused + local == 1 {
                     "its body is"

@@ -158,6 +158,10 @@ past the old limit of 15 with the age spacing and allowance held, the paced
 allowance under a 1 MiB budget, the session's snapshot share and its refund,
 and the 16 MiB seal that publishes a stream without a copy and names it from
 every later record (truncated, exactly 16 MiB, cancelled and at capture end).
+A `data:` document is kept under a name with its media type alone.
+`response_body_blocks_test.h` drives bodies ORB kept from the page: with, without and
+with a broken `Content-Length`, a raw response that comes after the loader's
+end, an error status, and an answer that is empty because the server's was.
 
 Each content request's provisional header block (protocol/native-network-v3.md)
 takes the same sink path as a sensitive `request_headers` artifact;
@@ -177,6 +181,21 @@ production receiver and broker, reads back with a reader of its own
 (`websocket_fixture.py`), compares with what each side of every connection did,
 and compares byte for byte with the committed copy. `--write-websocket-fixture`
 writes that copy again.
+
+`websocket_pump_test.h` runs the unchanged `native_websocket_pump.cc` against
+scripted pipes, and `websocket_relay_test.h` the unchanged
+`native_websocket_relay.cc` and `native_websocket_connection.cc` between a page
+and a network service of its own. `websocket_mojo_stubs.h` is Mojo in memory for
+them: remotes, receivers, close reasons, data pipes with their real capacity,
+watchers and timers, all on one thread. They cover an end behind data the page has
+not read, a page that takes nothing for a while and then goes on, every reason a
+page gives for its end, a close from each side, a page's process that breaks the
+protocol, a network service that stops, and the end of the capture with a full
+recorder. There tasks run in the order of the calls.
+`websocket_relay_random_test.h` runs thousands of connections in which the pipes
+have no order between them, as in Mojo: bytes and closings arrive late or in
+parts. Every one is checked against what each side sent, and a failure names its
+seed.
 
 ## Socket transport stages
 

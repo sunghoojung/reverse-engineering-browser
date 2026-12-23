@@ -107,8 +107,21 @@ impl App {
             credentials: q.credentials()?,
         };
         let root = self.options.artifacts.clone();
-        self.cancellable(move |cancelled| artifact_text::search(&root, &request, cancelled))
-            .await
+        let mut answer = self
+            .cancellable(move |cancelled| artifact_text::search(&root, &request, cancelled))
+            .await?;
+        let in_messages = |found: &Value| found["websocket"].is_object();
+        if let Some(matches) = answer["matches"].as_array_mut()
+            && matches.iter().any(in_messages)
+        {
+            let mut named = std::mem::take(matches);
+            answer["matches"] = self
+                .requests
+                .run(move |index| index.name_connections(&mut named).map(|()| named))
+                .await?
+                .into();
+        }
+        Ok(answer)
     }
     pub(super) async fn artifact_text_route(&self, path: &str, q: Query) -> Result<Value> {
         q.only(&["offset", "length", "encoding", "credential_values"], &[])?;

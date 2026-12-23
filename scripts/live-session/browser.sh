@@ -9,6 +9,12 @@
 
 # After a browser that crashed, Brave would open a dialog that asks for crash
 # reports over the page, where neither the page nor an agent can be reached.
+#
+# macOS has a dialog of its own for that ("unexpectedly quit while reopening
+# windows"). It belongs to the application and not to the profile, so another
+# session's crash brings it up, and it takes every click and key. AppKit reads
+# this default from the arguments alone, so nothing of the user's is changed.
+# The value is a property list and not YES, which Chromium would open as a page.
 brave_arguments=(
   --user-data-dir="${profile_path}" \
   --disable-background-networking \
@@ -16,6 +22,7 @@ brave_arguments=(
   --no-default-browser-check \
   --no-first-run \
   --hide-crash-restore-bubble \
+  -ApplePersistenceIgnoreState "<true/>" \
   --reb-broker-socket="${socket_path}" \
   --reb-artifact-socket="${artifact_socket_path}" \
   --reb-broker-token-file="${token_path}" \

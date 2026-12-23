@@ -123,6 +123,13 @@ assert.match(notice().textContent, /No requests are captured yet/);
 assert.match(text('.backend-map-stack-list'), /No signal matched\. Absence is not evidence/);
 panel.setVisible(false);
 
+// A session of a browser that did not record WebSockets says so.
+answer = () => json(200, map({coverage: coverage({index: {websockets_recorded: false}})}), {etag: '"no-sockets"'});
+panel.setVisible(true);
+await settle();
+assert.match(text('.backend-map-status'), /WebSockets not recorded/);
+panel.setVisible(false);
+
 // Metadata only: no URLs and no headers, and an index still folding.
 answer = () => json(200, map({coverage: coverage({entries_with_response_headers: 0, entries_with_urls: 0, complete: false})}), {etag: '"meta"'});
 panel.setVisible(true);

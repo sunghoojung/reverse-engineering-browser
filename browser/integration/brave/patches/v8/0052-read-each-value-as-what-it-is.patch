@@ -1,0 +1,3779 @@
+diff --git a/BUILD.gn b/BUILD.gn
+index a427c1aa..cab62d47 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -8958,6 +8958,7 @@ if (!is_component_build && is_posix) {
+       "src/reb-replay/engine.h",
+       "src/reb-replay/follower-items.cc",
+       "src/reb-replay/follower-scope.cc",
++      "src/reb-replay/follower-variables.cc",
+       "src/reb-replay/follower.cc",
+       "src/reb-replay/follower.h",
+       "src/reb-replay/global-shape.cc",
+diff --git a/src/debug/debug.cc b/src/debug/debug.cc
+index f28f6159..08b0233f 100644
+--- a/src/debug/debug.cc
++++ b/src/debug/debug.cc
+@@ -2724,7 +2724,7 @@ void Debug::OnDebugBreak(DirectHandle<FixedArray> break_points_hit,
+   // The caller provided for DebugScope.
+   AssertDebugContext();
+   // Bail out if there is no listener for this event
+-  if (ignore_events()) return;
++  if (!tells_of_breakpoints()) return;
+ 
+ #ifdef DEBUG
+   PrintBreakLocation();
+@@ -2901,7 +2901,7 @@ void Debug::ProcessCompileEvent(bool has_compile_error,
+   // Attach the correct debug id to the script. The debug id is used by the
+   // inspector to filter scripts by native context.
+   script->set_context_data(isolate_->native_context()->debug_context_id());
+-  if (ignore_events()) return;
++  if (!tells_of_breakpoints()) return;
+   if (!script->IsSubjectToDebugging()) return;
+   if (!debug_delegate_) return;
+   SuppressDebug while_processing(this);
+@@ -2932,12 +2932,20 @@ int Debug::CurrentFrameCount() {
+ 
+ void Debug::SetDebugDelegate(debug::DebugDelegate* delegate) {
+   debug_delegate_ = delegate;
++  delegate_only_reads_ = false;
++  UpdateState();
++}
++
++void Debug::SetReadingDelegate(debug::DebugDelegate* delegate) {
++  debug_delegate_ = delegate;
++  delegate_only_reads_ = delegate != nullptr;
+   UpdateState();
++  if (delegate == nullptr) Unload();
+ }
+ 
+ void Debug::UpdateState() {
+   RCS_SCOPE(isolate_, RuntimeCallCounterId::kDebugger);
+-  bool is_active = debug_delegate_ != nullptr;
++  bool is_active = debug_delegate_ != nullptr && !delegate_only_reads_;
+   if (is_active == is_active_) return;
+   if (is_active) {
+     // Note that the debug context could have already been loaded to
+diff --git a/src/debug/debug.h b/src/debug/debug.h
+index cf2b8fc0..66234d25 100644
+--- a/src/debug/debug.h
++++ b/src/debug/debug.h
+@@ -359,6 +359,12 @@ class V8_EXPORT_PRIVATE Debug {
+   bool CanBreakAtEntry(DirectHandle<SharedFunctionInfo> shared);
+ 
+   void SetDebugDelegate(debug::DebugDelegate* delegate);
++  // REB replays (src/reb-replay/state-reader.h): a delegate that reads the
++  // page's state at its breakpoints and changes nothing. An active debugger
++  // makes `await`, promises and constructors take another way, which a replay
++  // must not, so this one is told of breakpoints and scripts while is_active()
++  // stays false.
++  void SetReadingDelegate(debug::DebugDelegate* delegate);
+ 
+   // Returns whether the operation succeeded.
+   bool EnsureBreakInfo(Handle<SharedFunctionInfo> shared);
+@@ -434,6 +440,11 @@ class V8_EXPORT_PRIVATE Debug {
+ 
+   // Flags and states.
+   inline bool is_active() const { return is_active_; }
++  // Whether breakpoints and new scripts are told to the delegate.
++  inline bool tells_of_breakpoints() const {
++    return !is_suppressed_ && (is_active_ || delegate_only_reads_) &&
++           isolate_->debug_execution_mode() != DebugInfo::kSideEffects;
++  }
+   inline bool in_debug_scope() const {
+     return !!base::Relaxed_Load(&thread_local_.current_debug_scope_);
+   }
+@@ -757,6 +768,9 @@ class V8_EXPORT_PRIVATE Debug {
+   // in V8.
+   uint64_t isolate_id_;
+ 
++  // Set by SetReadingDelegate.
++  bool delegate_only_reads_ = false;
++
+   friend class Isolate;
+   friend class DebugScope;
+   friend class DisableBreak;
+diff --git a/src/reb-replay/follower-items.cc b/src/reb-replay/follower-items.cc
+index 5ef109b0..c33ad940 100644
+--- a/src/reb-replay/follower-items.cc
++++ b/src/reb-replay/follower-items.cc
+@@ -19,6 +19,7 @@
+ #include "src/objects/js-objects-inl.h"
+ #include "src/objects/objects-inl.h"
+ #include "src/reb-replay/follower.h"
++#include "third_party/fp16/src/include/fp16.h"
+ 
+ namespace v8::internal::reb_replay {
+ 
+@@ -51,6 +52,8 @@ StateValue TypedItem(const uint8_t* data, size_t at, int type,
+       return StateValue::Whole(read(int32_t{}));
+     case kExternalUint32Array:
+       return StateValue::Whole(read(uint32_t{}));
++    case kExternalFloat16Array:
++      return StateValue::Number(fp16_ieee_to_fp32_value(read(uint16_t{})));
+     case kExternalFloat32Array:
+       return StateValue::Number(read(float{}));
+     case kExternalFloat64Array:
+@@ -279,6 +282,13 @@ void StateFollower::OpenItems(Slot* slot, Tagged<JSObject> object) {
+     std::vector<StateValue> now(count);
+     for (size_t at = 0; at < count; ++at) {
+       if (items->is_the_hole(static_cast<int>(at))) continue;
++#ifdef V8_ENABLE_UNDEFINED_DOUBLE
++      // Beside numbers V8 keeps an `undefined` as a NaN of its own.
++      if (items->is_undefined(static_cast<int>(at))) {
++        now[at] = {StateValue::kUndefined, 0};
++        continue;
++      }
++#endif  // V8_ENABLE_UNDEFINED_DOUBLE
+       now[at] = StateValue::Number(items->get_scalar(static_cast<int>(at)));
+     }
+     holder->kind = kElements + kind;
+diff --git a/src/reb-replay/follower-scope.cc b/src/reb-replay/follower-scope.cc
+index a2de0ae0..4a69488a 100644
+--- a/src/reb-replay/follower-scope.cc
++++ b/src/reb-replay/follower-scope.cc
+@@ -38,43 +38,6 @@ uint32_t StateFollower::Collections() const {
+   return isolate_->heap()->gc_count().value();
+ }
+ 
+-// The variables that stand in registers and parameters of the frame. Those that
+-// a function inside captured are in the contexts, which are read by themselves.
+-void StateFollower::FindRegisters(InterpretedFrame* frame) {
+-  registers_found_ = true;
+-  FrameInspector inspector(frame, 0, isolate_);
+-  DirectHandle<DebugScriptScopeInfo> info =
+-      EnsureDebugScriptScopeInfo(isolate_, inspector.GetScript());
+-  if (info.is_null()) return;
+-  std::optional<DebugScriptScope> closure =
+-      FindClosureScope(info, inspector.GetFunction()->shared());
+-  if (!closure.has_value()) return;
+-  std::optional<DebugScriptScope> scope =
+-      FindInnermostScope(*closure, inspector.GetSourcePosition());
+-  while (scope.has_value()) {
+-    for (int at = 0; at < scope->variable_count(); ++at) {
+-      const DebugVariableInfo variable = scope->variable(at);
+-      if (variable.is_synthetic ||
+-          (variable.location != VariableLocation::LOCAL &&
+-           variable.location != VariableLocation::PARAMETER)) {
+-        continue;
+-      }
+-      auto found = std::make_unique<Register>();
+-      found->name = TextOf(variable.name);
+-      found->location = variable.location;
+-      found->index = variable.index;
+-      registers_.push_back(std::move(found));
+-    }
+-    if (scope->scope_index() == closure->scope_index()) break;
+-    scope = scope->parent();
+-  }
+-  for (std::unique_ptr<Register>& found : registers_) {
+-    found->slot.place =
+-        file_->Place(site_, StateFile::kNoPlace, StateFile::Key::kName,
+-                     file_->Text(found->name));
+-  }
+-}
+-
+ // The names of globals that a function's code uses. A page whose machine stands
+ // at the top of a script keeps its state in them.
+ void StateFollower::FindGlobals(Tagged<SharedFunctionInfo> function) {
+@@ -107,11 +70,25 @@ void StateFollower::PrepareGlobals() {
+     globals_new_ = true;
+   }
+   found_globals_.clear();
+-  // Another window of the page has its own.
++  // Another window of the page has its own. A script that ran since can have
++  // declared a name again, and a property that was taken away or made anew has
++  // left its cell.
+   const Address window = isolate_->native_context()->ptr();
+-  if (globals_gc_ == Collections() && globals_of_ == window && !globals_new_) {
++  const uint32_t scripts_now = isolate_->native_context()
++                                   ->script_context_table()
++                                   ->length(kAcquireLoad)
++                                   .value();
++  if (globals_gc_ == Collections() && globals_of_ == window && !globals_new_ &&
++      globals_scripts_ == scripts_now &&
++      std::none_of(globals_.begin(), globals_.end(), [](auto& one) {
++        return one.second->holder != kNullAddress && one.second->index < 0 &&
++               IsPropertyCellHole(
++                   Cast<PropertyCell>(Tagged<Object>(one.second->holder))
++                       ->value());
++      })) {
+     return;
+   }
++  globals_scripts_ = scripts_now;
+   HandleScope scope(isolate_);
+   DirectHandle<NativeContext> native = isolate_->native_context();
+   DirectHandle<JSGlobalObject> global(native->global_object(), isolate_);
+@@ -166,41 +143,50 @@ StateFollower::Slot* StateFollower::PlaceOf(Global* global,
+ 
+ void StateFollower::Read(InterpretedFrame* frame, uint64_t word,
+                          uint32_t bits) {
+-  if (scanned_gc_ != Collections()) scanned_.clear();
+-  scanned_gc_ = Collections();
+-  {
++  if (names_.empty()) {
++    if (scanned_gc_ != Collections()) scanned_.clear();
++    scanned_gc_ = Collections();
+     HandleScope scope(isolate_);
+     FindGlobals(frame->function()->shared());
+     PrepareGlobals();
+   }
+   Begin(frame->fp(), word, bits, nullptr);
+-  if (!registers_found_) FindRegisters(frame);
++  HandleScope scope(isolate_);
++  const Layout& layout = LayoutOf(frame);
+   DisallowGarbageCollection no_gc;
+   gc_ = Collections();
+-  for (std::unique_ptr<Register>& one : registers_) {
+-    Put(&one->slot, one->location == VariableLocation::LOCAL
+-                        ? frame->ReadInterpreterRegister(one->index)
+-                        : frame->GetParameter(one->index));
++  if (names_.empty()) {
++    ReadAll(layout, frame);
++  } else {
++    ReadNames(layout, frame);
+   }
+-  Tagged<Object> self = frame->receiver();
+-  if (IsJSReceiver(self)) {
+-    if (receiver_ == nullptr) {
+-      receiver_ = std::make_unique<Slot>();
+-      receiver_->place =
+-          file_->Place(site_, StateFile::kNoPlace, StateFile::Key::kThis, 0);
+-    }
+-    Put(receiver_.get(), self);
++  // The nearest first: the shortest way to an object is the one it is shown at.
++  for (size_t at = 0; at < waiting_.size(); ++at) {
++    const Waiting next = waiting_[at];
++    Open(next);
+   }
++}
++
++void StateFollower::ReadAll(const Layout& layout, InterpretedFrame* frame) {
++  for (const Variable& one : layout.variables) ReadVariable(one, frame);
++  if (layout.self.slot != nullptr) ReadVariable(layout.self, frame);
+   Tagged<Context> context = Cast<Context>(frame->context());
+-  for (size_t level = 0; !IsNativeContext(context);
+-       ++level, context = context->previous()) {
++  size_t level = 0;
++  for (; !IsNativeContext(context); ++level, context = context->previous()) {
+     if (level == scopes_.size()) scopes_.push_back(std::make_unique<Holder>());
+     taken_.try_emplace(context.ptr(), StateFile::kNoPlace);
+     ReadContext(scopes_[level].get(), StateFile::kNoPlace, context);
+   }
++  for (; level < scopes_.size(); ++level) {
++    EndNames(scopes_[level].get(), StateFile::kNoPlace);
++  }
+   for (auto& [name, one] : globals_) {
+     // The variables of the dispatcher's own script were just read.
+-    if (one->holder == kNullAddress || taken_.contains(one->holder)) continue;
++    if (one->holder != kNullAddress && taken_.contains(one->holder)) continue;
++    if (one->holder == kNullAddress) {
++      if (one->placed) Put(&one->slot, StateValue());
++      continue;
++    }
+     Tagged<HeapObject> holder = Cast<HeapObject>(Tagged<Object>(one->holder));
+     if (one->index >= 0) {
+       PutVariable(PlaceOf(one.get(), name), Cast<Context>(holder), one->index);
+@@ -208,11 +194,6 @@ void StateFollower::Read(InterpretedFrame* frame, uint64_t word,
+       Put(PlaceOf(one.get(), name), Cast<PropertyCell>(holder)->value());
+     }
+   }
+-  // The nearest first: the shortest way to an object is the one it is shown at.
+-  for (size_t at = 0; at < waiting_.size(); ++at) {
+-    const Waiting next = waiting_[at];
+-    Open(next);
+-  }
+ }
+ 
+ #if V8_ENABLE_WEBASSEMBLY
+@@ -234,6 +215,29 @@ StateValue NumberOf(const wasm::WasmValue& value) {
+ }
+ }  // namespace
+ 
++// A value of a type that is no number here: its type, and what says it.
++void StateFollower::PutKind(Slot* slot, const std::string& type,
++                            const std::string& text) {
++  if (slot->holder == nullptr) slot->holder = std::make_unique<Holder>();
++  Put(slot, StateValue{StateValue::kOther, 0});
++  PutInner(slot, Inner::kKind,
++           StateValue{StateValue::kText, file_->Text(type)});
++  if (text.empty()) return;
++  PutInner(slot, Inner::kValue,
++           StateValue{StateValue::kText, file_->Text(text)});
++}
++
++void StateFollower::PutNumber(Slot* slot, const wasm::WasmValue& value) {
++  const StateValue number = NumberOf(value);
++  if (number.tag != StateValue::kOther) {
++    Put(slot, number);
++    return;
++  }
++  // The bits of a vector. A reference has nothing to say outside V8.
++  PutKind(slot, value.type().name(),
++          value.type() == wasm::kWasmS128 ? value.to_string() : "");
++}
++
+ void StateFollower::Read(WasmFrame* frame, uint64_t word, uint32_t bits) {
+   wasm::DebugInfo* info = frame->native_module()->GetDebugInfo();
+   const Address pc = frame->pc(), fp = frame->fp();
+@@ -256,22 +260,25 @@ void StateFollower::Read(WasmFrame* frame, uint64_t word, uint32_t bits) {
+       locals_.back()->place =
+           file_->Place(site_, StateFile::kNoPlace, StateFile::Key::kLocal, at);
+     }
+-    Put(locals_[at].get(),
+-        NumberOf(info->GetLocalValue(at, pc, fp, callee, isolate_)));
++    PutNumber(locals_[at].get(),
++              info->GetLocalValue(at, pc, fp, callee, isolate_));
+   }
+   Tagged<WasmTrustedInstanceData> data = frame->trusted_instance_data();
+   const wasm::WasmModule* module = frame->native_module()->module();
+   if (wasm_globals_.empty()) wasm_globals_.resize(module->globals.size());
+   for (size_t at = 0; at < module->globals.size(); ++at) {
+     const wasm::WasmGlobal& global = module->globals[at];
+-    if (!global.mutability || !global.type.is_numeric()) continue;
+     if (wasm_globals_[at] == nullptr) {
+       wasm_globals_[at] = std::make_unique<Slot>();
+       wasm_globals_[at]->place =
+           file_->Place(site_, StateFile::kNoPlace, StateFile::Key::kGlobal, at);
+     }
+-    Put(wasm_globals_[at].get(),
+-        NumberOf(data->GetGlobalValue(isolate_, global)));
++    if (global.type.is_numeric()) {
++      PutNumber(wasm_globals_[at].get(),
++                data->GetGlobalValue(isolate_, global));
++    } else {
++      PutKind(wasm_globals_[at].get(), global.type.name(), "");
++    }
+   }
+   for (size_t at = 0; at < module->memories.size(); ++at) {
+     if (at == memories_.size()) {
+diff --git a/src/reb-replay/follower-variables.cc b/src/reb-replay/follower-variables.cc
+new file mode 100644
+index 00000000..0bb35cbf
+--- /dev/null
++++ b/src/reb-replay/follower-variables.cc
+@@ -0,0 +1,410 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++// What a name stands for at a dispatcher, found the way the page's code there
++// would find it, and by reading alone.
++//
++// V8 keeps the scopes of a script as a table: which names each block declares,
++// and whether a name stands in a register, in a context, or nowhere because no
++// code that is left uses it. The table settles which declaration a name means.
++// Where that one stands in a context, the contexts of the frame are searched,
++// then the declared variables of all scripts, then the global object.
++
++#include <algorithm>
++#include <optional>
++#include <string>
++#include <utility>
++
++#include "src/debug/debug-frames.h"
++#include "src/debug/debug-scope-info.h"
++#include "src/execution/frames-inl.h"
++#include "src/execution/isolate-inl.h"
++#include "src/heap/heap-inl.h"
++#include "src/objects/contexts-inl.h"
++#include "src/objects/descriptor-array-inl.h"
++#include "src/objects/dictionary-inl.h"
++#include "src/objects/js-function-inl.h"
++#include "src/objects/js-objects-inl.h"
++#include "src/objects/objects-inl.h"
++#include "src/objects/property-cell-inl.h"
++#include "src/objects/scope-info-inl.h"
++#include "src/objects/source-text-module-inl.h"
++#include "src/reb-replay/follower.h"
++
++namespace v8::internal::reb_replay {
++
++namespace {
++
++constexpr char kThis[] = "this";
++
++// The scopes around the dispatcher in the frame's own function.
++struct Scopes {
++  std::optional<DebugScriptScope> innermost;
++  int closure = -1;  // the function itself, by its number
++};
++
++Scopes ScopesOf(Isolate* isolate, FrameInspector* inspector) {
++  Scopes scopes;
++  DirectHandle<DebugScriptScopeInfo> info =
++      EnsureDebugScriptScopeInfo(isolate, inspector->GetScript());
++  if (info.is_null()) return scopes;
++  std::optional<DebugScriptScope> closure =
++      FindClosureScope(info, inspector->GetFunction()->shared());
++  if (!closure.has_value()) return scopes;
++  scopes.closure = closure->scope_index();
++  scopes.innermost =
++      FindInnermostScope(*closure, inspector->GetSourcePosition());
++  return scopes;
++}
++
++// Whether a pause at |position| is before the line that sets a `let` or
++// `const`. Its register then holds nothing, or what the loop's last pass left
++// there. One that a `case` declares has no such line: V8 marks its register
++// itself.
++bool IsNotSetYet(const DebugVariableInfo& variable, int position) {
++  return variable.location == VariableLocation::LOCAL &&
++         IsLexicalVariableMode(variable.mode) &&
++         position != kNoSourcePosition &&
++         position <= variable.initializer_position &&
++         variable.initializer_position != kMaxInt;
++}
++
++}  // namespace
++
++// Which declaration |name| means, and where V8 keeps it.
++StateFollower::Variable StateFollower::Resolve(Isolate* isolate,
++                                               InterpretedFrame* frame,
++                                               const std::string& name) {
++  using Where = Variable::Where;
++  Variable found;
++  found.name = name;
++  FrameInspector inspector(frame, 0, isolate);
++  const Scopes scopes = ScopesOf(isolate, &inspector);
++  if (!scopes.innermost.has_value()) {
++    found.where = Where::kNotKept;
++    return found;
++  }
++  // The frame has the registers of its own function. A variable that stands in
++  // those of another is out of reach, and was not captured, so no code of the
++  // dispatcher uses it.
++  bool in_frame = true;
++  const auto at = [&](Where where, int index) {
++    found.where = in_frame ? where : Where::kNotKept;
++    found.index = index;
++    return found;
++  };
++  DirectHandle<Script> script = inspector.GetScript();
++  std::optional<DebugScriptScope> scope = scopes.innermost;
++  while (scope.has_value()) {
++    if (name == kThis) {
++      if (scope->has_this_declaration()) {
++        return scope->receiver_info().first == VariableAllocationInfo::CONTEXT
++                   ? found
++                   : at(Where::kParameter, -1);
++      }
++    } else {
++      for (int k = 0; k < scope->variable_count(); ++k) {
++        const DebugVariableInfo variable = scope->variable(k);
++        if (variable.is_synthetic || TextOf(variable.name) != name) continue;
++        if (variable.location == VariableLocation::LOCAL) {
++          return at(IsNotSetYet(variable, inspector.GetSourcePosition())
++                        ? Where::kNotSet
++                        : Where::kRegister,
++                    variable.index);
++        }
++        if (variable.location == VariableLocation::PARAMETER) {
++          return at(Where::kParameter, variable.index);
++        }
++        // At the top of a script and of an `eval` that means the global object.
++        if (variable.location == VariableLocation::UNALLOCATED &&
++            !scope->is_script_scope() && !scope->is_eval_scope()) {
++          found.where = Where::kNotKept;
++        }
++        return found;
++      }
++      // The own name of a function expression.
++      if (scope->has_function_variable() &&
++          TextOf(scope->function_variable_name()) == name) {
++        const auto [allocation, index] = scope->function_variable_info();
++        return allocation == VariableAllocationInfo::CONTEXT
++                   ? found
++                   : at(Where::kRegister, index);
++      }
++    }
++    if (scope->scope_index() == scopes.closure) in_frame = false;
++    std::optional<DebugScriptScope> outer = scope->parent();
++    if (!outer.has_value()) {
++      // The code around an `eval` is in another script.
++      outer = FindEvalOuterScope(isolate, script);
++      if (outer.has_value()) {
++        in_frame = false;
++        if (!script->has_eval_from_shared()) return found;
++        script = DirectHandle<Script>(
++            Cast<Script>(script->eval_from_shared()->script()), isolate);
++      }
++    }
++    scope = outer;
++  }
++  return found;
++}
++
++StateFollower::Slot* StateFollower::SlotOf(StateFile::Key key,
++                                           const std::string& name,
++                                           size_t nth) {
++  for (const std::unique_ptr<Named>& one : named_) {
++    if (one->key == key && one->nth == nth && one->name == name) {
++      return &one->slot;
++    }
++  }
++  auto made = std::make_unique<Named>();
++  made->key = key;
++  made->name = name;
++  made->nth = nth;
++  made->slot.place =
++      file_->Place(site_, StateFile::kNoPlace, key,
++                   key == StateFile::Key::kThis ? 0 : file_->Text(name));
++  named_.push_back(std::move(made));
++  return &named_.back()->slot;
++}
++
++StateFollower::Layout StateFollower::FindLayout(InterpretedFrame* frame) {
++  HandleScope scope(isolate_);
++  Layout layout;
++  const auto slot_of = [this](const std::string& name, size_t nth) {
++    return name == kThis ? SlotOf(StateFile::Key::kThis, name, 0)
++                         : SlotOf(StateFile::Key::kName, name, nth);
++  };
++  FrameInspector inspector(frame, 0, isolate_);
++  const Scopes scopes = ScopesOf(isolate_, &inspector);
++  if (!scopes.innermost.has_value()) {
++    problem_ = "V8 could not say where the variables of this function stand";
++  }
++  if (!names_.empty()) {
++    for (const IndirectHandle<String>& name : names_) {
++      Variable found = Resolve(isolate_, frame, TextOf(*name));
++      found.slot = slot_of(found.name, 0);
++      layout.variables.push_back(std::move(found));
++    }
++    return layout;
++  }
++  // The variables that stand in registers and parameters of the frame. Those
++  // that a function inside captured are in the contexts, which are read by
++  // themselves.
++  std::optional<DebugScriptScope> scope_at = scopes.innermost;
++  while (scope_at.has_value()) {
++    for (int at = 0; at < scope_at->variable_count(); ++at) {
++      const DebugVariableInfo variable = scope_at->variable(at);
++      const bool local = variable.location == VariableLocation::LOCAL;
++      if (variable.is_synthetic ||
++          (!local && variable.location != VariableLocation::PARAMETER)) {
++        continue;
++      }
++      Variable found;
++      found.name = TextOf(variable.name);
++      found.where = IsNotSetYet(variable, inspector.GetSourcePosition())
++                        ? Variable::Where::kNotSet
++                    : local ? Variable::Where::kRegister
++                            : Variable::Where::kParameter;
++      found.index = variable.index;
++      const size_t nth = std::count_if(
++          layout.variables.begin(), layout.variables.end(),
++          [&](const Variable& one) { return one.name == found.name; });
++      found.slot = slot_of(found.name, nth);
++      layout.variables.push_back(std::move(found));
++    }
++    if (scope_at->scope_index() == scopes.closure) break;
++    scope_at = scope_at->parent();
++  }
++  layout.self = Resolve(isolate_, frame, kThis);
++  if (layout.self.where != Variable::Where::kNotKept) {
++    layout.self.slot = slot_of(kThis, 0);
++  }
++  return layout;
++}
++
++const StateFollower::Layout& StateFollower::LayoutOf(InterpretedFrame* frame) {
++  const int script = Cast<Script>(frame->function()->shared()->script())->id();
++  auto found = layouts_.find(script);
++  if (found == layouts_.end()) {
++    found = layouts_.emplace(script, FindLayout(frame)).first;
++  }
++  const Layout& layout = found->second;
++  if (layout_ != nullptr && layout_ != &layout) {
++    // The other copy may have a variable that this one has not.
++    const auto has = [&](const Slot* slot) {
++      return layout.self.slot == slot ||
++             std::any_of(layout.variables.begin(), layout.variables.end(),
++                         [&](const Variable& one) { return one.slot == slot; });
++    };
++    for (const std::unique_ptr<Named>& one : named_) {
++      if (!has(&one->slot)) Put(&one->slot, StateValue());
++    }
++  }
++  layout_ = &layout;
++  return layout;
++}
++
++void StateFollower::PutFound(Slot* slot, const Found& found) {
++  if (found.object.has_value()) {
++    Put(slot, *found.object);
++  } else {
++    Put(slot, found.state);
++  }
++}
++
++void StateFollower::ReadVariable(const Variable& variable,
++                                 InterpretedFrame* frame) {
++  switch (variable.where) {
++    case Variable::Where::kRegister:
++      Put(variable.slot, frame->ReadInterpreterRegister(variable.index));
++      return;
++    case Variable::Where::kParameter:
++      Put(variable.slot, variable.index < 0
++                             ? Tagged<Object>(frame->receiver())
++                             : frame->GetParameter(variable.index));
++      return;
++    case Variable::Where::kNotSet:
++      Put(variable.slot, StateValue{StateValue::kNotSet, 0});
++      return;
++    case Variable::Where::kNotKept:
++      if (variable.slot->holder == nullptr) {
++        variable.slot->holder = std::make_unique<Holder>();
++      }
++      Put(variable.slot, StateValue{StateValue::kOther, 0});
++      PutInner(variable.slot, Inner::kKind,
++               StateValue{StateValue::kText, file_->Text("not kept")});
++      return;
++    case Variable::Where::kScope:
++      break;
++  }
++  // Only `this` is asked for here without a list of names.
++  const std::optional<Found> found = FindThis(Cast<Context>(frame->context()));
++  PutFound(variable.slot, found.value_or(Found()));
++}
++
++void StateFollower::ReadNames(const Layout& layout, InterpretedFrame* frame) {
++  Tagged<Context> context = Cast<Context>(frame->context());
++  for (size_t at = 0; at < layout.variables.size(); ++at) {
++    const Variable& one = layout.variables[at];
++    if (one.where != Variable::Where::kScope || one.name == kThis) {
++      ReadVariable(one, frame);
++      continue;
++    }
++    std::optional<Found> found = FindInScopes(context, *names_[at]);
++    if (!found.has_value()) found = FindInWindow(*names_[at]);
++    PutFound(one.slot, found.value_or(Found()));
++  }
++}
++
++// `this` where a function inside uses it, as an arrow function does: the
++// function that has a `this` of its own keeps it in its context.
++std::optional<StateFollower::Found> StateFollower::FindThis(
++    Tagged<Context> context) const {
++  for (; !IsNativeContext(context); context = context->previous()) {
++    const int index = context->scope_info()->ReceiverContextSlotIndex();
++    if (index < 0) continue;
++    Tagged<Object> value = InScope(context, index);
++    Found found;
++    if (!NumberInCell(&value, &found.state)) found.object = value;
++    return found;
++  }
++  return {};
++}
++
++std::optional<StateFollower::Found> StateFollower::FindInScopes(
++    Tagged<Context> context, Tagged<String> name) const {
++  for (; !IsNativeContext(context); context = context->previous()) {
++    Tagged<ScopeInfo> info = context->scope_info();
++    if (context->has_extension() && !context->IsModuleContext()) {
++      // The object of a `with`, or the variables an `eval` declared.
++      Tagged<Object> extension = context->extension();
++      std::optional<Found> found = InChain(extension, name);
++      if (found.has_value()) return found;
++    }
++    int index = info->ContextSlotIndex(name);
++    if (index < 0) index = info->FunctionContextSlotIndex(name);
++    if (index >= 0) {
++      Tagged<Object> value = InScope(context, index);
++      Found found;
++      if (!NumberInCell(&value, &found.state)) found.object = value;
++      return found;
++    }
++    if (context->IsModuleContext()) {
++      VariableMode mode;
++      InitializationFlag flag;
++      const int cell = info->ModuleIndex(name, &mode, &flag);
++      if (cell != 0) {
++        return Found{{}, context->module()->GetCell(cell)->value()};
++      }
++    }
++  }
++  return {};
++}
++
++// A variable that a script declared at its top, or a property of the window.
++std::optional<StateFollower::Found> StateFollower::FindInWindow(
++    Tagged<String> name) const {
++  Tagged<NativeContext> native = *isolate_->native_context();
++  VariableLookupResult result;
++  if (native->script_context_table()->Lookup(
++          DirectHandle<String>(name, isolate_), &result)) {
++    Tagged<Object> value =
++        InScope(native->script_context_table()->get(result.context_index),
++                result.slot_index);
++    Found found;
++    if (!NumberInCell(&value, &found.state)) found.object = value;
++    return found;
++  }
++  return InChain(native->global_object(), name);
++}
++
++// A property as it stands. Reading a getter would run code, so it is only
++// named.
++std::optional<StateFollower::Found> StateFollower::OwnProperty(
++    Tagged<JSObject> object, Tagged<Name> name) const {
++  const Found getter{{StateValue::kAccessor, 0}, {}};
++  const DirectHandle<Name> key(name, isolate_);
++  Tagged<Map> map = object->map();
++  if (IsJSGlobalObject(object)) {
++    Tagged<GlobalDictionary> all =
++        Cast<JSGlobalObject>(object)->global_dictionary(kAcquireLoad);
++    const InternalIndex entry = all->FindEntry(isolate_, key);
++    if (entry.is_not_found()) return {};
++    Tagged<PropertyCell> cell = all->CellAt(entry);
++    if (cell->property_details().kind() == PropertyKind::kAccessor) {
++      return getter;
++    }
++    return Found{{}, cell->value()};
++  }
++  if (map->is_dictionary_map()) {
++    Tagged<NameDictionary> all = object->property_dictionary();
++    const InternalIndex entry = all->FindEntry(isolate_, key);
++    if (entry.is_not_found()) return {};
++    if (all->DetailsAt(entry).kind() == PropertyKind::kAccessor) return getter;
++    return Found{{}, all->ValueAt(entry)};
++  }
++  Tagged<DescriptorArray> all = map->instance_descriptors();
++  const InternalIndex entry = all->Search(name, map);
++  if (entry.is_not_found()) return {};
++  const PropertyDetails details = all->GetDetails(entry);
++  if (details.kind() == PropertyKind::kAccessor) return getter;
++  if (details.location() != PropertyLocation::kField) {
++    return Found{{}, Tagged<Object>(all->GetStrongValue(entry))};
++  }
++  return Found{{},
++               object->RawFastPropertyAt(FieldIndex::ForDetails(map, details))};
++}
++
++std::optional<StateFollower::Found> StateFollower::InChain(
++    Tagged<Object> object, Tagged<Name> name) const {
++  while (IsJSObject(object)) {
++    std::optional<Found> found = OwnProperty(Cast<JSObject>(object), name);
++    if (found.has_value()) return found;
++    object = Cast<JSObject>(object)->map()->prototype();
++  }
++  return {};
++}
++
++}  // namespace v8::internal::reb_replay
+diff --git a/src/reb-replay/follower.cc b/src/reb-replay/follower.cc
+index 5a3a4abf..02fd6d6f 100644
+--- a/src/reb-replay/follower.cc
++++ b/src/reb-replay/follower.cc
+@@ -11,6 +11,7 @@
+ #include <utility>
+ 
+ #include "src/execution/isolate-inl.h"
++#include "src/handles/global-handles-inl.h"
+ #include "src/heap/heap-inl.h"
+ #include "src/objects/bigint.h"
+ #include "src/objects/contexts-inl.h"
+@@ -20,9 +21,13 @@
+ #include "src/objects/js-collection-inl.h"
+ #include "src/objects/js-function-inl.h"
+ #include "src/objects/js-objects-inl.h"
++#include "src/objects/js-promise-inl.h"
++#include "src/objects/js-proxy-inl.h"
++#include "src/objects/js-regexp-inl.h"
+ #include "src/objects/objects-inl.h"
+ #include "src/objects/ordered-hash-table-inl.h"
+ #include "src/objects/scope-info-inl.h"
++#include "src/objects/source-text-module-inl.h"
+ 
+ namespace v8::internal::reb_replay {
+ 
+@@ -87,16 +92,75 @@ bool IsOutside(Tagged<JSReceiver> object) {
+ }
+ 
+ // Whether everything such an object holds is read: its items, its properties or
+-// the entries of its table. Others, a Date or a suspended generator, keep more
+-// than that, so they are named as something else and not shown as empty.
++// the entries of its table. Others, a promise or a suspended generator, keep
++// more than that, so they are named as something else and not shown as empty.
+ bool IsRead(Tagged<JSReceiver> object) {
+   const InstanceType type = object->map()->instance_type();
+   return type == JS_OBJECT_TYPE || type == JS_OBJECT_PROTOTYPE_TYPE ||
+          type == JS_ARGUMENTS_OBJECT_TYPE || type == JS_ERROR_TYPE ||
+          type == JS_REG_EXP_TYPE || type == JS_WEAK_MAP_TYPE ||
+-         IsJSFunction(object) || IsJSArray(object) || IsJSMap(object) ||
+-         IsJSSet(object) || IsJSArrayBuffer(object) || IsJSTypedArray(object) ||
+-         IsJSDataView(object);
++         type == JS_DATE_TYPE || type == JS_PRIMITIVE_WRAPPER_TYPE ||
++         type == JS_CONTEXT_EXTENSION_OBJECT_TYPE || IsJSFunction(object) ||
++         IsJSArray(object) || IsJSMap(object) || IsJSSet(object) ||
++         IsJSArrayBuffer(object) || IsJSTypedArray(object) ||
++         IsJSDataView(object) || IsJSRabGsabDataView(object);
++}
++
++const char* TypeOf(ExternalArrayType type) {
++  switch (type) {
++#define NAME_OF(Type, type, TYPE, ctype) \
++  case kExternal##Type##Array:           \
++    return #Type "Array";
++    TYPED_ARRAYS(NAME_OF)
++#undef NAME_OF
++    default:
++      return "TypedArray";
++  }
++}
++
++// Which of JavaScript's own kinds an object is, whatever class the page made of
++// it. Nothing for a plain object and for an array.
++const char* KindOf(Tagged<JSReceiver> object) {
++  if (IsJSTypedArray(object)) return TypeOf(Cast<JSTypedArray>(object)->type());
++  if (IsJSArrayBuffer(object)) {
++    return Cast<JSArrayBuffer>(object)->is_shared() ? "SharedArrayBuffer"
++                                                    : "ArrayBuffer";
++  }
++  if (IsJSDataView(object) || IsJSRabGsabDataView(object)) return "DataView";
++  if (IsJSPrimitiveWrapper(object)) {
++    Tagged<Object> value = Cast<JSPrimitiveWrapper>(object)->value();
++    return IsString(value)    ? "String"
++           : IsNumber(value)  ? "Number"
++           : IsBoolean(value) ? "Boolean"
++           : IsSymbol(value)  ? "Symbol"
++                              : "BigInt";
++  }
++  if (IsJSProxy(object)) return "Proxy";
++  if (IsJSBoundFunction(object)) return "BoundFunction";
++  if (IsJSPromise(object)) return "Promise";
++  if (IsJSGeneratorObject(object)) return "Generator";
++  switch (object->map()->instance_type()) {
++    case JS_ARGUMENTS_OBJECT_TYPE:
++      return "Arguments";
++    case JS_ERROR_TYPE:
++      return "Error";
++    case JS_REG_EXP_TYPE:
++      return "RegExp";
++    case JS_DATE_TYPE:
++      return "Date";
++    case JS_MAP_TYPE:
++      return "Map";
++    case JS_SET_TYPE:
++      return "Set";
++    case JS_WEAK_MAP_TYPE:
++      return "WeakMap";
++    case JS_WEAK_SET_TYPE:
++      return "WeakSet";
++    case JS_WEAK_REF_TYPE:
++      return "WeakRef";
++    default:
++      return "";
++  }
+ }
+ 
+ }  // namespace
+@@ -121,10 +185,22 @@ std::string TextOf(Tagged<String> text) {
+   return out;
+ }
+ 
+-StateFollower::StateFollower(Isolate* isolate, StateFile* file, uint64_t site)
+-    : isolate_(isolate), file_(file), site_(site) {}
++StateFollower::StateFollower(Isolate* isolate, StateFile* file, uint64_t site,
++                             const std::vector<std::string>& names)
++    : isolate_(isolate), file_(file), site_(site) {
++  HandleScope scope(isolate_);
++  for (const std::string& name : names) {
++    names_.push_back(isolate_->global_handles()->Create(
++        *isolate_->factory()->InternalizeUtf8String(
++            base::VectorOf(name.data(), name.size()))));
++  }
++}
+ 
+-StateFollower::~StateFollower() = default;
++StateFollower::~StateFollower() {
++  for (const IndirectHandle<String>& name : names_) {
++    GlobalHandles::Destroy(name.location());
++  }
++}
+ 
+ bool StateFollower::Take(Address object, uint64_t place, uint64_t* other) {
+   const auto [found, made] = taken_.try_emplace(object, place);
+@@ -226,11 +302,11 @@ StateValue StateFollower::ValueOf(Slot* slot, Tagged<Object> value) {
+   }
+   if (!IsJSReceiver(object)) return {StateValue::kOther, 0};
+   Tagged<JSReceiver> receiver = Cast<JSReceiver>(object);
+-  if (IsOutside(receiver)) return {StateValue::kOutside, 0};
+-  if (!IsRead(receiver)) return {StateValue::kOther, 0};
+   const bool function = IsJSFunction(receiver);
+   StateValue found{StateValue::kObject, 0};
+-  if (function) {
++  if (IsOutside(receiver)) {
++    found.tag = StateValue::kOutside;
++  } else if (function) {
+     Tagged<SharedFunctionInfo> shared = Cast<JSFunction>(receiver)->shared();
+     Tagged<String> name = shared->Name();
+     if (name->length() == 0) name = shared->inferred_name();
+@@ -238,18 +314,28 @@ StateValue StateFollower::ValueOf(Slot* slot, Tagged<Object> value) {
+     if (!IsOfThePage(Cast<JSFunction>(receiver))) return found;
+   } else if (IsJSArray(receiver) || IsJSTypedArray(receiver) ||
+              IsJSArrayBuffer(receiver) || IsJSDataView(receiver) ||
+-             IsJSSet(receiver)) {
++             IsJSRabGsabDataView(receiver) || IsJSSet(receiver)) {
+     found.tag = StateValue::kList;
++  } else if (!IsRead(receiver)) {
++    found.tag = StateValue::kOther;
+   }
+-  if (opened_ >= kMostObjects) {
+-    return function ? found : StateValue{StateValue::kLeftOut, 0};
++  if (opened_ >= kMostObjects && !taken_.contains(receiver.ptr())) {
++    return found.Holds() ? StateValue{StateValue::kLeftOut, 0} : found;
+   }
+   uint64_t other = 0;
+   if (!Take(receiver.ptr(), slot->place, &other)) {
+     // Two names of one function say no more than one.
+-    return function ? found : StateValue{StateValue::kSame, other};
++    if (function) return found;
++    // A kind below this place would say that it is another view of the bytes.
++    if (slot->holder != nullptr && slot->holder->map_at != kNullAddress) {
++      PutInner(slot, Inner::kKind, StateValue());
++      slot->holder->map_at = kNullAddress;
++    }
++    return {StateValue::kSame, other};
+   }
+   if (!TakeBytes(receiver, slot->place, &other)) {
++    if (slot->holder == nullptr) slot->holder = std::make_unique<Holder>();
++    Describe(slot, receiver);
+     return {StateValue::kSame, other};
+   }
+   ++opened_;
+@@ -360,25 +446,26 @@ class StateFollower::Entries final {
+ void StateFollower::OpenProperties(Slot* slot, Tagged<JSObject> object) {
+   Tagged<Map> map = object->map();
+   const bool function = IsJSFunction(object);
+-  if (!map->is_dictionary_map()) {
+-    // The `length` of an array, and what every function has.
+-    const int usual = IsJSArray(object) ? 1 : function ? 5 : 0;
+-    if (map->NumberOfOwnDescriptors() <= usual &&
+-        slot->holder->properties.empty()) {
+-      return;
+-    }
++  // The `length` of an array is no news.
++  if (!map->is_dictionary_map() && slot->holder->properties.empty() &&
++      map->NumberOfOwnDescriptors() <= (IsJSArray(object) ? 1 : 0)) {
++    return;
+   }
+   Properties properties(this, slot->holder.get(), slot->place);
+   auto follows = [&](Tagged<Name> name, StateFile::Key* key) {
+     if (IsSymbol(name)) {
+-      *key = StateFile::Key::kPrivate;
+-      return Cast<Symbol>(name)->IsAnyPrivateName() &&
+-             !Cast<Symbol>(name)->IsPrivateBrand();
++      Tagged<Symbol> symbol = Cast<Symbol>(name);
++      *key = symbol->IsAnyPrivateName() ? StateFile::Key::kPrivate
++                                        : StateFile::Key::kSymbol;
++      // The engine keeps notes of its own under symbols that no page has.
++      return symbol->IsAnyPrivateName() ? !symbol->IsPrivateBrand()
++                                        : !symbol->IsAnyPrivate();
+     }
+     *key = StateFile::Key::kName;
+-    if (IsJSArray(object))
+-      return !name->Equals(ReadOnlyRoots(isolate_).length_string());
+     const ReadOnlyRoots roots(isolate_);
++    if (IsJSArray(object) || IsJSPrimitiveWrapper(object)) {
++      return !name->Equals(roots.length_string());
++    }
+     return !function ||
+            (name != roots.length_string() && name != roots.name_string() &&
+             name != roots.prototype_string() &&
+@@ -454,17 +541,49 @@ void StateFollower::ReadContext(Holder* holder, uint64_t parent,
+     PutVariable(properties.Next(name, StateFile::Key::kName), context,
+                 first + it->index());
+   }
++  // What a module exports and imports stands in cells of the module.
++  if (context->IsModuleContext()) {
++    Tagged<SourceTextModule> module = context->module();
++    Tagged<SourceTextModuleInfo> names = info->ModuleDescriptorInfo();
++    const auto put = [&](Tagged<Object> name, int cell) {
++      if (!IsString(name) ||
++          ScopeInfo::VariableIsSynthetic(Cast<String>(name))) {
++        return;
++      }
++      Put(properties.Next(Cast<Name>(name), StateFile::Key::kName),
++          module->GetCell(cell)->value());
++    };
++    const int exports = static_cast<int>(names->RegularExportCount());
++    for (int at = 0; at < exports; ++at) {
++      put(names->RegularExportLocalName(at), names->RegularExportCellIndex(at));
++    }
++    Tagged<FixedArray> imports = names->regular_imports();
++    for (uint32_t at = 0; at < imports->ulength().value(); ++at) {
++      Tagged<SourceTextModuleInfoEntry> one =
++          Cast<SourceTextModuleInfoEntry>(imports->get(static_cast<int>(at)));
++      put(one->local_name(), one->cell_index());
++    }
++  }
++  // A `var` that an `eval` made here, and the object of a `with`.
++  if (context->has_extension() && !context->IsModuleContext() &&
++      IsJSObject(context->extension())) {
++    Tagged<Name> name = context->IsWithContext()
++                            ? Cast<Name>(ReadOnlyRoots(isolate_).with_string())
++                            : Cast<Name>(ReadOnlyRoots(isolate_).eval_string());
++    Put(properties.Next(name, StateFile::Key::kInner),
++        Cast<Object>(context->extension()));
++  }
+   properties.End();
+ }
+ 
+ // The variables a function of the page keeps from where it was made.
+ void StateFollower::OpenVariables(Slot* function, Tagged<Context> context) {
+   Holder* holder = function->holder.get();
+-  for (size_t level = 0; !IsNativeContext(context);
+-       ++level, context = context->previous()) {
++  size_t level = 0;
++  for (; !IsNativeContext(context); ++level, context = context->previous()) {
+     uint64_t other = 0;
+     if (level == holder->levels.size()) {
+-      if (taken_.contains(context.ptr())) return;
++      if (taken_.contains(context.ptr())) break;
+       auto made = std::make_unique<Slot>();
+       made->place =
+           file_->Place(site_, function->place, StateFile::Key::kClosure, level);
+@@ -473,80 +592,213 @@ void StateFollower::OpenVariables(Slot* function, Tagged<Context> context) {
+     }
+     Slot* scope = holder->levels[level].get();
+     // Another function, or the dispatcher itself, showed these already.
+-    if (!Take(context.ptr(), scope->place, &other)) return;
++    if (!Take(context.ptr(), scope->place, &other)) break;
+     ReadContext(scope->holder.get(), scope->place, context);
+   }
++  EndVariables(function, level);
++}
++
++void StateFollower::EndVariables(Slot* function, size_t from) {
++  Holder* holder = function->holder.get();
++  for (size_t level = from; level < holder->levels_shown; ++level) {
++    Slot* scope = holder->levels[level].get();
++    EndNames(scope->holder.get(), scope->place);
++  }
++  holder->levels_shown = from;
++}
++
++void StateFollower::EndNames(Holder* holder, uint64_t parent) {
++  Properties(this, holder, parent).End();
++}
++
++void StateFollower::EndItems(Slot* slot) {
++  Holder* holder = slot->holder.get();
++  if (holder->length != 0 || !holder->items.empty() || !holder->raw.empty() ||
++      !holder->far.empty()) {
++    WriteItems(slot, {}, 0);
++  }
++  holder->raw.clear();
++  holder->kind = -1;
++}
++
++void StateFollower::EndEntries(Slot* slot) {
++  if (slot->holder->entries.empty()) return;
++  Entries(this, slot->holder.get(), slot->place).End();
++}
++
++StateFollower::Slot* StateFollower::InnerSlot(Slot* slot, Inner which) {
++  static constexpr const char* kNames[] = {"kind",  "class",  "value", "source",
++                                           "flags", "target", "own",   "key"};
++  static_assert(arraysize(kNames) == static_cast<size_t>(Inner::kLast) + 1);
++  const size_t at = static_cast<size_t>(which);
++  std::vector<std::unique_ptr<Slot>>& inner = slot->holder->inner;
++  if (inner.size() <= at) inner.resize(at + 1);
++  if (inner[at] == nullptr) {
++    inner[at] = std::make_unique<Slot>();
++    inner[at]->place = file_->Place(site_, slot->place, StateFile::Key::kInner,
++                                    file_->Text(kNames[at]));
++  }
++  return inner[at].get();
++}
++
++void StateFollower::PutInner(Slot* slot, Inner which, StateValue value) {
++  const std::vector<std::unique_ptr<Slot>>& inner = slot->holder->inner;
++  const size_t at = static_cast<size_t>(which);
++  if (value.tag == StateValue::kAbsent &&
++      (inner.size() <= at || inner[at] == nullptr)) {
++    return;
++  }
++  Put(InnerSlot(slot, which), value);
++}
++
++void StateFollower::PutInner(Slot* slot, Inner which, Tagged<Object> value) {
++  Put(InnerSlot(slot, which), value);
++}
++
++// What an object is, beside what it holds.
++void StateFollower::Describe(Slot* slot, Tagged<JSReceiver> object) {
++  Holder* holder = slot->holder.get();
++  Tagged<Map> map = object->map();
++  if (holder->map_at != map.ptr() || holder->map_gc != gc_) {
++    holder->map_at = map.ptr();
++    holder->map_gc = gc_;
++    const auto text = [this](const std::string& name) {
++      return name.empty() ? StateValue()
++                          : StateValue{StateValue::kText, file_->Text(name)};
++    };
++    PutInner(slot, Inner::kKind, text(IsOutside(object) ? "" : KindOf(object)));
++    std::string made_by;
++    // The name of a window of another site is not the page's to know, and V8
++    // would ask the browser for it.
++    const bool own_window =
++        object == isolate_->native_context()->global_proxy();
++    if (!IsJSFunction(object) && !IsJSProxy(object) &&
++        (own_window || !map->is_access_check_needed())) {
++      HandleScope scope(isolate_);
++      made_by = TextOf(*JSReceiver::GetConstructorName(
++          isolate_, DirectHandle<JSReceiver>(object, isolate_)));
++      if (made_by == (IsJSArray(object) ? "Array" : "Object")) made_by.clear();
++    }
++    PutInner(slot, Inner::kClass, text(made_by));
++  }
++  if (IsJSDate(object)) {
++    PutInner(slot, Inner::kValue,
++             StateValue::Number(Cast<JSDate>(object)->value()));
++  } else if (IsJSPrimitiveWrapper(object) && !IsOutside(object)) {
++    PutInner(slot, Inner::kValue,
++             Tagged<Object>(Cast<JSPrimitiveWrapper>(object)->value()));
++  } else {
++    PutInner(slot, Inner::kValue, StateValue());
++  }
++  if (IsJSRegExp(object)) {
++    Tagged<JSRegExp> regexp = Cast<JSRegExp>(object);
++    JSRegExp::FlagsBuffer flags;
++    PutInner(slot, Inner::kSource, Tagged<Object>(regexp->source(isolate_)));
++    PutInner(slot, Inner::kFlags,
++             StateValue{StateValue::kText, file_->Text(JSRegExp::FlagsToString(
++                                               regexp->flags(), &flags))});
++  } else {
++    PutInner(slot, Inner::kSource, StateValue());
++    PutInner(slot, Inner::kFlags, StateValue());
++  }
++  if (IsJSProxy(object)) {
++    PutInner(slot, Inner::kTarget,
++             Tagged<Object>(Cast<JSProxy>(object)->target()));
++  } else if (IsJSBoundFunction(object)) {
++    PutInner(
++        slot, Inner::kTarget,
++        Tagged<Object>(Cast<JSBoundFunction>(object)->bound_target_function()));
++  } else {
++    PutInner(slot, Inner::kTarget, StateValue());
++  }
+ }
+ 
+ void StateFollower::Open(const Waiting& waiting) {
+   Slot* slot = waiting.slot;
+   if (slot->holder == nullptr) slot->holder = std::make_unique<Holder>();
+-  Tagged<JSObject> object = Cast<JSObject>(Tagged<Object>(waiting.object));
+-  if (IsJSFunction(object)) {
+-    Tagged<JSFunction> function = Cast<JSFunction>(object);
+-    FindGlobals(function->shared());
+-    OpenVariables(slot, function->context());
+-    OpenProperties(slot, object);
++  Tagged<JSReceiver> receiver =
++      Cast<JSReceiver>(Tagged<Object>(waiting.object));
++  Describe(slot, receiver);
++  const bool holds = !IsOutside(receiver) && IsRead(receiver);
++  const bool function = holds && IsJSFunction(receiver);
++  if (!holds || !IsJSMap(receiver)) {
++    PutInner(slot, Inner::kOwn, StateValue());
++    if (!holds || !IsJSWeakMap(receiver)) EndEntries(slot);
++  }
++  if (!function) EndVariables(slot, 0);
++  if (!holds) {
++    EndItems(slot);
++    EndNames(slot->holder.get(), slot->place);
++    OpenPrototype(slot, receiver);
+     return;
+   }
+-  if (IsJSTypedArray(object)) {
++  Tagged<JSObject> object = Cast<JSObject>(receiver);
++  if (function) {
++    EndItems(slot);
++    if (names_.empty()) {
++      Tagged<JSFunction> made = Cast<JSFunction>(object);
++      FindGlobals(made->shared());
++      OpenVariables(slot, made->context());
++    }
++  } else if (IsJSTypedArray(object)) {
+     Tagged<JSTypedArray> array = Cast<JSTypedArray>(object);
+     if (array->WasDetached() || array->IsOutOfBounds()) {
+       OpenBytes(slot, nullptr, 0, array->type());
+-      return;
++    } else {
++      OpenBytes(slot, array->DataPtr(), array->GetLength(), array->type());
+     }
+-    OpenBytes(slot, array->DataPtr(), array->GetLength(), array->type());
+-    return;
+-  }
+-  if (IsJSArrayBuffer(object)) {
++  } else if (IsJSArrayBuffer(object)) {
+     Tagged<JSArrayBuffer> buffer = Cast<JSArrayBuffer>(object);
+     const size_t size = buffer->was_detached() ? 0 : buffer->GetByteLength();
+     OpenBytes(slot, buffer->backing_store(), size, kExternalUint8Array);
+-    return;
+-  }
+-  if (IsJSDataView(object)) {
+-    Tagged<JSDataView> view = Cast<JSDataView>(object);
+-    if (view->WasDetached()) {
+-      OpenBytes(slot, nullptr, 0, kExternalUint8Array);
+-    } else {
+-      OpenBytes(slot, view->data_pointer(), view->byte_length(),
+-                kExternalUint8Array);
++  } else if (IsJSDataView(object) || IsJSRabGsabDataView(object)) {
++    Tagged<JSDataViewOrRabGsabDataView> view =
++        Cast<JSDataViewOrRabGsabDataView>(object);
++    size_t size = 0;
++    if (IsJSRabGsabDataView(object)) {
++      Tagged<JSRabGsabDataView> growing = Cast<JSRabGsabDataView>(object);
++      size = growing->IsOutOfBounds() ? 0 : growing->GetByteLength();
++    } else if (!view->WasDetached()) {
++      size = view->byte_length();
+     }
+-    return;
+-  }
+-  if (IsJSSet(object)) {
++    OpenBytes(slot, size == 0 ? nullptr : view->data_pointer(), size,
++              kExternalUint8Array);
++  } else if (IsJSSet(object)) {
+     OpenSet(slot, Cast<JSSet>(object));
+-    return;
+-  }
+-  if (IsJSMap(object)) {
++  } else if (IsJSMap(object)) {
+     OpenMap(slot, Cast<JSMap>(object));
+-    return;
+-  }
+-  if (IsJSWeakMap(object)) {
++  } else if (IsJSWeakMap(object)) {
++    EndItems(slot);
+     OpenWeakMap(slot, Cast<JSWeakMap>(object));
+-    return;
++  } else {
++    OpenItems(slot, object);
+   }
+-  OpenItems(slot, object);
+-  OpenProperties(slot, object);
++  // The names below a Map are its entries, so its own properties stand apart.
++  if (!IsJSMap(object)) OpenProperties(slot, object);
+   OpenPrototype(slot, object);
+ }
+ 
+ // The methods of a machine that is a class stand at its prototype, and what
+ // they keep from around them may be part of the machine.
+-void StateFollower::OpenPrototype(Slot* slot, Tagged<JSObject> object) {
++void StateFollower::OpenPrototype(Slot* slot, Tagged<JSReceiver> object) {
+   Tagged<Map> map = object->map();
+   Tagged<Object> prototype = map->prototype();
+-  if (map->instance_type() != JS_OBJECT_TYPE || !IsJSObject(prototype) ||
+-      prototype == isolate_->native_context()->initial_object_prototype()) {
+-    return;
+-  }
+-  Tagged<Object> made_by = map->GetConstructor();
+-  if (!IsJSFunction(made_by) ||
+-      (!IsOfThePage(Cast<JSFunction>(made_by)) &&
+-       made_by != isolate_->native_context()->object_function())) {
++  std::unique_ptr<Slot>& found = slot->holder->prototype;
++  const auto shown = [&] {
++    if (!names_.empty() || map->instance_type() != JS_OBJECT_TYPE ||
++        !IsJSObject(prototype) ||
++        prototype == isolate_->native_context()->initial_object_prototype()) {
++      return false;
++    }
++    Tagged<Object> made_by = map->GetConstructor();
++    return IsJSFunction(made_by) &&
++           (IsOfThePage(Cast<JSFunction>(made_by)) ||
++            made_by == isolate_->native_context()->object_function());
++  };
++  if (!shown()) {
++    if (found != nullptr) Put(found.get(), StateValue());
+     return;
+   }
+-  std::unique_ptr<Slot>& found = slot->holder->prototype;
+   if (found == nullptr) {
+     found = std::make_unique<Slot>();
+     found->place =
+@@ -588,7 +840,7 @@ void StateFollower::OpenMap(Slot* slot, Tagged<JSMap> map) {
+     }
+     const double number = IsNumber(key) ? Object::NumberValue(key) : -1;
+     if (number < 0 || number > kMaxUInt32 || number != std::floor(number)) {
+-      Put(entries.Next(key), value);
++      PutEntry(entries.Next(key), key, value);
+       continue;
+     }
+     const uint64_t at = static_cast<uint64_t>(number);
+@@ -598,6 +850,23 @@ void StateFollower::OpenMap(Slot* slot, Tagged<JSMap> map) {
+   properties.End();
+   entries.End();
+   OpenFar(slot, std::move(items), length);
++  // A class of the page that extends Map keeps its fields there.
++  if (!map->map()->is_dictionary_map() &&
++      map->map()->NumberOfOwnDescriptors() == 0) {
++    PutInner(slot, Inner::kOwn, StateValue());
++    return;
++  }
++  Slot* own = InnerSlot(slot, Inner::kOwn);
++  if (own->holder == nullptr) own->holder = std::make_unique<Holder>();
++  Put(own, StateValue{StateValue::kObject, 0});
++  OpenProperties(own, map);
++}
++
++void StateFollower::PutEntry(Slot* slot, Tagged<Object> key,
++                             Tagged<Object> value) {
++  if (slot->holder == nullptr) slot->holder = std::make_unique<Holder>();
++  Put(slot, value);
++  PutInner(slot, Inner::kKey, key);
+ }
+ 
+ // What a compiler makes of a private field in older JavaScript: a WeakMap with
+@@ -609,7 +878,7 @@ void StateFollower::OpenWeakMap(Slot* slot, Tagged<JSWeakMap> map) {
+   for (InternalIndex entry : table->IterateEntries()) {
+     Tagged<Object> key;
+     if (!table->ToKey(roots, entry, &key)) continue;
+-    Put(entries.Next(key), table->ValueAt(entry));
++    PutEntry(entries.Next(key), key, table->ValueAt(entry));
+   }
+   entries.End();
+ }
+diff --git a/src/reb-replay/follower.h b/src/reb-replay/follower.h
+index 193553f3..0241fec7 100644
+--- a/src/reb-replay/follower.h
++++ b/src/reb-replay/follower.h
+@@ -6,22 +6,25 @@
+ #ifndef V8_REB_REPLAY_FOLLOWER_H_
+ #define V8_REB_REPLAY_FOLLOWER_H_
+ 
+-// Follows everything a dispatcher can reach, from one dispatch to the next.
++// Reads what stands at a dispatcher, from one dispatch to the next.
+ //
+-// A recipe that names variables needs someone who knows which ones are the
+-// guest's registers. In obfuscated code nobody does yet. So the follower reads
+-// all of it: the variables of the function and of those around it, `this`, the
+-// globals the code uses, the variables kept by the functions it can reach, and
+-// what hangs below all these. For WebAssembly: the locals, the globals and the
+-// memories. It writes only what changed since the dispatch before.
++// A recipe that names variables gets those, with all they hold. Someone has to
++// know which ones are the guest's registers, and in obfuscated code nobody does
++// yet. So without names the reader follows everything: the variables of the
++// function and of those around it, `this`, the globals the code uses, the
++// variables kept by the functions it can reach, and what hangs below all these.
++// For WebAssembly it always reads the locals, the globals and the memories. It
++// writes only what changed since the dispatch before.
+ //
+ // It reads raw fields and allocates nothing in V8's heap while it walks, so it
+ // runs no code of the page and moves no object. What it leaves out, because it
+-// is too much, stands in the file as left out.
++// is too much, stands in the file as left out, and what it cannot read as what
++// it is.
+ 
+ #include <cstdint>
+ #include <map>
+ #include <memory>
++#include <optional>
+ #include <string>
+ #include <unordered_map>
+ #include <utility>
+@@ -40,6 +43,9 @@ class JSWeakMap;
+ class SharedFunctionInfo;
+ class SloppyArgumentsElements;
+ class WasmFrame;
++namespace wasm {
++class WasmValue;
++}  // namespace wasm
+ }  // namespace v8::internal
+ 
+ namespace v8::internal::reb_replay {
+@@ -49,7 +55,9 @@ std::string TextOf(Tagged<String> text);
+ 
+ class StateFollower final {
+  public:
+-  StateFollower(Isolate* isolate, StateFile* file, uint64_t site);
++  // |names| are the variables of JavaScript to read, or none for everything.
++  StateFollower(Isolate* isolate, StateFile* file, uint64_t site,
++                const std::vector<std::string>& names);
+   ~StateFollower();
+ 
+   // One dispatch, while |frame| stands at it.
+@@ -59,6 +67,8 @@ class StateFollower final {
+ #endif  // V8_ENABLE_WEBASSEMBLY
+ 
+   uint64_t left_out() const { return left_out_; }
++  // Why something of every state is not known, or nothing.
++  const std::string& problem() const { return problem_; }
+ 
+  private:
+   // Texts from this length on are kept, to see that one grew at its end.
+@@ -76,6 +86,18 @@ class StateFollower final {
+     std::string letters;  // of a text long enough to grow
+     std::unique_ptr<Holder> holder;
+   };
++  // What V8 keeps of an object where no property shows it.
++  enum class Inner : uint8_t {
++    kKind,    // which of JavaScript's own kinds it is, such as Map or Date
++    kClass,   // the name of what made it
++    kValue,   // the time of a Date, what a Number object wraps
++    kSource,  // of a RegExp
++    kFlags,   // of a RegExp
++    kTarget,  // of a proxy or a bound function
++    kOwn,     // the own properties of a Map, whose names are its entries
++    kKey,     // of an entry of a Map or WeakMap
++    kLast = kKey,
++  };
+   struct Property {
+     Address name_at = kNullAddress;
+     uint32_t name_gc = 0;
+@@ -100,6 +122,11 @@ class StateFollower final {
+     std::unique_ptr<Slot> prototype;
+     // Of a table, by the hash of the key.
+     std::vector<std::pair<int64_t, std::unique_ptr<Slot>>> entries;
++    std::vector<std::unique_ptr<Slot>> inner;  // by |Inner|
++    // The shape the kind and the class were read of.
++    Address map_at = kNullAddress;
++    uint32_t map_gc = 0;
++    size_t levels_shown = 0;
+   };
+   // An object whose content is still to be read at this dispatch.
+   struct Waiting {
+@@ -111,7 +138,6 @@ class StateFollower final {
+   class Entries;
+ 
+   void Begin(Address frame, uint64_t word, uint32_t bits, const int64_t* pick);
+-  void FindRegisters(InterpretedFrame* frame);
+   void FindGlobals(Tagged<SharedFunctionInfo> function);
+   void PrepareGlobals();
+   uint32_t Collections() const;
+@@ -133,7 +159,17 @@ class StateFollower final {
+   void OpenMap(Slot* slot, Tagged<JSMap> map);
+   void OpenWeakMap(Slot* slot, Tagged<JSWeakMap> map);
+   void OpenProperties(Slot* slot, Tagged<JSObject> object);
+-  void OpenPrototype(Slot* slot, Tagged<JSObject> object);
++  void OpenPrototype(Slot* slot, Tagged<JSReceiver> object);
++  void PutEntry(Slot* slot, Tagged<Object> key, Tagged<Object> value);
++  void Describe(Slot* slot, Tagged<JSReceiver> object);
++  void PutInner(Slot* slot, Inner which, StateValue value);
++  void PutInner(Slot* slot, Inner which, Tagged<Object> value);
++  Slot* InnerSlot(Slot* slot, Inner which);
++  // Takes away what the place showed of an object that is not there any more.
++  void EndNames(Holder* holder, uint64_t parent);
++  void EndItems(Slot* slot);
++  void EndEntries(Slot* slot);
++  void EndVariables(Slot* slot, size_t from);
+   void OpenVariables(Slot* function, Tagged<Context> context);
+   void ReadContext(Holder* holder, uint64_t parent, Tagged<Context> context);
+   // What stands in a scope's place: the value, or the cell that holds it.
+@@ -160,15 +196,62 @@ class StateFollower final {
+   // machine whose handler runs the machine again has more than one.
+   std::vector<Address> frames_;
+ 
+-  struct Register {
++  // Where a variable stands while a frame is at the dispatcher.
++  struct Variable {
++    enum class Where : uint8_t {
++      kRegister,
++      kParameter,
++      kScope,    // in one of the contexts, or a global
++      kNotSet,   // the line of a `let` or `const` comes after the pause
++      kNotKept,  // V8 gave it no place this code can get at
++    };
+     std::string name;
+-    VariableLocation location = VariableLocation::LOCAL;
++    Where where = Where::kScope;
+     int index = 0;
++    Slot* slot = nullptr;
++  };
++  // Those of one copy of the script: a page can compile its machine again.
++  struct Layout {
++    std::vector<Variable> variables;
++    Variable self;  // `this`
++  };
++  // What a place in the page's scopes holds.
++  struct Found {
++    StateValue state;  // where it is no object of V8's heap
++    std::optional<Tagged<Object>> object;
++  };
++  const Layout& LayoutOf(InterpretedFrame* frame);
++  Layout FindLayout(InterpretedFrame* frame);
++  static Variable Resolve(Isolate* isolate, InterpretedFrame* frame,
++                          const std::string& name);
++  Slot* SlotOf(StateFile::Key key, const std::string& name, size_t nth);
++  void ReadVariable(const Variable& variable, InterpretedFrame* frame);
++  void ReadAll(const Layout& layout, InterpretedFrame* frame);
++  void ReadNames(const Layout& layout, InterpretedFrame* frame);
++#if V8_ENABLE_WEBASSEMBLY
++  void PutNumber(Slot* slot, const wasm::WasmValue& value);
++  void PutKind(Slot* slot, const std::string& type, const std::string& text);
++#endif  // V8_ENABLE_WEBASSEMBLY
++  void PutFound(Slot* slot, const Found& found);
++  std::optional<Found> FindThis(Tagged<Context> context) const;
++  std::optional<Found> FindInScopes(Tagged<Context> context,
++                                    Tagged<String> name) const;
++  std::optional<Found> FindInWindow(Tagged<String> name) const;
++  std::optional<Found> OwnProperty(Tagged<JSObject> object,
++                                   Tagged<Name> name) const;
++  std::optional<Found> InChain(Tagged<Object> object, Tagged<Name> name) const;
++
++  std::vector<IndirectHandle<String>> names_;
++  std::string problem_;
++  std::map<int, Layout> layouts_;  // by the number of the script
++  const Layout* layout_ = nullptr;
++  struct Named {
++    StateFile::Key key;
++    std::string name;
++    size_t nth;  // of one name, in a block inside another
+     Slot slot;
+   };
+-  bool registers_found_ = false;
+-  std::vector<std::unique_ptr<Register>> registers_;
+-  std::unique_ptr<Slot> receiver_;
++  std::vector<std::unique_ptr<Named>> named_;
+   std::vector<std::unique_ptr<Holder>> scopes_;
+ 
+   struct Global {
+@@ -184,6 +267,7 @@ class StateFollower final {
+   uint32_t scanned_gc_ = 0;
+   std::vector<std::string> found_globals_;
+   uint32_t globals_gc_ = ~uint32_t{0};
++  uint32_t globals_scripts_ = 0;  // how many scripts had declared variables
+   Address globals_of_ = kNullAddress;
+   bool globals_new_ = false;
+ 
+diff --git a/src/reb-replay/main.cc b/src/reb-replay/main.cc
+index d22f6f5e..d5bea08f 100644
+--- a/src/reb-replay/main.cc
++++ b/src/reb-replay/main.cc
+@@ -216,18 +216,9 @@ class Program final {
+       }
+     }
+     if (!MakeFolder(arguments.out, &error)) Broken(error);
+-    const auto follows = [](const Site& site) { return site.follow; };
+-    if (std::any_of(sites_.begin(), sites_.end(), follows)) {
+-      follows_ = true;
+-      if (!followed_.Open(arguments.out + "/states.bin", &error)) {
+-        Broken(error);
+-      }
+-    }
+-    if (!std::all_of(sites_.begin(), sites_.end(), follows)) {
+-      const std::string path = arguments.out + "/values.jsonl";
+-      if (!WriteNewFile(path, "", &error)) Broken(error);
+-      values_ = std::fopen(path.c_str(), "ab");
+-      if (values_ == nullptr) Broken(path + ": could not be opened");
++    if (!sites_.empty() &&
++        !states_.Open(arguments.out + "/states.bin", &error)) {
++      Broken(error);
+     }
+   }
+ 
+@@ -239,55 +230,19 @@ class Program final {
+     session_->set_run_task([](v8::Isolate* isolate) {
+       return v8::platform::PumpMessageLoop(g_platform, isolate);
+     });
+-    if (follows_) session_->set_states(&followed_);
+-    if (!sites_.empty()) {
+-      session_->set_values(
+-          sites_, [this](const State& state, v8::NativeRecordingPosition at) {
+-            WriteState(state, at);
+-          });
+-    }
++    if (!sites_.empty()) session_->set_values(sites_, &states_);
+     std::unique_ptr<v8::ArrayBuffer::Allocator> allocator(
+         v8::ArrayBuffer::Allocator::NewDefaultAllocator());
+     Finish(session_->Run(allocator.get()));
+   }
+ 
+  private:
+-  void WriteState(const State& state, v8::NativeRecordingPosition at) {
+-    std::string line = "{\"word\":" + std::to_string(at.word) +
+-                       ",\"bits\":" + std::to_string(at.bits) +
+-                       ",\"site\":" + std::to_string(state.site) +
+-                       ",\"step\":" + std::to_string(state.step) +
+-                       ",\"values\":[";
+-    for (size_t i = 0; i < state.values.size(); ++i) {
+-      if (i != 0) line += ",";
+-      const std::string& value = state.values[i];
+-      // What JSON has no form for, such as <function run>, is not JSON text.
+-      line += !value.empty() && value[0] == '<' ? JsonText(value) : value;
+-    }
+-    line += "]}\n";
+-    ++states_;
+-    // The page decides how often it passes a site, and how large a value is.
+-    values_bytes_ += line.size();
+-    if (values_bytes_ > kMostValuesBytes) {
+-      values_truncated_ = true;
+-      return;
+-    }
+-    if (std::fwrite(line.data(), 1, line.size(), values_) != line.size()) {
+-      Broken("values.jsonl could not be written");
+-    }
+-  }
+-
+   // Writes everything and ends the process, from wherever V8 is.
+   [[noreturn]] void Finish(const Outcome& outcome) {
+     std::string error;
+-    if (values_ != nullptr &&
+-        (std::fflush(values_) != 0 || std::fclose(values_) != 0)) {
+-      std::fprintf(stderr, "reb-replay: values.jsonl could not be written\n");
+-      _exit(kExitUsage);
+-    }
+     uint64_t left_out = 0;
+     for (const auto& site : session_->armed()) left_out += site.left_out;
+-    if (follows_ && !followed_.End(left_out)) {
++    if (!sites_.empty() && !states_.End(left_out)) {
+       std::fprintf(stderr, "reb-replay: states.bin could not be written\n");
+       _exit(kExitUsage);
+     }
+@@ -407,21 +362,24 @@ class Program final {
+               ", \"problems\": [" + ProblemsOf(*builder) + "]},\n";
+     }
+     if (!sites_.empty()) {
+-      text += "  \"values\": {\"recipe_sha256\": \"" + recipe_digest_ +
+-              "\", \"states\": " + std::to_string(states_) +
+-              ", \"file_is_truncated\": " +
+-              (values_truncated_ ? "true" : "false") + ", \"sites\": [";
++      text +=
++          "  \"values\": {\"recipe_sha256\": \"" + recipe_digest_ +
++          "\", \"states\": " + std::to_string(states_.steps()) +
++          // The first so many stand before anything that differs. All of
++          // them do when the verdict is matched.
++          ", \"states_agreed\": " + std::to_string(session_->states_agreed()) +
++          ", \"sites\": [";
+       const auto& armed = session_->armed();
+       for (size_t i = 0; i < armed.size(); ++i) {
+         if (i != 0) text += ", ";
+         text +=
+             "{\"found\": " + std::string(armed[i].armed ? "true" : "false") +
++            ", \"copies\": " + std::to_string(armed[i].copies) +
++            ", \"asked\": " + std::to_string(sites_[i].offset) +
+             ", \"offset\": " + std::to_string(armed[i].offset) +
+             ", \"states\": " + std::to_string(armed[i].pauses) +
+-            (sites_[i].follow
+-                 ? ", \"followed\": " + std::to_string(armed[i].followed) +
+-                       ", \"left_out\": " + std::to_string(armed[i].left_out)
+-                 : "") +
++            ", \"followed\": " + std::to_string(armed[i].followed) +
++            ", \"left_out\": " + std::to_string(armed[i].left_out) +
+             ", \"problem\": " + JsonText(armed[i].problem) + "}";
+       }
+       text += "]},\n";
+@@ -498,14 +456,8 @@ class Program final {
+   std::string shape_digest_;
+   std::string recipe_digest_;
+   std::vector<Site> sites_;
+-  bool follows_ = false;
+-  StateFile followed_;
++  StateFile states_;
+   std::unique_ptr<Session> session_;
+-  static constexpr size_t kMostValuesBytes = size_t{1} << 30;
+-  size_t values_bytes_ = 0;
+-  bool values_truncated_ = false;
+-  FILE* values_ = nullptr;
+-  size_t states_ = 0;
+ };
+ 
+ // Rebuilds the described global, describes that, and writes both answers: a
+diff --git a/src/reb-replay/session.cc b/src/reb-replay/session.cc
+index 5de163ec..3c635469 100644
+--- a/src/reb-replay/session.cc
++++ b/src/reb-replay/session.cc
+@@ -763,6 +763,7 @@ void Session::CompareLight() {
+     }
+     ++compared_;
+     if (light_->next() == before) continue;
++    if (states_ != nullptr) states_agreed_ = states_->steps();
+     // The replay wrote the same record, and cannot go on as the page did.
+     auto wall = walls_.find(light_->WordOf(before));
+     if (wall != walls_.end()) End(At(Verdict::kRefused, wall->second, wall->first));
+@@ -1115,20 +1116,17 @@ Outcome Session::Run(v8::ArrayBuffer::Allocator* allocator) {
+                                       v8::debug::CoverageMode::kBlockCount);
+     }
+     if (!sites_.empty()) {
+-      reader_ = std::make_unique<StateReader>(isolate_, sites_, reading_);
++      reader_ = std::make_unique<StateReader>(isolate_, sites_, states_);
+       reader_->set_goes_on([this] {
+         CheckFollows();
+         return true;
+       });
+-      reader_->set_file(states_, [this] {
++      reader_->set_position([this] {
+         const v8::NativeRecordingPosition at =
+             v8::GetNativeRecordingPosition(isolate_);
+         return std::make_pair(static_cast<uint64_t>(at.word),
+                               static_cast<uint32_t>(at.bits));
+       });
+-      reader_->set_sink([this](const State& state) {
+-        state_sink_(state, v8::GetNativeRecordingPosition(isolate_));
+-      });
+     }
+     // The first window is the one whose global the embedder takes first. A
+     // stream in which it takes none runs its first realm there.
+diff --git a/src/reb-replay/session.h b/src/reb-replay/session.h
+index b48481bd..b1257620 100644
+--- a/src/reb-replay/session.h
++++ b/src/reb-replay/session.h
+@@ -69,17 +69,11 @@ class Session final : public ReplayHost, public v8::NativeRecordingSink {
+       std::function<void(v8::Isolate*, v8::Local<v8::ObjectTemplate>)> setup) {
+     setup_ = std::move(setup);
+   }
+-  // The file of the sites that are followed.
+-  void set_states(StateFile* file) { states_ = file; }
+-  // Reads the state of these places at every pass, and gives each with the
+-  // position of the replay's own stream it was read at.
+-  void set_values(std::vector<Site> sites,
+-                  std::function<void(const State&, v8::NativeRecordingPosition)>
+-                      sink,
+-                  Reading reading = Reading::kRegisters) {
++  // Reads the state of these places at every pass, into |file| when there is
++  // one.
++  void set_values(std::vector<Site> sites, StateFile* file) {
+     sites_ = std::move(sites);
+-    state_sink_ = std::move(sink);
+-    reading_ = reading;
++    states_ = file;
+   }
+   // The recorded V8 counted the blocks that ran, as DevTools does for coverage.
+   // The counting is in the bytecode, which the recording holds.
+@@ -122,6 +116,14 @@ class Session final : public ReplayHost, public v8::NativeRecordingSink {
+   size_t pauses() const {
+     return reader_ != nullptr ? reader_->pauses() : pauses_;
+   }
++  // How many of the states, the first ones, are known to stand before anything
++  // that differs. A complete recording has every step, and is compared up to
++  // each pause. In a light one only an input that agrees says it, of the states
++  // before it.
++  uint64_t states_agreed() const {
++    return light_ == nullptr && states_ != nullptr ? states_->steps()
++                                                   : states_agreed_;
++  }
+   // The flag hash of the recorded V8. The replay's differs when it ran with other
+   // flags; whether that matters shows in the words after it.
+   uint64_t recorded_version() const;
+@@ -210,8 +212,6 @@ class Session final : public ReplayHost, public v8::NativeRecordingSink {
+   std::function<void(v8::Isolate*, v8::Local<v8::ObjectTemplate>)> setup_;
+   std::function<bool(v8::Isolate*)> run_task_;
+   std::vector<Site> sites_;
+-  std::function<void(const State&, v8::NativeRecordingPosition)> state_sink_;
+-  Reading reading_ = Reading::kRegisters;
+   bool block_coverage_ = false;
+   std::function<void(bool, const std::string&)> script_ended_;
+ 
+@@ -229,6 +229,7 @@ class Session final : public ReplayHost, public v8::NativeRecordingSink {
+   std::map<uint64_t, uint64_t> realm_of_global_;
+   std::unique_ptr<Replayer> replayer_;
+   StateFile* states_ = nullptr;
++  uint64_t states_agreed_ = 0;
+   std::unique_ptr<StateReader> reader_;
+   std::vector<StateReader::Armed> armed_;  // once the reader is gone
+   size_t pauses_ = 0;
+diff --git a/src/reb-replay/state-file.h b/src/reb-replay/state-file.h
+index 80a668f7..98048439 100644
+--- a/src/reb-replay/state-file.h
++++ b/src/reb-replay/state-file.h
+@@ -70,6 +70,8 @@ class StateFile final {
+     kPrivate = 7,    // a private field, by its text
+     kPrototype = 8,  // where an object of the page's classes has its methods
+     kEntry = 9,      // of a Map or WeakMap whose key is no text and no index
++    kInner = 10,     // what no property shows, by its name in the contract
++    kSymbol = 11,    // a property whose key is a symbol, by its description
+   };
+   static constexpr uint64_t kNoPlace = ~uint64_t{0};
+ 
+diff --git a/src/reb-replay/state-reader.cc b/src/reb-replay/state-reader.cc
+index 27344b27..ed72f81d 100644
+--- a/src/reb-replay/state-reader.cc
++++ b/src/reb-replay/state-reader.cc
+@@ -6,223 +6,24 @@
+ #include "src/reb-replay/state-reader.h"
+ 
+ #include <algorithm>
+-#include <cstdio>
+-#include <cstring>
+-#include <optional>
+ 
+ #include "src/api/api-inl.h"
+ #include "src/debug/debug-frames.h"
+-#include "src/debug/debug-scope-info.h"
+-#include "src/debug/debug-scopes.h"
+ #include "src/debug/debug.h"
+ #include "src/execution/frames-inl.h"
+ #include "src/execution/isolate-inl.h"
+-#include "src/objects/bigint.h"
+-#include "src/objects/contexts-inl.h"
+-#include "src/objects/js-array-buffer-inl.h"
+-#include "src/objects/js-array-inl.h"
+-#include "src/objects/js-function-inl.h"
+-#include "src/objects/js-objects-inl.h"
+-#include "src/objects/keys.h"
+-#include "src/objects/lookup-inl.h"
++#include "src/objects/debug-objects-inl.h"
+ #include "src/objects/objects-inl.h"
+-#include "src/utils/sha-256.h"
++#include "src/reb-replay/recording.h"
+ 
+ #if V8_ENABLE_WEBASSEMBLY
+-#include "src/wasm/wasm-debug.h"
+ #include "src/wasm/wasm-objects-inl.h"
+-#include "src/wasm/wasm-value.h"
+ #endif  // V8_ENABLE_WEBASSEMBLY
+ 
+ namespace v8::internal::reb_replay {
+ 
+ namespace {
+ 
+-std::string Digest(const void* data, size_t size) {
+-  uint8_t digest[kSizeOfSha256Digest];
+-  SHA256_hash(data, size, digest);
+-  std::string text;
+-  for (uint8_t byte : digest) {
+-    char pair[4];
+-    std::snprintf(pair, sizeof(pair), "%02x", byte);
+-    text += pair;
+-  }
+-  return text;
+-}
+-
+-// Writes values as text within the limits of one pause.
+-class Writer final {
+- public:
+-  Writer(Isolate* isolate, const TextLimits& limits)
+-      : isolate_(isolate), limits_(limits), left_(limits.items) {}
+-
+-  std::string Text(DirectHandle<Object> value, int depth) {
+-    if (left_ == 0) return "\"<more>\"";
+-    --left_;
+-    if (IsNumber(*value)) {
+-      const double number = Object::NumberValue(*value);
+-      if (number == 0 && 1 / number < 0) return "-0";
+-      return isolate_->factory()->NumberToString(value)->ToCString().get();
+-    }
+-    if (IsString(*value)) {
+-      return JsonText(Cast<String>(*value)->ToCString().get());
+-    }
+-    if (IsUndefined(*value)) return "undefined";
+-    if (IsNull(*value)) return "null";
+-    if (IsTrue(*value)) return "true";
+-    if (IsFalse(*value)) return "false";
+-    if (IsTheHole(*value)) return "\"<not set yet>\"";
+-    if (IsBigInt(*value)) {
+-      return "\"" +
+-             std::string(BigInt::ToString(isolate_, Cast<BigInt>(value))
+-                             .ToHandleChecked()
+-                             ->ToCString()
+-                             .get()) +
+-             "n\"";
+-    }
+-    if (IsSymbol(*value)) {
+-      DirectHandle<Object> description(Cast<Symbol>(*value)->description(),
+-                                       isolate_);
+-      return Marked("symbol", description);
+-    }
+-    if (IsJSFunction(*value)) {
+-      return Marked("function", JSFunction::GetName(
+-                                    isolate_, Cast<JSFunction>(value)));
+-    }
+-    if (!IsJSObject(*value)) return "\"<other>\"";
+-    if (depth >= limits_.depth) return "\"<deeper>\"";
+-    if (IsJSTypedArray(*value)) return TypedArray(Cast<JSTypedArray>(*value));
+-    if (IsJSArray(*value)) return Array(Cast<JSArray>(value), depth);
+-    return Properties(Cast<JSObject>(value), depth);
+-  }
+-
+- private:
+-  std::string Marked(const char* what, DirectHandle<Object> name) {
+-    std::string text = std::string("<") + what;
+-    if (IsString(*name) && Cast<String>(*name)->length() != 0) {
+-      text += std::string(" ") + Cast<String>(*name)->ToCString().get();
+-    }
+-    return JsonText(text + ">");
+-  }
+-
+-  template <typename T>
+-  std::string Items(const void* data, size_t length) {
+-    std::string text;
+-    for (size_t at = 0; at < length; ++at) {
+-      if (at != 0) text += ",";
+-      if (left_ == 0) {
+-        text += "\"<more>\"";
+-        break;
+-      }
+-      --left_;
+-      T item;
+-      std::memcpy(&item, static_cast<const uint8_t*>(data) + at * sizeof(T),
+-                  sizeof(T));
+-      if constexpr (std::is_floating_point_v<T>) {
+-        text += isolate_->factory()
+-                    ->NumberToString(isolate_->factory()->NewNumber(item))
+-                    ->ToCString()
+-                    .get();
+-      } else if constexpr (sizeof(T) == 8) {
+-        text += "\"" + std::to_string(item) + "n\"";
+-      } else {
+-        text += std::to_string(item);
+-      }
+-    }
+-    return "[" + text + "]";
+-  }
+-
+-  std::string TypedArray(Tagged<JSTypedArray> array) {
+-    if (array->WasDetached() || array->IsOutOfBounds()) return "[]";
+-    const void* data = array->DataPtr();
+-    const size_t length = array->GetLength();
+-    switch (array->type()) {
+-      case kExternalInt8Array:
+-        return Items<int8_t>(data, length);
+-      case kExternalUint8Array:
+-      case kExternalUint8ClampedArray:
+-        return Items<uint8_t>(data, length);
+-      case kExternalInt16Array:
+-        return Items<int16_t>(data, length);
+-      case kExternalUint16Array:
+-        return Items<uint16_t>(data, length);
+-      case kExternalInt32Array:
+-        return Items<int32_t>(data, length);
+-      case kExternalUint32Array:
+-        return Items<uint32_t>(data, length);
+-      case kExternalFloat32Array:
+-        return Items<float>(data, length);
+-      case kExternalFloat64Array:
+-        return Items<double>(data, length);
+-      case kExternalBigInt64Array:
+-        return Items<int64_t>(data, length);
+-      case kExternalBigUint64Array:
+-        return Items<uint64_t>(data, length);
+-      default:
+-        return "\"<typed array of another type>\"";
+-    }
+-  }
+-
+-  std::string At(LookupIterator* it, int depth) {
+-    switch (it->state()) {
+-      case LookupIterator::DATA:
+-        return Text(it->GetDataValue(), depth);
+-      case LookupIterator::ACCESSOR:
+-        return "\"<accessor>\"";
+-      default:
+-        return "null";
+-    }
+-  }
+-
+-  std::string Array(DirectHandle<JSArray> array, int depth) {
+-    const size_t length =
+-        static_cast<size_t>(Object::NumberValue(array->length()));
+-    std::string text;
+-    for (size_t at = 0; at < length; ++at) {
+-      if (at != 0) text += ",";
+-      if (left_ == 0) {
+-        text += "\"<more>\"";
+-        break;
+-      }
+-      HandleScope scope(isolate_);
+-      LookupIterator it(isolate_, array, at,
+-                        LookupIterator::OWN_SKIP_INTERCEPTOR);
+-      if (it.state() == LookupIterator::NOT_FOUND) --left_;
+-      text += At(&it, depth + 1);
+-    }
+-    return "[" + text + "]";
+-  }
+-
+-  std::string Properties(DirectHandle<JSObject> object, int depth) {
+-    DirectHandle<FixedArray> keys =
+-        KeyAccumulator::GetKeys(isolate_, object, KeyCollectionMode::kOwnOnly,
+-                                ENUMERABLE_STRINGS,
+-                                GetKeysConversion::kConvertToString)
+-            .ToHandleChecked();
+-    std::string text;
+-    const uint32_t count = keys->ulength().value();
+-    for (uint32_t at = 0; at < count; ++at) {
+-      if (at != 0) text += ",";
+-      if (left_ == 0) {
+-        text += "\"<more>\":true";
+-        break;
+-      }
+-      HandleScope scope(isolate_);
+-      DirectHandle<Name> key(Cast<Name>(keys->get(at)), isolate_);
+-      PropertyKey lookup(isolate_, key);
+-      LookupIterator it(isolate_, object, lookup,
+-                        LookupIterator::OWN_SKIP_INTERCEPTOR);
+-      text += JsonText(Cast<String>(*key)->ToCString().get()) + ":";
+-      text += At(&it, depth + 1);
+-    }
+-    return "{" + text + "}";
+-  }
+-
+-  Isolate* const isolate_;
+-  const TextLimits limits_;
+-  size_t left_;
+-};
+-
+ bool IsDigest(const std::string& text) {
+   return text.size() == 64 &&
+          text.find_first_not_of("0123456789abcdef") == std::string::npos;
+@@ -231,59 +32,32 @@ bool IsDigest(const std::string& text) {
+ int64_t IntegerOf(const Json* json, int64_t otherwise) {
+   return json == nullptr ? otherwise : json->Integer(otherwise);
+ }
+-int IndexOf(const Json* json) {
+-  const int64_t value = IntegerOf(json, -1);
+-  return value < 0 || value > kMaxInt ? -1 : static_cast<int>(value);
+-}
+-
+-bool ReadSource(const Json* json, Site::Source* source) {
+-  if (json == nullptr || json->Find("kind") == nullptr) return false;
+-  const std::string& kind = json->Find("kind")->text;
+-  if (kind == "constant") {
+-    source->kind = Site::Source::Kind::kConstant;
+-    source->value = IntegerOf(json->Find("value"), -1);
+-    return source->value >= 0;
+-  }
+-  source->value = IndexOf(json->Find("local_index"));
+-  if (kind == "local") {
+-    source->kind = Site::Source::Kind::kLocal;
+-    return source->value >= 0;
+-  }
+-  if (kind != "memory-chain") return false;
+-  source->kind = Site::Source::Kind::kChain;
+-  source->memory = IndexOf(json->Find("memory_index"));
+-  const Json* offsets = json->Find("offsets");
+-  if (offsets == nullptr || offsets->items.empty()) return false;
+-  for (const Json& offset : offsets->items) {
+-    source->offsets.push_back(offset.Integer(-1));
+-    if (source->offsets.back() < 0) return false;
+-  }
+-  return source->value >= 0 && source->memory >= 0;
+-}
+ 
+ // `"follow": true`, or an object that says how far.
+-bool ReadFollow(const Json& item, Site* site) {
+-  const Json* follow = item.Find("follow");
+-  if (follow == nullptr) return true;
+-  site->follow = follow->boolean || follow->IsObject();
++bool ReadFollow(const Json* follow, Site* site) {
++  if (!follow->boolean && !follow->IsObject()) return false;
+   if (const Json* steps = follow->Find("most_steps")) {
+     const int64_t most = steps->Integer(-1);
+     if (most < 1) return false;
+     site->most_steps = static_cast<uint64_t>(most);
+   }
+-  return site->follow;
++  return true;
+ }
+ 
+ bool ReadJavaScriptSite(const Json& item, Site* site) {
+   const Json* place = item.Find("site");
+-  if (place == nullptr || !ReadFollow(item, site)) return false;
++  if (place == nullptr) return false;
+   const Json* digest = place->Find("source_sha256");
+   if (digest == nullptr || !IsDigest(digest->text)) return false;
+   site->source_sha256 = digest->text;
+   site->offset = IntegerOf(place->Find("anchor_offset"), -1);
+-  if (site->follow) {
+-    site->function_offset = IntegerOf(place->Find("function_offset"), -1);
+-    return site->function_offset >= 0 && site->offset >= site->function_offset;
++  site->function_offset = IntegerOf(place->Find("function_offset"), -1);
++  if (site->offset < 0 || site->offset > kMaxInt ||
++      site->function_offset > site->offset) {
++    return false;
++  }
++  if (const Json* follow = item.Find("follow")) {
++    return ReadFollow(follow, site) && site->function_offset >= 0;
+   }
+   const Json* names = item.Find("names");
+   if (names == nullptr || names->items.empty()) return false;
+@@ -291,9 +65,11 @@ bool ReadJavaScriptSite(const Json& item, Site* site) {
+     if (!name.IsString()) return false;
+     site->names.push_back(name.text);
+   }
+-  return site->offset >= 0;
++  return true;
+ }
+ 
++// What a recipe wants of the state is for whoever reads the file of states: the
++// locals, the globals and the memories all stand there.
+ bool ReadWasmSite(const Json& item, Site* site) {
+   const Json* digest = item.Find("module_sha256");
+   const Json* place = item.Find("site");
+@@ -303,53 +79,9 @@ bool ReadWasmSite(const Json& item, Site* site) {
+   site->wasm = true;
+   site->module_sha256 = digest->text;
+   site->offset = IntegerOf(place->Find("dispatch_module_offset"), -1);
+-  if (!ReadFollow(item, site)) return false;
+-  if (site->follow) return site->offset >= 8;
+-  const Json* pc = place->Find("pc");
+-  const Json* program = place->Find("bytecode");
+-  const Json* opcode = place->Find("opcode");
+-  if (site->offset < 8 || pc == nullptr || program == nullptr ||
+-      opcode == nullptr) {
+-    return false;
+-  }
+-  site->pc_local = IndexOf(pc->Find("local_index"));
+-  site->pc_adjustment = IntegerOf(pc->Find("adjustment"), 0);
+-  const Json* subtract = pc->Find("subtract_memory_base");
+-  site->pc_subtracts_base = subtract != nullptr && subtract->boolean;
+-  site->program_memory = IndexOf(program->Find("memory_index"));
+-  site->opcode_width = IndexOf(opcode->Find("width"));
+-  const Json* endian = opcode->Find("endian");
+-  site->opcode_big_endian = endian != nullptr && endian->text == "big";
+-  if (site->pc_local < 0 || site->program_memory < 0 ||
+-      (site->opcode_width != 1 && site->opcode_width != 2 &&
+-       site->opcode_width != 4) ||
+-      !ReadSource(program->Find("base"), &site->program_base) ||
+-      !ReadSource(program->Find("length"), &site->program_length)) {
+-    return false;
+-  }
+-  if (const Json* locals = item.Find("locals")) {
+-    for (const Json& local : locals->items) {
+-      site->locals.push_back(IndexOf(&local));
+-      if (site->locals.back() < 0) return false;
+-    }
+-  }
+-  if (const Json* memory = item.Find("memory")) {
+-    for (const Json& range : memory->items) {
+-      Site::Range made;
+-      made.memory = IndexOf(range.Find("memory_index"));
+-      made.adjustment = IntegerOf(range.Find("adjustment"), 0);
+-      made.length = IntegerOf(range.Find("length"), -1);
+-      made.width = static_cast<int>(IntegerOf(range.Find("width"), 1));
+-      if (made.memory < 0 || made.length < 1 || made.length > 65536 ||
+-          (made.width != 1 && made.width != 4) ||
+-          made.length % made.width != 0 ||
+-          !ReadSource(range.Find("base"), &made.base)) {
+-        return false;
+-      }
+-      site->ranges.push_back(made);
+-    }
+-  }
+-  return true;
++  const Json* follow = item.Find("follow");
++  if (follow != nullptr && !ReadFollow(follow, site)) return false;
++  return site->offset >= 8 && site->offset <= kMaxInt;
+ }
+ 
+ }  // namespace
+@@ -384,18 +116,13 @@ bool ReadRecipe(const Json& file, std::vector<Site>* sites,
+   return true;
+ }
+ 
+-std::string ValueText(Isolate* isolate, DirectHandle<Object> value,
+-                      const TextLimits& limits) {
+-  return Writer(isolate, limits).Text(value, 0);
+-}
+-
+ StateReader::StateReader(v8::Isolate* isolate, std::vector<Site> sites,
+-                         Reading reading)
++                         StateFile* file)
+     : isolate_(isolate),
+       sites_(std::move(sites)),
+-      reading_(reading),
++      file_(file),
+       armed_(sites_.size()) {
+-  v8::debug::SetDebugDelegate(isolate_, this);
++  this->isolate()->debug()->SetReadingDelegate(this);
+ #if V8_ENABLE_WEBASSEMBLY
+   for (const Site& site : sites_) {
+     if (!site.wasm) continue;
+@@ -413,96 +140,107 @@ StateReader::~StateReader() {
+     break;
+   }
+ #endif  // V8_ENABLE_WEBASSEMBLY
+-  v8::debug::SetDebugDelegate(isolate_, nullptr);
++  isolate()->debug()->SetReadingDelegate(nullptr);
+ }
+ 
+ void StateReader::ScriptCompiled(v8::Local<v8::debug::Script> script,
+                                  bool has_compile_error) {
+   if (has_compile_error) return;
++  // V8 tells of a script again when it takes it from its cache.
++  if (!scripts_.insert(script->Id()).second) return;
+   bool wasm = false;
+ #if V8_ENABLE_WEBASSEMBLY
+   wasm = script->IsWasm();
+ #endif  // V8_ENABLE_WEBASSEMBLY
+-  std::string digest, text;
++  std::string digest;
+   for (size_t at = 0; at < sites_.size(); ++at) {
+     const Site& site = sites_[at];
+-    // A page can compile its interpreter again and again, so a site that is
+-    // followed is armed in each copy.
+-    if ((armed_[at].armed && !site.follow) || site.wasm != wasm) continue;
+-    int offset = static_cast<int>(site.offset);
++    if (site.wasm != wasm) continue;
++    const int offset = static_cast<int>(site.offset);
+     if (wasm) {
+ #if V8_ENABLE_WEBASSEMBLY
+       if (digest.empty()) {
+         const auto module = Cast<Script>(v8::Utils::OpenDirectHandle(*script))
+                                 ->wasm_native_module();
+         const auto bytes = module->wire_bytes();
+-        digest = Digest(bytes.begin(), bytes.size());
++        digest = Sha256(bytes.begin(), bytes.size());
+       }
+       if (!site.module_sha256.empty() && site.module_sha256 != digest) continue;
+ #endif  // V8_ENABLE_WEBASSEMBLY
+     } else {
+       v8::Local<v8::String> source;
+       if (!script->Source()->JavaScriptCode().ToLocal(&source)) return;
+-      if (!site.marker.empty()) {
+-        if (text.empty()) text = *v8::String::Utf8Value(isolate_, source);
+-        const size_t found = text.find(site.marker);
+-        if (found == std::string::npos) continue;
+-        offset = static_cast<int>(found);
+-      } else {
+-        if (digest.empty()) {
+-          std::vector<uint16_t> units(source->Length());
+-          source->Write(isolate_, 0, static_cast<uint32_t>(units.size()),
+-                        units.data());
+-          digest = Digest(units.data(), units.size() * sizeof(uint16_t));
+-        }
+-        if (site.source_sha256 != digest) continue;
++      if (digest.empty()) {
++        std::vector<uint16_t> units(source->Length());
++        source->Write(isolate_, 0, static_cast<uint32_t>(units.size()),
++                      units.data());
++        digest = Sha256(units.data(), units.size() * sizeof(uint16_t));
++      }
++      if (site.source_sha256 != digest) continue;
++      if (offset >= source->Length()) {
++        ++armed_[at].copies;
++        armed_[at].problem = "the script ends before this place";
++        continue;
+       }
+     }
+-    v8::debug::Location location = script->GetSourceLocation(offset);
+-    if (site.follow && !wasm && !PlaceToFollow(script, site, offset, &location)) {
+-      armed_[at].problem = "V8 cannot pause in this function before the choice";
++    // A page can compile its interpreter again and again, and each copy runs
++    // code of its own.
++    Armed& armed = armed_[at];
++    ++armed.copies;
++    const int place = wasm ? offset : PlaceOf(script, site, offset);
++    if (place < 0) {
++      armed.problem = "V8 cannot pause in this function before the choice";
+       continue;
+     }
++    v8::debug::Location location = script->GetSourceLocation(place);
+     v8::debug::BreakpointId id = 0;
+     if (!script->SetBreakpoint(v8::String::Empty(isolate_), &location, &id)) {
+-      armed_[at].problem = "V8 cannot pause at this place";
++      armed.problem = "V8 cannot pause at this place";
+       continue;
+     }
+-    armed_[at].armed = true;
+-    armed_[at].offset =
+-        script->GetSourceOffset(location).FromMaybe(static_cast<int>(offset));
++    const int paused = script->GetSourceOffset(location).FromMaybe(-1);
++    // In WebAssembly the next instruction is as good: V8 only passes over those
++    // that do nothing.
++    if (!wasm && paused != place) {
++      v8::debug::RemoveBreakpoint(isolate_, id);
++      armed.problem = "V8 cannot pause at this place";
++      continue;
++    }
++    armed.armed = true;
++    armed.offset = paused;
+     site_of_[id] = at;
+-    if (site.follow && file_ != nullptr && !followers_.contains(at)) {
+-      file_->Site(at, wasm, digest, offset, armed_[at].offset);
+-      followers_[at] = std::make_unique<StateFollower>(isolate(), file_, at);
++    if (file_ != nullptr && !followers_.contains(at)) {
++      file_->Site(at, wasm, digest, offset, paused);
++      followers_[at] =
++          std::make_unique<StateFollower>(isolate(), file_, at, site.names);
+     }
+   }
+ }
+ 
+-bool StateReader::PlaceToFollow(v8::Local<v8::debug::Script> script,
+-                                const Site& site, int to,
+-                                v8::debug::Location* place) const {
+-  std::vector<v8::debug::BreakLocation> found;
+-  const int from = static_cast<int>(site.function_offset);
+-  if (!script->GetPossibleBreakpoints(script->GetSourceLocation(from),
+-                                      script->GetSourceLocation(to + 1), true,
+-                                      &found)) {
+-    return false;
+-  }
++int StateReader::PlaceOf(v8::Local<v8::debug::Script> script, const Site& site,
++                         int offset) const {
++  Debug* debug = isolate()->debug();
++  const int inside = site.function_offset < 0
++                         ? offset
++                         : static_cast<int>(site.function_offset);
++  Handle<Object> found = debug->FindInnermostContainingFunctionInfo(
++      Cast<Script>(v8::Utils::OpenHandle(*script)), inside);
++  if (!IsSharedFunctionInfo(*found)) return -1;
++  Handle<SharedFunctionInfo> function = Cast<SharedFunctionInfo>(found);
++  if (!debug->EnsureBreakInfo(function)) return -1;
++  debug->PrepareFunctionForDebugExecution(function);
++  Handle<DebugInfo> info(debug->TryGetDebugInfo(*function).value(), isolate());
+   int best = -1;
+-  for (const v8::debug::BreakLocation& one : found) {
+-    const int offset = script->GetSourceOffset(one).FromMaybe(-1);
+-    if (offset > to || offset <= best) continue;
+-    best = offset;
+-    *place = one;
++  for (BreakIterator it(info); !it.Done(); it.Next()) {
++    if (it.position() <= offset) best = std::max(best, it.position());
+   }
+-  return best >= 0;
++  return best;
+ }
+ 
+-void StateReader::Follow(size_t site, CommonFrame* frame) {
+-  Armed& armed = armed_[site];
+-  StateFollower* follower = followers_[site].get();
+-  if (follower == nullptr) return;
++void StateReader::Read(size_t site, CommonFrame* frame) {
++  auto found = followers_.find(site);
++  if (found == followers_.end()) return;
++  StateFollower* follower = found->second.get();
+   const auto [word, bits] = position_();
+   if (frame->is_interpreted()) {
+     follower->Read(InterpretedFrame::cast(frame), word, bits);
+@@ -511,10 +249,13 @@ void StateReader::Follow(size_t site, CommonFrame* frame) {
+     follower->Read(WasmFrame::cast(frame), word, bits);
+ #endif  // V8_ENABLE_WEBASSEMBLY
+   } else {
++    armed_[site].problem = "V8 paused in a frame that cannot be read";
+     return;
+   }
++  Armed& armed = armed_[site];
+   ++armed.followed;
+   armed.left_out = follower->left_out();
++  if (!follower->problem().empty()) armed.problem = follower->problem();
+ }
+ 
+ void StateReader::BreakProgramRequested(
+@@ -527,265 +268,20 @@ void StateReader::BreakProgramRequested(
+     return;
+   }
+   ++pauses_;
+-  if (reading_ == Reading::kNothing) return;
+   HandleScope scope(isolate());
+   DebuggableStackFrameIterator frames(isolate());
+   if (frames.done()) return;
+-  CommonFrame* frame = frames.frame();
+   for (v8::debug::BreakpointId id : hit) {
+     auto found = site_of_.find(id);
+     if (found == site_of_.end()) continue;
+     const size_t site = found->second;
+-    if (sites_[site].follow) {
+-      const uint64_t most = sites_[site].most_steps;
+-      if (most == 0 || armed_[site].pauses < most) Follow(site, frame);
+-      if (++armed_[site].pauses >= most && most != 0 && !sites_[site].wasm) {
+-        // The rest runs without a pause.
+-        v8::debug::RemoveBreakpoint(isolate_, id);
+-      }
+-      continue;
+-    }
+-    State state;
+-    state.site = site;
+-    state.step = armed_[site].pauses++;
+-#if V8_ENABLE_WEBASSEMBLY
+-    if (frame->is_wasm()) {
+-      state.values = ReadWasm(site, frame);
+-    }
+-#endif  // V8_ENABLE_WEBASSEMBLY
+-    if (frame->is_interpreted()) {
+-      state.values = reading_ == Reading::kScopes
+-                         ? ReadScopes(sites_[site], frame)
+-                         : ReadRegisters(site, frame);
+-    }
+-    if (sink_) {
+-      sink_(state);
+-    } else {
+-      states_.push_back(std::move(state));
+-    }
+-  }
+-}
+-
+-std::string StateReader::Line(size_t at) const {
+-  std::string text;
+-  for (const std::string& value : states_[at].values) {
+-    if (!text.empty()) text += ",";
+-    text += value;
+-  }
+-  return "[" + text + "]";
+-}
+-
+-namespace {
+-const char kMissing[] = "\"<no such name here>\"";
+-}  // namespace
+-
+-// The way the inspector reads: an object for each scope around the pause.
+-std::vector<std::string> StateReader::ReadScopes(const Site& site,
+-                                                 CommonFrame* frame) {
+-  std::vector<std::string> values(site.names.size(), kMissing);
+-  FrameInspector inspector(frame, 0, isolate());
+-  for (ScopeIterator scopes(isolate(), &inspector); !scopes.Done();
+-       scopes.Next()) {
+-    if (scopes.Type() == ScopeIterator::ScopeTypeScript) break;
+-    DirectHandle<JSObject> variables =
+-        scopes.ScopeObject(ScopeIterator::Mode::ALL);
+-    for (size_t n = 0; n < site.names.size(); ++n) {
+-      if (values[n] != kMissing) continue;
+-      DirectHandle<Name> name =
+-          isolate()->factory()->InternalizeUtf8String(site.names[n].c_str());
+-      LookupIterator it(isolate(), variables, name,
+-                        LookupIterator::OWN_SKIP_INTERCEPTOR);
+-      if (it.state() != LookupIterator::DATA) continue;
+-      values[n] = ValueText(isolate(), it.GetDataValue());
+-    }
+-  }
+-  return values;
+-}
+-
+-// Finds the variables once, at the first pause.
+-void StateReader::FindPlaces(size_t site, InterpretedFrame* frame) {
+-  const std::vector<std::string>& names = sites_[site].names;
+-  std::vector<Place>& places = armed_[site].places;
+-  places.assign(names.size(), Place());
+-  FrameInspector inspector(frame, 0, isolate());
+-  DirectHandle<DebugScriptScopeInfo> info =
+-      EnsureDebugScriptScopeInfo(isolate(), inspector.GetScript());
+-  if (info.is_null()) return;
+-  std::optional<DebugScriptScope> closure =
+-      FindClosureScope(info, inspector.GetFunction()->shared());
+-  if (!closure.has_value()) return;
+-  const int closure_index = closure->scope_index();
+-  std::optional<DebugScriptScope> scope =
+-      FindInnermostScope(*closure, inspector.GetSourcePosition());
+-  bool in_frame = true;
+-  int contexts = 0;
+-  while (scope.has_value() && !scope->is_script_scope()) {
+-    for (int k = 0; k < scope->variable_count(); ++k) {
+-      const DebugVariableInfo variable = scope->variable(k);
+-      const bool captured = variable.location == VariableLocation::CONTEXT;
+-      const bool on_stack = variable.location == VariableLocation::LOCAL ||
+-                            variable.location == VariableLocation::PARAMETER;
+-      if (variable.is_synthetic || !(captured || (on_stack && in_frame))) {
+-        continue;
+-      }
+-      const std::string name = variable.name->ToCString().get();
+-      for (size_t n = 0; n < names.size(); ++n) {
+-        if (names[n] != name ||
+-            places[n].location != VariableLocation::UNALLOCATED) {
+-          continue;
+-        }
+-        places[n] = {variable.location, variable.index, contexts};
+-      }
++    const uint64_t most = sites_[site].most_steps;
++    if (most == 0 || armed_[site].pauses < most) Read(site, frames.frame());
++    if (++armed_[site].pauses >= most && most != 0 && !sites_[site].wasm) {
++      // The rest runs without a pause.
++      v8::debug::RemoveBreakpoint(isolate_, id);
+     }
+-    if (scope->needs_context()) ++contexts;
+-    if (scope->scope_index() == closure_index) in_frame = false;
+-    scope = scope->parent();
+   }
+ }
+ 
+-std::vector<std::string> StateReader::ReadRegisters(size_t site,
+-                                                    CommonFrame* common) {
+-  InterpretedFrame* frame = InterpretedFrame::cast(common);
+-  if (armed_[site].places.empty()) FindPlaces(site, frame);
+-  std::vector<std::string> values;
+-  for (const Place& place : armed_[site].places) {
+-    DirectHandle<Object> value;
+-    switch (place.location) {
+-      case VariableLocation::LOCAL:
+-        value = DirectHandle<Object>(
+-            frame->ReadInterpreterRegister(place.index), isolate());
+-        break;
+-      case VariableLocation::PARAMETER:
+-        value = DirectHandle<Object>(frame->GetParameter(place.index),
+-                                     isolate());
+-        break;
+-      case VariableLocation::CONTEXT: {
+-        Tagged<Context> context = Cast<Context>(frame->context());
+-        for (int out = 0; out < place.contexts; ++out) {
+-          context = context->previous();
+-        }
+-        value = Context::Get(DirectHandle<Context>(context, isolate()),
+-                             place.index, isolate());
+-        break;
+-      }
+-      default:
+-        values.push_back(kMissing);
+-        continue;
+-    }
+-    values.push_back(ValueText(isolate(), value));
+-  }
+-  return values;
+-}
+-
+-#if V8_ENABLE_WEBASSEMBLY
+-std::vector<std::string> StateReader::ReadWasm(size_t site_index,
+-                                               CommonFrame* common) {
+-  const Site& site = sites_[site_index];
+-  WasmFrame* frame = WasmFrame::cast(common);
+-  wasm::DebugInfo* info = frame->native_module()->GetDebugInfo();
+-  const int count = info->GetNumLocals(frame->pc(), isolate());
+-  Tagged<WasmTrustedInstanceData> data = frame->trusted_instance_data();
+-  const int memories =
+-      static_cast<int>(frame->native_module()->module()->memories.size());
+-  const char kNone[] = "\"<not there>\"";
+-  auto local = [&](int64_t index, int64_t* value) {
+-    if (index < 0 || index >= count) return false;
+-    const wasm::WasmValue read =
+-        info->GetLocalValue(static_cast<int>(index), frame->pc(), frame->fp(),
+-                            frame->callee_fp(), isolate());
+-    if (read.type() == wasm::kWasmI32) {
+-      // An address in a 32-bit memory has no sign.
+-      *value = read.to<uint32_t>();
+-    } else if (read.type() == wasm::kWasmI64) {
+-      *value = read.to<int64_t>();
+-    } else {
+-      return false;
+-    }
+-    return true;
+-  };
+-  auto bytes = [&](int memory, int64_t address, int64_t length, void* out) {
+-    if (memory < 0 || memory >= memories || address < 0 || length < 0) {
+-      return false;
+-    }
+-    const uint64_t size = data->memory_size(memory);
+-    if (static_cast<uint64_t>(address) > size ||
+-        static_cast<uint64_t>(length) > size - address) {
+-      return false;
+-    }
+-    std::memcpy(out, data->memory_base(memory) + address, length);
+-    return true;
+-  };
+-  auto source = [&](const Site::Source& from, int64_t* value) {
+-    if (from.kind == Site::Source::Kind::kConstant) {
+-      *value = from.value;
+-      return true;
+-    }
+-    if (!local(from.value, value)) return false;
+-    for (int64_t offset : from.offsets) {
+-      uint32_t next = 0;
+-      if (!bytes(from.memory, *value + offset, sizeof(next), &next)) return false;
+-      *value = next;
+-    }
+-    return true;
+-  };
+-
+-  std::vector<std::string> values;
+-  int64_t base = 0, length = 0, pc = 0;
+-  const bool placed = source(site.program_base, &base) &&
+-                      source(site.program_length, &length) &&
+-                      local(site.pc_local, &pc);
+-  if (placed) {
+-    pc += site.pc_adjustment;
+-    if (site.pc_subtracts_base) pc -= base;
+-  }
+-  values.push_back(placed ? std::to_string(pc) : kNone);
+-  uint8_t code[4] = {};
+-  if (placed && pc >= 0 && pc + site.opcode_width <= length &&
+-      bytes(site.program_memory, base + pc, site.opcode_width, code)) {
+-    uint32_t opcode = 0;
+-    for (int k = 0; k < site.opcode_width; ++k) {
+-      const int from =
+-          site.opcode_big_endian ? k : site.opcode_width - 1 - k;
+-      opcode = (opcode << 8) | code[from];
+-    }
+-    values.push_back(std::to_string(opcode));
+-  } else {
+-    values.push_back(kNone);
+-  }
+-  for (int index : site.locals) {
+-    if (index >= count) {
+-      values.push_back(kNone);
+-      continue;
+-    }
+-    const wasm::WasmValue read = info->GetLocalValue(
+-        index, frame->pc(), frame->fp(), frame->callee_fp(), isolate());
+-    if (read.type() == wasm::kWasmI32) {
+-      values.push_back(std::to_string(read.to<int32_t>()));
+-    } else if (read.type() == wasm::kWasmI64) {
+-      values.push_back("\"" + std::to_string(read.to<int64_t>()) + "\"");
+-    } else {
+-      values.push_back(JsonText(read.to_string()));
+-    }
+-  }
+-  for (const Site::Range& range : site.ranges) {
+-    int64_t from = 0;
+-    std::vector<uint8_t> read(static_cast<size_t>(range.length));
+-    if (!source(range.base, &from) ||
+-        !bytes(range.memory, from + range.adjustment, range.length,
+-               read.data())) {
+-      values.push_back(kNone);
+-      continue;
+-    }
+-    std::string text;
+-    for (size_t at = 0; at < read.size(); at += range.width) {
+-      int32_t item = read[at];
+-      if (range.width == 4) std::memcpy(&item, &read[at], sizeof(item));
+-      text += (at == 0 ? "" : ",") + std::to_string(item);
+-    }
+-    values.push_back("[" + text + "]");
+-  }
+-  return values;
+-}
+-#endif  // V8_ENABLE_WEBASSEMBLY
+-
+ }  // namespace v8::internal::reb_replay
+diff --git a/src/reb-replay/state-reader.h b/src/reb-replay/state-reader.h
+index ba1d45d3..5c74c1ec 100644
+--- a/src/reb-replay/state-reader.h
++++ b/src/reb-replay/state-reader.h
+@@ -6,143 +6,77 @@
+ #ifndef V8_REB_REPLAY_STATE_READER_H_
+ #define V8_REB_REPLAY_STATE_READER_H_
+ 
+-// Reads the state of a guest VM at every dispatch of a replay.
++// Pauses a replay at the dispatches of a guest VM and has their state read.
+ //
+-// The reader is V8's own debug interface: a breakpoint at the dispatch, set
+-// when the script or module is compiled. A breakpoint sits in a copy of the
+-// bytecode, so neither the source nor the stream changes. A page could time the
+-// pauses in a live run; in a replay every clock answer comes from the recording.
+-// Values are read from the frame and the heap with V8's internal accessors and
+-// not with the V8 API: an API read of an object is a crossing, which the stream
+-// records, and it could run a getter of the page.
++// The pause is a breakpoint of V8 itself, set when the script or module is
++// compiled, in every copy of it. A breakpoint sits in a copy of the bytecode,
++// so neither the source nor the stream changes. A page could time the pauses in
++// a live run; in a replay every clock answer comes from the recording. V8 is
++// not told that a debugger is there, because an active one runs `await` and
++// promises another way (Debug::SetReadingDelegate).
++//
++// What stands at a pause is read by follower.h, with V8's internal accessors
++// and not with the V8 API: an API read of an object is a crossing, which the
++// stream records, and it could run a getter of the page.
+ 
+ #include <cstdint>
+ #include <functional>
+ #include <map>
+ #include <memory>
++#include <set>
+ #include <string>
+ #include <utility>
+ #include <vector>
+ 
+ #include "src/debug/debug-interface.h"
+ #include "src/execution/isolate.h"
+-#include "src/objects/scope-info.h"
+ #include "src/reb-replay/follower.h"
+ #include "src/reb-replay/json.h"
+ #include "src/reb-replay/state-file.h"
+ 
+ namespace v8::internal {
+ class CommonFrame;
+-class InterpretedFrame;
+ }  // namespace v8::internal
+ 
+ namespace v8::internal::reb_replay {
+ 
+ // A place to pause and what to read there.
+ struct Site {
+-  // JavaScript: the script, by the SHA-256 of its text in UTF-16LE units, or by
+-  // the text the place starts with (the tests know their guests).
++  // JavaScript: the script, by the SHA-256 of its text in UTF-16LE units.
+   std::string source_sha256;
+-  std::string marker;
+-  int64_t offset = -1;  // UTF-16 units into the script, or bytes into the module
++  // UTF-16 units into the script, or bytes into the module. The pause is there,
++  // or at the last place before it in the same function where V8 can pause: a
++  // later one can lie behind a branch that the choice at this place decides.
++  int64_t offset = -1;
++  // JavaScript: the variables to read, or none for everything the dispatcher
++  // can reach.
+   std::vector<std::string> names;
+-
+-  // Wasm: the module, by the SHA-256 of its bytes, or any when empty.
+   bool wasm = false;
+-  std::string module_sha256;
+-  struct Source {
+-    enum class Kind { kConstant, kLocal, kChain };
+-    Kind kind = Kind::kConstant;
+-    int64_t value = 0;  // the constant, or the index of the local
+-    int memory = 0;     // kChain: the memory, and the offsets of the 32-bit
+-    std::vector<int64_t> offsets;  // addresses that are followed from the local
+-  };
+-  // The bookmark: a local, moved by |pc_adjustment|, less the address of the
+-  // program when it is an address and not an offset.
+-  int pc_local = -1;
+-  int64_t pc_adjustment = 0;
+-  bool pc_subtracts_base = false;
+-  int program_memory = 0;
+-  Source program_base;
+-  Source program_length;
+-  int opcode_width = 1;
+-  bool opcode_big_endian = false;
+-  std::vector<int> locals;
+-  struct Range {
+-    int memory = 0;
+-    Source base;
+-    int64_t adjustment = 0;
+-    int64_t length = 0;
+-    int width = 1;  // 1 bytes, 4 signed 32-bit words
+-  };
+-  std::vector<Range> ranges;
+-
+-  // Everything the dispatcher can reach, in place of what is named above. The
+-  // offset is where the recording says the choice was made: the pause is at it,
+-  // or at the last place before it in the same function where V8 can pause.
+-  bool follow = false;
+-  int64_t function_offset = -1;  // JavaScript: where that function starts
+-  uint64_t most_steps =
+-      0;  // the replay goes on without pauses after so many; 0: no end
++  std::string module_sha256;  // or any module when empty
++  // JavaScript: where the function starts, or the innermost around the offset.
++  int64_t function_offset = -1;
++  // The replay goes on without pauses after so many. 0 is no end.
++  uint64_t most_steps = 0;
+ };
+ 
+ // Reads a `reb-replay-values-v1` recipe.
+ bool ReadRecipe(const Json& file, std::vector<Site>* sites, std::string* error);
+ 
+-enum class Reading {
+-  kNothing,    // the pause alone, for its cost
+-  kScopes,     // through the debugger's scope objects, by name
+-  kRegisters,  // from the registers and context slots the names stand for
+-};
+-
+-// Where a variable is while a frame stands at the dispatch.
+-struct Place {
+-  VariableLocation location = VariableLocation::UNALLOCATED;
+-  int index = 0;
+-  int contexts = 0;  // how many contexts out, for a captured variable
+-};
+-
+-// How much of a value is written out. What is left out is marked in its place.
+-struct TextLimits {
+-  int depth = 6;
+-  size_t items = 100000;  // of one pause
+-};
+-
+-// A value as text: JSON for what JSON has. It reads own data properties alone
+-// and runs no code of the page. What it does not follow is a string in angle
+-// brackets, such as <function run>, which no JSON text of a value is.
+-std::string ValueText(Isolate* isolate, DirectHandle<Object> value,
+-                      const TextLimits& limits = {});
+-
+-struct State {
+-  size_t site = 0;
+-  uint64_t step = 0;  // of this site
+-  // The values in the order of the site's names; for Wasm the bookmark, the
+-  // opcode, the locals and the ranges.
+-  std::vector<std::string> values;
+-};
+-
+ class StateReader final : public v8::debug::DebugDelegate {
+  public:
+-  StateReader(v8::Isolate* isolate, std::vector<Site> sites,
+-              Reading reading = Reading::kRegisters);
++  // |file| takes the states. Without one the pause is all there is, for its
++  // cost.
++  StateReader(v8::Isolate* isolate, std::vector<Site> sites, StateFile* file);
+   ~StateReader() override;
+ 
+   // Asked at each pause, before the state is read; false ends the replay.
+   void set_goes_on(std::function<bool()> goes_on) {
+     goes_on_ = std::move(goes_on);
+   }
+-  // Where the sites that are followed are written, and the word of the stream
+-  // that stands at a pause.
+-  void set_file(StateFile* file,
+-                std::function<std::pair<uint64_t, uint32_t>()> position) {
+-    file_ = file;
++  // The word of the replay's stream that stands at a pause, and its bits.
++  void set_position(std::function<std::pair<uint64_t, uint32_t>()> position) {
+     position_ = std::move(position);
+   }
+-  // Given each state in place of keeping it.
+-  void set_sink(std::function<void(const State&)> sink) {
+-    sink_ = std::move(sink);
+-  }
+ 
+   void ScriptCompiled(v8::Local<v8::debug::Script> script,
+                       bool has_compile_error) override;
+@@ -152,49 +86,37 @@ class StateReader final : public v8::debug::DebugDelegate {
+ 
+   size_t pauses() const { return pauses_; }
+   bool stopped() const { return stopped_; }
+-  const std::vector<State>& states() const { return states_; }
+-  // The state |at| as one line: a JSON array of its values.
+-  std::string Line(size_t at) const;
+ 
+   struct Armed {
+     bool armed = false;
+-    int64_t offset = -1;  // where V8 pauses: the site's own, or the next place
++    uint64_t copies = 0;  // of the script or module that were found
++    int64_t offset = -1;  // where V8 pauses
+     uint64_t pauses = 0;
+-    std::vector<Place> places;
+-    std::string problem;
+     uint64_t followed = 0;  // of |pauses|, those in the file of states
+     uint64_t left_out = 0;
++    std::string problem;
+   };
+   const std::vector<Armed>& armed() const { return armed_; }
+   const std::vector<Site>& sites() const { return sites_; }
+ 
+  private:
+-  std::vector<std::string> ReadScopes(const Site& site, CommonFrame* frame);
+-  void FindPlaces(size_t site, InterpretedFrame* frame);
+-  // The last place in the site's function, up to the offset |to|, where V8 can
+-  // pause.
+-  bool PlaceToFollow(v8::Local<v8::debug::Script> script, const Site& site,
+-                     int to, v8::debug::Location* place) const;
+-  void Follow(size_t site, CommonFrame* frame);
+-  std::vector<std::string> ReadRegisters(size_t site, CommonFrame* common);
+-#if V8_ENABLE_WEBASSEMBLY
+-  std::vector<std::string> ReadWasm(size_t site, CommonFrame* common);
+-#endif  // V8_ENABLE_WEBASSEMBLY
++  // Where to pause for a site of JavaScript whose choice is at |offset|, or -1.
++  int PlaceOf(v8::Local<v8::debug::Script> script, const Site& site,
++              int offset) const;
++  void Read(size_t site, CommonFrame* frame);
+   Isolate* isolate() const { return reinterpret_cast<Isolate*>(isolate_); }
+ 
+   v8::Isolate* const isolate_;
+   const std::vector<Site> sites_;
+-  const Reading reading_;
++  StateFile* const file_;
+   std::function<bool()> goes_on_;
+-  std::function<void(const State&)> sink_;
+   std::vector<Armed> armed_;
+-  StateFile* file_ = nullptr;
+   std::function<std::pair<uint64_t, uint32_t>()> position_;
+   std::map<size_t, std::unique_ptr<StateFollower>> followers_;
+   std::map<v8::debug::BreakpointId, size_t> site_of_;
++  std::set<int> scripts_;  // those that were looked at
+   bool stopped_ = false;
+   size_t pauses_ = 0;
+-  std::vector<State> states_;
+ };
+ 
+ }  // namespace v8::internal::reb_replay
+diff --git a/src/wasm/wasm-debug.cc b/src/wasm/wasm-debug.cc
+index 7db05dd6..1d55163a 100644
+--- a/src/wasm/wasm-debug.cc
++++ b/src/wasm/wasm-debug.cc
+@@ -1432,7 +1432,7 @@ bool CheckBreakPoint(Isolate* isolate, DirectHandle<BreakPoint> break_point,
+   // disabled the debugger (e.g. an embedder that dispatches `Debugger.disable`
+   // synchronously from within the condition). Don't evaluate any further
+   // conditions in that case, debug-evaluate requires an active debugger.
+-  if (!isolate->debug()->is_active()) return false;
++  if (!isolate->debug()->tells_of_breakpoints()) return false;
+ 
+   if (break_point->condition()->length() == 0) return true;
+ 
+diff --git a/test/cctest/test-reb-replay-values.cc b/test/cctest/test-reb-replay-values.cc
+index b7288b72..3d85519d 100644
+--- a/test/cctest/test-reb-replay-values.cc
++++ b/test/cctest/test-reb-replay-values.cc
+@@ -12,12 +12,13 @@
+ // The second run must write the recording again, word for word, or what was
+ // read is not the state of the first.
+ //
+-// Two readers do that. One reads the variables a recipe names, and the other
+-// follows everything the dispatcher reaches (src/reb-replay/follower.h). Both
+-// start in src/reb-replay/state-reader.h, which the program reb-replay
+-// uses too. What happens when an input of the recording was altered is checked
+-// with that program (tools/check-native-replays.py): such a replay ends its
+-// process.
++// A recipe names the variables, or leaves it to the reader to follow everything
++// the dispatcher reaches. src/reb-replay/state-reader.h pauses there and
++// src/reb-replay/follower.h reads, here and in the program reb-replay. Each
++// page logs its own state. These tests count the dispatches and compare the
++// streams. tools/check-native-replays.py plays the recordings again with the
++// program and compares every value with the log. It also alters them: such a
++// replay ends its process.
+ 
+ #include "test/cctest/cctest.h"
+ 
+@@ -42,13 +43,12 @@
+ 
+ #include <random>
+ 
++#include "src/base/platform/time.h"
+ #include "src/objects/backing-store.h"
+ #include "src/reb-replay/memory-watch.h"
+ 
+ namespace {
+ 
+-using replay::Place;
+-using replay::Reading;
+ using replay::Site;
+ 
+ // --- The guests ------------------------------------------------------------------------
+@@ -58,7 +58,8 @@ struct Guest {
+   const char* name;
+   const char* source;
+   const char* truth;  // gives the page's own log, one state a line
+-  Site site;
++  std::vector<Site> sites;
++  std::vector<std::string> later = {};  // scripts that run after |source|
+ };
+ 
+ // A stack machine. Its state is in registers of the interpreter's frame. The
+@@ -148,18 +149,41 @@ std::vector<std::string> Lines(const std::string& text) {
+   return lines;
+ }
+ 
+-Guest StackGuest() {
++// The place where |marker| starts in a script, which stands behind |function|.
++Site SiteAt(const std::string& source, const std::string& marker,
++            const std::vector<std::string>& names,
++            const std::string& function = "") {
++  // The guests have no other letters than those of ASCII.
++  const std::vector<uint16_t> units(source.begin(), source.end());
+   Site site;
+-  site.marker = "switch (op)";
+-  site.names = {"pc", "op", "sp", "count", "limit", "stack"};
+-  return {"stack machine", kStackGuest, kPageLog, site};
++  site.source_sha256 =
++      replay::Sha256(units.data(), units.size() * sizeof(uint16_t));
++  if (!function.empty()) {
++    const size_t start = source.find(function);
++    CHECK_NE(std::string::npos, start);
++    site.function_offset = static_cast<int64_t>(start + function.size());
++  }
++  const size_t offset = source.find(marker);
++  CHECK_NE(std::string::npos, offset);
++  site.offset = static_cast<int64_t>(offset);
++  site.names = names;
++  return site;
++}
++
++Guest StackGuest(const std::string& source) {
++  return {"stack machine",
++          kStackGuest,
++          kPageLog,
++          {SiteAt(source, "switch (op)",
++                  {"pc", "op", "sp", "count", "limit", "stack"})}};
+ }
+ 
+ Guest TableGuest() {
+-  Site site;
+-  site.marker = "handler(code);";
+-  site.names = {"pc", "acc", "steps", "regs", "frame"};
+-  return {"handler table", kTableGuest, kPageLog, site};
++  return {"handler table",
++          kTableGuest,
++          kPageLog,
++          {SiteAt(kTableGuest, "handler(code);",
++                  {"pc", "acc", "steps", "regs", "frame"})}};
+ }
+ 
+ // --- A run and its replay -----------------------------------------------------------------
+@@ -176,14 +200,40 @@ struct Recording {
+   std::vector<std::string> truth;
+ };
+ 
++std::string RunAll(const Guest& guest, const std::string& source,
++                   RebHost* host) {
++  std::string results = host->Run(source);
++  for (const std::string& script : guest.later) {
++    results += " " + host->Run(script);
++  }
++  return results;
++}
++
++// Leaves a light recording of another run for the reader job: the inputs alone,
++// of a V8 with all its compilers on.
++void KeepLight(const Guest& guest, const std::string& source) {
++  RebRing ring(1 << 16);
++  i::FlagScope<bool> inputs(&i::v8_flags.reb_recording_inputs, true);
++  RebHost host(false, nullptr, 1 << 16);
++  CurrentHost current(&host);
++  CHECK(v8::SetNativeRecordingSink(host.isolate(), &ring));
++  host.Open({{"hostNoise", HostNoise}});
++  RunAll(guest, source, &host);
++  CHECK(v8::SetNativeRecordingSink(host.isolate(), nullptr));
++  const std::vector<std::string> truth = Lines(host.Run(guest.truth));
++  WriteRecording(std::string("Light_Replay values ") + guest.name,
++                 ring.Finished(), {}, host.DescribeGlobal(), truth);
++}
++
+ // The live run. The clock and the random seed are the machine's own.
+ Recording Record(const Guest& guest, const std::string& source,
+                  bool keep = true) {
++  if (keep) KeepLight(guest, source);
+   RebHost host(true, nullptr, 1 << 16);
+   CurrentHost current(&host);
+   host.Open({{"hostNoise", HostNoise}});
+   Recording recording;
+-  recording.result = host.Run(source);
++  recording.result = RunAll(guest, source, &host);
+   recording.words = host.Words();
+   // After the words were taken, so the recording does not hold this.
+   recording.truth = Lines(host.Run(guest.truth));
+@@ -194,23 +244,34 @@ Recording Record(const Guest& guest, const std::string& source,
+   return recording;
+ }
+ 
++enum class Watch {
++  kNothing,  // no debugger at all
++  kPauses,   // the pause alone, for its cost
++  kReads,
++};
++
+ struct ReplayedRun {
+   size_t words = 0;
+   std::string result;
+-  std::vector<std::string> states;
+-  std::vector<Place> places;
++  std::vector<replay::StateReader::Armed> sites;
+   size_t pauses = 0;
+   double seconds = 0;
+ };
+ 
+ // Runs the page again from the words of a recording and nothing else, to the
+-// last word: a replay that left the recording ends the test. |observed| false
+-// leaves the debugger out.
++// last word: a replay that left the recording ends the test.
+ ReplayedRun Replay(const Guest& guest, const std::vector<uint64_t>& words,
+-                   Reading reading, bool observed = true) {
++                   Watch watch) {
+   RecordingFlags flags(true);
+   Watchdog watchdog;
+   ReplayedRun replayed;
++  std::string folder = "/tmp/reb-replay-states-XXXXXX";
++  replay::StateFile file;
++  if (watch == Watch::kReads) {
++    CHECK_NOT_NULL(mkdtemp(folder.data()));
++    std::string error;
++    CHECK(file.Open(folder + "/states.bin", &error));
++  }
+   replay::Session session(Ended(words), EndedEarly);
+   session.set_global_setup(
+       [](v8::Isolate* isolate, v8::Local<v8::ObjectTemplate> global) {
+@@ -218,64 +279,56 @@ ReplayedRun Replay(const Guest& guest, const std::vector<uint64_t>& words,
+       });
+   session.set_script_ended([&](bool threw, const std::string& text) {
+     CHECK(!threw);
+-    CHECK(replayed.result.empty());
+-    replayed.result = text;
++    if (!replayed.result.empty()) replayed.result += " ";
++    replayed.result += text;
+   });
+-  if (observed) {
+-    session.set_values(
+-        {guest.site},
+-        [&](const replay::State& state, v8::NativeRecordingPosition) {
+-          CHECK_EQ(replayed.states.size(), state.step);
+-          std::string line;
+-          for (const std::string& value : state.values) {
+-            line += (line.empty() ? "[" : ",") + value;
+-          }
+-          replayed.states.push_back(line + "]");
+-        },
+-        reading);
++  if (watch != Watch::kNothing) {
++    session.set_values(guest.sites, watch == Watch::kReads ? &file : nullptr);
+   }
+-  const auto begin = std::chrono::steady_clock::now();
++  const auto begin = v8::base::ThreadTicks::Now();
+   const replay::Outcome outcome = session.Run(CcTest::array_buffer_allocator());
+-  replayed.seconds = std::chrono::duration<double>(
+-                         std::chrono::steady_clock::now() - begin)
+-                         .count();
++  replayed.seconds = (v8::base::ThreadTicks::Now() - begin).InSecondsF();
+   CHECK(outcome.verdict == replay::Verdict::kMatched);
+   CHECK_EQ(session.compared(), session.expected().words.size());
+   replayed.words = session.compared();
+-  if (observed) {
+-    CHECK_EQ(1, session.armed().size());
+-    replayed.places = session.armed()[0].places;
++  if (watch != Watch::kNothing) {
++    replayed.sites = session.armed();
+     replayed.pauses = session.pauses();
+   }
+-  return replayed;
+-}
+-
+-void CheckSameStates(const std::string& name,
+-                     const std::vector<std::string>& truth,
+-                     const std::vector<std::string>& read) {
+-  for (size_t step = 0; step < std::max(truth.size(), read.size()); ++step) {
+-    const std::string was = step < truth.size() ? truth[step] : "(no step)";
+-    const std::string seen = step < read.size() ? read[step] : "(no pause)";
+-    if (was == seen) continue;
+-    std::fprintf(stderr, "%s, step %zu\n  the run had %s\n  the replay read %s\n",
+-                 name.c_str(), step, was.c_str(), seen.c_str());
+-    std::fflush(stderr);
+-    CHECK(false);
++  if (watch == Watch::kReads) {
++    CHECK_EQ(file.steps(), session.states_agreed());
++    CHECK(file.End(0));
++    CHECK_EQ(0, std::remove((folder + "/states.bin").c_str()));
++    CHECK_EQ(0, rmdir(folder.c_str()));
+   }
++  return replayed;
+ }
+ 
+-void CheckReadsEveryStep(const Guest& guest, Reading reading,
+-                         const Recording& recording) {
+-  const ReplayedRun replayed = Replay(guest, recording.words, reading);
+-  const std::string name = std::string(guest.name) +
+-                           (reading == Reading::kScopes ? ", by scopes"
+-                                                        : ", by registers");
++// The replay with a reader and the one without write the same words, and the
++// reader stops as often as the page logged its state.
++std::vector<replay::StateReader::Armed> CheckReadsEveryStep(
++    const Guest& guest, const Recording& recording) {
++  const ReplayedRun plain = Replay(guest, recording.words, Watch::kNothing);
++  const ReplayedRun replayed = Replay(guest, recording.words, Watch::kReads);
++  CHECK_EQ(recording.result, plain.result);
+   CHECK_EQ(recording.result, replayed.result);
+-  CheckSameStates(name, recording.truth, replayed.states);
+-  std::printf("reb replay values, %s: %zu dispatches read, %zu words the same, "
+-              "result %s, last state %s\n",
+-              name.c_str(), replayed.states.size(), replayed.words,
+-              replayed.result.c_str(), replayed.states.back().c_str());
++  CHECK_EQ(plain.words, replayed.words);
++  CHECK_EQ(guest.sites.size(), replayed.sites.size());
++  size_t read = 0;
++  for (const auto& site : replayed.sites) {
++    if (!site.armed || !site.problem.empty()) {
++      FATAL("%s: a site was not read: %s", guest.name, site.problem.c_str());
++    }
++    CHECK_EQ(site.pauses, site.followed);
++    CHECK_EQ(0, site.left_out);
++    read += site.followed;
++  }
++  CHECK_EQ(recording.truth.size(), read);
++  std::printf(
++      "reb replay values, %s: %zu dispatches read, %zu words the same, "
++      "result %s\n",
++      guest.name, read, replayed.words, replayed.result.c_str());
++  return replayed.sites;
+ }
+ 
+ // The page's log is at least this long, or the test shows little.
+@@ -289,19 +342,14 @@ std::string LoggingStackSource() {
+ 
+ // The state of a stack machine in the interpreter's registers.
+ UNINITIALIZED_TEST(RebReplayReadsAStackMachineAtEveryDispatch) {
+-  const Guest guest = StackGuest();
+   const std::string source = LoggingStackSource();
++  const Guest guest = StackGuest(source);
+   const Recording recording = Record(guest, source);
+   CHECK_LE(kFewestSteps, recording.truth.size());
+   CHECK_EQ('g', recording.result[0]);
+   // Two runs of the page differ: the inputs are not a constant.
+   CHECK_NE(recording.result, Record(guest, source, false).result);
+-  CheckReadsEveryStep(guest, Reading::kScopes, recording);
+-  CheckReadsEveryStep(guest, Reading::kRegisters, recording);
+-  const ReplayedRun replayed =
+-      Replay(guest, recording.words, Reading::kRegisters);
+-  CHECK(replayed.places[4].location == i::VariableLocation::PARAMETER);
+-  CHECK(replayed.places[0].location == i::VariableLocation::LOCAL);
++  CheckReadsEveryStep(guest, recording);
+ }
+ 
+ // The state of a handler table machine in captured variables, a typed array and
+@@ -310,13 +358,389 @@ UNINITIALIZED_TEST(RebReplayReadsAHandlerTableMachineAtEveryDispatch) {
+   const Guest guest = TableGuest();
+   const Recording recording = Record(guest, guest.source);
+   CHECK_LE(size_t{30}, recording.truth.size());
+-  CheckReadsEveryStep(guest, Reading::kScopes, recording);
+-  CheckReadsEveryStep(guest, Reading::kRegisters, recording);
+-  const ReplayedRun replayed =
+-      Replay(guest, recording.words, Reading::kRegisters);
+-  for (const Place& place : replayed.places) {
+-    CHECK(place.location == i::VariableLocation::CONTEXT);
++  CheckReadsEveryStep(guest, recording);
++}
++
++namespace {
++
++// What the pages below log with. A value is written as the page knows that the
++// reader should write it (docs/product/replay-tool-v1.md, "Values").
++const char kNotes[] = R"JS(
++var log = [];
++class As { constructor(json) { this.json = json; } }
++function shown(value) {
++  if (value instanceof As) return value.json;
++  if (value === undefined) return {is: 'undefined'};
++  if (typeof value == 'bigint') return {is: 'bigint', value: String(value)};
++  if (typeof value == 'number' &&
++      (!Number.isFinite(value) || Object.is(value, -0))) {
++    return {is: 'number', value: Object.is(value, -0) ? '-0' : String(value)};
++  }
++  if (Array.isArray(value)) return Array.from(value, shown);
++  return value;
++}
++function note(site, ...values) {
++  log.push(JSON.stringify({site, values: values.map(shown)}));
++}
++)JS";
++
++// One text that is compiled more than once, by `eval` at several places and as
++// a script of its own.
++const char kCopiesGuest[] = R"JS(
++const TEXT = `
++function machine(code, value) {
++  let at = 0;
++  while (at < code.length) {
++    const op = code[at++];
++    note(0, at, op, value);
++    switch (op) {
++      case 1: value += 2; break;
++      case 2: value *= 3; break;
++      default: value -= hostNoise() % 3;
++    }
+   }
++  return value;
++}
++machine([1, 2, 1, 0, 2, 1, 0, 0, 1, 2, 0], start);
++`;
++var start = 0;
++function here() { return eval(TEXT); }
++function there() { return eval(TEXT); }
++[here(), start = 5, there(), start = 9, here(), (0, eval)(TEXT)].join();
++)JS";
++
++std::string TextOfCopies() {
++  const std::string source = kCopiesGuest;
++  const size_t from = source.find('`') + 1;
++  return source.substr(from, source.find('`', from) - from);
++}
++
++// The forms a machine can take beside a `switch` in a function with a name, and
++// the places where its state can stand.
++const char kFormsGuest[] = R"JS(
++// 0. A ladder of comparisons. All passes choose here, and the first arm is one.
++function ladder(code, input) {
++  let ip = 0, a = 1, b = 0, text = '';
++  for (;;) {
++    const k = code[ip++];
++    note(0, ip, k, a, b, text);
++    if (k === 0) { a = (a * 7 + input) % 1009; }
++    else if (k === 1) { b += a; }
++    else if (k === 2) { text += String.fromCharCode(65 + b % 26); }
++    else if (k === 3) { if (text.length < 6) ip = 0; }
++    else { return text; }
++  }
++}
++// 1. It waits, for what is a promise and for what is none.
++async function waits(program) {
++  let ip = 0, value = 1;
++  while (true) {
++    const op = program[ip++];
++    note(1, ip, op, value);
++    switch (op) {
++      case 0: value += await hostNoise() % 5; break;
++      case 1: value += await Promise.resolve(2); break;
++      case 2: value += (await {plain: 3}).plain; break;
++      case 3: if (value < 60) ip = 0; break;
++      default: return value;
++    }
++  }
++}
++// 2. Its state is what `this` is around an arrow function.
++class Machine {
++  #secret = 3;
++  constructor(codes) { this.codes = codes; this.ip = 0; this.stack = []; }
++  note(op) {
++    note(2, new As({is: 'object', class: 'Machine', properties: {
++           codes: this.codes, ip: this.ip, stack: this.stack.slice()},
++         others: [[{is: 'private', name: '#secret'}, this.#secret]]}), op);
++  }
++  run() {
++    const step = () => {
++      const op = this.codes[this.ip++];
++      this.note(op);
++      switch (op) {
++        case 0: this.stack.push(this.#secret); return true;
++        case 1: this.#secret += this.stack.pop() % 7; return true;
++        case 2: if (this.#secret < 25) this.ip = 0; return true;
++        default: return false;
++      }
++    };
++    while (step()) {}
++    return this.#secret;
++  }
++}
++// 3. Its state is at the top of the script, and on the window.
++let topAt = 0;
++var topSum = 0;
++const topStack = [];
++globalThis.topSet = 1;
++function top(codes) {
++  for (;;) {
++    const what = codes[topAt++];
++    note(3, topAt, topSum, topStack.slice(), topSet, what,
++         new As({is: 'absent'}));
++    switch (what) {
++      case 0: topStack.push(topSum + 1); break;
++      case 1: topSum += topStack.pop() * 2; topSet += 1; break;
++      case 2: if (topSum < 100) topAt = 0; break;
++      default: return topSum;
++    }
++  }
++}
++// 4. The object of a `with`, and a variable that an `eval` declares.
++function loose(codes) {
++  eval('var made = 5');
++  let sum = 0;
++  with ({inside: 1}) {
++    for (const code of codes) {
++      note(4, made, inside, code, sum);
++      switch (code) {
++        case 0: made += 3; break;
++        case 1: inside *= 2; break;
++        default: sum += made + inside;
++      }
++    }
++  }
++  return sum;
++}
++// 5. What is not there to read: a variable of the function around that nothing
++// here uses, and one whose line comes only after the dispatch. |own| is declared
++// in a `case`.
++function without(codes, unused) {
++  let lost = codes.length;
++  if (lost > 100) return lost;
++  return (function() {
++    let sum = 0;
++    for (let at = 0; at < codes.length; ++at) {
++      const code = codes[at];
++      switch (code & 1) {
++        case 0:
++          let own = code * 2;
++          note(5, at, code, sum, own, new As({is: 'not kept'}),
++               new As({is: 'not kept'}), new As({is: 'not set yet'}));
++          switch (code) { case 0: ++sum; break; default: sum += own; }
++      }
++      const later = sum + 1;
++      if (later < 0) return later;
++    }
++    return sum;
++  })();
++}
++var answer = 0;
++waits([0, 1, 2, 3, 4]).then(value => { answer = value; });
++// 6. The machine stands at the top of the script itself.
++let place = 0;
++var total = 0;
++while (place < 9) {
++  const now = [2, 0, 1][place % 3];
++  note(6, place, total, now);
++  switch (now + 0) {
++    case 0: total += 5; break;
++    case 1: total ^= 3; break;
++    default: total += 1;
++  }
++  ++place;
++}
++[ladder([0, 1, 2, 3, 4], hostNoise() % 10), new Machine([0, 1, 2, 3]).run(),
++ top([0, 0, 1, 1, 2, 3]), loose([0, 1, 2, 0, 1, 2]),
++ without([0, 1, 2, 3, 4, 6], 8), total].join();
++)JS";
++
++// Each kind of value a page can have, and how the reader should write it.
++const char kValuesGuest[] = R"JS(
++const number = value => ({is: 'number', value});
++const whole = value => ({is: 'bigint', value});
++const thing = (properties, more) => ({is: 'object', properties, ...more});
++function odd() {}
++const texts = (new class {
++  get letters() { return ['\ud800 lone', 'high \ud83d']; }
++}).letters;
++class List extends Array {
++  constructor(...a) { super(...a); this.extra = 'kept'; }
++}
++class Table extends Map { constructor(a) { super(a); this.size2 = 7; } }
++class Safe { #hidden = -0; #with = 'x'; static made = 2; }
++const loop = {name: 'loop'};
++loop.self = loop;
++loop.list = [loop];
++const one = {n: 1};
++const large = new Uint8Array(4096);
++const settled = Promise.resolve(4);
++function* counts() { yield 1; }
++function given() { return arguments; }
++const pattern = /re"\n/gi;
++pattern.lastIndex = 2;
++const detached = new ArrayBuffer(8);
++const frozen = Object.freeze([1, 'two']);
++const sparse = [1];
++sparse[5000] = 'far';
++sparse.length = 6000;
++const values = [
++  [undefined, {is: 'undefined'}], [null, null], [true, true], [false, false],
++  [NaN, number('NaN')], [Infinity, number('Infinity')],
++  [-Infinity, number('-Infinity')], [-0, number('-0')], [0, 0], [-7, -7],
++  [1e21, 1e21], [0.1, 0.1], [2 ** 53, 2 ** 53], [2 ** 53 + 2, 2 ** 53 + 2],
++  [5e-324, 5e-324], [-(2 ** 31), -(2 ** 31)],
++  [12n, whole('12')], [-12345678901234567890n, whole('-12345678901234567890')],
++  [2n ** 70n, whole('0x400000000000000000')],
++  [Symbol('sym'), {is: 'symbol', description: 'sym'}],
++  [Symbol(), {is: 'symbol', description: ''}],
++  ['', ''], ['plain', 'plain'], ['nul\u0000in', 'nul\u0000in'],
++  ['quote" \\ \n \u2028', 'quote" \\ \n \u2028'],
++  ['\ud83d\ude00 smile \u00e9', '\ud83d\ude00 smile \u00e9'],
++  [texts[0], {is: 'string', utf16: [0xd800, 32, 108, 111, 110, 101]}],
++  [texts[1], {is: 'string', utf16: [104, 105, 103, 104, 32, 0xd83d]}],
++  ['<function odd>', '<function odd>'],
++  ['{"is": "undefined"}', '{"is": "undefined"}'],
++  [odd, {is: 'function', name: 'odd'}],
++  [Object.assign(function more() {}, {extra: 1}),
++   {is: 'function', name: 'more', properties: {extra: 1}}],
++  [Safe, {is: 'function', name: 'Safe', properties: {made: 2}}],
++  [odd.bind(null), {is: 'BoundFunction', class: 'Function',
++                    target: {is: 'function', name: 'odd'}}],
++  [[], []], [[1, 'b', null, [2.5]], [1, 'b', null, [2.5]]],
++  [[1, , 3], {is: 'array', items: [1, {is: 'hole'}, 3]}],
++  [[undefined, 1], [{is: 'undefined'}, 1]],
++  [[undefined, 1.5, NaN, , -0], {is: 'array', items: [
++     {is: 'undefined'}, 1.5, number('NaN'), {is: 'hole'}, number('-0')]}],
++  [[1, , ], {is: 'array', items: [1], length: 2}],
++  [sparse, {is: 'array', items: [1], far: [[5000, 'far']], length: 6000}],
++  [Object.assign([1], {extra: 2}),
++   {is: 'array', items: [1], properties: {extra: 2}}],
++  [new List(1, 2), {is: 'array', class: 'List', items: [1, 2],
++                    properties: {extra: 'kept'}}],
++  [frozen, [1, 'two']],
++  [{}, thing({})], [{is: 'undefined'}, thing({is: 'undefined'})],
++  [{a: {b: {c: {d: {e: {f: {g: {h: 1}}}}}}}},
++   thing({a: thing({b: thing({c: thing({d: thing({e: thing({f: thing(
++       {g: thing({h: 1})})})})})})})})],
++  [{7: 'seven', x: undefined}, thing({7: 'seven', x: {is: 'undefined'}})],
++  [loop, thing({name: 'loop', self: {is: 'same', as: ['x']},
++                list: [{is: 'same', as: ['x']}]})],
++  [{a: one, b: {c: one}, d: [one]},
++   thing({a: thing({n: 1}), b: thing({c: {is: 'same', as: ['x', 'a']}}),
++          d: [{is: 'same', as: ['x', 'a']}]})],
++  [{get g() { throw new Error('the reader ran code'); }, v: 2},
++   thing({g: {is: 'getter'}, v: 2})],
++  [{[Symbol('hidden')]: 1, shown: 2},
++   thing({shown: 2}, {others: [[{is: 'symbol', description: 'hidden'}, 1]]})],
++  [{'nul\u0000key': 1, [texts[0]]: 2},
++   thing({'nul\u0000key': 1},
++         {others: [[{is: 'string', utf16: [0xd800, 32, 108, 111, 110, 101]},
++                    2]]})],
++  [new Safe(), thing({}, {class: 'Safe', others: [
++    [{is: 'private', name: '#hidden'}, number('-0')],
++    [{is: 'private', name: '#with'}, 'x']]})],
++  [Object.create(null), thing({})],
++  [new Map([['pc', 7], [3, 'three'], ['', one]]),
++   {is: 'Map', entries: [['pc', 7], ['', thing({n: 1})], [3, 'three']]}],
++  [new Map([[one, 1], [-1, one], [0.5, 'half']]),
++   {is: 'Map', entries: [[thing({n: 1}), 1, 0],
++                         [-1, {is: 'same', as: ['x', {entry: 0}, {in: 'key'}]}, 1],
++                         [0.5, 'half', 2]]}],
++  [new Table([['a', 1]]), {is: 'Map', class: 'Table', entries: [['a', 1]],
++                           properties: {size2: 7}}],
++  [new Set([1, 'two', NaN]), {is: 'Set', items: [1, 'two', number('NaN')]}],
++  [new WeakMap([[one, 5]]), {is: 'WeakMap', entries: [[thing({n: 1}), 5, 0]]}],
++  [new Date(5), {is: 'Date', value: 5}],
++  [new Date(NaN), {is: 'Date', value: number('NaN')}],
++  [pattern, {is: 'RegExp', source: 're"\\n', flags: 'gi',
++             properties: {lastIndex: 2}}],
++  [new TypeError('msg'), {is: 'Error', class: 'TypeError', properties: {
++     message: 'msg', stack: {is: 'getter'}}}],
++  [new String('boxed'), {is: 'String', value: 'boxed'}],
++  [new Number(-0), {is: 'Number', value: number('-0')}],
++  [new Boolean(false), {is: 'Boolean', value: false}],
++  [Object(9n), {is: 'BigInt', value: whole('9')}],
++  [Object(Symbol('b')), {is: 'Symbol',
++                         value: {is: 'symbol', description: 'b'}}],
++  [new ArrayBuffer(4), {is: 'ArrayBuffer', items: [0, 0, 0, 0]}],
++  [new DataView(new Uint8Array([1, 2, 3]).buffer, 1),
++   {is: 'DataView', items: [2, 3]}],
++  [new Uint8Array(0), {is: 'Uint8Array', items: []}],
++  [new Uint8ClampedArray([300]), {is: 'Uint8ClampedArray', items: [255]}],
++  [new Int16Array([-2, 5]), {is: 'Int16Array', items: [-2, 5]}],
++  [new Uint32Array([2 ** 32 - 1]), {is: 'Uint32Array', items: [2 ** 32 - 1]}],
++  [new Float32Array([0.1]), {is: 'Float32Array', items: [0.10000000149011612]}],
++  [new Float64Array([-0, 1.5, NaN]),
++   {is: 'Float64Array', items: [number('-0'), 1.5, number('NaN')]}],
++  [new Float16Array([1.5, -0]),
++   {is: 'Float16Array', items: [1.5, number('-0')]}],
++  [new BigInt64Array([-5n]), {is: 'BigInt64Array', items: [whole('-5')]}],
++  [new BigUint64Array([2n ** 64n - 1n]),
++   {is: 'BigUint64Array', items: [whole('18446744073709551615')]}],
++  [[large, new Float64Array(large.buffer)],
++   [{is: 'Uint8Array', items: Array(4096).fill(0)},
++    {is: 'Float64Array', same_bytes_as: ['x', 0]}]],
++  [new Proxy({a: 1}, {get() { throw new Error('the reader ran code'); }}),
++   {is: 'Proxy', target: thing({a: 1})}],
++  [given('a', 2), {is: 'Arguments', items: ['a', 2], properties: {
++     length: 2, callee: {is: 'function', name: 'given'}},
++     others: [[{is: 'symbol', description: 'Symbol.iterator'},
++               {is: 'getter'}]]}],
++  [settled, {is: 'Promise'}], [counts(), {is: 'Generator', class: 'counts'}],
++];
++function look(k) {
++  const x = values[k][0];
++  log.push(JSON.stringify({site: 0, values: [k, values[k][1]]}));
++  switch (k) { case 1000: return hostNoise(); default: return 1; }
++}
++let looked = 0;
++for (let k = 0; k < values.length; ++k) looked += look(k);
++looked + hostNoise() * 0;
++)JS";
++
++}  // namespace
++
++// A page can compile one text again and again. Each copy runs code of its own,
++// and V8 tells of a copy more than once when it takes it from its cache.
++UNINITIALIZED_TEST(RebReplayReadsEveryCopyOfAScript) {
++  const std::string source = std::string(kNotes) + kCopiesGuest;
++  const std::string text = TextOfCopies();
++  const Guest guest{"copies of a script",
++                    kCopiesGuest,
++                    kPageLog,
++                    {SiteAt(text, "switch (op)", {"at", "op", "value"})},
++                    {text, text, text}};
++  const Recording recording = Record(guest, source);
++  CHECK_EQ(size_t{77}, recording.truth.size());
++  CHECK_LE(2, CheckReadsEveryStep(guest, recording)[0].copies);
++}
++
++// Wherever a machine keeps its state, and whatever it is made of. A pause
++// before an `await` changes nothing in the stream, and one at a chain of
++// comparisons stands before the first of them.
++UNINITIALIZED_TEST(RebReplayReadsTheOtherFormsOfAMachine) {
++  const std::string source = std::string(kNotes) + kFormsGuest;
++  const Guest guest{
++      "other forms",
++      kFormsGuest,
++      kPageLog,
++      {SiteAt(source, "k === 0", {"ip", "k", "a", "b", "text"}),
++       SiteAt(source, "switch (op) {\n      case 0: value",
++              {"ip", "op", "value"}),
++       SiteAt(source, "switch (op) {\n        case 0: this", {"this", "op"}),
++       SiteAt(source, "switch (what)",
++              {"topAt", "topSum", "topStack", "topSet", "what", "nowhere"}),
++       SiteAt(source, "switch (code) {\n        case 0: made",
++              {"made", "inside", "code", "sum"}),
++       SiteAt(source, "switch (code) { case 0: ++sum",
++              {"at", "code", "sum", "own", "lost", "unused", "later"}),
++       SiteAt(source, "switch (now + 0)", {"place", "total", "now"})}};
++  const Recording recording = Record(guest, source);
++  CHECK_LE(kFewestSteps, recording.truth.size());
++  CheckReadsEveryStep(guest, recording);
++}
++
++// Each value as what it is.
++UNINITIALIZED_TEST(RebReplayReadsEveryKindOfValue) {
++  const std::string source = std::string(kNotes) + kValuesGuest;
++  const Guest guest{"kinds of values",
++                    kValuesGuest,
++                    kPageLog,
++                    {SiteAt(source, "switch (k)", {"k", "x"})}};
++  CheckReadsEveryStep(guest, Record(guest, source));
+ }
+ 
+ #if V8_ENABLE_WEBASSEMBLY
+@@ -377,39 +801,63 @@ UNINITIALIZED_TEST(RebReplayReadsAWasmMachineAtEveryDispatch) {
+   Site site;
+   site.wasm = true;
+   site.offset = 129;
+-  site.pc_local = 1;
+-  site.program_length.value = 1024;
+-  site.locals = {3, 2};
+-  Site::Range top;
+-  top.base.kind = Site::Source::Kind::kLocal;
+-  top.base.value = 2;
+-  top.adjustment = 1020;
+-  top.length = 4;
+-  top.width = 4;
+-  site.ranges = {top};
+-  const Guest guest{"wasm machine", kWasmGuest, kWasmLog, site};
++  const Guest guest{"wasm machine", kWasmGuest, kWasmLog, {site}};
+   const Recording recording = Record(guest, guest.source);
+   CHECK_LE(size_t{90}, recording.truth.size());
+-  const ReplayedRun replayed =
+-      Replay(guest, recording.words, Reading::kRegisters);
+-  CHECK_EQ(recording.result, replayed.result);
+-  // The page's log is the bookmark after the opcode, the opcode, the height of
+-  // the stack and its top. The reader gives the bookmark, the byte there, the two
+-  // locals and the top as a range.
+-  std::vector<std::string> states;
+-  for (const std::string& state : replayed.states) {
+-    int pc = 0, next = 0, opcode = 0, height = 0, value = 0;
+-    CHECK_EQ(5, std::sscanf(state.c_str(), "[%d,%d,%d,%d,[%d]]", &pc, &next,
+-                            &opcode, &height, &value));
+-    states.push_back("[" + std::to_string(pc) + "," + std::to_string(opcode) +
+-                     "," + std::to_string(height) + "," +
+-                     std::to_string(value) + "]");
+-  }
+-  CheckSameStates(guest.name, recording.truth, states);
+-  std::printf("reb replay values, %s: %zu dispatches read, %zu words the same, "
+-              "result %s, last state %s\n",
+-              guest.name, replayed.states.size(), replayed.words,
+-              replayed.result.c_str(), replayed.states.back().c_str());
++  CheckReadsEveryStep(guest, recording);
++}
++
++namespace {
++
++// (module
++//   (import "e" "n" (func $note (param i32 i32 f64)))
++//   (global $n (mut i32) (i32.const 0)) (global i64 (i64.const -5000000000))
++//   (global $half (mut f64) (f64.const 0.5)) (global f32 (f32.const 0.25))
++//   (global v128 (v128.const i8x16 1 2 3 ... 16)) (global funcref (ref.null))
++//   (func (export "run") (param $limit i32) (result i32)
++//     (local $op i32) (local $wide i64)
++//     (loop $next
++//       $op = $n % 3; $wide = $n * the second global
++//       $note($op, $n, $half)
++//       (block (block (block
++//         local.get $op                     ;; module offset 147: the pause
++//         br_table 0 1 2)
++//       0: $n += 1   1: $half *= -0.5; $n += 1   2: if (++$n < $limit) next
++const char kWasmGlobalsGuest[] = R"JS(
++var bytes = new Uint8Array([
++  0, 97, 115, 109, 1, 0, 0, 0, 1, 12, 2, 96, 3, 127, 127, 124, 0, 96, 1,
++  127, 1, 127, 2, 7, 1, 1, 101, 1, 110, 0, 0, 3, 2, 1, 1, 6, 61, 6, 127, 1,
++  65, 0, 11, 126, 0, 66, 128, 156, 232, 175, 109, 11, 124, 1, 68, 0, 0, 0,
++  0, 0, 0, 224, 63, 11, 125, 0, 67, 0, 0, 128, 62, 11, 123, 0, 253, 12, 1,
++  2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 11, 112, 0, 208, 112,
++  11, 7, 7, 1, 3, 114, 117, 110, 0, 1, 10, 98, 1, 96, 2, 1, 127, 1, 126, 3,
++  64, 35, 0, 65, 3, 112, 33, 1, 35, 0, 172, 35, 1, 126, 33, 2, 32, 1, 35, 0,
++  35, 2, 16, 0, 2, 64, 2, 64, 2, 64, 32, 1, 14, 2, 0, 1, 2, 11, 35, 0, 65,
++  1, 106, 36, 0, 12, 2, 11, 35, 2, 68, 0, 0, 0, 0, 0, 0, 224, 191, 162, 36,
++  2, 35, 0, 65, 1, 106, 36, 0, 12, 1, 11, 35, 0, 65, 1, 106, 36, 0, 35, 0,
++  32, 0, 72, 13, 0, 11, 35, 0, 11]);
++const fixed = [{is: 'int64', value: '-5000000000'}, 0.25,
++               {is: 'v128', value: '0x100f0e0d0c0b0a090807060504030201'},
++               {is: 'funcref'}];
++const machine = new WebAssembly.Instance(new WebAssembly.Module(bytes), {
++  e: {n: (op, n, half) => note(
++      0, op, new As({is: 'int64', value: String(BigInt(n) * -5000000000n)}), n,
++      new As(fixed[0]), half, ...fixed.slice(1).map(one => new As(one)))}});
++machine.exports.run(40 + hostNoise() * 0);
++)JS";
++
++}  // namespace
++
++// The globals of an instance, whatever their type.
++UNINITIALIZED_TEST(RebReplayReadsTheGlobalsOfAWasmMachine) {
++  Site site;
++  site.wasm = true;
++  site.offset = 147;
++  const std::string source = std::string(kNotes) + kWasmGlobalsGuest;
++  const Guest guest{"wasm globals", kWasmGlobalsGuest, kPageLog, {site}};
++  const Recording recording = Record(guest, source);
++  CHECK_EQ(size_t{42}, recording.truth.size());
++  CheckReadsEveryStep(guest, recording);
+ }
+ 
+ #endif  // V8_ENABLE_WEBASSEMBLY
+@@ -519,56 +967,17 @@ function reach(code) {
+ reach([0, 41, 1, 2, 3, 4, 0, -7, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
+ )JS";
+ 
+-// Follows a machine from its dispatcher, to a file nobody keeps.
+-void CheckFollowsEveryStep(const Guest& guest, const Recording& recording) {
+-  RecordingFlags flags(true);
+-  Watchdog watchdog;
+-  std::string folder = "/tmp/reb-replay-states-XXXXXX";
+-  CHECK_NOT_NULL(mkdtemp(folder.data()));
+-  const std::string path = folder + "/states.bin";
+-  replay::StateFile file;
+-  std::string error;
+-  CHECK(file.Open(path, &error));
+-  replay::Session session(Ended(recording.words), EndedEarly);
+-  session.set_global_setup(
+-      [](v8::Isolate* isolate, v8::Local<v8::ObjectTemplate> global) {
+-        global->Set(isolate, "hostNoise", Replayed(isolate, 0));
+-      });
+-  session.set_script_ended(
+-      [](bool threw, const std::string&) { CHECK(!threw); });
+-  session.set_states(&file);
+-  session.set_values(
+-      {guest.site},
+-      [](const replay::State&, v8::NativeRecordingPosition) { CHECK(false); },
+-      Reading::kRegisters);
+-  const replay::Outcome outcome = session.Run(CcTest::array_buffer_allocator());
+-  CHECK(outcome.verdict == replay::Verdict::kMatched);
+-  CHECK_EQ(session.compared(), session.expected().words.size());
+-  CHECK_EQ(1, session.armed().size());
+-  const auto& armed = session.armed()[0];
+-  CHECK(armed.problem.empty());
+-  CHECK_EQ(recording.truth.size(), armed.followed);
+-  CHECK_EQ(0, armed.left_out);
+-  CHECK(file.End(armed.left_out));
+-  CHECK_EQ(0, std::remove(path.c_str()));
+-  CHECK_EQ(0, rmdir(folder.c_str()));
+-  std::printf("reb replay values, %s: %zu dispatches followed\n", guest.name,
+-              static_cast<size_t>(armed.followed));
+-}
+-
+ }  // namespace
+ 
+ // Everything a dispatcher reaches, whatever the page keeps it in.
+ UNINITIALIZED_TEST(RebReplayFollowsEverythingAMachineReaches) {
+-  const std::string source = kKindsGuest;
+-  Site site;
+-  site.follow = true;
+-  site.marker = "switch (op)";
+-  site.function_offset = static_cast<int64_t>(source.find("() {\n      while"));
+-  const Guest guest{"every kind", kKindsGuest, kPageLog, site};
+-  const Recording recording = Record(guest, source);
++  const Guest guest{"every kind",
++                    kKindsGuest,
++                    kPageLog,
++                    {SiteAt(kKindsGuest, "switch (op)", {}, "\n    run")}};
++  const Recording recording = Record(guest, guest.source);
+   CHECK_LE(kFewestSteps, recording.truth.size());
+-  CheckFollowsEveryStep(guest, recording);
++  CheckReadsEveryStep(guest, recording);
+ }
+ 
+ #if V8_ENABLE_WEBASSEMBLY
+@@ -577,10 +986,9 @@ UNINITIALIZED_TEST(RebReplayFollowsEverythingAMachineReaches) {
+ UNINITIALIZED_TEST(RebReplayFollowsAWasmMachine) {
+   Site site;
+   site.wasm = true;
+-  site.follow = true;
+   site.offset = 131;  // the br_table
+-  const Guest guest{"wasm machine", kWasmGuest, kWasmLog, site};
+-  CheckFollowsEveryStep(guest, Record(guest, guest.source, false));
++  const Guest guest{"wasm machine", kWasmGuest, kWasmLog, {site}};
++  CheckReadsEveryStep(guest, Record(guest, guest.source, false));
+ }
+ #endif  // V8_ENABLE_WEBASSEMBLY
+ 
+@@ -630,8 +1038,6 @@ UNINITIALIZED_TEST(RebReplayEveryWatchHearsOfAWrite) {
+   owner.reset();  // so the watch leaves the addresses alone
+ }
+ 
+-// What a dispatch costs in a replay. Printed; only the outcome is asserted. The
+-// recording is not left for the reader job: it is long and says nothing new.
+ // The browser's own records split a branch word, and a replay has none of them.
+ // A word that ended before it was full, because the next decision of a br_table
+ // took more bits than were left, stays as it is.
+@@ -667,24 +1073,24 @@ UNINITIALIZED_TEST(RebReplayJoinsBranchWordsOnlyAcrossBrowserRecords) {
+   CHECK(expected.whole);
+ }
+ 
++// What a dispatch costs in a replay. Printed; only the outcome is asserted. The
++// recording is not left for the reader job: it is long and says nothing new.
+ UNINITIALIZED_TEST(RebReplayCostOfReadingADispatch) {
+-  const Guest guest = StackGuest();
+   const std::string source =
+       Filled(Filled(kStackGuest, "%LOG%", ""), "%LIMIT%", "1500");
++  const Guest guest = StackGuest(source);
+   const Recording recording = Record(guest, source, false);
+-  const ReplayedRun plain =
+-      Replay(guest, recording.words, Reading::kNothing, false);
++  const ReplayedRun plain = Replay(guest, recording.words, Watch::kNothing);
+   struct Case {
+     const char* name;
+-    Reading reading;
++    Watch watch;
+   };
+   const Case cases[] = {
+-      {"pause alone", Reading::kNothing},
+-      {"pause and scope objects", Reading::kScopes},
+-      {"pause and registers", Reading::kRegisters},
++      {"pause alone", Watch::kPauses},
++      {"pause and reading", Watch::kReads},
+   };
+   for (const Case& test : cases) {
+-    const ReplayedRun replayed = Replay(guest, recording.words, test.reading);
++    const ReplayedRun replayed = Replay(guest, recording.words, test.watch);
+     CHECK_EQ(recording.result, replayed.result);
+     CHECK_LT(size_t{10000}, replayed.pauses);
+     const double steps = static_cast<double>(replayed.pauses);

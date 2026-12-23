@@ -13,9 +13,9 @@ from pathlib import Path
 import sys
 
 from vm_benchmark import capture, corpus, kit, score
-from vm_benchmark.open_session import open_session
 from vm_benchmark.serve import Server
 from vmre_kit.mcp import TARGET
+from vmre_kit.opened import NotOpened, serve as open_session
 
 BRAVE = Path.home() / "reb-v0.6.0/Brave Browser Development.app"
 
@@ -42,7 +42,7 @@ def main() -> int:
     pack.add_argument("cases", nargs="+", choices=list(corpus.BY_ID))
     pack.add_argument("--captures", type=Path, required=True, help="the --out of `capture`")
     pack.add_argument("--to", type=Path, required=True)
-    look = verbs.add_parser("open", help="serve one stored session to the read tools")
+    look = verbs.add_parser("open", help="the same as tools/open-session.py")
     look.add_argument("session", type=Path)
     grade = verbs.add_parser("score", help="score a solver answer file")
     grade.add_argument("answer", type=Path)
@@ -79,7 +79,10 @@ def main() -> int:
         kit.kit(arguments.cases, arguments.captures.resolve(), arguments.to.resolve())
         print(f"give a solver {arguments.to.resolve()}/SOLVER.md")
     elif arguments.verb == "open":
-        return open_session(arguments.session.resolve(), TARGET / "origin-trace-backend")
+        try:
+            return open_session(arguments.session.resolve(), TARGET / "origin-trace-backend")
+        except NotOpened as error:
+            parser.error(str(error))
     else:
         try:
             document = score.load(arguments.answer.read_text())

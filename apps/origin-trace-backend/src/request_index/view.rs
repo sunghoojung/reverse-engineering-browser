@@ -116,6 +116,9 @@ const BODY_STATES: [&str; 13] = [
 /// `responseBodyCase` (protocol/native-network-v3.md "Bodies the proxy never
 /// sees"); `request-index-check` holds the two equal.
 pub(super) fn body_case(row: &Row) -> (&'static str, Option<&BodyChild>) {
+    if row.resource == "socket" {
+        return ("websocket", None);
+    }
     let (failed, interrupted, _, error) = outcome(row);
     let body = row
         .response
@@ -164,11 +167,13 @@ pub(super) fn body_case(row: &Row) -> (&'static str, Option<&BodyChild>) {
 /// stopped after its response began ends with both lengths zero whatever had
 /// arrived: nothing then says what the network carried, and only the response's
 /// body record how much was decoded. An answer Shields made itself is no such
-/// response. Port of `requestSizes`.
+/// response, and a WebSocket's end names what it received however it ended.
+/// Port of `requestSizes`.
 pub(super) fn sizes(row: &Row) -> (Option<i64>, Option<i64>) {
     let (failed, interrupted, _, _) = outcome(row);
     let stopped = (failed || interrupted)
         && row.response.is_some()
+        && row.resource != "socket"
         && row.shields.is_none()
         && (row.transfer, row.decoded) == (Some(0), Some(0));
     if !stopped {

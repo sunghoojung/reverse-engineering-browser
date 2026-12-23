@@ -49,6 +49,8 @@ function backendMapCoverage(map) {
   const parts = [backendMapCount(c.rows, 'request'),
     `${backendMapCount(c.entries, 'hop')}, ${n(c.entries_with_response_headers)} with response headers`,
     `${backendMapCount(c.response_bodies_read, 'response body', 'response bodies')} read`];
+  // A map without a WebSocket host must not read as a site without one.
+  if (c.rows && c.index?.websockets_recorded === false) parts.push('WebSockets not recorded');
   let kind = 'ready';
   let note = '';
   if (!c.rows) {

@@ -10,12 +10,14 @@ import binascii
 from dataclasses import dataclass, field, replace
 import re
 
+from . import machine as sites
 from . import place
 from .javascript import Script, number, string
 from .machines import Machine, Step
 from .session import Session
 
 SMALLEST = 4                    # numbers in a list that may be a program
+MESSAGES = 20_000               # received messages of one WebSocket that are tried; the rest is named
 PAGE = 65_536                   # bytes of a page of Wasm memory
 ENCODED = re.compile(r"(?:[0-9a-fA-F]{2}){16,}|[A-Za-z0-9+/_-]{22,}={0,2}")
 
@@ -97,6 +99,35 @@ def literals(script: Script, source: str) -> list[place.Buffer]:
     return out
 
 
+def _held(data: bytes, source: str) -> list[place.Buffer]:
+    """What a response body or a message holds that may be a program."""
+    try:
+        readable = data.decode()
+    except UnicodeDecodeError:
+        return [place.Buffer(source, list(data))]
+    out = literals(Script(readable), source)
+    if ENCODED.fullmatch(readable.strip()):
+        out.append(place.Buffer(source + ", decoded", list(_decoded(readable.strip()))))
+    return out
+
+
+def _received(session: Session) -> list[place.Buffer]:
+    """What came to the page over a WebSocket, where no response body has it."""
+    out, seen = [], set()
+    for row in session.sockets()[0]:
+        request = row["root"]["request_id"]
+        messages, whole = session.messages(row, MESSAGES, direction="received", min_size=SMALLEST)
+        if not whole:
+            session.miss(f"messages of WebSocket {request} after its first {len(messages)}",
+                         "they were not tried as a program")
+        for message in messages:
+            data = session.message(row, message)
+            if data is not None and data not in seen:
+                seen.add(data)
+                out += _held(data, f"message {message['number']} received over WebSocket {request}")
+    return out
+
+
 def _sources(session: Session, machine: Machine):
     """Groups of captured numbers that may be the program, the likeliest first."""
     yield [place.Buffer(f"artifact {one.artifact['artifact_id']}, a saved buffer of {len(one.data)} bytes", list(one.data))
@@ -112,16 +143,9 @@ def _sources(session: Session, machine: Machine):
         text = session.content("the response bodies", artifact["artifact_id"], "hex", artifact["byte_size"])
         if text is None:
             break
-        data, source = bytes.fromhex(text), f"response body artifact {artifact['artifact_id']}"
-        try:
-            readable = data.decode()
-        except UnicodeDecodeError:
-            bodies.append(place.Buffer(source, list(data)))
-            continue
-        bodies += literals(Script(readable), source)
-        if ENCODED.fullmatch(readable.strip()):
-            bodies.append(place.Buffer(source + ", decoded", list(_decoded(readable.strip()))))
+        bodies += _held(bytes.fromhex(text), f"response body artifact {artifact['artifact_id']}")
     yield bodies
+    yield _received(session)
 
 
 def listed(session: Session) -> list[str]:
@@ -185,7 +209,22 @@ def find(session: Session, machine: Machine) -> Program:
             handler = machine.handler(key)
             if handler and value not in handler.opcodes and (key != machine.rest or value in stands):
                 handler.opcodes = sorted([*handler.opcodes, value])
+    _order(session, machine, [fit for _, _, fit in out.fits])
     return out
+
+
+def _order(session: Session, machine: Machine, fits: list) -> None:
+    """Asks the recording in which order a handler reads its operands, where some are wide and nothing else says it."""
+    orders: dict = {}
+    for fit in fits:
+        for handler, reads in fit.reads.items():
+            if handler in fit.layouts or handler not in machine.began or handler not in fit.opcodes.values():
+                continue
+            if (handler, reads) not in orders:
+                orders[handler, reads] = sites.call_order(
+                    session, *machine.began[handler], {reads.unit_reader: reads.units, reads.wide_reader: reads.wide})
+            if orders[handler, reads]:
+                fit.layouts[handler] = tuple(reads.width if one == reads.wide_reader else 1 for one in orders[handler, reads])
 
 
 def unplaced(machine: Machine, found: Program) -> tuple[list, list]:
@@ -232,23 +271,58 @@ def _operands(fit: place.Fit, line: place.Line, fields: list | None) -> str:
         return f"0x{values[line.position]:08x}" + _bits(values[line.position], fields)
     units = values[line.position + 1:line.position + line.size]
     length, rule = fit.lengths.get(line.handler), fit.jumps
-    if length and length[0] == "counted" and len(units) >= length[1] + length[2] - 1:
-        before = length[1] - 1
-        text = bytes(units[before + length[2]:])
-        return " ".join([*map(str, units[:before]), f"length {len(text)}", _readable(text)])
+    if not line.sure:
+        return " ".join([PERHAPS, *map(str, units)]) if units else ""
     if not fit.buffer.is_bytes:
         out = " ".join(map(str, units))
         if rule and rule.kind == "xor" and rule.key and units:
             out += f"  (XOR {rule.key}: {' '.join(str(unit ^ rule.key) for unit in units)})"
         return out
-    # The width of a number inside the program is known only from a jump or a length that uses one.
-    width, order = (rule.width, rule.order) if rule and rule.width > 1 else next(
-        ((one[2], one[3]) for one in fit.lengths.values() if one[0] == "counted" and one[2] > 1), (1, "big"))
-    if width == 1 or len(units) < width:
-        return " ".join(map(str, units))
-    whole = int.from_bytes(bytes(units[-width:]), order)
+    if length and length[0] == "counted" and len(units) >= length[1] + length[2] - 1:
+        before = length[1] - 1
+        text = bytes(units[before + length[2]:])
+        return " ".join(filter(None, [_numbers(fit, line, units[:before]), f"length {len(text)}", _readable(text)]))
+    return _numbers(fit, line, units)
+
+
+BYTES = "bytes"         # stands before operands that are known only as bytes
+PERHAPS = "perhaps"     # stands before what follows an instruction whose length no step showed
+
+
+def _numbers(fit: place.Fit, line: place.Line, units: list) -> str:
+    """The operands as the handler reads them. Where that is not known they are bytes, and are said to be."""
+    layout, rule, at = fit.layouts.get(line.handler), fit.jumps, 0
+    jump = rule.offset.get(line.handler) if rule else None
+    if sum(layout or ()) != len(units):
+        if not jump or jump + rule.width - 1 > len(units):
+            return _bytes(units)
+        end = jump - 1 + rule.width         # the operand that says where it goes is known, and nothing beside it
+        return " ".join(filter(None, [_bytes(units[:jump - 1]), _number(fit, units[jump - 1:end], True), _bytes(units[end:])]))
+    out = []
+    for width in layout or ():
+        out.append(_number(fit, units[at:at + width], jump == at + 1 and rule.width == width))
+        at += width
+    return " ".join(out)
+
+
+def _bytes(units: list) -> str:
+    return " ".join([*([BYTES] if len(units) > 1 else []), *map(str, units)])
+
+
+def _number(fit: place.Fit, units: list, jump: bool) -> str:
+    """One operand. The order of its bytes is known when a jump or a length has the same width."""
+    width, rule = len(units), fit.jumps
+    orders = {rule.order} if rule and rule.width == width else {
+        one[3] for one in fit.lengths.values() if one[0] == "counted" and one[2] == width}
+    if width == 1:
+        return str(units[0])
+    if len(orders) != 1:
+        return _bytes(units)
+    whole = int.from_bytes(bytes(units), *orders)
     signed = whole - (1 << 8 * width) if whole >> (8 * width - 1) else whole
-    return " ".join([*map(str, units[:-width]), str(signed)])
+    if jump:
+        return str(signed if rule.kind == "relative" else whole)
+    return str(whole) if signed == whole else f"{whole} (signed {signed})"
 
 
 def _bits(word: int, fields: list | None) -> str:
@@ -266,7 +340,7 @@ def _readable(data: bytes) -> str:
 
 def listing(machine: Machine, fit: place.Fit) -> tuple[list[str], list[str]]:
     """The program as text, and what the captured numbers hold that the listing does not explain."""
-    lines, out, unseen, dark = place.listing(fit), [], [], []
+    lines, out, unseen, dark, unsure, open_ended = place.listing(fit), [], [], [], False, False
     names = {handler.key: handler.title if machine.unit == "arms" else handler.what.split(", line ")[0]
              for handler in machine.handlers}
     expected = lines[0].position
@@ -282,27 +356,36 @@ def listing(machine: Machine, fit: place.Fit) -> tuple[list[str], list[str]]:
             ways = list(dict.fromkeys([*ways, *([target] if target is not None else [])]))
         goes = f"  -> {' or '.join(map(str, ways))}" if ways else ""
         goes += f" or {beyond}" if ways and beyond in line.targets else ""
-        fields = machine.fields.get(line.handler)
+        operands = _operands(fit, line, machine.fields.get(line.handler))
+        unsure = unsure or BYTES in operands.split("length ")[0]        # a text comes after its length
+        open_ended = open_ended or operands.startswith(PERHAPS)
         out.append(f"{line.position:6d}  {line.opcode:4d}  {str(names.get(line.handler, line.handler))}  "
-                   f"{_operands(fit, line, fields)}".rstrip() + goes + (f"  x{line.count}" if line.count else "  never chosen"))
+                   f"{operands}".rstrip() + goes + (f"  x{line.count}" if line.count else "  never chosen"))
         if not line.count:
             if unseen and unseen[-1][1] + 1 == line.position:
                 unseen[-1][1] = beyond - 1
             else:
                 unseen.append([line.position, beyond - 1])
     notes = []
+    if unsure:
+        notes.append(f"`{BYTES}` stands before operands whose widths are not known: the numbers after it are single bytes, "
+                     "and the handler's code says which of them belong together")
+    if open_ended:
+        notes.append(f"`{PERHAPS}` stands before the numbers after an instruction from which the program never went straight on: "
+                     "how long it is was not seen, so they may be no part of it")
     if unseen:
         notes.append("never chosen: " + ", ".join(f"{first}-{last}" for first, last in unseen))
     if dark:
         notes.append("between instructions and not decoded: " + ", ".join(f"{first}-{last}" for first, last in dark))
     before, after = lines[0].position, len(fit.buffer.values) - expected
     if before or after:
-        notes.append(f"outside the program: {before} units before it and {after} after it")
+        notes.append(f"outside these instructions: {before} units before them and {after} after them"
+                     + (", where more of the program may stand that did not run" if after else ""))
     return out, notes
 
 
 def outside(fits: list[place.Fit]) -> list[str]:
-    """The bytes of one buffer that no instruction covers, where constants and names often stand."""
+    """The bytes of one buffer outside the listed instructions: constants, names, and code past the last one that ran."""
     values, covered = fits[0].buffer.values, set()
     for fit in fits:
         for line in place.listing(fit):

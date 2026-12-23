@@ -18,7 +18,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from vmre_kit import jssamples, machine, place, rerun, scripts, verbs, wasmcode
+from vmre_kit import jssamples, machine, place, rerun, scripts, verbs
 from vmre_kit.javascript import Script
 from vmre_kit.mcp import Refused
 from vmre_kit.session import Row, Session
@@ -64,7 +64,8 @@ class Page:
     """A session with one recorded JavaScript machine, answered as the backend answers.
 
     `steps` holds where the chosen code of each step stands in the script: the start of a function for a call, or a
-    place inside an arm for a branch. `functions` maps the starts of all functions the recording names to their numbers."""
+    place inside an arm for a branch. `calls` says which functions a handler calls each time it runs: how often each, or
+    in order. `functions` maps the starts of all functions the recording names to their numbers."""
 
     def __init__(self, script: str, steps: list[int] = (), form: str = "call", other: list[tuple] = (), events: list = (),
                  calls: dict | None = None, whole: bool = True):
@@ -137,7 +138,20 @@ class Page:
         start = next(start for start, number in self.numbers.items() if number == int(id))
         return {"summary": {"function": self._function(start), "entered": self.steps.count(start), "callees": [
             {"function": self._function(callee), "count": times * self.steps.count(start)}
-            for callee, times in self.calls.get(start, {}).items()]}}
+            for callee, times in Counter(self.calls.get(start, {})).items()]}}
+
+    def get_recording_steps(self, stream, detail, limit, from_step, skip="0"):
+        # Each handler calls its functions in order, and each of those calls one of its own that is no operand.
+        def item(depth: int, caller: int, callee: int | None = None) -> dict:
+            return {"kind": "return" if callee is None else "call", "depth": depth, "function": self._function(caller),
+                    "callee": None if callee is None else self._function(callee)}
+        start, items = self.steps[int(from_step)], []
+        items.append(item(1, self.runner, start))
+        for callee in self.calls.get(start, ()):
+            items += [item(2, start, callee), item(3, callee, start), item(2, start), item(1, callee)]
+        items.append(item(0, start))
+        page = items[int(skip):int(skip) + 5]       # a page is short, so an answer needs several
+        return {"items": page, "at_end": False, "next": {"step": int(from_step), "skip": int(skip) + 5}}
 
 
 def run(page: Page, verb, **options) -> tuple[Session, str, str]:
@@ -227,6 +241,65 @@ class Recorded(unittest.TestCase):
         self.assertRegex(written, rf"opcode 8 \| js:\d+, line \d+ column \d+ \| {RAN[8]}x\n")
         self.assertNotRegex(written, r"opcode (\d+, )*(82|79)")
         self.assertRegex(written, r"== js:\d+ next, line 2 column \d+ ==\ncalled by ")
+        _, _, written = run(page, verbs.trace)
+        self.assertEqual([int(line.split("\t")[0]) for line in written.splitlines() if line[0] != "#"], order())
+
+    def bytes_program(self, known: bool = False) -> tuple[str, bytes, list[int], dict[int, int], dict[int, list[int]]]:
+        """A machine that reads its program by the byte and by the 4-byte number: its script, its program, the order it runs in,
+        where each handler starts, and what each calls. Two instructions are 5 bytes long: four registers, or one number.
+        `known` puts the handlers into a table by their opcodes."""
+        load, swap, push, back, add, end = 0x10, 0x2B, 0x07, 0x44, 0x09, 0x60
+        reads = {load: "m.r[m.byte()] = m.word();", swap: "m.swap(m.byte(), m.byte(), m.byte(), m.byte());", push: "m.s.push(m.word());",
+                 back: "const r = m.byte(), to = m.word(); if (m.r[r]--) m.pc = m.at + to;", add: "m.r[m.byte()] += m.r[m.byte()];",
+                 end: "m.on = false;"}
+        widths = {code: [{"byte": 1, "word": 4}[name] for name in re.findall(r"m\.(byte|word)\(", body)] for code, body in reads.items()}
+        listed = [(load, 165, 3), (push, 1009), (swap, 225, 164, 125, 164), (add, 4, 68), (load, 164, -16), (swap, 4, 5, 6, 7), (push, 12),
+                  (add, 164, 165), (add, 9, 8), (push, 131), (load, 7, 65), (load, 8, 66), (add, 7, 8), (swap, 9, 9, 8, 7), (swap, 1, 2, 3, 4),
+                  (push, 5), (push, 6), (swap, 2, 2, 3, 3), (load, 3, 9), (add, 3, 2), (push, 77), (back, 165, -94), (add, 1, 2), (end,)]
+        program, places = b"", []
+        for code, *operands in listed:
+            places.append(len(program))
+            program += bytes([code]) + b"".join((value & (1 << 8 * width) - 1).to_bytes(width, "big")
+                                                for width, value in zip(widths[code], operands))
+        rounds = [code for code, *_ in listed]
+        steps = rounds[:22] + rounds[1:22] * 3 + rounds[22:]
+        assert places[21] - 94 == places[1]
+        text = "const m = { byte: function () { return code[m.pc++]; }, word: function () { return view.getInt32(m.pc += 4); } };\n" \
+            + ("const ops = {\n" + "".join(f"  {code}: function (m) {{ {body} }},\n" for code, body in reads.items()) + "};\n" if known else
+               "".join(f"add({code ^ 90}, function (m) {{ {body} }});\n" for code, body in reads.items())) + RUNNER % "ops[m.next()](m);"
+        readers = {1: text.index("() { return code"), 4: text.index("() { return view")}
+        starts = {code: text.index(f"(m) {{ {body} }}") for code, body in reads.items()}
+        return text, program, steps, starts, {starts[code]: [readers[width] for width in widths[code]] for code in reads}
+
+    def test_operands_are_what_the_handler_reads(self) -> None:
+        text, program, steps, starts, calls = self.bytes_program()
+        page = Page(text, [starts[code] for code in steps], other=[("9", "bytecode_buffer", program)], calls=calls)
+        session, said, _ = run(page, verbs.program)
+        self.assertEqual(session.missing, [])
+        self.assertIn("the instruction's own position + the 4-byte big-endian operand", said)
+        for line in (r"0 +16  js:\d+  165 3  x1", r"6 +7  js:\d+  1009  x4", r"11 +43  js:\d+  225 164 125 164  x4",
+                     r"16 +9  js:\d+  4 68  x4", r"19 +16  js:\d+  164 4294967280 \(signed -16\)  x4",
+                     r"100 +68  js:\d+  165 -94  -> 6 or 106  x4"):
+            self.assertRegex(said, rf"\n +{line}\n")
+        self.assertNotIn("bytes`", said)
+
+    def test_operands_whose_widths_are_not_known_are_bytes(self) -> None:
+        # The order of a narrow and a wide operand comes from the recording, and here it does not say it.
+        text, program, steps, starts, calls = self.bytes_program()
+        page = Page(text, [starts[code] for code in steps], other=[("9", "bytecode_buffer", program)], calls=calls)
+        page.get_recording_steps = mock.Mock(side_effect=Refused("get_recording_steps", "error", "the steps were not kept"))
+        session, said, _ = run(page, verbs.program)
+        self.assertIn("in which order js:", session.missing[0])
+        self.assertRegex(said, r"\n +0 +16  js:\d+  bytes 165 0 0 0 3  x1\n")
+        self.assertRegex(said, r"\n +11 +43  js:\d+  225 164 125 164  x4\n")
+        self.assertIn("`bytes` stands before operands whose widths are not known", said)
+
+    def test_a_program_whose_handlers_call_no_reader_says_no_widths(self) -> None:
+        text, program, steps, starts, _ = self.bytes_program(known=True)
+        page = Page(text, [starts[code] for code in steps], other=[("9", "bytecode_buffer", program)])
+        _, said, _ = run(page, verbs.program)
+        self.assertRegex(said, r"\n +11 +43  js:\d+  bytes 225 164 125 164  x4\n")
+        self.assertRegex(said, r"\n +100 +68  js:\d+  165 -94  -> 6 or 106  x4\n")
 
     def test_a_program_in_an_encoded_text_or_a_buffer_is_found(self) -> None:
         text, at = table(f'const code = decode("{bytes(PROGRAM).hex()}");\n')
@@ -242,6 +315,18 @@ class Recorded(unittest.TestCase):
         self.assertIn("saved buffers that are no program: 5 (0 bytes, empty), 6 (64 bytes, only zeros), 7 (65536 bytes, "
                       "the size of a whole Wasm memory), 8 (8 bytes, a Wasm module)", said)
         self.assertNotIn("bytecode artifact 7", said)
+
+    def test_bytes_after_the_last_instruction_that_ran_may_be_code(self) -> None:
+        text, at = table("")
+        unrun = bytes([5, 5, 20])       # three instructions that this input never reached
+        session, said, written = run(Page(text, [at[code] for code in order()], other=[("9", "bytecode_buffer", bytes(PROGRAM) + unrun)]),
+                                     verbs.program)
+        self.assertEqual(session.missing, [])
+        self.assertRegex(said, r"\n +37 +20  js:\d+  perhaps 5  x1\n")
+        self.assertIn("how long it is was not seen, so they may be no part of it", said)
+        self.assertIn("outside these instructions: 0 units before them and 2 after them, where more of the program may stand that did not run", said)
+        self.assertIn("also holds bytes outside these instructions, such as constants, names or code after the last one that ran", said)
+        self.assertRegex(written, rf"\n +{len(PROGRAM) + 1}  05 14 ")
 
     def test_what_is_missing_is_said_with_the_next_command(self) -> None:
         text, at = table("")
@@ -271,7 +356,8 @@ class Recorded(unittest.TestCase):
         session, said, _ = run(page, verbs.scan)
         self.assertIn("the steps of 1 streams: they were recorded light", session.missing[0])
         self.assertNotIn("get_recording_dispatchers", page.asked)
-        self.assertIn('"complete_recording": true', said)
+        self.assertIn("next: replay the recording offline", said)
+        self.assertNotIn("complete_recording", said)
 
     def test_an_index_that_is_still_built_is_waited_for(self) -> None:
         text, at = table()
@@ -389,46 +475,6 @@ class Placed(unittest.TestCase):
             program[at] ^= 0x94D
         fits = self.fit(program, order())
         self.assertEqual(str(fits[0].jumps), "the operand XOR 2381")
-
-
-class OpcodeInCode(unittest.TestCase):
-    """What the readable code of a Wasm dispatcher says of the program's number."""
-
-    class Data:
-        """A module's data with one table of bytes in it."""
-
-        known, start = True, 11936
-
-        def __init__(self, table: list[int]):
-            self.table = table
-
-        def holds(self, address: int) -> bool:
-            return self.start <= address < self.start + 4 * len(self.table)
-
-        def load(self, address: int, width: int) -> int:
-            return self.table[(address - self.start) // 4] if self.holds(address) else 0
-
-    def field(self, lines: list[str], slots: set, table: list[int] = ()) -> wasmcode.Field | None:
-        rows = [Row(10 * at, 10 * at + 10, "statement", line) for at, line in enumerate(lines[:-1])]
-        rows += [Row(100, 100, "open", lines[-1]), *(Row(100, 100, "case", f"case {slot}: br L1") for slot in slots)]
-        return wasmcode.opcode_field(rows, 100, slots, self.Data(list(table)))
-
-    def test_a_table_in_the_modules_data(self) -> None:
-        found = self.field(["l3 = p1 + 4", "switch (i32.load((((p1 = i32.load(l3)) & 127) << 2) + 11936) - 2) {"], {0, 1, 2},
-                           [4, 3, 2] + [9] * 125)
-        self.assertEqual((found.width, found.shift, found.mask, found.names, found.table), (4, 0, 127, {"p1"}, True))
-        self.assertEqual({number: found.slots[number] for number in range(4)}, {0: 2, 1: 1, 2: 0, 3: wasmcode.DEFAULT})
-
-    def test_one_byte_and_a_shifted_number(self) -> None:
-        found = self.field(["l2 = i32.load8_u(l1)", "switch (l2 - 4) {"], {0, 1})
-        self.assertEqual((found.width, found.mask, found.slots[4], found.slots[5], found.slots[6]), (1, 255, 0, 1, wasmcode.DEFAULT))
-
-    def test_a_table_the_page_made_is_not_guessed(self) -> None:
-        self.assertIsNone(self.field(["l3 = p1 + 4", "switch (i32.load((((p1 = i32.load(l3)) & 127) << 2) + 512) - 2) {"], {0}, [2]))
-
-    def test_the_bit_fields_a_handler_takes(self) -> None:
-        self.assertEqual(wasmcode.operands("l2 = l4 + ((p1 >>> 7) & 255)\nl3 = (p1 >>> 15) - 65535\np1 = 0\nl5 = p1 & 3", {"p1"}),
-                         [(7, 8, 0), (15, 17, 65535)])
 
 
 class RunAgain(unittest.TestCase):

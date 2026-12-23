@@ -27,6 +27,7 @@ import sys
 import tempfile
 
 import followed_replay_checks
+import named_replay_checks
 
 WALKER = Path(__file__).resolve().parent / "global-shape/walk.js"
 BROWSER_GLOBAL = WALKER.with_name("dumps") / "brave-1.99.57-window.json.gz"
@@ -352,10 +353,6 @@ def other_version(words):
     return 2
 
 
-def utf16_digest(text):
-    return hashlib.sha256(text.encode("utf-16-le", "surrogatepass")).hexdigest()
-
-
 def module_bytes(words):
     """The bytes of the stream's first blob that is a WebAssembly module."""
     data = b""
@@ -370,43 +367,14 @@ def module_bytes(words):
     return data
 
 
-def javascript_recipe(folder, marker, names):
-    source = max((path.read_bytes().decode() for path in (folder / "scripts").glob("*.js")),
-                 key=lambda text: marker in text)
-    offset = len(source[:source.index(marker)].encode("utf-16-le")) // 2
-    return {"schema": "reb-replay-values-v1", "javascript": [
-        {"site": {"source_sha256": utf16_digest(source), "anchor_offset": offset}, "names": names}]}
-
-
-def wasm_recipe(folder):
-    return {"schema": "reb-replay-values-v1", "wasm": [{
-        "module_sha256": hashlib.sha256(module_bytes(words_of(folder))).hexdigest(),
-        "site": {"dispatch_module_offset": 129, "pc": {"local_index": 1},
-                 "bytecode": {"memory_index": 0, "base": {"kind": "constant", "value": 0},
-                              "length": {"kind": "constant", "value": 1024}},
-                 "opcode": {"width": 1, "endian": "little"}},
-        "locals": [3, 2],
-        "memory": [{"memory_index": 0, "base": {"kind": "local", "local_index": 2},
-                    "adjustment": 1020, "length": 4, "width": 4}]}]}
-
-
-def check_values(replays, folder, recipe, as_logged):
-    """Every state the page logged is the state the replay read, in order."""
-    path = replays.scratch / f"recipe-{folder.name}.json"
-    path.write_text(json.dumps(recipe))
-    answer = replays.run(folder, folder.name, "--values", str(path))
-    assert answer["verdict"] == matched_as(words_of(folder)), answer
-    truth = [json.loads(line) for line in (folder / "truth.jsonl").read_text().splitlines()]
-    read = [json.loads(line) for line in (answer["out"] / "values.jsonl").read_text().splitlines()]
-    assert [state["step"] for state in read] == list(range(len(read)))
-    places = [(state["word"], state["bits"]) for state in read]
-    assert places == sorted(places)
-    values = [as_logged(state["values"]) for state in read]
-    for step, (was, seen) in enumerate(zip(truth, values)):
-        assert was == seen, (folder.name, step, was, seen)
-    assert len(truth) == len(values) > 30, (folder.name, len(truth), len(values))
-    print(f"  {folder.name}: {len(values)} dispatches read, every state the one the page logged", flush=True)
-    return len(values)
+def without_a_call(replays, folder):
+    """A copy of a light recording that lacks its last call."""
+    altered = words_of(folder)
+    drop_last_call(altered)
+    broken = replays.scratch / f"without-a-call-{folder.name}"
+    write_recording(broken, altered)
+    shutil.copy(folder / "global.json", broken)
+    return broken
 
 
 def property_at(objects, key):
@@ -765,24 +733,14 @@ def main():
             ("light broken", lambda: check_light_broken(replays, folders)),
             ("crafted", lambda: check_crafted(replays, folders, scratch)),
             ("not whole", lambda: check_not_whole(replays, folders, scratch)),
-            ("stack machine", lambda: check_values(
-                replays, folders / "host-inputs-Replay-values-stack-machine",
-                javascript_recipe(folders / "host-inputs-Replay-values-stack-machine", "switch (op)",
-                                  ["pc", "op", "sp", "count", "limit", "stack"]), lambda values: values)),
-            ("handler table", lambda: check_values(
-                replays, folders / "host-inputs-Replay-values-handler-table",
-                javascript_recipe(folders / "host-inputs-Replay-values-handler-table", "handler(code);",
-                                  ["pc", "acc", "steps", "regs", "frame"]), lambda values: values)),
+            ("named", lambda: named_replay_checks.check_all(
+                replays, folders, lambda folder: module_bytes(words_of(folder)),
+                lambda folder: matched_as(words_of(folder)), lambda folder: without_a_call(replays, folder))),
             ("followed", lambda: followed_replay_checks.check_all(
                 replays, folders, lambda folder: module_bytes(words_of(folder)),
                 lambda folder: matched_as(words_of(folder)))),
             ("host zone", lambda: check_host_zone(replays, folders)),
             ("browser global", lambda: check_browser_global(replays, args.program.resolve(), folders, scratch)),
-            # The page logs the bookmark once it has moved past the opcode.
-            ("wasm machine", lambda: check_values(
-                replays, folders / "host-inputs-Replay-values-wasm-machine",
-                wasm_recipe(folders / "host-inputs-Replay-values-wasm-machine"),
-                lambda values: [values[0], values[2], values[3], values[4][0]])),
         ):
             try:
                 extra[label] = check()

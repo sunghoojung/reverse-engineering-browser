@@ -53,7 +53,7 @@ const context = createContext({
     }, cancel() {gate.cancelled = true;}}));
   }
 });
-runInContext(`${sourceSyntax}\n${await ui('source_format.js')}\n${await ui('code_view.js')}\n${await ui('source_facts.js')}\n${await ui('traffic_view.js')}\n${await ui('traffic_view_rows.js')}\n${await ui('traffic_view_coverage.js')}\n${await ui('traffic_payload_model.js')}\n${await ui('traffic_payload.js')}\n${await ui('traffic_response.js')}
+runInContext(`${sourceSyntax}\n${await ui('source_format.js')}\n${await ui('code_view.js')}\n${await ui('source_facts.js')}\n${await ui('traffic_view.js')}\n${await ui('traffic_view_rows.js')}\n${await ui('traffic_view_coverage.js')}\n${await ui('traffic_payload_model.js')}\n${await ui('traffic_payload.js')}\n${await ui('traffic_body_view.js')}\n${await ui('traffic_response.js')}
 globalThis.api = {trafficResponseCapture, trafficResponseArtifact, trafficImageType, createTrafficResponse, createSourceLayoutWorker, createTrafficArtifactLookup,
   responseBodyCase, trafficMemoryCacheSource, trafficServiceWorkerFetches};`, context);
 const {api} = context;
@@ -111,6 +111,7 @@ for (const [input, expected] of [
   [{failed: true, errorCode: -105, ...ended}, 'failed_before_response'], [{failed: true, errorCode: -3, ...ended}, 'cancelled_before_response'],
   [{failed: true, fromServiceWorker: true, errorCode: -2, ...ended}, 'failed_before_response'],
   [{interrupted: true, ...ended}, 'interrupted'], [{endLost: true, rank: 1, events: [{}]}, 'end_lost'], [{rank: 1, events: [{}]}, 'pending'],
+  [{...ended, type: 'socket'}, 'websocket'], [{rank: 3, events: [{}], type: 'socket'}, 'websocket'],
   [{...ended, browserObserved: false}, 'renderer_answered'], [{...ended, browserObserved: true}, 'no_response'],
   [{responseBody: {malformed: true}, events: [{}]}, 'malformed'], [{events: [], responseBodyIndex: {case: 'service_worker'}}, 'service_worker']]) {
   assert.equal(api.responseBodyCase(input), expected, `case ${expected}`);
@@ -446,6 +447,14 @@ state.events.push({type: 'artifact_capture_failed', artifact_id: '900', session_
   payload: Buffer.from('sensitive_capture_disabled').toString('hex')});
 await show(request(refused));
 assert.match(panel.textContent, /not started for sensitive capture/);
+// A response still open when the capture ended has a record that the receiver
+// had not answered yet. It answered by storing the bytes, so they are shown.
+const openArtifact = retain('data: open at the end', 'text/event-stream');
+state.events.push({type: 'artifact_capture_failed', artifact_id: openArtifact.artifact_id, session_id: '7', parent_event_id: '30',
+  payload: Buffer.from('capture_ended_before_acknowledgment').toString('hex')});
+await show(request(record(openArtifact, {state: 'partial', partialIndex: 1})));
+await until(() => /open at the end/.test(panel.textContent), 'a stored body whose answer came late is shown');
+assert.doesNotMatch(panel.textContent, /did not retain it/);
 await show(request(record({artifact_id: '901', byte_size: 4, sha256: 'b'.repeat(64), mime_type: 'application/json'})));
 assert.match(panel.textContent, /not in the artifact manifest: its acknowledgment is pending/);
 
@@ -724,7 +733,7 @@ assert(renders > 0);
 // A parsed preview counts toward the byte budget and goes with its view, so a
 // tree cannot outlive the bytes it came from. A low budget makes eviction observable.
 {
-  const scriptText = `${sourceSyntax}\n${await ui('source_format.js')}\n${await ui('code_view.js')}\n${await ui('source_facts.js')}\n${await ui('traffic_view.js')}\n${await ui('traffic_view_rows.js')}\n${await ui('traffic_view_coverage.js')}\n${await ui('traffic_payload_model.js')}\n${await ui('traffic_payload.js')}\n${(await ui('traffic_response.js')).replace('TRAFFIC_RESPONSE_CACHE_BYTES = 48 * 1024 * 1024', 'TRAFFIC_RESPONSE_CACHE_BYTES = 200')}\nglobalThis.api = {createTrafficResponse, createSourceLayoutWorker};`;
+  const scriptText = `${sourceSyntax}\n${await ui('source_format.js')}\n${await ui('code_view.js')}\n${await ui('source_facts.js')}\n${await ui('traffic_view.js')}\n${await ui('traffic_view_rows.js')}\n${await ui('traffic_view_coverage.js')}\n${await ui('traffic_payload_model.js')}\n${await ui('traffic_payload.js')}\n${await ui('traffic_body_view.js')}\n${(await ui('traffic_response.js')).replace('TRAFFIC_RESPONSE_CACHE_BYTES = 48 * 1024 * 1024', 'TRAFFIC_RESPONSE_CACHE_BYTES = 200')}\nglobalThis.api = {createTrafficResponse, createSourceLayoutWorker};`;
   const small = createContext({window, document, location: {protocol: 'http:'}, console, TextDecoder, TextEncoder, Uint8Array, AbortController, Date,
     setTimeout, clearTimeout, crypto: countedCrypto, btoa, Response, Promise, AbortSignal, URLSearchParams,
     decodePayload: () => '', navigator: {clipboard: {writeText: async () => {}}},

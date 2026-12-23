@@ -284,7 +284,7 @@ scripts/reb-api-mcp.sh --print-config claude --permission auto
 | `read-only` | Structural reads; every result has captured content withheld | Any |
 | `ask` | Also every effectful operation except running captured Wasm, content still withheld | Keep the client asking before each `origin-trace` tool call, as Claude Code does by default for MCP tools |
 | `auto` | The same tools as `ask` | Let the client run `origin-trace` tools without asking: in Claude Code an allow rule for `mcp__origin-trace`; in other clients their own approval setting for this server |
-| `full` | Also `start_live_session`, `session_action`, the browser tools (`get_browser_tabs`, `get_browser_snapshot`, `get_browser_screenshot`, `browser_action`), `get_artifact_text`, `search_artifact_text`, `search_wasm_inspection`, `get_recording_function_source`, `export_requests_har`, `run_wasm_function`, `get_wasm_runs` and `get_wasm_run_memory`, with content in results | As for `auto`, if the agent should act without asking |
+| `full` | Also `start_live_session`, `session_action`, the browser tools (`get_browser_tabs`, `get_browser_snapshot`, `get_browser_screenshot`, `browser_action`), `get_artifact_text`, `search_artifact_text`, `search_wasm_inspection`, `get_websocket_message`, `get_recording_function_source`, `get_recording_values`, `export_requests_har`, `run_wasm_function`, `get_wasm_runs` and `get_wasm_run_memory`, with content in results | As for `auto`, if the agent should act without asking |
 
 The server cannot see whether the client asks, so `ask` and `auto` list the
 same tools; `get_session_context` reports the level in `mcp_admission` so the
@@ -485,6 +485,10 @@ The researcher must choose an endpoint belonging to the intended session:
   directory contains `research-ui.endpoint` with the root URL. Have the
   researcher identify that session and file; do not select the newest directory
   or search for arbitrary listening ports.
+- A **finished session** has no endpoint file, because its backend ended with it.
+  `python3 tools/open-session.py SESSION_FOLDER` serves the stored evidence until
+  Ctrl+C and puts `research-ui.endpoint` back in that folder. It captures nothing
+  and refuses a session that is open already.
 - The native coordinator's temporary handshake contains a UI URL with query
   parameters such as `native=1`. That is not the root URL accepted by the CLI;
   use the selected session's `research-ui.endpoint` instead.

@@ -17,12 +17,13 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
 from agent_swarm import owned_vm
 from agent_swarm.backend import Backend
-from vmre_kit import bytecode, machine, report, verbs
+from vmre_kit import bytecode, machine, pagereads, programs, report, rerun, verbs
 from vmre_kit.mcp import TARGET, Refused
 from vmre_kit.rerun import Inputs
 from vmre_kit.session import NotAuthorized, Session
@@ -131,7 +132,7 @@ def sealed_machine() -> tuple[bytes, int, list[int], list[int]]:
 def records(artifact: str, offset: int, chosen: list, indirect: bool = True):
     """A stand-in for get_events: samples of function 1, and what the sampler says it did not keep.
 
-    `chosen` holds `(sample index, slot, function)`, or "gap" and "omitted" for those two records."""
+    `chosen` holds `(sample index, slot, function)`, "gap" for that record, or `("omitted", window, count)`."""
     stream = "indirect" if indirect else "dispatch"
     rows = []
     for sequence, item in enumerate(chosen, 1):
@@ -140,8 +141,9 @@ def records(artifact: str, offset: int, chosen: list, indirect: bool = True):
         if item == "gap":
             row |= {"type": "gap", "artifact_id": "0",
                     "payload": f"native_wasm_{stream}_budget_incomplete".encode().hex()}
-        elif item == "omitted":
-            row |= {"type": f"wasm_{stream}_overflow", "wasm_overflow": {"kind": "omitted", "omitted_count": 9}}
+        elif item[0] == "omitted":
+            row |= {"type": f"wasm_{stream}_overflow", "monotonic_time_ns": str(item[1]),
+                    "wasm_overflow": {"kind": "omitted", "omitted_count": item[2]}}
         else:
             index, slot, function = item
             sample = {"status": "decoded", "function_index": 1, "module_byte_offset": offset, "sample_index": index}
@@ -161,6 +163,68 @@ def captured(act) -> str:
     with contextlib.redirect_stdout(text):
         act()
     return text.getvalue()
+
+
+class PageConsole:
+    """The Console of a browser with one page open. A reload makes a new document, whose reads the armed script reports."""
+
+    def __init__(self, origin: str = "http://127.0.0.1:1", goes: str | None = None, reads: list = (), recorded: list = (),
+                 content: bool = True, supported: bool = True, dropped: int = 0, wrong: str = "", documents: int = 1,
+                 pending: int = 2, pages: int = 1):
+        self.pages = pages
+        self.origin, self.goes, self.reads, self.recorded = origin, goes or origin, reads, recorded
+        self.content, self.supported, self.dropped, self.wrong, self.documents = content, supported, dropped, wrong, documents
+        self.tools = {name for name in dir(self) if name.startswith(("get_", "native_"))}
+        self.asked, self.acted, self.armed, self.pending, self.output = [], [], None, pending, []
+
+    def call(self, tool: str, /, **arguments):
+        self.asked.append(tool)
+        return getattr(self, tool)(**arguments)
+
+    def get_session_context(self):
+        return {"mcp_admission": {"content_reads": self.content}}
+
+    def get_native_console(self):
+        tops = [{"id": str(number * 2 + 1), "frame": "top", "origin": self.origin, "url": f"{self.origin}/{number}"} for number in range(self.pages)]
+        return {"binding_id": "b", "document_start_supported": self.supported, "message": None if tops else "No page is open yet",
+                "targets": [*tops, {"id": "2", "frame": "child", "origin": "http://127.0.0.1:2"}]}
+
+    def _state(self, after: int = 0) -> dict:
+        page = [row for row in self.output if int(row["sequence"]) > after]
+        return {"document_start": {"status": "ok", "scripts": [{"script_id": "7"}] if self.armed else [], "pending_renderer_processes": self.pending,
+                                   "output": {"records": page[:2], "more": len(page) > 2, "dropped": self.dropped}}}
+
+    def native_console_action(self, body: dict):
+        self.acted.append(body["action"])
+        if body["action"] == "connect_live":
+            assert (body["binding_id"], body["target_id"], body["confirm_live"]) == ("b", "1", True)
+            return {"session_id": "s"}
+        assert body["session_id"] == "s"
+        if body["action"] == "arm_document_start":
+            assert body["confirm_document_start"]
+            [self.armed] = body["scripts"]
+            return self._state()
+        if body["action"] == "evaluate":
+            assert "location.reload()" in body["source"] and not self.pending
+            if self.goes == self.armed["origin"]:
+                rows = [("6", "report", "[\"of another script\"]")]
+                for number in range(self.documents):
+                    rows.append(("7", "injected", ""))
+                rows += [("7", "script_error", self.wrong)] if self.wrong else []
+                rows += [("7", "report", json.dumps(read)) for read in self.reads]
+                self.output = [{"sequence": str(at), "script_id": script, "record": record, "text": text, "document_id": str(at)}
+                               for at, (script, record, text) in enumerate(rows, 1)]
+        return {}
+
+    def get_native_console_document_start(self, after_sequence: str):
+        assert self.armed
+        self.pending = max(self.pending - 1, 0)
+        return self._state(int(after_sequence))
+
+    def get_events(self, type: str, **_):
+        assert type == "property_read"
+        return {"events": [{"payload": name.encode().hex()} for name in self.recorded],
+                "query": {"limited": False, "budget_exhausted": False, "next_after": None}}
 
 
 class Pure(unittest.TestCase):
@@ -197,7 +261,8 @@ class Pure(unittest.TestCase):
             offset, limit = int(offset), int(limit)
             total = 5000 if q == "method:POST" else 0
             return {"facets": {"domains": []}, "matching": total, "through": 9, "index": {"complete": True}, "requests": [
-                {"id": f"R{row}", "method": "POST", "path": f"/{row % 20}"}
+                {"id": f"R{row}", "method": "POST", "path": f"/{row % 20}", "root": {"process_id": 1, "request_id": f"{row}"},
+                 "members": [{"process_id": 1, "request_id": f"{row}"}, {"process_id": 2, "request_id": f"9{row}"}]}
                 for row in range(offset, min(total, offset + limit))]}
         session = Session(Overlay({
             "get_requests": requests, "get_request_stack": lambda **_: {"frames": []},
@@ -216,6 +281,42 @@ class Pure(unittest.TestCase):
         text = captured(lambda: verbs.scan(whole, verbs.Options(Path("unused"), requests=9000, rows=99)))
         self.assertIn("5000 requests that send data\n", text)
         self.assertNotIn("shown", text)
+
+    def test_what_came_over_a_websocket_is_shown_and_tried_as_a_program(self) -> None:
+        program = bytes(range(200)) * 3
+        row = {"id": "S1:7:281474976710657", "path": "/live", "root": {"session_id": "1", "request_id": "281474976710657", "process_id": "7"},
+               "members": [{"process_id": "300", "request_id": "12"}, {"process_id": "7", "request_id": "281474976710657"}],
+               "socket": {"state": "still_open", "sent": {"messages": 1}, "received": {"messages": 2}}}
+        held = [{"direction": "sent", "number": 0, "length": 5, "complete": True, "missing": None,
+                 "preview": {"encoding": "utf-8", "text": "hello", "whole": True}},
+                {"not_stored": {"sent": {"first": 1, "count": 0}, "received": {"first": 0, "count": 1}}, "missing": "disk_reserve"},
+                {"direction": "received", "number": 1, "length": 600, "complete": True, "missing": None,
+                 "preview": {"encoding": "hex", "text": program[:256].hex(), "whole": False}}]
+
+        def messages(offset=0, limit=100, direction=None, **_):
+            found = [one for one in held if direction in (None, one.get("direction"))][int(offset):][:int(limit)]
+            return {"messages": found, "next_offset": None}
+
+        def message(offset=0, **asked):
+            self.assertEqual((asked["direction"], asked["number"], asked["process_id"]), ("received", 1, "7"))
+            start = int(offset)
+            return {"text": program[start:start + 400].hex(), "next_offset": 400 if start == 0 else None}
+
+        def session(recorded: bool, rows: list) -> Session:
+            return Session(Overlay({
+                "get_requests": lambda **_: {"requests": rows, "connections": {"recorded": recorded}, "next_offset": None},
+                "get_request_stack": lambda **asked: {"frames": [], "status": f"none_of_{asked['request_id']}"}, "get_websocket_messages": messages,
+                "get_websocket_message": message}))
+        text = captured(lambda: verbs._sockets(session(True, [row]), verbs.Options(Path("unused"))))
+        self.assertIn("1 WebSockets\n  /live  still open: 1 sent, 2 received; request 281474976710657\n    from: none of 12\n", text)
+        self.assertIn("sent 0, 5 bytes: hello", text)
+        self.assertIn("messages that are not stored: disk_reserve", text)
+        found = programs._received(session(True, [row]))
+        self.assertEqual([bytes(one.values) for one in found], [program])
+        self.assertIn("message 1 received over WebSocket 281474976710657", found[0].source)
+        # An empty list is "none" only when the browser looked for them.
+        self.assertEqual(captured(lambda: verbs._sockets(session(True, []), verbs.Options(Path("unused")))), "no WebSocket\n")
+        self.assertIn("did not record them", captured(lambda: verbs._sockets(session(False, []), verbs.Options(Path("unused")))))
 
     def test_a_session_with_nothing_to_judge_by_says_what_it_looked_at(self) -> None:
         def page(key, rows):
@@ -238,6 +339,66 @@ class Pure(unittest.TestCase):
         self.assertIn('start_live_session {"url": "...", "complete_recording": true}, cookbook recipe 34', text)
         self.assertEqual([line.split(":")[0] for line in session.missing], ["whether the page runs an interpreter"])
 
+    def light(self, replays: list[dict], **ranking) -> tuple[Session, list[dict]]:
+        """A session recorded light with these replays, whose dispatchers are read with the arguments that are returned."""
+        asked: list[dict] = []
+
+        def dispatchers(**arguments):
+            asked.append(arguments)
+            return {"complete": True, "index": {"error": None, "complete": True}, "dispatchers": [{
+                "function": {"kind": "js", "id": 17, "source_start": 10, "source_end": 90}, "offset": 249, "form": "call",
+                "executions": 763, "handler_count": 14, "handlers": []}], **ranking}
+        verdict = {"whole": False, "records": "inputs_only", "verdict": "inputs_complete"}
+        empty = {"query": {"limited": False, "budget_exhausted": False}}
+        return Session(Overlay({
+            "get_requests": lambda **_: {"facets": {"domains": []}, "matching": 0, "through": 9, "index": {"complete": True},
+                                         "requests": []},
+            "get_artifacts": lambda **_: {"artifacts": [], **empty}, "get_events": lambda **_: {"events": [], **empty},
+            "get_session_summary": lambda **_: {"events": {"by_type": []}},
+            "list_recording_streams": lambda **_: {
+                "recorded": True, "recording": {"verdict": "inputs_complete", "reasons": []}, "replays": replays,
+                "streams": [{"stream": 1, "verdict": verdict}]},
+            "get_recording_dispatchers": dispatchers})), asked
+
+    def test_a_light_recording_is_read_from_its_replay(self) -> None:
+        def replay(number, verdict, stream=1):
+            return {"number": number, "verdict": verdict, "recorded_stream": stream}
+        session, asked = self.light([replay(1, "matched"), replay(2, "left"), replay(3, "matched"), replay(4, "failed"),
+                                     replay(5, "matched", 9)])
+        text = captured(lambda: verbs.scan(session, verbs.Options(Path("unused"))))
+        self.assertEqual({(call["stream"], call["replay"]) for call in asked}, {("1", "3")})
+        self.assertIn("stream 1 was recorded light: its steps are those of replay 3 (matched), not captured from the page",
+                      text)
+        self.assertIn("js:17 at bytecode 249 of script artifact (not stored): 763 steps, 14 handlers, from recording", text)
+        self.assertNotIn("partial", text)
+        self.assertEqual(session.missing, [])
+        site = machine.sites(session)[0]
+        self.assertEqual((site.stream["stream"], site.stream["replay"], session.light), ("1", "3", 0))
+
+        # What a step calls is asked of that replay too: the light stream itself has no steps.
+        steps: list[dict] = []
+
+        def calls(**arguments):
+            steps.append(arguments)
+            return {"items": [{"kind": "call", "depth": 1, "callee": {"id": 5}}, {"kind": "call", "depth": 2, "callee": {"id": 6}}],
+                    "next": None, "at_end": True}
+        order = machine.call_order(Session(Overlay({"get_recording_steps": calls})), site.stream, 40, "js:5", {"js:6": 1})
+        self.assertEqual((order, steps), (["js:6"], [
+            {"stream": "1", "replay": "3", "detail": "call", "limit": "1000", "from_step": "40"}]))
+
+        session, _ = self.light([replay(2, "left")], complete=False, incomplete="Only its steps before step 40 are proven.")
+        text = captured(lambda: verbs.scan(session, verbs.Options(Path("unused"))))
+        self.assertIn("replay 2 (left)", text)
+        self.assertIn("from recording, partial", text)
+        self.assertEqual(session.missing, ["part of stream 1: Only its steps before step 40 are proven."])
+
+        session, asked = self.light([replay(4, "failed")])
+        text = captured(lambda: verbs.scan(session, verbs.Options(Path("unused"))))
+        self.assertEqual(asked, [])
+        self.assertIn("the page was recorded light, which keeps no step, and no replay of it can be read", text)
+        self.assertIn("tools/replay-recording.py --session", text)
+        self.assertNotIn("complete_recording", text)
+
     def test_builds_without_a_module_says_so(self) -> None:
         session = Session(Overlay({"get_artifacts": lambda **_: {
             "artifacts": [], "query": {"limited": False, "budget_exhausted": False}}}))
@@ -257,71 +418,61 @@ class Pure(unittest.TestCase):
                 self.assertEqual(tool.main(), 2)
             self.assertIn("another shape than its contract", errors.getvalue())
 
+    def inputs(self, console: PageConsole, named: set = frozenset(), **options) -> tuple[Session, str]:
+        session = Session(console, set(named))
+        given = {"seconds": 0, "confirm_page_code": True, **options}
+        return session, captured(lambda: verbs.inputs(session, verbs.Options(Path("unused"), **given)))
+
     def test_inputs_never_acts_in_a_page_nobody_named(self) -> None:
-        for before, after, named, sources in (
-                ("https://not-named.example", None, set(), 0), ("null", None, {"null"}, 0),
-                ("https://127.0.0.1@not-named.example", None, {"127.0.0.1"}, 0),
-                ("https://named.example:8443", "https://not-named.example", {"named.example"}, 1)):
-            session = self.console(before, after or before, named)
-            options = verbs.Options(Path("unused"), seconds=0, confirm_page_code=True)
+        for origin, named in (("https://not-named.example", set()), ("null", {"null"}),
+                              ("https://127.0.0.1@not-named.example", {"127.0.0.1"})):
+            console = PageConsole(origin=origin)
             with self.assertRaisesRegex(NotAuthorized, "--authorized"):
-                verbs.inputs(session, options)
-            ran = [body["body"]["source"] for tool, body in session.client.calls
-                   if body.get("body", {}).get("action") == "evaluate"]
-            self.assertEqual(len(ran), sources, before)
+                self.inputs(console, named)
+            self.assertEqual(console.acted, [])
+        # A page that goes elsewhere on its reload is not followed: the script is armed for the one origin.
+        console = PageConsole(origin="https://named.example:8443", goes="https://not-named.example", pending=0)
+        with mock.patch.object(pagereads, "READY", 0), self.assertRaisesRegex(verbs.Failed, "no new document of https://named.example:8443"):
+            self.inputs(console, {"named.example"})
+        self.assertEqual(console.armed, {"origin": "https://named.example:8443", "frame": "top", "source": pagereads.HOOK})
+        self.assertEqual(console.acted[-2:], ["clear_document_start", "stop"])
 
-    def console(self, before: str, after: str, named: set, content: bool = True) -> Session:
-        reloaded = []
-
-        def act(body):
-            reloaded.extend([1] if "reload" in body.get("source", "") else [])
-            return {"session_id": "s"}
-        return Session(Overlay({
-            "get_session_context": lambda **_: {"mcp_admission": {"content_reads": content}},
-            "get_native_console": lambda **_: {"binding_id": "b", "targets": [
-                {"id": "new" if reloaded else "old", "frame": "top", "origin": after if reloaded else before}]},
-            "native_console_action": act}), named)
-
-    def test_inputs_wants_a_level_that_shows_the_result(self) -> None:
-        session = self.console("http://127.0.0.1:1", "http://127.0.0.1:1", set(), content=False)
-        with self.assertRaisesRegex(verbs.Failed, "--permission full"):
-            verbs.inputs(session, verbs.Options(Path("unused"), confirm_page_code=True))
-        self.assertEqual([tool for tool, _ in session.client.calls], ["get_session_context"])
-
-    def test_inputs_asks_first_and_reads_the_new_document(self) -> None:
-        reloaded = []
-
-        def listing(**_):
-            return {"binding_id": "b", "targets": [
-                {"id": "new" if reloaded else "old", "frame": "top", "origin": "http://127.0.0.1:1"},
-                {"id": "ad", "frame": "child", "origin": "http://127.0.0.1:2"}]}
-
-        def act(body):
-            if body["action"] == "connect_live":
-                return {"session_id": "s-" + body["target_id"]}
-            if body["action"] == "evaluate" and "reload" in body["source"]:
-                reloaded.append(body["target_id"])
-            if "JSON.stringify(seen)" in body.get("source", ""):
-                return {"text": json.dumps({'["navigator","language","en"]': 3}), "truncated": False}
-            return {}
-        options = verbs.Options(Path("unused"), seconds=0)
-        blind = Session(Overlay({}))
+    def test_inputs_needs_the_right_level_a_confirmation_and_a_browser_that_can(self) -> None:
         with self.assertRaisesRegex(verbs.Failed, "permission"):
-            verbs.inputs(blind, options)
-        session = Session(Overlay({"get_native_console": listing, "native_console_action": act, "get_session_context":
-                                   lambda **_: {"mcp_admission": {"content_reads": True}}}))
-        with self.assertRaisesRegex(verbs.Failed, "--confirm-page-code"):
-            verbs.inputs(session, options)
-        self.assertEqual([tool for tool, _ in session.client.calls], ["get_session_context"])
-        options.confirm_page_code = True
-        text = captured(lambda: verbs.inputs(session, options))
-        self.assertEqual(reloaded, ["old"])
-        self.assertIn('x3 ["navigator","language","en"]', text)
-        opened = [body["body"]["target_id"] for tool, body in session.client.calls
-                  if body.get("body", {}).get("action") == "connect_live"]
-        closed = [body["body"]["session_id"] for tool, body in session.client.calls
-                  if body.get("body", {}).get("action") == "stop"]
-        self.assertEqual((opened, closed), (["old", "new"], ["s-old", "s-new"]))
+            verbs.inputs(Session(Overlay({})), verbs.Options(Path("unused")))
+        for console, options, said in ((PageConsole(content=False), {}, "--permission full"),
+                                       (PageConsole(), {"confirm_page_code": False}, "--confirm-page-code"),
+                                       (PageConsole(supported=False), {}, "\"document_start\": false"),
+                                       (PageConsole(pages=0), {}, "the Console lists no page: No page is open yet"),
+                                       (PageConsole(pages=2), {}, "several pages are open.*:1/0, http://127.0.0.1:1/1. Close the others")):
+            with self.assertRaisesRegex(verbs.Failed, said):
+                self.inputs(console, **options)
+            self.assertEqual(console.acted, [])
+
+    def test_inputs_sees_what_the_first_script_reads(self) -> None:
+        reads = [["Navigator.hardwareConcurrency", "8"], ["Navigator.language", "en"], ["Navigator.language", "en"],
+                 ["CanvasRenderingContext2D.measureText", "wide \u2014", "12px serif", 41.5]]
+        console = PageConsole(reads=reads, recorded=["Navigator.hardwareConcurrency", "Navigator.language", "Screen.width"])
+        session, text = self.inputs(console)
+        self.assertEqual(console.acted, ["connect_live", "arm_document_start", "evaluate", "clear_document_start", "stop"])
+        self.assertIn("4 reads, 3 different, first use first, from before the page's first script\n", text)
+        self.assertIn('  x1 Navigator.hardwareConcurrency = "8"\n  x2 Navigator.language = "en"\n', text)
+        self.assertIn('  x1 CanvasRenderingContext2D.measureText = ["wide \u2014", "12px serif", 41.5]\n', text)
+        self.assertIn("without their values: Screen.width\n", text)
+        self.assertEqual(session.missing, [])
+        # The browser is asked for its documents once, before the reload: to ask while one goes can hold the Console for good.
+        self.assertEqual(console.asked.count("get_native_console"), 1)
+        self.assertGreater(console.asked.count("get_native_console_document_start"), 2)
+
+    def test_inputs_never_shows_a_missed_read_as_none(self) -> None:
+        session, text = self.inputs(PageConsole(recorded=["Navigator.hardwareConcurrency", "Navigator.hardwareConcurrency"]))
+        self.assertIn("0 reads, 0 different", text)
+        self.assertEqual([line.split(": the capture")[0] for line in session.missing], ["the values of Navigator.hardwareConcurrency"])
+        for console, said in ((PageConsole(dropped=3), "3 reads: "), (PageConsole(wrong="ReferenceError"), "ReferenceError"),
+                              (PageConsole(documents=2), "2 documents")):
+            self.assertIn(said, self.inputs(console)[0].missing[0])
+        session, _ = self.inputs(PageConsole())
+        self.assertEqual(session.missing, [])
 
 
 class OnASession(unittest.TestCase):
@@ -348,7 +499,7 @@ class OnASession(unittest.TestCase):
     def test_scan_finds_the_dispatcher(self) -> None:
         done = self.tool("scan")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertRegex(done.stdout, rf"function {self.builds[0].run} at byte \d+ of artifact 1: "
+        self.assertRegex(done.stdout, rf"function {self.builds[0].run} at byte \d+ \(run\) of artifact 1: "
                                       rf"{self.facts['dispatches']} steps, {len(self.builds[0].handlers) - len(owned_vm.never_run())} handlers, from recording\n")
 
     def test_program_reads_what_the_level_allows(self) -> None:
@@ -405,9 +556,13 @@ class OnASession(unittest.TestCase):
 
     def test_the_stack_of_a_request_is_asked_for_as_the_schema_wants_it(self) -> None:
         with self.backend.client("--permission", "read-only") as client:
-            session = Session(client)
-            text, _ = verbs._stack(session, {"id": "4242:R65154:795657"})
-        self.assertEqual((text, session.missing), ("not recorded", []))
+            for members, asked in (([9, 65154], 65154), ([65154, 9], 65154), ([9], 9)):
+                overlay = Overlay({"get_request_stack": lambda **given: client.call("get_request_stack", **given)}, client)
+                session = Session(overlay)
+                text, _ = verbs._stack(session, {"id": "anything", "root": {"process_id": 9, "request_id": "4"}, "members": [
+                    {"process_id": process, "request_id": "795657"} for process in members]})
+                self.assertEqual((text, session.missing), ("not recorded", []))
+                self.assertEqual(overlay.calls, [("get_request_stack", {"process_id": asked, "request_id": "795657"})])
 
     def test_call_indirect_samples_are_an_interpreter(self) -> None:
         def indirect(type="", **_):
@@ -424,10 +579,10 @@ class OnASession(unittest.TestCase):
             listed = captured(lambda: verbs.program(session, options))
             with self.assertRaisesRegex(verbs.Failed, "function 999"):
                 verbs.program(session, verbs.Options(Path("unused"), function="999"))
-        self.assertIn(f"function 1 at byte {self.site} of artifact {BYTE_MACHINE}: 30 steps, 3 handlers, from samples, "
+        self.assertIn(f"function 1 at byte {self.site} (run) of artifact {BYTE_MACHINE}: 30 steps, 3 handlers, from samples, "
                       "by call_indirect\n", scanned)
-        self.assertIn("table slots: f0=5; f1=6; f2=7", listed)
-        self.assertIn("[x5: f0 f1 f2 f0 f1 f2]", listed)
+        self.assertIn("table slots: f0 page.report=5; f1 run=6; f2=7", listed)
+        self.assertIn("[x5: page.report run f2 page.report run f2]", listed)
 
     def test_recipe_reads_the_counter_and_the_program(self) -> None:
         _, path, text, written = self.recipe("full")
@@ -494,7 +649,7 @@ class OnASession(unittest.TestCase):
                 ([(0, 0, 2), (3, 1, 3)], "2 samples lost", "# GAP: 2 samples lost"),
                 ([(0, 0, 2), "gap", (1, 1, 3)], "gap native_wasm_indirect_budget_incomplete x1",
                  "# GAP: native_wasm_indirect_budget_incomplete"),
-                ([(0, 0, 2), "omitted", (1, 1, 3)], "9 executions refused", "# GAP: 9 executions refused in one window")):
+                ([(0, 0, 2), ("omitted", 1, 9), (1, 1, 3)], "9 executions refused", "# GAP: 9 executions refused in one window")):
             session, text, written = self.on_samples(records("11", 0, chosen), verbs.trace)
             self.assertIn("NOT the whole order: " + said, text)
             self.assertEqual(written.splitlines()[2:], ["0\tf2", line, "1\tf3"])
@@ -502,6 +657,14 @@ class OnASession(unittest.TestCase):
             _, text, written = self.on_samples(records("11", 0, chosen), verbs.handlers)
             self.assertIn("1 not sampled", text)
             self.assertNotIn("never chosen", text + written)
+
+    def test_a_repeated_count_of_one_window_is_not_added_up(self) -> None:
+        """A window's count can be written more than once, and only the largest is its count."""
+        chosen = [(0, 0, 2), ("omitted", 5, 40), ("omitted", 5, 100), ("omitted", 5, 3), (1, 1, 3), ("omitted", 9, 7)]
+        _, text, written = self.on_samples(records("11", 0, chosen), verbs.trace)
+        self.assertIn("NOT the whole order: 107 executions refused", text)
+        self.assertEqual(written.splitlines()[2:], ["0\tf2", "# GAP: 100 executions refused in one window", "1\tf3",
+                                                    "# GAP: 7 executions refused in one window"])
 
     def test_a_restarted_numbering_and_mixed_threads_are_said(self) -> None:
         _, text, _ = self.on_samples(records("11", 0, [(0, 0, 2), (0, 1, 3)]), verbs.trace)
@@ -559,7 +722,7 @@ class OnASession(unittest.TestCase):
                 return {"complete": True, "index": {"error": None}, "dispatchers": [{
                     "function": function, "offset": self.sealed_site, "executions": len(steps), "handler_count": 3, "form": "call",
                     "handlers": [{"handler": one, "count": steps.count(one)} for one in set(steps)], "handlers_truncated": False}]}
-            return {"sequence": {"choices": [{"handler": one, "depth": 1} for one in steps], "exhausted": True, "index_complete": True}}
+            return {"sequence": {"choices": [{"handler": one, "depth": 1, "step": at} for at, one in enumerate(steps)], "exhausted": True, "index_complete": True}}
         with tempfile.TemporaryDirectory() as folder, self.backend.client("--permission", level) as client:
             session = Session(Overlay({
                 "list_recording_streams": lambda **_: WHOLE,
@@ -581,6 +744,15 @@ class OnASession(unittest.TestCase):
         session, said = self.rerun([self.sealed_words[0], *self.sealed_words[1:2], self.sealed_words[2] ^ 2, *self.sealed_words[3:]])
         self.assertIn("it leaves the recorded order at step 2 of 5", said)
         self.assertTrue(any(line.startswith("the run that the page made") for line in session.missing), session.missing)
+
+    def test_a_run_with_no_recorded_order_beside_it_is_not_called_another_one(self) -> None:
+        sampled = SimpleNamespace(handlers=[], runs=[], site=SimpleNamespace(stream=None))
+        unknown = rerun.compared(sampled, [])
+        self.assertEqual(unknown[0], None)
+        with mock.patch.object(rerun, "compared", return_value=unknown):
+            session, said = self.rerun(self.sealed_words)
+        self.assertIn("there is no recorded order to compare with", said)
+        self.assertEqual([line.partition(":")[0] for line in session.missing], ["whether the page made this run"])
 
     def test_captured_code_runs_only_when_that_was_confirmed(self) -> None:
         with self.assertRaisesRegex(verbs.Failed, "--confirm-offline-execution"):

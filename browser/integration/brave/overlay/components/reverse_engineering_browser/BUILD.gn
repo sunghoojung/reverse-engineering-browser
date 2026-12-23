@@ -121,6 +121,7 @@ component("renderer_sink") {
     "common/native_sequence_counter.h",
     "common/native_tab_link.h",
     "common/native_vm_dispatch_emit.h",
+    "common/native_websocket.h",
     "common/native_worker_source.cc",
     "common/native_worker_source.h",
     "renderer/native_compile_report.h",
@@ -128,6 +129,7 @@ component("renderer_sink") {
     "renderer/native_debugger_observation.cc",
     "renderer/native_debugger_observation.h",
     "renderer/native_fetch_owner.h",
+    "renderer/native_held_records.h",
     "renderer/native_probe_sink.cc",
     "renderer/native_probe_sink.h",
     "renderer/native_recording_sink.cc",
@@ -158,8 +160,8 @@ component("renderer_sink") {
   ]
 }
 
-# Linked by content (Chromium patches 0025 and 0034) and the browser sink, so
-# one observer slot serves both in component builds.
+# Linked by content (Chromium patches 0025, 0034 and 0078) and the browser sink,
+# so one observer slot serves both in component builds.
 component("network_headers_hook") {
   output_name = "reverse_engineering_browser_network_headers_hook"
 
@@ -170,9 +172,14 @@ component("network_headers_hook") {
     "common/native_navigation_initiator_hook.h",
     "common/native_network_headers_hook.cc",
     "common/native_network_headers_hook.h",
+    "common/native_websocket_hook.cc",
+    "common/native_websocket_hook.h",
   ]
 
-  public_deps = [ "//services/network/public/mojom" ]
+  public_deps = [
+    "//mojo/public/cpp/bindings",
+    "//services/network/public/mojom",
+  ]
   deps = [ "//base" ]
 }
 
@@ -282,6 +289,12 @@ source_set("browser") {
     "browser/native_tab_registry.h",
     "browser/native_tab_resolver.cc",
     "browser/native_tab_resolver.h",
+    "browser/native_websocket_capture.cc",
+    "browser/native_websocket_capture.h",
+    "browser/native_websocket_pump.cc",
+    "browser/native_websocket_pump.h",
+    "browser/native_websocket_relay.cc",
+    "browser/native_websocket_relay.h",
     "browser/native_worker_authority.cc",
     "browser/native_worker_authority.h",
     "browser/native_worker_transfer_gate.cc",
@@ -318,6 +331,7 @@ source_set("browser") {
     "common/native_wasm_guest_adapter.h",
     "common/native_wasm_guest_wire.h",
     "common/native_wasm_sample_budget.h",
+    "common/native_websocket.h",
   ]
 
   deps = [

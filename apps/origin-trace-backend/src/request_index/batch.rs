@@ -17,7 +17,7 @@ use crate::{
     app::validate_event,
     error::{Error, Result},
     index_db::{self, SqlResult},
-    request_stack,
+    request_stack, websocket,
 };
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
@@ -340,7 +340,15 @@ impl Batch {
         }
         // Only a network record names its category in its bytes. A line that is
         // no complete object may have lost those bytes, so it cannot be skipped.
-        if line.len() <= RECORD_BYTES && !line.windows(7).any(|window| window == b"network") {
+        let names = |mark: &[u8; 7]| line.windows(7).any(|window| window == mark);
+        if line.len() <= RECORD_BYTES && !names(b"network") {
+            // A receiver's refusal can name a segment of a WebSocket's log.
+            if names(websocket::store::FAILURE_MARK)
+                && let Ok(event) = serde_json::from_slice::<Value>(line)
+                && validate_event(&event).is_ok()
+            {
+                return websocket::store::fold(transaction, &event);
+            }
             if line.trim_ascii().first() != Some(&b'{') || line.trim_ascii().last() != Some(&b'}') {
                 self.malformed += 1;
             }
@@ -354,6 +362,7 @@ impl Batch {
             }
         };
         let kind = event["type"].as_str().unwrap_or("");
+        websocket::store::fold(transaction, &event)?;
         if event["category"] != "network" {
             return Ok(());
         }

@@ -10,7 +10,7 @@ use crate::{
         unreadable::{self, NOT_A_RECORD, TOO_LONG},
     },
     origin_trace::Reference,
-    session_summary,
+    session_summary, websocket,
 };
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
@@ -221,7 +221,8 @@ fn identifier(value: &Value) -> i64 {
 /// An artifact a valid event names in its header is an artifact the browser
 /// meant to store, so its id is kept for the manifest to be compared with. A
 /// `artifact_capture_failed` event is the browser's own account that the
-/// artifact is not stored, and says so. A body the receiver refused after the
+/// artifact is not stored, and says so, unless it says only that the receiver
+/// had not answered yet when the capture ended. A body the receiver refused after the
 /// browser had read it has a record that says it was kept, so that record and
 /// the failure are joined here by the artifact both name.
 fn artifact_ref(transaction: &Transaction<'_>, event: &Value) -> Result<()> {
@@ -231,15 +232,18 @@ fn artifact_ref(transaction: &Transaction<'_>, event: &Value) -> Result<()> {
     }
     let failed = event["type"] == "artifact_capture_failed";
     let reserve = failed && crate::session_summary::names_disk_reserve(event);
+    let unanswered = failed && crate::session_summary::names_no_answer(event);
     let body = crate::session_summary::kept_body(event);
     transaction
         .prepare_cached(
-            "INSERT INTO artifact_refs(artifact, failed, body, reserve) VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO artifact_refs(artifact, failed, body, reserve, unanswered)
+             VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(artifact) DO UPDATE SET failed = max(failed, excluded.failed),
-                 body = max(body, excluded.body), reserve = max(reserve, excluded.reserve)",
+                 body = max(body, excluded.body), reserve = max(reserve, excluded.reserve),
+                 unanswered = unanswered + excluded.unanswered",
         )
         .sql()?
-        .execute(params![artifact, failed, body, reserve])
+        .execute(params![artifact, failed, body, reserve, unanswered])
         .sql()?;
     Ok(())
 }
@@ -390,6 +394,7 @@ impl index_db::Fold for EventFold {
                 } else {
                     self.summary.record(&event);
                     artifact_ref(transaction, &event)?;
+                    websocket::store::fold(transaction, &event)?;
                     thread_record(transaction, &event, start)?;
                     if let Some((category, reason)) = broker_refusal::reason(&event) {
                         broker_refusal::count(&mut self.refusals, category, reason, 1);
@@ -405,6 +410,7 @@ impl index_db::Fold for EventFold {
                 if counted(&event) {
                     self.summary.record(&event);
                     artifact_ref(transaction, &event)?;
+                    websocket::store::fold(transaction, &event)?;
                     self.gap(transaction, &reference, &event)?;
                     budget_gap(transaction, &event, start)?;
                 } else {

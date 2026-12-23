@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <utility>
 
 #include "base/process/process_handle.h"
 #include "base/threading/platform_thread.h"
@@ -26,6 +27,20 @@ std::string_view Trim(const std::string_view text) noexcept {
     return {};
   }
   return text.substr(first, text.find_last_not_of(kWhitespace) - first + 1);
+}
+
+// How many remainders WriteRemainders writes before it lets a page thread that
+// waits for the table have it.
+constexpr std::size_t kRemaindersPerHold = 64;
+// A pass this close to the time limit can be the last one of its configuration.
+constexpr std::uint64_t kLastPassBeforeLimitNs = 50'000'000;
+
+std::uint32_t CurrentThreadId() noexcept {
+  return static_cast<std::uint32_t>(base::PlatformThread::CurrentId().raw());
+}
+
+std::uint64_t MonotonicNs() noexcept {
+  return static_cast<std::uint64_t>(base::TimeTicks::Now().since_origin().InNanoseconds());
 }
 
 std::uint32_t Clamp32(const std::size_t value) noexcept {
@@ -107,31 +122,83 @@ void NativeScriptCookieSink::Flush() noexcept {
     // finishes first; one after it finds no table.
     base::AutoLock lock(reads_lock_);
     table = std::move(reads_);
+    unreported_reads_.store(0, std::memory_order_relaxed);
   }
   if (generation == 0 || !table) {
     return;
   }
   for (std::size_t index = 0; index < table->used; ++index) {
-    const ReadEntry& entry = table->entries[index];
-    if (entry.unreported == 0) {
-      continue;
+    if (table->entries[index].unreported != 0) {
+      EmitRemainder(table->entries[index], generation);
     }
-    NativeScriptCookieSummary summary;
-    summary.api = entry.key.api;
-    summary.count = entry.unreported;
-    summary.name_length = entry.key.name_length;
-    summary.name_prefix = entry.key.name_prefix;
-    summary.string_length = entry.string_length;
-    summary.frame = entry.key.frame;
-    summary.thread = entry.key.thread;
-    summary.flags = static_cast<std::uint8_t>(
-        (entry.key.name_length > kNativeScriptCookieNamePrefixBytes
-             ? kNativeScriptCookieNameTruncated
-             : 0) |
-        (entry.key.frame.kind != 0 ? kNativeScriptCookieFrameRecorded : 0) |
-        (entry.key.read_record ? kNativeScriptCookieReadRecord : 0));
-    static_cast<void>(Emit(summary, entry.key.frame_id, generation));
   }
+}
+
+bool NativeScriptCookieSink::WriteRemainders(const std::uint64_t generation,
+                                             const std::uint64_t name_after_ns) noexcept {
+  std::size_t next = 0;
+  while (generation_.load(std::memory_order_acquire) == generation &&
+         unreported_reads_.load(std::memory_order_acquire) != 0) {
+    base::AutoTryLock lock(reads_lock_);
+    if (!lock.is_acquired()) {
+      const std::uint64_t now = MonotonicNs();
+      const std::uint64_t expires =
+          NativeProbeSink::Get().expires_at_monotonic_ns_.load(std::memory_order_relaxed);
+      const bool last =
+          now >= name_after_ns || (expires > now && expires - now <= kLastPassBeforeLimitNs);
+      return last && NameUnwrittenReads(generation);
+    }
+    if (generation_.load(std::memory_order_acquire) != generation || !reads_) {
+      return true;
+    }
+    for (std::size_t written = 0; written < kRemaindersPerHold && next < reads_->used; ++next) {
+      ReadEntry& entry = reads_->entries[next];
+      if (entry.unreported == 0) {
+        continue;
+      }
+      if (!EmitRemainder(entry, generation)) {
+        return false;
+      }
+      TakeUnreported(entry);
+      ++written;
+    }
+    // The page can have read an entry again that this pass is past.
+    if (next == reads_->used) {
+      return true;
+    }
+  }
+  return true;
+}
+
+bool NativeScriptCookieSink::EmitRemainder(const ReadEntry& entry,
+                                           const std::uint64_t generation) noexcept {
+  NativeScriptCookieSummary summary;
+  summary.api = entry.key.api;
+  summary.count = entry.unreported;
+  summary.name_length = entry.key.name_length;
+  summary.name_prefix = entry.key.name_prefix;
+  summary.string_length = entry.string_length;
+  summary.frame = entry.key.frame;
+  summary.thread = entry.key.thread;
+  summary.flags = static_cast<std::uint8_t>(
+      (entry.key.name_length > kNativeScriptCookieNamePrefixBytes ? kNativeScriptCookieNameTruncated
+                                                                  : 0) |
+      (entry.key.frame.kind != 0 ? kNativeScriptCookieFrameRecorded : 0) |
+      (entry.key.read_record ? kNativeScriptCookieReadRecord : 0));
+  return Emit(summary, entry.key.frame_id, generation, entry.thread_id);
+}
+
+bool NativeScriptCookieSink::NameUnwrittenReads(const std::uint64_t generation) noexcept {
+  if (named_generation_.load(std::memory_order_relaxed) == generation) {
+    return true;
+  }
+  if (NativeProbeSink::Get().RecordRuntimeBufferEvent(
+          NativeProbeType::kGap, 0, "native_script_cookie_reads_unwritten", generation,
+          NativeProbeCategory::kNetwork) == 0) {
+    return false;
+  }
+  named_generation_.store(generation, std::memory_order_relaxed);
+  return true;
 }
 
 NativeScriptCookieSummary NativeScriptCookieSink::Summary(
@@ -192,6 +259,7 @@ void NativeScriptCookieSink::RecordDocumentCookieGet(const std::string_view cook
   NativeScriptCookieSummary read = Summary(NativeScriptCookieApi::kDocumentCookieGet, {});
   read.string_length = Clamp32(cookie_string.size());
   const std::uint64_t calling_frame = CallingFrameId(frame_id);
+  const std::uint32_t thread_id = CurrentThreadId();
   ReadKey key{calling_frame,
               read.thread,
               NativeScriptCookieApi::kDocumentCookieGet,
@@ -227,7 +295,7 @@ void NativeScriptCookieSink::RecordDocumentCookieGet(const std::string_view cook
       return;
     }
     entry->last_read = this_read;
-    if (!CountRead(*entry, read.string_length)) {
+    if (!CountRead(*entry, read.string_length, thread_id)) {
       return;
     }
     NativeScriptCookieSummary named = read;
@@ -236,9 +304,8 @@ void NativeScriptCookieSink::RecordDocumentCookieGet(const std::string_view cook
     if (key.name_length > kNativeScriptCookieNamePrefixBytes) {
       named.flags |= kNativeScriptCookieNameTruncated;
     }
-    named.count = entry->unreported;
-    entry->unreported = 0;
-    static_cast<void>(Emit(named, calling_frame, generation));
+    named.count = TakeUnreported(*entry);
+    static_cast<void>(Emit(named, calling_frame, generation, thread_id));
   });
   // The read itself. A read with names no name record counted is recorded at
   // once and alone, with count 1, so a name it held is never only in the
@@ -251,13 +318,13 @@ void NativeScriptCookieSink::RecordDocumentCookieGet(const std::string_view cook
   read.flags |= kNativeScriptCookieReadRecord;
   read.unrecorded_names = unrecorded;
   if (ReadEntry* const entry = FindOrInsert(key)) {
-    const bool due = CountRead(*entry, read.string_length);
+    const bool due = CountRead(*entry, read.string_length, thread_id);
     if (unrecorded != 0) {
       read.count = 1;
       --entry->unreported;
+      unreported_reads_.fetch_sub(1, std::memory_order_release);
     } else if (due) {
-      read.count = entry->unreported;
-      entry->unreported = 0;
+      read.count = TakeUnreported(*entry);
     } else {
       return;
     }
@@ -265,7 +332,7 @@ void NativeScriptCookieSink::RecordDocumentCookieGet(const std::string_view cook
     read.flags |= kNativeScriptCookieTableFull;
     read.count = 1;
   }
-  static_cast<void>(Emit(read, calling_frame, generation));
+  static_cast<void>(Emit(read, calling_frame, generation, thread_id));
 }
 
 void NativeScriptCookieSink::RecordCookieStore(const NativeScriptCookieApi api,
@@ -327,7 +394,7 @@ void NativeScriptCookieSink::Record(NativeScriptCookieSummary summary,
   } else {
     summary.stack_digest = {};
   }
-  static_cast<void>(Emit(summary, frame_id, generation, sequence));
+  static_cast<void>(Emit(summary, frame_id, generation, CurrentThreadId(), sequence));
 }
 
 void NativeScriptCookieSink::RecordRead(NativeScriptCookieSummary summary,
@@ -337,6 +404,7 @@ void NativeScriptCookieSink::RecordRead(NativeScriptCookieSummary summary,
     return;
   }
   frame_id = CallingFrameId(frame_id);
+  const std::uint32_t thread_id = CurrentThreadId();
   const ReadKey key{frame_id,      summary.thread,      summary.api,        false,
                     summary.frame, summary.name_length, summary.name_prefix};
   base::AutoLock lock(reads_lock_);
@@ -345,16 +413,15 @@ void NativeScriptCookieSink::RecordRead(NativeScriptCookieSummary summary,
     return;
   }
   if (ReadEntry* const entry = FindOrInsert(key)) {
-    if (!CountRead(*entry, summary.string_length)) {
+    if (!CountRead(*entry, summary.string_length, thread_id)) {
       return;
     }
-    summary.count = entry->unreported;
-    entry->unreported = 0;
+    summary.count = TakeUnreported(*entry);
   } else {
     summary.flags |= kNativeScriptCookieTableFull;
     summary.count = 1;
   }
-  static_cast<void>(Emit(summary, frame_id, generation));
+  static_cast<void>(Emit(summary, frame_id, generation, thread_id));
 }
 
 NativeScriptCookieSink::ReadEntry* NativeScriptCookieSink::FindOrInsert(
@@ -397,9 +464,12 @@ NativeScriptCookieSink::ReadEntry* NativeScriptCookieSink::FindOrInsert(
 }
 
 bool NativeScriptCookieSink::CountRead(ReadEntry& entry,
-                                       const std::uint32_t string_length) noexcept {
+                                       const std::uint32_t string_length,
+                                       const std::uint32_t thread_id) noexcept {
   entry.string_length = string_length;
+  entry.thread_id = thread_id;
   ++entry.unreported;
+  unreported_reads_.fetch_add(1, std::memory_order_release);
   if (entry.reads != std::numeric_limits<std::uint32_t>::max()) {
     ++entry.reads;
   }
@@ -408,9 +478,15 @@ bool NativeScriptCookieSink::CountRead(ReadEntry& entry,
          entry.unreported == std::numeric_limits<std::uint32_t>::max();
 }
 
+std::uint32_t NativeScriptCookieSink::TakeUnreported(ReadEntry& entry) noexcept {
+  unreported_reads_.fetch_sub(entry.unreported, std::memory_order_release);
+  return std::exchange(entry.unreported, 0U);
+}
+
 bool NativeScriptCookieSink::Emit(const NativeScriptCookieSummary& summary,
                                   const std::uint64_t frame_id,
                                   const std::uint64_t generation,
+                                  const std::uint32_t thread_id,
                                   const std::uint64_t sequence) noexcept {
   NativeProbeSink& sink = NativeProbeSink::Get();
   NativeProbeEvent event;
@@ -419,10 +495,9 @@ bool NativeScriptCookieSink::Emit(const NativeScriptCookieSummary& summary,
   event.header.sequence_number =
       sequence ? sequence : sink.next_sequence_.fetch_add(1, std::memory_order_relaxed);
   event.header.session_id = sink.session_id_.load(std::memory_order_relaxed);
-  event.header.monotonic_time_ns =
-      static_cast<std::uint64_t>(base::TimeTicks::Now().since_origin().InNanoseconds());
+  event.header.monotonic_time_ns = MonotonicNs();
   event.header.process_id = static_cast<std::uint32_t>(base::GetCurrentProcId());
-  event.header.thread_id = static_cast<std::uint32_t>(base::PlatformThread::CurrentId().raw());
+  event.header.thread_id = thread_id;
   event.header.frame_id = frame_id;
   event.header.payload_size = kNativeRequestPayloadSize;
   event.inline_payload = EncodeNativeScriptCookiePayload(summary);

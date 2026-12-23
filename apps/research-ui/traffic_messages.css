@@ -1,0 +1,87 @@
+/* Messages tab of a WebSocket (traffic_messages.js): its state and totals, the
+   filter, then the list and the selected message, each of which scrolls on its
+   own. The list keeps its place while a message is open. */
+#screen-traffic .traffic-messages:not([hidden]) { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; container: traffic-messages / size; }
+.traffic-messages > :is(.traffic-message-state, .traffic-message-totals, .traffic-message-gap) { flex: none; margin: 0; padding: 0 12px; font: 12px/18px var(--sans); overflow-wrap: anywhere; }
+.traffic-messages > .traffic-message-state { padding-top: 10px; }
+.traffic-message-state[data-state="failed"], .traffic-message-state[data-state="refused"] { color: var(--state-danger); }
+.traffic-messages > .traffic-message-totals { color: var(--muted); font-variant-numeric: tabular-nums; }
+.traffic-messages > .traffic-message-gap { color: var(--state-warn); }
+.traffic-messages [hidden] { display: none; }
+
+.traffic-message-tools { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 12px; }
+.traffic-message-tools > .traffic-response-find { flex: 1 1 150px; }
+.traffic-message-tools .traffic-payload-toggle > .secondary-button { min-height: 26px; font-size: 11px; }
+.traffic-message-tools .traffic-payload-toggle > .secondary-button[aria-pressed="true"] { position: relative; border-color: var(--accent); color: var(--text); }
+.traffic-message-type-filter { height: 26px; padding: 0 4px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel-2); color: var(--text); font: 11px var(--sans); }
+.traffic-message-type-filter:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.traffic-message-count { color: var(--muted); font: 11px/16px var(--sans); font-variant-numeric: tabular-nums; }
+.traffic-message-count:empty { display: none; }
+.traffic-message-error { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 12px 8px; color: var(--state-danger); font: 12px/18px var(--sans); }
+
+.traffic-message-split { display: grid; flex: 1 1 0; grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-height: 0; border-top: 1px solid var(--line); }
+.traffic-message-split[data-open="true"] { grid-template-rows: minmax(0, 2fr) minmax(0, 3fr); }
+.traffic-message-table { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; }
+.traffic-message-empty { margin: 0; padding: 20px 12px; color: var(--muted); font: 12px/1.5 var(--sans); text-align: center; }
+
+/* One grid for the head and the rows, so the columns line up beside a scrollbar
+   that takes room as well as one that does not. */
+.traffic-message-row { display: grid; box-sizing: border-box; grid-template-columns: 24px minmax(0, 1fr) 52px 72px 84px; align-items: center; height: 24px; font: 11px/16px var(--mono); }
+.traffic-message-row > span { min-width: 0; padding: 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.traffic-message-columns { border-bottom: 1px solid var(--line); background: var(--chrome); color: var(--muted); font: 11px/16px var(--sans); }
+.traffic-message-rows { min-height: 0; overflow: auto; scrollbar-gutter: stable; overflow-anchor: none; }
+.traffic-message-rows:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.traffic-message-canvas { position: relative; overflow: hidden; }
+.traffic-message-holder { position: absolute; top: 0; right: 0; left: 0; }
+.traffic-message-rows .traffic-message-row { cursor: default; }
+.traffic-message-rows .traffic-message-row.is-striped { background: color-mix(in srgb, var(--panel-2) 55%, transparent); }
+.traffic-message-rows .traffic-message-row:hover { background: var(--panel-3); }
+.traffic-message-rows .traffic-message-row[aria-selected="true"] { background: var(--accent-soft); box-shadow: inset 2px 0 var(--accent); }
+.traffic-message-row > .traffic-message-direction { padding: 0; text-align: center; }
+.traffic-message-row[data-direction="sent"] > .traffic-message-direction { color: var(--kind-request); }
+.traffic-message-row[data-direction="received"] > .traffic-message-direction { color: var(--kind-script); }
+.traffic-message-row > :is(.traffic-message-type, .traffic-message-size, .traffic-message-time) { color: var(--muted); }
+.traffic-message-row > :is(.traffic-message-size, .traffic-message-time) { text-align: right; font-variant-numeric: tabular-nums; }
+.traffic-message-row > .traffic-message-loading { grid-column: 2 / -1; color: var(--faint); font-family: var(--sans); }
+.traffic-message-row[data-direction="none"] > .traffic-message-preview { grid-column: 2 / -1; }
+.traffic-message-preview.is-missing, .traffic-message-preview > .is-missing { color: var(--muted); font-family: var(--sans); font-style: italic; }
+.traffic-message-cut { margin-right: 6px; padding: 0 4px; border: 1px solid var(--state-warn); border-radius: 3px; color: var(--state-warn); font: 10px/13px var(--sans); }
+
+.traffic-message { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 0 12px 12px; overflow: auto; border-top: 1px solid var(--line); background: var(--panel); }
+.traffic-message-head { display: flex; flex: none; align-items: center; gap: 4px; min-height: 34px; }
+.traffic-message-head > h2 { flex: none; margin: 0; font: 500 12px/16px var(--sans); }
+.traffic-message-head > .traffic-message-facts { flex: 1 1 0; min-width: 0; padding: 0 6px; overflow: hidden; color: var(--muted); font: 11px/16px var(--sans); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+#screen-traffic .traffic-message-head > .secondary-button { width: 24px; min-height: 24px; flex: none; padding: 0; }
+.traffic-message-head > .secondary-button[aria-disabled="true"] { cursor: default; opacity: .45; }
+.traffic-message > :is(.traffic-body-note, .traffic-hex-pager, .traffic-response-toolbar) { flex: none; margin: 0 0 8px; }
+.traffic-message > .secondary-button { flex: none; align-self: flex-start; }
+.traffic-message > .traffic-response-code { flex: 1 1 auto; min-height: 60px; max-height: none; }
+
+/* Wide enough for both beside each other. */
+@container traffic-messages (min-width: 860px) {
+  .traffic-message-split[data-open="true"] { grid-template: minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 1fr); }
+  .traffic-message { border-top: 0; border-left: 1px solid var(--line); }
+}
+/* Too low for both: the message covers the list, whose arrow keys still step
+   through it. The ring then shows on the message. */
+@container traffic-messages (max-width: 859px) and (max-height: 380px) {
+  .traffic-message-split[data-open="true"] { grid-template-rows: minmax(0, 1fr); }
+  .traffic-message-split[data-open="true"] > :is(.traffic-message-table, .traffic-message) { grid-area: 1 / 1; }
+  .traffic-message-split[data-open="true"] > .traffic-message-table { opacity: 0; }
+  .traffic-message { position: relative; z-index: 1; border-top: 0; }
+  .traffic-message-split:has(.traffic-message-rows:focus-visible) > .traffic-message:not([hidden]) { outline: 2px solid var(--accent); outline-offset: -2px; }
+}
+/* Lower still, as in the smallest window: the message has the whole tab, and
+   the totals, which General has too, make room for two more rows of the list. */
+@container traffic-messages (max-width: 859px) and (max-height: 260px) {
+  .traffic-messages > .traffic-message-totals { display: none; }
+  .traffic-messages > .traffic-message-state { padding-top: 6px; }
+  .traffic-message-tools { padding-block: 4px; }
+  .traffic-messages > :has(~ .traffic-message-split[data-open="true"]) { display: none; }
+  .traffic-message-split[data-open="true"] { border-top: 0; }
+}
+/* The type goes first, then the time: the size and the text say the most. */
+@container traffic-messages (max-width: 420px) {
+  .traffic-message-row { grid-template-columns: 24px minmax(0, 1fr) 64px 72px; }
+  .traffic-message-row > .traffic-message-type { display: none; }
+}

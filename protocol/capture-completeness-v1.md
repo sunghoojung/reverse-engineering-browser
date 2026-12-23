@@ -199,7 +199,7 @@ The broker stores the record like any other valid one and applies neither the
 category mask nor the session deadline to it: it accounts for what the session
 recorded and is not an observation. A malformed one is refused with reason
 `typed_payload` like any other record, and a producer's `broker_refusal`
-remains refused. The event index (`reb-event-index-v1/18`) folds each record
+remains refused. The event index (`reb-event-index-v1/22`) folds each record
 into `capture_end_spans`, one row per record, and the verdict reads the rows,
 so a second record of a process never hides the first.
 
@@ -580,7 +580,7 @@ no longer running:
 An id that is neither is `artifact_ids_unaccounted` (loss), counting the ids
 and naming the lowest eight. What explains an id: an `artifact_capture_failed`
 event that names it (the browser's own account, which is the cause
-`artifact_capture_failed`); the receiver's counts of what it refused or did not
+`artifact_capture_failed`, except for the reason below); the receiver's counts of what it refused or did not
 finish (`invalid`, `conflicts`, `io_errors`, `disk_reserve`,
 `sensitive_rejected`, `streams.abandoned`, `open_at_stop`,
 `dropped_after_refusal`, and `aborted` less `aborted_empty` and
@@ -590,8 +590,38 @@ and a named `artifact_channel_lost` gap, which says the browser lost the
 channel and stopped reporting each capture (the answer's
 `receiver.artifact_ids.explained_by`). The class is closed by the rule, not by a
 list of causes: whatever the receiver's counters do not account for is a loss.
+One reason of `artifact_capture_failed` says nothing was lost:
+`capture_ended_before_acknowledgment` names a transfer the receiver had not
+answered when the capture ended, such as the part of a response that was still
+open. The manifest settles it. An id it holds is stored and is no cause; an id
+it does not hold once the receiver has stopped is counted as
+`artifact_capture_failed` (loss) with that reason; and while the capture runs or
+the ids cannot be compared it is `artifact_answers_missing` (unproven).
+
 The reverse (a manifest entry no event names) is not a cause: an artifact the
 analyzers wrote, or one whose event was refused, is still stored.
+
+### Script texts the records name
+
+A `script_compiled` record names its text by SHA-256 and carries no artifact id,
+so the rule above cannot see a text that never arrived. The record goes through
+the shared ring, which outlives the renderer, and the text through a message,
+which does not: a page that ends right after an `eval` leaves the record and
+takes the text along, and no process is left to report it. So the digests are
+held to the manifest too, under the same conditions (the index has caught up,
+the manifest was read to its end with no damaged line, the capture is no longer
+running, the channel was not lost):
+
+> every text a record says was sent (retention `queued` or `duplicate`) must be
+> a stored source or body with its SHA-256.
+
+One that is not is `script_text_missing` (loss), counted once for each distinct
+text. A text the browser saw fail has an `artifact_capture_failed` cause beside
+it, which names the reason. Texts that could not be looked up are
+`script_text_unchecked` (unproven); the summary's `script_sources` says why.
+This is the summary's own join
+([native compiled scripts v3](native-compiled-scripts-v3.md#join-and-missing-text)),
+so the two agree.
 
 The response's `receiver.artifact_store` summarizes what was found: the
 manifest's state, bytes, entries and damaged lines, the blobs missing and
@@ -603,12 +633,13 @@ receiver is running) is not compared.
 
 `capture-configuration-v1.json` beside the event store, written by the
 launcher before the broker starts, whole or not at all (temporary file and
-rename). It holds booleans, numbers, the browser's reported support states and
-the SHA-256 of the module allowlist and invocation site files, never a path,
-socket, token or secret:
+rename). It holds booleans, numbers, the browser's version and reported support
+states and the SHA-256 of the module allowlist and invocation site files, never
+a path, socket, token or secret:
 
 ```json
-{"schema":"reb-capture-configuration-v1","complete_recording":false,
+{"schema":"reb-capture-configuration-v1","browser_version":"157.1.99.57",
+ "complete_recording":false,
  "light_recording":false,"artifact_receiver":true,"category_mask":4095,"category_mask_complete":true,
  "duration_limited":false,"duration_seconds":null,
  "shields_lists":{"state":"off","default_list_version":null,
@@ -626,6 +657,14 @@ socket, token or secret:
   "wasm_module_allowlist_sha256":null,"js_invocation_sites_sha256":null,
   "artifact_disk_reserve_mib":null}}
 ```
+
+`browser_version` is the version of Brave the launcher started, read from the
+browser itself. Its first number is Chromium's major version, and Chromium
+renumbers some of the values an event records (cookie reasons, for one) between
+major versions, so an answer that names them says when its names are of another
+one (`chromium_names_note`, [HTTP API](http-api.md)). It is null when it could not
+be read, and a configuration from before it has no such key. It does not change
+the verdict.
 
 `shields_lists` says whether Shields blocked by filter lists. The launcher writes
 it as `off` or `loading`, and replaces the file once with `loaded` or
@@ -929,9 +968,12 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `artifacts_refused` | loss | The receiver refused artifacts (invalid, conflict, write error or disk reserve). |
 | `artifact_manifest_short`, `artifact_blobs_missing`, `artifact_blobs_changed`, `artifact_blobs_corrupt` | loss | The manifest has fewer lines or bytes than the receiver's record, or a blob it names is gone, another size or (with `verify=contents`) not its digest. |
 | `artifact_ids_unaccounted` | loss | Events name artifact ids that no manifest entry holds and no failure event, receiver count or lost channel explains. |
+| `script_text_missing` | loss | Records say script texts were sent to be stored, and no stored source has their SHA-256. |
+| `script_text_unchecked` | unproven | Script texts the records name were not looked up in the whole manifest. |
 | `artifact_blobs_unreadable` | unproven | A stored file looked right to the plain read and could not be read when the contents were asked for. |
 | `artifact_manifest_grown`, `artifact_manifest_damaged`, `artifact_manifest_unreadable`, `artifact_store_unchecked` | unproven | The manifest is longer than the record says, holds lines that are not records or repeat an artifact id, cannot be opened, or could not be read to its end in the time given. |
 | `artifact_capture_failed`, `request_content_not_retained` | loss | Artifact captures failed, or content a session keeps was not retained (the summary's checks, with their reasons). |
+| `artifact_answers_missing` | unproven | The receiver had not answered some transfers when the capture ended, and the manifest's ids cannot be compared yet, so whether those artifacts are stored is not known. |
 | `configuration_missing`, `configuration_unreadable` | unproven | No usable capture configuration, or one that lacks a key the launcher always writes or holds one of the wrong type, so exclusions cannot be told from loss. |
 | `configuration_contradicts_store` | unproven | The configuration says no receiver ran and the folder holds a receiver's record or manifest, or does not say there was a recording and the folder holds a `recording/` folder or its report, or a light session's recording holds steps. |
 | `recording_incomplete` | loss | A complete recording whose verification report says it is not complete, holds no stream, or whose browser wrote a recording gap event. |
@@ -951,6 +993,8 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `capture_support_unconfirmed` | unproven | Captures asked for whose support the launcher could not confirm. |
 | `capture_limits` | exclusion | A sample count, list, hash or time limit that narrowed what was recorded. |
 | `capture_exclusion` | exclusion | Browser-internal evidence the capture counted instead of recorded (`capture_exclusion` records). |
+| `connections_not_recorded` | exclusion | No `websocket_recorder` record: this browser did not record or count WebSocket, WebTransport and WebRTC connections, or, with one that lacks bit 2, it did not count the last two. `kind` names what nothing looked for ([native WebSocket v1](native-websocket-v1.md#what-a-session-says-it-left-out)). |
+| `websocket_messages_lost` | loss | Messages of a WebSocket of which no byte or not every byte is stored, each counted once: `count`, and in `sent` and `received`. `segments` counts the segments of the message logs that are not there. |
 | `buffers_left_out` | exclusion | Buffers the capture leaves out on purpose. |
 | `category_mask` | exclusion | Records of categories the session's mask leaves out. |
 | `sensitive_artifacts_withheld` | exclusion | Artifacts withheld because they hold credentials. |
@@ -964,14 +1008,13 @@ pairs are compared: the broker's records read, handled and lines written
 against the store; the end records accepted against the end records stored;
 every span's issued numbers against what is stored and counted; the receiver's
 accepted artifacts, manifest bytes and blobs against the manifest and the files;
-the artifact ids the events name against the manifest; the broker's stop
-record against the bytes of the store and the lines of the two derived stores;
-the configuration's captures and
-limits against the support the browser reported; and, for a complete
-recording, the verification report against the manifest it read (session,
-number of streams, age) and against the broker's session, and that manifest
-against the chunk files. These pairs are left out on purpose, each with the
-reason:
+the artifact ids and the script texts the events name against the manifest; the
+broker's stop record against the bytes of the store and the lines of the two
+derived stores; the configuration's captures and limits against the support the
+browser reported; and, for a complete recording, the verification report against
+the manifest it read (session, number of streams, age) and against the broker's
+session, and that manifest against the chunk files. These pairs are left out on
+purpose, each with the reason:
 
 | Pair | Why it is not compared |
 | --- | --- |
@@ -984,7 +1027,7 @@ reason:
 | `drain.records` and `drain.stream_ends` against `counters` | One record's own numbers, and `connection.records_received` is already compared with what the broker handled. |
 | A manifest entry no event names | An artifact an analyzer wrote or one whose event was refused is still stored, so an entry nothing names is not a loss. |
 | An artifact's byte size or SHA-256 in an event against the manifest's | The events that carry them are the receiver's acknowledgment of the same store the manifest holds; `verify=contents` hashes the blobs against the manifest. |
-| The texts a `script_compiled` record claims (retention 1 to 3) against the stored sources | A record names a text by digest, not by artifact id, so the artifact ids the events name cannot see it. The summary's `script_sources` join compares the digests and reports `script_text_missing`. Every way the renderer or the browser does not keep a text is also an `artifact_capture_failed` reason (`compiled_script_source_backlog`, `compiled_script_source_not_delivered`, `complete_recording_credit_wait_expired`, `wasm_bytes_too_large_to_copy`, `wasm_module_backlog`, `wasm_error_text_backlog`, `wasm_error_text_not_delivered`), which is a loss here and is counted once for each marker, so a text lost with no marker at all is seen by the summary and not by the verdict. |
+| The texts a `script_compiled` record leaves to the response body (retention 3) against the stored bodies | The digest is of V8's text. A body in another charset, or with a byte order mark, holds the script under another digest, so a digest that is not found does not say that the script is missing. The summary's `script_sources` counts them (`network_body_missing`) and the verdict does not. |
 | Whether an armed JavaScript dispatch site that left no record ran | A context that compiled it and says nothing is named by the summary's `js_dispatch_sites_quiet` check ([quiet sites](native-js-dispatch-v1.md#quiet-sites)). It is not a loss, so it does not change the verdict. |
 | Wall-clock times (the broker's against the browser's) | They are different clock domains (the browser's steady clock against the broker's time ticks), so a difference is not evidence of anything. |
 

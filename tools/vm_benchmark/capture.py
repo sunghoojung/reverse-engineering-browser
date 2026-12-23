@@ -12,6 +12,7 @@ import time
 from types import SimpleNamespace
 
 from live_acceptance.stored import alive, launcher_of
+from vmre_kit import opened
 from vmre_kit.mcp import TARGET
 
 from . import corpus
@@ -74,12 +75,13 @@ def ended(launcher: int, seconds: float) -> bool:
     return True
 
 
-def recording_verdict(stored: Path) -> str:
-    """What the launcher's check of the recording said when the session ended."""
+def completeness(stored: Path, recorded: bool) -> str:
+    """What `get_session_completeness` says of the ended session, as a solver reads it."""
     checked = stored / "recording-verification.json"
-    if not checked.is_file():
+    if recorded and not checked.is_file():
         raise RuntimeError(f"the session ended without a check of its recording: {checked}")
-    return "complete" if json.loads(checked.read_text())["complete"] else "incomplete"
+    with opened.running(stored, TARGET / "origin-trace-backend") as (_, endpoint):
+        return reb_api("call", "get_session_completeness", "--endpoint-file", str(endpoint), env=dict(os.environ))["verdict"]
 
 
 def capture(case: corpus.Case, pages: Path, out: Path, brave: Path, complete: bool = False,
@@ -134,7 +136,7 @@ def load(case: corpus.Case, folder: Path, out: Path, given: Path, suffix: str, b
     if case.program != "env" and posted != {"input": answer["input"], "output": answer["output"]}:
         raise RuntimeError(f"the page computed {posted}, not {answer}")
     record = {"case": case.id, "brave": str(brave), "recorder": complete,
-              "verdict": recording_verdict(stored) if complete else None,
+              "completeness": completeness(stored, complete),
               "options": flags, "evidence": evidence(stored)}
     # What the solver gets: the store and the page, without logs, profile or anything of ours.
     given.mkdir(parents=True, exist_ok=True)

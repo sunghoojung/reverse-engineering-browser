@@ -4,11 +4,13 @@
 mod calls;
 mod detector;
 pub(crate) mod recording;
+pub(crate) mod sockets;
 pub(crate) mod store;
 use crate::support::{Mcp, Server, tool_text};
 use calls::{Planted, analyst_draft, collection_draft, float32};
 use detector::{Detector, SECRET};
 use serde_json::{Value, json};
+use sockets::SOCKET;
 use std::collections::BTreeMap;
 use store::{BYTECODE, DATA_SCRIPT, MODULE, REQUEST, SCRIPT};
 
@@ -24,7 +26,7 @@ const BELOW_FULL: [&[&str]; 6] = [
 
 /// Tools that return the secret when content is allowed, so their silence
 /// below that means it was withheld and not that it was never there.
-const HOLD_CONTENT: [&str; 17] = [
+const HOLD_CONTENT: [&str; 21] = [
     "compare_float32",
     "get_analyst_workspace",
     "get_api_collection",
@@ -32,6 +34,7 @@ const HOLD_CONTENT: [&str; 17] = [
     "get_cookie_provenance",
     "get_events",
     "get_recording_function_source",
+    "get_recording_values",
     "get_request_cookies",
     "get_request_headers",
     "get_source_format",
@@ -40,6 +43,9 @@ const HOLD_CONTENT: [&str; 17] = [
     "get_wasm_function_graph",
     "get_wasm_pseudocode",
     "get_wasm_value_flow",
+    "get_websocket",
+    "get_websocket_message",
+    "get_websocket_messages",
     "inspect_wasm",
     "wait_for_events",
 ];
@@ -56,7 +62,7 @@ const PARSE_SCRIPTS: [&str; 5] = [
 
 /// Tools that cannot succeed over a stored session. They are called all the
 /// same, and what they answer instead is checked.
-const NO_ANSWER_HERE: [(&str, &str); 9] = [
+const NO_ANSWER_HERE: [(&str, &str); 10] = [
     ("capture_action", "needs a running capture"),
     (
         "decoder_action",
@@ -69,6 +75,10 @@ const NO_ANSWER_HERE: [(&str, &str); 9] = [
     (
         "get_vm_debugger_trace",
         "runs only the project's own fixtures",
+    ),
+    (
+        "get_websocket_message_content",
+        "is binary, which every level refuses",
     ),
     (
         "live_wasm_action",
@@ -301,6 +311,41 @@ fn compare_float32_reads_no_artifact_below_full() {
     let row = &answer["result"]["structuredContent"]["detail"]["rows"][0]["input"];
     let word = u32::from_le_bytes(SECRET.as_bytes()[..4].try_into().unwrap());
     assert_eq!(row["bits"], format!("{word:08x}"), "{answer}");
+}
+
+/// A search answers whether a message holds a text, which is content even with
+/// the message withheld, so it is asked only when content is allowed. What a
+/// connection did, how large its messages are and when they passed is read at
+/// every level.
+#[test]
+fn a_search_inside_messages_is_refused_below_full() {
+    let server = Server::start();
+    plant(&server);
+    let place = json!({"session_id": "1", "request_id": SOCKET});
+    let mut search = place.clone();
+    search["q"] = json!(SECRET);
+    let tool = "get_websocket_messages";
+    let detector = Detector::new();
+    for flags in BELOW_FULL {
+        let mut mcp = connect(&server, flags);
+        let answer = call(&mut mcp, tool, &search);
+        assert_eq!(answer["result"]["isError"], true, "{flags:?}: {answer}");
+        let reason = tool_text(&answer);
+        assert!(reason.contains("needs --allow-content"), "{answer}");
+        assert!(reason.ends_with("No request was sent"), "{answer}");
+        let answer = call(&mut mcp, tool, &place);
+        assert!(answered(&answer), "{flags:?}: {answer}");
+        assert!(detector.find(&answer).is_none(), "{flags:?}: {answer}");
+        let page = &answer["result"]["structuredContent"];
+        assert_eq!(page["total"], 2, "{flags:?}: {answer}");
+        assert_eq!(page["messages"][1]["direction"], "received");
+        assert_eq!(page["messages"][1]["length"], SECRET.len());
+        assert_eq!(page["socket"]["closer"], "server");
+    }
+    let mut full = connect(&server, &["--permission", "full"]);
+    let answer = call(&mut full, tool, &search);
+    let page = &answer["result"]["structuredContent"];
+    assert_eq!(page["matching"], 2, "{answer}");
 }
 
 /// Codes, messages and fixed labels are the project's own words. Every level

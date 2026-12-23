@@ -34,7 +34,6 @@ const LEFT_DOWN: u32 = 1;
 const LEFT_UP: u32 = 2;
 const CLICK_STATE: u32 = 1;
 const SCROLL_PIXELS: u32 = 0;
-const ESCAPE: u16 = 53;
 const NUMBER_FLOAT64: CFIndex = 6;
 const BACKSPACE: u16 = 51;
 const ENTER: u16 = 36;

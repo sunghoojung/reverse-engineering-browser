@@ -4,11 +4,13 @@
 use super::response::{etag_json, matches_etag, not_modified};
 use super::{App, Query, streamed};
 use crate::{
+    chromium_names,
     error::{Error, Result},
     event_query, evidence,
     list_page::ListPage,
     request_cookies, request_har, request_headers, request_index,
     request_stack::InitiatorFrames,
+    session_completeness::files::configuration,
     validation,
 };
 use axum::{
@@ -16,11 +18,19 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, path::Path, time::Duration};
 
 /// How long a signal profile lookup may spend bringing its index up to the
 /// signal store before it answers that indexing is still under way.
 const SIGNAL_PROFILE_FOLD: Duration = Duration::from_secs(2);
+
+/// Marks an answer whose names of Chromium's numbers may not be those of the
+/// browser that recorded the session beside `store`.
+fn note_chromium_names(document: &mut Value, store: &Path) {
+    if let Some(note) = chromium_names::of_another_version(&configuration(store)) {
+        document["chromium_names_note"] = json!(note);
+    }
+}
 
 impl App {
     pub(super) async fn request_stack_route(&self, q: Query) -> Result<Value> {
@@ -267,6 +277,7 @@ impl App {
                     credentials,
                 );
                 document["coverage"] = detail.coverage.to_json();
+                note_chromium_names(&mut document, &options.store);
                 Ok(document)
             })
             .await?
@@ -327,6 +338,7 @@ impl App {
                     credentials,
                 );
                 document["coverage"] = detail.coverage.to_json();
+                note_chromium_names(&mut document, &options.store);
                 Ok(document)
             })
             .await?
@@ -438,6 +450,7 @@ impl App {
                     "located_outside_window": 0,
                     "unreadable": unreadable,
                 });
+                note_chromium_names(&mut document, &options.store);
                 Ok(document)
             })
             .await?
@@ -533,6 +546,7 @@ impl App {
                         credentials,
                         page,
                         source_bodies: true,
+                        messages: true,
                     },
                 );
             },

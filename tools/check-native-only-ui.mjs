@@ -902,6 +902,27 @@ assert.equal(contentLabel.hidden, true, 'only a live session is labeled');
   assert.match(watchedRow.getAttribute('aria-label'), /Request watch rule 1 matched, method too/);
   assert.equal(document.querySelector('#request-rows .request-row[data-request-id="plain"] .request-watched'), null, 'only the watched row');
   assert.equal(document.querySelector('#watch-injected'), null, 'captured paths never become elements');
+  // A row whose headers or cookies the capture lost says so itself, and a
+  // request Blink refused says Blocked and why. A row's facts end with it.
+  runInContext(`state.requests = [...state.requests, {...state.requests[1], id: 'lost', headersLost: [{part: 'request_headers', reason: 'no_record'},
+      {part: 'response_headers', reason: 'no_record'}, {part: 'sent_cookies', reason: 'not_captured_block_limit'}]},
+    {...state.requests[1], id: 'lost-cookies', headersLost: [{part: 'received_cookies', reason: 'a_later_reason'}]},
+    {...state.requests[1], id: 'refused', status: 'failed', failed: true, errorCode: -30, operation: 'request_failed', blockedReason: 'csp'}]; renderRequests();`, context);
+  const rowOf = id => document.querySelector(`#request-rows .request-row[data-request-id="${id}"]`);
+  const lostChip = rowOf('lost').querySelector('.request-lost');
+  assert.equal(lostChip.textContent, 'Headers lost');
+  assert.equal(lostChip.title, 'Not recorded: request headers, response headers (no record of them arrived); sent cookies (too large).');
+  assert(rowOf('lost').getAttribute('aria-label').endsWith(lostChip.title), 'the accessible name says what is lost');
+  assert.equal(rowOf('lost-cookies').querySelector('.request-lost').textContent, 'Cookies lost');
+  assert.equal(rowOf('lost-cookies').querySelector('.request-lost').title, 'Not recorded: received cookies (a later reason).');
+  assert.match(rule('.request-name > .request-lost'), /color: var\(--state-warn\)/, 'lost evidence takes the warning color');
+  const refusedStatus = rowOf('refused').querySelector('.status-error');
+  assert.match(refusedStatus.textContent, /^Blocked/);
+  assert.match(rowOf('refused').innerHTML, /Blocked before it was sent: the page's Content Security Policy does not allow it\. It never reached the network\./);
+  for (const id of ['plain', 'watched', 'refused']) assert.equal(rowOf(id).querySelector('.request-lost'), null, `${id} lost nothing`);
+  runInContext(`state.requests = state.requests.map(request => request.id === 'lost' ? {...request, headersLost: []} : request); renderRequests();`, context);
+  assert.equal(rowOf('lost').querySelector('.request-lost'), null, 'a list that arrives later takes the mark away');
+  runInContext(`state.requests = state.requests.slice(0, 2); renderRequests();`, context);
   const watchSection = document.querySelector('#exchange-inspector .traffic-watch');
   assert.match(watchSection.textContent, /Request watch rule 1 matched, method too/);
   assert.match(watchSection.textContent, /request_watch_match #4995 · renderer 42 · frame 7101/);

@@ -2400,11 +2400,15 @@ order, newest first, which the footer's **Capture order** also restores.
   a row: the newest window, a row selected whole from it, a row read from the
   store and each later poll. The rule comes from the backend's decode beside
   the record in a row's store read, and from the index row otherwise: the
-  polling window carries no decode.
+  polling window carries no decode. A request whose headers or cookies the
+  capture did not keep carries **Headers lost** or **Cookies lost**, whose
+  tooltip and General name the parts and why (the index row's `headers_lost`).
 - **Status** colors 3xx, 4xx and 5xx apart. Failed says why in its tooltip and
   on General and Headers, in words with the net error's name and code: `Failed:
   the connection was reset · net::ERR_CONNECTION_RESET (-101)`. The names are
-  those of the Chromium version `browser/config` pins. Pending has no
+  those of the Chromium version `browser/config` pins. Blocked means the
+  request never reached the network: Shields refused it, or the page's own
+  policy or mode did, which the tooltip names (`blocked_reason`). Pending has no
   response yet, and No loader means only the renderer recorded
   the request. End lost means the request's service worker ended it but the
   renderer had reused the slot holding its start, so its outcome is unknown

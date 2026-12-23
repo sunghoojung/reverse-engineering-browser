@@ -45,6 +45,32 @@ class Exchanges(EvidenceCase):
         self.assertIn("0 rows, the server saw 1 preflights", self.report.lines[-1].detail)
         self.assertIn("None counted, expected 1", self.report.lines[-1].detail)
 
+    def lost_headers(self):
+        self.preflights()
+        for row in self.backend.rows:
+            row["headers_lost"] = []
+        self.backend.answers[("/api/cookie-provenance", "any")] = {"list_coverage": {
+            "complete": False, "requests_without_lists": 1}}
+        return self.build.row(f"{exchanges.SHARED}?r=1", headers_lost=[
+            {"part": part, "reason": "no_record"} for part in ("request_headers", "sent_cookies", "received_cookies")])
+
+    def test_lost_headers_pass_when_the_row_names_them(self):
+        self.lost_headers()
+        exchanges.verify_lost_headers(self.run_)
+        self.assertEqual(self.statuses(), {"headers that were lost": "PASS"}, self.report.lines)
+
+    def test_lost_headers_fail_in_silence_or_on_a_whole_row(self):
+        self.lost_headers()["headers_lost"] = []
+        self.backend.rows[0]["headers_lost"] = [{"part": "response_headers", "reason": "no_record"}]
+        self.backend.answers[("/api/cookie-provenance", "any")] = {"list_coverage": {
+            "complete": True, "requests_without_lists": 0}}
+        exchanges.verify_lost_headers(self.run_)
+        self.assertEqual(self.statuses(), {"headers that were lost": "FAIL"})
+        detail = self.report.lines[-1].detail
+        self.assertIn("1 rows that lost {}", detail)
+        self.assertIn("PUT /exchanges/cors/allowed lost", detail)
+        self.assertIn("a cookie's provenance says", detail)
+
     def worker_answers(self):
         bodies = {**exchanges.MADE, "/exchanges/worker/passed": exchanges.PASSED}
         for path, body in bodies.items():

@@ -443,6 +443,43 @@ async fn an_unlinked_har_entry_adds_up_and_names_what_it_lacks() {
     assert_eq!(log["_reb"]["complete"], false);
 }
 
+/// A request Blink refused was never on the wire, so its entry misses nothing.
+#[tokio::test]
+async fn a_refused_request_leaves_the_archive_complete() {
+    let mut store = Store::default();
+    let page = json!({"process_id": 9});
+    let start = store.event(
+        41,
+        "request_initiated",
+        0,
+        b"POST example.test",
+        page.clone(),
+    );
+    let mut target = vec![0u8; 128];
+    (target[0], target[2], target[8]) = (2, 128, 2);
+    target[4..8].copy_from_slice(&5u32.to_le_bytes());
+    target[12..17].copy_from_slice(b"/sent");
+    store.event(41, "request_target", start, &target, page);
+    let failed = json!({"process_id": 9, "error_code": -30});
+    store.event(
+        41,
+        "request_failed",
+        start,
+        b"blocked_before_network; csp",
+        failed,
+    );
+
+    let server = Server::start().await;
+    store.write(&server);
+    let log = archive(&server, "").await;
+    let entry = &log["entries"][0];
+    assert_eq!(entry["request"]["url"], "https://example.test/sent");
+    assert_eq!(entry["response"]["status"], 0);
+    assert_eq!(entry["_reb"]["blocked_reason"], "csp", "{entry}");
+    assert_eq!(entry["_reb"]["missing"], json!([]));
+    assert_eq!(log["_reb"]["complete"], true, "{}", log["_reb"]);
+}
+
 /// What a service worker answered is under a request ID of its own, and is the
 /// response of the entry all the same: also of one a network attempt raced.
 #[tokio::test]
@@ -457,9 +494,15 @@ async fn a_service_workers_answer_is_the_response_of_its_har_entry() {
     };
     let answer = |store: &mut Store, asked: u64, number: u64, state: u8, block: &[u8]| {
         let id = (1 << 52) + (1 << 51) + number;
-        let link = json!({"initiator_process_id": 9, "initiator_request_id": asked,
-            "status_code": 200, "flags": 4});
-        let response = store.event(id, "response_started", 0, b"text/plain", link);
+        // Every record of the answer names the request it is for.
+        let link = |field: &str, value: Value| {
+            let mut link = json!({"initiator_process_id": 9, "initiator_request_id": asked});
+            link[field] = value;
+            link
+        };
+        let mut head = link("status_code", json!(200));
+        head["flags"] = json!(4);
+        let response = store.event(id, "response_started", 0, b"text/plain", head);
         let mut headers = vec![0u8; 128];
         (headers[0], headers[2], headers[4], headers[5]) = (2, 128, 1, state);
         headers[8] = 2;
@@ -468,11 +511,8 @@ async fn a_service_workers_answer_is_the_response_of_its_har_entry() {
         headers[48..80].copy_from_slice(&Sha256::digest(block));
         let creator = store.next();
         let artifact = store.artifact("response_headers", "network_request", creator, block);
-        let set = if state == 1 {
-            json!({"artifact_id": artifact})
-        } else {
-            json!({})
-        };
+        let kept = if state == 1 { &artifact } else { "0" };
+        let set = link("artifact_id", json!(kept));
         store.event(id, "response_headers", response, &headers, set);
         let mut out = vec![0u8; 128];
         (out[0], out[2], out[4], out[8], out[16]) = (3, 128, 1, 4, 4);
@@ -480,7 +520,7 @@ async fn a_service_workers_answer_is_the_response_of_its_har_entry() {
         let creator = store.next();
         let artifact = store.artifact("response_body", "network_response", creator, b"made");
         store.manifest.last_mut().unwrap()["creator_event_id"] = json!(response.to_string());
-        let set = json!({"artifact_id": artifact});
+        let set = link("artifact_id", json!(artifact));
         store.event(id, "response_body", response, &out, set);
     };
     let block = b"Content-Type: text/plain\r\nX-Made-By: worker\r\n";
@@ -506,11 +546,14 @@ async fn a_service_workers_answer_is_the_response_of_its_har_entry() {
         b"GET example.test",
         page(json!({})),
     );
-    let raced = json!({"initiator_process_id": 9, "initiator_request_id": 43, "resource_type": 13,
-        "browser_context_id_high": "5", "browser_context_id_low": "6"});
-    let sent = store.event(60, "request_started", 0, b"GET example.test", raced);
+    let sent = store.start(60, "GET", 13);
     answer(&mut store, 43, 3, 1, block);
     store.finish(60, sent, b"text/html", 1, b"from the network");
+    let raced = store.events.iter_mut();
+    for event in raced.filter(|event| event["request_id"] == "60") {
+        event["initiator_process_id"] = json!(9);
+        event["initiator_request_id"] = json!(43);
+    }
     store.event(43, "request_completed", start, b"completed", set);
 
     let server = Server::start().await;

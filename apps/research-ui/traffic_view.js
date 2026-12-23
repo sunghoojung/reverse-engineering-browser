@@ -419,8 +419,20 @@ function trafficNetError(code) {
   const words = Object.hasOwn(TRAFFIC_NET_ERROR_WORDS, key) ? TRAFFIC_NET_ERROR_WORDS[key] : name.toLowerCase().replaceAll('_', ' ');
   return `${words} · net::ERR_${name} (${key})`;
 }
+// Why Blink refused a request before it was sent (protocol/native-network-v3.md).
+const TRAFFIC_BLOCKED_REASONS = Object.freeze({csp: 'the page\'s Content Security Policy does not allow it',
+  mixed_content: 'a secure page may not load it over an insecure connection',
+  same_origin_mode: 'it asked another origin with the mode same-origin',
+  no_cors_redirect_mode: 'the mode no-cors allows only the redirect mode follow',
+  unsupported_scheme: 'fetch does not load URLs of this scheme',
+  integrity_policy: 'the page requires integrity metadata that it does not have',
+  subresource_filter: 'Chromium\'s ad filter matched it', inspector: 'DevTools was told to block it',
+  other: 'a check of the browser did not allow it'});
 function trafficFailureText(request) {
   if (request.shields === 'blocked') return 'Blocked by Shields';
+  if (request.blockedReason) {
+    return `Blocked before it was sent: ${TRAFFIC_BLOCKED_REASONS[request.blockedReason] ?? TRAFFIC_BLOCKED_REASONS.other}`;
+  }
   return request.errorCode ? `Failed: ${trafficNetError(request.errorCode)}` : 'Failed · no error code was recorded';
 }
 
@@ -433,6 +445,9 @@ function trafficStatusCell(request) {
   if (request.shields === 'replaced') {
     return {text: 'Replaced', className: 'status-redirect',
       title: `Shields answered this request with a stand-in${Number.isInteger(code) ? ` (HTTP ${code})` : ''}. The server did not send it.`};
+  }
+  if (request.blockedReason) {
+    return {text: 'Blocked', className: 'status-error', title: `${trafficFailureText(request)}. It never reached the network.`};
   }
   if (request.failed) {
     return {text: 'Failed', className: 'status-error', title: trafficFailureText(request)};
@@ -574,7 +589,7 @@ function renderTrafficDetails(container, request, notice = '', targetView = null
         request.hostOnly ? ' Its URL path and query are recorded only in content capture sessions.' : ''}`
       : `${request.hostOnly
       ? 'Native capture recorded method, host, status and lifecycle timing. URL path, query, headers and body bytes are recorded only in content capture sessions.'
-      : 'Native capture recorded method, URL path and query, status and lifecycle timing; the Headers tab shows retained headers.'} The request body is on the Payload tab. Response bodies are on the Response tab.`}${request.targetMalformed ? ' The URL target record is malformed and was not interpreted.' : ''}${request.urlTruncated && !fullTarget ? ' Request URL truncated.' : ''}${request.documentUrlTruncated ? ' Document URL truncated.' : ''}${request.methodTruncated ? ' Method truncated.' : ''}`];
+      : 'Native capture recorded method, URL path and query, status and lifecycle timing; the Headers tab shows retained headers.'} The request body is on the Payload tab. Response bodies are on the Response tab.`}${trafficHeadersLostText(request) ? ` ${trafficHeadersLostText(request)}` : ''}${request.targetMalformed ? ' The URL target record is malformed and was not interpreted.' : ''}${request.urlTruncated && !fullTarget ? ' Request URL truncated.' : ''}${request.documentUrlTruncated ? ' Document URL truncated.' : ''}${request.methodTruncated ? ' Method truncated.' : ''}`];
   // Captured values stay mono; coverage notes read as prose; Source is provenance.
   const kinds = ['value', request.documentUrl ? 'value' : 'prose', 'value', /^\d+$/.test(String(values[3])) ? 'value' : 'prose',
     'provenance', 'value', trafficTabs(request).length ? 'value' : 'prose', 'prose'];

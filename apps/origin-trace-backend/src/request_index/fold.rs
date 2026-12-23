@@ -1,11 +1,12 @@
 //! Folding one event into its request row: a new row, its members, its
 //! child records and its lifecycle.
 use super::{
-    BodyChild, Child, Member, Root, Row, UNIDENTIFIED, Watch, number, payload_text,
+    BodyChild, Child, Member, Root, Row, UNIDENTIFIED, Watch, lost_headers, number, payload_text,
     records::{
-        canonical, context_token, decode_response_body, decode_target, extension_link, length,
-        memory_cache, memory_cache_resource, memory_cache_target, mime_class, network_target,
-        resource, response_metadata, scoped_target, shields_outcome, tab_link,
+        blocked_reason, canonical, context_token, decode_response_body, decode_target,
+        extension_link, length, memory_cache, memory_cache_resource, memory_cache_target,
+        mime_class, network_target, resource, response_metadata, scoped_target, shields_outcome,
+        tab_link,
     },
     text,
 };
@@ -14,7 +15,7 @@ use serde_json::Value;
 
 /// Loader kind of a CORS preflight, which the network service sends itself
 /// (protocol/native-network-v3.md "CORS preflights").
-const CORS_PREFLIGHT_KIND: u8 = 11;
+pub(super) const CORS_PREFLIGHT_KIND: u8 = 11;
 
 impl Row {
     pub(super) fn new(id: String, kind: &str, start: u64, end: u64) -> Self {
@@ -45,6 +46,7 @@ impl Row {
             cache: false,
             worker_served: false,
             shields: None,
+            blocked: None,
             memory_cache: false,
             static_data: false,
             memory_cache_source: None,
@@ -77,6 +79,8 @@ impl Row {
             renderer_start: None,
             browser_start: None,
             preflight_of: None,
+            lifecycle: 0,
+            headers: None,
         }
     }
 }
@@ -112,6 +116,7 @@ fn member(row: &mut Row, event: &Value, start: u64, end: u64) {
 /// A record that belongs to a row without changing its lifecycle.
 pub(super) fn fold_child(row: &mut Row, event: &Value, kind: &str, start: u64, end: u64) {
     member(row, event, start, end);
+    lost_headers::fold_part(row, event, kind);
     if kind == "request_initiator_stack" {
         let bytes = hex::decode(event["payload"].as_str().unwrap_or("")).unwrap_or_default();
         row.stack_state = bytes.get(4).copied().unwrap_or(0);
@@ -251,6 +256,7 @@ pub(super) fn fold_lifecycle(
         row.status_rank = incoming;
     }
     row.browser |= context_token(event).is_some();
+    lost_headers::fold_lifecycle(row, event);
     if matches!(kind, "request_completed" | "request_failed")
         && number(&event["flags"]) & 4 != 0
         && number(&event["initiator_process_id"]) == 0
@@ -309,6 +315,9 @@ pub(super) fn fold_lifecycle(
     let response = (kind == "response_started").then(|| response_metadata(&payload));
     if let Some(shields) = shields_outcome(kind, version, &payload, event) {
         row.shields = Some(shields.into());
+    }
+    if let Some(reason) = blocked_reason(kind, version, &payload) {
+        row.blocked = Some(reason.into());
     }
     row.redirected |= kind == "request_redirected";
     // What a service worker answered with is what the page received, whatever

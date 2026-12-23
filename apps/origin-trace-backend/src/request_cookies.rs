@@ -287,9 +287,21 @@ fn describe_cookie(cookie: &Cookie, credentials: Credentials) -> Value {
     out
 }
 
-/// A valid cookie list record's state and unattributed count.
-pub(crate) fn list_facts(event: &Value) -> Option<(u8, u32)> {
-    decode_list(event).map(|list| (list.state, list.unattributed))
+/// A valid cookie list record's direction, state, hop and unattributed count.
+pub(crate) struct ListFacts {
+    pub(crate) sent: bool,
+    pub(crate) state: u8,
+    pub(crate) hop: u32,
+    pub(crate) unattributed: u32,
+}
+
+pub(crate) fn list_facts(event: &Value) -> Option<ListFacts> {
+    decode_list(event).map(|list| ListFacts {
+        sent: list.sent,
+        state: list.state,
+        hop: list.hop,
+        unattributed: list.unattributed,
+    })
 }
 
 /// The verified cookies of a retained list, or the reason none are shown.

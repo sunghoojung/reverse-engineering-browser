@@ -171,6 +171,12 @@ async fn cookie_provenance_reads_every_list_and_script_call_of_the_session() {
         document["script_coverage"],
         json!({"complete": true, "located_outside_window": 0, "unreadable": 0})
     );
+    // None of these requests has a recorded end, so no list of theirs is lost.
+    assert_eq!(
+        document["list_coverage"],
+        json!({"complete": true, "requests_without_lists": 0, "lists_not_captured": 0,
+            "lists_without_request": 0, "lists_unreadable": 0})
+    );
     assert!(!document.to_string().contains("value-1"));
     // A page of each list, which says the totals and where the next one starts.
     let read = async |page: &str| {

@@ -83,6 +83,33 @@ impl Lifecycle {
         }
     }
 
+    /// The facts as bits, for a stored row.
+    pub(crate) fn bits(&self) -> u8 {
+        [
+            self.ended,
+            self.failed,
+            self.responded,
+            self.from_cache,
+            self.from_service_worker,
+            self.download,
+        ]
+        .iter()
+        .enumerate()
+        .fold(0, |bits, (bit, set)| bits | (u8::from(*set) << bit))
+    }
+
+    pub(crate) fn from_bits(bits: u8) -> Self {
+        let set = |bit: u32| bits & (1 << bit) != 0;
+        Self {
+            ended: set(0),
+            failed: set(1),
+            responded: set(2),
+            from_cache: set(3),
+            from_service_worker: set(4),
+            download: set(5),
+        }
+    }
+
     /// The reason a hop without a `network` block has none; `last` is whether
     /// it is the request's final hop, the one its response belongs to, and
     /// `later_reported` whether a later hop of the request has a block.

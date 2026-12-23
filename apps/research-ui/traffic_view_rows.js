@@ -108,6 +108,7 @@ function trafficIndexRequest(row, origin) {
     targetLength: row.target_length, targetMalformed: row.target_malformed,
     firstTimestamp: BigInt(row.first_time_ns), lastTimestamp: BigInt(row.last_time_ns),
     transferSize: row.transfer_size, resourceSize: row.resource_size, fromCache: row.from_cache, shields: row.shields ?? null,
+    blockedReason: row.blocked_reason ?? null, headersLost: row.headers_lost ?? [],
     fromServiceWorker: row.from_service_worker, memoryCache: row.memory_cache === true, staticData: row.static_data === true,
     raceNetwork: row.race_network === true, endLost: row.end_lost === true, watch: trafficIndexWatch(row.watch),
     // Index-only facts: every row's body case, and the row a reuse names with its body.
@@ -202,6 +203,7 @@ function renderTrafficRows(container, requests, options) {
     const key = JSON.stringify([request.path, request.method, request.status, request.time,
       request.type, request.origin, request.hostOnly, request.failed, request.targetKind, request.operation, researcherName,
       request.tabLinkLabel, request.transferSize, request.resourceSize, request.fromCache, request.fromServiceWorker, request.shields,
+      request.blockedReason, request.headersLost,
       request.memoryCache, request.staticData, request.raceNetwork, request.endLost, request.mimeType, request.protocol, trafficWatchText(request.watch),
       request.initiator, trafficInitiatorFrame(request)?.title, request.errorCode, request.loaderObserved, time(request.firstTimestamp), time(request.lastTimestamp),
       time(request.responseTimestamp), scaleKey]);
@@ -230,6 +232,12 @@ function renderTrafficRows(container, requests, options) {
         const watched = trafficNode('span', 'request-watched', 'Watched');
         watched.title = `${trafficWatchText(request.watch)}. The General tab links to its observation in the Sources debugger.`;
         name.append(watched);
+      }
+      const headersLost = trafficHeadersLostText(request);
+      if (headersLost) {
+        const lost = trafficNode('span', 'request-lost', trafficHeadersLostLabel(request));
+        lost.title = headersLost;
+        name.append(lost);
       }
       const host = trafficNode('span', 'request-host', target.host);
       if (request.tabLinkLabel) host.append(trafficNode('span', 'request-tab-link', `${target.host ? ' · ' : ''}${request.tabLinkLabel}`));
@@ -270,7 +278,7 @@ function renderTrafficRows(container, requests, options) {
       }
       row.replaceChildren(name, status, type, cell('method', 'request-method', request.method, request.method),
         protocol, initiator, size, timeCell, waterfall);
-      row.setAttribute('aria-label', `${researcherName ? `${researcherName} (researcher name). ` : ''}${trafficOriginLabel(request)} ${request.hostOnly ? 'host-only metadata' : 'request'}: ${request.method} ${request.path}, ${status.textContent}, ${sizeCell.transfer}, ${timeLabel}, ${request.operation ?? 'network'}, request ${request.id}${request.watch ? `, ${trafficWatchText(request.watch)}` : ''}`);
+      row.setAttribute('aria-label', `${researcherName ? `${researcherName} (researcher name). ` : ''}${trafficOriginLabel(request)} ${request.hostOnly ? 'host-only metadata' : 'request'}: ${request.method} ${request.path}, ${status.textContent}, ${sizeCell.transfer}, ${timeLabel}, ${request.operation ?? 'network'}, request ${request.id}${request.watch ? `, ${trafficWatchText(request.watch)}` : ''}${headersLost ? `. ${headersLost}` : ''}`);
     }
     row.setAttribute('aria-selected', String(request.id === selectedId));
     // Positions in the whole list, not the mounted rows.

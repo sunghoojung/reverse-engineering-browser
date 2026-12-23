@@ -23,6 +23,7 @@ use std::{
 
 mod batch;
 mod fold;
+mod lost_headers;
 mod query;
 mod records;
 mod selection;
@@ -38,6 +39,7 @@ pub use shared::SharedIndex;
 pub(crate) use view::{reuse_host_differs, site};
 
 use batch::Batch;
+use lost_headers::HeaderFacts;
 use query::TabScope;
 use sql::{SCHEMA, collect, register};
 
@@ -46,7 +48,7 @@ pub const SIDECAR_SUFFIX: &str = ".requests-v2";
 const LEGACY_SUFFIX: &str = ".requests-v1";
 const FORMAT: &str = "reb-request-index-v2";
 /// The index's row layout; an index of another layout is rebuilt from byte 0.
-const LAYOUT: &str = "reb-request-index-v2/9+starters";
+const LAYOUT: &str = "reb-request-index-v2/9";
 const RECORD_BYTES: usize = 4096;
 /// How long a read folds new records before it answers from what is indexed.
 /// The backend's indexer folds the rest in the background, so a long store
@@ -204,6 +206,8 @@ struct Row {
     /// Shields refused the request (`blocked`) or answered it themselves
     /// (`replaced`); protocol/native-network-v3.md.
     shields: Option<String>,
+    /// Why Blink refused the request before it reached the network.
+    blocked: Option<String>,
     /// A `memory_cache_reuse` row (protocol/native-network-v3.md) and its
     /// static-data flag.
     memory_cache: bool,
@@ -261,6 +265,10 @@ struct Row {
     browser_start: Option<u8>,
     /// A CORS preflight: the `request_started` of the request it was sent for.
     preflight_of: Option<(String, u32, String)>,
+    /// What the browser recorded of the request's end (`Lifecycle::bits`).
+    lifecycle: u8,
+    /// Its header blocks and cookie lists; None in a metadata session.
+    headers: Option<HeaderFacts>,
 }
 
 struct View {
@@ -597,6 +605,20 @@ impl RequestIndex {
             "SELECT start, end FROM cookie_lists WHERE session = ?1 ORDER BY start",
             session,
         )
+    }
+
+    /// Ended requests of a session that the browser sent and no cookie list
+    /// accounts for.
+    pub fn requests_without_lists(&mut self, session: &str) -> Result<u64> {
+        self.read()?;
+        self.db()
+            .prepare_cached(
+                "SELECT COUNT(*) FROM rows WHERE root_session = ?1 AND lists_missing = 1",
+            )
+            .sql()?
+            .query_row([session], |row| row.get::<_, i64>(0))
+            .sql()
+            .map(|count| count as u64)
     }
 
     fn session_ranges(&mut self, query: &str, session: &str) -> Result<(Vec<RecordRange>, bool)> {

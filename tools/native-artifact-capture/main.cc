@@ -323,11 +323,11 @@ std::shared_ptr<network::ResourceRequestBody> BodyOf(const std::string& text) {
 }
 
 #include "artifact_in_flight_test.h"
-#include "blocked_bodies_test.h"
 #include "emit_admission_test.h"
 #include "request_bodies_test.h"
 #include "request_body_reads_test.h"
 #include "response_bodies_test.h"
+#include "response_body_blocks_test.h"
 #include "stream_end_vectors_test.h"
 
 void Corpus(reb::ArtifactReceiver& receiver, const std::filesystem::path& output) {

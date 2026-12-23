@@ -57,7 +57,7 @@ stored v1 or v2 meaning. [SAFETY.md](../SAFETY.md) governs capture and export.
 | Exclusion class 72, loader kind 11, Chromium patch 0079 | `cors_preflight`, `observe-cors-preflights` | [CORS preflights](#cors-preflights) |
 | Probe queue version 4 | the memory-cache counters | Request scope and tabs |
 | Chromium patch 0038 | `record-synchronous-requests-on-calling-thread` | Request scope and tabs |
-| Chromium patch 0080, Mojo `NativeProbeHost.CaptureServiceWorkerAnswer` | `keep-worker-answers-and-late-callers` | [What a service worker answers](#what-a-service-worker-answers) |
+| Chromium patch 0080, Mojo `NativeProbeHost.CaptureServiceWorkerAnswer` | `record-worker-answers-late-callers-and-refusals` | [What a service worker answers](#what-a-service-worker-answers), [requests with no script running](#requests-that-start-with-no-script-running), [requests blocked before the network](#requests-blocked-before-the-network) |
 | Chromium patch 0039, 0040 | `finish-service-worker-ends`, `record-memory-cache-reuse` | Request scope and tabs |
 | `memory_cache_reuse` payload version 2 | flag bit 2 `source_named` | Request scope and tabs |
 | `response_body` payload version 2 | flag bit 7 `snapshots_withheld` | Response bodies |
@@ -1030,7 +1030,7 @@ Still required before declaring this browser-ready:
 The network proxy never sees what a service worker answers a page's request
 with, whether the worker made it (`new Response(...)`), read it from Cache
 Storage or passed its own `fetch` on. Chromium patch
-`0080-keep-worker-answers-and-late-callers` takes it where
+`0080-record-worker-answers-late-callers-and-refusals` takes it where
 `content::ServiceWorkerSubresourceLoader` sends it to the page
 (`StartResponse`), in the page's renderer, which hands it to the browser in
 `NativeProbeHost.CaptureServiceWorkerAnswer`: the URL, the resource type, the
@@ -1153,6 +1153,57 @@ page's (request index field `shields`):
 
 A redirect or a removed query parameter, a blocked WebSocket and the
 blocked-domain page are not named.
+
+## Requests blocked before the network
+
+Blink refuses some loads itself, before any loader exists for them: the page's
+Content Security Policy forbids them, they are mixed content, or `fetch` was
+asked for something its mode does not allow. Nothing was sent, so the browser
+proxy has nothing to record, and before Chromium patch 0080 the attempt left no
+trace. It is now a row like that of any other request:
+
+1. `request_initiated` in the page's own context, with the method, the host and
+   the scheme class, and its `request_initiator_stack`, so the script that
+   tried is named.
+2. With request content, the `request_target` child, a long http(s) target
+   whole ([whole targets](#whole-targets)).
+3. `request_failed` with no status and no size, and the payload
+   `blocked_before_network; REASON` in place of `failed`:
+
+| Reason | Blink refused it because |
+| --- | --- |
+| `csp` | The page's Content Security Policy does not allow it |
+| `mixed_content` | A secure page asked for it over an insecure connection |
+| `same_origin_mode` | It asked another origin with the mode `same-origin` |
+| `no_cors_redirect_mode` | It asked with the mode `no-cors` and a redirect mode other than `follow` |
+| `unsupported_scheme` | `fetch` does not load URLs of its scheme |
+| `integrity_policy` | The page's Integrity-Policy requires integrity metadata it does not have |
+| `subresource_filter` | Chromium's own ad filter matched it (Shields acts later, in the [proxy](#what-shields-did)) |
+| `inspector` | DevTools was told to block its URL |
+| `other` | Another check, such as a local file asked for by a web page |
+
+Blink gives such a load no net error. The record has the code that Chromium
+names a refusal with: -30 (`ERR_BLOCKED_BY_CSP`) for `csp` and -20
+(`ERR_BLOCKED_BY_CLIENT`) for the rest. The request index field
+`blocked_reason` is the reason, and null for every other row, so a -20 from an
+extension or the network service does not read as Blink's.
+
+The records are made where Blink refuses: `ResourceFetcher::RequestResource`
+for every element, style, script, XHR, `EventSource` and preload, and the early
+returns of `fetch`, `fetchLater` and `navigator.sendBeacon` that never reach
+it. What the preload scanner is refused is not recorded, because the parser
+asks for it again. A request Blink refuses at a redirect keeps the row of the
+request that was redirected, which fails with `ERR_ABORTED`.
+
+Not recorded, since another process or object refuses it:
+
+- A document or frame that CSP (`frame-src`, `form-action`), mixed content or a
+  policy of the browser refuses. `NavigationRequest` in the browser process
+  ends it before it asks for a loader; it would need a hook there.
+- A WebSocket or WebTransport connection that CSP refuses in its constructor.
+
+Inactive, a refused load costs one atomic load. Active, it costs what a
+`data:` load does.
 
 ## Response bodies
 
@@ -2275,6 +2326,26 @@ and the Cookies tab lists each such hop with it.
   record lies). Every browser request is followed. A request with no header
   record (any request of a metadata-only session) has no final block to miss
   and is never counted there.
+
+The row of a request says itself what of it was lost, so no reader has to
+compare two lists to find out. The request index field `headers_lost` lists
+each part (`request_headers`, `response_headers`, `sent_cookies`,
+`received_cookies`) with its reason: the state of a block or list that was not
+kept (4 to 8), or, for a part with no record, `no_record` when the request
+reached the network (`not_reported` and `no_raw_response` above) or
+`download`. A part the request never had is not listed: a cached or worker's
+answer sent none, and a preflight has no cookies. Traffic marks such a row
+**Headers lost** or **Cookies lost**.
+
+`get_cookie_provenance` counts what may hold the cookie it was asked about in
+`list_coverage`: `requests_without_lists` (rows whose `sent_cookies` or
+`received_cookies` have no record, and in a session without request content
+every request that was sent), `lists_not_captured` (lists in state 4 to 8),
+`lists_without_request` (the unattributed count of each producer) and
+`lists_unreadable` (kept lists whose bytes are missing or damaged). `complete`
+is true only when all are zero, no list is unread and no queue dropped a
+record. Before it, an answer over lost lists read as proof that no other
+request sent or set the cookie.
 
 The Traffic footer shows the same counts for the loaded rows as one item,
 "N header sets missing", whose breakdown lists each count with its reason, so

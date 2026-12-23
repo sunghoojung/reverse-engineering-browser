@@ -2930,6 +2930,7 @@ int main(int argc, char** argv) {
   Run<&SequenceWordsFollowIssuedNumbers>();
   Run<&BrowserInternalExclusion>();
   Run<&RendererAnsweredRequests>();
+  Run<&RequestsBlockedBeforeTheNetwork>();
   Run<&RendererFetchOwners>();
   Run<&ServiceWorkerRequestEnds>();
   Run<&ServiceWorkerStartSequenceLock>();

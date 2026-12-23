@@ -15,7 +15,7 @@ const view = load(['apps/research-ui/request_stack.js', 'apps/research-ui/traffi
   'apps/research-ui/traffic_view_coverage.js', 'apps/research-ui/traffic_filter.js',
   'apps/research-ui/traffic_response.js'], `trafficSortedRequests, trafficSearchRequests,
   trafficRequestDomain, trafficIndexRequest, trafficParseFilter, trafficApplyFilter, trafficBrowserInternal, trafficSizeCell, trafficWaterfall,
-  trafficInitiatorFrame, trafficStatusCell, responseBodyCase, trafficWatchText`);
+  trafficInitiatorFrame, trafficStatusCell, trafficHeadersLostText, responseBodyCase, trafficWatchText`);
 
 const model = requestsFromEvents(golden.events, 'live');
 // Tabs and the unresolved reason come from tab sets and links, as Traffic attaches them.
@@ -28,7 +28,7 @@ golden.rows.forEach((row, index) => {
   for (const field of ['id', 'path', 'method', 'status', 'time', 'type', 'targetKind', 'hostOnly', 'failed', 'interrupted',
     'tabId', 'operation', 'targetMalformed', 'transferSize', 'resourceSize', 'fromCache', 'fromServiceWorker', 'memoryCache',
     'staticData', 'raceNetwork', 'endLost', 'mimeType', 'protocol', 'responseTimestamp', 'errorCode', 'loaderObserved', 'initiator', 'mainFrame',
-    'tabReason', 'memoryCacheSource', 'watch', 'preflightFor', 'preflights']) {
+    'tabReason', 'memoryCacheSource', 'watch', 'preflightFor', 'preflights', 'shields', 'blockedReason']) {
     assert.deepEqual(shown[field], expected[field], `${expected.id} ${field}`);
   }
   // Why the body is or is not retained, decided from the row's own records.
@@ -73,6 +73,21 @@ assert(lost && lost.status === 'incomplete' && view.trafficStatusCell(lost).text
 const raced = shownRows.find(row => row.raceNetwork);
 assert(raced && raced.status === 'failed' && raced.fromServiceWorker && view.trafficStatusCell(raced).text === 'Failed');
 assert.equal(shownRows.filter(row => row.endLost || row.raceNetwork).length, 3);
+// A request the renderer refused says why, in both models, and never reads as
+// one the network failed.
+const refusals = shownRows.filter(row => row.blockedReason);
+assert.deepEqual(refusals.map(row => row.blockedReason).sort(), ['csp', 'other'], 'the golden holds two refused requests');
+for (const row of refusals) {
+  assert.equal(view.trafficStatusCell(row).text, 'Blocked');
+  assert.match(view.trafficStatusCell(row).title, /^Blocked before it was sent: .+\. It never reached the network\.$/);
+}
+// What the index says was lost of a row reads in the words of the interface.
+const lossy = shownRows.filter(row => row.headersLost.length);
+assert(lossy.length >= 2, 'the golden holds rows that lost headers');
+for (const row of lossy) {
+  assert.match(view.trafficHeadersLostText(row), /^Not recorded: /);
+  assert.doesNotMatch(view.trafficHeadersLostText(row), /_|undefined/, `${row.id}: every part and reason has words`);
+}
 // What a service worker answered is the row's response and body, although the
 // network attempt that raced it was answered later.
 const answered = model.filter(row => row.fromServiceWorker && row.responseStarted);

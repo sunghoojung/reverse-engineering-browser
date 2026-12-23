@@ -102,6 +102,8 @@ input[type="file"]:hover::file-selector-button { background: var(--panel-3); }
 /* The chip is a request_watch_match, a network record: the network kind's color
    (rose), as Evidence colors that record, never foam, the script kind and ready state. */
 .request-name > .request-watched { flex: 0 0 auto; padding: 0 4px; border-radius: 3px; background: color-mix(in srgb, var(--kind-request-fill) 16%, transparent); color: var(--kind-request); font: 600 9px/14px var(--sans); }
+/* What the capture lost of the row's headers or cookies: a warning, not a kind. */
+.request-name > .request-lost { flex: 0 0 auto; padding: 0 4px; border-radius: 3px; background: color-mix(in srgb, var(--state-warn) 16%, transparent); color: var(--state-warn); font: 600 9px/14px var(--sans); }
 #screen-traffic .traffic-watch { padding-top: 0; }
 #screen-traffic .traffic-watch-record { color: var(--muted); }
 #screen-traffic .traffic-watch-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 8px; }

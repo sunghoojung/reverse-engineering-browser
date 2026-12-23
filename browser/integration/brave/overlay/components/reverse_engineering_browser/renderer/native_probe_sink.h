@@ -695,10 +695,23 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
                                      const std::int64_t encoded_data_length,
                                      const std::int64_t decoded_body_length) noexcept {
     if (request.AnsweredInRenderer()) [[unlikely]] {
-      RecordRendererRequestCompleteSlow(request, target, target_length, port, error_code,
-                                        encoded_data_length, decoded_body_length);
+      RecordRendererRequestCompleteSlow(request, {.target = target,
+                                                  .target_length = target_length,
+                                                  .port = port,
+                                                  .error_code = error_code,
+                                                  .encoded_data_length = encoded_data_length,
+                                                  .decoded_body_length = decoded_body_length});
     }
   }
+  // The end of a start Blink refused before a loader existed for it: the same
+  // records, with the reason in request_failed. target is the whole path and
+  // query of an http(s) URL. Callers check IsCaptureArmed first.
+  void RecordRequestBlocked(const NativeRendererRequest& request,
+                            NativeBlockedReason reason,
+                            std::string_view target,
+                            std::size_t target_length,
+                            std::string_view host,
+                            int port) noexcept;
   // A request content::ServiceWorkerSubresourceLoader ended itself
   // (NativeServiceWorkerEndsRequest): the renderer completion, with
   // from_service_worker, of the http(s) start this process recorded under
@@ -810,12 +823,7 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
                                                                  std::string_view scheme,
                                                                  std::string_view host) noexcept;
   void RecordRendererRequestCompleteSlow(const NativeRendererRequest& request,
-                                         std::string_view target,
-                                         std::size_t target_length,
-                                         int port,
-                                         std::int32_t error_code,
-                                         std::int64_t encoded_data_length,
-                                         std::int64_t decoded_body_length) noexcept;
+                                         const NativeRendererEnd& end) noexcept;
   void RecordServiceWorkerRequestEndSlow(std::int32_t request_id,
                                          std::string_view target,
                                          std::size_t target_length,

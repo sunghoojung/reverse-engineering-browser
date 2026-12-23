@@ -10,6 +10,7 @@ mod blocked;
 mod bodies;
 mod body_fixtures;
 mod fixtures;
+mod lost_headers;
 mod preflights;
 mod queries;
 mod rows;
@@ -108,6 +109,8 @@ fn request_index_ui_parity_golden() {
     worker_answers::worker_answers(&mut store);
     starters::starters(&mut store);
     blocked::blocked(&mut store);
+    blocked::refused(&mut store);
+    lost_headers::lost_headers(&mut store);
     // A request a watch rule matched: the match is a child of its row.
     let initiated = store.push(
         41,

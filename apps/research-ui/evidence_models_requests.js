@@ -3,6 +3,10 @@
 // the child records and watch match joined to it. A part of the evidence
 // models; loads after evidence_models.js.
 
+      // The reasons Blink names for a request it refused; a later browser's is 'other'.
+      const BLOCKED_REASONS = Object.freeze(['csp', 'mixed_content', 'same_origin_mode', 'no_cors_redirect_mode', 'unsupported_scheme',
+        'integrity_policy', 'subresource_filter', 'inspector', 'other']);
+
       // A child record joins its exact parent lifecycle record, never by URL.
       function requestChildOf(details, parent, type) {
         return parent ? details.find(event => event.type === type && event.parent_event_id === parent.sequence_number &&
@@ -372,9 +376,12 @@
             ? 'replaced'
             : event.protocol_version >= 3 && event.type === 'request_failed' && event.error_code === -20 &&
               payload === 'blocked_by_shields' ? 'blocked' : previous?.shields ?? null;
+          // Why Blink refused it before any loader existed (protocol/native-network-v3.md).
+          const refusal = event.protocol_version >= 3 && event.type === 'request_failed' && /^blocked_before_network; (.*)$/s.exec(payload);
           requests.set(id, {
             id,
             shields,
+            blockedReason: refusal ? BLOCKED_REASONS.includes(refusal[1]) ? refusal[1] : 'other' : previous?.blockedReason ?? null,
             path: updatesTarget ? target.value : previous?.path ?? 'Unidentified network event',
             method: updatesTarget && target.method ? target.method : previous?.method ?? 'EVENT',
             status,

@@ -1,5 +1,6 @@
-//! Responses whose body the browser kept from the page that asked
-//! (protocol/native-network-v3.md "Bodies the browser blocked").
+//! Responses whose body the browser kept from the page that asked, and
+//! requests it refused before they were sent (protocol/native-network-v3.md
+//! "Bodies the browser blocked", "Requests blocked before the network").
 use super::body_fixtures::body;
 use super::*;
 
@@ -34,6 +35,51 @@ pub(super) fn blocked(store: &mut Store) {
     store.push(7, 1282, "request_started", b"GET orb.test", set);
     let set = tab(json!({"error_code": -32}));
     store.push(7, 1282, "request_failed", b"failed", set);
+}
+
+/// Two requests Blink refused itself, one for a reason of a later browser, and
+/// one that an extension refused with the same error.
+pub(super) fn refused(store: &mut Store) {
+    let ends: [(&[u8], i64); 3] = [
+        (b"blocked_before_network; csp", -30),
+        (b"blocked_before_network; something_new", -20),
+        (b"failed", -20),
+    ];
+    for (at, (payload, error)) in ends.into_iter().enumerate() {
+        let request = 1283 + at as u64;
+        let set = json!({"loader_kind": 16, "scheme_class": 2});
+        store.push(53, request, "request_initiated", b"GET no.test", set);
+        let set = json!({"scheme_class": 2, "error_code": error});
+        store.push(53, request, "request_failed", payload, set);
+    }
+}
+
+#[test]
+fn a_request_blink_refused_names_its_reason() {
+    let (_root, mut index) = stopped::store(refused);
+    let answer = page(&mut index, "sort=capture&order=asc");
+    let rows: Vec<_> = answer["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            json!([
+                row["status"],
+                row["blocked_reason"],
+                row["error_code"],
+                row["response_body"]["case"],
+            ])
+        })
+        .collect();
+    let case = "failed_before_response";
+    assert_eq!(
+        json!(rows),
+        json!([
+            ["failed", "csp", -30, case],
+            ["failed", "other", -20, case],
+            ["failed", null, -20, case],
+        ])
+    );
 }
 
 #[test]

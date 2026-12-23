@@ -105,7 +105,7 @@ impl Refusals {
             }
             (Some("network"), Some("cookie_list")) => {
                 if let Some(reason) =
-                    request_cookies::list_facts(event).and_then(|(state, _)| header_refusal(state))
+                    request_cookies::list_facts(event).and_then(|list| header_refusal(list.state))
                 {
                     *self.content.entry(("cookie_list", reason)).or_default() += 1;
                 }

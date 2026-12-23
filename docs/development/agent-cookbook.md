@@ -118,7 +118,8 @@ checks:
 - `final_headers_missing`: requests that ended with provisional headers only.
   Its `reason` says why; `from_cache`, `service_worker`, `download` and
   `failed` are expected, `not_reported` is a capture gap. `get_request_headers`
-  names the reason per hop as `network_block_missing`.
+  names the reason per hop as `network_block_missing`, and the
+  `get_requests` row lists the parts it lost as `headers_lost`.
 - `memory_cache_reuse_not_recorded`: a renderer from an earlier build passed
   its 4,096 memory-cache rows for the capture; later reuses were counted, not
   recorded. Current renderers record every reuse. Reuses in a

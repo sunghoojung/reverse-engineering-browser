@@ -159,7 +159,7 @@ allowance under a 1 MiB budget, the session's snapshot share and its refund,
 and the 16 MiB seal that publishes a stream without a copy and names it from
 every later record (truncated, exactly 16 MiB, cancelled and at capture end).
 A `data:` document is kept under a name with its media type alone.
-`blocked_bodies_test.h` drives bodies ORB kept from the page: with, without and
+`response_body_blocks_test.h` drives bodies ORB kept from the page: with, without and
 with a broken `Content-Length`, a raw response that comes after the loader's
 end, an error status, and an answer that is empty because the server's was.
 

@@ -375,13 +375,16 @@ impl App {
                 // A cookie spans the session, so no one request's bytes
                 // bound it: the index locates every script call and
                 // every list of an indexed request, read in store order.
-                let (mut ranges, caught_up, (indexed_to, store_end)) = requests.with(|index| {
-                    let (scripts, scripts_caught_up) = index.script_cookies(&session)?;
-                    let (lists, lists_caught_up) = index.cookie_lists(&session)?;
-                    let mut ranges = scripts;
-                    ranges.extend(lists);
-                    Ok::<_, Error>((ranges, scripts_caught_up && lists_caught_up, index.extent()))
-                })?;
+                let (mut ranges, without_lists, caught_up, (indexed_to, store_end)) = requests
+                    .with(|index| {
+                        let (scripts, scripts_caught_up) = index.script_cookies(&session)?;
+                        let (lists, lists_caught_up) = index.cookie_lists(&session)?;
+                        let without_lists = index.requests_without_lists(&session)?;
+                        let mut ranges = scripts;
+                        ranges.extend(lists);
+                        let caught_up = scripts_caught_up && lists_caught_up;
+                        Ok::<_, Error>((ranges, without_lists, caught_up, index.extent()))
+                    })?;
                 ranges.sort_by_key(|range| range.first);
                 let lookup = |ids: &[&str]| {
                     crate::artifact_lookup::find_many(
@@ -426,7 +429,7 @@ impl App {
                     .ok()
                 };
                 let drops = gaps.drops(&options.store, &session)?;
-                let mut document = fold.finish(&drops, &identities, &select);
+                let mut document = fold.finish(&drops, without_lists, &identities, &select);
                 if let Some(page) = page {
                     page.cut(&mut document, &["set_by", "script", "sent_with"]);
                 }

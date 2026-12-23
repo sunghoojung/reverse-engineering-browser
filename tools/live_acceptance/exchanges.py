@@ -191,6 +191,28 @@ def verify_worker_answers(run: Run) -> None:
                      "with their headers on the page's rows")
 
 
+def verify_lost_headers(run: Run) -> None:
+    """The network service reports nothing of what a shared worker sends."""
+    rows, problems = run.rows(), []
+    shared = find_rows(rows, target=f"{SHARED}?r=1", method="GET")
+    parts = {lost["part"]: lost["reason"] for row in shared for lost in row.get("headers_lost", [])}
+    if len(shared) != 1 or parts != {"request_headers": "no_record", "sent_cookies": "no_record",
+                                     "received_cookies": "no_record"}:
+        problems.append(f"the shared worker's request: {len(shared)} rows that lost {parts}")
+    for path, _, _ in PREFLIGHTS:
+        for row in find_rows(rows, target=f"{path}?r=1"):
+            if row.get("headers_lost") != []:
+                problems.append(f"{row['method']} {path} lost {row.get('headers_lost')}")
+    provenance = run.api.get("/api/cookie-provenance", session_id=run.session.session_id, name="any")
+    coverage = provenance.get("list_coverage") or {}
+    if coverage.get("complete") is not False or int(coverage.get("requests_without_lists") or 0) < 1:
+        problems.append(f"a cookie's provenance says {coverage} of the lists")
+    run.report.check(ISSUE, "headers that were lost", problems,
+                     "the row of a request whose headers and cookies have no record says so, the page's own rows lost "
+                     "none, and a cookie's provenance counts it")
+
+
 def verify(run: Run) -> None:
     verify_preflights(run)
+    verify_lost_headers(run)
     verify_worker_answers(run)

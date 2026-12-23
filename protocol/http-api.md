@@ -1947,7 +1947,10 @@ waits for one when its client reads on.
   says which: `redirect`, `failed`, `incomplete`, `pending`, `complete`, or
   `unlinked` for a row with no request start to join hops to, such as a
   memory-cache reuse. `_reb.shields` is `blocked` or `replaced` on the final hop
-  of a request Brave Shields refused or answered themselves.
+  of a request Brave Shields refused or answered themselves. `_reb.blocked_reason`
+  is why the page's renderer refused a request before it was sent (the row's
+  field); such an entry is `unlinked` and misses no headers or body, since none
+  were on the wire.
 - A hop's URL is its `request_target` child, read whole from its verified
   artifact past 116 bytes. Without request content the session kept only the
   scheme and host, and of a redirect only the host, and `_reb.url_complete` is

@@ -63,7 +63,7 @@ fn provenance(
                 .collect(),
         )
     };
-    fold.finish(drops, &identities, &select)
+    fold.finish(drops, 0, &identities, &select)
 }
 
 fn record(kind: &str, sequence: u64, parent: u64, payload: &[u8], artifact: &str) -> Value {
@@ -431,4 +431,41 @@ fn lists_and_scripts_reject_what_the_core_rejects() {
     let mut parented = record("script_cookie", 3, 0, &write, "0");
     parented["parent_event_id"] = json!("2");
     assert!(decode_script(&parented).is_none());
+}
+
+/// Lists that were refused, came too late, are not in the manifest or were
+/// dropped may all have named the cookie, so the answer says it is not whole.
+#[test]
+fn provenance_says_when_lists_were_lost() {
+    let bytes = list(true, &[(0, 1, [b"sid", b"v", b"", b"", b"", b""])]);
+    let kept = list_payload(true, 1, &bytes, 1, 0, 0);
+    let mut late = kept.clone();
+    late[24] = 2;
+    let refused = list_payload(false, 6, &bytes, 1, 0, 0);
+    let answer = |events: &[Value], drops: Drops, without: u64| {
+        let lookup = |_: &[&str]| Ok(HashMap::new());
+        let root = Path::new(".");
+        let mut fold = Provenance::new(root, "7", "sid", Credentials::Withheld, &lookup);
+        for event in events {
+            fold.record(event);
+        }
+        let document = fold.finish(&drops, without, &no_index, &|_| Some(Vec::new()));
+        document["list_coverage"].clone()
+    };
+    let coverage = |complete, without: u64, refused: u64, late: u64, unreadable: u64| {
+        json!({"complete": complete, "requests_without_lists": without,
+            "lists_not_captured": refused, "lists_without_request": late,
+            "lists_unreadable": unreadable})
+    };
+    let none = Drops::default;
+    assert_eq!(answer(&[], none(), 0), coverage(true, 0, 0, 0, 0));
+    assert_eq!(answer(&[], none(), 3), coverage(false, 3, 0, 0, 0));
+    let dropped = Drops::new(vec![(5, 1)]);
+    assert_eq!(answer(&[], dropped, 0), coverage(false, 0, 0, 0, 0));
+    let refused = record("cookie_list", 4, 3, &refused, "0");
+    assert_eq!(answer(&[refused], none(), 0), coverage(false, 0, 1, 0, 0));
+    // The count so far of one process, not a sum over its records, and a
+    // list whose artifact the manifest does not have.
+    let late = [4, 5].map(|at| record("cookie_list", at, 3, &late, "9"));
+    assert_eq!(answer(&late, none(), 0), coverage(false, 0, 0, 2, 1));
 }

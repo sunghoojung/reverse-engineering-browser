@@ -61,6 +61,33 @@ class Withheld(EvidenceCase):
         withheld.verify_blocked_bodies(self.run_)
         self.assertEqual(self.statuses(), {"bodies ORB blocked": "PASS"}, self.report.lines)
 
+    def refused(self):
+        rows = {}
+        for path, (reason, error, initiator) in withheld.REFUSED.items():
+            row = rows[path] = self.build.row(f"{path}?r=1", status="failed", blocked_reason=reason, error_code=error,
+                                              initiator=initiator, headers_lost=[])
+            self.backend.answers[("/api/request-stack", row["root"]["request_id"])] = {"status": "recorded"}
+        self.beacon("withheld:refused", ["refused"] * 3)
+        return rows
+
+    def test_requests_never_sent_pass_with_a_row_and_a_reason(self):
+        self.refused()
+        withheld.verify_refused_requests(self.run_)
+        self.assertEqual(self.statuses(), {"requests never sent": "PASS"}, self.report.lines)
+
+    def test_requests_never_sent_fail_without_a_reason_or_when_sent(self):
+        rows = self.refused()
+        rows["/withheld/refused/fetch"]["blocked_reason"] = None
+        self.backend.answers[("/api/request-stack", rows["/withheld/refused/beacon"]["root"]["request_id"])] = {
+            "status": "not_recorded"}
+        self.get("/withheld/refused/script?r=1")
+        withheld.verify_refused_requests(self.run_)
+        self.assertEqual(self.statuses(), {"requests never sent": "FAIL"})
+        detail = self.report.lines[-1].detail
+        self.assertIn("/withheld/refused/fetch: ('failed', None, -30, 'script', [])", detail)
+        self.assertIn("/withheld/refused/beacon: the script that asked is not named", detail)
+        self.assertIn("/withheld/refused/script: 1 rows, the server saw 1, expected one row and nothing sent", detail)
+
     def test_a_blocked_body_that_reads_as_empty_fails(self):
         rows = self.blocked_bodies()
         rows["sized"].update(response_body={"case": "empty", "body_length": "0"}, transfer_size="0")

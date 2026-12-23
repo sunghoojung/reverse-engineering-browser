@@ -372,6 +372,14 @@ class NativeRequestStarterScope final {
   const bool active_;
 };
 
+// Who asked for a load from what Blink's initiator information says of it.
+[[nodiscard]] constexpr NativeRequestStarter NativeStarterOfInitiator(const bool imported_module,
+                                                                      const bool style) noexcept {
+  return imported_module ? NativeRequestStarter::kModuleImport
+         : style         ? NativeRequestStarter::kStyle
+                         : NativeRequestStarter::kNotKnown;
+}
+
 // Around the start of a request that was put off, with what RequestPutOff
 // returned then: the first request that starts inside it was asked for there.
 // Nothing for a request that never waited.

@@ -1,10 +1,10 @@
-"""Exchanges with no server, and answers the browser kept from the page."""
+"""Exchanges with no server, answers the browser kept from the page, and requests it never sent."""
 
 from __future__ import annotations
 
 from urllib.parse import quote
 
-from live_acceptance.evidence import find_rows, per_request
+from live_acceptance.evidence import find_rows, per_request, request_stack
 from live_acceptance.fixture import Fixture, Request, Response, html_response
 from live_acceptance.headers import block_headers
 from live_acceptance.pages import document
@@ -50,6 +50,32 @@ REB.run('withheld:orb', async () => {{
 </script>""")
 
 
+# Requests the renderer refuses, by path: the reason, the net error that names
+# it, and what asked. The policy allows the last one, which its mode forbids.
+REFUSED = {"/withheld/refused/image": ("csp", -30, "parser"), "/withheld/refused/script": ("csp", -30, "script"),
+           "/withheld/refused/fetch": ("csp", -30, "script"), "/withheld/refused/beacon": ("csp", -30, "script"),
+           "/withheld/allowed/mode": ("same_origin_mode", -20, "script")}
+
+
+def refused_page(other: str) -> Response:
+    policy = (f"img-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'self' {other}/withheld/allowed/")
+    return html_response(document("requests that are never sent", f"""<img src="{other}/withheld/refused/image?r=1" alt="">
+<script>
+REB.run('withheld:refused', async () => {{
+  const script = document.createElement('script');
+  script.src = '{other}/withheld/refused/script?r=1';
+  const answers = [await new Promise(resolve => {{
+    script.onload = () => resolve('ran'); script.onerror = () => resolve('refused'); document.body.append(script);
+  }})];
+  const ask = (path, init) => fetch('{other}' + path, init).then(() => 'answered', () => 'refused');
+  answers.push(await ask('/withheld/refused/fetch?r=1', {{method: 'POST', body: 'x'}}));
+  navigator.sendBeacon('{other}/withheld/refused/beacon?r=1', 'x');
+  answers.push(await ask('/withheld/allowed/mode?r=1', {{mode: 'same-origin'}}));
+  return answers;
+}});
+</script>"""), [("Content-Security-Policy", policy)])
+
+
 def _secret(request: Request) -> Response:
     headers = [("Content-Type", "application/json"), ("Cache-Control", "no-store"),
                ("X-Content-Type-Options", "nosniff"), ("X-Reb-Kept", "from the page")]
@@ -62,12 +88,16 @@ def install(fx: Fixture, _options: Options) -> None:
     fx.route("/withheld/orb.html", lambda _r: html_response(blocked_page(fx.cross_site_origin)))
     for path in [*(f"/withheld/orb/{name}" for name in BLOCKED), BLOCKED_IMAGE]:
         fx.route(path, _secret)
+    fx.route("/withheld/refused.html", lambda _r: refused_page(fx.cross_site_origin))
+    for path in REFUSED:
+        fx.route(path, _secret)
 
 
 def drive(run: Run) -> None:
     run.open("/withheld/data.html")
     run.open("/withheld/orb.html")
-    run.wait(ISSUE, ["withheld:data", "withheld:orb"], 60)
+    run.open("/withheld/refused.html")
+    run.wait(ISSUE, ["withheld:data", "withheld:orb", "withheld:refused"], 60)
 
 
 def verify_data_urls(run: Run) -> None:
@@ -119,6 +149,28 @@ def verify_blocked_bodies(run: Run) -> None:
                      "reads as empty")
 
 
+def verify_refused_requests(run: Run) -> None:
+    ok, answers = run.result("withheld:refused")
+    problems = [] if ok and answers == ["refused"] * 3 else [f"the page got {answers}, expected three refusals"]
+    rows = run.rows()
+    for path, (reason, error, initiator) in REFUSED.items():
+        found = find_rows(rows, target=f"{path}?r=1")
+        if len(found) != 1 or run.fixture.receipts(path):
+            problems.append(f"{path}: {len(found)} rows, the server saw {len(run.fixture.receipts(path))}, "
+                            "expected one row and nothing sent")
+            continue
+        row = found[0]
+        got = (row["status"], row.get("blocked_reason"), row.get("error_code"), row["initiator"], row.get("headers_lost"))
+        if got != ("failed", reason, error, initiator, []):
+            problems.append(f"{path}: {got}, expected {('failed', reason, error, initiator, [])}")
+        if initiator == "script" and request_stack(run.api, row).get("status") != "recorded":
+            problems.append(f"{path}: the script that asked is not named")
+    run.report.check(ISSUE, "requests never sent", problems,
+                     "each request the page's policy or its mode forbids has a row with the reason and the code that "
+                     "asked, and the server saw none")
+
+
 def verify(run: Run) -> None:
     verify_data_urls(run)
     verify_blocked_bodies(run)
+    verify_refused_requests(run)

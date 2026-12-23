@@ -214,6 +214,29 @@ pub(super) fn shields_outcome(
         _ => None,
     }
 }
+/// Why Blink refused a request before any loader existed for it ("Requests
+/// blocked before the network" in protocol/native-network-v3.md). A reason
+/// this version does not know is `other`.
+pub(super) fn blocked_reason(kind: &str, version: u64, payload: &str) -> Option<&'static str> {
+    const REASONS: [&str; 9] = [
+        "csp",
+        "mixed_content",
+        "same_origin_mode",
+        "no_cors_redirect_mode",
+        "unsupported_scheme",
+        "integrity_policy",
+        "subresource_filter",
+        "inspector",
+        "other",
+    ];
+    let reason = payload
+        .strip_prefix("blocked_before_network; ")
+        .filter(|_| kind == "request_failed" && version >= 3)?;
+    REASONS
+        .into_iter()
+        .find(|known| *known == reason)
+        .or(Some("other"))
+}
 /// `response_started` payload: `mime; protocol=alpn`, or `synthetic_shields; mime`.
 pub(super) fn response_metadata(payload: &str) -> (Option<String>, Option<String>) {
     let (text, synthetic) = match payload.strip_prefix("synthetic_shields; ") {

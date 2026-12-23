@@ -243,7 +243,7 @@ pool thread that sends it. Chromium patch `0039-finish-service-worker-ends` has
 response, race network requests included, through
 `renderer/native_service_worker_starts.h`: 1,024 sequence-locked slots of
 recorded http(s) starts indexed by the request ID's low 10 bits. Chromium patch
-`0080-keep-worker-answers-and-late-callers` has the same class hand each answer
+`0080-record-worker-answers-late-callers-and-refusals` has the same class hand each answer
 it sends to the page to `renderer/native_service_worker_answer.h`, which sends
 its headers and a copy of its body to the browser over
 `NativeProbeHost.CaptureServiceWorkerAnswer`;

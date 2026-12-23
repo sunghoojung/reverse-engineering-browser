@@ -264,11 +264,11 @@
         "run_wasm_function": "Runs one function of a hash-verified captured core module in an interpreter (wasmi) inside the local backend, by export or function_index, with no file, network, clock, random numbers or page. Every import is a stub: a function import returns the results the request gives it (results, or one sequence entry per call) and otherwise traps as import_trap; imported memories and tables are fresh and empty and imported globals zero. The start function runs only with run_start. memory_writes are applied before the call and memory_reads taken after it, whatever the outcome; get_wasm_run_memory reads their bytes. outcome.status names a trap or the limit that ended the run (fuel, memory_pages, table_elements, call_depth, deadline_ms). observe keeps a row each time the run reaches a module byte offset, with the number the instruction is about to choose by and chosen memory, up to 64 MiB of rows. expect compares results and reads exactly. The first 256 import calls are kept whole. The run is stored as a derived record, never as evidence, and get_wasm_runs lists the newest 64. Needs confirm_offline_execution true. One run at a time.",
         "export_requests_har": "Captured content: every hop of the selected rows as an entry of a HAR 1.2 archive, one page at a time. Takes the filter and sort parameters of get_requests, or rows with exact row IDs; through, from log._reb.index, keeps the pages on the same requests. A redirect keeps its own entry, and a request that failed, was interrupted or is still open keeps one with status 0. The _reb of an entry names its row, hop and outcome, which header block it wrote, what Brave Shields did, and what the entry lacks and why (missing). log._reb.complete is true only when nothing is missing, no error ended the export and the index had read the whole store. A body is there when its artifact was kept whole; bytes that are not UTF-8 are base64 (content.encoding, postData._reb_base64). startedDateTime is a monotonic clock: exact in order and spacing, and no calendar date. A page ends before 116 KiB, and a row that failed is named by error and passed by next_offset.",
         "browser_action": "click, type and scroll take a ref from get_browser_snapshot, or x and y; press sends one named key. Each of the four says in confirmed whether its effect was seen, and in unconfirmed why not. While the page has a dialog open, which every result names under dialog, answer it with answer_dialog first. navigate opens a URL in place of the active tab, without back history, and new_tab beside the others; both say in page_state what loaded, and a dead address answers ok false. switch_tab and close_tab take an index from get_browser_tabs, and the last tab is never closed. tabs_changed means a popup window opened or closed, and the active_ fields say what is in front. wait returns once the page settles. Every action answers within 25 seconds. events_after is the event store position before the action: pass it as after to get_events or wait_for_events. No page JavaScript runs. Refused while capture is stopped.",
-        "get_requests": "One row per request of the whole session, oldest first: method, path (the host when the session kept no request content), status, type, time, tab, domain, sizes, MIME type and the root event that get_origin_trace takes. total and matching are exact for what is indexed. Page with offset and limit; pass the through of an earlier answer to stay on the same requests, and since to count rows added after it. Right after an action the index can be behind: index.complete is then false and incomplete says so. wait_ms (10000 is a good value) waits for it, and index.wait.timed_out says when the wait ran out. For the records of a row call get_events for each of its members: session_id, process_id and request_id with category=network, after=first_offset and limit set to its records. The answer also has the domains and tabs to filter by, the matching sizes, hidden_internal and a start timeline.",
+        "get_requests": "One row per request of the whole session, oldest first: method, path (the host when the session kept no request content), status, type, time, tab, domain, sizes, MIME type and the root event that get_origin_trace takes. blocked_reason says why the page's renderer refused a request before it was sent, and headers_lost names the headers and cookies of a request that the capture did not keep. total and matching are exact for what is indexed. Page with offset and limit; pass the through of an earlier answer to stay on the same requests, and since to count rows added after it. Right after an action the index can be behind: index.complete is then false and incomplete says so. wait_ms (10000 is a good value) waits for it, and index.wait.timed_out says when the wait ran out. For the records of a row call get_events for each of its members: session_id, process_id and request_id with category=network, after=first_offset and limit set to its records. The answer also has the domains and tabs to filter by, the matching sizes, hidden_internal and a start timeline.",
         "search_artifact_text": "Captured content: finds q, as literal text or with regex true as a Rust regular expression, on one line of every selected artifact, oldest first. Each artifact is searched whole and checked against its digest; ^ and $ match at line breaks, and without match_case letters fold case. The filters select artifacts as in get_artifacts. total_matches is exact, matches is one page of them from offset, and next_offset goes on. A match has its artifact, byte_offset, byte_length, line, column and up to 48 bytes of the line before and after it; files counts the matches of each artifact on the page. coverage names the artifacts that could not be read and those that are not valid UTF-8.",
         "get_request_headers": "The header blocks of one request, by redirect hop, recorded only in sessions that keep request content. The source of a block is browser (a request's provisional headers, or a response as it reached the browser, without Set-Cookie), network (what was sent or received) or early_hints; a hop is provisional when it has only browser request blocks. Each block has its state, count, length and SHA-256, its status and remote endpoint or referrer policy, and when it was kept its headers in order. Header values are returned only at Full access. coverage says what was read.",
         "get_request_cookies": "By redirect hop, the cookies sent with one request, excluded ones too, and the Set-Cookie cookies received, recorded only in sessions that keep request content. Each has its name, domain, path, expiry, size, HttpOnly, Secure, SameSite, partition key, priority and source, and its exclusion and warning reasons. Values and their digests are returned only at Full access; below it a cookie has the length of its value. coverage says what was read.",
-        "get_cookie_provenance": "What touched one cookie name anywhere in a session. script has the document.cookie and Cookie Store calls that wrote or read it, with frame, count, source position and stack digest; set_by the responses that set it, with attributes and block reasons; sent_with the requests that sent it. A sent cookie names the script writes whose value has the same SHA-256. Values are returned only at Full access. While coverage.complete or script_coverage.complete is false, what is absent is unknown. A name longer than 24 bytes matches by its length and first 24 bytes, and read_coverage counts the document.cookie reads that may hold the name without naming it.",
+        "get_cookie_provenance": "What touched one cookie name anywhere in a session. script has the document.cookie and Cookie Store calls that wrote or read it, with frame, count, source position and stack digest; set_by the responses that set it, with attributes and block reasons; sent_with the requests that sent it. A sent cookie names the script writes whose value has the same SHA-256. Values are returned only at Full access. While coverage.complete or script_coverage.complete is false, what is absent is unknown. A name longer than 24 bytes matches by its length and first 24 bytes, and read_coverage counts the document.cookie reads that may hold the name without naming it. list_coverage counts the cookie lists the capture lost: while its complete is false, another response may have set the name and another request may have sent it.",
         "get_session_summary": "One call that says whether a capture worked: capture state, event counts by type, the busiest frames, session IDs, gap counts and reasons, artifact counts by kind, and checks that name what looks wrong with a count: a full sampling budget, Wasm compiled without a stored module, artifacts, bodies, headers or cookie lists that were not kept and why, requests with only provisional headers or without a tab. Call it after get_session_context and again after an action. Counts and identifiers only. A summary_indexing check means the store is still being indexed. Next: get_events with type, frame_id or request_id for the records behind a count.",
         "inspect_wasm": "Decodes a hash-verified module as a window of rows; the module never runs. row_window names the window and total_rows. Go on with row_window.next_offset as row_offset and never with your own count: a window also stops at 98,304 bytes. byte_offset opens the window at the row of a module byte. sections limits the rows to the named ones: element lists every table slot with its function, so handlers that never ran are there too. coverage says what was decoded, left out and opaque; decoded is no claim about types or behavior. search_wasm_inspection finds text in the rows. Researcher names are analyst_name on a function's own rows and target_analyst_name on rows that call or name it, and analyst_comment is a comment on that function or instruction.",
         "get_origin_trace": "Traces one request back to what caused it, over the whole session. Take request_id, session_id, root_process_id and root_sequence_number from a get_requests row for one exact event; with fewer of them, several matches answer ambiguous and select nothing. A request that is not there is an empty document and no error. gaps lists where the chain ends and why, and counts store lines that could not be read. A step with time_adjacent confidence is a guess by time alone: it is counted only in time_adjacent_links and never as observed or correlated. 503 means the indexes are still catching up, so call again. A duplicate event identity in a store refuses every trace over it.",
@@ -18592,6 +18592,7 @@
           "lists_unread",
           "stacks_unresolved",
           "read_coverage",
+          "list_coverage",
           "malformed_records",
           "coverage",
           "script_coverage",
@@ -18714,6 +18715,44 @@
                 "type": "integer",
                 "minimum": 0,
                 "description": "Records a full queue dropped, from the drop counts of the session's gap records of any category anywhere in the session (a renderer's gap takes the category of the last record it drained, and a named reason is no loss); one may have named this cookie."
+              }
+            }
+          },
+          "list_coverage": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "complete",
+              "requests_without_lists",
+              "lists_not_captured",
+              "lists_without_request",
+              "lists_unreadable"
+            ],
+            "description": "Cookie lists the capture lost, each of which may have set or sent this cookie. set_by and sent_with are proof of absence only when complete is true and coverage.complete is true.",
+            "properties": {
+              "complete": {
+                "type": "boolean",
+                "description": "True when every count below, lists_unread and read_coverage.records_dropped are zero."
+              },
+              "requests_without_lists": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Requests that reached the network and have no record of what they sent or received: each has a sent_cookies or received_cookies part with the reason no_record or download in headers_lost of its get_requests row. In a session without request content, which records no cookie lists, every request that was sent."
+              },
+              "lists_not_captured": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Lists whose record says that they were not kept (states 4 to 8 in protocol/native-network-v3.md)."
+              },
+              "lists_without_request": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Lists that arrived for a request the browser no longer followed, as the last list record of each process counts them."
+              },
+              "lists_unreadable": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Distinct retained lists whose stored bytes are missing, damaged or not a valid list."
               }
             }
           },
@@ -26672,6 +26711,8 @@
           "from_cache",
           "from_service_worker",
           "shields",
+          "blocked_reason",
+          "headers_lost",
           "memory_cache",
           "static_data",
           "race_network",
@@ -26981,6 +27022,59 @@
               null
             ],
             "description": "Brave Shields refused the request (blocked), or answered it with a stand-in of their own in place of the server (replaced); null otherwise (protocol/native-network-v3.md)."
+          },
+          "blocked_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "csp",
+              "mixed_content",
+              "same_origin_mode",
+              "no_cors_redirect_mode",
+              "unsupported_scheme",
+              "integrity_policy",
+              "subresource_filter",
+              "inspector",
+              "other",
+              null
+            ],
+            "description": "Why the page's own renderer refused the request before it was sent, so nothing reached the network; null for every other row, and in a session of a browser that did not record such attempts (Requests blocked before the network in protocol/native-network-v3.md)."
+          },
+          "headers_lost": {
+            "type": "array",
+            "description": "The header blocks and cookie lists of this request that the capture did not keep, each with why; empty when none is known to be lost, and always in a session without request content, which keeps none. A part the request never had, such as what a cached answer would have sent, is not listed (Missing final blocks in protocol/native-network-v3.md).",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "part",
+                "reason"
+              ],
+              "properties": {
+                "part": {
+                  "enum": [
+                    "request_headers",
+                    "response_headers",
+                    "sent_cookies",
+                    "received_cookies"
+                  ]
+                },
+                "reason": {
+                  "enum": [
+                    "no_record",
+                    "download",
+                    "not_captured_block_limit",
+                    "not_captured_artifact_unavailable",
+                    "not_captured_transfer_refused",
+                    "not_captured_session_budget",
+                    "not_captured_url"
+                  ],
+                  "description": "no_record: it was sent, and no record of the part arrived. download: the browser does not report those of a download. The others are the state the part's own record has."
+                }
+              }
+            }
           },
           "memory_cache": {
             "type": "boolean",

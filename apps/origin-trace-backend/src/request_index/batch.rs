@@ -3,6 +3,7 @@
 use super::{
     CHILD_TYPES, HELD_KEYS, HELD_ROWS, RECORD_BYTES, Row, clamp,
     fold::{fold_child, fold_lifecycle},
+    lost_headers::lists_missing,
     number,
     records::{browser_key, correlated_identity, legacy_key, rank, renderer_identity},
     root,
@@ -84,9 +85,10 @@ const INSERT_ROW: &str = "INSERT OR REPLACE INTO rows(ordinal, id, first_ns, las
     tab_set, extension, resource, failed, internal, main_frame, domain, domain_lower, host_lower,
     site, haystack, method, status_code, transfer, decoded, mime, protocol, name, name_fold,
     type_label, initiator_label, duration_us, root_session, root_process, root_sequence,
-    body_case, body_withheld, body_earlier, first_offset, end_offset, loader, start_request)
+    body_case, body_withheld, body_earlier, first_offset, end_offset, loader, start_request,
+    lists_missing)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19,
-    ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37)";
+    ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38)";
 const INSERT_STATE: &str = "INSERT OR REPLACE INTO states(ordinal, data) VALUES (?1, ?2)";
 
 /// Writes a row's state and the columns its queries filter, sort and count by.
@@ -154,6 +156,7 @@ fn write_row(transaction: &Transaction<'_>, ordinal: i64, row: &Row) -> Result<(
             clamp(row.end_offset),
             row.loader,
             row.roots[0].as_ref().map(|root| &root.request),
+            lists_missing(row),
         ])
         .sql()?;
     if let Some((session, process, sequence)) = &row.preflight_of {

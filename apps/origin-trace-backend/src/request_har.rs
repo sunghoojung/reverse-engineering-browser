@@ -486,7 +486,8 @@ fn unlinked(
         .find(|block| block["headers"].is_array());
     let response_headers = har_headers(received);
     // Blink made no request for these, so there were no headers.
-    if row["memory_cache"] != true && row["static_data"] != true {
+    let refused = !row["blocked_reason"].is_null();
+    if row["memory_cache"] != true && row["static_data"] != true && !refused {
         let reason = |kind: &str| match of(kind) {
             Some(_) => "request_start_missing",
             None => "no_record",
@@ -505,7 +506,8 @@ fn unlinked(
             }
         }
     }
-    gaps.extend(request.gaps);
+    // Nor was the body sent of one it refused.
+    gaps.extend(request.gaps.into_iter().filter(|_| !refused));
     gaps.extend(response.gaps.iter().cloned());
     // Only the whole duration is known, not where the response began.
     let time = row["duration_ns"]
@@ -535,7 +537,8 @@ fn unlinked(
         "timings": {"send": 0, "wait": time, "receive": 0},
         "_reb": {"row_id": row["id"], "hop": 0, "hops": 0, "outcome": "unlinked",
             "monotonic_time_ns": start.to_string(), "protocol": protocol, "url_complete": url_gap.is_none(),
-            "memory_cache": row["memory_cache"], "target_kind": row["target_kind"],
+            "memory_cache": row["memory_cache"], "blocked_reason": row["blocked_reason"],
+            "target_kind": row["target_kind"],
             "request_body": request.state, "request_body_artifact_id": request.artifact,
             "response_body": case, "response_body_artifact_id": response.artifact,
             "missing": documents(&gaps)},

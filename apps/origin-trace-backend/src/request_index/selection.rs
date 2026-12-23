@@ -2,6 +2,7 @@
 //! facets a page reads from it, and the whole selection an export reads.
 use super::{
     Member, NO_ALPN, RequestIndex, Row, Summary, TAB_DOMAINS, TIMELINE_BUCKETS, clamp,
+    lost_headers::lost,
     query::RequestQuery,
     root, scheme_name,
     sql::{Condition, asking_row, collect, load, load_id, matching, order, preflights, row_tabs},
@@ -178,6 +179,13 @@ impl RequestIndex {
             "error_code": outcome(&row).3, "loader_observed": row.loader, "initiator": initiator(&row),
             "main_frame": main_frame(&row), "browser_internal": view.internal,
         });
+        document["blocked_reason"] = json!(row.blocked);
+        document["headers_lost"] = json!(
+            lost(&row)
+                .into_iter()
+                .map(|(part, reason)| json!({"part": part, "reason": reason}))
+                .collect::<Vec<_>>()
+        );
         document["extension_id"] = json!(row.extension);
         document["watch"] = json!(row.watch.as_ref().map(|watch| json!({
             "session_id": watch.session, "process_id": watch.process,

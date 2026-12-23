@@ -56,6 +56,7 @@
         if (!indexed) return;
         if (indexed.endLost) markTrafficEndLost(request);
         if (indexed.shields) request.shields = indexed.shields;
+        if (indexed.headersLost) request.headersLost = indexed.headersLost;
         // A watch match's rule, where no decode came with the record (the
         // stored-evidence window's own event window carries none).
         if (indexed.watch && (!request.watch || request.watch.ruleRead === false)) request.watch = indexed.watch;
@@ -90,7 +91,7 @@
       function trafficIndexFactsKey(request) {
         return request ? JSON.stringify([request.endLost, request.status, request.indexChecked, request.tabIds, request.tabLink,
           request.extensionId, request.tabReason, request.shields, request.responseBodyIndex, request.memoryCacheSourceRow, request.watch,
-          request.preflightFor, request.preflights]) : null;
+          request.preflightFor, request.preflights, request.headersLost]) : null;
       }
 
       // Each index answer, first or later, reaches the rows retained for

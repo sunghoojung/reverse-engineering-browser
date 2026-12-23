@@ -57,6 +57,11 @@ pub struct Provenance<'a> {
     lists: HashMap<String, Option<Vec<Cookie>>>,
     /// Lists whose manifest record could not be read in time.
     unread: BTreeSet<String>,
+    /// List records that say their list was not kept.
+    lists_refused: u64,
+    /// Lists that came for a request the capture no longer followed: the
+    /// newest count of each process, since a record carries the count so far.
+    lists_unattributed: HashMap<u64, u64>,
     /// List records folded since the last batch was resolved, in store order.
     pending: Vec<(Value, List)>,
     positions: HashMap<(u64, request_stack::Scope, [u8; 16], [u8; 32]), Position>,
@@ -89,6 +94,8 @@ impl<'a> Provenance<'a> {
             malformed: Vec::new(),
             lists: HashMap::new(),
             unread: BTreeSet::new(),
+            lists_refused: 0,
+            lists_unattributed: HashMap::new(),
             pending: Vec::new(),
             positions: HashMap::new(),
             whole_jar_reads: 0,
@@ -153,6 +160,12 @@ impl<'a> Provenance<'a> {
             self.malformed.push(event["sequence_number"].clone());
             return;
         };
+        let unattributed = self
+            .lists_unattributed
+            .entry(event["process_id"].as_u64().unwrap_or(0))
+            .or_default();
+        *unattributed = (*unattributed).max(u64::from(list.unattributed));
+        self.lists_refused += u64::from(list.state >= 4);
         if !matches!(list.state, 1 | 2) || event["request_id"].as_str().unwrap_or("0") == "0" {
             return;
         }
@@ -219,9 +232,12 @@ impl<'a> Provenance<'a> {
     /// The answer. Each distinct script position resolves through the index's
     /// script identities and the manifest records `select` returns for the
     /// stack and source digests they name, or None when it could not read them.
+    /// `requests_without_lists` counts the session's requests that were sent
+    /// and have no record of a list.
     pub fn finish(
         mut self,
         drops: &Drops,
+        requests_without_lists: u64,
         identities_of: &dyn Fn(u64) -> IndexedIdentities,
         select: &dyn Fn(&BTreeSet<String>) -> Option<Vec<Value>>,
     ) -> Value {
@@ -304,6 +320,8 @@ impl<'a> Provenance<'a> {
         // of any category of the session, since a renderer's gap takes the
         // category of the last record drained before it.
         let records_dropped = drops.between(0, None);
+        let lists_without_request = self.lists_unattributed.values().sum::<u64>();
+        let lists_unreadable = self.lists.values().filter(|list| list.is_none()).count();
         // A sent value equal to a script write's value names that write.
         let mut writes = HashMap::<&str, Vec<Value>>::new();
         for script in &self.scripts {
@@ -341,6 +359,19 @@ impl<'a> Provenance<'a> {
                 "unrecorded_names": self.unrecorded_names,
                 "unnamed_store_reads": self.unnamed_store_reads,
                 "records_dropped": records_dropped,
+            },
+            // Any of these may have named this cookie.
+            "list_coverage": {
+                "complete": requests_without_lists == 0
+                    && self.lists_refused == 0
+                    && lists_without_request == 0
+                    && lists_unreadable == 0
+                    && self.unread.is_empty()
+                    && records_dropped == 0,
+                "requests_without_lists": requests_without_lists,
+                "lists_not_captured": self.lists_refused,
+                "lists_without_request": lists_without_request,
+                "lists_unreadable": lists_unreadable,
             },
             "malformed_records": self.malformed,
             "credential_values": self.credentials.name(),

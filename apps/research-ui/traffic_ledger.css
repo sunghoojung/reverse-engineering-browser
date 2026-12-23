@@ -45,8 +45,8 @@
       .request-resource { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: 11px; }
       /* The name takes the space it needs and the host only what is left. A host
          with under 7ch left wraps onto a second line the one-line cell hides. */
-      .request-name:not(:has(> .researcher-name)):not(:has(> .request-watched)) { flex-wrap: wrap; align-content: flex-start; height: 14px; line-height: 14px; }
-      .request-name:not(:has(> .researcher-name)):not(:has(> .request-watched)) > .request-host { min-width: 7ch; }
+      .request-name:not(:has(> .researcher-name)):not(:has(> :is(.request-watched, .request-lost))) { flex-wrap: wrap; align-content: flex-start; height: 14px; line-height: 14px; }
+      .request-name:not(:has(> .researcher-name)):not(:has(> :is(.request-watched, .request-lost))) > .request-host { min-width: 7ch; }
       .request-host { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font: 10px var(--sans); }
       .request-type, .request-method, .request-time { color: var(--muted); }
       .request-type { font-family: var(--sans); }

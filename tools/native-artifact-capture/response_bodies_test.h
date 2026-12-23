@@ -599,7 +599,7 @@ void ResponseBodySchedule(reb::ArtifactReceiver& receiver, const std::filesystem
         "More kept bytes raise the bound; the next snapshot says one was withheld");
   const auto paced_end = ResponseRecord(Ended(paced, {}));
   Check(StateOf(paced_end) == reb::ResponseBodyState::kCaptured &&
-            paced_end.protocol_version == 3 && paced_end.captured_length == 22 * kMiB + 12 &&
+            paced_end.protocol_version == 4 && paced_end.captured_length == 22 * kMiB + 12 &&
             (paced_end.flags & reb::kResponseBodySnapshotsWithheld) != 0,
         "The ended body is whole and says a snapshot was withheld");
   const auto quick = ResponseRecord(Ended(Respond(9003), Bytes("{}")));

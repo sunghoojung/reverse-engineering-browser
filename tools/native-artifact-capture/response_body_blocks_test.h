@@ -19,8 +19,10 @@ void BlockedBodies() {
   NativeArtifactSocketClient::Get().transfers.clear();
   auto& network = reb::NativeNetworkCaptureSink::Get();
   auto& runner = *base::SequencedTaskRunner::GetCurrentDefault();
+  // blink::mojom::ResourceType::kXhr, which fetch has too.
+  constexpr int kFetched = 13;
   std::uint64_t next = 8200;
-  const auto fetch = [&](const BlockedBody& spec, const int sent = 0) {
+  const auto fetch = [&](const BlockedBody& spec, const std::size_t sent = 0) {
     const std::uint64_t id = ++next;
     std::array<char, 24> header_id{};
     std::snprintf(header_id.data(), header_id.size(), "reb-%016llx",
@@ -35,6 +37,7 @@ void BlockedBodies() {
       network.RecordNetworkHeaders(kind, header_id.data(), headers, {}, spec.status);
     };
     network::ResourceRequest request;
+    request.resource_type = kFetched;
     request.url = GURL("https://other.fixture.test/blocked/" + std::to_string(id));
     network.RecordRequestStarted(id, 0, 0, 1, kFrame, 11, 12, request);
     raw(reb::NativeNetworkHeadersKind::kRawRequest);
@@ -56,7 +59,7 @@ void BlockedBodies() {
     NativeArtifactBodyTee::End(pipe, reb::NativeArtifactBodyEnd::kSourceClosed);
     network::URLLoaderCompletionStatus status;
     status.should_report_orb_blocking = spec.reported;
-    status.encoded_data_length = base::ByteSize(static_cast<std::uint64_t>(sent));
+    status.encoded_data_length = base::ByteSize(sent);
     network.RecordRequestCompleted(id, 0, 0, 1, kFrame, 11, 12, status);
     const auto bodies = [&] {
       return std::ranges::count_if(events.begin() + static_cast<std::ptrdiff_t>(before),
@@ -70,7 +73,7 @@ void BlockedBodies() {
     }
     Check(bodies() == 1, "One body record for one response");
     const auto& record = LastOf(NativeProbeType::kResponseBody);
-    Check(record.header.parent_event_id == creator && record.header.artifact_id == 0 || sent != 0,
+    Check(record.header.parent_event_id == creator && (record.header.artifact_id == 0 || sent != 0),
           "A blocked body is a child of its response and names no artifact");
     return ResponseRecord(record);
   };
@@ -96,9 +99,11 @@ void BlockedBodies() {
   runner.tasks.clear();
   const auto before = events.size();
   network::ResourceRequest request;
+  request.resource_type = kFetched;
   request.url = GURL("https://other.fixture.test/lost");
   network.RecordRequestStarted(8300, 0, 0, 1, kFrame, 11, 12, request);
   network::mojom::URLResponseHead head;
+  head.mime_type = "application/json";
   head.emitted_extra_info = true;
   const auto creator = network.RecordResponseStarted(8300, 0, 0, 1, kFrame, 11, 12, head);
   const int pipe = next_pipe++;
@@ -108,13 +113,16 @@ void BlockedBodies() {
   status.should_report_orb_blocking = true;
   NativeArtifactBodyTee::End(pipe, reb::NativeArtifactBodyEnd::kSourceClosed);
   network.RecordRequestCompleted(8300, 0, 0, 1, kFrame, 11, 12, status);
+  const auto wait = std::ranges::find_if(
+      runner.tasks, [](const auto& task) { return task.first == 10 * kSecond; });
   Check(std::none_of(events.begin() + static_cast<std::ptrdiff_t>(before), events.end(),
                      [](const NativeProbeEvent& event) {
                        return event.header.type == NativeProbeType::kResponseBody;
                      }) &&
-            runner.tasks.size() == 1,
+            wait != runner.tasks.end(),
         "The body waits for a raw response that is due");
-  runner.tasks.front().second();
+  const auto ended = wait->second;
+  ended();
   Check(is(ResponseRecord(LastOf(NativeProbeType::kResponseBody)), State::kBlockedByOrb, 0),
         "Without it the block is recorded with no size");
   runner.tasks.clear();

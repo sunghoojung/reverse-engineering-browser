@@ -147,6 +147,12 @@ TEST_NAMES = [
     "test-reb-recording/RebRecordingWideFunctionNumber",
     "test-reb-recording/RebRecordingCutAnywhereIsAPrefix",
     "test-reb-recording/RebRecordingSkipsASnapshotBuilder",
+    "test-reb-inspector-pages/RebInspectorPagesCoverEveryKindOfObject",
+    "test-reb-inspector-pages/RebInspectorPageOfALargeArrayIsSmall",
+    "test-reb-inspector-pages/RebInspectorWholeReadIsUnchanged",
+    "test-reb-inspector-pages/RebInspectorCutsTexts",
+    "test-reb-inspector-pages/RebInspectorUnavailableVariableHasNoValue",
+    "test-reb-inspector-pages/RebInspectorNamesConditionsThatCannotWork",
     "test-reb-recording-cost/RebCloneHasNoHashOfItsSource",
     "test-reb-recording-cost/RebCloneOfAHashedObjectIsTheSameToAPage",
     "test-reb-recording-cost/RebHostClonesOfARecordedObjectHaveTheirOwnHash",
@@ -659,6 +665,7 @@ def check_every_listed_test_file_runs():
          "wasm/test-reb-wasm-dispatch-skip", 8),
         (("0041-shrink-wasm-capture-footprint.patch",), "wasm/test-reb-wasm-footprint", 5),
         (("0049-record-calls-at-one-cost-for-every-element.patch",), "test-reb-recording-cost", 8),
+        (("0055-read-objects-in-pages.patch",), "test-reb-inspector-pages", 5),
     ):
         written = set()
         for patch_name in patch_names:

@@ -242,6 +242,16 @@ def judge_contents(seen: dict) -> list[str]:
     return problems
 
 
+def look_locals(tab: Tab) -> dict:
+    # The innermost frame is the import, and the Wasm function that called it is below.
+    rows = tab.scopes(tab.stop(), 1).get("local") or {}
+    return {"rows": [[row.get("text"), row.get("wasm_type")] for row in rows.values()]}
+
+
+def judge_locals(seen: dict) -> list[str]:
+    return unlike("the locals", seen["rows"], [["41", "i32"], ["-3n", "i64"]])
+
+
 def look_deep(tab: Tab) -> dict:
     pause = tab.stop()
     made = tab.evaluate(pause["lease_id"], "({deep: 1})").get("value") or {}
@@ -292,6 +302,28 @@ def judge_condition(seen: dict) -> list[str]:
     return problems + unlike("a breakpoint by URL", (seen["url"], seen["stopped"]), ("ok", True))
 
 
+def look_let_go(tab: Tab) -> dict:
+    tab.break_at("idle")
+    stopped = bool(tab.paused())
+    released = tab.ask("release_document")
+    runs = tab.runs()
+    tab.act("select_document", confirm_pause=True)
+    # Another tab takes the debugger from this one.
+    other = Tab(tab.api, tab.fx, "idle&taker")
+    state = other.state()
+    other.ask("release_document")
+    return {"stopped": stopped, "resumed": released.get("resumed"), "runs": runs,
+            "holds": (state.get("document") or {}).get("target_id") == other.target,
+            "from": state.get("replaced_document") == tab.target}
+
+
+def judge_let_go(seen: dict) -> list[str]:
+    return (unlike("the page stopped", seen["stopped"], True)
+            + unlike("resumed of a release while paused", seen["resumed"], True)
+            + unlike("the page runs", seen["runs"], True) + unlike("the other page is selected", seen["holds"], True)
+            + unlike("replaced_document names the first page", seen["from"], True))
+
+
 @dataclass(frozen=True)
 class Case:
     # The page's function, and with a `&` what else its address holds.
@@ -310,10 +342,14 @@ CASES = [
          "the rest of the scope is listed, the half counted, and the evaluation reads as one that ran"),
     Case("many", "an array of 10,000 elements", look_many, judge_many, "the real total and the last element"),
     Case("contents", "Map, Set, Promise and private fields", look_contents, judge_contents, "what they hold is listed"),
+    Case("locals", "the locals of a WebAssembly function", look_locals, judge_locals,
+         "each reads as its number with its type"),
     Case("deep", "a stack of 300 frames", look_deep, judge_deep, "an object opens in the innermost frame"),
     Case("waited", "a stop after an await", look_waited, judge_waited, "the async stack names the await"),
     Case("idle&condition", "conditions that cannot work, and a breakpoint by URL", look_condition, judge_condition,
          "each refusal says why, and the breakpoint by URL stopped"),
+    Case("idle&let-go", "a release and a second selection", look_let_go, judge_let_go,
+         "the release says that it let the page go on, and the state names the page that was replaced"),
     Case("name", "a stop in a function whose name is no Unicode text", look_name, judge_name,
          "the pause was reported, its half counted, and resume let the page go on"),
     Case("thrown", "a thrown value that is no Unicode text", look_thrown, judge_thrown,

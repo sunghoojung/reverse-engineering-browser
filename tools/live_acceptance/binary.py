@@ -80,6 +80,18 @@ def wasm_import_caller() -> bytes:
     ])
 
 
+def wasm_locals_caller() -> bytes:
+    """`run(i32, i64)` calls the JS import `env.stop`, so a stop there has a Wasm frame with two locals below it."""
+    return b"".join([
+        MAGIC,
+        _section(1, _vec([VOID, b"\x60\x02\x7f\x7e\x00"])),
+        _section(2, _vec([_name("env") + _name("stop") + b"\x00\x00"])),
+        _section(3, _vec([b"\x01"])),
+        _section(7, _vec([_name("run") + b"\x00\x01"])),
+        _section(10, _vec([_body(b"\x10\x00")])),
+    ])
+
+
 def wasm_dispatch() -> bytes:
     """`pick(i)` runs one `br_table` and one `call_indirect` through a table of two."""
     i32_to_i32 = b"\x60\x01\x7f\x01\x7f"

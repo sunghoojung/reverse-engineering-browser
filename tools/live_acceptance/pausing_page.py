@@ -8,12 +8,19 @@ from __future__ import annotations
 
 import time
 
+from live_acceptance.binary import wasm_locals_caller
 from live_acceptance.evidence import Api, ApiError, wait_until
 from live_acceptance.fixture import Fixture
 from live_acceptance.pages import document, line_of
 
 # `\\ud800` is one half of a surrogate pair: legal in a JavaScript string, in no encoding.
-CASES = r"""const memory = new WebAssembly.Memory({initial: 256});
+CASES = f"const LOCALS_MODULE = new Uint8Array({list(wasm_locals_caller())});" + r"""
+const memory = new WebAssembly.Memory({initial: 256});
+const wasm = new WebAssembly.Instance(new WebAssembly.Module(LOCALS_MODULE), {env: {
+  stop() {
+    return rounds;  // @locals
+  },
+}});
 class Holder {
   #secret = 'held';
   open = 1;
@@ -68,6 +75,9 @@ const cases = {
     const settled = Promise.resolve(7);
     const holder = new Holder();
     return [map, set, settled, holder];  // @contents
+  },
+  locals() {
+    wasm.exports.run(41, -3n);
   },
   deep(depth = 300) {
     if (depth > 0) return cases.deep(depth - 1);
@@ -193,16 +203,21 @@ class Tab(Debugger):
         super().__init__(api, target)
         self.act("select_document", confirm_pause=True)
 
-    def script(self) -> str:
-        """The page's only running script: where it stops when it is asked to pause.
+    def script(self) -> int:
+        """The id of the page's own script, from a stop it was asked for whose outermost frame runs that script.
 
         A script's compile record does not name it here, since each process numbers its scripts by itself."""
-        self.act("pause", confirm_pause=True)
-        pause = self.paused()
-        if pause is None:
-            raise ApiError(200, "no_pause", f"the page of {self.case} did not stop when asked to")
-        self.act("resume", lease_id=pause["lease_id"])
-        return pause["frames"][-1]["script_id"]
+        for _ in range(10):
+            self.act("pause", confirm_pause=True)
+            pause = self.paused()
+            if pause is None:
+                raise ApiError(200, "no_pause", f"the page of {self.case} did not stop when asked to")
+            # The fixture's library runs in the page as well, when one of its answers arrives.
+            where = self.evaluate(pause["lease_id"], "new Error().stack.split('\\n').pop()").get("value") or {}
+            self.act("resume", lease_id=pause["lease_id"])
+            if "/pausing/cases.js" in str(where.get("text")):
+                return pause["frames"][-1]["script_id"]
+        raise ApiError(200, "no_script", f"the page of {self.case} never stopped in its own script")
 
     def break_at(self, mark: str, **fields: object) -> dict:
         return self.act("set_breakpoint", script_id=self.script(), line=line(mark), column=0, confirm_pause=True,

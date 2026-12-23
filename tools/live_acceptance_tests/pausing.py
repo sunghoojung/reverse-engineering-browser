@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import unittest
+from unittest import mock
 
 from live_acceptance import pausing, pausing_cases as cases
 from live_acceptance.pausing_page import CASES as PAGE_SCRIPT, Tab, line
@@ -76,6 +77,7 @@ class Browser:
                  errors: dict[str, str] | None = None) -> None:
         self.stop, self.objects, self.values = stop, objects or {}, values or {}
         self.errors, self.breakpoints, self.misfits = errors or {}, [], []
+        self.selected, self.replaced = "5", None
 
     def give(self, answer: dict, schema: str, required: bool = True) -> dict:
         rules = dict(SCHEMAS[schema])
@@ -88,6 +90,7 @@ class Browser:
     def get(self, path: str) -> dict:
         assert path == "/api/native-debugger", path
         state = {"availability": "available", "renderer": "answering", "pause": self.stop,
+                 "document": {"target_id": self.selected, "frame": "top"}, "replaced_document": self.replaced,
                  "paused": self.stop is not None, "breakpoints": self.breakpoints}
         return self.give(state, "NativeDebuggerState", False)
 
@@ -97,6 +100,15 @@ class Browser:
                   "paused": self.stop is not None, "resumed": False, "lease": None, "pause": None, "breakpoint": None,
                   "value": None, "properties": None}
         return self.give({**answer, **getattr(self, body["action"])(body)}, "NativeDebuggerActionResult")
+
+    def select_document(self, body: dict) -> dict:
+        self.replaced = self.selected if self.selected not in (None, body["target_id"]) else None
+        self.selected = body["target_id"]
+        return {}
+
+    def release_document(self, _body: dict) -> dict:
+        resumed, self.stop, self.selected = self.stop is not None, None, None
+        return {"paused": False, "resumed": resumed}
 
     def set_breakpoint(self, body: dict) -> dict:
         condition = body.get("condition")
@@ -135,8 +147,8 @@ class Browser:
 class Held(Tab):
     """A tab on the stand-in, whose script is known and whose page runs once it is resumed."""
 
-    def __init__(self, browser: Browser) -> None:
-        self.api, self.target, self.case, self.query = browser, "5", "gone", "gone"
+    def __init__(self, browser: Browser, target: str = "5") -> None:
+        self.api, self.target, self.case, self.query = browser, target, "gone", "gone"
         self.fx = type("Fixture", (), {"origin": "http://127.0.0.1"})()
 
     def script(self) -> int:
@@ -177,6 +189,10 @@ CONTRACT = {
         "6": {"rows": [row("[[PromiseState]]", "fulfilled", slot="internal"),
                        row("[[PromiseResult]]", "7", "number", slot="internal")]},
         "7": {"rows": [row("open", "1", "number", slot="own"), row("#secret", "held", slot="private")]}}),
+    "locals": Browser(pause(frame(0, "stop", LOCAL), frame(1, "$run", {"wasm_expression_stack": "0", "local": "4"})), {
+        "4": {"rows": [row("$var0", "41", "number", wasm_type="i32"),
+                       row("$var1", "-3n", "bigint", wasm_type="i64")]}}),
+    "idle&let-go": Browser(pause(frame(0, "idle", LOCAL))),
     "deep": Browser(pause(frame(0, "deep", LOCAL), recorded=302), {"4": {"rows": [row("deep", "1", "number")]}},
                     {"({deep: 1})": value("Object", "object", "4")}),
     "waited": Browser(pause(frame(0, "waited", LOCAL), async_frames=1, async_stack=[
@@ -203,6 +219,9 @@ OLDER = {
     "many": ({"total": 4096, "last": "None"}, "total 4096"),
     "contents": ({"map": {}, "set": {}, "settled": {}, "holder": {"open": "1"}},
                  "holder has None as #secret"),
+    "locals": ({"rows": []}, "the locals is []"),
+    "idle&let-go": ({"stopped": True, "resumed": False, "runs": True, "holds": True, "from": False},
+                    "resumed of a release while paused is False"),
     "deep": ({"frames": 302, "object": False, "deep": "None"}, "an object can be opened is False"),
     "waited": ({"causes": [], "count": 0}, "0 async frames"),
     "idle&condition": ({"broken": ["ok", None], "unknown": ["invalid_input", None], "error": None,
@@ -222,13 +241,22 @@ class PausingCases(unittest.TestCase):
             with self.subTest(case.page):
                 browser, tab = CONTRACT[case.page], Held(CONTRACT[case.page])
                 tab.case = case.page.split("&")[0]
-                self.assertEqual(case.judge(case.look(tab)), [])
+                with mock.patch.object(cases, "Tab", lambda *_: self.taker(browser)):
+                    self.assertEqual(case.judge(case.look(tab)), [])
                 self.assertEqual(browser.misfits, [])
                 seen, problem = OLDER[case.page]
                 self.assertIn(problem, "; ".join(case.judge(seen)))
 
+    @staticmethod
+    def taker(browser: Browser) -> Held:
+        """The tab a case opens beside its own; opening one selects it."""
+        tab = Held(browser, "6")
+        tab.act("select_document", confirm_pause=True)
+        return tab
+
     def test_every_case_stops_at_a_line_of_its_own(self):
-        marks = [case.page.split("&")[0] for case in cases.CASES if case.page != "thrown"] + ["leave"]
+        marks = [case.page.split("&")[0] for case in cases.CASES if case.page != "thrown"]
+        marks = sorted({*marks, "leave"})
         lines = PAGE_SCRIPT.split("\n")
         for mark in marks:
             with self.subTest(mark):

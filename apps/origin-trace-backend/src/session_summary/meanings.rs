@@ -1,7 +1,7 @@
 //! What a failure, refusal, gap or response body case means, in plain
 //! language. The reason itself always stays beside its meaning.
 
-use crate::count_text::plural;
+use crate::{count_text::plural, session_completeness::DataUrls};
 
 /// What an `artifact_capture_failed` reason means when the reason alone does
 /// not say it. Unknown reasons are reported as they are.
@@ -137,7 +137,7 @@ pub(super) fn content_meaning(category: &str, reason: &str, count: u64) -> Strin
             format!("{were} refused because storing {them} would have left less free disk than the artifact receiver's reserve (4 GiB by default). Free space on the store's volume: later content is kept again once there is room")
         }
         "not_captured_url" if headers => {
-            "had no HTTP(S) URL or a hop the capture no longer tracked, or, from a browser older than this one, a URL longer than 8 KiB".to_owned()
+            "had a hop the capture no longer tracked, or, from an older browser, a URL that is not HTTP(S) or is longer than 8 KiB".to_owned()
         }
         "captured_truncated" => {
             format!("{were} longer than 16 MiB, so only {their} first 16 MiB is retained, a limit of the browser that recorded this session. Current capture keeps every body whole")
@@ -154,8 +154,12 @@ pub(super) fn content_meaning(category: &str, reason: &str, count: u64) -> Strin
         "not_captured_credential_form" => {
             "came from a password form post, which keeps neither bytes nor a digest".to_owned()
         }
-        "not_captured_url" | "not_retained_url" => {
-            "had no HTTP(S) or WebSocket origin, or exceeded Chromium's URL limit".to_owned()
+        "not_captured_url" => {
+            "had no HTTP(S) URL, or exceeded Chromium's URL limit, in the browser that recorded this session. Current capture keeps every body".to_owned()
+        }
+        "not_retained_url" => "exceeded Chromium's 2 MiB URL limit".to_owned(),
+        "not_captured_transfer_refused" if category == "response_body" => {
+            format!("{were} refused by the in-flight memory pool, the artifact channel or the receiver. An older browser also gave this reason for the text of a data: document, which nothing refused")
         }
         "not_captured_artifact_unavailable" | "not_retained_artifact_unavailable" => {
             "had no artifact channel: the Artifact category was off or the receiver was disconnected".to_owned()
@@ -163,6 +167,44 @@ pub(super) fn content_meaning(category: &str, reason: &str, count: u64) -> Strin
         _ => format!("{were} refused by the in-flight memory pool, the artifact channel or the receiver"),
     };
     format!("{} {why}.", plural(count, one, many))
+}
+
+/// Long URLs that name no server. Each keeps its length and first 116 bytes.
+pub(crate) fn long_data_url_meaning(urls: DataUrls) -> String {
+    let mut text = format!(
+        "{} recorded by length and first 116 bytes, on purpose: a page that holds its images as data: URLs would otherwise be stored twice.",
+        plural(
+            urls.left_out(),
+            "long URL with no server, such as the data: URL of an image inside a page, is",
+            "long URLs with no server, such as the data: URLs of images inside a page, are"
+        )
+    );
+    if urls.canvas_images > 0 {
+        text += &format!(
+            " {} read off a canvas, which this session keeps whole (canvas_data_url).",
+            plural(
+                urls.canvas_images,
+                "is an image a script",
+                "are images a script"
+            )
+        );
+    }
+    if urls.others > 0 {
+        text += " The rest of a URL is in this session only where a stored document, style sheet or script holds it. An image's record does not say whether a script made the URL.";
+    }
+    text + " This is a named exclusion, not a gap."
+}
+
+/// Those a script asked for, whose bytes may have been made while it ran.
+pub(crate) fn script_data_url_meaning(count: u64) -> String {
+    format!(
+        "{} recorded by length and first 116 bytes. The rest is in this session only if the text of a stored script holds it, which is not checked: a URL the script made as it ran is lost.",
+        plural(
+            count,
+            "long URL with no server that a script asked for, such as a fetch() of a data: URL, is",
+            "long URLs with no server that scripts asked for, such as a fetch() of a data: URL, are"
+        )
+    )
 }
 
 /// Whether a gap reason counts Wasm sampling windows and not records. The
@@ -278,7 +320,9 @@ pub(super) fn body_case_meaning(case: &str) -> &'static str {
         "partial" => "still arriving; the newest snapshot is retained",
         "aborted" => "the network failed mid-body; what arrived is retained",
         "cancelled" => "the page or browser stopped reading; what arrived is retained",
-        "empty" => "the body had no bytes",
+        "empty" => {
+            "the body had no bytes; an older browser also says this of a body it blocked (blocked_by_orb)"
+        }
         "not_modified" => "HTTP 304: the server sent no body",
         "redirected" => {
             "redirected, then ended with no other response; Chromium discards redirect bodies"
@@ -290,13 +334,16 @@ pub(super) fn body_case_meaning(case: &str) -> &'static str {
             "no artifact channel: the Artifact category was off or the receiver was disconnected"
         }
         "not_captured_transfer_refused" => {
-            "refused by the in-flight memory pool, the artifact channel or the receiver"
+            "refused by the in-flight memory pool, the artifact channel or the receiver, or, from an older browser, the text of a data: document"
         }
         "not_captured_session_budget" => {
             "arrived after the response body budget of the browser that recorded this session was used"
         }
         "not_captured_disk_reserve" => {
             "refused by the artifact receiver's free-disk reserve; earlier snapshots it kept are retained"
+        }
+        "blocked_by_orb" => {
+            "Chromium's Opaque Response Blocking kept a body of another origin from the page, which got an empty one or a network error. The response body record of an empty one has the size the server announced, if it did"
         }
         "malformed" => "the response body record is malformed",
         "source_artifact" => "a script or Wasm response, retained as a source artifact",
@@ -305,7 +352,7 @@ pub(super) fn body_case_meaning(case: &str) -> &'static str {
         }
         "memory_cache" => "reused from Blink's memory cache: no request was made",
         "service_worker" => {
-            "answered by a service worker in the renderer, which the browser proxy never sees"
+            "answered by a service worker, and the answer was not recorded: the browser that recorded this session does not record them, or could not record this one"
         }
         "failed_before_response" => "failed before any response",
         "cancelled_before_response" => "cancelled before any response",
@@ -314,6 +361,9 @@ pub(super) fn body_case_meaning(case: &str) -> &'static str {
             "a service worker ended it, but its start slot was reused, so its outcome was not recorded"
         }
         "pending" => "no response or end yet",
+        "preflight" => {
+            "the answer to a CORS preflight, whose body the network service discards unread"
+        }
         "websocket" => {
             "a WebSocket, which has no response body: get_websocket_messages has what it carried"
         }

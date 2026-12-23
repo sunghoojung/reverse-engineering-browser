@@ -1269,6 +1269,8 @@ plain message:
 | `wasm_without_artifacts` | Wasm compiled, but no Wasm module was stored. |
 | `artifact_answers_missing` | Severity `warning`: the artifact receiver had not answered `count` transfers when the capture ended, and the list of stored artifacts cannot yet say whether they are stored. |
 | `artifact_capture_failed` | Some artifact bodies were not stored; `reason` names why. `capture_ended_before_acknowledgment` is counted only for artifacts the list of stored ones does not hold. `disk_reserve` is the artifact receiver's free-disk reserve, and `compiled_script_source_backlog`, `stack_script_source_backlog`, `wasm_module_backlog`, `runtime_typed_array_backlog`, `canvas_data_url_backlog` and `generated_artifact_backlog` a renderer whose 256 MiB of earlier sources, modules, buffers and canvas images the browser had not yet copied out. `complete_recording_credit_wait_expired` is a complete recording whose page thread waited 3 seconds for the browser to take earlier texts and gave up, so that record and every later one in the capture has retention `transfer_backlog`. `wasm_bytes_too_large_to_copy` is a buffer larger than V8's 1 GiB module limit handed to a failed, blocked or validate-only WebAssembly call: the record keeps its length and says unavailable, and nothing was copied. `wasm_error_text_backlog` and `wasm_error_text_not_delivered` are V8's error text for a Wasm module the renderer could not send or the transport lost; the module's record keeps the outcome. `runtime_buffer_checkpoint_limit` is a task that kept more than 256 MiB of buffers and their scripts waiting for its checkpoint; builds through v0.6.1 counted instead, at 64 buffers, or 16 through v0.6.0. Only builds through v0.6.1 report `runtime_typed_array_session_limit`, a page process or session that filled its snapshot count, and `allocating_script_registry_limit` and `runtime_buffer_snapshot_contention`, the same counts seen from the allocating scripts and from two threads. `runtime_buffer_no_vm_signal` and `allocating_script_url_unavailable` are exclusions, not losses, and have severity `info`: buffers of a script without VM structure, and of the browser's own pages and extensions. From the next paired Brave build `runtime_buffer_wasm_memory_grown` is a view of a Wasm memory that grew before its task ended, and `runtime_buffer_detached` a buffer the page transferred, which builds through v0.6.0 both name `runtime_buffer_checkpoint_invalid`. |
+| `long_data_urls` | Info: `count` URLs with no server, such as the `data:` URL of an image inside a page, are longer than the 116 bytes a row keeps of them. The row has the length and the start; nothing was refused. The message says how many are the text of a canvas image the session keeps whole |
+| `script_data_urls` | Severity `warning`: `count` such URLs that a script asked for, as with a `fetch()` of one. The rest of one is in the session only when the text of a stored script holds it |
 | `request_content_not_retained` | A content session kept less than the whole of some request bodies, full targets, response bodies, header blocks or cookie lists; `category` names which (`request_headers`, `response_headers` and `cookie_list` among them), `reason` the state and `count` how many. `not_captured_disk_reserve` means the artifact receiver's free-disk reserve refused the content. For a request or response body it also counts one whose own record says `captured` and whose artifact an `artifact_capture_failed` record then reports refused for `disk_reserve`: the browser had read the body before the refusal arrived. The budget reasons (`not_captured_session_budget`, `not_retained_session_budget`), `captured_truncated` and `not_captured_type` appear only in records an older browser wrote, and their messages say so; current capture has no budget, size limit or media exception. |
 | `network_headers_unattributed` | Severity `warning`: `blocks` network header blocks and `lists` cookie lists arrived for requests the capture no longer tracked, so no row shows them. |
 | `final_headers_missing` | `count` requests of a content session ended with provisional headers and no cookie lists, one check per `reason`: `download`, `service_worker`, `from_cache` or `failed` (`info`, no request reached the network or it failed first), `not_reported` (`warning`, no observer or an untracked block) and `record_dropped` (`warning`, a full queue dropped records while it ran, so the block may have been lost). See [missing final blocks](native-network-v3.md#missing-final-blocks). |
@@ -1280,10 +1282,11 @@ plain message:
 | `browser_internal_excluded` | Capture counted `chrome:`, `devtools:` and other browser-internal requests, requests WebUI renderers sent (`webui_request`), or WebUI renderers, instead of recording them; `count` is the requests. Not a gap. |
 | `no_tab_traffic_excluded` | Capture counted extension-worker requests, DevTools loads, requests of service workers no page used in this browser, and browser-initiated prefetches with no page, instead of recording them; `count` is the requests. Not a gap. `REB_CAPTURE_EXTENSION_TRAFFIC=1` records the extension requests instead. |
 | `memory_cache_reuse_not_recorded` | Renderers from an earlier build counted memory-cache reuses past their 4,096 records per capture configuration instead of recording them; `count` is the reuses. Not a gap. Current renderers record every reuse, so it appears only for such evidence. Reuses in pages that are not ordinary (an SVG image's own document or a page popup), which no tab owns, are the separate `non_ordinary_page_reuse` exclusion. |
+| `cors_preflight_not_recorded` | Severity `info`: `count` CORS preflights that are counted (`cors_preflight` in `exclusions`) instead of having a row. In a session without request content, and for a shared worker's requests in any session, the browser reports none, so each request and redirect that needs one by the CORS rule is counted: an upper bound, for a preflight whose answer the browser still held was not sent. The rest were sent for a request that has no record. Not a gap. Every other preflight is a row with initiator `preflight` ([contract](native-network-v3.md#cors-preflights)). |
 | `connections_not_recorded` | Severity `info`: no `websocket_recorder` record, so this browser did not look for WebSocket, WebTransport and WebRTC connections (or, when it recorded the first, not for the last two), and the session cannot say there were none. |
 | `connections_counted_only` | Severity `info`: `count` WebTransport and WebRTC connections were opened. The capture counts them and records neither their messages nor their addresses. |
 | `websocket_messages_lost` | Severity `warning`: `count` WebSocket messages are not stored whole. The message says how many segments of the logs are not there. |
-| `response_bodies_not_observed` | `count` responses never reached the browser proxy, so their bodies are not retained under their own request: the message counts those a service worker served, those reused from the memory cache and those answered in the renderer. Traffic links a reuse to the request whose response it reused, and a service worker answer to the worker's own fetch of the same URL, where those were retained. |
+| `response_bodies_not_observed` | `count` responses never reached the browser proxy, so their bodies are not retained under their own request: the message counts those a service worker served whose answer has no record, those reused from the memory cache and those answered in the renderer. Traffic links a reuse to the request whose response it reused, and a service worker answer to the worker's own fetch of the same URL, where those were retained. |
 | `response_snapshots_withheld` | `count` response bodies had a snapshot withheld while they arrived: one body's snapshots together copy at most four times what it kept plus 64 MiB, so their newest snapshot is older than the schedule would make it ([partial bodies](native-network-v3.md#partial-bodies)). Older sessions also withheld snapshots at their response body budget's shares. The body itself is retained whole when it ends. |
 | `network_tab_unresolved` | Severity `error`: `count` request rows have no tab, and the message counts them by reason. A capture bug; `request_tabs.unresolved_requests` names up to 16 by `process_id` and `request_id`, each with its `reason`. |
 | `network_tab_no_document` | Severity `warning`: `count` request rows come from a context with no parent document (a shared storage worklet), which the capture does not link; their reason is `no_document`. |
@@ -1318,7 +1321,7 @@ the file.
 index's rows ([request index v2](request-index-v2.md)): `cases` lists each case
 with its `count` and `meaning`, such as `captured`, `partial`, `not_modified`,
 `redirected`, `aborted`, `cancelled`, `empty`, `service_worker`, `memory_cache`,
-`failed_before_response` and `cancelled_before_response`
+`failed_before_response`, `cancelled_before_response` and `blocked_by_orb`
 ([native network v3](native-network-v3.md#bodies-the-proxy-never-sees)).
 A refused or malformed body can still name an earlier snapshot of the same
 response that the receiver holds; each case's `earlier_snapshots`, and the
@@ -1814,7 +1817,7 @@ offsets (end exclusive) of the summaries' scope, `scan_limit`, separate
 cut-through record prefix is omitted, not parsed as a new record.
 
 The summaries cover the whole store. The event index
-(`events.jsonl.events-v1`, layout `reb-event-index-v1/22`) folds every appended
+(`events.jsonl.events-v1`, layout `reb-event-index-v1/23`) folds every appended
 record into per-stream sequence bounds, the drop total, every named gap pair,
 every broker refusal pair, the Wasm executions each stream's windows refused,
 every `capture_stream_end` record (one row each, so every span of a stream is
@@ -2155,7 +2158,21 @@ reads on.
   says which: `redirect`, `failed`, `incomplete`, `pending`, `complete`, or
   `unlinked` for a row with no request start to join hops to, such as a
   memory-cache reuse. `_reb.shields` is `blocked` or `replaced` on the final hop
-  of a request Brave Shields refused or answered themselves.
+  of a request Brave Shields refused or answered themselves. `_reb.blocked_reason`
+  is why the page's renderer refused a request before it was sent (the row's
+  field); such an entry is `unlinked` and misses no headers, since none were on
+  the wire. The body of one that is no `GET` or `HEAD` is missing
+  (`request_body`, `no_record`): the page may have tried to send one.
+- `_reb.from_service_worker` says that a service worker had a part in the
+  response, and `entry.comment` says which. Most often the worker answered, and
+  the entry is `unlinked`, for nothing went to a server. When the request asked
+  the server as well (`_reb.race_network`, a race) and the worker's answer is
+  recorded, that answer is the entry's response, as it is the page's.
+  `_reb.network_answer` then holds what the server said, or null when it gave no
+  response: `status`, `mime_type`, `protocol`, `remote_address`, `headers` in
+  the form of the entry's own, the sequence number of its `response_started`,
+  and the artifact of its body when one was kept. Without a recorded answer of
+  the worker the response is the server's.
 - A hop's URL is its `request_target` child, read whole from its verified
   artifact past 116 bytes. Without request content the session kept only the
   scheme and host, and of a redirect only the host, and `_reb.url_complete` is
@@ -2193,6 +2210,9 @@ reads on.
   `malformed` when no known payload version explains it. `_reb.response_body`
   is the response's [body case](native-network-v3.md#bodies-the-proxy-never-sees).
   `request_body_artifact_id` and `response_body_artifact_id` name the bytes.
+  No record says what body a CORS preflight's answer had, so it is missing
+  (`response_body`, `preflight`) unless the status (204, 205 or 304) or a
+  recorded `Content-Length` of 0 says that it had none.
 - The entry of a [WebSocket](native-websocket-v1.md) has `_resourceType`
   `websocket` and `_webSocketMessages`, the form Chrome's export uses and other
   tools read: every message in order with its `type` (`send` or `receive`),
@@ -2210,8 +2230,9 @@ reads on.
   does not say there was none.
 - `_reb.missing` lists what the entry does not hold as it was on the wire, each
   with its `part` (`url`, `request_headers`, `request_body`,
-  `response_headers`, `response_body`, `websocket_messages`), a `reason`, and the `artifact_id` of
-  what was kept, if any. A reason is a body state or case;
+  `response_headers`, `response_body`, `websocket_messages`, or `network_answer` for
+  the headers of that field), a `reason`, and the `artifact_id` of what was kept,
+  if any. A reason is a body state or case;
   `artifact_missing`, `artifact_mismatch` (its bytes no longer have their size
   or SHA-256) or `artifact_unreadable`; `source_artifact_missing` or
   `source_artifact_ambiguous`; `host_only`, `target_cut` or `scheme_unknown` for
@@ -2318,6 +2339,11 @@ v1](../docs/product/backend-map-v1.md).
   `coverage.shields_scripts_left_out`. A request Shields refused is the page's
   own and stays, counted in `shields_blocked_entries`; from a stand-in Shields
   answered with only the request is read (`shields_replaced_entries`).
+- Nor is what a service worker answered (`service_worker_entries`), which it may
+  have made itself: only the request is read, and the server's own answer when
+  the request asked both. A request the page's renderer refused stays with no
+  response (`page_refused_entries`), and `preflight_entries` counts the CORS
+  preflights among the entries.
 - Browser pages (new tab, theme, `chrome:` resources) are not the site's
   traffic: an entry whose URL is not http, https, ws or wss, or whose host-only
   row names no network host, is skipped and counted in

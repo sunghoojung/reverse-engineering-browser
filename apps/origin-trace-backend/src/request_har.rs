@@ -35,12 +35,15 @@ mod rows;
 mod stored;
 #[cfg(test)]
 mod tests;
+mod unlinked;
+pub(crate) mod worker_answer;
 
 use address::{Address, http_version};
 use bodies::Gap;
 use rows::{Artifacts, artifacts_ahead, artifacts_of, bytes_of};
 pub(crate) use rows::{Rows, requests_of};
 use stored::{Entry, bytes_within};
+use unlinked::unlinked;
 
 const FORMAT: &str = "reb-request-har-v1";
 /// Rows read from the index under one lock, so a long export never holds it.
@@ -65,7 +68,8 @@ struct Hop<'a> {
 }
 
 /// The records of `row` that `build` reads: every record of its root
-/// request. `artifacts` are the manifest records `artifacts_of` found.
+/// request, and of the answer a service worker gave it. `artifacts` are the
+/// manifest records `artifacts_of` found.
 fn entries(
     row: &Value,
     records: &[Value],
@@ -76,8 +80,9 @@ fn entries(
     source_bodies: bool,
 ) -> Vec<Entry> {
     let Some((session, process, request)) = root_of(row) else {
-        return vec![unlinked(row, &[], artifacts, root, source_bodies)];
+        return vec![unlinked(row, &[], &[], artifacts, root, source_bodies)];
     };
+    let worker = worker_answer::blocks(row, records, drops, artifacts, root, credentials);
     let ours = |event: &Value| {
         event["session_id"] == session.as_str()
             && event["request_id"] == request.as_str()
@@ -127,7 +132,7 @@ fn entries(
         .collect();
     if hops.is_empty() {
         let own: Vec<&Value> = records.iter().filter(|event| ours(event)).collect();
-        return vec![unlinked(row, &own, artifacts, root, source_bodies)];
+        return vec![unlinked(row, &own, &worker, artifacts, root, source_bodies)];
     }
     let headers = request_headers::build(
         records,
@@ -172,9 +177,16 @@ fn entries(
                             .find(|block| block["headers"].is_array())
                     })
             });
+            // The worker's answer is the response, whatever the network said
+            // to the attempt it raced.
+            let from_worker = final_hop && !worker.is_empty();
+            let response_side = if from_worker {
+                worker.iter().collect()
+            } else {
+                side(hop_blocks, "response")
+            };
             // An early_hints block is a 103's, never this response's.
-            let received = hop_blocks.and_then(|entry| {
-                let response = entry["response"].as_array()?;
+            let received = Some(&response_side).and_then(|response| {
                 response
                     .iter()
                     .rev()
@@ -184,6 +196,7 @@ fn entries(
                             block["source"] == "browser" && block["headers"].is_array()
                         })
                     })
+                    .copied()
             });
             let request_headers = har_headers(sent);
             let response_headers = har_headers(received);
@@ -240,11 +253,10 @@ fn entries(
             // The final hop of a request that never got a response has none.
             let answered = !row["response_body"]["response_started"].is_null();
             if !final_hop || answered {
-                let blocks = side(hop_blocks, "response");
                 gaps.extend(bodies::header_gaps(
                     "response_headers",
-                    &blocks,
-                    absent.or(Some("no_raw_response")),
+                    &response_side,
+                    absent.or(Some("no_raw_response")).filter(|_| !from_worker),
                 ));
             }
             for (part, headers) in [
@@ -286,9 +298,22 @@ fn entries(
                 gaps.extend(body.gaps);
                 body.stored
             });
+            let (network_answer, network_gaps) = if from_worker {
+                worker_answer::network(records.iter().filter(|event| ours(event)), hop_blocks)
+            } else {
+                (Value::Null, Vec::new())
+            };
+            gaps.extend(network_gaps);
             let mut response_body = None;
             let (content, body_case, response_artifact) = if final_hop {
-                let body = bodies::response_body(row, &hop_method, artifacts, root, source_bodies);
+                let body = bodies::response_body(
+                    row,
+                    &hop_method,
+                    &response_headers,
+                    artifacts,
+                    root,
+                    source_bodies,
+                );
                 let content = content(row, &body);
                 gaps.extend(body.gaps);
                 response_body = body.stored;
@@ -332,6 +357,8 @@ fn entries(
                     "error_code": if final_hop { row["error_code"].clone() } else { json!(0) },
                     "from_cache": final_hop && row["from_cache"] == true,
                     "from_service_worker": final_hop && row["from_service_worker"] == true,
+                    "race_network": final_hop && row["race_network"] == true,
+                    "network_answer": network_answer,
                     "monotonic_time_ns": start.to_string(),
                     "protocol": protocol,
                     "url_complete": url_complete,
@@ -346,6 +373,12 @@ fn entries(
                     "missing": documents(&gaps),
                 },
             });
+            if let Some(comment) = final_hop
+                .then(|| worker_answer::comment(row, &entry["_reb"]["network_answer"]))
+                .flatten()
+            {
+                entry["comment"] = json!(comment);
+            }
             if index > 0 && resent {
                 // Whose record this is: this hop has none of its own.
                 entry["_reb"]["request_body_hop"] = json!(0);
@@ -454,84 +487,6 @@ fn body_record<'a>(records: &'a [Value], start: &Hop) -> Option<&'a Value> {
             && child["process_id"] == start.record["process_id"]
             && child["parent_event_id"] == start.record["sequence_number"]
     })
-}
-
-/// A row with no lifecycle start to join hops to, such as a memory-cache
-/// reuse or an answer from a service worker: one entry from the row and the
-/// root request's `own` records, labeled as such.
-fn unlinked(
-    row: &Value,
-    own: &[&Value],
-    artifacts: &[Value],
-    root: &Path,
-    source_bodies: bool,
-) -> Entry {
-    let start = number(&row["first_time_ns"]);
-    let method = row["method"].as_str().unwrap_or("GET");
-    let of = |kind: &str| own.iter().find(|event| event["type"] == kind).copied();
-    let Address {
-        url,
-        gap: url_gap,
-        comment: url_comment,
-    } = address::of_row(row, own, artifacts, root);
-    let request = bodies::request_body(of("request_body"), method, artifacts, root);
-    let response = bodies::response_body(row, method, artifacts, root, source_bodies);
-    let case = &row["response_body"]["case"];
-    let mut gaps: Vec<Gap> = url_gap.clone().into_iter().collect();
-    // Blink made no request for these, so there were no headers.
-    if row["memory_cache"] != true && row["static_data"] != true {
-        let reason = |kind: &str| match of(kind) {
-            Some(_) => "request_start_missing",
-            None => "no_record",
-        };
-        gaps.push(Gap::new("request_headers", reason("request_headers")));
-        if !matches!(
-            case.as_str(),
-            Some("pending" | "failed_before_response" | "cancelled_before_response")
-        ) {
-            gaps.push(Gap::new("response_headers", reason("response_headers")));
-        }
-    }
-    gaps.extend(request.gaps);
-    gaps.extend(response.gaps.iter().cloned());
-    // Only the whole duration is known, not where the response began.
-    let time = row["duration_ns"]
-        .as_str()
-        .and_then(|duration| duration.parse::<u64>().ok())
-        .map_or(0.0, milliseconds);
-    let protocol = row["protocol"].as_str();
-    let answered = !row["response_body"]["response_started"].is_null();
-    let version = http_version(protocol, &url, answered);
-    let mut har_request = json!({"method": row["method"], "url": url, "httpVersion": version, "cookies": [], "headers": [],
-        "queryString": query_string(&url), "headersSize": -1, "bodySize": request.size});
-    if let Some(comment) = url_comment {
-        har_request["comment"] = json!(comment);
-    }
-    if let Some(data) = request.post_data {
-        har_request["postData"] = data;
-    }
-    let document = json!({
-        "startedDateTime": iso_date(start),
-        "time": time,
-        "request": har_request,
-        "response": {"status": row["status"].as_u64().unwrap_or(0), "statusText": "", "httpVersion": version,
-            "cookies": [], "headers": [], "content": content(row, &response),
-            "redirectURL": "", "headersSize": -1, "bodySize": -1},
-        "cache": {},
-        "timings": {"send": 0, "wait": time, "receive": 0},
-        "_reb": {"row_id": row["id"], "hop": 0, "hops": 0, "outcome": "unlinked",
-            "monotonic_time_ns": start.to_string(), "protocol": protocol, "url_complete": url_gap.is_none(),
-            "memory_cache": row["memory_cache"], "target_kind": row["target_kind"],
-            "request_body": request.state, "request_body_artifact_id": request.artifact,
-            "response_body": case, "response_body_artifact_id": response.artifact,
-            "missing": documents(&gaps)},
-    });
-    Entry {
-        document,
-        request_body: request.stored,
-        response_body: response.stored,
-        messages: None,
-    }
 }
 
 /// The one manifest record of `kind` that `record` names.
@@ -917,7 +872,8 @@ fn row_entries(
     Ok(entries)
 }
 
-/// One row's entries from every record of its root request.
+/// One row's entries from every record of its root request, and of the
+/// answer a service worker gave it.
 fn joined_entries(
     row: &Value,
     places: &Places,
@@ -936,7 +892,8 @@ fn joined_entries(
             export.source_bodies,
         ));
     };
-    let records = places.records(export.store, bytes)?;
+    let mut records = places.records(export.store, bytes)?;
+    records.extend(worker_answer::records(export.store, places, row)?);
     if !drops.contains_key(&session) {
         let tally = export.gaps.drops(export.store, &session)?;
         drops.insert(session.clone(), tally);

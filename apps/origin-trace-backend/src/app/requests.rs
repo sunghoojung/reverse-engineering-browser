@@ -96,12 +96,18 @@ impl App {
         &self,
         session: &str,
         request: &str,
-    ) -> Result<(Option<event_query::RecordRange>, String)> {
+    ) -> Result<(Option<event_query::RecordRange>, String, Value)> {
         let (session, request) = (session.to_owned(), request.to_owned());
         self.requests
             .run(move |index| {
                 let range = index.member_range(Some(&session), None, &request)?;
-                Ok((range, index.progress_marker()))
+                // The headers a service worker gave are under another ID.
+                let answer = match index.service_worker_answer(&session, &request)? {
+                    Some((process, request)) => json!({"session_id": session,
+                        "process_id": process, "request_id": request}),
+                    None => Value::Null,
+                };
+                Ok((range, index.progress_marker(), answer))
             })
             .await
     }
@@ -242,7 +248,7 @@ impl App {
             let filter = event_query::event_filter(&q)?;
             let options = self.options.clone();
             // Coverage also depends on how far the index has read, with no store change.
-            let (range, progress) = self.locate_request(&session, &request).await?;
+            let (range, progress, answer) = self.locate_request(&session, &request).await?;
             etag = Some(evidence::resource_etag(
                 &options.store,
                 &format!(
@@ -280,6 +286,7 @@ impl App {
                     credentials,
                 );
                 document["coverage"] = detail.coverage.to_json();
+                document["service_worker_answer"] = answer;
                 note_chromium_names(&mut document, &options.store);
                 Ok(document)
             })
@@ -303,7 +310,7 @@ impl App {
             let credentials = q.credentials()?;
             let filter = event_query::event_filter(&q)?;
             let options = self.options.clone();
-            let (range, progress) = self.locate_request(&session, &request).await?;
+            let (range, progress, _) = self.locate_request(&session, &request).await?;
             etag = Some(evidence::resource_etag(
                 &options.store,
                 &format!(
@@ -390,13 +397,16 @@ impl App {
                 // A cookie spans the session, so no one request's bytes
                 // bound it: the index locates every script call and
                 // every list of an indexed request, read in store order.
-                let (mut ranges, caught_up, (indexed_to, store_end)) = requests.with(|index| {
-                    let (scripts, scripts_caught_up) = index.script_cookies(&session)?;
-                    let (lists, lists_caught_up) = index.cookie_lists(&session)?;
-                    let mut ranges = scripts;
-                    ranges.extend(lists);
-                    Ok::<_, Error>((ranges, scripts_caught_up && lists_caught_up, index.extent()))
-                })?;
+                let (mut ranges, without_lists, caught_up, (indexed_to, store_end)) = requests
+                    .with(|index| {
+                        let (scripts, scripts_caught_up) = index.script_cookies(&session)?;
+                        let (lists, lists_caught_up) = index.cookie_lists(&session)?;
+                        let without_lists = index.requests_without_lists(&session)?;
+                        let mut ranges = scripts;
+                        ranges.extend(lists);
+                        let caught_up = scripts_caught_up && lists_caught_up;
+                        Ok::<_, Error>((ranges, without_lists, caught_up, index.extent()))
+                    })?;
                 ranges.sort_by_key(|range| range.first);
                 let lookup = |ids: &[&str]| {
                     crate::artifact_lookup::find_many(
@@ -441,7 +451,7 @@ impl App {
                     .ok()
                 };
                 let drops = gaps.drops(&options.store, &session)?;
-                let mut document = fold.finish(&drops, &identities, &select);
+                let mut document = fold.finish(&drops, without_lists, &identities, &select);
                 if let Some(page) = page {
                     page.cut(&mut document, &["set_by", "script", "sent_with"]);
                 }

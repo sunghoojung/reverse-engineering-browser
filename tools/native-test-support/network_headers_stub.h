@@ -17,6 +17,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 
 #define COMPONENT_EXPORT(component)
 
@@ -144,6 +145,9 @@ namespace network::mojom {
 struct HttpRawHeaderPair {
   std::string key;
   std::string value;
+  static std::unique_ptr<HttpRawHeaderPair> New(std::string key, std::string value) {
+    return std::make_unique<HttpRawHeaderPair>(HttpRawHeaderPair{std::move(key), std::move(value)});
+  }
 };
 using HttpRawHeaderPairPtr = std::unique_ptr<HttpRawHeaderPair>;
 }  // namespace network::mojom

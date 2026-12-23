@@ -98,7 +98,7 @@ fn link_payload(event: &Value, extension: bool) -> bool {
             if extension {
                 bytes.len() == 40
                     && bytes[..4] == [1, 0, 40, 0]
-                    && matches!(bytes[4], 4 | 6 | 17..=19)
+                    && matches!(bytes[4], 4 | 6 | 11 | 17..=19)
             } else {
                 bytes.len() == 24 && bytes[..4] == [1, 0, 24, 0] && (1..=5).contains(&bytes[4])
             }

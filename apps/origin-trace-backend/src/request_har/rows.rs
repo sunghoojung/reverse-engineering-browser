@@ -1,6 +1,6 @@
 //! What the entries of some rows are made from, read for many rows at once:
 //! their documents, where their records lie and which artifacts those name.
-use super::{BATCH, number, root_of};
+use super::{BATCH, number, root_of, worker_answer};
 use crate::artifact_lookup;
 use crate::error::{Error, Result};
 use crate::event_query::{Places, RequestBytes};
@@ -43,14 +43,17 @@ impl Rows<'_> {
     }
 }
 
-/// The root requests of these rows and the bytes their records are in.
+/// The root requests of these rows, the answers service workers gave them, and
+/// the bytes the records of each are in.
 pub(crate) fn requests_of<'a>(
     documents: impl IntoIterator<Item = &'a Value>,
 ) -> Result<Vec<RequestBytes>> {
-    let found = documents
-        .into_iter()
-        .filter_map(|row| bytes_of(row).transpose());
-    found.collect()
+    let mut found = Vec::new();
+    for row in documents {
+        found.extend(bytes_of(row)?);
+        found.extend(worker_answer::bytes_of(row)?);
+    }
+    Ok(found)
 }
 
 /// The root request of a row and the bytes its records are in.
@@ -88,10 +91,8 @@ fn artifacts_by_id<'a>(root: &Path, ids: impl Iterator<Item = &'a str>) -> Resul
 /// costs more than finding the records of one row.
 pub(super) fn artifacts_ahead(rows: &[Value], places: &Places, root: &Path) -> Result<Artifacts> {
     let mut named = Vec::new();
-    for row in rows {
-        if let Some(bytes) = bytes_of(row)? {
-            named.extend(places.artifacts(bytes).iter().map(u64::to_string));
-        }
+    for bytes in requests_of(rows)? {
+        named.extend(places.artifacts(bytes).iter().map(u64::to_string));
     }
     let bodies = rows
         .iter()

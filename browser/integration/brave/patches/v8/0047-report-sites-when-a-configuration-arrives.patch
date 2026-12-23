@@ -272,7 +272,7 @@ index 111ee06b..13495740 100644
    LocalContext env;
    v8::Isolate* isolate = env.isolate();
 diff --git a/test/cctest/test-reb-js-dispatch-workers.cc b/test/cctest/test-reb-js-dispatch-workers.cc
-index 7c2742e0..7c53d9c1 100644
+index 7c2742e0..3bb3123d 100644
 --- a/test/cctest/test-reb-js-dispatch-workers.cc
 +++ b/test/cctest/test-reb-js-dispatch-workers.cc
 @@ -19,6 +19,7 @@
@@ -320,7 +320,7 @@ index 7c2742e0..7c53d9c1 100644
  TEST(RebJsDispatchWorkersArmedLateReportAtTheNextCompile) {
    i::FlagScope<bool> flag(&i::v8_flags.reb_js_dispatch_capture, true);
    process_epoch.store(0);
-@@ -437,6 +441,148 @@ TEST(RebJsDispatchWorkersArmedLateReportAtTheNextCompile) {
+@@ -437,6 +441,151 @@ TEST(RebJsDispatchWorkersArmedLateReportAtTheNextCompile) {
    process_epoch.store(0);
  }
  
@@ -368,6 +368,9 @@ index 7c2742e0..7c53d9c1 100644
 +  Worker looping([&](v8::Local<v8::Context> context) {
 +    v8::TryCatch try_catch(v8::Isolate::GetCurrent());
 +    Execute(context, kFirst).ToLocalChecked();
++    // The first call compiles the interpreter. It is made before the
++    // configuration may arrive, or the endless one would be armed and record.
++    Execute(context, "run(0, 10)").ToLocalChecked();
 +    ready.fetch_add(1);
 +    CHECK(Execute(context, "run(0, -1)").IsEmpty());
 +    CHECK(try_catch.HasTerminated());

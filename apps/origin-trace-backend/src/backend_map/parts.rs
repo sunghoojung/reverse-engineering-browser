@@ -263,6 +263,9 @@ impl Coverage {
             shields_blocked,
             shields_replaced,
             shields_scripts,
+            worker_answers,
+            page_refused,
+            preflights,
         } = later;
         for (here, later) in [
             (&mut self.rows, rows),
@@ -284,6 +287,9 @@ impl Coverage {
             (&mut self.shields_blocked, shields_blocked),
             (&mut self.shields_replaced, shields_replaced),
             (&mut self.shields_scripts, shields_scripts),
+            (&mut self.worker_answers, worker_answers),
+            (&mut self.page_refused, page_refused),
+            (&mut self.preflights, preflights),
         ] {
             *here += later;
         }

@@ -1,0 +1,801 @@
+diff --git a/content/renderer/service_worker/service_worker_subresource_loader.cc b/content/renderer/service_worker/service_worker_subresource_loader.cc
+index 275fbbd..28a1d44 100644
+--- a/content/renderer/service_worker/service_worker_subresource_loader.cc
++++ b/content/renderer/service_worker/service_worker_subresource_loader.cc
+@@ -21,6 +21,7 @@
+ #include "base/timer/elapsed_timer.h"
+ #include "base/trace_event/trace_event.h"
+ #include "brave/components/reverse_engineering_browser/renderer/native_probe_sink.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_service_worker_answer.h"
+ #include "content/common/features.h"
+ #include "content/common/fetch/fetch_request_type_converters.h"
+ #include "content/common/service_worker/race_network_request_url_loader_client.h"
+@@ -949,8 +950,23 @@ void ServiceWorkerSubresourceLoader::StartResponse(
+   bool body_stream_is_valid =
+       !body_as_stream.is_null() && body_as_stream->stream.is_valid();
+ 
++  // The browser proxy never sees this answer, so the renderer hands it over;
++  // see protocol/native-network-v3.md.
++  const bool reb_wanted = reb::WantsNativeServiceWorkerAnswers();
++  reb::NativeServiceWorkerAnswer reb_answer;
++  if (reb_wanted) {
++    reb_answer.url = resource_request_.url.spec();
++    reb_answer.resource_type = resource_request_.resource_type;
++    reb_answer.mime_type = response_head_->mime_type;
++    reb_answer.raw_headers = response_head_->headers->raw_headers();
++    reb_answer.has_body = body_stream_is_valid || response->blob;
++  }
++
+   // Handle the case where there is no body content.
+   if (!body_stream_is_valid && !response->blob) {
++    if (reb_wanted) {
++      reb::RecordNativeServiceWorkerAnswer(request_id_, std::move(reb_answer));
++    }
+     CommitEmptyResponseAndComplete();
+     return;
+   }
+@@ -963,6 +979,10 @@ void ServiceWorkerSubresourceLoader::StartResponse(
+     stream_waiter_ = std::make_unique<StreamWaiter>(
+         this, std::move(body_as_stream->callback_receiver));
+     data_pipe = std::move(body_as_stream->stream);
++    if (reb_wanted) {
++      data_pipe = reb::CopyNativeServiceWorkerStream(std::move(data_pipe),
++                                                     reb_answer);
++    }
+   }
+ 
+   // Handle a blob response body.
+@@ -980,9 +1000,20 @@ void ServiceWorkerSubresourceLoader::StartResponse(
+       CommitCompleted(error, "Failed to read blob body");
+       return;
+     }
++    // A second read, which the page's own does not wait for.
++    if (reb_wanted) {
++      if (mojo::ScopedDataPipeProducerHandle reb_body =
++              reb::OpenNativeServiceWorkerBody(reb_answer);
++          reb_body.is_valid()) {
++        body_as_blob_->ReadAll(std::move(reb_body), mojo::NullRemote());
++      }
++    }
+   }
+ 
+   DCHECK(data_pipe.is_valid());
++  if (reb_wanted) {
++    reb::RecordNativeServiceWorkerAnswer(request_id_, std::move(reb_answer));
++  }
+ 
+   // Read side data if necessary.  We only do this if both the
+   // |side_data_blob| is available to read and the request is destined
+diff --git a/third_party/blink/renderer/core/fetch/fetch_manager.cc b/third_party/blink/renderer/core/fetch/fetch_manager.cc
+index 0cc6fb2..4c47fcd 100644
+--- a/third_party/blink/renderer/core/fetch/fetch_manager.cc
++++ b/third_party/blink/renderer/core/fetch/fetch_manager.cc
+@@ -20,6 +20,7 @@
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/time/time.h"
+ #include "base/unguessable_token.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_renderer_request.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+ #include "net/base/net_errors.h"
+ #include "net/traffic_annotation/network_traffic_annotation.h"
+@@ -431,6 +432,8 @@ class FetchLoaderBase : public GarbageCollectedMixin {
+       const String& issue_summary,
+       std::optional<base::UnguessableToken> issue_id = std::nullopt);
+   void FileIssueAndPerformNetworkError(RendererCorsIssueCode);
++  // REB: a fetch refused before it had a loader; protocol/native-network-v3.md.
++  void RecordNativeBlockedFetch(reb::NativeBlockedReason) const;
+   void PerformHTTPFetch(ExceptionState&);
+   void PerformDataFetch();
+   bool AddConsoleMessage(const String& message,
+@@ -963,6 +966,7 @@ void FetchLoaderBase::Start(ExceptionState& exception_state) {
+            ->AllowConnectToSource(fetch_request_data_->Url(),
+                                   fetch_request_data_->Url(),
+                                   RedirectStatus::kNoRedirect)) {
++    RecordNativeBlockedFetch(reb::NativeBlockedReason::kCsp);
+     // "A network error."
+     PerformNetworkError(
+         "Refused to connect because it violates the document's Content "
+@@ -1096,11 +1100,21 @@ void FetchLoaderBase::PerformSchemeFetch(ExceptionState& exception_state) {
+   }
+ }
+ 
++void FetchLoaderBase::RecordNativeBlockedFetch(
++    const reb::NativeBlockedReason reason) const {
++  FetchInitiatorInfo initiator;
++  initiator.name = fetch_initiator_type_names::kFetch;
++  execution_context_->Fetcher()->RecordNativeBlockedRequest(
++      fetch_request_data_->Url(), fetch_request_data_->Method(), initiator,
++      reason);
++}
++
+ void FetchLoaderBase::FileIssueAndPerformNetworkError(
+     RendererCorsIssueCode network_error) {
+   auto issue_id = base::UnguessableToken::Create();
+   switch (network_error) {
+     case RendererCorsIssueCode::kCorsDisabledScheme: {
++      RecordNativeBlockedFetch(reb::NativeBlockedReason::kUnsupportedScheme);
+       AuditsIssue::ReportCorsIssue(execution_context_, network_error,
+                                    fetch_request_data_->Url().GetString(),
+                                    fetch_request_data_->Origin()->ToString(),
+@@ -1113,6 +1127,7 @@ void FetchLoaderBase::FileIssueAndPerformNetworkError(
+       break;
+     }
+     case RendererCorsIssueCode::kDisallowedByMode: {
++      RecordNativeBlockedFetch(reb::NativeBlockedReason::kSameOriginMode);
+       AuditsIssue::ReportCorsIssue(execution_context_, network_error,
+                                    fetch_request_data_->Url().GetString(),
+                                    fetch_request_data_->Origin()->ToString(),
+@@ -1126,6 +1141,7 @@ void FetchLoaderBase::FileIssueAndPerformNetworkError(
+       break;
+     }
+     case RendererCorsIssueCode::kNoCorsRedirectModeNotFollow: {
++      RecordNativeBlockedFetch(reb::NativeBlockedReason::kNoCorsRedirectMode);
+       AuditsIssue::ReportCorsIssue(execution_context_, network_error,
+                                    fetch_request_data_->Url().GetString(),
+                                    fetch_request_data_->Origin()->ToString(),
+diff --git a/third_party/blink/renderer/core/html/html_plugin_element.cc b/third_party/blink/renderer/core/html/html_plugin_element.cc
+index e0ee60c..80806b7 100644
+--- a/third_party/blink/renderer/core/html/html_plugin_element.cc
++++ b/third_party/blink/renderer/core/html/html_plugin_element.cc
+@@ -27,6 +27,7 @@
+ #include "base/feature_list.h"
+ #include "services/network/public/cpp/permissions_policy/permissions_policy_declaration.h"
+ #include "third_party/blink/public/common/features.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_renderer_request.h"
+ #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom-blink.h"
+ #include "third_party/blink/public/mojom/loader/request_context_frame_type.mojom-blink.h"
+ #include "third_party/blink/public/mojom/permissions_policy/policy_value.mojom-blink-forward.h"
+@@ -64,6 +65,7 @@
+ #include "third_party/blink/renderer/platform/bindings/v8_per_isolate_data.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
++#include "third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h"
+ #include "third_party/blink/renderer/platform/loader/fetch/resource_request.h"
+ #include "third_party/blink/renderer/platform/network/mime/mime_type_from_url.h"
+ #include "third_party/blink/renderer/platform/network/mime/mime_type_registry.h"
+@@ -858,6 +860,9 @@ bool HTMLPlugInElement::AllowedToLoadObject(const KURL& url,
+ 
+   auto* csp = GetExecutionContext()->GetContentSecurityPolicy();
+   if (!csp->AllowObjectFromSource(url)) {
++    // REB: refused before any load; protocol/native-network-v3.md.
++    GetDocument().Fetcher()->RecordNativeBlockedRequest(
++        url, reb::NativeBlockedReason::kCsp);
+     if (auto* layout_object = GetLayoutEmbeddedObject()) {
+       plugin_is_available_ = false;
+       layout_object->SetPluginAvailability(
+@@ -867,13 +872,19 @@ bool HTMLPlugInElement::AllowedToLoadObject(const KURL& url,
+   }
+   // If the URL is empty, a plugin could still be instantiated if a MIME-type
+   // is specified.
+-  return (!mime_type.empty() && url.IsEmpty()) ||
+-         !MixedContentChecker::ShouldBlockFetch(
+-             frame, mojom::blink::RequestContextType::OBJECT,
+-             network::mojom::blink::IPAddressSpace::kUnknown, url,
+-             ResourceRequest::RedirectStatus::kNoRedirect, url,
+-             /* devtools_id= */ String(), ReportingDisposition::kReport,
+-             GetDocument().Loader()->GetContentSecurityNotifier());
++  const bool allowed =
++      (!mime_type.empty() && url.IsEmpty()) ||
++      !MixedContentChecker::ShouldBlockFetch(
++          frame, mojom::blink::RequestContextType::OBJECT,
++          network::mojom::blink::IPAddressSpace::kUnknown, url,
++          ResourceRequest::RedirectStatus::kNoRedirect, url,
++          /* devtools_id= */ String(), ReportingDisposition::kReport,
++          GetDocument().Loader()->GetContentSecurityNotifier());
++  if (!allowed) {
++    GetDocument().Fetcher()->RecordNativeBlockedRequest(
++        url, reb::NativeBlockedReason::kMixedContent);
++  }
++  return allowed;
+ }
+ 
+ bool HTMLPlugInElement::AllowedToLoadPlugin(const KURL& url) {
+diff --git a/third_party/blink/renderer/core/html/media/html_media_element.cc b/third_party/blink/renderer/core/html/media/html_media_element.cc
+index 8c8aa2f..03388a2 100644
+--- a/third_party/blink/renderer/core/html/media/html_media_element.cc
++++ b/third_party/blink/renderer/core/html/media/html_media_element.cc
+@@ -41,6 +41,8 @@
+ #include "base/strings/to_string.h"
+ #include "base/synchronization/lock.h"
+ #include "base/time/time.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_renderer_request.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_request_stack.h"
+ #include "cc/layers/layer.h"
+ #include "media/base/media_content_type.h"
+ #include "media/base/media_switches.h"
+@@ -115,6 +117,7 @@
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+ #include "third_party/blink/renderer/platform/heap/member.h"
+ #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
++#include "third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h"
+ #include "third_party/blink/renderer/platform/media/remote_playback_client.h"
+ #include "third_party/blink/renderer/platform/mediastream/media_stream_descriptor.h"
+ #include "third_party/blink/renderer/platform/network/mime/content_type.h"
+@@ -990,6 +993,7 @@ void HTMLMediaElement::ScheduleNextSourceChild() {
+   // Schedule the timer to try the next <source> element WITHOUT resetting state
+   // ala invokeLoadAlgorithm.
+   pending_action_flags_ |= kLoadMediaResource;
++  reb_asked_ = reb::NativeRequestStackWalk::RequestPutOff();
+   load_timer_.StartOneShot(base::TimeDelta(), FROM_HERE);
+ }
+ 
+@@ -1008,6 +1012,7 @@ void HTMLMediaElement::ScheduleEvent(Event* event) {
+ }
+ 
+ void HTMLMediaElement::LoadTimerFired(TimerBase*) {
++  const reb::NativeLaterRequestScope reb_scope(reb_asked_);
+   // Text track selection is scheduled separately on the kMediaElementEvent
+   // task source via ScheduleAutomaticTextTrackSelection().
+   if (pending_action_flags_ & kLoadMediaResource) {
+@@ -2002,6 +2007,11 @@ bool HTMLMediaElement::IsSafeToLoadURL(const KURL& url,
+   LocalDOMWindow* window = GetDocument().domWindow();
+   if (!window || !window->GetSecurityOrigin()->CanDisplay(url)) {
+     if (action_if_invalid == kComplain) {
++      // REB: refused before any load; protocol/native-network-v3.md.
++      if (window) {
++        window->Fetcher()->RecordNativeBlockedRequest(
++            url, reb::NativeBlockedReason::kOther);
++      }
+       GetDocument().AddConsoleMessage(MakeGarbageCollected<ConsoleMessage>(
+           mojom::ConsoleMessageSource::kSecurity,
+           mojom::ConsoleMessageLevel::kError,
+@@ -2017,6 +2027,10 @@ bool HTMLMediaElement::IsSafeToLoadURL(const KURL& url,
+           url)) {
+     DVLOG(3) << "isSafeToLoadURL(" << *this << ", " << UrlForLoggingMedia(url)
+              << ") -> rejected by Content Security Policy";
++    if (action_if_invalid == kComplain) {
++      window->Fetcher()->RecordNativeBlockedRequest(
++          url, reb::NativeBlockedReason::kCsp);
++    }
+     return false;
+   }
+ 
+diff --git a/third_party/blink/renderer/core/html/media/html_media_element.h b/third_party/blink/renderer/core/html/media/html_media_element.h
+index f43cbc1..6cfea1e 100644
+--- a/third_party/blink/renderer/core/html/media/html_media_element.h
++++ b/third_party/blink/renderer/core/html/media/html_media_element.h
+@@ -835,6 +835,8 @@ class CORE_EXPORT HTMLMediaElement
+ 
+   // Timers used to schedule one-shot tasks with no delay.
+   HeapTaskRunnerTimer<HTMLMediaElement> load_timer_;
++  // REB: who asked for the load that |load_timer_| starts.
++  uint64_t reb_asked_ = 0;
+   HeapTaskRunnerTimer<HTMLMediaElement> audio_tracks_timer_;
+   HeapTaskRunnerTimer<HTMLMediaElement> removed_from_document_timer_;
+   // Use a low precision timer for repeating tasks to avoid excessive Idle Wake
+diff --git a/third_party/blink/renderer/core/html/parser/html_document_parser.cc b/third_party/blink/renderer/core/html/parser/html_document_parser.cc
+index efa0234..2a47c1b 100644
+--- a/third_party/blink/renderer/core/html/parser/html_document_parser.cc
++++ b/third_party/blink/renderer/core/html/parser/html_document_parser.cc
+@@ -38,6 +38,7 @@
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/types/optional_util.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_request_stack.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/common/loader/loading_behavior_flag.h"
+ #include "third_party/blink/public/platform/platform.h"
+@@ -710,6 +711,9 @@ void HTMLDocumentParser::ForcePlaintextForTextDocument() {
+ bool HTMLDocumentParser::PumpTokenizer() {
+   DCHECK(!GetDocument()->IsPrefetchOnly());
+   DCHECK(!IsStopped());
++  // REB: no script runs, so the document's own markup asks for what loads.
++  const reb::NativeRequestStarterScope reb_starter(
++      reb::NativeRequestStarter::kParser);
+ 
+   did_pump_tokenizer_ = true;
+ 
+@@ -1636,6 +1640,8 @@ void HTMLDocumentParser::MaybeFetchQueuedPreloads() {
+   TRACE_EVENT("blink,devtools.timeline",
+               "HTMLDocumentParser::MaybeFetchQueuedPreloads",
+               perfetto::Flow::FromPointer(this));
++  const reb::NativeRequestStarterScope reb_starter(
++      reb::NativeRequestStarter::kParser);
+ 
+   base::ElapsedTimer timer;
+   preloader_->TakeAndPreload(queued_preloads_);
+diff --git a/third_party/blink/renderer/core/html/track/html_track_element.cc b/third_party/blink/renderer/core/html/track/html_track_element.cc
+index e124b4e..e2cbfe3 100644
+--- a/third_party/blink/renderer/core/html/track/html_track_element.cc
++++ b/third_party/blink/renderer/core/html/track/html_track_element.cc
+@@ -25,6 +25,8 @@
+ 
+ #include "third_party/blink/renderer/core/html/track/html_track_element.h"
+ 
++#include "brave/components/reverse_engineering_browser/renderer/native_renderer_request.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_request_stack.h"
+ #include "third_party/blink/public/platform/task_type.h"
+ #include "third_party/blink/renderer/core/css/css_style_sheet.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+@@ -36,6 +38,7 @@
+ #include "third_party/blink/renderer/core/html/track/loadable_text_track.h"
+ #include "third_party/blink/renderer/core/html_names.h"
+ #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
++#include "third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ #include "third_party/blink/renderer/platform/wtf/text/strcat.h"
+ 
+@@ -179,6 +182,7 @@ void HTMLTrackElement::ScheduleLoad() {
+ 
+   // 4. Run the remainder of these steps in parallel, allowing whatever caused
+   // these steps to run to continue.
++  reb_asked_ = reb::NativeRequestStackWalk::RequestPutOff();
+   load_timer_.StartOneShot(base::TimeDelta(), FROM_HERE);
+ 
+   // 5. Top: Await a stable state. The synchronous section consists of the
+@@ -196,6 +200,7 @@ void HTMLTrackElement::LoadIfDeferredForLazyMedia() {
+ }
+ 
+ void HTMLTrackElement::LoadTimerFired(TimerBase*) {
++  const reb::NativeLaterRequestScope reb_scope(reb_asked_);
+   DVLOG(TRACK_LOG_LEVEL) << "loadTimerFired";
+ 
+   // 7. [X] Let URL be the track URL of the track element.
+@@ -276,6 +281,9 @@ bool HTMLTrackElement::CanLoadUrl(const KURL& url) {
+           url)) {
+     DVLOG(TRACK_LOG_LEVEL) << "canLoadUrl(" << UrlForLoggingTrack(url)
+                            << ") -> rejected by Content Security Policy";
++    // REB: refused before any load; protocol/native-network-v3.md.
++    GetExecutionContext()->Fetcher()->RecordNativeBlockedRequest(
++        url, reb::NativeBlockedReason::kCsp);
+     return false;
+   }
+ 
+diff --git a/third_party/blink/renderer/core/html/track/html_track_element.h b/third_party/blink/renderer/core/html/track/html_track_element.h
+index a01a177..65057fc 100644
+--- a/third_party/blink/renderer/core/html/track/html_track_element.h
++++ b/third_party/blink/renderer/core/html/track/html_track_element.h
+@@ -91,6 +91,8 @@ class HTMLTrackElement final : public HTMLElement,
+   Member<LoadableTextTrack> track_;
+   Member<TextTrackLoader> loader_;
+   HeapTaskRunnerTimer<HTMLTrackElement> load_timer_;
++  // REB: who asked for the load that |load_timer_| starts.
++  uint64_t reb_asked_ = 0;
+   KURL url_;
+ 
+   // True if loading was deferred because parent media element has loading=lazy.
+diff --git a/third_party/blink/renderer/core/loader/ping_loader.cc b/third_party/blink/renderer/core/loader/ping_loader.cc
+index baacf84..27b9baf 100644
+--- a/third_party/blink/renderer/core/loader/ping_loader.cc
++++ b/third_party/blink/renderer/core/loader/ping_loader.cc
+@@ -32,6 +32,7 @@
+ #include "third_party/blink/renderer/core/loader/ping_loader.h"
+ 
+ #include "base/feature_list.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_renderer_request.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom-blink.h"
+ #include "third_party/blink/public/platform/web_url_request.h"
+@@ -71,6 +72,10 @@ bool SendBeaconCommon(const ScriptState& state,
+   if (!frame->DomWindow()
+            ->GetContentSecurityPolicyForWorld(&state.World())
+            ->AllowConnectToSource(url, url, RedirectStatus::kNoRedirect)) {
++    FetchInitiatorInfo initiator;
++    initiator.name = fetch_initiator_type_names::kBeacon;
++    frame->DomWindow()->Fetcher()->RecordNativeBlockedRequest(
++        url, http_names::kPOST, initiator, reb::NativeBlockedReason::kCsp);
+     // We're simulating a network failure here, so we return 'true'.
+     return true;
+   }
+diff --git a/third_party/blink/renderer/core/workers/abstract_worker.cc b/third_party/blink/renderer/core/workers/abstract_worker.cc
+index 0ad3690..31433d5 100644
+--- a/third_party/blink/renderer/core/workers/abstract_worker.cc
++++ b/third_party/blink/renderer/core/workers/abstract_worker.cc
+@@ -31,6 +31,7 @@
+ #include "third_party/blink/renderer/core/workers/abstract_worker.h"
+ 
+ #include "base/task/single_thread_task_runner.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_renderer_request.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/renderer/core/dom/events/event.h"
+ #include "third_party/blink/renderer/core/event_type_names.h"
+@@ -40,6 +41,7 @@
+ #include "third_party/blink/renderer/core/inspector/console_message.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+ #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
++#include "third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h"
+ #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+ #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
+ #include "third_party/blink/renderer/platform/wtf/functional.h"
+@@ -66,6 +68,9 @@ KURL AbstractWorker::ResolveURL(ExecutionContext* execution_context,
+   if (!execution_context->GetSecurityOrigin()->CanReadContent(script_url)) {
+     if (!RuntimeEnabledFeatures::
+             NoSynchronousThrowForCrossOriginBlockedWorkerEnabled()) {
++      // REB: refused before any fetch; protocol/native-network-v3.md.
++      execution_context->Fetcher()->RecordNativeBlockedRequest(
++          script_url, reb::NativeBlockedReason::kSameOriginMode);
+       UseCounter::Count(execution_context,
+                         WebFeature::kWorkerScriptURLFetchBlockedByCrossOrigin);
+       // We can safely expose the URL in the following exceptions, as these
+@@ -83,6 +88,8 @@ KURL AbstractWorker::ResolveURL(ExecutionContext* execution_context,
+   if (csp &&
+       !base::FeatureList::IsEnabled(features::kNoThrowForCSPBlockedWorker)) {
+     if (!csp->AllowWorkerContextFromSource(script_url)) {
++      execution_context->Fetcher()->RecordNativeBlockedRequest(
++          script_url, reb::NativeBlockedReason::kCsp);
+       UseCounter::Count(execution_context,
+                         WebFeature::kCSPBlockedWorkerCreation);
+       exception_state.ThrowSecurityError(
+@@ -101,6 +108,8 @@ bool AbstractWorker::CheckAllowedByCSPForNoThrow(const KURL& script_url) {
+   if (csp &&
+       base::FeatureList::IsEnabled(features::kNoThrowForCSPBlockedWorker)) {
+     if (!csp->AllowWorkerContextFromSource(script_url)) {
++      GetExecutionContext()->Fetcher()->RecordNativeBlockedRequest(
++          script_url, reb::NativeBlockedReason::kCsp);
+       UseCounter::Count(GetExecutionContext(),
+                         WebFeature::kCSPBlockedWorkerCreation);
+       // In the spec, CSP check is part of fetch and should result in network
+@@ -127,6 +136,8 @@ bool AbstractWorker::CheckCanReadScriptURLForNoThrow(const KURL& script_url) {
+   if (RuntimeEnabledFeatures::
+           NoSynchronousThrowForCrossOriginBlockedWorkerEnabled() &&
+       !execution_context->GetSecurityOrigin()->CanReadContent(script_url)) {
++    execution_context->Fetcher()->RecordNativeBlockedRequest(
++        script_url, reb::NativeBlockedReason::kSameOriginMode);
+     UseCounter::Count(execution_context,
+                       WebFeature::kWorkerScriptURLFetchBlockedByCrossOrigin);
+ 
+diff --git a/third_party/blink/renderer/core/workers/worker_global_scope.cc b/third_party/blink/renderer/core/workers/worker_global_scope.cc
+index 34c90a4..1a12d70 100644
+--- a/third_party/blink/renderer/core/workers/worker_global_scope.cc
++++ b/third_party/blink/renderer/core/workers/worker_global_scope.cc
+@@ -32,6 +32,7 @@
+ #include "base/memory/scoped_refptr.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/trace_event/typed_macros.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_renderer_request.h"
+ #include "brave/components/reverse_engineering_browser/renderer/native_worker_source_sink.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+ #include "services/metrics/public/cpp/mojo_ukm_recorder.h"
+@@ -372,6 +373,9 @@ void WorkerGlobalScope::ImportScriptsInternal(const Vector<String>& urls,
+     if (!GetContentSecurityPolicy()->AllowScriptFromSource(
+             url, AtomicString(), IntegrityMetadataSet(), kNotParserInserted,
+             url, RedirectStatus::kNoRedirect)) {
++      // REB: refused before any fetch; protocol/native-network-v3.md.
++      Fetcher()->RecordNativeBlockedRequest(url,
++                                            reb::NativeBlockedReason::kCsp);
+       exception_state.ThrowDOMException(DOMExceptionCode::kNetworkError,
+                                         NetworkErrorMessageAtImportScript(url));
+       return;
+diff --git a/third_party/blink/renderer/core/xml/parser/xml_document_parser.cc b/third_party/blink/renderer/core/xml/parser/xml_document_parser.cc
+index 813e5d4..77f0b08 100644
+--- a/third_party/blink/renderer/core/xml/parser/xml_document_parser.cc
++++ b/third_party/blink/renderer/core/xml/parser/xml_document_parser.cc
+@@ -41,6 +41,7 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/raw_ptr_exclusion.h"
+ #include "base/numerics/safe_conversions.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_request_stack.h"
+ #include "third_party/blink/renderer/core/css/style_engine.h"
+ #include "third_party/blink/renderer/core/dom/cdata_section.h"
+ #include "third_party/blink/renderer/core/dom/comment.h"
+@@ -986,6 +987,8 @@ void XMLDocumentParser::Trace(Visitor* visitor) const {
+ void XMLDocumentParser::DoWrite(const String& parse_string) {
+   TRACE_EVENT0("blink", "XMLDocumentParser::doWrite");
+   DCHECK(!IsDetached());
++  const reb::NativeRequestStarterScope reb_starter(
++      reb::NativeRequestStarter::kParser);
+   if (!context_)
+     InitializeParserContext();
+ 
+@@ -1940,6 +1943,8 @@ void XMLDocumentParser::StopParsing() {
+ void XMLDocumentParser::ResumeParsing() {
+   DCHECK(!IsDetached());
+   DCHECK(parser_paused_);
++  const reb::NativeRequestStarterScope reb_starter(
++      reb::NativeRequestStarter::kParser);
+ 
+   parser_paused_ = false;
+ 
+diff --git a/third_party/blink/renderer/modules/eventsource/event_source.cc b/third_party/blink/renderer/modules/eventsource/event_source.cc
+index fe222ed..3b9782a 100644
+--- a/third_party/blink/renderer/modules/eventsource/event_source.cc
++++ b/third_party/blink/renderer/modules/eventsource/event_source.cc
+@@ -37,6 +37,7 @@
+ 
+ #include "base/feature_list.h"
+ #include "base/numerics/safe_conversions.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_request_stack.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom-blink.h"
+ #include "third_party/blink/public/platform/task_type.h"
+@@ -139,6 +140,7 @@ void EventSource::ScheduleInitialConnect() {
+   DCHECK_EQ(kConnecting, state_);
+   DCHECK(!loader_);
+ 
++  reb_asked_ = reb::NativeRequestStackWalk::RequestPutOff();
+   connect_timer_.StartOneShot(base::TimeDelta(), FROM_HERE);
+ }
+ 
+@@ -195,6 +197,7 @@ void EventSource::ScheduleReconnect() {
+ }
+ 
+ void EventSource::ConnectTimerFired(TimerBase*) {
++  const reb::NativeLaterRequestScope reb_scope(reb_asked_);
+   Connect();
+ }
+ 
+diff --git a/third_party/blink/renderer/modules/eventsource/event_source.h b/third_party/blink/renderer/modules/eventsource/event_source.h
+index 7cc2c1f..fc2a75b 100644
+--- a/third_party/blink/renderer/modules/eventsource/event_source.h
++++ b/third_party/blink/renderer/modules/eventsource/event_source.h
+@@ -140,6 +140,8 @@ class MODULES_EXPORT EventSource final
+   // The world in which this EventSource was created. We need to store this
+   // because EventSource::Connect can be triggered by |connect_timer_|.
+   Member<const DOMWrapperWorld> world_;
++  // REB: the script that made this object asked for every connection of it.
++  uint64_t reb_asked_ = 0;
+ };
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/modules/service_worker/service_worker_container.cc b/third_party/blink/renderer/modules/service_worker/service_worker_container.cc
+index d033e82..30f7340 100644
+--- a/third_party/blink/renderer/modules/service_worker/service_worker_container.cc
++++ b/third_party/blink/renderer/modules/service_worker/service_worker_container.cc
+@@ -34,6 +34,7 @@
+ #include <utility>
+ 
+ #include "base/feature_list.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_renderer_request.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/mojom/service_worker/service_worker_error_type.mojom-blink.h"
+ #include "third_party/blink/public/platform/web_callbacks.h"
+@@ -456,6 +457,9 @@ ServiceWorkerContainer::registerServiceWorker(
+ 
+   ContentSecurityPolicy* csp = execution_context->GetContentSecurityPolicy();
+   if (csp && !csp->AllowWorkerContextFromSource(script_url)) {
++    // REB: refused before any fetch; protocol/native-network-v3.md.
++    execution_context->Fetcher()->RecordNativeBlockedRequest(
++        script_url, reb::NativeBlockedReason::kCsp);
+     resolver->Reject(ServiceWorkerErrorForUpdate::AsJSException(
+         script_state, mojom::blink::ServiceWorkerErrorType::kSecurity,
+         StrCat({"Failed to register a ServiceWorker: The provided scriptURL ('",
+diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.cc b/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.cc
+index c96dc8e..bedd639 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.cc
+@@ -48,6 +48,8 @@
+ #include "brave/components/reverse_engineering_browser/common/native_network_request.h"
+ #include "brave/components/reverse_engineering_browser/common/native_network_scope.h"
+ #include "brave/components/reverse_engineering_browser/renderer/native_probe_sink.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_request_stack.h"
++#include "net/base/net_errors.h"
+ #include "services/network/public/cpp/features.h"
+ #include "services/network/public/cpp/request_mode.h"
+ #include "services/network/public/mojom/link_header.mojom-blink.h"
+@@ -469,6 +471,44 @@ void RecordNativeMemoryCacheReuse(const FetchContext& context,
+   sink.RecordMemoryCacheReuse(admission, reuse);
+ }
+ 
++static_assert(reb::NativeBlockedError(reb::NativeBlockedReason::kCsp) ==
++              net::ERR_BLOCKED_BY_CSP);
++static_assert(reb::NativeBlockedError(reb::NativeBlockedReason::kOther) ==
++              net::ERR_BLOCKED_BY_CLIENT);
++
++// CanRequestInternal and ShouldBlockFetchAsCredentialedSubresource refuse four
++// kinds of request with kOrigin; what each of them tests tells them apart.
++reb::NativeBlockedReason NativeOriginReasonOf(const ResourceRequest& request) {
++  const KURL& url = request.Url();
++  return reb::NativeOriginBlockedReason(
++      request.GetMode() == network::mojom::RequestMode::kSameOrigin &&
++          cors::CalculateCorsFlag(url, request.RequestorOrigin().get(),
++                                  request.IsolatedWorldOrigin().get(),
++                                  request.GetMode()),
++      url.ProtocolIsData(), !url.User().empty() || !url.Pass().empty());
++}
++
++reb::NativeBlockedReason NativeBlockedReasonOf(
++    const ResourceRequestBlockedReason reason,
++    const ResourceRequest& request) {
++  switch (reason) {
++    case ResourceRequestBlockedReason::kCSP:
++      return reb::NativeBlockedReason::kCsp;
++    case ResourceRequestBlockedReason::kMixedContent:
++      return reb::NativeBlockedReason::kMixedContent;
++    case ResourceRequestBlockedReason::kOrigin:
++      return NativeOriginReasonOf(request);
++    case ResourceRequestBlockedReason::kInspector:
++      return reb::NativeBlockedReason::kInspector;
++    case ResourceRequestBlockedReason::kIntegrity:
++      return reb::NativeBlockedReason::kIntegrityPolicy;
++    case ResourceRequestBlockedReason::kSubresourceFilter:
++      return reb::NativeBlockedReason::kSubresourceFilter;
++    default:
++      return reb::NativeBlockedReason::kOther;
++  }
++}
++
+ }  // namespace
+ 
+ // Used to ensure a ResourceRequest is correctly configured. Specifically
+@@ -1206,6 +1246,52 @@ Resource* ResourceFetcher::CreateResourceForStaticData(
+   return resource;
+ }
+ 
++void ResourceFetcher::RecordNativeBlockedRequest(
++    const KURL& url,
++    const AtomicString& method,
++    const FetchInitiatorInfo& initiator,
++    const reb::NativeBlockedReason reason) const {
++  reb::NativeProbeSink& sink = reb::NativeProbeSink::Get();
++  // A URL that does not parse names no request.
++  if (!sink.IsCaptureArmed() || !url.IsValid()) [[likely]] {
++    return;
++  }
++  const reb::NativeFetchOwnerScope owner(Context().GetNativeFetchOwner());
++  const reb::NativeRequestStarterScope starter(reb::NativeStarterOfInitiator(
++      initiator.is_imported_module,
++      initiator.name == fetch_initiator_type_names::kCSS ||
++          initiator.name == fetch_initiator_type_names::kUacss));
++  const int request_id = GenerateRequestId();
++  const std::string host = url.Host().ToString().Utf8();
++  const reb::NativeRendererRequest start = sink.RecordRequestInitiated(
++      request_id, method.Utf8(), url.Protocol().Utf8(), host);
++  if (!start.recorded()) {
++    return;
++  }
++  sink.RecordNativeJsInvocationRequest(request_id);
++  reb::NativeRequestStackWalk::Record(request_id, start.initiated_sequence);
++  const AtomicString& spec = url.GetString();
++  const url::Parsed& parsed = url.GetParsed();
++  const reb::NativeTargetRange range = reb::NativeRequestTargetRange(
++      spec.length(), parsed.path.begin, parsed.path.len, parsed.query.begin,
++      parsed.query.len, parsed.ref.begin, parsed.ref.len);
++  // The whole of an http(s) target, a bounded prefix of any other.
++  const std::string target =
++      StringView(spec, static_cast<wtf_size_t>(range.begin),
++                 static_cast<wtf_size_t>(reb::NativeMemoryCacheTargetBytes(
++                     url.ProtocolIsInHttpFamily(), range.length)))
++          .Utf8();
++  sink.RecordRequestBlocked(start, reason, target, range.length, host,
++                            url.Port());
++}
++
++void ResourceFetcher::RecordNativeBlockedRequest(
++    const KURL& url,
++    const reb::NativeBlockedReason reason) const {
++  RecordNativeBlockedRequest(url, http_names::kGET, FetchInitiatorInfo(),
++                             reason);
++}
++
+ Resource* ResourceFetcher::ResourceForBlockedRequest(
+     const FetchParameters& params,
+     const ResourceFactory& factory,
+@@ -1494,6 +1580,14 @@ Resource* ResourceFetcher::RequestResource(FetchParameters& params,
+   std::optional<ResourceRequestBlockedReason> blocked_reason =
+       prepare_helper.PrepareRequestForCacheAccess(pauser);
+   if (blocked_reason) {
++    // The parser asks again for what its preload scanner was refused.
++    if (!params.IsSpeculativePreload()) {
++      RecordNativeBlockedRequest(resource_request.Url(),
++                                 resource_request.HttpMethod(),
++                                 params.Options().initiator_info,
++                                 NativeBlockedReasonOf(*blocked_reason,
++                                                       resource_request));
++    }
+     auto* resource = ResourceForBlockedRequest(params, factory,
+                                                blocked_reason.value(), client);
+     StorePerformanceTimingInitiatorInformation(
+diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h b/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h
+index 3de71eb..57d2c22 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h
++++ b/third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h
+@@ -72,6 +72,10 @@ namespace network {
+ struct ResourceRequest;
+ }  // namespace network
+ 
++namespace reb {
++enum class NativeBlockedReason : uint8_t;
++}  // namespace reb
++
+ namespace blink {
+ 
+ enum class ResourceType : uint8_t;
+@@ -81,6 +85,7 @@ class DetachableConsoleLogger;
+ class DetachableUseCounter;
+ class DetachableResourceFetcherProperties;
+ class FetchContext;
++struct FetchInitiatorInfo;
+ class FrameOrWorkerScheduler;
+ class MHTMLArchive;
+ class KURL;
+@@ -236,6 +241,15 @@ class PLATFORM_EXPORT ResourceFetcher
+ 
+   void SetAutoLoadImages(bool);
+ 
++  // REB: a request this context asked for and Blink refused before a loader
++  // existed for it; see protocol/native-network-v3.md.
++  void RecordNativeBlockedRequest(const KURL&,
++                                  const AtomicString& method,
++                                  const FetchInitiatorInfo&,
++                                  reb::NativeBlockedReason) const;
++  // The same of a GET that neither a style nor an import asked for.
++  void RecordNativeBlockedRequest(const KURL&, reb::NativeBlockedReason) const;
++
+   FetchContext& Context() const;
+   void ClearContext();
+   DetachableUseCounter& GetUseCounter() { return *use_counter_; }
+diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_load_scheduler.cc b/third_party/blink/renderer/platform/loader/fetch/resource_load_scheduler.cc
+index 33a5e46..82468f7 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/resource_load_scheduler.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/resource_load_scheduler.cc
+@@ -13,6 +13,7 @@
+ #include "base/numerics/safe_conversions.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/time/default_clock.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_request_stack.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/mojom/devtools/console_message.mojom-blink.h"
+ #include "third_party/blink/public/platform/platform.h"
+@@ -190,6 +191,13 @@ void ResourceLoadScheduler::Request(ResourceLoadSchedulerClient* client,
+   // Remember the ClientId since MaybeRun() below may destruct the caller
+   // instance and |id| may be inaccessible after the call.
+   MaybeRun();
++
++  // REB: still queued, so it starts from the end of some other request.
++  if (auto queued = pending_request_map_.find(request_info.client_id);
++      queued != pending_request_map_.end()) {
++    queued->value->reb_asked =
++        reb::NativeRequestStackWalk::RequestPutOff();
++  }
+ }
+ 
+ void ResourceLoadScheduler::SetPriority(ClientId client_id,
+@@ -376,7 +384,10 @@ void ResourceLoadScheduler::MaybeRun() {
+     ResourceLoadSchedulerClient* client = found->value->client;
+     ThrottleOption option = found->value->option;
+     ResourceLoadPriority priority = found->value->priority;
++    const std::optional<uint64_t> reb_asked = found->value->reb_asked;
+     pending_request_map_.erase(found);
++    // REB: whatever runs now did not ask for this request.
++    const reb::NativeLaterRequestScope reb_scope(reb_asked);
+     Run(id, client, option == ThrottleOption::kThrottleable, priority);
+   }
+ }
+diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_load_scheduler.h b/third_party/blink/renderer/platform/loader/fetch/resource_load_scheduler.h
+index f6538bb..a369008 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/resource_load_scheduler.h
++++ b/third_party/blink/renderer/platform/loader/fetch/resource_load_scheduler.h
+@@ -6,6 +6,7 @@
+ #define THIRD_PARTY_BLINK_RENDERER_PLATFORM_LOADER_FETCH_RESOURCE_LOAD_SCHEDULER_H_
+ 
+ #include <map>
++#include <optional>
+ #include <set>
+ 
+ #include "base/memory/raw_ptr.h"
+@@ -280,6 +281,8 @@ class PLATFORM_EXPORT ResourceLoadScheduler final
+     ThrottleOption option;
+     ResourceLoadPriority priority;
+     int intra_priority;
++    // REB: who asked for this request, once it waits in the queue.
++    std::optional<uint64_t> reb_asked;
+   };
+ 
+   using PendingRequestMap = HeapHashMap<ClientId, Member<ClientInfo>>;
+diff --git a/third_party/blink/renderer/platform/loader/fetch/resource_loader.cc b/third_party/blink/renderer/platform/loader/fetch/resource_loader.cc
+index e66b39c..8adf160 100644
+--- a/third_party/blink/renderer/platform/loader/fetch/resource_loader.cc
++++ b/third_party/blink/renderer/platform/loader/fetch/resource_loader.cc
+@@ -46,6 +46,7 @@
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/unguessable_token.h"
+ #include "brave/components/reverse_engineering_browser/renderer/native_probe_sink.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_request_stack.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
+ #include "net/base/load_flags.h"
+ #include "services/metrics/public/cpp/metrics_utils.h"
+@@ -387,6 +388,14 @@ void ResourceLoader::DidStartLoadingResponseBodyInternal(
+ void ResourceLoader::Run() {
+   // TODO(crbug.com/1169032): Manage cookies' capability control here for the
+   // Prerender2.
++  // REB: with no script running, a style rule or an importing module is what
++  // asked for the load.
++  const FetchInitiatorInfo& reb_info = resource_->Options().initiator_info;
++  const reb::NativeRequestStarterScope reb_starter(
++      reb::NativeStarterOfInitiator(
++          reb_info.is_imported_module,
++          reb_info.name == fetch_initiator_type_names::kCSS ||
++              reb_info.name == fetch_initiator_type_names::kUacss));
+   StartFetch();
+ }
+ 

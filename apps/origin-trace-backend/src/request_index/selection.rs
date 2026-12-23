@@ -2,9 +2,10 @@
 //! facets a page reads from it, and the whole selection an export reads.
 use super::{
     Member, NO_ALPN, RequestIndex, Row, Summary, TAB_DOMAINS, TIMELINE_BUCKETS, clamp,
+    lost_headers::lost,
     query::RequestQuery,
     root, scheme_name,
-    sql::{Condition, collect, load, load_id, matching, order, row_tabs},
+    sql::{Condition, asking_row, collect, load, load_id, matching, order, preflights, row_tabs},
     view::{
         body_document, duration, initiator, main_frame, milliseconds, outcome, sizes,
         source_mismatch, view,
@@ -336,6 +337,13 @@ impl RequestIndex {
             "error_code": outcome(&row).3, "loader_observed": row.loader, "initiator": initiator(&row),
             "main_frame": main_frame(&row), "browser_internal": view.internal,
         });
+        document["blocked_reason"] = json!(row.blocked);
+        document["headers_lost"] = json!(
+            lost(&row)
+                .into_iter()
+                .map(|(part, reason)| json!({"part": part, "reason": reason}))
+                .collect::<Vec<_>>()
+        );
         document["extension_id"] = json!(row.extension);
         document["watch"] = json!(row.watch.as_ref().map(|watch| json!({
             "session_id": watch.session, "process_id": watch.process,
@@ -363,6 +371,14 @@ impl RequestIndex {
                     "type": shown.map(|row| row.resource.clone()), "mime_type": shown.and_then(|row| row.mime.clone())})
             }
         };
+        let named = |row: &Row| {
+            let view = super::view::view(row);
+            json!({"id": row.id, "method": view.method, "path": view.path, "status": view.status})
+        };
+        // The request a CORS preflight was sent for, null until the index holds
+        // it, and the preflights that were sent for this row.
+        document["preflight_for"] = json!(asking_row(db, &row)?.as_ref().map(named));
+        document["preflights"] = json!(preflights(db, &row)?.iter().map(named).collect::<Vec<_>>());
         let owned = row.extension.is_some() || !tabs.is_empty();
         document["tab_reason"] = json!((!owned).then(|| {
             crate::request_tabs::unresolved_reason(
@@ -570,17 +586,24 @@ impl RequestIndex {
         }
     }
 
-    /// The root request of each of these rows that has one, and the bytes its
-    /// records are in.
+    /// The root request of each of these rows that has one, with the answer a
+    /// service worker gave it, and the bytes the records of each are in.
     pub fn export_requests(&self, epoch: &str, ordinals: &[i64]) -> Result<Vec<RequestBytes>> {
         self.still(epoch)?;
         let mut requests = Vec::with_capacity(ordinals.len());
         for ordinal in ordinals {
             let row = load(self.db(), *ordinal)?;
-            requests.extend(root(&row).and_then(|root| {
+            let Some(root) = root(&row) else { continue };
+            let answers = row
+                .members
+                .iter()
+                .filter(|member| member.answers_as_worker());
+            let ids = std::iter::once((&root.session, &root.request))
+                .chain(answers.map(|member| (&member.session, &member.request)));
+            requests.extend(ids.filter_map(|(session, request)| {
                 Some(RequestBytes {
-                    session: unsigned_text(&root.session)?,
-                    request: unsigned_text(&root.request)?,
+                    session: unsigned_text(session)?,
+                    request: unsigned_text(request)?,
                     first: row.first_offset,
                     end: row.end_offset,
                 })

@@ -52,6 +52,7 @@ export async function webSocketConnections(template, artifactsRoot) {
   for (const event of kept) sequences.set(`${event.process_id}:${event.sequence_number}`, String(counts[event.process_id] += 1));
   const sequence = (process, number) => number === '0' ? '0' : sequences.get(`${process}:${number}`);
   const named = new Set(kept.map(event => event.artifact_id)), digests = new Map();
+  const urls = new Map(truth.connections.map(connection => [connection.request_id, connection.url]));
   const artifactId = id => id === '0' ? '0' : String(FIRST_ARTIFACT + Number(id));
   const artifacts = [];
   for (const record of manifest.filter(entry => named.has(entry.artifact_id))) {
@@ -60,8 +61,12 @@ export async function webSocketConnections(template, artifactsRoot) {
     const digest = sha256(bytes);
     digests.set(record.artifact_id, digest);
     await writeFile(join(artifactsRoot, 'blobs', `${digest}.bin`), bytes);
+    // The browser stores equal headers once, for the first connection that had
+    // them. Where that one is left out, they are of the first one here.
+    const creator = kept.find(event => event.process_id === 42 && event.sequence_number === record.creator_event_id) ??
+      kept.find(event => event.artifact_id === record.artifact_id);
     artifacts.push({...record, session_id: template.session_id, artifact_id: artifactId(record.artifact_id),
-      creator_event_id: sequence(42, record.creator_event_id), sha256: digest, content_path: `blobs/${digest}.bin`});
+      url: urls.get(creator.request_id) ?? record.url, creator_event_id: sequence(42, creator.sequence_number), sha256: digest, content_path: `blobs/${digest}.bin`});
   }
   const events = kept.map(event => {
     let payload = event.payload;
@@ -78,5 +83,6 @@ export async function webSocketConnections(template, artifactsRoot) {
       initiator_process_id: SOCKET_PROCESSES[event.initiator_process_id] ?? 0, payload};
   });
   assert(events.every(event => event.parent_event_id !== undefined), 'every parent is copied');
+  assert(artifacts.every(artifact => artifact.creator_event_id !== undefined), 'every creator is copied');
   return {events, artifacts};
 }

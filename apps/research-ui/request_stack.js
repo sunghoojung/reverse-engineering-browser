@@ -56,9 +56,21 @@ function requestStackFrameValid(bytes, at, isAsync) {
   return false;
 }
 
+// What asked for a request that no script started: byte 96 of version 4.
+const REQUEST_STACK_STARTERS = Object.freeze(['not_known', 'parser', 'style', 'module_import', 'script_not_held']);
+const REQUEST_STACK_STARTER_ROWS = Object.freeze({
+  parser: ['Parser', 'The HTML or XML parser asked for this request while it read the document. No JavaScript was running.'],
+  style: ['CSS', 'A style sheet or a style attribute asked for this request. No JavaScript was running.'],
+  module_import: ['Module import', 'An import statement of a module script asked for this request. No JavaScript was running.'],
+  script_not_held: ['Script, stack gone', 'A script asked for this request earlier. When the request started, newer calls had taken the place of that script’s call stack.'],
+  not_known: ['Not known', 'No JavaScript was running when this request started, and the browser could not tell what asked for it.']
+});
+const REQUEST_STACK_STARTER_UNRECORDED = 'No JavaScript was running when this request started. The browser that recorded this capture did not say what asked for it: the parser, a style sheet, or a script whose request started later.';
+
 /* The request_initiator_stack payload rules of include/reb/request_stack.hpp,
  * or null for a malformed record. Version 2 adds the task chain, version 3
- * the scope: the thread whose isolate the frames' script IDs belong to. */
+ * the scope: the thread whose isolate the frames' script IDs belong to,
+ * version 4 what asked for a request that started later or without a script. */
 function decodeRequestStackRecord(event) {
   const bytes = requestStackBytes(event);
   if (!bytes || event.category !== 'network' || event.type !== 'request_initiator_stack' ||
@@ -67,14 +79,15 @@ function decodeRequestStackRecord(event) {
       BigInt(event.parent_event_id) === 0n || BigInt(event.parent_event_id) >= BigInt(event.sequence_number)) return null;
   const view = new DataView(bytes.buffer);
   const version = view.getUint16(0, true);
-  const scoped = version === 3;
+  const starters = version === 4;
+  const scoped = version === 3 || starters;
   const tasks = version === 2 || scoped;
   const taskSegments = view.getUint16(6, true);
   const state = REQUEST_STACK_STATES[bytes[4]];
   if ((version !== 1 && !tasks) || view.getUint16(2, true) !== 128 || (!tasks && taskSegments !== 0) ||
-      bytes.subarray(scoped ? 96 : 80).some(Boolean)) return null;
+      bytes.subarray(starters ? 97 : scoped ? 96 : 80).some(Boolean)) return null;
   // A thread with no worker or document isolate (state 3) names no scope;
-  // only version 3 has the thread limit (state 6), which names its worker.
+  // only versions 3 and 4 have the thread limit (state 6), which names its worker.
   if (state === 'not_walked_thread_limit' && !scoped) return null;
   const thread = scoped && state !== 'unsupported_thread' ? requestStackScope(bytes, 80) : null;
   if (scoped && (state === 'unsupported_thread' ? bytes.subarray(80, 96).some(Boolean) : !thread)) return null;
@@ -82,12 +95,25 @@ function decodeRequestStackRecord(event) {
   const [total, recorded, omitted] = [8, 12, 16].map(at => view.getUint32(at, true));
   const [asyncFrames, segments] = [view.getUint16(20, true), view.getUint16(22, true)];
   const [wasm, scripts] = [view.getUint32(24, true), view.getUint32(28, true)];
-  if (!state || (flags & ~(tasks ? 0x1f : 0x0f)) !== 0) return null;
-  const record = {state, thread, total, recorded, omitted, asyncFrames, segments, wasm, taskSegments,
+  if (!state || (flags & ~(starters ? 0x3f : tasks ? 0x1f : 0x0f)) !== 0) return null;
+  const starter = starters && bytes[96] <= (state === 'no_script' ? 4 : 0) ? REQUEST_STACK_STARTERS[bytes[96]] : null;
+  if (starters && !starter) return null;
+  const askedEarlier = Boolean(flags & 32);
+  const record = {state, thread, total, recorded, omitted, asyncFrames, segments, wasm, taskSegments, askedEarlier,
+    starter: state === 'no_script' ? starter : null,
     framesOmitted: Boolean(flags & 2), asyncTruncated: Boolean(flags & 4),
     chainCut: tasks && Boolean(flags & 8), chainTruncated: Boolean(flags & 16)};
   if (state === 'no_script' || state === 'unsupported_thread' || state === 'not_walked_thread_limit') {
     return (flags & ~(tasks ? 0 : 8)) === 0 && taskSegments === 0 && !bytes.subarray(8, 80).some(Boolean) ? record : null;
+  }
+  // The page asked in an earlier task: the task chain is all there is, and the
+  // innermost frame is the script's that asked.
+  if (askedEarlier) {
+    return (state === 'captured' || state === 'not_retained_artifact_unavailable') && !bytes.subarray(8, 22).some(Boolean) &&
+      !bytes.subarray(24, 32).some(Boolean) && !(flags & 6) && (!(flags & 1) || state === 'captured') &&
+      taskSegments >= 1 && taskSegments <= 32 && segments === taskSegments &&
+      (!record.chainTruncated || taskSegments === 32) && bytes.subarray(32, 64).some(Boolean) &&
+      requestStackFrameValid(bytes, 64, false) ? record : null;
   }
   const frames = recorded + asyncFrames;
   const chain = tasks
@@ -180,7 +206,7 @@ const REQUEST_STACK_NAVIGATIONS = Object.freeze({location: 'a location assignmen
 const REQUEST_STACK_RETRY_MS = 2000;
 const REQUEST_STACK_CACHE = 32;
 
-function createRequestStackPanel({open, refresh, load = null}) {
+function createRequestStackPanel({open, refresh, load = null, openRequest = null}) {
   const cache = new Map();
   const fetchStack = load ?? (async parameters => {
     const response = await fetch(`/api/request-stack?${new URLSearchParams(parameters)}`, {cache: 'no-store', signal: AbortSignal.timeout(10000)});
@@ -247,7 +273,9 @@ function createRequestStackPanel({open, refresh, load = null}) {
     }
     // Each async task that led here, nearest first, with the stack that scheduled it.
     for (const segment of stack.task_segments ?? []) {
-      const label = REQUEST_STACK_REGISTRATIONS[segment.registration] ?? REQUEST_STACK_TASKS[segment.kind] ?? 'Async task';
+      const asked = stack.asked_earlier && segment.index === 0 && segment.kind === 'event';
+      const label = asked ? 'Asked for this load'
+        : REQUEST_STACK_REGISTRATIONS[segment.registration] ?? REQUEST_STACK_TASKS[segment.kind] ?? 'Async task';
       // A segment a message carried names the thread or process that posted it.
       const where = segment.scope && segment.scope.elsewhere
         ? ` · on ${REQUEST_STACK_THREAD_NAMES[segment.scope.thread] ?? 'another thread'}${segment.scope.other_process ? ` in process ${segment.scope.process_id}` : ''}`
@@ -301,6 +329,7 @@ function createRequestStackPanel({open, refresh, load = null}) {
     if (!stack.frames_retained && stack.state === 'captured') {
       nodes.push(note('The frames artifact is not retained; only the innermost frame is shown.'));
     }
+    if (stack.asked_earlier) nodes.push(note('The browser started this request in a later task. These are the calls that asked for it.'));
     nodes.push(frameList(stack));
     if (record?.asyncTruncated || stack.async_truncated) nodes.push(note('The await chain continues past 32 frames.'));
     if (stack.task_chain_truncated) nodes.push(note('The task chain continues past 32 segments.'));
@@ -324,7 +353,39 @@ function createRequestStackPanel({open, refresh, load = null}) {
     return [...nodes, ...stackNodes(stack, null)];
   }
 
+  // A request named by another row, opened when this view can.
+  function requestItem({id, method, path, status}) {
+    const text = `${method} ${path}${status === 'pending' ? '' : ` · ${status}`}`;
+    if (!openRequest) return row(text, 'request-stack-frame');
+    const item = document.createElement('li');
+    item.className = 'request-stack-frame';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'request-stack-open';
+    button.textContent = text;
+    button.title = `Show this request in Traffic: ${id}`;
+    button.addEventListener('click', () => openRequest(id));
+    item.append(button);
+    return item;
+  }
+  function requestList(label, requests) {
+    const list = document.createElement('ol');
+    list.className = 'request-stack-frames';
+    list.setAttribute('aria-label', label);
+    list.append(...requests.map(requestItem));
+    return list;
+  }
+
+  // A CORS preflight has no caller of its own: it names the request it was sent for.
+  function preflightSection(request) {
+    return [heading('Sent for'), request.preflightFor
+      ? requestList('The request this preflight was sent for', [request.preflightFor])
+      : note('The request it was sent for is not in the retained records.'),
+    note('The browser sent this CORS preflight itself, to ask the server whether the page may send that request. The code that asked is on that request.')];
+  }
+
   function stackSection(request) {
+    if (request?.initiator === 'preflight') return preflightSection(request);
     const nodes = [heading('Request call stack')];
     const initiated = request?.events?.find(event => event.type === 'request_initiated') ?? null;
     const stackEvent = initiated ? (request.details ?? []).find(event => event.type === 'request_initiator_stack' &&
@@ -348,10 +409,10 @@ function createRequestStackPanel({open, refresh, load = null}) {
     }
     if (record.state === 'no_script') {
       const worker = record.thread && record.thread !== 'document';
-      nodes.push(row(worker ? 'Worker loader' : 'Parser', 'request-stack-parser'));
-      nodes.push(note(worker
-        ? `No JavaScript was running when ${REQUEST_STACK_THREAD_NAMES[record.thread]} started this request: its script or module loader, or a start the loader deferred.`
-        : 'No JavaScript was running when the renderer started this request: the HTML parser, a preload, or a start the loader deferred.'));
+      const [label, text] = worker && record.starter !== 'script_not_held'
+        ? ['Worker loader', `No JavaScript was running when ${REQUEST_STACK_THREAD_NAMES[record.thread]} started this request: its script or module loader, or a start the loader deferred.`]
+        : record.starter ? REQUEST_STACK_STARTER_ROWS[record.starter] : [REQUEST_STACK_STARTER_ROWS.not_known[0], REQUEST_STACK_STARTER_UNRECORDED];
+      nodes.push(row(label, 'request-stack-parser'), note(text));
       return nodes;
     }
     if (record.state === 'unsupported_thread') {
@@ -368,7 +429,8 @@ function createRequestStackPanel({open, refresh, load = null}) {
     if (REQUEST_STACK_NOTES[record.state]) nodes.push(note(REQUEST_STACK_NOTES[record.state]));
     if (record.thread && record.thread !== 'document') nodes.push(note(`Started in ${REQUEST_STACK_THREAD_NAMES[record.thread]}.`));
     if (!entry || entry.status === 'loading') {
-      nodes.push(note(`${counted(record.total, 'synchronous frame')}${record.asyncFrames ? ` and ${counted(record.asyncFrames, 'async frame')}` : ''}${record.taskSegments ? ` after ${counted(record.taskSegments, 'async task')}` : ''}. Resolving frames from retained sources.`));
+      nodes.push(note(record.askedEarlier ? 'JavaScript asked for this request in an earlier task. Resolving frames from retained sources.'
+        : `${counted(record.total, 'synchronous frame')}${record.asyncFrames ? ` and ${counted(record.asyncFrames, 'async frame')}` : ''}${record.taskSegments ? ` after ${counted(record.taskSegments, 'async task')}` : ''}. Resolving frames from retained sources.`));
       return nodes;
     }
     if (entry.status === 'error') {
@@ -380,7 +442,9 @@ function createRequestStackPanel({open, refresh, load = null}) {
   }
 
   function render(container, request, chainNodes) {
-    container.replaceChildren(...stackSection(request), heading('Request initiator chain'), ...chainNodes);
+    const preflights = request?.preflights?.length
+      ? [heading('CORS preflight'), requestList('CORS preflights sent for this request', request.preflights)] : [];
+    container.replaceChildren(...stackSection(request), ...preflights, heading('Request initiator chain'), ...chainNodes);
   }
 
   return {render};

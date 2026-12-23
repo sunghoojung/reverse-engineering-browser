@@ -118,15 +118,22 @@ checks:
 - `final_headers_missing`: requests that ended with provisional headers only.
   Its `reason` says why; `from_cache`, `service_worker`, `download` and
   `failed` are expected, `not_reported` is a capture gap. `get_request_headers`
-  names the reason per hop as `network_block_missing`.
+  names the reason per hop as `network_block_missing`, and the
+  `get_requests` row lists the parts it lost as `headers_lost`.
 - `memory_cache_reuse_not_recorded`: a renderer from an earlier build passed
   its 4,096 memory-cache rows for the capture; later reuses were counted, not
   recorded. Current renderers record every reuse. Reuses in a
   page that is not ordinary (an SVG image's own document), which no tab owns,
   are the separate `non_ordinary_page_reuse` exclusion.
+- `cors_preflight_not_recorded`: `count` CORS preflights that have no row: all
+  of them in a session without request content, and a shared worker's. The
+  count is of requests that needed one, so it can be higher than what was sent.
+  Every other one is a `get_requests` row with `initiator`
+  `preflight`, and `preflight_for` names the request the browser sent it for.
 - `response_bodies_not_observed`: some responses never reached the browser
-  proxy (served by a service worker, reused from the memory cache, answered in
-  the renderer), so no body is retained under their own request.
+  proxy (served by a service worker whose answer has no record, reused from
+  the memory cache, answered in the renderer), so no body is retained under
+  their own request.
   `response_bodies.cases` counts every request's body case; each
   `get_requests` row names its own as `response_body.case`, and a reuse's
   `memory_cache_source` names the request whose retained body Blink reused.

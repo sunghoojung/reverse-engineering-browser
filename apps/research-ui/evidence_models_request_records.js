@@ -161,7 +161,7 @@
 
       const responseBodyStates = [null, 'captured', 'captured_truncated', 'partial', 'aborted', 'cancelled', 'empty',
         'not_modified', 'redirected', 'not_captured_type', 'not_captured_artifact_unavailable',
-        'not_captured_transfer_refused', 'not_captured_session_budget', 'not_captured_disk_reserve'];
+        'not_captured_transfer_refused', 'not_captured_session_budget', 'not_captured_disk_reserve', 'blocked_by_orb'];
       const responseCodings = new Map([[1, 'gzip'], [2, 'deflate'], [3, 'br'], [4, 'zstd'], [5, 'dcb'], [6, 'dcz'],
         [7, 'compress'], [15, 'other']]);
       // Versions 1 and 2 only: a body kept at most this prefix.
@@ -186,11 +186,12 @@
         const has = bit => (flags & bit) !== 0;
         const typePresent = has(0x40);
         // Version 2 adds bit 7, snapshots withheld by a byte bound. Version 3
-        // keeps every body whole and every media type.
+        // keeps every body whole and every media type. Version 4 adds state 14,
+        // a body Chromium's ORB kept from the page.
         const version = view.getUint16(0, true);
         const limited = version < 3;
-        if (![1, 2, 3].includes(version) || view.getUint16(2, true) !== 128 || view.getUint16(30, true) !== 0 ||
-            stateCode < 1 || stateCode > 13 || (flags & ~(version === 1 ? 0x7f : 0xff)) !== 0 || typeLength > 64 ||
+        if (![1, 2, 3, 4].includes(version) || view.getUint16(2, true) !== 128 || view.getUint16(30, true) !== 0 ||
+            stateCode < 1 || stateCode > 14 || (flags & ~(version === 1 ? 0x7f : 0xff)) !== 0 || typeLength > 64 ||
             typePresent !== (typeLength !== 0) || typeBytes.slice(typeLength).some(byte => byte !== 0) ||
             (typePresent && !requestTokenCharacters.test(contentType)) || codingCount > 4 ||
             (has(0x10) && codingCount !== 4) ||
@@ -206,7 +207,8 @@
           3: bodyLength !== 0n && captured === whole,
           4: !retained || captured === whole, 5: !retained || captured === whole,
           6: bodyLength === 0n, 7: bodyLength === 0n, 8: bodyLength === 0n, 9: limited && bodyLength === 0n,
-          10: !retained, 11: !retained, 12: limited && !retained, 13: !limited && !retained
+          10: !retained, 11: !retained, 12: limited && !retained, 13: !limited && !retained,
+          14: version >= 4 && !retained
         }[stateCode];
         if (!valid) return null;
         return {

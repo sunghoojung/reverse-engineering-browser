@@ -6,12 +6,17 @@ use body_fixtures::response_bodies;
 use fixtures::{fixture, push_stack_rows, renderer_answered, sockets};
 use std::{fs, io::Write};
 
+mod blocked;
 mod bodies;
 mod body_fixtures;
 mod fixtures;
+mod lost_headers;
+mod preflights;
 mod queries;
 mod rows;
+mod starters;
 mod stopped;
+mod worker_answers;
 
 struct Store {
     events: Vec<Value>,
@@ -100,6 +105,12 @@ fn request_index_ui_parity_golden() {
     stopped::stopped(&mut store);
     stopped::saved(&mut store);
     stopped::left_in_place(&mut store);
+    preflights::preflights(&mut store);
+    worker_answers::worker_answers(&mut store);
+    starters::starters(&mut store);
+    blocked::blocked(&mut store);
+    blocked::refused(&mut store);
+    lost_headers::lost_headers(&mut store);
     // A request a watch rule matched: the match is a child of its row.
     let initiated = store.push(
         41,

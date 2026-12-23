@@ -338,6 +338,45 @@
         "get_vm_analysis.root_process_id": "8b0cbfa40e2c",
         "get_vm_analysis.root_sequence_number": "2a2512b0d8c2",
         "get_vm_analysis.session_id": "07abcb0d0f26",
+        "get_vm_machine": "fbc6a1e38160",
+        "get_vm_machine.operation_offset": "160038987ecd",
+        "get_vm_machine.position": "fbcc6ed7233b",
+        "get_vm_machine.program": "d2676ab3b7b0",
+        "get_vm_machine.replay": "654f95984993",
+        "get_vm_machine.site": "b678f108b03d",
+        "get_vm_pictures": "f79b9ca02c64",
+        "get_vm_pictures.operation_offset": "160038987ecd",
+        "get_vm_pictures.position": "fbcc6ed7233b",
+        "get_vm_pictures.program": "d2676ab3b7b0",
+        "get_vm_pictures.replay": "654f95984993",
+        "get_vm_pictures.site": "b678f108b03d",
+        "get_vm_program": "8fab11267849",
+        "get_vm_program.code": "68e8ee7d45b6",
+        "get_vm_program.operation_offset": "160038987ecd",
+        "get_vm_program.position": "fbcc6ed7233b",
+        "get_vm_program.program": "d2676ab3b7b0",
+        "get_vm_program.replay": "654f95984993",
+        "get_vm_program.site": "b678f108b03d",
+        "get_vm_state": "cc5aa11f04e3",
+        "get_vm_state.operation_offset": "160038987ecd",
+        "get_vm_state.position": "fbcc6ed7233b",
+        "get_vm_state.program": "d2676ab3b7b0",
+        "get_vm_state.replay": "654f95984993",
+        "get_vm_state.site": "b678f108b03d",
+        "get_vm_states": "fe77ec2cec03",
+        "get_vm_steps": "c3bf711f745e",
+        "get_vm_steps.code": "a9cdba29c252",
+        "get_vm_steps.operation_offset": "160038987ecd",
+        "get_vm_steps.position": "fbcc6ed7233b",
+        "get_vm_steps.program": "d2676ab3b7b0",
+        "get_vm_steps.replay": "654f95984993",
+        "get_vm_steps.site": "b678f108b03d",
+        "get_vm_value": "c0ef284e54ef",
+        "get_vm_value.operation_offset": "160038987ecd",
+        "get_vm_value.position": "fbcc6ed7233b",
+        "get_vm_value.program": "d2676ab3b7b0",
+        "get_vm_value.replay": "654f95984993",
+        "get_vm_value.site": "b678f108b03d",
         "get_wasm_function_graph": "f3297199746e",
         "get_wasm_identification": "f5d8b6b383f6",
         "get_wasm_module_diff": "8cbf0150addd",
@@ -392,7 +431,14 @@
         "start_live_session.wasm_module_allowlist": "e3b0c44298fc",
         "start_live_session.wasm_samples_per_function": "e3b0c44298fc",
         "start_live_session.wasm_samples_per_indirect_site": "e3b0c44298fc",
+        "trace_vm_value": "14a5b5e65ec4",
+        "trace_vm_value.operation_offset": "160038987ecd",
+        "trace_vm_value.position": "fbcc6ed7233b",
+        "trace_vm_value.program": "d2676ab3b7b0",
+        "trace_vm_value.replay": "654f95984993",
+        "trace_vm_value.site": "b678f108b03d",
         "validate_evidence_package": "86e9ec17a4e7",
+        "vm_state_action": "633f73c6a361",
         "wait_for_events": "5a9c71308722",
         "wait_for_events.category": "b16dd8825bf5",
         "wait_for_events.type": "567d1373a172"
@@ -449,15 +495,15 @@
         "search_wasm_inspection": "Captured content: every case-insensitive occurrence of one line of text in the rows of inspect_wasm, with the same sections. total_matches is exact; match_offset and next_offset page. Each match names its row (a row_offset of inspect_wasm), the byte_offset of that row, and its UTF-16 column and length. Researcher names and raw bytes are not searched.",
         "get_session_context": "Read this first. live_admission ready means a live capture with its broker connected; it is availability, not authorization. capture_options says what the capture browser was started with, such as request_content, request_stacks, document_start and js_invocation. The 16 newest Wasm artifacts are listed with a count of the rest, which get_artifacts with kind=wasm pages. mcp_admission is what this connection may list and call. Next: get_session_summary.",
         "start_live_session": "Starts a visibly labeled live capture session: the capture browser, an Origin Trace window and every helper. Only for an authorized target. When it is ready this connection moves to that session, and starting again ends the one this connection started, once the new options are accepted. An option left out takes its default, and false turns a default off. Allowing this tool is the researcher's consent to its sensitive defaults: request_content keeps paths, queries, bodies and headers with their cookies and credentials, and canvas_images keeps Canvas pictures. The session runs until session_action end, until its browser is closed or for duration_seconds. With url the result reports capture_observed: false means nothing was recorded, so end the session. Next: get_session_context, then get_session_summary; get_native_console for the Console.",
-        "get_vm_states": "The replays that hold states, each with the VMs in it (site) and a verdict on each, and the job of vm_state_action: doing says what it does now, outcome is followed when there are states to read (job.replay and job.site name them), no_machine, no_dispatcher, not_reached, stopped or failed (job.error says why; with a replay its first steps are there). looked_at lists what the job looked at. tools.missing says why no job can start here.",
-        "get_vm_machine": "What each value of the VM is for (position, program, instruction, registers, variables, stack, memory and so on), found by how it behaves, with how sure that is and why, and operations: each kind of instruction with how often it ran and what it does (top is the top of the stack, next the value below; maybe marks what only fits). codes lists the programs when it ran several.",
+        "get_vm_states": "The replays that hold states, each with the VMs in it (site) and a verdict on each, and the job of vm_state_action: doing says what it does now, outcome is followed when there are states to read (job.replay and job.site name them), no_machine, no_dispatcher, not_reached, stopped or failed (job.error says why, such as a thread that could not be searched; with a replay its first steps are there). looked_at lists what the job looked at. tools.missing says why no job can start here. The reads of one VM take replay and site from here. Their position, program (each an id of get_vm_machine) and operation_offset (its other_offset) correct a VM that was read wrong, for that answer only.",
+        "get_vm_machine": "What each value of the VM is for (position, program, instruction, registers, variables, stack, memory and so on), found by how it behaves, with how sure that is and why, and operations: each kind of instruction with how often it ran and what it does (top is the top of the stack, next the value below; maybe marks what only fits). note says what was not told apart, and codes lists the programs when it ran several.",
         "get_vm_program": "The instructions of the program that ran, in the order they stand in it: place, operation, what it did, how often it ran, the first step that ran it, and the places the program went on to. Go on with next_at as from.",
         "get_vm_steps": "One row for each instruction the VM ran: its place in the program, its operation, what it did, and what it read and changed, with the values. Narrow it with operation, at (a place) or writes (a cell). understood true: all it did is known and was checked at this step, by a rule right on so many runs (checks). false: does says what changed, or maybe and what fits. Go on with next_step as step.",
         "get_vm_state": "What the VM held before the instruction of a step ran: every value that has a role, each with the step that set it (set_by) and the one that changes it next. changed and was compare with the step before, or with compare_with. call is the guest's own call the step is in. last_here is the step before at the same place. items_left counts the items of a list that are not shown; get_vm_value reads any.",
         "get_vm_value": "What stands at a cell at a step, in full and a page at a time: a text, the items of a list, the names of an object, the slots of a region, or the bytes of a memory in hex. Go on with next as offset.",
         "trace_vm_value": "direction back gives the instructions that made what a cell holds at a step, the last one first; from names the rows a row was made of, and end says why a branch stops: constant, start (there before the first step), call (a call or its return put it there), unknown (the rule of that instruction is not known) or not_followed (limit was reached). forward gives the instructions that read the value until it is written over; steps_unread counts those on the way that may read it too.",
         "get_vm_pictures": "How each cell or role behaves over a range of steps, in as few numbers as a picture has columns: low and high of a number or of a stack's height, how often it changed, which slots changed, or how often each part of the program ran.",
-        "vm_state_action": "start runs the recorded code again, one thread at a time, offline and in a sandbox, finds the guest VMs in it and keeps what each held at each step; get_vm_states with wait_ms follows it. The session must have ended, with a light or complete recording, of a target its authorization covers running again. stop ends the job. dispatcher follows one place of get_recording_dispatchers whatever it looks like."
+        "vm_state_action": "start runs the recorded code again, one thread at a time, offline and in a sandbox, finds the guest VMs in it and keeps what each held at each step; get_vm_states with wait_ms follows it. The session must have ended, with a light or complete recording, of a target its authorization covers running again. stop ends the job. dispatcher follows one place of get_recording_dispatchers, whatever it looks like, and needs its stream. A search that finds a VM replaces the older ones of the same places."
       },
       "fields": {
         "list_recording_streams": {
@@ -529,55 +575,55 @@
           "root_sequence_number": "With request_id: the sequence number of its root event."
         },
         "get_vm_machine": {
-          "replay": "A replay from get_vm_states.",
-          "site": "Which VM of that replay (default 0).",
-          "position": "The position, by id, when the search took the wrong value.",
-          "program": "The program, by id.",
-          "operation_offset": "Where the operation stands from the position (see other_offset)."
+          "replay": "From get_vm_states.",
+          "site": "Which VM of it.",
+          "position": "Another position.",
+          "program": "Another program.",
+          "operation_offset": "Another distance."
         },
         "get_vm_program": {
-          "replay": "A replay from get_vm_states.",
-          "site": "Which VM of that replay (default 0).",
-          "position": "The position, by id, when the search took the wrong value.",
-          "program": "The program, by id.",
-          "operation_offset": "Where the operation stands from the position (see other_offset).",
+          "replay": "From get_vm_states.",
+          "site": "Which VM of it.",
+          "position": "Another position.",
+          "program": "Another program.",
+          "operation_offset": "Another distance.",
           "code": "Which program, by codes of get_vm_machine (default 0)."
         },
         "get_vm_steps": {
-          "replay": "A replay from get_vm_states.",
-          "site": "Which VM of that replay (default 0).",
-          "position": "The position, by id, when the search took the wrong value.",
-          "program": "The program, by id.",
-          "operation_offset": "Where the operation stands from the position (see other_offset).",
+          "replay": "From get_vm_states.",
+          "site": "Which VM of it.",
+          "position": "Another position.",
+          "program": "Another program.",
+          "operation_offset": "Another distance.",
           "code": "With at: only of this program."
         },
         "get_vm_state": {
-          "replay": "A replay from get_vm_states.",
-          "site": "Which VM of that replay (default 0).",
-          "position": "The position, by id, when the search took the wrong value.",
-          "program": "The program, by id.",
-          "operation_offset": "Where the operation stands from the position (see other_offset)."
+          "replay": "From get_vm_states.",
+          "site": "Which VM of it.",
+          "position": "Another position.",
+          "program": "Another program.",
+          "operation_offset": "Another distance."
         },
         "get_vm_value": {
-          "replay": "A replay from get_vm_states.",
-          "site": "Which VM of that replay (default 0).",
-          "position": "The position, by id, when the search took the wrong value.",
-          "program": "The program, by id.",
-          "operation_offset": "Where the operation stands from the position (see other_offset)."
+          "replay": "From get_vm_states.",
+          "site": "Which VM of it.",
+          "position": "Another position.",
+          "program": "Another program.",
+          "operation_offset": "Another distance."
         },
         "trace_vm_value": {
-          "replay": "A replay from get_vm_states.",
-          "site": "Which VM of that replay (default 0).",
-          "position": "The position, by id, when the search took the wrong value.",
-          "program": "The program, by id.",
-          "operation_offset": "Where the operation stands from the position (see other_offset)."
+          "replay": "From get_vm_states.",
+          "site": "Which VM of it.",
+          "position": "Another position.",
+          "program": "Another program.",
+          "operation_offset": "Another distance."
         },
         "get_vm_pictures": {
-          "replay": "A replay from get_vm_states.",
-          "site": "Which VM of that replay (default 0).",
-          "position": "The position, by id, when the search took the wrong value.",
-          "program": "The program, by id.",
-          "operation_offset": "Where the operation stands from the position (see other_offset)."
+          "replay": "From get_vm_states.",
+          "site": "Which VM of it.",
+          "position": "Another position.",
+          "program": "Another program.",
+          "operation_offset": "Another distance."
         },
         "get_recording_values": {
           "wait_ms": "Milliseconds to wait, 0..60000 (default 0), for the index to cover the whole stream. index.wait says whether it did."
@@ -6162,7 +6208,7 @@
       "get": {
         "operationId": "get_vm_states",
         "summary": "List the guest VMs whose states can be read, and the job that finds them",
-        "description": "Lists the replays of this session's recording that followed the dispatcher of a guest VM, and says how far the job is that vm_state_action start began. A guest VM is an interpreter that a page brings along, in JavaScript or in WebAssembly, with a program, registers and a stack of its own. Reads a replay of the session's recording (protocol/vm-states-v1.md), which holds everything the dispatcher of such a VM can reach at each of its steps. Everything here was seen in a replay and not in the page: replay.verdict says whether that replay ran as the recording did. A step is one instruction of the guest VM, counted from 0. The state at a step is what the VM held before that instruction ran, and what the instruction did shows at the next step. Reading starts nothing and changes nothing. With no replays listed, record a session with a light recording, end it, and start the job. job.doing says what it does now, job.outcome is followed when there are states to read (job.replay names them), no_machine when nothing the page runs keeps registers or a stack as an interpreter does, no_dispatcher when no place of the code chooses between many handlers, not_reached when the replay did not come to the dispatcher that was named, stopped or failed. A job that failed or was stopped can still name a replay, with the first steps of a guest VM: most_steps of its site says how many. job.error says what went wrong, also beside no_machine, when a thread could not be searched. looked_at lists each dispatcher the job looked at with its verdict. tools.missing says why no job can be started here. Then get_vm_machine says what each value of the VM is for. Every value is captured content, so through reb-api mcp this read is listed only at Full access (--allow-content).",
+        "description": "Lists the replays of this session's recording that followed the dispatcher of a guest VM, and says how far the job is that vm_state_action start began. A guest VM is an interpreter that a page brings along, in JavaScript or in WebAssembly, with a program, registers and a stack of its own. Reads a replay of the session's recording (protocol/vm-states-v1.md), which holds everything the dispatcher of such a VM can reach at each of its steps. Everything here was seen in a replay and not in the page: replay.verdict says whether that replay ran as the recording did. A step is one instruction of the guest VM, counted from 0. The state at a step is what the VM held before that instruction ran, and what the instruction did shows at the next step. Reading starts nothing and changes nothing. With no replays listed, record a session with a light recording, end it, and start the job. job.doing says what it does now, job.outcome is followed when there are states to read (job.replay names them), no_machine when nothing the page runs keeps registers or a stack as an interpreter does, no_dispatcher when no place of the code chooses between many handlers, not_reached when the replay did not come to the dispatcher that was named, stopped, or failed. A search that found nothing is failed, and not no_machine, when a thread could not be searched or its replay left the recording, because a guest VM can still be in that thread: job.error says which and why. A job that failed or was stopped can still name a replay, with the first steps of a guest VM: most_steps of its site says how many. looked_at lists each dispatcher the job looked at with its verdict. tools.missing says why no job can be started here. Then get_vm_machine says what each value of the VM is for. The reads of one VM take replay and site from here, and three parameters that correct a VM that was read wrong, for that answer only: position and program name another value by the id it has in get_vm_machine, and operation_offset another distance between the position and the operation (its other_offset). A search that found a VM removes the older replays that such searches made for the same places, and a read of one that is gone says which replay took its place. A replay that a person made with the command is never removed. Every value is captured content, so through reb-api mcp this read is listed only at Full access (--allow-content).",
         "tags": [
           "recording"
         ],
@@ -6274,7 +6320,7 @@
       "get": {
         "operationId": "get_vm_machine",
         "summary": "Say what each value of a guest VM is for",
-        "description": "Whether the dispatcher is that of a guest VM, and which of the values it reaches is its position in the program, the program, the registers, the stack, the memory and so on, each with how sure that is and why. They are found by how they behave over the run, so names in the source do not matter. operations lists each kind of instruction with how often it ran and what it does, worked out from what the instructions left behind: top is the top of the stack and next the value below it. known counts the operations whose rule is certain. What is not certain says so: sure is unsure when the operation can be read in more than one way or when hardly any instruction is understood, and does says maybe. A guest VM is an interpreter that a page brings along, in JavaScript or in WebAssembly, with a program, registers and a stack of its own. Reads a replay of the session's recording (protocol/vm-states-v1.md), which holds everything the dispatcher of such a VM can reach at each of its steps. Everything here was seen in a replay and not in the page: replay.verdict says whether that replay ran as the recording did. A step is one instruction of the guest VM, counted from 0. The state at a step is what the VM held before that instruction ran, and what the instruction did shows at the next step. Reading starts nothing and changes nothing. Every value is captured content, so through reb-api mcp this read is listed only at Full access (--allow-content).",
+        "description": "Whether the dispatcher is that of a guest VM, and which of the values it reaches is its position in the program, the program, the registers, the stack, the memory and so on, each with how sure that is and why. They are found by how they behave over the run, so names in the source do not matter. Registers that are variables of their own are found by which one each instruction names. verdict none means that this search found no guest VM, which is no proof that there is none. operations lists each kind of instruction with how often it ran and what it does, worked out from what the instructions left behind: top is the top of the stack and next the value below it. known counts the operations whose rule is certain. What is not certain says so: sure is unsure when the operation can be read in more than one way or when hardly any instruction is understood, and does says maybe. Read note first: it says what could not be told apart and what was left out for its size. A guest VM is an interpreter that a page brings along, in JavaScript or in WebAssembly, with a program, registers and a stack of its own. Reads a replay of the session's recording (protocol/vm-states-v1.md), which holds everything the dispatcher of such a VM can reach at each of its steps. Everything here was seen in a replay and not in the page: replay.verdict says whether that replay ran as the recording did. A step is one instruction of the guest VM, counted from 0. The state at a step is what the VM held before that instruction ran, and what the instruction did shows at the next step. Reading starts nothing and changes nothing. Every value is captured content, so through reb-api mcp this read is listed only at Full access (--allow-content).",
         "tags": [
           "recording"
         ],
@@ -6626,7 +6672,7 @@
       "get": {
         "operationId": "get_vm_steps",
         "summary": "Read the steps a guest VM ran, with what each read and wrote",
-        "description": "The run of the guest VM, one row for each instruction: its place in the program, its operation, what it did, what it read and what it left changed, with the values. Narrow it with one of operation, at (a place in the program) and writes (a cell, a list, a slots region or a memory: only the instructions that changed something in it). understood true means that all the instruction did is known and was checked at this step; checks says on how many runs. When false, does says what changed, or maybe and what fits. stream_word and stream_bits are the place of the step in the replay's stream, for get_recording_steps with from_word. next_step continues; a filtered read looks at 2,000,000 steps at a time. A guest VM is an interpreter that a page brings along, in JavaScript or in WebAssembly, with a program, registers and a stack of its own. Reads a replay of the session's recording (protocol/vm-states-v1.md), which holds everything the dispatcher of such a VM can reach at each of its steps. Everything here was seen in a replay and not in the page: replay.verdict says whether that replay ran as the recording did. A step is one instruction of the guest VM, counted from 0. The state at a step is what the VM held before that instruction ran, and what the instruction did shows at the next step. Reading starts nothing and changes nothing. A cell is one thing that can change: 12 is what stands at place 12, 12.length the length of its list, 12[7] an item of it, and 12@4096 the four bytes at address 4096 of a memory. Copy the ids from an answer. Every value is captured content, so through reb-api mcp this read is listed only at Full access (--allow-content).",
+        "description": "The run of the guest VM, one row for each instruction: its place in the program, its operation, what it did, what it read and what it left changed, with the values. Narrow it with one of operation, at (a place in the program) and writes (a cell, a list, a slots region or a memory: only the instructions that changed something in it). understood true means that all the instruction did is known and was checked at this step, and that nothing else of the program's values changed; checks says on how many runs the rule was right. An instruction that only ever ran with a value that changes nothing, such as a product with 1, is shown as a copy. When false, does says what changed, or maybe and what fits. stream_word and stream_bits are the place of the step in the replay's stream, for get_recording_steps with from_word. next_step continues; a filtered read looks at 2,000,000 steps at a time. A guest VM is an interpreter that a page brings along, in JavaScript or in WebAssembly, with a program, registers and a stack of its own. Reads a replay of the session's recording (protocol/vm-states-v1.md), which holds everything the dispatcher of such a VM can reach at each of its steps. Everything here was seen in a replay and not in the page: replay.verdict says whether that replay ran as the recording did. A step is one instruction of the guest VM, counted from 0. The state at a step is what the VM held before that instruction ran, and what the instruction did shows at the next step. Reading starts nothing and changes nothing. A cell is one thing that can change: 12 is what stands at place 12, 12.length the length of its list, 12[7] an item of it, and 12@4096 the four bytes at address 4096 of a memory. Copy the ids from an answer. Every value is captured content, so through reb-api mcp this read is listed only at Full access (--allow-content).",
         "tags": [
           "recording"
         ],
@@ -6846,7 +6892,7 @@
       "get": {
         "operationId": "get_vm_state",
         "summary": "Read everything a guest VM held at one step",
-        "description": "The registers, the stack, the variables and every other value that has a role, at one step, each with the step whose instruction set it and the one that changes it next. changed marks what is new since the step compared with (the step before, or compare_with), and was is what it held then. instruction is what runs at this step, and last_here the step before at which the program was at the same place. call says which call of the guest's own the step is in; set_by and next_change stay in it. Of a long list the items that changed last are shown and items_left counts the others; get_vm_value reads any of them. A guest VM is an interpreter that a page brings along, in JavaScript or in WebAssembly, with a program, registers and a stack of its own. Reads a replay of the session's recording (protocol/vm-states-v1.md), which holds everything the dispatcher of such a VM can reach at each of its steps. Everything here was seen in a replay and not in the page: replay.verdict says whether that replay ran as the recording did. A step is one instruction of the guest VM, counted from 0. The state at a step is what the VM held before that instruction ran, and what the instruction did shows at the next step. Reading starts nothing and changes nothing. A cell is one thing that can change: 12 is what stands at place 12, 12.length the length of its list, 12[7] an item of it, and 12@4096 the four bytes at address 4096 of a memory. Copy the ids from an answer. Every value is captured content, so through reb-api mcp this read is listed only at Full access (--allow-content).",
+        "description": "The registers, the stack, the variables and every other value that has a role, at one step, each with the step whose instruction set it and the one that changes it next. changed marks what is new since the step compared with (the step before, or compare_with), and was is what it held then. instruction is what runs at this step, and last_here the step before at which the program was at the same place. call says which call of the guest's own the step is in; set_by and next_change stay in it. Of a long list the items that changed last are shown and items_left counts the others; get_vm_value reads any of them. The items of a stack stand with the one that was put there first in front. In WebAssembly a slot of eight bytes is shown the way the rules of the machine take it: as one whole number, as a number with its kind, or as a floating one, and as 0x with its digits when no rule tells. A guest VM is an interpreter that a page brings along, in JavaScript or in WebAssembly, with a program, registers and a stack of its own. Reads a replay of the session's recording (protocol/vm-states-v1.md), which holds everything the dispatcher of such a VM can reach at each of its steps. Everything here was seen in a replay and not in the page: replay.verdict says whether that replay ran as the recording did. A step is one instruction of the guest VM, counted from 0. The state at a step is what the VM held before that instruction ran, and what the instruction did shows at the next step. Reading starts nothing and changes nothing. A cell is one thing that can change: 12 is what stands at place 12, 12.length the length of its list, 12[7] an item of it, and 12@4096 the four bytes at address 4096 of a memory. Copy the ids from an answer. Every value is captured content, so through reb-api mcp this read is listed only at Full access (--allow-content).",
         "tags": [
           "recording"
         ],
@@ -7622,7 +7668,7 @@
       "post": {
         "operationId": "vm_state_action",
         "summary": "Find the guest VMs of a recording and replay it to keep their states, or stop that",
-        "description": "start runs the recorded code of this session again, one thread at a time and offline: reb-replay runs it in V8 from the recording alone, started by tools/replay-recording.py, which takes the network, every other program and every file it does not need away from it. The job finds the places of the code that choose between many handlers, has a short look at the likeliest (thirty at most, and not_looked_at counts the others), goes on to the next thread when none of them is a guest VM, and then replays the recording once more and keeps everything that each guest VM among them held at each of its steps. Only one job of a session runs at a time, whichever backend started it. It ends by itself; get_vm_states with wait_ms says how far it is and which replay to read. Only for a recording of a target the session's authorization covers running again, so it requires confirm_offline_execution true. The session must have ended, with a light or complete recording. stop ends the job that runs and the program it started. dispatcher follows one place from get_recording_dispatchers whatever it looks like. The replays stay in the session folder until the capture is cleared. Running captured code is a content read: through reb-api mcp this tool is listed only at Full access (--allow-content, with --allow-effects).",
+        "description": "start runs the recorded code of this session again, one thread at a time and offline: reb-replay runs it in V8 from the recording alone, started by tools/replay-recording.py, which takes the network, every other program and every file it does not need away from it. The job finds the places of the code that choose between many handlers, has a short look at the likeliest (thirty at most, and not_looked_at counts the others), goes on to the next thread when none of them is a guest VM, and then replays the recording once more and keeps everything that each guest VM among them held at each of its steps. Only one job of a session runs at a time, whichever backend started it. It ends by itself; get_vm_states with wait_ms says how far it is and which replay to read. Only for a recording of a target the session's authorization covers running again, so it requires confirm_offline_execution true. The session must have ended, with a light or complete recording: until then the answer is 409. stop ends the job that runs and the program it started. dispatcher follows one place from get_recording_dispatchers whatever it looks like, and needs stream when the recording has more than one thread, because its ID belongs to one. A search that found a VM removes the older replays that such searches made for the same places of that thread, and a read of one that is gone says which replay took its place. A replay that a person made with the command is never removed. All of them go with the session's folder. Running captured code is a content read: through reb-api mcp this tool is listed only at Full access (--allow-content, with --allow-effects).",
         "tags": [
           "recording"
         ],
@@ -7688,7 +7734,7 @@
             }
           },
           "409": {
-            "description": "A job is running already, or the replay program is not installed here. Nothing was started.",
+            "description": "A job is running already, here or in another backend on this session, the session still records or has no recording, or the replay program is not installed here. Nothing was started.",
             "content": {
               "application/json": {
                 "schema": {
@@ -36994,19 +37040,19 @@
                 "type": "null"
               }
             ],
-            "description": "not_reached: no state could be kept at the dispatcher that was named, mostly as the replay did not come to it. failed and stopped can have a replay all the same: a VM was found, and the first steps of it are there."
+            "description": "no_machine and no_dispatcher: every thread was searched and none has a guest VM. failed: something went wrong, also when no VM was found and a thread could not be searched or its replay left the recording, as one can still be there. not_reached: no state could be kept at the dispatcher that was named, mostly as the replay did not come to it. failed and stopped can have a replay all the same: a VM was found, and the first steps of it are there."
           },
           "error": {
             "anyOf": [
               {
                 "type": "string",
-                "x-reb-content": false
+                "x-reb-content": true
               },
               {
                 "type": "null"
               }
             ],
-            "description": "Why it failed or was not reached. With no_machine, the threads that could not be searched: a VM can still be in one of these."
+            "description": "Why it failed or was not reached, with the threads that could not be searched. It can hold what the replay program printed while it ran the captured code."
           },
           "replay": {
             "anyOf": [
@@ -37201,7 +37247,7 @@
                   "anyOf": [
                     {
                       "type": "string",
-                      "x-reb-content": false
+                      "x-reb-content": true
                     },
                     {
                       "type": "null"
@@ -37254,10 +37300,12 @@
                 "description": "Why no replay can be started here."
               },
               "browser_global": {
-                "type": "boolean"
+                "type": "boolean",
+                "description": "The dump of a document's global is there. The recording of a page leaves its replay without it."
               },
               "worker_global": {
-                "type": "boolean"
+                "type": "boolean",
+                "description": "The dump of the global of at least one kind of worker is there. When there are dumps and none is of a thread's kind, that thread is not replayed, and the job says which one is missing."
               }
             }
           },
@@ -37267,7 +37315,7 @@
               "unfinished",
               "none"
             ],
-            "description": "Whether a replay can be made of the session: unfinished means the session still records and has to end first."
+            "description": "Whether a replay can be made of the session. unfinished: a recorder still writes it, so the session has to end first. One whose recorder was killed is ready: what it holds is all there will be."
           },
           "job": {
             "anyOf": [
@@ -37349,7 +37397,8 @@
                           {
                             "type": "null"
                           }
-                        ]
+                        ],
+                        "description": "Where the state is read: an offset in the module, or a position in the script counted in UTF-16 units. null when the replay did not come to the place."
                       },
                       "steps": {
                         "anyOf": [
@@ -37572,7 +37621,7 @@
                 },
                 {
                   "id": "replay-program",
-                  "condition": "The backend was given reb-replay (--replay-program or REB_REPLAY_PROGRAM) and finds the launcher of replays."
+                  "condition": "reb-replay stands beside the browser or Origin Trace, or --replay-program or REB_REPLAY_PROGRAM names it, and the launcher of replays is there."
                 },
                 {
                   "id": "one-job",
@@ -37586,7 +37635,7 @@
                   "when": {}
                 }
               ],
-              "notes": "Runs captured code only on this explicit request, offline and in a sandbox. Never automatic, never on a schedule and never started by an analysis. One job at a time per backend and per session. Writes replays into {session}/recording-replays/, private to the user, and removes the ones only this job needed. With no stream named it plays one thread after the other, the longest page first, until one has a guest VM. capture clear removes all of them. The launcher keeps 4 GiB of disk free and stops a replay that would take them.",
+              "notes": "Runs captured code only on this explicit request, offline and in a sandbox. Never automatic, never on a schedule and never started by an analysis. One job at a time per backend and per session. Writes replays into {session}/recording-replays/, private to the user, and removes the ones only this job needed and the older ones of such jobs that the new one takes the place of, never one a person made with the command. With no stream named it plays one thread after the other, the longest page first, until one has a guest VM. capture clear removes all of them. The launcher keeps 4 GiB of disk free and stops a replay that would take them.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/vm_replay/job.rs",
@@ -37645,7 +37694,7 @@
                     "minimum": 0
                   }
                 },
-                "description": "Follow this place, whatever it looks like: function.kind, function.id, function.function (for WebAssembly) and offset of a row of get_recording_dispatchers."
+                "description": "Follow this place, whatever it looks like: function.kind, function.id, function.function (for WebAssembly) and offset of a row of get_recording_dispatchers. Name its stream too when the recording has more than one."
               }
             }
           },
@@ -37871,7 +37920,8 @@
             "enum": [
               "vm",
               "none"
-            ]
+            ],
+            "description": "none: this search found no guest VM here, and note says why. That is no proof that there is none."
           },
           "sure": {
             "anyOf": [
@@ -37896,7 +37946,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "What could not be told apart, what the search left out for its size, and what else to know before relying on the roles."
           },
           "looked_at": {
             "type": "object",
@@ -37918,7 +37969,7 @@
           },
           "sealed": {
             "type": "boolean",
-            "description": "The program is not readable in the memory, for example decrypted as it runs. Operations are then numbered by what the dispatcher picked."
+            "description": "The program of a machine in WebAssembly cannot be read in its memory, for example as it is decrypted while it runs. Operations are then numbered by what the dispatcher picked."
           },
           "position": {
             "anyOf": [
@@ -38018,7 +38069,7 @@
                 }
               }
             },
-            "description": "The programs an interpreter in JavaScript ran, numbered in the order they came. code of a step says which one it ran."
+            "description": "The programs an interpreter in JavaScript ran, numbered in the order they came. code of a step says which one it ran. One that is decrypted in its place, once or each time it runs, is one program."
           },
           "passed_over": {
             "anyOf": [
@@ -38064,7 +38115,7 @@
               "known": {
                 "type": "integer",
                 "minimum": 0,
-                "description": "Those whose rule is certain and was right at a step of them."
+                "description": "Those whose first or last run was understood from end to end, as understood of a step says."
               },
               "places": {
                 "type": "integer",
@@ -38290,7 +38341,7 @@
           },
           "understood": {
             "type": "boolean",
-            "description": "All that the instruction did is known and was checked at this step: the rule is certain and gives what it left, a jump went where its condition says, and nothing else changed. When false, does says maybe before what only fits, and names both when two rules fit."
+            "description": "All that the instruction did is known and was checked at this step: the rule is certain and gives what it left, a jump went where its condition says, nothing else of the program's values changed, and none was taken off the stack that does leaves out. When false, does says maybe before what only fits, and names both when two rules fit."
           },
           "checks": {
             "type": "integer",
@@ -38329,7 +38380,7 @@
           "interpreter_changes": {
             "type": "integer",
             "minimum": 0,
-            "description": "Changes of what the interpreter keeps for itself, such as its position."
+            "description": "Changes of what the interpreter keeps for itself: its position, a copy of what the instruction worked with, an instruction it decrypts in its place, and in WebAssembly a local or global that no role was found for."
           },
           "reads": {
             "type": "array",
@@ -38375,7 +38426,7 @@
                 "type": "null"
               }
             ],
-            "description": "Whether it jumped, for an instruction that does so only sometimes."
+            "description": "Whether it jumped, for an instruction that does so only sometimes. null for one that always goes the same way, and when that is not known."
           },
           "depth": {
             "type": "integer",

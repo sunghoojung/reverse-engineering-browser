@@ -47,6 +47,7 @@ mod source_format;
 mod stored_files;
 mod support;
 mod transport;
+mod unseen_ends;
 mod vm_analysis;
 mod vm_lexical;
 mod vm_workspace;

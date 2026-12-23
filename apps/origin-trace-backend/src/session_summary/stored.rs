@@ -1,7 +1,8 @@
 //! The stored counts the answer lists, read at one position of the index.
+use super::header_coverage::OPEN;
 use super::refusals::{DISK_RESERVE, KEPT_BODIES};
 use super::worker_answers::{Unrecorded, unrecorded};
-use super::{FRAME_TYPES, FRAMES, SESSIONS, counts_named, data_urls};
+use super::{FRAME_TYPES, FRAMES, SESSIONS, count_named, counts_named, data_urls};
 use crate::{
     error::Result,
     event_index::{self, Totals},
@@ -36,6 +37,8 @@ pub(super) struct Stored {
     pub(super) unattributed_blocks: u64,
     pub(super) unattributed_lists: u64,
     pub(super) missing: BTreeMap<String, u64>,
+    /// Requests that started and have no recorded end.
+    pub(super) open_requests: u64,
     pub(super) request_tabs: Value,
     pub(super) sockets: Facts,
     pub(super) unresolved: BTreeMap<String, u64>,
@@ -107,6 +110,7 @@ impl Stored {
             unattributed_blocks: 0,
             unattributed_lists: 0,
             missing: BTreeMap::new(),
+            open_requests: 0,
             request_tabs: request_tabs::empty_document(),
             sockets: Facts::default(),
             unresolved: BTreeMap::new(),
@@ -295,6 +299,7 @@ impl Stored {
             unattributed_blocks,
             unattributed_lists,
             missing: counts_named(connection, "missing:")?,
+            open_requests: count_named(connection, OPEN)?,
             request_tabs: request_tabs::document(connection, &unresolved)?,
             sockets: store::facts(connection)?,
             unresolved,

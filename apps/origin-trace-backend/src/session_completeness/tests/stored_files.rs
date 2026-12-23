@@ -393,6 +393,21 @@ fn long_data_urls_are_an_exclusion_beside_a_loss() {
     assert_eq!(codes(&verdict, "loss"), ["request_content_not_retained"]);
 }
 
+/// All that arrived of these is stored, and whether it was the whole answer is
+/// not known. While the capture runs, the next record may be the end.
+#[test]
+fn requests_with_no_end_are_named_once_the_capture_is_over() {
+    let mut case = Case::complete();
+    case.open_requests = 2;
+    let verdict = case.verdict();
+    assert_eq!(verdict["verdict"], "complete_with_named_exclusions");
+    assert_eq!(codes(&verdict, "exclusion"), ["requests_without_end"]);
+    assert_eq!(cause(&verdict, "requests_without_end")["count"], "2");
+    assert!(message(&verdict, "requests_without_end").starts_with("2 requests had no end"));
+    case.connected = true;
+    assert_eq!(codes(&case.verdict(), "exclusion"), Vec::<String>::new());
+}
+
 /// Content a content session keeps is lost with the answer; elsewhere only a
 /// script's text would be, and nothing says there was one.
 #[test]

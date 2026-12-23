@@ -10,7 +10,7 @@ artifact, a full disk, a clear. The verdict is one of:
 | Verdict | Meaning |
 | --- | --- |
 | `complete` | Every record that could prove completeness is present and agrees, and nothing was dropped, refused or left out. |
-| `complete_with_named_exclusions` | Everything that was captured is here, and the only omissions are ones the session's settings made on purpose, each named with its count. |
+| `complete_with_named_exclusions` | Everything that was captured is here, and the only omissions are ones the session's settings made on purpose or that lie past its end, each named with its count. |
 | `unproven` | Nothing is proven missing, but a record that would show completeness is missing, disagrees or was not read, so completeness cannot be claimed. |
 | `incomplete` | Something is proven missing: at least one cause is a `loss`. |
 
@@ -42,7 +42,7 @@ and the process, stream or evidence it touches:
 | --- | --- |
 | `loss` | Evidence is proven absent. |
 | `unproven` | A record needed to show completeness is missing, so nothing can be claimed either way. |
-| `exclusion` | Left out on purpose and named. |
+| `exclusion` | Left out on purpose, or past the end of the capture, and named. |
 
 The verdict is `incomplete` when any cause is a `loss`, `unproven` when there
 is no loss and any cause is `unproven`, `complete_with_named_exclusions` when
@@ -199,7 +199,7 @@ The broker stores the record like any other valid one and applies neither the
 category mask nor the session deadline to it: it accounts for what the session
 recorded and is not an observation. A malformed one is refused with reason
 `typed_payload` like any other record, and a producer's `broker_refusal`
-remains refused. The event index (`reb-event-index-v1/23`) folds each record
+remains refused. The event index (`reb-event-index-v1/24`) folds each record
 into `capture_end_spans`, one row per record, and the verdict reads the rows,
 so a second record of a process never hides the first.
 
@@ -983,6 +983,7 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `script_text_unchecked` | unproven | Script texts the records name were not looked up in the whole manifest. |
 | `artifact_blobs_unreadable` | unproven | A stored file looked right to the plain read and could not be read when the contents were asked for. |
 | `artifact_manifest_grown`, `artifact_manifest_damaged`, `artifact_manifest_unreadable`, `artifact_store_unchecked` | unproven | The manifest is longer than the record says, holds lines that are not records or repeat an artifact id, cannot be opened, or could not be read to its end in the time given. |
+| `requests_without_end` | exclusion | Requests the browser started that have no recorded end, once the capture is over: they were still running, or the network service that carried them was stopped. Everything that had arrived is stored, and whether that was the whole answer is not known; the row's `response_body` says so (`unobserved`, `partial`). WebSockets are not among them, since `connections` tells how each stood. |
 | `long_data_urls` | exclusion | URLs with no server, such as the `data:` URL of an image inside a page, longer than the 116 bytes a row keeps. The row has the length and the start ([request targets](native-network-v2.md#request_target-type-23)). The message says how many are the text of a canvas image the session keeps whole. |
 | `script_data_urls` | unproven | Such URLs that a script asked for, as with a `fetch()` of one. No document holds one a script made, so the rest of it is in the session only when the text of a stored script does, which is not checked. |
 | `artifact_capture_failed`, `request_content_not_retained` | loss | Artifact captures failed, or content a session keeps was not retained (the summary's checks, with their reasons). |

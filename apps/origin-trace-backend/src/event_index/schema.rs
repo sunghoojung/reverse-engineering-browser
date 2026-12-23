@@ -22,8 +22,10 @@
 /// what the others keep; the twenty-second holds the nineteenth and the
 /// twentieth. The twenty-third keeps the requests a service worker answered,
 /// whether the answer was recorded and which of them raced the network, and
-/// tells the long URLs that name no server from content that was lost.
-pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/23";
+/// tells the long URLs that name no server from content that was lost. The
+/// twenty-fourth counts the requests with no end, and takes a redirect nothing
+/// followed for an answer.
+pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/24";
 pub(super) const EDGES_FORMAT: &str = "reb-edge-index-v1/2";
 pub(super) const PROFILES_FORMAT: &str = "reb-signal-profile-index-v1/2";
 

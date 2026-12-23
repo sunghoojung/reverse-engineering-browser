@@ -267,6 +267,8 @@ pub struct Inputs<'a> {
     pub content: &'a [(String, String, u64)],
     pub unattributed: Unattributed,
     pub worker_answers: WorkerAnswers,
+    /// Requests that started and have no recorded end.
+    pub open_requests: u64,
     pub data_urls: DataUrls,
     pub index: &'a IndexState,
     /// The backend sees a live broker, whatever the lock says.
@@ -521,6 +523,27 @@ fn exclusions(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
     }
 }
 
+/// Requests that were still running when the capture ended: all that arrived is
+/// stored, and nothing in the session says whether that was the whole answer.
+fn open_requests(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
+    let count = inputs.open_requests;
+    if count == 0 || inputs.index.behind() {
+        return;
+    }
+    causes.push(
+        Cause::new(
+            "requests_without_end",
+            Certainty::Exclusion,
+            format!(
+                "{} no end when the capture ended, so what is stored of {} may be only the start. Everything that had arrived is here. This is a named exclusion, not a loss.",
+                plural(count, "request had", "requests had"),
+                if count == 1 { "its answer" } else { "their answers" }
+            ),
+        )
+        .count(count),
+    );
+}
+
 /// What the store's own totals say was lost, whatever the stop records say.
 fn stored_losses(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
     let totals = inputs.totals;
@@ -684,6 +707,10 @@ pub fn assess(inputs: &Inputs<'_>) -> Value {
     };
     derived_stores::assess(inputs, broker.ending, &mut causes);
     exclusions(inputs, &mut causes);
+    // While it runs, its next record may be the end.
+    if !broker.live(inputs.files) {
+        open_requests(inputs, &mut causes);
+    }
     connections(inputs, &mut causes);
     broker::configuration(inputs, &mut causes);
     if !inputs.index.present && !causes.iter().any(|cause| cause.code == "store_missing") {

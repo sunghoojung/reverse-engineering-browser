@@ -1,5 +1,5 @@
-//! Header blocks and cookie lists no row shows, and the content-session
-//! requests that ended without final headers.
+//! Header blocks and cookie lists no row shows, the content-session requests
+//! that ended without final headers, and the requests with no end.
 use super::{bump, check, clamp, write_newest};
 use crate::{
     error::Result,
@@ -11,6 +11,9 @@ use crate::{
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+
+/// The count of the requests that started and have no recorded end.
+pub(super) const OPEN: &str = "requests:open";
 
 /// One browser request's header blocks and how it ended.
 #[derive(Default)]
@@ -137,16 +140,21 @@ impl HeaderCoverage {
                 .sql()?;
             let (mut first, mut last) = facts.span.unwrap_or_default();
             let mut merged = facts;
-            let mut before = None;
+            let (mut before, mut was_open) = (None, false);
             if let Some((provisional, network, lifecycle, stored_first, stored_last, reason)) =
                 stored
             {
                 merged.provisional |= provisional;
                 merged.network |= network;
+                was_open = Lifecycle::from_bits(lifecycle).open();
                 merged.lifecycle = Lifecycle::from_bits(merged.lifecycle.bits() | lifecycle);
                 first = first.min(stored_first);
                 last = last.max(stored_last);
                 before = reason;
+            }
+            let open = i64::from(merged.lifecycle.open()) - i64::from(was_open);
+            if open != 0 {
+                bump(transaction, OPEN, open)?;
             }
             let reason = missing_reason(transaction, session, &merged, first, last)?;
             if before.as_deref() != reason {

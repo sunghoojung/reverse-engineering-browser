@@ -8,6 +8,7 @@ use serde_json::Value;
 use super::block_facts;
 use crate::event_window;
 use crate::request_cookies::list_facts;
+use crate::websocket::records::LOADER_KIND;
 
 /// Why a hop of a content session's request has no `network` request block,
 /// from the request's own browser lifecycle records ("Missing final blocks"
@@ -66,6 +67,9 @@ pub(crate) struct Lifecycle {
     pub(crate) from_cache: bool,
     pub(crate) from_service_worker: bool,
     pub(crate) download: bool,
+    /// Its start is recorded, and it is no WebSocket: one of those has an end
+    /// of its own, which its connection tells.
+    pub(crate) loading: bool,
 }
 
 impl Lifecycle {
@@ -73,7 +77,10 @@ impl Lifecycle {
     pub(crate) fn record(&mut self, event: &Value) {
         let flags = event["flags"].as_u64().unwrap_or(0);
         match event["type"].as_str() {
-            Some("request_started") => self.download |= event["loader_kind"] == 2,
+            Some("request_started") => {
+                self.download |= event["loader_kind"] == 2;
+                self.loading |= event["loader_kind"].as_i64() != Some(LOADER_KIND);
+            }
             Some("response_started") => {
                 self.responded = true;
                 self.from_cache |= flags & 2 != 0;
@@ -91,6 +98,11 @@ impl Lifecycle {
         }
     }
 
+    /// Whether it started and nothing says that it ended.
+    pub(crate) fn open(&self) -> bool {
+        self.loading && !self.ended
+    }
+
     /// The facts as bits, for a stored row.
     pub(crate) fn bits(&self) -> u8 {
         [
@@ -100,6 +112,7 @@ impl Lifecycle {
             self.from_cache,
             self.from_service_worker,
             self.download,
+            self.loading,
         ]
         .iter()
         .enumerate()
@@ -115,6 +128,7 @@ impl Lifecycle {
             from_cache: set(3),
             from_service_worker: set(4),
             download: set(5),
+            loading: set(6),
         }
     }
 

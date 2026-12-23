@@ -30,7 +30,12 @@ on every recording the cctests write.
 
 A replay needs the V8 revision, patches and flags that recorded, so the program
 is built by the browser build, from the same checkout and arguments. It is not a
-second product with its own V8.
+second product with its own V8. A program of another build can still play a recording,
+and a match is a match. When it left or refused one, `why` says that the program was not
+built from the sources of the browser that made the recording: look for the `reb-replay` of
+that build before anything else. `sources` in `replay.json` has the two
+[digests](../../protocol/native-recording-stream-v1.md#the-digest-of-the-sources), the
+recording's `null` when its browser wrote none.
 
 ## Command line
 

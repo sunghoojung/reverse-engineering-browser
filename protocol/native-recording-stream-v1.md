@@ -84,7 +84,7 @@ branch word at index `word`. Other evidence names a place by stream and word.
 
 | Kind | Name | Payload | Words |
 | --- | --- | --- | --- |
-| `0x01` | `stream_begin` | version: 1, or 2 or 3 for a [light stream](#the-light-stream) | `t`; V8 version (`major<<48 \| minor<<32 \| build<<16 \| patch`); V8 flag hash; coverage |
+| `0x01` | `stream_begin` | version: 1, or 2 or 3 for a [light stream](#the-light-stream) | `t`; V8 version (`major<<48 \| minor<<32 \| build<<16 \| patch`); V8 flag hash in bits 31 to 0 and the [digest of the recorder's sources](#the-digest-of-the-sources) in bits 63 to 32; coverage |
 | `0x02` | `time` | 0 | `t` |
 | `0x03` | `event` | 0 | the 40 words of one 320-byte native event record |
 | `0x04` | `blob_begin` | blob kind | blob number, byte length |
@@ -127,6 +127,18 @@ computes a blob's SHA-256; the stream carries no digest of its own.
 | 8 | finalization registry cleanup |
 | 9 | console or inspector evaluation |
 | 10 | interrupt callback |
+
+### The digest of the sources
+
+What a recorder writes and what a replay does change together, without a new version
+of this format. A program that replays recordings is built from the sources of the
+browser that made them, and one that was left from an earlier build takes what is new
+in a recording for an error of the page. So both carry a digest of those sources, and
+the program compares the two. It is the first 32 bits of a SHA-256 over every file of
+V8's `src/` and `include/` that names the recorder
+(`tools/reb-sources-digest.py` of V8 patch `0056`, which the build runs), and never 0.
+A reader compares it with another one and reads nothing else in it. It is 0 in
+recordings of a browser without that patch.
 
 ## JavaScript
 

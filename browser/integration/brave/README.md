@@ -1179,6 +1179,15 @@ result of an asynchronous WebAssembly call, which a replay gives in the order of
 recording, and the timer and the wake-up task of `Atomics.waitAsync`. The patch needs no
 Chromium change and applies on top of `0052`.
 
+V8 patch `0056` names the sources a build was made of. The build runs
+`tools/reb-sources-digest.py` of the patch over V8's sources, the recorder writes the
+digest in the
+[first record of a stream](../../../protocol/native-recording-stream-v1.md#the-digest-of-the-sources),
+and `reb-replay` compares it with its own: a replay that left or was refused then says when
+the program was not built with the browser. Nothing is lost by a difference alone, and a
+replay that matched says nothing of it. The patch needs no Chromium change and applies on
+top of `0055`.
+
 V8 patch `0039` moves the replaying code of those tests into a library,
 `src/reb-replay/`, and adds the program `reb-replay`, which replays a recording
 folder. In V8 it changes three places a browser runs, each behind one pointer that

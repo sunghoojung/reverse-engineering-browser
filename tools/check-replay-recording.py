@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -122,8 +123,9 @@ int main(int argc, char** argv) {
   for (int at = 1; at + 1 < argc; ++at)
     if (!strcmp(argv[at], "--recording-lacks"))
       snprintf(lacks + strlen(lacks), sizeof lacks - strlen(lacks), "[%s]", argv[at + 1]);
-  fprintf(report, "{\"why\": \"another word\", \"word\": 12, \"place\": \"a.js:1\", \"stream\": \"%s\", \"lacks\": \"%s\", \"ended_by\": \"process_exit\", \"verdict\": \"%s\", \"network\": %s, \"outside\": %s, \"secret\": %s, \"signalled\": %s, \"read\": %s, \"values\": %s, \"global\": \"%s\"}\n",
-          option(argc, argv, "--stream"), lacks, line, called == 0 ? "true" : "false", outside >= 0 ? "true" : "false",
+  /* A program that knows the digest of its sources says so. */
+  fprintf(report, "{%s\"why\": \"another word\", \"word\": 12, \"place\": \"a.js:1\", \"stream\": \"%s\", \"lacks\": \"%s\", \"ended_by\": \"process_exit\", \"verdict\": \"%s\", \"network\": %s, \"outside\": %s, \"secret\": %s, \"signalled\": %s, \"read\": %s, \"values\": %s, \"global\": \"%s\"}\n",
+          given(argc, argv, "sources") ? "\"sources\": {}, " : "", option(argc, argv, "--stream"), lacks, line, called == 0 ? "true" : "false", outside >= 0 ? "true" : "false",
           getenv("REB_TEST_SECRET") ? "true" : "false", signalled ? "true" : "false",
           read_it ? "true" : "false", values, strrchr(option(argc, argv, "--global"), '/') ?
           strrchr(option(argc, argv, "--global"), '/') + 1 : "");
@@ -253,6 +255,33 @@ def check(scratch):
         assert run(other, program).returncode == 0
         told = json.loads((other / "recording-replays/1/replay.json").read_text())
         assert said in told["lacks"], (name, told)
+
+    # A recording that names the sources of its browser, and a program from before that.
+    other = make_session(scratch, "sources", f"left 3 {port}")
+    begin = [0x81 << 56 | 4 << 48 | 1, 1, 157 << 48, 0x0badcafe << 32 | 0x75a9acff, 7]
+    (other / "recording/streams/1/0.rebr").write_bytes(bytes(64) + struct.pack("<5Q", *begin))
+    (other / "recording-verification.json").write_text(verification(words=5))
+    older = "this program is older than the browser that made the recording"
+
+    def says(verdict, code):
+        """How often the answer, and run.json, say that the program is older."""
+        (other / "recording/script").write_text(f"{verdict} {code} {port}")
+        done = run(other, program)
+        assert done.returncode == code, done
+        last = max((other / "recording-replays").iterdir(), key=lambda path: int(path.name))
+        return done.stdout.count(older), str(json.loads((last / "run.json").read_text())["why"]).count(older)
+
+    assert says("left", 3) == says("refused", 4) == (1, 1)
+    assert says("matched", 0) == says("matched_incomplete", 5) == (0, 0)
+    # A program that knows the digest has compared the two itself.
+    (other / "recording/sources").write_text("")
+    assert says("left", 3) == (0, 0)
+    (other / "recording/sources").unlink()
+    # A browser that named no sources, a stream that was cut before it did, and one
+    # that does not begin as a stream does.
+    for words in ([*begin[:3], 0x75a9acff, 7], begin[:3], [0x82 << 56 | 1 << 48, *begin[1:]]):
+        (other / "recording/streams/1/0.rebr").write_bytes(bytes(64) + struct.pack(f"<{len(words)}Q", *words))
+        assert says("left", 3) == (0, 0), words
 
     # A report that says another thing than the exit code is no verdict.
     (session / "recording/script").write_text(f"left 0 {port}")

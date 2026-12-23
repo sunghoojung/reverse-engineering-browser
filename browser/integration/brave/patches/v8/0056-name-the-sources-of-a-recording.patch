@@ -1,0 +1,264 @@
+diff --git a/BUILD.gn b/BUILD.gn
+index 0b795b9e..b48c5649 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -3052,6 +3052,19 @@ action("generate_bytecode_builtins_list") {
+   ]
+ }
+ 
++# The digest of the sources that record a page and replay a recording, which a
++# browser writes in a recording and reb-replay compares with its own.
++action("reb_sources_digest") {
++  script = "tools/reb-sources-digest.py"
++  _header = "$target_gen_dir/reb-generated/reb-sources-digest.h"
++  outputs = [ _header ]
++  depfile = "$target_gen_dir/reb-generated/reb-sources-digest.d"
++  args = [
++    rebase_path(_header, root_build_dir),
++    rebase_path(depfile, root_build_dir),
++  ]
++}
++
+ # Template to generate different V8 snapshots based on different runtime flags.
+ # Can be invoked with run_mksnapshot(<name>). The target will resolve to
+ # run_mksnapshot_<name>. If <name> is "default", no file suffixes will be used.
+@@ -7277,6 +7290,7 @@ v8_cluster_source_set("v8_base_without_compiler") {
+   ]
+ 
+   deps = [
++    ":reb_sources_digest",
+     ":torque_generated_definitions",
+     ":v8_bigint",
+     ":v8_headers",
+diff --git a/src/execution/isolate.cc b/src/execution/isolate.cc
+index 3fbf08b6..3dc662b6 100644
+--- a/src/execution/isolate.cc
++++ b/src/execution/isolate.cc
+@@ -6542,7 +6542,7 @@ bool Isolate::Init(SnapshotData* startup_snapshot_data,
+             base::TimeTicks::Now().since_origin().InNanoseconds()),
+         (uint64_t{V8_MAJOR_VERSION} << 48) | (uint64_t{V8_MINOR_VERSION} << 32) |
+             (uint64_t{V8_BUILD_NUMBER} << 16) | uint64_t{V8_PATCH_LEVEL},
+-        FlagList::Hash(),
++        RebRecorder::Build(),
+         (light ? 0 : RebRecorder::Coverage()) |
+             (RebHostInputs::GuaranteesCoverage()
+                  ? RebRecorder::kCoversHostInputs
+diff --git a/src/execution/reb-recorder.cc b/src/execution/reb-recorder.cc
+index 0b8596ef..f03ad772 100644
+--- a/src/execution/reb-recorder.cc
++++ b/src/execution/reb-recorder.cc
+@@ -14,7 +14,9 @@
+ #include <cstring>
+ #include <utility>
+ 
++#include "reb-generated/reb-sources-digest.h"
+ #include "src/base/logging.h"
++#include "src/flags/flags.h"
+ #include "src/interpreter/reb-js-recording.h"
+ 
+ namespace v8::internal {
+@@ -36,15 +38,19 @@ uint64_t RebRecorder::Coverage() {
+   return coverage;
+ }
+ 
++uint64_t RebRecorder::Build() {
++  return (uint64_t{kRebSourcesDigest} << 32) | FlagList::Hash();
++}
++
+ void RebRecorder::Start(uint64_t monotonic_ns, uint64_t v8_version,
+-                        uint64_t flag_hash, uint64_t coverage,
++                        uint64_t build, uint64_t coverage,
+                         uint16_t version) {
+   CHECK_EQ(state_, State::kOff);
+   state_ = State::kPrelude;
+   cursor_->finished = &own_finished_;
+   cursor_->slot = MoreWords(0);
+   cursor_->slot->store(kEmptyBits, std::memory_order_relaxed);
+-  const uint64_t words[] = {monotonic_ns, v8_version, flag_hash, coverage};
++  const uint64_t words[] = {monotonic_ns, v8_version, build, coverage};
+   AppendRecord(v8::NativeRecordKind::kStreamBegin, version, words,
+                std::size(words));
+ }
+diff --git a/src/execution/reb-recorder.h b/src/execution/reb-recorder.h
+index 4d867e62..4bfa3abe 100644
+--- a/src/execution/reb-recorder.h
++++ b/src/execution/reb-recorder.h
+@@ -80,9 +80,12 @@ class V8_EXPORT_PRIVATE RebRecorder final {
+   static constexpr uint64_t kCoversWasm = 2;
+   static constexpr uint64_t kCoversHostInputs = 4;
+   static uint64_t Coverage();
++  // The flags in force and, in the high half, the sources this program was built
++  // from, for the same record.
++  static uint64_t Build();
+ 
+   // Starts the stream with its kStreamBegin record.
+-  void Start(uint64_t monotonic_ns, uint64_t v8_version, uint64_t flag_hash,
++  void Start(uint64_t monotonic_ns, uint64_t v8_version, uint64_t build,
+              uint64_t coverage,
+              uint16_t version = v8::kNativeRecordingVersion);
+ 
+diff --git a/src/reb-replay/main.cc b/src/reb-replay/main.cc
+index c42de2f0..702031b4 100644
+--- a/src/reb-replay/main.cc
++++ b/src/reb-replay/main.cc
+@@ -285,6 +285,15 @@ class Program final {
+     const std::string verdict =
+         partly ? "matched_incomplete" : NameOf(outcome.verdict);
+     std::string why = outcome.why;
++    const uint64_t recorded = session_->recorded_build();
++    const uint64_t own = RebRecorder::Build();
++    // What a recorder writes and what a replay does change together. So a program
++    // from before a change takes what is new for an error of the page.
++    if (outcome.verdict != Verdict::kMatched && recorded >> 32 != own >> 32) {
++      why += "; this program was not built from the sources of the browser that "
++             "made the recording, and the reb-replay built with that browser may "
++             "play it";
++    }
+     std::string lacks;
+     for (const std::string& one : lacking) {
+       if (!lacks.empty()) lacks += ", ";
+@@ -327,8 +336,12 @@ class Program final {
+     text += "  \"replayed_words\": " + std::to_string(end) + ",\n";
+     text += "  \"v8\": \"" + std::string(V8_VERSION_STRING) + "\",\n";
+     text += "  \"flag_hash\": {\"recorded\": " +
+-            HexText(session_->recorded_flags()) + ", \"replayed\": " +
+-            HexText(FlagList::Hash()) + "},\n";
++            HexText(recorded & 0xffffffff) + ", \"replayed\": " +
++            HexText(own & 0xffffffff) + "},\n";
++    text += "  \"sources\": {\"recorded\": " +
++            (recorded >> 32 == 0 ? "null"
++                                 : "\"" + Hex(recorded >> 32, 8) + "\"") +
++            ", \"program\": \"" + Hex(own >> 32, 8) + "\"},\n";
+     text += "  \"calls_answered\": " +
+             std::to_string(replayer == nullptr ? 0 : replayer->answered()) +
+             ",\n  \"records_played\": " +
+diff --git a/src/reb-replay/session.cc b/src/reb-replay/session.cc
+index 5a303694..54785311 100644
+--- a/src/reb-replay/session.cc
++++ b/src/reb-replay/session.cc
+@@ -196,7 +196,7 @@ Session::~Session() = default;
+ uint64_t Session::recorded_version() const {
+   return stream_.begin.size() > 1 ? stream_.begin[1] : 0;
+ }
+-uint64_t Session::recorded_flags() const {
++uint64_t Session::recorded_build() const {
+   return stream_.begin.size() > 2 ? stream_.begin[2] : 0;
+ }
+ 
+diff --git a/src/reb-replay/session.h b/src/reb-replay/session.h
+index ed91c4a0..044ebe0f 100644
+--- a/src/reb-replay/session.h
++++ b/src/reb-replay/session.h
+@@ -125,10 +125,12 @@ class Session final : public ReplayHost, public v8::NativeRecordingSink {
+     return light_ == nullptr && states_ != nullptr ? states_->steps()
+                                                    : states_agreed_;
+   }
+-  // The flag hash of the recorded V8. The replay's differs when it ran with other
+-  // flags; whether that matters shows in the words after it.
+   uint64_t recorded_version() const;
+-  uint64_t recorded_flags() const;
++  // The flag hash of the recorded V8 and, in the high half, the sources it was built
++  // from (RebRecorder::Build), 0 for a browser before V8 patch 0056. The replay's
++  // flags differ when it ran with others; whether that matters shows in the words
++  // after it.
++  uint64_t recorded_build() const;
+ 
+   // --- ReplayHost ---
+   [[noreturn]] void Stop(Verdict verdict, const std::string& why,
+diff --git a/test/cctest/test-reb-recording.cc b/test/cctest/test-reb-recording.cc
+index 5ebb23e4..c32d4b91 100644
+--- a/test/cctest/test-reb-recording.cc
++++ b/test/cctest/test-reb-recording.cc
+@@ -189,11 +189,14 @@ UNINITIALIZED_TEST(RebRecordingKeepsWhatCameBeforeTheSink) {
+   }
+   std::vector<std::string> items = RebDecode(ring.Words());
+   CHECK_EQ(6, items.size());
+-  const std::string flags = std::to_string(i::FlagList::Hash());
++  // The flags, and the sources this was built from.
++  CHECK_EQ(i::FlagList::Hash(), static_cast<uint32_t>(Recorder::Build()));
++  CHECK_NE(0, Recorder::Build() >> 32);
++  const std::string build = std::to_string(Recorder::Build());
+   CHECK_EQ(0, items[0].find("r1:1:"));
+   CHECK_NE(
+       std::string::npos,
+-      items[0].find(":" + flags + ":" + std::to_string(Recorder::Coverage())));
++      items[0].find(":" + build + ":" + std::to_string(Recorder::Coverage())));
+   CHECK_EQ(std::string("101"), items[1]);
+   CHECK_EQ(std::string("e2:9:33"), items[2]);
+   CHECK_EQ(std::string("10"), items[3]);
+diff --git a/tools/reb-sources-digest.py b/tools/reb-sources-digest.py
+new file mode 100755
+index 00000000..6be1452d
+--- /dev/null
++++ b/tools/reb-sources-digest.py
+@@ -0,0 +1,70 @@
++#!/usr/bin/env python3
++# Copyright 2026 The Reverse Engineering Browser Authors
++# This Source Code Form is subject to the terms of the Mozilla Public
++# License, v. 2.0. If a copy of the MPL was not distributed with this file,
++# You can obtain one at https://mozilla.org/MPL/2.0/.
++"""Writes the digest of the sources that record a page and replay a recording.
++
++usage: reb-sources-digest.py HEADER DEPFILE
++
++A browser writes the digest in the first record of every stream, and reb-replay
++has the one of its own build. So a program that was left from an earlier build
++says so, instead of taking what is new in a recording for an error.
++
++The files are found by what they say: whatever takes part names the recorder.
++The build reads all others too, to know when one begins to.
++"""
++
++import hashlib
++import os
++import re
++import sys
++
++NAMES = re.compile(rb"\b(?:k?Reb[A-Z]|reb[_-]|REB_)")
++SOURCES = (".cc", ".h", ".inc", ".tq")
++
++
++def main():
++    header, depfile = sys.argv[1:]
++    v8 = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
++    read = []
++    digest = hashlib.sha256()
++    for top in ("include", "src"):
++        for folder, folders, names in os.walk(os.path.join(v8, top)):
++            folders.sort()
++            for name in sorted(names):
++                if not name.endswith(SOURCES):
++                    continue
++                path = os.path.join(folder, name)
++                read.append(os.path.relpath(path))
++                with open(path, "rb") as file:
++                    text = file.read()
++                if NAMES.search(text):
++                    called = os.path.relpath(path, v8).replace(os.sep, "/")
++                    digest.update(f"{called} {len(text)}\n".encode())
++                    digest.update(text)
++    text = (
++        f"// Written by {os.path.basename(__file__)}.\n"
++        "#ifndef V8_REB_GENERATED_REB_SOURCES_DIGEST_H_\n"
++        "#define V8_REB_GENERATED_REB_SOURCES_DIGEST_H_\n\n"
++        "#include <cstdint>\n\n"
++        "namespace v8::internal {\n"
++        "inline constexpr uint32_t kRebSourcesDigest = "
++        f"0x{max(int(digest.hexdigest()[:8], 16), 1):08x};\n"
++        "}  // namespace v8::internal\n\n"
++        "#endif  // V8_REB_GENERATED_REB_SOURCES_DIGEST_H_\n")
++    # Left alone when it says the same, so that nothing is built again for it.
++    try:
++        with open(header, encoding="utf-8") as file:
++            same = file.read() == text
++    except OSError:
++        same = False
++    if not same:
++        with open(header, "w", encoding="utf-8") as file:
++            file.write(text)
++    with open(depfile, "w", encoding="utf-8") as file:
++        escaped = (path.replace(" ", "\\ ") for path in read)
++        file.write(f"{header}: " + " ".join(escaped) + "\n")
++
++
++main()

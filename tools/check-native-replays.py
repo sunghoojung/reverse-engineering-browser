@@ -212,6 +212,10 @@ def write_recording(folder, words):
     write_manifest(folder)
 
 
+# What a replay that left or was refused says of a program the browser was not built with.
+OTHER_BUILD = "this program was not built from the sources of the browser that made the recording"
+
+
 class Replays:
     def __init__(self, program, scratch, failures=None):
         self.program, self.scratch, self.failures, self.count = program, scratch, failures, 0
@@ -277,6 +281,9 @@ def check_recording(replays, folder):
         pass
     elif answer["verdict"] != "refused" or not refused or refused not in answer["why"]:
         wrong = f"{answer['verdict']} at word {answer.get('word')}: {answer['why']} ({answer.get('place')})"
+    # The tests and the program are of one build.
+    if not wrong and not (answer["sources"]["recorded"] == answer["sources"]["program"] == f"{recorded[3] >> 32:08x}"):
+        wrong = f"names other sources than those both were built from: {answer['sources']}"
     if wrong and replays.failures:
         shutil.copytree(folder, replays.failures / name / "recorded", dirs_exist_ok=True)
         if answer["out"].is_dir():
@@ -368,6 +375,14 @@ def drop_script(words):
     return at
 
 
+def other_sources(change):
+    """|change| in a recording of a browser that was built from other sources."""
+    def alter(words):
+        words[3] ^= 1 << 32
+        return change(words)
+    return alter
+
+
 def other_version(words):
     words[2] += 1
     return 2
@@ -439,6 +454,18 @@ def check_broken(replays, folders, scratch):
                                  lambda answer, _: "no text for script" in answer["why"]))
     checked.append(check_altered(replays, stack, "another V8", other_version, "refused",
                                  lambda answer, _: "was made by V8" in answer["why"]))
+    # A program that was left from an earlier build says so, unless it played it all.
+    def names_the_build(answer, _):
+        sources = answer["sources"]
+        return OTHER_BUILD in answer["why"] and sources["recorded"] != sources["program"]
+
+    assert not any(OTHER_BUILD in one for one in checked), checked
+    checked.append(check_altered(replays, stack, "another input, of another build",
+                                 other_sources(add_to_last_return(1)), "left", names_the_build))
+    checked.append(check_altered(replays, stack, "no text for a script, of another build",
+                                 other_sources(drop_script), "refused", names_the_build))
+    checked.append(check_altered(replays, stack, "the same, of another build", other_sources(lambda words: 0), "matched",
+                                 lambda answer, _: answer["why"] == ""))
     page = folders / "host-inputs-Replay-globals"
     for change, verdict, expect in (
             (not_enumerable, "left", after), (other_order, "left", after),

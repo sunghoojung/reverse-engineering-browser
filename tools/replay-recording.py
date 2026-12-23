@@ -43,6 +43,7 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import time
@@ -79,6 +80,8 @@ MOST_REASONS = 8
 MOST_REASON = 300
 # What run.json repeats of the program's report.
 MOST_WHY = 2000
+OLDER = ("this program is older than the browser that made the recording, and the reb-replay built with that "
+         "browser may play it")
 # A line of values.jsonl repeats what did not change since the one before, so a long
 # replay of a large state can take more than all else here.
 MOST_VALUES = 1024 * MIB
@@ -351,6 +354,17 @@ def recorded_bytes(recording, stream):
     return sum(path.stat().st_size for path in (recording / "streams" / str(stream)).glob("*.rebr"))
 
 
+def recorded_sources(recording, stream):
+    """The digest of the sources of the browser that made the recording: the high half
+    of the third word of the stream_begin record. 0 when it wrote none."""
+    try:
+        with open(recording / "streams" / str(stream) / "0.rebr", "rb") as file:
+            begin = struct.unpack("<4Q", file.read(64 + 4 * 8)[64:])
+    except (OSError, struct.error):
+        return 0
+    return begin[3] >> 32 if begin[0] >> 48 == 0x8104 else 0
+
+
 def streams_of(recording):
     """The number of each stream there is, with the kind of its thread where the
     recorder's manifest has it. The folders count: a recorder that was killed left
@@ -548,6 +562,10 @@ class Run:
                 report = {}
             made = None if self.values is None else self.values.write(held_folder, report, self.options.seconds)
             manifest = self.recording / "manifest.json"
+            # A program that knows the digest has compared the two, and says so itself.
+            if verdict in ("left", "refused") and "sources" not in report and recorded_sources(self.recording, stream):
+                report["why"] = f"{report.get('why')}; {OLDER}"
+                said += f"\n  {OLDER}"
             word, why, place = (report.get(name) for name in ("word", "why", "place"))
             write_new("run.json", (json.dumps({
                 "schema": "reb-recording-replay-run-v1",

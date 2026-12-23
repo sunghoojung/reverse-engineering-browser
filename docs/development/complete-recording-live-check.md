@@ -390,8 +390,12 @@ Write down, from the `replay.json` in the folder of the page's main thread:
    that records everything. So a difference alone says nothing. When a replay `left`
    and one of the browser's V8 flags would explain the place, pass that flag with
    `--v8-flags` and play it again.
-3. `global.problems` and `callbacks_with_more_than_one_function`.
-4. The same page with its script reduced to one line. If that is refused too, the
+3. `sources`: the two are the same when the program was built with the browser. If they
+   are not, build the program again before you look into a replay that `left` or was
+   `refused`, also when the last build said it was done: a target that failed leaves the
+   program of the build before.
+4. `global.problems` and `callbacks_with_more_than_one_function`.
+5. The same page with its script reduced to one line. If that is refused too, the
    cause is the global or the start of the page and not the program.
 
 ### The Wasm VM page

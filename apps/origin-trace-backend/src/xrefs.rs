@@ -190,14 +190,17 @@ pub struct Cursors(Mutex<Option<Arc<Entry>>>);
 
 impl Cursors {
     /// The entry that can serve this page. A store that grew, or a basis that
-    /// changed, has other totals and can hold what the selection lacked, and a
-    /// pass that was cut short or could not read a file may get further now. A
-    /// page that names its `snapshot` keeps to the list it was given with,
+    /// changed, has other totals and can hold what the selection lacked. A
+    /// first page is also looked up again after a pass that was cut short or
+    /// could not read a file, which may get further now; a later one goes on
+    /// from there, or no pass would reach the end of a store that takes longer.
+    /// A page that names its `snapshot` keeps to the list it was given with,
     /// unless nothing was found then and so there is no list to keep to.
     fn current(&self, query: &XrefQuery, snapshot: u64, basis: &Basis) -> Option<Arc<Entry>> {
         let entry = self.0.lock().ok()?.clone()?;
         let same_list = query.snapshot.is_some() && entry.plan.resolved();
-        let same_answer = entry.basis == *basis && entry.counted_all && entry.plan.read_all();
+        let whole = entry.counted_all && entry.plan.read_all();
+        let same_answer = entry.basis == *basis && (whole || query.offset > 0);
         (entry.key == query.cache_key() && entry.snapshot == snapshot && (same_list || same_answer))
             .then_some(entry)
     }

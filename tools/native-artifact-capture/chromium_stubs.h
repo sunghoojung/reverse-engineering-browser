@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -40,6 +41,10 @@ using scoped_refptr = std::shared_ptr<T>;
 
 namespace base {
 using OnceClosure = OnceCallback<void()>;
+template <class T, class... Args>
+scoped_refptr<T> MakeRefCounted(Args&&... args) {
+  return std::make_shared<T>(std::forward<Args>(args)...);
+}
 // Chromium 157 counts URLLoaderCompletionStatus lengths as unsigned
 // base::ByteSize; the sink converts them with base::saturated_cast.
 class ByteSize {
@@ -252,6 +257,12 @@ class GURL {
   explicit GURL(std::string value) : value_(std::move(value)) {
     const std::string_view spec(value_);
     const auto scheme_end = spec.find("://");
+    // A URL with no server: a scheme and a path, such as data:.
+    if (const auto colon = spec.find(':'); colon < scheme_end) {
+      scheme_ = spec.substr(0, colon);
+      path_ = spec.substr(colon + 1);
+      return;
+    }
     if (scheme_end == std::string_view::npos) {
       return;
     }
@@ -270,6 +281,7 @@ class GURL {
   const std::string& spec() const { return value_; }
   bool is_valid() const { return !scheme_.empty(); }
   bool SchemeIs(std::string_view scheme) const { return scheme_ == scheme; }
+  bool SchemeIsHTTPOrHTTPS() const { return scheme_ == "http" || scheme_ == "https"; }
   std::string_view scheme() const { return scheme_; }
   std::string_view host() const { return host_; }
   std::string_view path() const { return path_; }
@@ -284,6 +296,21 @@ class GURL {
 namespace net {
 class HttpResponseHeaders {
  public:
+  HttpResponseHeaders() = default;
+  // net::HttpResponseHeaders::raw_headers(): the status line, then a line for
+  // each header, each ending in a zero byte, and one more at the end.
+  explicit HttpResponseHeaders(const std::string& raw) {
+    std::from_chars(raw.data() + 9, raw.data() + 12, code);
+    for (std::size_t at = raw.find('\0') + 1; at < raw.size() && raw[at] != '\0';) {
+      const std::string line(raw.c_str() + at);
+      const std::size_t colon = line.find(": ");
+      lines.emplace_back(line.substr(0, colon), line.substr(colon + 2));
+      if (lines.back().first == "Content-Encoding") {
+        content_encoding = lines.back().second;
+      }
+      at += line.size() + 1;
+    }
+  }
   int code = 200;
   std::optional<std::string> content_encoding;
   std::vector<std::pair<std::string, std::string>> lines;
@@ -306,6 +333,7 @@ struct RedirectInfo {
   GURL new_url;
 };
 }  // namespace net
+#include "cors_preflight_stub.h"
 namespace network {
 struct ResourceRequest {
   int resource_type = 3;
@@ -317,11 +345,17 @@ struct ResourceRequest {
   net::HttpRequestHeaders cors_exempt_headers;
   std::shared_ptr<ResourceRequestBody> request_body;
   std::optional<std::string> devtools_request_id;
+  mojom::RequestMode mode = mojom::RequestMode::kNoCors;
+  std::optional<url::Origin> request_initiator;
+  bool is_revalidating = false;
 };
 struct URLLoaderCompletionStatus {
+  URLLoaderCompletionStatus() = default;
+  explicit URLLoaderCompletionStatus(int error) : error_code(error) {}
   int error_code = 0;
   base::ByteSize encoded_data_length;
   base::ByteSize decoded_body_length;
+  bool should_report_orb_blocking = false;
 };
 namespace mojom {
 class URLResponseHead {
@@ -343,6 +377,25 @@ namespace mojo {
 struct ScopedDataPipeConsumerHandle {
   int id = 0;
   bool is_valid() const { return id != 0; }
+};
+// Reads a pipe to its end; a test ends it.
+class DataPipeDrainer {
+ public:
+  class Client {
+   public:
+    virtual ~Client() = default;
+    virtual void OnDataAvailable(base::span<const std::uint8_t> data) = 0;
+    virtual void OnDataComplete() = 0;
+  };
+  DataPipeDrainer(Client* client, ScopedDataPipeConsumerHandle source) {
+    reading.insert_or_assign(source.id, client);
+  }
+  static void Complete(int id) {
+    Client* const client = reading.at(id);
+    reading.erase(id);
+    client->OnDataComplete();
+  }
+  static inline std::map<int, Client*> reading;
 };
 }  // namespace mojo
 namespace mojo_base {
@@ -697,6 +750,10 @@ class NativeProbeSession {
   void EmitExclusion(std::uint32_t process, std::uint8_t exclusion_class, std::uint64_t count) {
     exclusions.push_back({process, exclusion_class, count});
   }
+  // Browser-wide counts name no renderer process.
+  void NoteBrowserRequestExcluded(std::uint8_t exclusion_class) {
+    exclusions.push_back({0, exclusion_class, 1});
+  }
   const NativeWasmSampleBudgetPolicy& wasm_sample_budget() const { return wasm_budget; }
   void Emit(const NativeProbeEvent& event) const {
     if (emitted)
@@ -901,6 +958,15 @@ class NativeProbeClient {
   virtual void NativeSourceArtifactSettled(std::uint64_t, bool) = 0;
   virtual void GrantRecordingRings(std::uint64_t, std::vector<base::File>) = 0;
 };
+struct NativeServiceWorkerAnswer {
+  std::string url;
+  std::int32_t resource_type = 0;
+  std::string mime_type;
+  std::vector<std::uint8_t> raw_headers;
+  bool has_body = false;
+  mojo::ScopedDataPipeConsumerHandle body;
+};
+using NativeServiceWorkerAnswerPtr = std::unique_ptr<NativeServiceWorkerAnswer>;
 class NativeProbeHost {
  public:
   virtual ~NativeProbeHost() = default;
@@ -923,6 +989,10 @@ class NativeProbeHost {
   virtual void CaptureRendererTarget(const std::vector<std::uint8_t>&,
                                      const std::string&,
                                      const std::string&) = 0;
+  virtual void CaptureServiceWorkerAnswer(std::uint64_t,
+                                          std::uint32_t,
+                                          std::uint64_t,
+                                          NativeServiceWorkerAnswerPtr) = 0;
   virtual void CaptureGeneratedArtifact(std::uint16_t,
                                         std::uint16_t,
                                         std::uint64_t,

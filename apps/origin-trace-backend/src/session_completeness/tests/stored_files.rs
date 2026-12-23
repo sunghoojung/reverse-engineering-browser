@@ -368,6 +368,67 @@ fn headers_and_cookie_lists_on_no_request_are_a_loss() {
     );
 }
 
+/// A page's inline images are ordinary: their long URLs leave the session
+/// complete, with the exclusion named. Other content that was not kept is lost.
+#[test]
+fn long_data_urls_are_an_exclusion_beside_a_loss() {
+    let mut case = Case::complete();
+    case.data_urls.others = 4;
+    case.data_urls.canvas_images = 1;
+    let verdict = case.verdict();
+    assert_eq!(verdict["verdict"], "complete_with_named_exclusions");
+    assert_eq!(codes(&verdict, "exclusion"), ["long_data_urls"]);
+    assert_eq!(cause(&verdict, "long_data_urls")["count"], "5");
+    assert!(message(&verdict, "long_data_urls").starts_with("5 long URLs with no server"));
+    // What a script asked for may be nowhere: no loss is certain, and no
+    // session is complete without a word of it.
+    case.data_urls.asked_by_script = 2;
+    let verdict = case.verdict();
+    assert_eq!(verdict["verdict"], "unproven");
+    assert_eq!(codes(&verdict, "unproven"), ["script_data_urls"]);
+    assert_eq!(cause(&verdict, "script_data_urls")["count"], "2");
+    case.content = vec![("request_target".into(), "not_retained_url".into(), 1)];
+    let verdict = case.verdict();
+    assert_eq!(verdict["verdict"], "incomplete");
+    assert_eq!(codes(&verdict, "loss"), ["request_content_not_retained"]);
+}
+
+/// Content a content session keeps is lost with the answer; elsewhere only a
+/// script's text would be, and nothing says there was one.
+#[test]
+fn a_service_workers_answer_without_a_record_is_told() {
+    let mut case = Case::complete();
+    case.worker_answers = WorkerAnswers {
+        unrecorded: 3,
+        races: 0,
+        content: true,
+    };
+    let verdict = case.verdict();
+    assert_eq!(verdict["verdict"], "incomplete");
+    assert_eq!(codes(&verdict, "loss"), ["worker_answers_not_recorded"]);
+    let found = cause(&verdict, "worker_answers_not_recorded");
+    assert_eq!(found["count"], "3");
+    case.worker_answers.content = false;
+    case.worker_answers.unrecorded = 1;
+    let verdict = case.verdict();
+    assert_eq!(verdict["verdict"], "unproven");
+    assert_eq!(codes(&verdict, "unproven"), ["worker_answers_not_recorded"]);
+    assert!(
+        message(&verdict, "worker_answers_not_recorded")
+            .starts_with("1 request was answered by a service worker, and that answer is not")
+    );
+    // The network answered these too, so nothing says that anything is lost.
+    case.worker_answers = WorkerAnswers {
+        unrecorded: 0,
+        races: 2,
+        content: true,
+    };
+    let verdict = case.verdict();
+    assert_eq!(verdict["verdict"], "unproven");
+    assert_eq!(codes(&verdict, "unproven"), ["worker_race_undecided"]);
+    assert_eq!(cause(&verdict, "worker_race_undecided")["count"], "2");
+}
+
 #[test]
 fn a_named_gap_says_what_its_count_counts() {
     let case = |reason: &str, count: u64| {

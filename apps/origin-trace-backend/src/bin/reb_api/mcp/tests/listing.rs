@@ -274,8 +274,8 @@ fn descriptions_name_only_real_tools() {
     }
     let spec = specification().unwrap();
     let ops = operations(&spec).unwrap();
-    // Actions and Console commands that read like tools.
-    let others = ["list_inputs", "get_properties"];
+    // Actions, Console commands and fields that read like tools.
+    let others = ["list_inputs", "get_properties", "list_coverage"];
     let mut found = Vec::new();
     texts(&spec, &mut found);
     let mut named = 0;

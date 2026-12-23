@@ -32,7 +32,7 @@ const trafficCookieStateNotes = {
   not_captured_artifact_unavailable: 'Not retained: the artifact channel was unavailable.',
   not_captured_transfer_refused: 'Not retained: the bounded artifact queue refused it.',
   not_captured_session_budget: 'Not retained: it arrived after 64 MiB of header blocks and cookie lists were retained, a limit of the browser that recorded this session.',
-  not_captured_url: 'Not retained: not an HTTP(S) URL, or its hop was not tracked. Older captures also used this for URLs longer than 8 KiB.'
+  not_captured_url: 'Not retained: its hop was not tracked. Older captures also used this for a URL that is not HTTP(S) or is longer than 8 KiB.'
 };
 
 function trafficCookieReasons(bits, names) {
@@ -166,6 +166,7 @@ function trafficCookieProvenanceRead(sessionId, name, rerender, storeRevision = 
       entry = {status: 'ready', frames, setBy: answer.set_by ?? [], sentWith: answer.sent_with ?? [], script: answer.script ?? [],
         unread: answer.lists_unread ?? 0, malformed: Array.isArray(malformed) ? malformed.length : Number(malformed) || 0,
         stacksUnresolved: answer.stacks_unresolved ?? 0, readCoverage: answer.read_coverage ?? null,
+        listCoverage: answer.list_coverage ?? null,
         complete: answer.coverage?.complete === true && !answer.lists_unread,
         // Script calls are located across the session, as are the lists of indexed requests.
         scriptComplete: answer.script_coverage?.complete === true, storeRevision, readAt: Date.now()};
@@ -459,6 +460,17 @@ function trafficCookieProvenance(name, {requests = [], events = [], openRequest,
       .filter(Boolean).join('; ')}), so a read of ${name} may have no record.` : '',
   coverage.records_dropped ? `${plural(coverage.records_dropped, 'record')} ${coverage.records_dropped === 1 ? 'was' : 'were'} lost to a full queue, so a call that named it may be missing.` : '']
     .filter(Boolean).join(' ');
+  // Requests whose lists the capture lost may have set or sent it too.
+  const kept = answered ? read.listCoverage : null;
+  const lostLists = kept ? [[kept.requests_without_lists, count => `${plural(count, 'request')} with no list`],
+    [kept.requests_in_progress, count => `${plural(count, 'request')} still open`],
+    [kept.lists_not_captured, count => `${plural(count, 'list')} not kept`],
+    [kept.lists_without_request, count => `${plural(count, 'list')} too late to belong to a request`],
+    [kept.lists_malformed, count => `${plural(count, 'list')} with a damaged record`],
+    [kept.lists_unreadable, count => `${plural(count, 'list')} that could not be read`]]
+    .filter(([count]) => count > 0).map(([count, text]) => text(count)) : [];
+  const listNote = lostLists.length
+    ? `Not every cookie list of this session was recorded (${lostLists.join(', ')}), so ${name} may also have been set or sent elsewhere.` : '';
   group('Script access', scripts.map(record => {
     const resolved = record.frame ? frames?.get(`${record.processId}:${record.sequenceNumber}`) : null;
     const item = entry(`${record.api}${record.count > 1 ? ` × ${record.count}` : ''} ${trafficCookieCallPlace(record.thread, record.frameId)}` +
@@ -492,9 +504,11 @@ function trafficCookieProvenance(name, {requests = [], events = [], openRequest,
     answered && read.stacksUnresolved ? `${read.stacksUnresolved} script call${read.stacksUnresolved === 1 ? ' was' : 's were'} not resolved to source: the artifact manifest could not be read in time.` : '',
     unnamedNote]
     .filter(Boolean);
+  // Above the groups, whose lists can be hundreds of entries long.
+  if (listNote) heading.after(trafficNode('p', 'traffic-headers-note', listNote));
   if (notes.length) section.append(trafficNode('p', 'traffic-headers-note', notes.join(' ')));
   return {section, key: JSON.stringify([name, setBy.length, sentWith.length, scripts.length, loading, unread, frames?.size ?? null, read.status,
-    read.setBy?.length, read.sentWith?.length, read.script?.length, read.complete, read.scriptComplete, read.unread, unnamedNote])};
+    read.setBy?.length, read.sentWith?.length, read.script?.length, read.complete, read.scriptComplete, read.unread, unnamedNote, listNote])};
 }
 
 // Where a script cookie call ran: a worker's record names the worker by its

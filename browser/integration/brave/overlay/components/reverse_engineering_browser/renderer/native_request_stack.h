@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -167,9 +168,16 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeRequestStackWalk final {
   // not nest; Finished clears only its own ID.
   static void PromiseReactionStarted(std::uint32_t task_id) noexcept;
   static void PromiseReactionFinished(std::uint32_t task_id) noexcept;
+  // A request, or the timer that starts one, that has to wait for a later
+  // task: who asks for it now, for NativeLaterRequestScope around its start.
+  // Script running now, or the task that runs. One atomic load without a
+  // provider.
+  [[nodiscard]] static std::uint64_t RequestPutOff() noexcept {
+    return Enabled() ? RecordRequestPutOff() : 0;
+  }
   // What EnterAsyncTask returns without a provider. No segment handle can
   // equal it: a serial is a per-thread count, and a synthetic handle sets
-  // only bits 63 to 61 and a kind byte.
+  // only bits 63 to 60 and a kind byte.
   static constexpr std::uint64_t kAsyncTaskNotEntered = ~std::uint64_t{0};
   // The segment of the async task running on this thread, set around its run.
   // Without a provider Enter is one atomic load and returns
@@ -230,7 +238,9 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeRequestStackWalk final {
   void DescribeScript(const NativeStackScriptSource& script) noexcept;
 
  private:
+  friend class NativeLaterRequestScope;
   friend class NativeNavigationKindScope;
+  friend class NativeRequestStarterScope;
 
   // Set once by SetProvider, never cleared. A static member rather than a
   // function-local static, so the inline gates above load it with no guard.
@@ -241,6 +251,9 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeRequestStackWalk final {
   // inline gates, made only with a provider.
   [[nodiscard]] static std::uint64_t ExchangeAsyncTask(std::uint64_t segment) noexcept;
   [[nodiscard]] static std::uint64_t ThreadAsyncTask() noexcept;
+  [[nodiscard]] static std::uint64_t RecordRequestPutOff() noexcept;
+  [[nodiscard]] static NativeRequestStarter ExchangeStarter(NativeRequestStarter starter) noexcept;
+  [[nodiscard]] static bool ExchangePutOff(bool put_off) noexcept;
   [[nodiscard]] static NativeNavigationKind ExchangeNavigationKind(
       NativeNavigationKind kind) noexcept;
   [[nodiscard]] static NativeNavigationKind CurrentNavigationKind() noexcept;
@@ -263,6 +276,12 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeRequestStackWalk final {
                       std::uint64_t frame_id,
                       std::uint64_t generation) noexcept;
   void Emit(const NativeRequestStackPayload& payload) noexcept;
+  // Finishes the stack artifact of `size` bytes in the thread's buffer, whose
+  // header `payload` describes, and sends it, when it is new, after the record.
+  void EmitStack(NativeRequestStackPayload& payload, std::size_t size) noexcept;
+  // The record of a request that started with no script running: the script
+  // that asked for it earlier, or what else asked.
+  void StartedWithNoScript() noexcept;
   void EmitMalformed() noexcept;
   void AsyncTaskFramesReady(std::uint32_t recorded, bool bounded) noexcept;
   [[nodiscard]] std::size_t AppendTaskChain(std::uint8_t* out,
@@ -325,6 +344,69 @@ class NativeNavigationKindScope final {
 
  private:
   NativeNavigationKind previous_ = NativeNavigationKind::kOtherScript;
+  const bool active_;
+};
+
+// Around code that starts requests for another reason than script: the parser,
+// or the loader for a request that names a style rule or a module's import.
+// kNotKnown leaves the reason that is set. Without a provider it is one atomic
+// load.
+class NativeRequestStarterScope final {
+ public:
+  explicit NativeRequestStarterScope(const NativeRequestStarter starter) noexcept
+      : active_(starter != NativeRequestStarter::kNotKnown && NativeRequestStackWalk::Enabled()) {
+    if (active_) [[unlikely]] {
+      previous_ = NativeRequestStackWalk::ExchangeStarter(starter);
+    }
+  }
+  ~NativeRequestStarterScope() {
+    if (active_) [[unlikely]] {
+      static_cast<void>(NativeRequestStackWalk::ExchangeStarter(previous_));
+    }
+  }
+  NativeRequestStarterScope(const NativeRequestStarterScope&) = delete;
+  NativeRequestStarterScope& operator=(const NativeRequestStarterScope&) = delete;
+
+ private:
+  NativeRequestStarter previous_ = NativeRequestStarter::kNotKnown;
+  const bool active_;
+};
+
+// Who asked for a load from what Blink's initiator information says of it.
+[[nodiscard]] constexpr NativeRequestStarter NativeStarterOfInitiator(const bool imported_module,
+                                                                      const bool style) noexcept {
+  return imported_module ? NativeRequestStarter::kModuleImport
+         : style         ? NativeRequestStarter::kStyle
+                         : NativeRequestStarter::kNotKnown;
+}
+
+// Around the start of a request that was put off, with what RequestPutOff
+// returned then: the first request that starts inside it was asked for there.
+// Nothing for a request that never waited.
+class NativeLaterRequestScope final {
+ public:
+  explicit NativeLaterRequestScope(const std::optional<std::uint64_t> asked) noexcept
+      : active_(asked.has_value() && NativeRequestStackWalk::Enabled()) {
+    if (active_) [[unlikely]] {
+      previous_ = NativeRequestStackWalk::ExchangeAsyncTask(*asked);
+      starter_ = NativeRequestStackWalk::ExchangeStarter(NativeRequestStarter::kNotKnown);
+      put_off_ = NativeRequestStackWalk::ExchangePutOff(true);
+    }
+  }
+  ~NativeLaterRequestScope() {
+    if (active_) [[unlikely]] {
+      static_cast<void>(NativeRequestStackWalk::ExchangePutOff(put_off_));
+      static_cast<void>(NativeRequestStackWalk::ExchangeStarter(starter_));
+      static_cast<void>(NativeRequestStackWalk::ExchangeAsyncTask(previous_));
+    }
+  }
+  NativeLaterRequestScope(const NativeLaterRequestScope&) = delete;
+  NativeLaterRequestScope& operator=(const NativeLaterRequestScope&) = delete;
+
+ private:
+  std::uint64_t previous_ = 0;
+  NativeRequestStarter starter_ = NativeRequestStarter::kNotKnown;
+  bool put_off_ = false;
   const bool active_;
 };
 

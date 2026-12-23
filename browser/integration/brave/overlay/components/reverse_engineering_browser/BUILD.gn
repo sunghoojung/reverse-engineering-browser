@@ -50,6 +50,21 @@ source_set("worker_metadata") {
   ]
 }
 
+# Forwards a data pipe and shows each chunk to an observer: the browser for
+# responses from the network, the page's renderer for a stream its service
+# worker answers with.
+source_set("body_tee") {
+  sources = [
+    "common/native_artifact_body_tee.cc",
+    "common/native_artifact_body_tee.h",
+  ]
+
+  public_deps = [
+    "//base",
+    "//mojo/public/cpp/system",
+  ]
+}
+
 # Preparation-only, deliberately not linked into the browser target until the
 # native creation, network and lifecycle gates in native-proxy-containers-v1.md
 # have browser-level coverage. This target does not enable routing or a UI.
@@ -139,6 +154,8 @@ component("renderer_sink") {
     "renderer/native_request_stack.h",
     "renderer/native_script_cookie_sink.cc",
     "renderer/native_script_cookie_sink.h",
+    "renderer/native_service_worker_answer.cc",
+    "renderer/native_service_worker_answer.h",
     "renderer/native_service_worker_starts.h",
     "renderer/native_stored_sources.h",
     "renderer/native_worker_observation_sink.cc",
@@ -152,8 +169,10 @@ component("renderer_sink") {
   public_deps = [
     ":queue",
     ":worker_metadata",
+    "//mojo/public/cpp/system",
   ]
   deps = [
+    ":body_tee",
     "//base",
     "//crypto",
     "//v8",
@@ -251,14 +270,13 @@ static_library("renderer") {
 
 source_set("browser") {
   sources = [
-    "browser/native_artifact_body_tee.cc",
-    "browser/native_artifact_body_tee.h",
     "browser/native_artifact_capture_sink.cc",
     "browser/native_artifact_capture_sink.h",
     "browser/native_artifact_socket_client.cc",
     "browser/native_artifact_socket_client.h",
     "browser/native_artifact_stream.cc",
     "browser/native_artifact_stream.h",
+    "browser/native_artifact_url.h",
     "browser/native_capture_scope.h",
     "browser/native_console_document_start.cc",
     "browser/native_console_document_start.h",
@@ -270,6 +288,9 @@ source_set("browser") {
     "browser/native_factory_scope.h",
     "browser/native_local_ipc_client.cc",
     "browser/native_local_ipc_client.h",
+    "browser/native_network_capture_answers.cc",
+    "browser/native_network_capture_blocked.cc",
+    "browser/native_network_capture_preflights.cc",
     "browser/native_network_capture_sink.cc",
     "browser/native_network_capture_sink.h",
     "browser/native_probe_host.cc",
@@ -335,6 +356,7 @@ source_set("browser") {
   ]
 
   deps = [
+    ":body_tee",
     ":console_protocol",
     ":debugger_pause_protocol",
     ":factory_owner_hook",

@@ -67,7 +67,7 @@ HEADERS = (
     "services/network/public/cpp/resource_request.h",
     "services/network/public/mojom/url_response_head.mojom.h",
     "brave/components/reverse_engineering_browser/browser/native_artifact_socket_client.h",
-    "brave/components/reverse_engineering_browser/browser/native_artifact_body_tee.h",
+    "brave/components/reverse_engineering_browser/common/native_artifact_body_tee.h",
     "brave/components/reverse_engineering_browser/browser/native_response_body_capture.h",
     "brave/components/reverse_engineering_browser/browser/native_websocket_capture.h",
     "brave/components/reverse_engineering_browser/browser/native_network_capture_sink.h",

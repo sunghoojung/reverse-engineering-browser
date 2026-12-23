@@ -77,7 +77,9 @@ renderer ends its row with a `request_failed` whose payload names the reason:
 `subresource_filter` (`ERR_BLOCKED_BY_CLIENT`, -20) or `too_many_sockets`
 (`ERR_INSUFFICIENT_RESOURCES`, -12: Chromium's limit for a page, or Brave's for
 a site). Such a row has a start, a stack and this end, and none of the records
-above that the browser writes.
+above that the browser writes. Its `blocked_reason` says why, as that of any
+request the page refused does
+([requests blocked before the network](native-network-v3.md#requests-blocked-before-the-network)).
 
 The row keeps the URL the page asked for. When HTTP Strict Transport Security
 turns `ws` into `wss` on the way, the headers sent and the port are those of the

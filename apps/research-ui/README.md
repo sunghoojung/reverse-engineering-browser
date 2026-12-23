@@ -2101,8 +2101,10 @@ or a script navigation, innermost first with `await` separators, an
 omitted-frames marker, and each async task it came from (`setTimeout`,
 `MessagePort.postMessage`, `Promise.then`, `Microtask` and so on) with the
 stack that scheduled it, naming the thread or process a message came from; a
-frame opens Sources at its position, a request started with no script on the
-stack reads "Parser" ("Worker loader" in a worker), a chain that reaches a task
+frame opens Sources at its position, a load that script asked for and the
+browser started later shows the calls that asked, a request that no script
+asked for reads "Parser", "CSS", "Module import" or "Not known" ("Worker
+loader" in a worker), a chain that reaches a task
 scheduled with no script, or a message whose task origin was rejected, says
 so, a microtask without its registration says whether promise stacks were off
 or on with nothing remembered, a budget note names the thread's own budget,
@@ -2144,8 +2146,9 @@ that request's retained bytes, labelled as the reused request's, with
 16 MiB by an older browser, a snapshot and when it was recorded, stopped, or
 not retained); a
 named row on another host or started after the reuse is not its source, and
-one not recorded says so. A service worker's answer lists the worker's own
-requests for the same URL made while it was open, from the request index, each
+one not recorded says so. A service worker's answer shows its own body, as any
+response does. In a session of a browser that did not record those answers, it
+lists the worker's own requests for the same URL made while it was open, from the request index, each
 with **Open the worker's request** and its body case; the records do not say
 whether the worker answered with those bytes, so they are never shown as the
 page's, and no match says what was searched. A refused end shows the newest
@@ -2454,11 +2457,15 @@ order, newest first, which the footer's **Capture order** also restores.
   a row: the newest window, a row selected whole from it, a row read from the
   store and each later poll. The rule comes from the backend's decode beside
   the record in a row's store read, and from the index row otherwise: the
-  polling window carries no decode.
+  polling window carries no decode. A request whose headers or cookies the
+  capture did not keep carries **Headers lost** or **Cookies lost**, whose
+  tooltip and General name the parts and why (the index row's `headers_lost`).
 - **Status** colors 3xx, 4xx and 5xx apart. Failed says why in its tooltip and
   on General and Headers, in words with the net error's name and code: `Failed:
   the connection was reset · net::ERR_CONNECTION_RESET (-101)`. The names are
-  those of the Chromium version `browser/config` pins. Pending has no
+  those of the Chromium version `browser/config` pins. Blocked means the
+  request never reached the network: Shields refused it, or the page's own
+  policy or mode did, which the tooltip names (`blocked_reason`). Pending has no
   response yet, and No loader means only the renderer recorded
   the request. End lost means the request's service worker ended it but the
   renderer had reused the slot holding its start, so its outcome is unknown
@@ -2481,8 +2488,8 @@ order, newest first, which the footer's **Capture order** also restores.
   resource type says only "other". Its tooltip has the MIME type.
 - **Initiator** names a script start's innermost frame as `file:line` when the
   request index resolves it through retained source (tooltip: URL, column and
-  function), else Script, Parser, Worker script, Worker loader or Worker, not
-  walked from the initiator stack, Renderer without one, Service worker or
+  function), else Script, Parser, CSS, Module import, Not known, Worker script,
+  Worker loader or Worker, not walked from the initiator stack, Renderer without one, Service worker or
   Browser.
 - **Size** is the terminal record's `encoded_data_length` (transferred) and
   `decoded_body_length` (resource), or (disk cache) and (service worker) from

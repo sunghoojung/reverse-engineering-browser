@@ -2,7 +2,10 @@
 //! renderer and browser identities, memory cache reuse and response body
 //! records.
 use super::{BodyRecord, Target, js_space, number, payload_text, query::token_char, text};
-use crate::chromium_names::{self, NAMES};
+use crate::{
+    chromium_names::{self, NAMES},
+    websocket::records::PAGE_REFUSALS,
+};
 use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
@@ -199,8 +202,42 @@ pub(super) fn shields_outcome(
         _ => None,
     }
 }
+/// Why Blink refused a request before any loader existed for it ("Requests
+/// blocked before the network" in protocol/native-network-v3.md). A reason
+/// this version does not know is `other`.
+pub(super) fn blocked_reason(kind: &str, version: u64, payload: &str) -> Option<&'static str> {
+    const REASONS: [&str; 13] = [
+        "csp",
+        "mixed_content",
+        "same_origin_mode",
+        "no_cors_redirect_mode",
+        "unsupported_scheme",
+        "integrity_policy",
+        "subresource_filter",
+        "inspector",
+        "url_credentials",
+        "svg_image",
+        "svg_use_data_url",
+        "too_many_sockets",
+        "other",
+    ];
+    if kind != "request_failed" || version < 3 {
+        return None;
+    }
+    // A WebSocket's refusal is the reason alone, with a name of its own for
+    // the policy (protocol/native-websocket-v1.md).
+    let reason = match payload {
+        "content_security_policy" => "csp",
+        socket if PAGE_REFUSALS.contains(&socket) => socket,
+        _ => payload.strip_prefix("blocked_before_network; ")?,
+    };
+    REASONS
+        .into_iter()
+        .find(|known| *known == reason)
+        .or(Some("other"))
+}
 /// `response_started` payload: `mime; protocol=alpn`, or `synthetic_shields; mime`.
-pub(super) fn response_metadata(payload: &str) -> (Option<String>, Option<String>) {
+pub(crate) fn response_metadata(payload: &str) -> (Option<String>, Option<String>) {
     let (text, synthetic) = match payload.strip_prefix("synthetic_shields; ") {
         Some(rest) => (rest, true),
         None => (payload, false),
@@ -328,6 +365,18 @@ pub(super) fn browser_key(event: &Value) -> Option<String> {
         None => legacy_key(event),
     }
 }
+/// Whether the record is the renderer's end of a request a service worker
+/// handled. The browser's record of the worker's answer names that request, so
+/// the two are one row even when the renderer's start was dropped.
+pub(super) fn worker_end(event: &Value) -> bool {
+    matches!(
+        event["type"].as_str(),
+        Some("request_completed" | "request_failed")
+    ) && number(&event["flags"]) & 4 != 0
+        && number(&event["initiator_process_id"]) == 0
+        && text(&event["request_id"]) != "0"
+        && context_token(event).is_none()
+}
 pub(super) fn renderer_identity(event: &Value) -> String {
     format!(
         "S{}:R{}:{}",
@@ -399,13 +448,14 @@ pub(super) fn decode_response_body(event: &Value) -> Option<BodyRecord> {
     let well_typed = !typed
         || matches!((halves.next(), halves.next()), (Some(kind), Some(sub)) if token(kind) && token(sub));
     // Version 2 adds bit 7, snapshots withheld by a byte bound. Version 3
-    // keeps every body whole and every media type.
+    // keeps every body whole and every media type. Version 4 adds state 14, a
+    // body Chromium's ORB kept from the page.
     let version = u16_at(0);
     let limited = version < 3;
-    if !(1..=3).contains(&version)
+    if !(1..=4).contains(&version)
         || u16_at(2) != 128
         || u16_at(30) != 0
-        || !(1..=13).contains(&state)
+        || !(1..=14).contains(&state)
         || flags & !(if version == 1 { 0x7f } else { 0xff }) != 0
         || type_length > 64
         || typed != (type_length != 0)
@@ -449,6 +499,7 @@ pub(super) fn decode_response_body(event: &Value) -> Option<BodyRecord> {
         9 => limited && body == 0,
         12 => limited && !retained,
         13 => !limited && !retained,
+        14 => version >= 4 && !retained,
         _ => !retained,
     };
     valid.then(|| BodyRecord {

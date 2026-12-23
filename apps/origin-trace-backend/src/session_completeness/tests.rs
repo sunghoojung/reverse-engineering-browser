@@ -1,8 +1,8 @@
 //! The verdict over built inputs: the one clean session reads complete, and
 //! each way a session can be short reads incomplete with a cause that names it.
 use super::{
-    ArtifactNames, Connections, ExclusionCount, ExclusionRecords, Files, IndexState, Inputs,
-    LeftOut, ScriptTexts, Unattributed,
+    ArtifactNames, Connections, DataUrls, ExclusionCount, ExclusionRecords, Files, IndexState,
+    Inputs, LeftOut, ScriptTexts, Unattributed, WorkerAnswers,
     artifact_store::{Manifest, Pass, Store},
     assess,
     files::{Clears, Record},
@@ -185,6 +185,9 @@ struct Case {
     ends: Ends,
     exclusions: Vec<(LeftOut, u64)>,
     unattributed: Unattributed,
+    worker_answers: WorkerAnswers,
+    data_urls: DataUrls,
+    content: Vec<(String, String, u64)>,
     /// The exclusion records, by (session, carrier, process).
     exclusion_records: ExclusionRecords,
     names: Option<ArtifactNames>,
@@ -207,6 +210,9 @@ impl Case {
             },
             exclusions: Vec::new(),
             unattributed: Unattributed::default(),
+            worker_answers: WorkerAnswers::default(),
+            data_urls: DataUrls::default(),
+            content: Vec::new(),
             exclusion_records: ExclusionRecords::new(),
             names: None,
             connections: Connections {
@@ -253,13 +259,15 @@ impl Case {
             ends: &self.ends,
             exclusions: &self.exclusions,
             unattributed: self.unattributed,
+            worker_answers: self.worker_answers,
+            data_urls: self.data_urls,
             exclusion_records: &self.exclusion_records,
             names: self.names.as_ref(),
             connections: self.connections,
             left_out: &[],
             failures: &[],
             unanswered: 0,
-            content: &[],
+            content: &self.content,
             index: &self.index,
             broker_connected: self.connected,
         })

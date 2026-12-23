@@ -2,9 +2,10 @@
 //! facets a page reads from it, and the whole selection an export reads.
 use super::{
     Member, NO_ALPN, RequestIndex, Row, Summary, TAB_DOMAINS, TIMELINE_BUCKETS, clamp,
+    lost_headers::lost,
     query::RequestQuery,
     root, scheme_name,
-    sql::{Condition, collect, load, load_id, matching, order, row_tabs},
+    sql::{Condition, asking_row, collect, load, load_id, matching, order, preflights, row_tabs},
     view::{
         body_document, duration, initiator, main_frame, milliseconds, outcome, sizes,
         source_mismatch, view,
@@ -334,6 +335,13 @@ impl RequestIndex {
             "error_code": outcome(&row).3, "loader_observed": row.loader, "initiator": initiator(&row),
             "main_frame": main_frame(&row), "browser_internal": view.internal,
         });
+        document["blocked_reason"] = json!(row.blocked);
+        document["headers_lost"] = json!(
+            lost(&row)
+                .into_iter()
+                .map(|(part, reason)| json!({"part": part, "reason": reason}))
+                .collect::<Vec<_>>()
+        );
         document["extension_id"] = json!(row.extension);
         document["watch"] = json!(row.watch.as_ref().map(|watch| json!({
             "session_id": watch.session, "process_id": watch.process,
@@ -361,6 +369,14 @@ impl RequestIndex {
                     "type": shown.map(|row| row.resource.clone()), "mime_type": shown.and_then(|row| row.mime.clone())})
             }
         };
+        let named = |row: &Row| {
+            let view = super::view::view(row);
+            json!({"id": row.id, "method": view.method, "path": view.path, "status": view.status})
+        };
+        // The request a CORS preflight was sent for, null until the index holds
+        // it, and the preflights that were sent for this row.
+        document["preflight_for"] = json!(asking_row(db, &row)?.as_ref().map(named));
+        document["preflights"] = json!(preflights(db, &row)?.iter().map(named).collect::<Vec<_>>());
         let owned = row.extension.is_some() || !tabs.is_empty();
         document["tab_reason"] = json!((!owned).then(|| {
             crate::request_tabs::unresolved_reason(

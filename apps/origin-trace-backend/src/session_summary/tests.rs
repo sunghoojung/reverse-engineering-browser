@@ -2,6 +2,7 @@
 //! tests of one topic.
 use super::*;
 
+mod data_urls;
 mod dispatch_sites;
 mod exclusions;
 mod gaps;
@@ -124,7 +125,8 @@ fn response_body_cases_are_counted_with_their_meaning() {
         .find(|case| case["case"] == "service_worker")
         .unwrap();
     assert_eq!(worker["count"], "2");
-    assert!(worker["meaning"].as_str().unwrap().contains("never sees"));
+    let meaning = worker["meaning"].as_str().unwrap();
+    assert!(meaning.contains("was not recorded"), "{meaning}");
     let check = summary["checks"]
         .as_array()
         .unwrap()
@@ -136,7 +138,7 @@ fn response_body_cases_are_counted_with_their_meaning() {
         check["message"]
             .as_str()
             .unwrap()
-            .contains("2 served by a service worker, 1 reused")
+            .contains("2 served by a service worker whose answer has no record, 1 reused")
     );
     assert!(
         check["message"]

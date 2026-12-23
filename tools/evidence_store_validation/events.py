@@ -10,11 +10,12 @@ from evidence_store_validation.debugger import (OBSERVATION_TYPES, PAUSE_TYPES, 
 from evidence_store_validation.javascript import valid_js_dispatch, valid_js_invocation, valid_script_compiled
 from evidence_store_validation.network import (valid_cookie_list, valid_header_block, valid_request_body,
                                                valid_request_target, valid_response_body, valid_script_cookie)
-from evidence_store_validation.network_scope import (valid_capture_exclusion, valid_memory_cache_reuse,
+from evidence_store_validation.network_scope import (valid_capture_exclusion, valid_loader_kind,
+                                                     valid_memory_cache_reuse,
                                                      valid_request_extension_link, valid_request_tab_link,
                                                      valid_tab_set)
 from evidence_store_validation.schema import (EVENT_CATEGORIES, EVENT_TYPES, EXPECTED_FIELDS, INT64_MAX,
-                                              INT64_MIN, INTEGER_FIELDS, LOADER_KINDS, SCHEME_CLASS_TYPES,
+                                              INT64_MIN, INTEGER_FIELDS, SCHEME_CLASS_TYPES,
                                               SCHEME_CLASSES, SENSITIVE_PAYLOAD_MARKERS,
                                               SIGNED_STRING_INTEGER_FIELDS, UINT64_MAX,
                                               UNSIGNED_STRING_INTEGER_FIELDS, parse_canonical_integer)
@@ -218,10 +219,7 @@ def validate_event(event: object, line_number: int) -> None:
         raise ValueError(f"line {line_number}: broker refusal record is invalid")
     if event["type"] == "capture_stream_end" and not valid_capture_stream_end(event, payload):
         raise ValueError(f"line {line_number}: capture stream end record is invalid")
-    loader_kind = event.get("loader_kind", 0)
-    if "loader_kind" in event and (not isinstance(loader_kind, int) or isinstance(loader_kind, bool)
-                                   or event["category"] != "network"
-                                   or loader_kind not in LOADER_KINDS.get(event["type"], ())):
+    if "loader_kind" in event and not valid_loader_kind(event):
         raise ValueError(f"line {line_number}: loader kind is invalid")
     if event["type"] == "tab_set" and not valid_tab_set(event, payload):
         raise ValueError(f"line {line_number}: tab set record is invalid")

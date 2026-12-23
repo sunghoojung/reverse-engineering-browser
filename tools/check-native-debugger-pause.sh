@@ -49,7 +49,7 @@ headers=(
   mojo/public/cpp/bindings/receiver.h mojo/public/cpp/bindings/remote.h
   third_party/blink/public/common/associated_interfaces/associated_interface_provider.h
   third_party/blink/public/common/associated_interfaces/associated_interface_registry.h
-  third_party/blink/public/platform/platform.h third_party/blink/public/platform/task_type.h
+  third_party/blink/public/platform/platform.h
   third_party/blink/public/platform/web_common.h
   third_party/blink/public/web/web_document.h third_party/blink/public/web/web_local_frame.h
   third_party/blink/public/web/web_local_frame_client.h
@@ -67,33 +67,21 @@ for header in common/native_probe_event.h browser/native_console_session.h \
   stand_in overlay_stubs.h "$component/$header"
 done
 
-# Patch 0050's new public header is the real one: it is extracted from the
-# patch, so the overlay is compiled against exactly the declarations the
-# patch adds rather than a copy of them that could drift.
-mkdir -p "$build/stubs/third_party/blink/public/web"
-python3 - "$root/browser/integration/brave/patches/chromium/0050-attach-an-in-process-inspector-session.patch" \
-  "$build/stubs/third_party/blink/public/web/web_native_debugger.h" <<'PY'
-import sys
-
-patch, out = sys.argv[1], sys.argv[2]
-want = "+++ b/third_party/blink/public/web/web_native_debugger.h"
-lines = open(patch, encoding="utf-8").read().split("\n")
-try:
-    start = lines.index(want)
-except ValueError:
-    sys.exit("patch 0050 no longer adds web_native_debugger.h")
-body = []
-for line in lines[start + 1:]:
-    if line.startswith("diff --git "):
-        break
-    if line.startswith("@@"):
-        continue
-    if line.startswith("+"):
-        body.append(line[1:])
-if not body:
-    sys.exit("extracted no web_native_debugger.h body from patch 0050")
-open(out, "w", encoding="utf-8").write("\n".join(body) + "\n")
-PY
+# The public header our Chromium patches add is the real one: every patch that
+# touches it is applied to it in order, so the overlay is compiled against
+# exactly the declarations the browser has rather than a copy that could drift.
+readonly debugger_header=third_party/blink/public/web/web_native_debugger.h
+mkdir -p "$build/stubs"
+for patch in "$root"/browser/integration/brave/patches/chromium/*.patch; do
+  if grep -q "^+++ b/$debugger_header" "$patch"; then
+    (cd "$build/stubs" &&
+      GIT_CEILING_DIRECTORIES="$build" git apply "--include=$debugger_header" "$patch")
+  fi
+done
+if [[ ! -s "$build/stubs/$debugger_header" ]]; then
+  echo "no Chromium patch adds $debugger_header" >&2
+  exit 1
+fi
 
 # The repository's own strict set, less the one warning Chromium's build
 # disables: unused parameters are ordinary in an interface implementation, and

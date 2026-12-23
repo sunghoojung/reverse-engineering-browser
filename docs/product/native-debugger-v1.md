@@ -233,10 +233,11 @@ cannot get.
 - One document, and the thread it shares. An inspector session belongs to its
   local root's context group and a pause stops that renderer's main thread, so
   every same-process document on it stops with the selected one. What is
-  confined is what the debugger acts on and reads: a stop that arrives from
-  another document of the group is ended immediately, recorded as such, and
-  never read, so no frames, no values and no lease come from it. Confining the
-  stop itself is not possible from here; saying what it stops is.
+  confined is whose code causes a stop and what is read: V8 asks before it
+  stops, so script of another document of the group runs on and a pause waits
+  for the selected one. The two stops V8 makes without asking, memory running
+  out and one that was there before the selection, are ended at once, recorded
+  as such and never read.
 - A visible lease the browser holds. The renderer tells the browser a page
   stopped before the main thread blocks, so the deadline starts at the pause
   rather than when a client first asks. When it runs out the browser resumes
@@ -339,9 +340,11 @@ What remains:
   changed since: a page that left while it was stopped crashed its renderer, a
   stop V8 described with a lone surrogate held the page and said nothing, a large
   typed array hung the browser, variables without a value read as `undefined`,
-  and a `pause` was used up by another document of the same process. The browser
-  that carries the changes has not run live; `make live-acceptance-check` with
-  `LIVE_ACCEPTANCE_SESSION=pausing` and the `pausing` rows of
-  [paired release](../development/paired-release.md) are its checks.
+  and a `pause` was used up by another document of the same process. A build of
+  2026-12-23 passed the live checks of the first four. The pause still never
+  landed beside a busy iframe; V8 now asks whose code may stop, which has not run
+  live yet. `make live-acceptance-check` with `LIVE_ACCEPTANCE_SESSION=pausing`
+  and the `pausing` rows of [paired release](../development/paired-release.md)
+  are the checks.
 - Phase 3 in the packaged app: a rendered test of the paused sections against
   a peer, and its screenshots.

@@ -1116,11 +1116,10 @@ was removed, so select a current id from `get_native_console`;
 `renderer: not_answering` means the page is in a long native call or shows a
 dialog, and the rest of the state is what the browser was last told; answer the
 dialog with `browser_action`. A script that runs for long is no such page:
-commands interrupt it. A `pause` waits for the selected document: a stop in another
-document of the same process is ended at once and the request made again, and
+commands interrupt it. A `pause` waits for the selected document, and so does a
+step that leaves it: the other documents of the same process run on, and
 `pause_pending` stays true until the selected one runs JavaScript and stops.
-Until then each script of a busy document beside it is stopped once and let go,
-so take a pause that does not come back with `resume` and no `lease_id`: the
+Take a pause that does not come back with `resume` and no `lease_id`: the
 breakpoints stay.
 With quiet mode on, as it is by default, the page's own `debugger;` never stops
 it; start with `"quiet": false` to let it.

@@ -32,6 +32,10 @@ class NativeDebuggerInspector final : public blink::WebNativeDebugger::Client {
     // still happened, so the listener is told rather than left believing that
     // nothing did.
     virtual void OnInspectorEvent(std::string_view method, const base::DictValue* params) = 0;
+    // Whether a stop in script of `frame`, null for script of no document, is
+    // one for this listener. V8 asks before it stops, and at every call while a
+    // pause or a step waits, so this reads the identity of a frame and no more.
+    [[nodiscard]] virtual bool AcceptsPauseIn(const blink::WebLocalFrame* frame) const = 0;
 
    protected:
     virtual ~Listener() = default;
@@ -79,6 +83,7 @@ class NativeDebuggerInspector final : public blink::WebNativeDebugger::Client {
  private:
   // blink::WebNativeDebugger::Client:
   void OnInspectorMessage(std::string_view message) override;
+  bool AcceptsPauseIn(const blink::WebLocalFrame* frame) override;
 
   void Dispatch(int id, std::string_view method, base::DictValue params);
 

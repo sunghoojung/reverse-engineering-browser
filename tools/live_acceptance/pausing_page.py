@@ -150,7 +150,8 @@ export const later = 2;
 PAGE = document("pausing case", '<script src="/pausing/cases.js"></script>')
 # Beside a quiet frame the parent keeps the thread busy, as an advertisement or a clock does.
 PARENT = document("pausing parent", "<script>REB.beacon('pausing:parent:' + location.search.slice(1));"
-                                    "if (location.search.endsWith('quiet')) setInterval(() => performance.now(), 20);"
+                                    "var rounds = 0;"
+                                    "if (location.search.endsWith('quiet')) setInterval(() => rounds++, 20);"
                                     "document.write('<iframe src=\"/pausing/case.html' + location.search + '\">"
                                     "</iframe>');</script>")
 # Opens itself again, each time a new document, as a page behind a redirect chain does.

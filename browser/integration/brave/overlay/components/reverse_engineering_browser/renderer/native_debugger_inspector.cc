@@ -115,4 +115,8 @@ void NativeDebuggerInspector::OnInspectorMessage(const std::string_view message)
   }
 }
 
+bool NativeDebuggerInspector::AcceptsPauseIn(const blink::WebLocalFrame* frame) {
+  return !closing_ && listener_->AcceptsPauseIn(frame);
+}
+
 }  // namespace reb

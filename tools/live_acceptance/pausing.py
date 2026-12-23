@@ -1,11 +1,12 @@
 """The pausing debugger, in a session that turned the experiment on (#576, #625).
 
 A conditional breakpoint must stop its document only when its condition holds,
-show the values it stopped at, step and resume. Then a same-process iframe that
-keeps running is selected and a pause is requested: the next JavaScript of that
-thread is as likely the parent's, and that stop must be ended and the request made
-again until the iframe itself stops. Each stop must be recorded as the requested
-pause it is (reason 4), never as a `debugger;` statement of the page (reason 5).
+show the values it stopped at, step and resume. Then a page and a same-process
+iframe that keeps the thread busy are selected in turn and a pause is requested: the
+next JavaScript of that thread is as likely the other one's, which must run on until
+the selected one stops. So must a step that runs off the end of the page's script.
+Each stop must be recorded as the requested pause it is (reason 4), never as a
+`debugger;` statement of the page (reason 5), and there is no record of any other.
 What real pages did to the debugger and the Console follows in `pausing_cases`.
 """
 
@@ -43,6 +44,8 @@ setInterval(() => { const until = performance.now() + 5; while (performance.now(
 REB.beacon('pausing:child');
 </script>""")
 PAUSES = 6
+# Two or three rounds of the page's timer.
+STEPS = 16
 
 
 def fixture() -> Fixture:
@@ -136,6 +139,23 @@ def check_records(records: list[dict], landed: int) -> list[str]:
     elif set(reasons) - {"pause"}:
         named = {str(reason): reasons.count(reason) for reason in sorted(set(reasons), key=str)}
         problems.append(f"the stops are recorded as {named}, expected only a requested pause")
+    elif len(records) != landed:
+        problems.append(f"{len(records)} stops are recorded, and {landed} were the selected document's")
+    return problems
+
+
+def check_steps(seen: list[list], recorded: int) -> list[str]:
+    """Every step landed in the page, some of them in a later round of its timer, and nothing else stopped."""
+    problems = [] if len(seen) == STEPS else [f"{len(seen)} of {STEPS} steps landed"]
+    if {reason for reason, _ in seen} - {"step"}:
+        problems.append(f"the steps landed for {sorted({str(reason) for reason, _ in seen})}")
+    # Only the page has a variable `round`, so a stop anywhere else has none.
+    rounds = [value for _, value in seen]
+    if not all(str(value).isdigit() for value in rounds) or len(set(rounds)) < 2:
+        problems.append(f"the page's rounds at the steps are {rounds}, expected more than one")
+    # The pause before the first step is a stop as well.
+    if recorded != len(seen) + 1:
+        problems.append(f"{recorded} stops are recorded, expected {len(seen) + 1}")
     return problems
 
 
@@ -170,6 +190,32 @@ def check_requested(context: Context, api: Api, frame: str) -> None:
                                                 "recorded as requested pauses, and their stack can be read")
 
 
+def check_stepped(context: Context, api: Api) -> None:
+    """Steps go on past the end of the page's script, where the busy iframe's is next."""
+    case = "steps past the end of a script beside a busy iframe"
+    selected = document_of(api, "top")
+    if selected is None:
+        context.report.failed(ISSUE, case, "the Console lists no top document")
+        return
+    earlier = max((int(event["monotonic_time_ns"]) for event in api.events("debugger_paused")), default=0)
+    debugger, seen = Debugger(api, selected), []
+    debugger.act("select_document", confirm_pause=True)
+    debugger.act("pause", confirm_pause=True)
+    stopped = debugger.paused(3)
+    while stopped is not None and len(seen) < STEPS:
+        lease = stopped["lease_id"]
+        debugger.act("step_into", lease_id=lease)
+        stopped = debugger.paused(3, other_than=lease)
+        if stopped is not None:
+            read = debugger.evaluate(stopped["lease_id"], "round")
+            seen.append([stopped["reason"], (read.get("value") or {}).get("text")])
+    debugger.act("release_document")
+    time.sleep(2)
+    context.report.check(ISSUE, case, check_steps(seen, len(pauses(api, earlier))),
+                         f"{STEPS} steps landed in the page, over {len({value for _, value in seen})} rounds of its "
+                         "timer, and nothing else was stopped")
+
+
 def run(context: Context) -> None:
     with fixture().start() as fx:
         try:
@@ -186,6 +232,7 @@ def run(context: Context) -> None:
             check_breakpoint(context, launched.api)
             for frame in ("child", "top"):
                 check_requested(context, launched.api, frame)
+            check_stepped(context, launched.api)
             pausing_cases.check(context.report, ISSUE, launched.api, fx)
         except (ApiError, OSError) as error:
             context.report.failed(ISSUE, "pausing debugger", f"{type(error).__name__}: {error}")

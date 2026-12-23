@@ -152,7 +152,8 @@ void LeaveFrom(Tab& tab, const State state, const Way way) {
     tab.Script([&tab, &other, way] {
       // Queued before the stop, so it comes before the task that ends it.
       Leave(tab, way);
-      tab.page.Stop(other, R"({"reason":"exception","callFrames":[]})");
+      // The one stop V8 tells of wherever it is.
+      tab.page.Stop(other, R"({"reason":"OOM","callFrames":[]})");
     });
   } else if (state == State::kCommandWaiting) {
     const std::uint64_t lease = tab.Lease();

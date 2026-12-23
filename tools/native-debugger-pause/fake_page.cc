@@ -43,6 +43,9 @@ class Inspector final : public blink::WebNativeDebugger {
   }
 
   void Tell(const std::string& message) { client_->OnInspectorMessage(message); }
+  [[nodiscard]] bool Accepts(const Frame& at) {
+    return client_->AcceptsPauseIn(at.shows_script ? &at.web : nullptr);
+  }
 
  private:
   Page& page_;
@@ -135,6 +138,13 @@ void Page::Stop(Frame& at, const std::string_view params) {
   if (!inspector_) {
     return;
   }
+  if (inspector_->Accepts(at)) {
+    // Whatever it stopped for, it is the stop that was waited for.
+    pause_requested = false;
+    step_requested = false;
+  } else if (params.find(R"("OOM")") == std::string_view::npos) {
+    return;
+  }
   blink::WebLocalFrame* const outer = std::exchange(blink::WebLocalFrame::current_context, &at.web);
   stopped = true;
   ++World::Get().page_paused;
@@ -153,8 +163,10 @@ void Page::Stop(Frame& at, const std::string_view params) {
 
 void Page::RunStatement(Frame& at) {
   ++statements;
-  if (std::exchange(pause_requested, false)) {
+  if (pause_requested) {
     Stop(at, R"({"reason":"other","callFrames":[]})");
+  } else if (step_requested) {
+    Stop(at, R"({"reason":"step","callFrames":[]})");
   }
 }
 
@@ -197,6 +209,7 @@ std::string Page::Answer(const std::string& method, const base::DictValue& param
     if (!stopped) {
       return R"("error":{"code":-32000,"message":"Can only perform operation while paused."})";
     }
+    step_requested = method != "Debugger.resume";
     Continue();
     return R"("result":{})";
   }
@@ -206,10 +219,11 @@ std::string Page::Answer(const std::string& method, const base::DictValue& param
     return R"("result":{})";
   }
   if (method == "Debugger.cancelPause") {
-    if (in_stop_) {
+    if (in_stop_ && !pause_requested && !step_requested) {
       return R"("error":{"code":-32000,"message":"Can only perform operation while not paused."})";
     }
     pause_requested = false;
+    step_requested = false;
     return R"("result":{})";
   }
   if (const auto found = answers.find(method); found != answers.end()) {

@@ -44717,11 +44717,11 @@
           },
           "pause_pending": {
             "type": "boolean",
-            "description": "A pause was asked for and the document has not run a statement since. A stop in another document of the same process does not use it up; every script of such a document is stopped once and let go until then. resume without lease_id takes the pause back."
+            "description": "A pause was asked for and the document has not run a statement since. Other documents of the same process run on meanwhile, without a stop, and do not use it up. resume without lease_id takes the pause back."
           },
           "stopped_elsewhere": {
             "type": "boolean",
-            "description": "The page's thread is stopped in another document of the same process. That stop is not this debugger's; it is ended at once."
+            "description": "The page's thread is stopped in another document of the same process: it was already when this document was selected, or memory ran out there. That stop is not this debugger's; it is ended at once."
           },
           "breakpoints": {
             "type": "array",

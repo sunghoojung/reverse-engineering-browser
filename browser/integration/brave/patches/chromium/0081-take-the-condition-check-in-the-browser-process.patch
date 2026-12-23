@@ -22,3 +22,44 @@ index 4056426..1faddb2 100644
        String* out_breakpointId,
        std::unique_ptr<protocol::Array<protocol::Debugger::Location>>*
            out_locations) override;
+diff --git a/third_party/blink/public/web/web_native_debugger.h b/third_party/blink/public/web/web_native_debugger.h
+index 2db1b91..6a8ef1a 100644
+--- a/third_party/blink/public/web/web_native_debugger.h
++++ b/third_party/blink/public/web/web_native_debugger.h
+@@ -48,6 +48,13 @@ class BLINK_EXPORT WebNativeDebugger {
+     // One complete inspector response or notification as UTF-8 JSON, on the
+     // main thread, from inside Dispatch or while that thread is paused.
+     virtual void OnInspectorMessage(std::string_view message) = 0;
++    // Whether script of `frame` may stop for this client. The context group
++    // has every same-process document of the local root in it, and the ones
++    // refused here run on without a stop: a pause or a step the client asked
++    // for waits for a frame it accepts. `frame` is null for script of no
++    // document that is shown. Asked at every call while something waits, so it
++    // must be cheap, and it must not run script.
++    virtual bool AcceptsPauseIn(const WebLocalFrame* frame) = 0;
+   };
+ 
+   // Attaches to the context group of `frame`'s local root and installs the
+diff --git a/third_party/blink/renderer/core/exported/web_native_debugger.cc b/third_party/blink/renderer/core/exported/web_native_debugger.cc
+index ba29a04..9368fe7 100644
+--- a/third_party/blink/renderer/core/exported/web_native_debugger.cc
++++ b/third_party/blink/renderer/core/exported/web_native_debugger.cc
+@@ -22,6 +22,7 @@
+ #include "third_party/blink/renderer/platform/scheduler/public/agent_group_scheduler.h"
+ #include "third_party/blink/renderer/platform/wtf/functional.h"
+ #include "v8/include/v8-inspector.h"
++#include "v8/include/v8-local-handle.h"
+ 
+ namespace blink {
+ 
+@@ -53,6 +54,10 @@ class NativeDebuggerChannel final
+     Send(message.get());
+   }
+   void flushProtocolNotifications() override {}
++  bool acceptsPauseIn(v8::Local<v8::Context> context) override {
++    return client_ &&
++           client_->AcceptsPauseIn(WebLocalFrame::FrameForContext(context));
++  }
+ 
+  private:
+   void Send(v8_inspector::StringBuffer* message) {

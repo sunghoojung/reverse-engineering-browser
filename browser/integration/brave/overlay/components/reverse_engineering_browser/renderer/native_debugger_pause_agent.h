@@ -89,8 +89,6 @@ class NativeDebuggerPauseAgent final : public content::RenderFrameObserver,
   void ReportState(const std::string& state);
   // Posts a task to this frame's main thread that runs while it is paused.
   void PostToPausedThread(base::OnceClosure task);
-  // Posts one that waits until the script on the stack has ended.
-  void PostAfterScript(base::OnceClosure task);
 
   // Reference counted, because the page can destroy this frame from inside
   // script the session is evaluating: the object then outlives this agent

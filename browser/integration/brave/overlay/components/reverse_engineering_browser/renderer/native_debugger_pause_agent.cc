@@ -20,7 +20,6 @@
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_registry.h"
 #include "third_party/blink/public/platform/platform.h"
-#include "third_party/blink/public/platform/task_type.h"
 #include "third_party/blink/public/web/web_document.h"
 #include "third_party/blink/public/web/web_local_frame.h"
 #include "third_party/blink/public/web/web_local_frame_observer.h"
@@ -247,8 +246,6 @@ void NativeDebuggerPauseAgent::Attach(
       base::BindRepeating(&NativeDebuggerPauseAgent::ReportState, weak_factory_.GetWeakPtr());
   callbacks.post = base::BindRepeating(&NativeDebuggerPauseAgent::PostToPausedThread,
                                        weak_factory_.GetWeakPtr());
-  callbacks.post_after_script =
-      base::BindRepeating(&NativeDebuggerPauseAgent::PostAfterScript, weak_factory_.GetWeakPtr());
   session_ = base::MakeRefCounted<NativeDebuggerPauseSession>(frame, target_id, replaced_target_id,
                                                               std::move(callbacks));
   frame_watch_ = std::make_unique<FrameWatch>(
@@ -304,14 +301,6 @@ void NativeDebuggerPauseAgent::PostToPausedThread(base::OnceClosure task) {
   // Not interrupting: this task talks to the inspector, and the queue it goes
   // on is the one that runs while the thread is inside the pause loop.
   static_cast<void>(poster->Post(false, std::move(task)));
-}
-
-void NativeDebuggerPauseAgent::PostAfterScript(base::OnceClosure task) {
-  if (blink::WebLocalFrame* frame = render_frame() ? render_frame()->GetWebFrame() : nullptr) {
-    // A pausable queue, so this neither runs inside a nested pause loop nor
-    // between two statements.
-    frame->GetTaskRunner(blink::TaskType::kInternalDefault)->PostTask(FROM_HERE, std::move(task));
-  }
 }
 
 void NativeDebuggerPauseAgent::RunCommand(

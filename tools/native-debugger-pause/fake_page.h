@@ -40,6 +40,8 @@ struct Frame {
   blink::WebLocalFrame web;
   std::shared_ptr<content::RenderFrame> render;
   content::RenderFrameHost host;
+  // Blink names no frame for script of a document that its frame has replaced.
+  bool shows_script = true;
 };
 
 // Every member but the constructor runs on the test's one main thread.
@@ -50,11 +52,13 @@ class Page {
   // A document the Console has given `console_id`.
   Frame& Add(std::uint64_t console_id, Frame* parent = nullptr);
 
-  // Page script stops with V8's `params`, as text, and stays in the nested loop
-  // until something lets it go.
+  // Page script has a reason of V8's to stop, `params` as text, and stays in the
+  // nested loop until something lets it go. V8 asks its client first: script of
+  // a document the client does not accept runs on, unless memory ran out, which
+  // is told of wherever it is.
   void Stop(Frame& at, std::string_view params);
-  // One statement of the frame's own script. A pause that was asked for stops
-  // here, whichever frame it is.
+  // One statement of the frame's own script. A pause or a step that was asked
+  // for stops here if the client accepts the frame, and waits on if not.
   void RunStatement(Frame& at);
   // One script of the frame, statement after statement until `ended`. The
   // browser and the renderer's other threads go on beside it, and a command
@@ -90,6 +94,7 @@ class Page {
 
   bool stopped = false;
   bool pause_requested = false;
+  bool step_requested = false;
   std::size_t statements = 0;
   bool dead = false;
   content::WebContents contents;

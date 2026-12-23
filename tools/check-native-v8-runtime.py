@@ -159,6 +159,16 @@ TEST_NAMES = [
     "test-reb-inspector-pages/RebInspectorNamesConditionsThatCannotWork",
     "test-reb-inspector-pages/RebInspectorTakesAWaitingPauseBack",
     "test-reb-inspector-pages/RebInspectorReadsWasmLocalsWithoutThePage",
+    "test-reb-inspector-stops/RebInspectorPauseWaitsForItsDocument",
+    "test-reb-inspector-stops/RebInspectorPauseStopsInACallFromBesideIt",
+    "test-reb-inspector-stops/RebInspectorPauseComesBackToItsDocument",
+    "test-reb-inspector-stops/RebInspectorPauseInAScriptIsOneStop",
+    "test-reb-inspector-stops/RebInspectorPauseComesBackToItsWasm",
+    "test-reb-inspector-stops/RebInspectorStepStaysInItsDocument",
+    "test-reb-inspector-stops/RebInspectorSharedScriptStopsInItsDocument",
+    "test-reb-inspector-stops/RebInspectorNothingStopsBesideItsDocument",
+    "test-reb-inspector-stops/RebInspectorTwoSessionsWaitForTheirOwn",
+    "test-reb-inspector-stops/RebInspectorWaitingPauseCostIsPrinted",
     "test-reb-recording-cost/RebCloneHasNoHashOfItsSource",
     "test-reb-recording-cost/RebCloneOfAHashedObjectIsTheSameToAPage",
     "test-reb-recording-cost/RebHostClonesOfARecordedObjectHaveTheirOwnHash",
@@ -722,6 +732,7 @@ def check_every_listed_test_file_runs():
         (("0041-shrink-wasm-capture-footprint.patch",), "wasm/test-reb-wasm-footprint", 5),
         (("0049-record-calls-at-one-cost-for-every-element.patch",), "test-reb-recording-cost", 8),
         (("0055-read-objects-in-pages.patch",), "test-reb-inspector-pages", 11),
+        (("0055-read-objects-in-pages.patch",), "test-reb-inspector-stops", 9),
     ):
         written = set()
         for patch_name in patch_names:

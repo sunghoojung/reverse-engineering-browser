@@ -145,15 +145,13 @@ class Browser:
 
 
 class Quiet(Browser):
-    """A frame that runs nothing until it is released, beside a parent whose every script a waiting pause stops."""
+    """A frame that runs nothing until it is released, beside a busy parent that nothing stops."""
 
     def __init__(self) -> None:
-        super().__init__(None)
-        self.stops = 0
+        super().__init__(None, values={"parent.rounds": value("410", "number")})
 
     def events(self, _types: str) -> list[dict]:
-        self.stops += 40 if self.pending else 0
-        return [{}] * self.stops
+        return []
 
     def pause(self, _body: dict) -> dict:
         self.pending = True
@@ -242,7 +240,7 @@ CONTRACT = {
         "Error: kept\n    at Object.untouched", "error", "4", uncaught=False)), {
         **scope(row("hidden", "Error: [message not read]\n    at Object.untouched", "error", "5"),
                 row("behind", "Error [name not read]: kept\n    at Object.untouched", "error", "6"),
-                row("stored", "[name not read]: [message not read]\n    at Object.untouched", "error", "7"),
+                row("stored", "Error [name not read]: [message not read]\n    at Object.untouched", "error", "7"),
                 row("thrown", "Error: kept\n    at Object.untouched", "error", "4")),
         "4": {"rows": [row("stack", "(getter)", "accessor"), row("message", "kept")]}},
         {"ran": value("0", "number")}),
@@ -286,7 +284,8 @@ OLDER = {
     "idle&let-go": ({"stopped": True, "resumed": False, "runs": True, "holds": True, "from": False},
                     "resumed of a release while paused is False"),
     "idle&quiet": ({"waited": None, "beside": 1, "status": "not_paused", "resumed": False, "waits": None,
-                    "afterwards": 0, "reason": None, "line": None}, "a resume without a lease is ('not_paused', False)"),
+                    "afterwards": 0, "reason": None, "line": None, "rounds": "None"},
+                   "a resume without a lease is ('not_paused', False)"),
     "deep": ({"frames": 302, "object": False, "deep": "None"}, "an object can be opened is False"),
     "waited": ({"causes": [], "count": 0}, "0 async frames"),
     "idle&condition": ({"broken": ["ok", None], "unknown": ["invalid_input", None], "error": None,
@@ -344,13 +343,17 @@ class PausingCases(unittest.TestCase):
         self.assertEqual(len(cases.judge_leave(unread)), 3)
 
     def test_a_pause_that_still_waits_is_no_pause_taken_back(self):
-        seen = {"waited": True, "beside": 80, "status": "ok", "resumed": False, "waits": False, "afterwards": 0,
-                "reason": "breakpoint", "line": line("idle")}
+        seen = {"waited": True, "beside": 0, "status": "ok", "resumed": False, "waits": False, "afterwards": 0,
+                "reason": "breakpoint", "line": line("idle"), "rounds": "410"}
         self.assertEqual(cases.judge_taken_back(seen), [])
         # The answer alone proves nothing: V8 went on stopping the parent, and then the frame before its breakpoint.
         worse = {**seen, "afterwards": 40, "reason": "pause", "line": line("busy")}
         self.assertEqual(len(cases.judge_taken_back(worse)), 2)
-        self.assertEqual(len(cases.judge_taken_back({**seen, "beside": 0})), 1)
+        # The first build of 2026-12-23 stopped the parent while the pause waited.
+        self.assertEqual(cases.judge_taken_back({**seen, "beside": 80}),
+                         ["the parent's stops while it waited is 80, expected 0"])
+        for rounds in ("3", "None"):
+            self.assertEqual(len(cases.judge_taken_back({**seen, "rounds": rounds})), 1)
 
     def test_a_page_in_a_loop_takes_commands(self):
         browser = Loop()
@@ -403,8 +406,22 @@ class PausingCases(unittest.TestCase):
             f"0 of {pausing.PAUSES} requests stopped the selected document",
             "the stops are recorded as {'debugger_statement': 1, 'pause': 6}, expected only a requested pause"])
         self.assertEqual(pausing.check_records([], pausing.PAUSES), ["no debugger_paused record"])
+        # The first build of 2026-12-23 called a stop in the other document a pause as well.
+        self.assertEqual(pausing.check_records([record("pause")] * 2100, 0), [
+            f"0 of {pausing.PAUSES} requests stopped the selected document",
+            "2100 stops are recorded, and 0 were the selected document's"])
         # A record that was not decoded has no reason to judge.
         self.assertIn("{'None': 1}", pausing.check_records([record(None)], pausing.PAUSES)[0])
+
+    def test_a_step_that_leaves_the_page_comes_back(self):
+        steps = [["step", str(3 + index // 7)] for index in range(pausing.STEPS)]
+        self.assertEqual(pausing.check_steps(steps, pausing.STEPS + 1), [])
+        self.assertEqual(pausing.check_steps(steps[:6], 900), [
+            f"6 of {pausing.STEPS} steps landed",
+            "the page's rounds at the steps are ['3', '3', '3', '3', '3', '3'], expected more than one",
+            "900 stops are recorded, expected 7"])
+        elsewhere = [*steps[:-1], ["pause", None]]
+        self.assertEqual(len(pausing.check_steps(elsewhere, pausing.STEPS + 1)), 2)
 
     def test_a_case_that_cannot_run_ends_no_other(self):
         from live_acceptance_tests.own_sessions import Quiet

@@ -23,6 +23,8 @@ from live_acceptance.report import Report
 QUICK_SECONDS = 1.5
 HEAP_BYTES = 256 * 65536
 MANY = 10000
+# The parent's timer comes every 20 ms, and the case takes eight seconds or more.
+PARENT_ROUNDS = 100
 SHOWN_HALF = "\ufffd"
 # The page and the frame of a tab whose document is a child frame's.
 IN_A_FRAME = ("parent.html", "child")
@@ -275,7 +277,7 @@ def judge_untouched(seen: dict) -> list[str]:
     problems = unlike("how often the page's own code ran", seen["ran"], "0")
     for name, starts in (("thrown", "Error: kept\n    at "), ("hidden", "Error: [message not read]\n    at "),
                          ("behind", "Error [name not read]: kept\n    at "),
-                         ("stored", "[name not read]: [message not read]\n    at ")):
+                         ("stored", "Error [name not read]: [message not read]\n    at ")):
         if not seen[name].startswith(starts):
             problems.append(f"{name} reads {seen[name][:60]!r}, expected {starts!r}")
     return problems + unlike("the kind of an Error's stack", seen["stack"], "accessor")
@@ -375,7 +377,7 @@ def judge_let_go(seen: dict) -> list[str]:
 
 
 def look_taken_back(tab: Tab) -> dict:
-    """A pause that waits for a quiet frame, while its parent runs a timer and is stopped each time."""
+    """A pause that waits for a quiet frame, while its parent runs a timer that nothing stops."""
     def stops() -> int:
         # A record is there about a second after its stop.
         time.sleep(2)
@@ -391,18 +393,20 @@ def look_taken_back(tab: Tab) -> dict:
     later = stops()
     tab.fx.release("pausing:quiet")
     pause = tab.paused() or {}
+    rounds = tab.evaluate(pause["lease_id"], "parent.rounds") if pause else {}
     return {"waited": waited, "beside": during - before, "status": answer["status"], "resumed": answer.get("resumed"),
             "waits": waits, "afterwards": later - after, "reason": pause.get("reason"),
-            "line": (pause.get("frames") or [{}])[0].get("line")}
+            "line": (pause.get("frames") or [{}])[0].get("line"), "rounds": text(rounds.get("value"))}
 
 
 def judge_taken_back(seen: dict) -> list[str]:
     problems = unlike("pause_pending after the pause", seen["waited"], True)
-    if not seen["beside"]:
-        problems.append("the busy parent was never stopped, so nothing waited beside it")
+    problems += unlike("the parent's stops while it waited", seen["beside"], 0)
     problems += unlike("a resume without a lease", (seen["status"], seen["resumed"]), ("ok", False))
     problems += unlike("pause_pending afterwards", seen["waits"], False)
     problems += unlike("the parent's stops afterwards", seen["afterwards"], 0)
+    if not seen["rounds"].isdigit() or int(seen["rounds"]) < PARENT_ROUNDS:
+        problems.append(f"the parent's timer ran {seen['rounds']} times, so nothing busy was beside the pause")
     # A pause that still waited would stop the frame earlier, in the code that calls the function.
     return problems + unlike("the frame's first stop", (seen["reason"], seen["line"]), ("breakpoint", line("idle")))
 
@@ -440,7 +444,7 @@ CASES = [
     Case("idle&let-go", "a release and a second selection", look_let_go, judge_let_go,
          "the release says that it let the page go on, and the state names the page that was replaced"),
     Case("idle&quiet", "a waiting pause that is taken back", look_taken_back, judge_taken_back,
-         "its busy parent is let alone from then on, and the breakpoint still stops the frame", child=True),
+         "its busy parent is never stopped, and the breakpoint still stops the frame", child=True),
     Case("name", "a stop in a function whose name is no Unicode text", look_name, judge_name,
          "the pause was reported, its half counted, and resume let the page go on"),
     Case("thrown", "a thrown value that is no Unicode text", look_thrown, judge_thrown,

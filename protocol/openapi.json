@@ -2787,6 +2787,9 @@
             }
           }
         ],
+        "x-reb-mcp-defaults": {
+          "length": 65536
+        },
         "x-reb-mcp-page": {
           "parameters": [
             "length"

@@ -176,7 +176,8 @@ impl App {
         let (session, states) = (self.session_folder()?, self.vm_replay.clone());
         self.blocking(move || {
             Ok(json!({
-                "schema": SCHEMA, "tools": states.jobs.tools(), "job": states.jobs.state(),
+                "schema": SCHEMA, "tools": states.jobs.tools(), "recording": states.jobs.recording(),
+                "job": states.jobs.state(),
                 "replays": vm_replay::list(&session)?,
             }))
         })

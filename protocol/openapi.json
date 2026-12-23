@@ -5486,7 +5486,7 @@
       "get": {
         "operationId": "get_vm_steps",
         "summary": "Read the steps a guest VM ran, with what each read and wrote",
-        "description": "The run of the guest VM, one row for each instruction: its place in the program, its operation, what it did, what it read and what it left changed, with the values. Narrow it with one of operation, at (a place in the program) and writes (a cell: only the instructions that changed it). understood false means the rule of the instruction is not known and does only says what changed. stream_word and stream_bits are the place of the step in the replay's stream, for get_recording_steps with from_word. next_step continues; a filtered read looks at 2,000,000 steps at a time. A guest VM is an interpreter that a page brings along, in JavaScript or in WebAssembly, with a program, registers and a stack of its own. Reads a replay of the session's recording (protocol/vm-states-v1.md), which holds everything the dispatcher of such a VM can reach at each of its steps. Everything here was seen in a replay and not in the page: replay.verdict says whether that replay ran as the recording did. A step is one instruction of the guest VM, counted from 0. The state at a step is what the VM held before that instruction ran, and what the instruction did shows at the next step. Reading starts nothing and changes nothing. A cell is one thing that can change: 12 is what stands at place 12, 12.length the length of its list, 12[7] an item of it, and 12@4096 the four bytes at address 4096 of a memory. Copy the ids from an answer. Every value is captured content, so through reb-api mcp this read is listed only at Full access (--allow-content).",
+        "description": "The run of the guest VM, one row for each instruction: its place in the program, its operation, what it did, what it read and what it left changed, with the values. Narrow it with one of operation, at (a place in the program) and writes (a cell, a list, a slots region or a memory: only the instructions that changed something in it). understood false means the rule of the instruction is not known and does only says what changed. stream_word and stream_bits are the place of the step in the replay's stream, for get_recording_steps with from_word. next_step continues; a filtered read looks at 2,000,000 steps at a time. A guest VM is an interpreter that a page brings along, in JavaScript or in WebAssembly, with a program, registers and a stack of its own. Reads a replay of the session's recording (protocol/vm-states-v1.md), which holds everything the dispatcher of such a VM can reach at each of its steps. Everything here was seen in a replay and not in the page: replay.verdict says whether that replay ran as the recording did. A step is one instruction of the guest VM, counted from 0. The state at a step is what the VM held before that instruction ran, and what the instruction did shows at the next step. Reading starts nothing and changes nothing. A cell is one thing that can change: 12 is what stands at place 12, 12.length the length of its list, 12[7] an item of it, and 12@4096 the four bytes at address 4096 of a memory. Copy the ids from an answer. Every value is captured content, so through reb-api mcp this read is listed only at Full access (--allow-content).",
         "tags": [
           "recording"
         ],
@@ -5574,7 +5574,7 @@
             "name": "writes",
             "in": "query",
             "required": false,
-            "description": "Only steps whose instruction changed this cell.",
+            "description": "Only steps whose instruction changed this cell, or something in this list, slots region or memory.",
             "schema": {
               "type": "string"
             }
@@ -35192,6 +35192,7 @@
         "required": [
           "schema",
           "tools",
+          "recording",
           "job",
           "replays"
         ],
@@ -35231,6 +35232,14 @@
                 "type": "boolean"
               }
             }
+          },
+          "recording": {
+            "enum": [
+              "ready",
+              "unfinished",
+              "none"
+            ],
+            "description": "Whether a replay can be made of the session: unfinished means the session still records and has to end first."
           },
           "job": {
             "anyOf": [

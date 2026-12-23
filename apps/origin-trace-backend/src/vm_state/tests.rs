@@ -201,6 +201,47 @@ fn steps_are_found_by_what_ran_where_and_what_it_wrote() {
 }
 
 #[test]
+fn the_steps_that_wrote_a_list_are_those_of_all_its_items() {
+    let many = |open: &Open, id: &str| {
+        let page = open.steps(0, 100_000, &Wanted::Writes(id.into())).unwrap();
+        let rows = page["rows"].as_array().unwrap().clone();
+        assert!(page["next_step"].is_null());
+        rows.iter()
+            .map(|row| row["step"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let machine = open(&guests::stack_machine(40).0);
+    // The loop writes vars[0] and vars[1] once a turn, and both once before it. The
+    // first write of vars[1] left the 0 that was there.
+    let (first, second) = (many(&machine, "3[0]"), many(&machine, "3[1]"));
+    let mut both = [first, second].concat();
+    both.sort_unstable();
+    assert_eq!(many(&machine, "3"), both);
+    // A page ends where the next one begins.
+    let page = machine.steps(0, 3, &Wanted::Writes("3".into())).unwrap();
+    assert_eq!(page["rows"].as_array().unwrap().len(), 3);
+    let next = page["next_step"].as_u64().unwrap() as u32;
+    let rest = machine.steps(next, 1, &Wanted::Writes("3".into())).unwrap();
+    assert_eq!(rest["rows"][0]["step"], both[3]);
+    // The registers of a machine in WebAssembly lie in its memory.
+    let (file, steps, _) = guests::register_machine(100);
+    let machine = open(&file);
+    let state = machine.state(steps - 1, None, 64).unwrap();
+    let rows = state["rows"].as_array().unwrap();
+    let slots = rows.iter().find(|row| row["id"] == "slots0").unwrap();
+    let mut each: Vec<u64> = slots["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|item| many(&machine, item["id"].as_str().unwrap()))
+        .collect();
+    each.sort_unstable();
+    each.dedup();
+    assert!(!each.is_empty());
+    assert_eq!(many(&machine, "slots0"), each);
+}
+
+#[test]
 fn a_state_says_what_is_new_since_another() {
     let open = open(&guests::stack_machine(40).0);
     let row = |state: &Json, name: &str| {

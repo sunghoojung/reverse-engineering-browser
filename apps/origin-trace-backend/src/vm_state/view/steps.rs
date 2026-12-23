@@ -1,5 +1,5 @@
 //! The steps of a run, one line for each: what the instruction was and what it did.
-use super::{Cell, Event, GONE, Open, Part, WROTE, model, value_words};
+use super::{Cell, Event, GONE, Holds, Open, Part, WROTE, model, value_words};
 use crate::vm_state::value::{Tag, Value};
 use serde_json::{Value as Json, json};
 
@@ -13,7 +13,8 @@ pub enum Wanted {
     Op(String),
     /// Those at this place of the program.
     Place(i64),
-    /// Those whose instruction changed this cell.
+    /// Those whose instruction changed this cell, or something in this list, region or
+    /// memory.
     Writes(String),
 }
 
@@ -22,7 +23,15 @@ impl Open {
         let from = self.check(from)?;
         let steps = self.machine.steps();
         let (mut rows, mut next) = (Vec::new(), None);
-        if let Wanted::Writes(id) = wanted {
+        // A list has no last write of its own, so its items are looked for.
+        let whole = match wanted {
+            Wanted::Writes(id) => self.row(id).map(|row| row.holds),
+            _ => None,
+        };
+        let whole = whole.filter(|holds| !matches!(holds, Holds::Value(_)));
+        if whole.is_none()
+            && let Wanted::Writes(id) = wanted
+        {
             let cell = self.cell(id)?;
             let mut at = from;
             while let Some(write) = self.model.next_write(&self.machine, cell, at) {
@@ -45,6 +54,13 @@ impl Open {
                     break;
                 }
                 let fits = match wanted {
+                    Wanted::Writes(_) => {
+                        at < self.last()
+                            && whole.is_some_and(|holds| {
+                                let mut events = self.machine.events(at + 1);
+                                events.any(|event| self.is_inside(self.machine.event(event), holds))
+                            })
+                    }
                     Wanted::Op(_) => self.model.op(&self.machine, at) == op,
                     Wanted::Place(place) => self.model.place(&self.machine, at) == Some(*place),
                     _ => true,
@@ -56,6 +72,34 @@ impl Open {
             }
         }
         Ok(json!({"total_steps": steps, "rows": rows, "next_step": next}))
+    }
+
+    /// Whether a change is in a list, a region or a memory. The position can be an item
+    /// of the registers and moves at every step, so it does not count.
+    fn is_inside(&self, event: Event, holds: Holds) -> bool {
+        let (place, part) = match event {
+            Event::One(cell, _) if self.model.position() == Some(cell) => return false,
+            Event::One(cell, _) => cell,
+            Event::Many(bulk) => (bulk.place, Part::Itself),
+        };
+        let address = match part {
+            Part::Item(word) => word as i64 * 4,
+            _ => -1,
+        };
+        match holds {
+            Holds::Value(cell) => cell == (place, part),
+            Holds::List(list) => place == list,
+            Holds::Slots(nth) => {
+                let region = &self.model.regions()[nth];
+                Some(place) == self.model.memory() && (region.from..region.to).contains(&address)
+            }
+            Holds::Bytes(memory, from, to) => {
+                let inside = (from as i64..to as i64).contains(&address);
+                place == memory
+                    && (inside || part == Part::Itself)
+                    && !self.noise.contains(&(place, part))
+            }
+        }
     }
 
     fn op_named(&self, name: &str) -> Result<Value, String> {

@@ -183,6 +183,20 @@ impl Jobs {
         Ok(self.state())
     }
 
+    /// Whether there is a recording that a replay can be made of: `ready`, `none`, or
+    /// `unfinished` while the session still writes it.
+    pub fn recording(&self) -> &'static str {
+        let found = self
+            .session
+            .as_ref()
+            .and_then(|session| self.recordings.recording(session).ok().flatten());
+        match found.map(|recording| recording.manifest) {
+            None => "none",
+            Some(Some(manifest)) if !manifest.closed => "unfinished",
+            Some(_) => "ready",
+        }
+    }
+
     pub fn is_running(&self) -> bool {
         self.shared.state.lock().unwrap().running
     }

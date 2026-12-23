@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use std::{
     io::Read,
     os::unix::process::CommandExt,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
@@ -33,6 +33,17 @@ pub struct Ended {
     pub folder: PathBuf,
     /// `matched`, `matched_incomplete` or `left`.
     pub verdict: &'static str,
+}
+
+/// A path without its `..`, for a message.
+fn plain(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        if part != Component::ParentDir || !plain.pop() {
+            plain.push(part);
+        }
+    }
+    plain
 }
 
 impl Tools {
@@ -64,20 +75,20 @@ impl Tools {
         if !self.program.is_file() {
             return Some(format!(
                 "The replay program is not installed: there is no {}. It is built with the browser (docs/product/replay-tool-v1.md); name it with --replay-program or REB_REPLAY_PROGRAM",
-                self.program.display()
+                plain(&self.program).display()
             ));
         }
         if !self.launcher.is_file() {
             return Some(format!(
                 "The launcher of replays is not here: there is no {}. Name it with --replay-launcher or REB_REPLAY_LAUNCHER",
-                self.launcher.display()
+                plain(&self.launcher).display()
             ));
         }
         for dump in [&self.global, &self.worker_global].into_iter().flatten() {
             if !dump.is_file() {
                 return Some(format!(
                     "The dump of the browser's global is not here: there is no {}",
-                    dump.display()
+                    plain(dump).display()
                 ));
             }
         }

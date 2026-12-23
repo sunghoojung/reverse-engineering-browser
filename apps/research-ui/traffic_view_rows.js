@@ -13,6 +13,17 @@ function trafficTimeValue(request) {
   const milliseconds = /^(\d+(?:\.\d+)?) ms$/.exec(String(request.time));
   return milliseconds && Number.isFinite(Number(milliseconds[1])) ? Number(milliseconds[1]) : null;
 }
+// The order the request index gives texts (protocol/request-index-v2.md): by code
+// point, whatever the language of the Mac. UTF-16 writes the code points past
+// U+FFFF with units below U+E000, so those units rank last here.
+function trafficTextOrder(left, right) {
+  const shorter = Math.min(left.length, right.length);
+  let at = 0;
+  while (at < shorter && left.charCodeAt(at) === right.charCodeAt(at)) at += 1;
+  if (at === shorter) return left.length - right.length;
+  const rank = unit => unit >= 0xd800 && unit < 0xe000 ? unit + 0x10000 : unit;
+  return rank(left.charCodeAt(at)) - rank(right.charCodeAt(at));
+}
 function trafficSortedRequests(requests, key = 'capture', direction = 1) {
   if (key === 'capture') return direction < 0 ? [...requests].reverse() : requests;
   const value = request => key === 'name' ? trafficTargetParts(request).name
@@ -24,11 +35,14 @@ function trafficSortedRequests(requests, key = 'capture', direction = 1) {
               : key === 'initiator' ? trafficInitiatorLabel(request)
                 : key === 'protocol' ? request.protocol ?? null : request.method;
   // Precompute URL/type keys once; stable ties retain evidence order.
-  return requests.map((request, index) => ({request, index, value: value(request)})).sort((a, b) => {
+  return requests.map((request, index) => {
+    const found = value(request), text = found === null || ['number', 'bigint'].includes(typeof found) ? null : String(found);
+    return {request, index, value: text ?? found, folded: text?.toLowerCase()};
+  }).sort((a, b) => {
     if (a.value === null || b.value === null) return a.value === b.value ? a.index - b.index : a.value === null ? 1 : -1;
     const comparison = typeof a.value === 'number' ? a.value - b.value
       : typeof a.value === 'bigint' ? (a.value < b.value ? -1 : a.value > b.value ? 1 : 0)
-        : String(a.value).localeCompare(String(b.value));
+        : trafficTextOrder(a.folded, b.folded) || trafficTextOrder(a.value, b.value);
     return comparison * direction || a.index - b.index;
   }).map(entry => entry.request);
 }

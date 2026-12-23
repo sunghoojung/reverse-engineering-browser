@@ -52,6 +52,12 @@ is skipped, counted and named by its line in `input_coverage.omissions`. The
 waits and the answer before a run ends are in
 [`protocol/http-api.md`](../../protocol/http-api.md#vm-analysis-runs).
 
+During a live session the launcher keeps the stored documents current with one
+`origin-trace-vm --follow` ([`src/vm/follow.rs`](src/vm/follow.rs)). It analyzes
+again each time the manifest or the capture provenance changed, goes on in the
+same way, so a content is read and analyzed once however often the manifest
+grows, and ends with the launcher.
+
 ## Locks and reader slots
 
 Reads of the stores and artifacts run on blocking threads, four at a time: each
@@ -181,7 +187,11 @@ one piece of memory), the index
 (`index`, `build`: SQLite checkpoints of the frame stack beside the stream in
 `recording-index/`), the verifier (`verify`) and the queries (`query`,
 `service`). `src/app/recording.rs` serves them; see
-[Recording streams](../../protocol/http-api.md). The stream stays the only
+[Recording streams](../../protocol/http-api.md). One worker (`follow`) indexes
+the open streams. It works on a stream that was just opened, that a request asks
+for or that the recorder's manifest says something new of, and looks at no other,
+so an idle backend costs one look at the manifest however many stream folders
+there are. The stream stays the only
 authority: an index that is missing, damaged, from another version or built from
 other words (its source's name, first words, words before the last checkpoint,
 every closed chunk's digest, length) is rebuilt, and a stream is never changed.
@@ -268,7 +278,8 @@ upstream semantic ancestor walks and block-hoisting expansion before they run.
 Every classification caller re-executes itself through a shared hidden worker
 entry, including the CLI, backend, API executable and Cargo harnesses. Packaged
 names do not change worker selection; no sibling analyzer is discovered.
-The standalone `OriginTraceVMAnalyzer` remains the live-session batch CLI.
+The standalone `OriginTraceVMAnalyzer` is the batch CLI and the one that follows
+a live session.
 Artifacts of any size are analyzed in full within a separate temporary heap
 ceiling: the machine's physical memory less a reserve. The worker allocator
 checks every allocation before calling the system allocator, including arena,

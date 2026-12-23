@@ -116,6 +116,18 @@ pub(crate) fn fold(transaction: &Transaction<'_>, event: &Value) -> Result<()> {
     Ok(())
 }
 
+/// Whether the event is a record only a connection has, which `fold` reads: it
+/// says that its request is a WebSocket, whatever became of the request's start.
+pub(crate) fn of_connection(event: &Value) -> bool {
+    let is = |decodes: fn(&[u8]) -> bool| payload(event).is_some_and(|bytes| decodes(&bytes));
+    match event["type"].as_str() {
+        Some("websocket_opened") => is(|bytes| Opened::decode(bytes).is_some()),
+        Some("websocket_messages") => is(|bytes| Segment::decode(bytes).is_some()),
+        Some("websocket_closed") => is(|bytes| Closed::decode(bytes).is_some()),
+        _ => false,
+    }
+}
+
 fn ensure(transaction: &Transaction<'_>, key: Key) -> Result<()> {
     transaction
         .prepare_cached(

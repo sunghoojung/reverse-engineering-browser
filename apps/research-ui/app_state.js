@@ -101,7 +101,7 @@
         requestDomain: 'all',
         hideBrowserInternal: false,
         captureExclusions: null,
-        headerCoverage: null,
+        lateHeaderRecords: null,
         trafficKnownIds: null,
         trafficPendingCount: 0,
         trafficFilterKey: null,

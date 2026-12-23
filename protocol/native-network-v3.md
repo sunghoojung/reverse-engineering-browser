@@ -2454,9 +2454,13 @@ is true only when all are zero, no list is unread and no queue dropped a
 record. Before it, an answer over lost lists read as proof that no other
 request sent or set the cookie.
 
-The Traffic footer shows the same counts for the loaded rows as one item,
-"N header sets missing", whose breakdown lists each count with its reason, so
-the footer stays one item however many reasons there are.
+The Traffic footer counts the rows that carry such a mark among all that match
+the filters, as one item, "Headers lost in N requests", so a request that lost
+nothing, such as one the HTTP cache answered, is not in it. Its breakdown says
+how many requests lost each part and why, and apart from them how many header
+blocks and cookie lists came after their request was no longer followed: those
+belong to no row (`network_headers_unattributed` above). The item stays one however many reasons
+there are.
 
 ### Consumers
 

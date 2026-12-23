@@ -4,6 +4,10 @@ import Foundation
 // Rust-only stored-evidence reads, answered by the bundled backend run idle over the same stores for this app alone.
 // Analyses of an artifact are among them, so stored and live workspaces run the same code with the same
 // absence of size limits and deadlines.
+//
+// Every route the page asks for is in one of three places: forwarded here, answered by LocalContentHandler, or in
+// `liveOnly` with the reason. tools/check-stored-window-routes.mjs reads the page's scripts and fails for one that is
+// in none, so a route added to the page cannot be forgotten here.
 final class StoredEvidenceBackend {
   static let getRoutes: Set<String> = [
     "/api/requests", "/api/requests/har", "/api/request-headers", "/api/request-cookies", "/api/cookie-provenance",
@@ -11,12 +15,29 @@ final class StoredEvidenceBackend {
     "/api/source-facts/rows", "/api/deobfuscation", "/api/artifact-map", "/api/wasm", "/api/wasm/search", "/api/wasm/functions",
     "/api/wasm/graph", "/api/wasm/identification", "/api/wasm/pseudocode", "/api/wasm/value-flow", "/api/wasm/call-sites", "/api/wasm/diff",
     "/api/wasm/annotations",
-    "/api/artifacts/search", "/api/backend-map", "/api/session/summary", "/api/session/completeness",
+    "/api/artifacts/search", "/api/backend-map", "/api/session/summary", "/api/session/completeness", "/api/session/context",
+    "/api/xrefs", "/api/flow-graph", "/api/flow-graph/paths", "/api/js-invocation-sites", "/api/wasm/runs", "/api/wasm/runs/memory",
+    "/api/analysis/vm", "/api/analysis/vm/opcodes", "/api/analysis/vm/host-links", "/api/analysis/vm/experiments",
     "/api/recording/states", "/api/recording/states/machine", "/api/recording/states/program", "/api/recording/states/steps",
     "/api/recording/states/at", "/api/recording/states/value", "/api/recording/states/trace", "/api/recording/states/pictures",
   ]
-  static let postRoutes: Set<String> = ["/api/native-debugger/actions", "/api/wasm/annotations/actions", "/api/recording/states/actions"]
-  static let maximumBodyBytes = 64 * 1024
+  static let postRoutes: Set<String> = [
+    "/api/native-debugger/actions", "/api/wasm/annotations/actions", "/api/wasm/runs", "/api/graph-layout",
+    "/api/evidence/packages/export", "/api/evidence/packages/validate", "/api/evidence/packages/compare", "/api/float32/compare",
+    "/api/analysis/vm/packs/apply", "/api/analysis/vm/packs/compare", "/api/analysis/vm/experiments", "/api/js-invocation-sites/actions",
+    "/api/recording/states/actions",
+  ]
+  // What cannot work without a running session, with what the page is told. Nothing else may be refused for being in
+  // a stored window.
+  static let liveOnly: [String: String] = [
+    "/api/capture/actions": "Stopping or clearing a capture needs a live session.",
+    "/api/session/actions": "Acting on the browser needs a live session.",
+    "/api/native-console/actions": "The Console works in a live session.",
+    "/api/native-console/document-start": "The Console works in a live session.",
+    // Runs the app's own example program and reads nothing of a stored session.
+    "/api/vm-debugger/actions": "The example VM program runs in a live session.",
+    "/api/vm-debugger/trace": "The example VM program runs in a live session.",
+  ]
   static let startSeconds = 15.0
   static let retrySeconds = 10.0
 
@@ -394,11 +415,8 @@ final class StoredEvidenceBackend {
   }
 
   private static func body(of request: URLRequest) throws -> Data {
-    let oversized = Failure(status: 413, code: "resource_limit", message: "The request body is oversized")
-    if let body = request.httpBody {
-      guard body.count <= maximumBodyBytes else { throw oversized }
-      return body
-    }
+    // The page's own body, already in memory. The backend refuses one over the limit of its operation.
+    if let body = request.httpBody { return body }
     guard let stream = request.httpBodyStream else { return Data() }
     stream.open()
     defer { stream.close() }
@@ -409,7 +427,6 @@ final class StoredEvidenceBackend {
       if count < 0 { throw Failure(status: 400, code: "invalid_request", message: "The request body could not be read") }
       if count == 0 { break }
       data.append(buffer, count: count)
-      guard data.count <= maximumBodyBytes else { throw oversized }
     }
     return data
   }

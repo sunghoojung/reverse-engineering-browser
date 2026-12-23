@@ -26,6 +26,11 @@ extension LocalContentHandler {
       return
     }
 
+    if let reason = StoredEvidenceBackend.liveOnly[requestURL.path] {
+      sendError(reason, status: 503, code: "dependency_unavailable", to: urlSchemeTask)
+      return
+    }
+
     do {
       let response: (Data, String, Int, [String: String])
       switch requestURL.path {
@@ -46,28 +51,11 @@ extension LocalContentHandler {
       case "/api/vm-debugger":
         response = (try JSONSerialization.data(withJSONObject: [
           "schema": "reb-owned-vm-debug-session-v1", "available": false,
-          "unavailable_reason": "Open a live workspace to run the owned native fixture.",
+          "unavailable_reason": "start a live session to run it",
           "backend_instance_id": "stored-evidence", "session": NSNull()
         ]), "application/json; charset=utf-8", 200, [:])
-      case "/api/vm-debugger/actions", "/api/vm-debugger/trace":
-        response = (try JSONSerialization.data(withJSONObject: [
-          "error": "Owned fixture controls require a live workspace.",
-          "code": "dependency_unavailable", "details": [:]
-        ]), "application/json; charset=utf-8", 503, [:])
       case "/api/native-console":
         response = (Data("{\"contract_version\":2,\"available\":false,\"state\":\"idle\",\"session_id\":null,\"message\":\"The Console works in a live session: start one to use it. Captured evidence can be read without it.\"}".utf8), "application/json; charset=utf-8", 200, [:])
-      case "/api/evidence/packages/export", "/api/evidence/packages/validate", "/api/evidence/packages/compare":
-        response = (try JSONSerialization.data(withJSONObject: [
-          "error": "Metadata packages are unavailable in stored-evidence native mode. Open a live workspace or the browser development UI.",
-          "code": "dependency_unavailable", "details": [:]
-        ]), "application/json; charset=utf-8", 503, [:])
-      case "/api/wasm/runs", "/api/wasm/runs/memory":
-        // Offline runs execute in the Rust backend's interpreter, which the
-        // stored-evidence scheme does not host.
-        response = (try JSONSerialization.data(withJSONObject: [
-          "error": "Offline Wasm runs need a live workspace. Nothing ran.",
-          "code": "dependency_unavailable", "details": [:]
-        ]), "application/json; charset=utf-8", 503, [:])
       case "/api/decoder":
         response = (try decoderService.state(), "application/json; charset=utf-8", 200, [:])
       case "/api/decoder/actions":
@@ -137,8 +125,6 @@ extension LocalContentHandler {
           profileResponse.1,
           profileResponse.2
         )
-      case "/api/analysis/vm":
-        response = (try vmAnalysisResponse(for: requestURL), "application/json; charset=utf-8", 200, [:])
       default:
         if requestURL.path.hasPrefix("/api/artifacts/") && requestURL.path.hasSuffix("/content") {
           let content = try artifactContentResponse(for: requestURL)
@@ -243,7 +229,7 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
 
     let researchUIURL = resourcesURL.appendingPathComponent("research-ui", isDirectory: true)
     let indexURL = researchUIURL.appendingPathComponent("index.html")
-    let eventStoreURL = configuredEventStore(resourcesURL: resourcesURL)
+    let eventStoreURL = configuredEventStore()
     let traceStoreURL = configuredTraceStore(eventStoreURL: eventStoreURL)
     let signalStoreURL = configuredSignalStore(eventStoreURL: eventStoreURL)
     let artifactStoreURL = configuredArtifactStore(eventStoreURL: eventStoreURL)
@@ -356,6 +342,11 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
         environment: ProcessInfo.processInfo.environment, applicationSupport: originTraceSupportURL()))
     sessionPanel.decide = { [weak self] choice in self?.answerLiveSessionPanel(choice) }
     sessionPanel.openSettings = { [weak self] in self?.openSettings(pane: "agents") }
+    sessionPanel.canStart = !liveSessionCoordinator.isRunning
+    liveSessionCoordinator.phaseChanged = { [weak self] in
+      guard let self else { return }
+      self.sessionPanel?.canStart = !self.liveSessionCoordinator.isRunning
+    }
     sessionPanel.held = Set(LiveSessionOptions.held(ProcessInfo.processInfo.environment).keys)
     sessionPanel.modeHeld = LiveCaptureMode.heldBy(ProcessInfo.processInfo.environment) != nil
     configuration.userContentController.addScriptMessageHandler(
@@ -437,7 +428,14 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
     closeSmoke?.willTerminate()
     liveSessionCoordinator.stop()
     contentHandler?.stopStoredBackend()
+    try? FileManager.default.removeItem(at: emptyStoresURL)
   }
+
+  // The stores of a window opened with no session: a folder of this app run that starts out missing, so every read
+  // finds nothing. It is not in the app itself, because the backend keeps an analysis, even of nothing, beside the
+  // artifacts, and a file added to the bundle breaks its signature.
+  private let emptyStoresURL = FileManager.default.temporaryDirectory
+    .appendingPathComponent("origin-trace-no-session-\(UUID().uuidString)", isDirectory: true)
 
   let customBraveBundleIdentifier = "com.brave.Browser.development"
   let customBraveApplicationName = "Brave Browser Development.app"
@@ -506,7 +504,7 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
     (NSApp.modalWindow ?? window).makeKeyAndOrderFront(nil)
   }
 
-  private func configuredEventStore(resourcesURL: URL) -> URL {
+  private func configuredEventStore() -> URL {
     let arguments = CommandLine.arguments
     if let storeFlag = arguments.firstIndex(of: "--store"), storeFlag + 1 < arguments.count {
       return URL(fileURLWithPath: arguments[storeFlag + 1]).standardizedFileURL
@@ -516,7 +514,7 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
     {
       return URL(fileURLWithPath: configuredPath).standardizedFileURL
     }
-    return resourcesURL.appendingPathComponent("events.jsonl")
+    return emptyStoresURL.appendingPathComponent("events.jsonl")
   }
 
   private func configuredArtifactStore(eventStoreURL: URL) -> URL {

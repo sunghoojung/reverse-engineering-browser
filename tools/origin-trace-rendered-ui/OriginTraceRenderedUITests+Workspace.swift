@@ -133,6 +133,67 @@ extension OriginTraceRenderedUITests {
     }
   }
 
+  // A workspace opened by its shortcut starts on what it is used through, Tab
+  // goes from the list into the open request, the arrows walk a menu, and Escape
+  // closes what is open around the workspace after the keyboard has left it.
+  // tools/check-workspace-keyboard.mjs has every case in a DOM model; this is
+  // WebKit's own focus, its ring and its Tab.
+  @MainActor
+  func test48WorkspaceKeyboard() async throws {
+    let shortcuts: [(key: String, code: UInt16, screen: String, control: String)] = [
+      ("3", 20, "vm", "#vm-list .vm-row"), ("6", 22, "backend", ".backend-map-tabs [role=\"tab\"]"),
+      ("8", 28, "analyst", "#analyst-tree .analyst-tree-row, #analyst-new-script"), ("9", 25, "tools", "#decoder-input"),
+    ]
+    for size in windowSizes {
+      let ui = try await prepare(size)
+      try await show(ui, "vm")
+      try await ui.waitUntil("document.querySelector('#vm-list .vm-row') !== null", timeout: 60, "\(size.name): the VM findings did not load")
+      try await show(ui, "traffic")
+      for (key, code, screen, control) in shortcuts {
+        try await ui.key(code, key, modifiers: [.command])
+        try await ui.waitUntil("!document.querySelector('#screen-\(screen)').hidden && document.activeElement?.matches(\(String(reflecting: control)))",
+          "\(size.name): ⌘\(key) did not put the keyboard on \(control)")
+        let focused = try await ui.json("__rebUiProbe.focusState()")
+        XCTAssertEqual(focused["focusVisible"] as? Bool, true, "\(size.name) \(screen): \(focused)")
+        XCTAssertEqual(focused["inViewport"] as? Bool, true, "\(size.name) \(screen): \(focused)")
+        try await ui.screenshot("keyboard-shortcut-\(screen)-\(size.name)")
+      }
+
+      try await show(ui, "traffic")
+      try await ui.click("#screen-traffic .request-row", containing: "item-3.scroll.test")
+      try await ui.waitUntil("!document.querySelector('#screen-traffic .detail-pane').hidden", "\(size.name): the request did not open")
+      _ = try await ui.value("(document.querySelector('#screen-traffic .request-row[aria-selected=\"true\"]').focus(), true)")
+      try await ui.tab()
+      try await ui.waitUntil("document.activeElement?.matches('.inspector-tab[aria-selected=\"true\"]')", "\(size.name): Tab did not enter the open request")
+      try await ui.screenshot("keyboard-tab-into-request-\(size.name)")
+
+      try await show(ui, "backend")
+      for (name, opener, pane, inside) in [("Console", "#native-console-toggle", "#native-console-panel", "#native-console-close"),
+                                           ("Cross-references", "#xrefs-toggle", "#xrefs-dock", "#xrefs-close")] {
+        try await ui.click(opener)
+        try await ui.waitUntil("!document.querySelector('\(pane)').hidden", "\(size.name): \(name) did not open")
+        _ = try await ui.value("(document.querySelector('\(inside)').focus(), document.querySelector('#backend-tab-stack').focus(), true)")
+        try await ui.key(53, "\u{1B}")
+        try await ui.waitUntil("document.querySelector('\(pane)').hidden && document.activeElement?.id === 'backend-tab-stack'",
+          "\(size.name): Escape from outside did not close \(name) and leave the keyboard where it was")
+      }
+      try await ui.click("#investigation-navigation summary")
+      try await ui.waitUntil("document.querySelector('#investigation-navigation details').open", "\(size.name): History did not open")
+      try await ui.screenshot("keyboard-history-\(size.name)")
+      try await ui.key(53, "\u{1B}")
+      try await ui.waitUntil("!document.querySelector('#investigation-navigation details').open", "\(size.name): Escape did not close History")
+
+      try await show(ui, "vm")
+      _ = try await ui.value("(document.querySelector('.vm-menu summary').focus(), true)")
+      try await ui.key(125, "\u{F701}", modifiers: [.function, .numericPad])
+      try await ui.waitUntil("document.querySelector('.vm-menu').open && document.activeElement === document.querySelector('.vm-menu button:not(:disabled)')",
+        "\(size.name): Down did not open the menu and enter it")
+      try await ui.screenshot("keyboard-vm-menu-\(size.name)")
+      try await ui.key(53, "\u{1B}")
+      try await ui.waitUntil("!document.querySelector('.vm-menu').open && document.activeElement?.matches('.vm-menu summary')", "\(size.name): Escape did not close the menu")
+    }
+  }
+
   // The dock follows the selection, lists recorded links only and is keyboard
   // reachable. Long values stay inert text and truncate with an ellipsis.
   @MainActor

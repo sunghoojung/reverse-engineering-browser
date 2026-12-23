@@ -39,8 +39,10 @@ function invocationSiteArmed(session) {
   return (session?.sites ?? []).filter(site => site.armed !== false);
 }
 
-// What the session header says about this capture and the saved set.
-function invocationSiteHeader(set) {
+// What the session header says about this capture and the saved set. A session
+// opened from disk (`stored`) does not say what its capture tracked, so nothing
+// here claims it tracked no functions.
+function invocationSiteHeader(set, stored = false) {
   if (!set) return null;
   const session = set.session ?? {}, saved = Number(set.count) || 0;
   const stale = (set.sites ?? []).filter(site => site.retained?.state === 'other_version').length;
@@ -66,7 +68,7 @@ function invocationSiteHeader(set) {
   } else if (saved > 0) {
     kind = 'saved';
     text = `${invocationSitePlural(saved, 'function')} saved for the next capture`;
-    title = `This capture tracks no functions. ${INVOCATION_SITE_NEXT_CAPTURE}`;
+    title = `${stored ? '' : 'This capture tracks no functions. '}${INVOCATION_SITE_NEXT_CAPTURE}`;
   } else {
     return null;
   }
@@ -85,6 +87,7 @@ function invocationSiteHeader(set) {
 
 function createInvocationSitesPanel({root, chip, trackButton, getSource, positionProblem, getPosition, onReveal, onShow,
   fetcher = fetch, protocol = globalThis.location?.protocol}) {
+  const stored = protocol === 'reb:';
   const model = {available: null, set: null, error: '', status: '', result: null, busy: false, confirmClear: false};
   const node = (tag, text = '', className = '') => {
     const element = document.createElement(tag);
@@ -136,7 +139,7 @@ function createInvocationSitesPanel({root, chip, trackButton, getSource, positio
   });
 
   const unavailableReason = () => {
-    if (!['http:', 'https:'].includes(protocol)) return 'Tracking needs the live session’s local API; it is unavailable in stored-evidence native mode.';
+    if (protocol === 'file:') return 'Tracking needs a backend, and this page was opened from a file.';
     if (model.available === false) return 'This backend does not save invocation sites.';
     return '';
   };
@@ -280,7 +283,7 @@ function createInvocationSitesPanel({root, chip, trackButton, getSource, positio
 
   function renderSession() {
     const state = model.set?.session;
-    if (!state) { session.textContent = ''; return; }
+    if (!state || (stored && state.state === 'not_armed')) { session.textContent = ''; return; }
     const names = invocationSiteArmed(state).map(site => site.label).join(', ');
     const tracks = state.count > 0
       ? `This capture tracks ${names}${state.digests ? ', with settled-value digests (sensitive capture)' : ''}.`
@@ -343,7 +346,7 @@ function createInvocationSitesPanel({root, chip, trackButton, getSource, positio
         : 'Track calls to the function at the current position, starting with the next capture');
     }
     if (chip) {
-      const header = unavailable ? null : invocationSiteHeader(model.set);
+      const header = unavailable ? null : invocationSiteHeader(model.set, stored);
       chip.hidden = !header;
       if (header) {
         chip.textContent = header.text;

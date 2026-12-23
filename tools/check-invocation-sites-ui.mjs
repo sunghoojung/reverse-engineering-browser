@@ -261,15 +261,23 @@ const resolution = extra => ({format: 'reb-js-invocation-site-resolution-v1', st
   await lone.ui.refresh();
   assert.equal(lone.track.disabled, true);
   assert.match(lone.track.title, /lone surrogate.*not strict UTF-8/);
-  // Stored-evidence native mode has no backend: nothing is fetched or offered.
-  const offline = panel({protocol: 'reb:', responses: () => { throw new Error('No request may be sent'); }});
+  // The stored window saves functions for the next capture and does not claim
+  // that the session it shows tracked none: that is not recorded in it.
+  const stored = panel({protocol: 'reb:', responses: () => ({status: 200, body: set([site('window.hsw')])})});
+  await stored.ui.refresh();
+  assert.equal(stored.ui.input.disabled, false);
+  assert.equal(stored.chip.hidden, false);
+  assert.match(stored.chip.title, /^Tracking starts with the next capture/);
+  assert.doesNotMatch(stored.text(), /This capture tracks no functions/);
+  // A page opened from a file has no backend: nothing is fetched or offered.
+  const offline = panel({protocol: 'file:', responses: () => { throw new Error('No request may be sent'); }});
   await offline.ui.refresh();
   assert.equal(offline.requests.length, 0);
   assert.equal(offline.chip.hidden, true);
   assert.equal(offline.ui.input.disabled, true);
   assert.equal(offline.track.disabled, true);
-  assert.match(offline.text(), /unavailable in stored-evidence native mode/);
-  console.log('PASS invocation site pane: failed refresh keeps the last list, server refusals shown, original-view and strict UTF-8 rules, offline native mode sends nothing');
+  assert.match(offline.text(), /needs a backend, and this page was opened from a file/);
+  console.log('PASS invocation site pane: failed refresh keeps the last list, server refusals shown, original-view and strict UTF-8 rules, a stored window saves for the next capture, a page from a file sends nothing');
 }
 
 {

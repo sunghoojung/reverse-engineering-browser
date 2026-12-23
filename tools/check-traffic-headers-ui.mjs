@@ -207,8 +207,9 @@ assert.equal(panel.querySelector('pre')?.textContent, 'Location: /final\r\nSet-C
   const coverage = api.trafficHeaderCoverage([...rows, redirected, sent, refused]);
   assert.deepEqual(Object.fromEntries(coverage.missing), {from_cache: 2, failed: 1, download: 1, service_worker: 2, not_reported: 1});
   assert.equal(api.trafficHeaderCoverageNotice(coverage),
-    '2 header blocks not retained (1 older header budget, 1 size limit) · 1 cookie list not retained (queue refused) · ' +
-    '3 late header records on no row · 7 requests without final headers (2 HTTP cache, 1 failed, 1 download, 2 service worker, 1 not reported)');
+    '2 header sets not kept: 1 past the limit of an older browser, 1 too large · 1 cookie list not kept: the queue was full · ' +
+    '3 header sets arrived too late to belong to a request · 7 requests without the headers that were sent: ' +
+    '2 answered by the HTTP cache, 1 failed first, 1 became a download, 2 answered by a service worker, 1 not reported by the browser');
   assert.equal(api.trafficHeaderCoverageNotice(api.trafficHeaderCoverage([sent])), '', 'a complete row adds nothing');
   // The footer shows one count for all of them.
   assert.equal(api.trafficHeaderGapCount(coverage), 3 + 3 + 7);

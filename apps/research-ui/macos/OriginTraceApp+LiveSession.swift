@@ -80,6 +80,9 @@ extension OriginTraceApp {
       automaticSessionSuppressed = true
       presentOriginTraceWindow()
       leaveEndedLiveWorkspace()
+    case (.new, .hidden):
+      guard !liveSessionCoordinator.isRunning else { return }
+      newLiveSession(nil)
     case (.review(let folder), .failed):
       reviewSession(folder)
     default:

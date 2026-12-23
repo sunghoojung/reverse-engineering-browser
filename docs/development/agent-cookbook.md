@@ -235,7 +235,7 @@ identifiers, for example:
 | `native_wasm_dispatch_function_budget_incomplete` | That function's own `br_table` allowance for the window was reached (64 unless the session set one). Other functions can still be recorded, and the function records again next window. The refused execution is a `wasm_dispatch_overflow` identity. |
 | `native_wasm_indirect_function_budget_incomplete` | That function's own `call_indirect` maximum was reached. The refused call is a `wasm_indirect_overflow` identity. |
 | `native_wasm_indirect_site_budget_incomplete` | That `call_indirect` site's maximum was reached. The refused call is a `wasm_indirect_overflow` identity. |
-| `native_wasm_dispatch_filtered` | The module or function was excluded. It did not consume a sample index. The research UI labels this as a sample-policy exclusion, not a loss. The excluded execution still keeps an overflow identity. |
+| `native_wasm_dispatch_filtered` | The module or function was excluded. It did not consume a sample index. The research UI labels it "left out by your filter", not a loss. The excluded execution still keeps an overflow identity. |
 | `native_wasm_dispatch_worker_unsupported` | A `br_table` ran in a worker, which is not sampled. |
 | `native_wasm_dispatch_worklet_unsupported` | A `br_table` ran in a worklet, which is not sampled. |
 | `native_wasm_dispatch_jitless_unsupported` | Jitless Wasm is outside the Liftoff hooks. |

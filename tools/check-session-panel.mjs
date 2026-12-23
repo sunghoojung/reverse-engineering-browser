@@ -70,7 +70,7 @@ push(choose(saved(1, [{label: 'window.hsw', sourceURL: 'https://hcaptcha.test/gl
 assert.equal(panel.hidden, false);
 assert.equal(panel.dataset.state, 'choose');
 for (const phrase of ['Start a live research session', 'Choose what this session captures.',
-  'You can start another session later from the Origin Trace menu.', 'Capture mode', 'Content (default)', 'Metadata only',
+  'After Continue Offline, Start a session in the sidebar opens these choices again.', 'Capture mode', 'Content (default)', 'Metadata only',
   'Retains request paths, queries and bodies, every response body whole with media and fonts, request and response headers, cookies, and Canvas images.',
   'Keeps request hosts and each request body’s length, type and SHA-256, without headers, cookies or Canvas images.',
   'Stored scripts and modules keep their full URLs on this Mac. Only a redacted copy you export changes them.',
@@ -718,6 +718,38 @@ push({panel: 'hidden'});
 assert.equal(panel.hidden, true);
 assert.equal(panel.children.length, 0);
 await settle();
+
+// With no session the sidebar's state gives way to the button that opens the
+// choices, in a window where native says it can. The backend answers `idle` for
+// a session opened from a folder too, which is not an empty window.
+{
+  const start = document.getElementById('session-start'), capture = document.getElementById('capture-state');
+  const shell = (mode, events = 0) => runInContext(`state.sessionMode = '${mode}'; state.events = Array.from({length: ${events}}, () => ({})); renderShellStatus();`, context);
+  const offered = () => { assert.equal(capture.hidden, !start.hidden, 'one of the two is shown'); return !start.hidden; };
+  assert.equal(offered(), false, 'nothing is offered before native speaks for it');
+  shell('idle');
+  assert.equal(offered(), false, 'a window without the native bridge, or whose app cannot start, keeps the state');
+  push({panel: 'hidden', canStart: true});
+  assert.equal(offered(), true, 'an empty window offers a session');
+  assert.equal(start.tagName, 'BUTTON'); assert.equal(start.getAttribute('type'), 'button');
+  assert.equal(start.querySelector('.nav-label').textContent, 'Start a session', 'it says what it does');
+  assert.match(start.getAttribute('aria-label'), /Start a session\. No session is open\./, 'and the collapsed sidebar\'s icon says both');
+  assert(start.closest('.sidebar-head'), 'it stands where the state stood');
+  answer = () => ({ok: true});
+  start.click(); await settle();
+  assert.deepEqual(posted.at(-1), {op: 'new'}, 'it asks for what New Live Session does, and starts nothing itself');
+  push({panel: 'choose', mode: 'content', modes, sites: {state: 'empty', generation: 20, limit: 8, items: []}, canStart: false});
+  assert.equal(offered(), false, 'the open choices are the way on');
+  push({panel: 'hidden', canStart: true}); assert.equal(offered(), true, 'Continue Offline leads back to it');
+  shell('idle', 2); assert.equal(offered(), false, 'a session opened from a folder keeps its state');
+  shell('live'); assert.equal(offered(), false, 'so does a live one');
+  shell('idle'); push({panel: 'hidden', canStart: false}); assert.equal(offered(), false, 'a session that runs offers no other');
+  // A refusal is native's to explain with its next state; nothing is thrown.
+  push({panel: 'hidden', canStart: true}); answer = () => new Error('A session is already open or starting.');
+  start.click(); await settle();
+  answer = () => ({ok: true});
+  push({panel: 'hidden', canStart: false}); shell('preview');
+}
 assert.deepEqual(asyncErrors, [], 'no unhandled rejection');
 release();
 
@@ -726,7 +758,7 @@ const native = readFileSync(new URL('../apps/research-ui/macos/SessionPanel.swif
 // A script native ran in the page would take the activation of a click it
 // landed in; states go only as answers to the page's request (NativePageOutbox).
 assert.doesNotMatch(native, /callAsyncJavaScript|evaluateJavaScript/, 'native runs no script in the page');
-for (const op of ['state', 'start', 'retry', 'review', 'offline', 'removeSite', 'clearSites', 'openSettings']) {
+for (const op of ['state', 'new', 'start', 'retry', 'review', 'offline', 'removeSite', 'clearSites', 'openSettings']) {
   assert(native.includes(`case "${op}"`) || native.includes(`"${op}"`), `native handles ${op}`);
 }
 // A start is accepted only through LivePanelStart.parse, whose rules (the mode
@@ -740,6 +772,13 @@ assert.match(startCase, /accept\(\.start\(start\.mode, chosen\)\)/, 'native star
 assert.doesNotMatch(startCase, /body\[/, 'the start case reads nothing from the page but through the parser');
 const coordinator = readFileSync(new URL('../apps/research-ui/macos/LiveSessionCoordinator.swift', import.meta.url), 'utf8');
 assert.match(coordinator, /isSubset\(of: \["op", "mode"\]\)/, 'the parser refuses any other key');
+// Start a session is the page's New Live Session, guarded twice: only without a
+// session, and only while no panel is open.
+const newCase = native.slice(native.indexOf('case "new":'), native.indexOf('case "start":'));
+assert.match(newCase, /guard content == \.hidden, canStart else/);
+assert.match(native, /value\["canStart"\] = canStart && content == \.hidden/, 'every state says whether a session can be started');
+assert.match(readFileSync(new URL('../apps/research-ui/macos/OriginTraceApp+LiveSession.swift', import.meta.url), 'utf8'),
+  /case \(\.new, \.hidden\):\s+guard !liveSessionCoordinator\.isRunning else \{ return \}\s+newLiveSession\(nil\)/, 'and it opens the menu item\'s choices');
 // No content size or media switch remains in the app or the launcher.
 const launcher = await readLiveSessionLauncher();
 for (const [name, source] of [['the app', coordinator + native], ['the launcher', launcher]]) {

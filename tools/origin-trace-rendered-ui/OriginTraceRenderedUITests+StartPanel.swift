@@ -79,11 +79,17 @@ extension OriginTraceRenderedUITests {
   // which then cannot answer, so that question is answered deliberately.
   @MainActor
   func openStartPanel(_ ui: Harness) async throws {
+    var backstop: Timer?
+    defer { backstop?.invalidate() }
+    try await awaitStartPanel(ui) { backstop = try self.chooseMenuItem("newLiveSession:") }
+  }
+
+  @MainActor
+  private func awaitStartPanel(_ ui: Harness, _ open: () async throws -> Void) async throws {
     // New Live Session always loads the bundled workspace again, so wait for
     // a document other than this one.
     _ = try? await ui.script("window.__rebOutgoingDocument = true; return true;")
-    let backstop = try chooseMenuItem("newLiveSession:")
-    defer { backstop.invalidate() }
+    try await open()
     let ready = "window.__rebOutgoingDocument === undefined && location.protocol === 'reb:' && document.readyState === 'complete' "
       + "&& typeof state === 'object' && state.apiCollectionLoaded && document.querySelector('#session-panel')?.dataset.state === 'choose'"
     let deadline = Date().addingTimeInterval(30)
@@ -424,12 +430,35 @@ extension OriginTraceRenderedUITests {
         XCTAssertEqual(after["protocol"] as? String, "reb:", "\(name): the offline workspace stays: \(after)")
         XCTAssertNotEqual(after["focus"] as? String, "body", "\(name): focus returns to the workspace: \(after)")
         try await ui.screenshot("start-panel-offline-\(name)")
+        try await assertSessionStart(ui, name)
       }
     } catch {
       try? await returnToHarness(ui, harnessURL)
       throw error
     }
     try await returnToHarness(ui, harnessURL)
+  }
+
+  // After Continue Offline no session is open: Start a session stands at the
+  // top of the sidebar, also in the collapsed rail, and opens the same choices
+  // from the keyboard. The state it replaces returns with a session.
+  @MainActor
+  private func assertSessionStart(_ ui: Harness, _ name: String) async throws {
+    try await ui.waitUntil("!document.querySelector('#session-start').hidden && document.querySelector('#capture-state').hidden",
+      "\(name): the empty window did not offer a session")
+    try await assertFullyVisible(ui, "#session-start", "\(name) Start a session")
+    try await assertLayout(ui, ".sidebar", "\(name) sidebar with Start a session")
+    let button = try await ui.json("({label: document.querySelector('#session-start').getAttribute('aria-label'), words: document.querySelector('#session-start .nav-label').textContent, status: document.querySelector('#broker-status').innerText})")
+    XCTAssertEqual(button["label"] as? String, "Start a session. No session is open.", "\(name): \(button)")
+    XCTAssertTrue((button["status"] as? String ?? "").contains("No session"), "\(name): one name for the state: \(button)")
+    _ = try await ui.value("(document.querySelector('#session-start').focus({focusVisible: true}), true)")
+    try await ui.screenshot("start-a-session-\(name)")
+    try await lightScreenshot(ui, "start-a-session", name, scope: ".sidebar")
+    try await awaitStartPanel(ui) { try await ui.key(36, "\r") }
+    let focused = try await ui.value("document.activeElement?.id") as? String ?? ""
+    XCTAssertEqual(focused, "session-panel-start", "\(name): the choices have the keyboard")
+    try await ui.click("#session-panel-offline")
+    try await ui.waitUntil("document.querySelector('#session-panel').hidden && !document.querySelector('#session-start').hidden", "\(name): Continue Offline did not return to Start a session")
   }
 
   // A Content session keeps every body whole: the start panel offers the mode
@@ -660,7 +689,7 @@ extension OriginTraceRenderedUITests {
         let reopened = try await traffic.json("({expanded: \(expanded), text: getComputedStyle(\(line)).display})")
         XCTAssertEqual(reopened["expanded"] as? String, "false", "\(size.name): the sentence does not reappear unasked: \(reopened)")
         XCTAssertEqual(reopened["text"] as? String, "none", "\(size.name): \(reopened)")
-        // Beside the footer's header gaps item: its breakdown opens in the
+        // Beside the footer's missing header sets item: its breakdown opens in the
         // footer and the not-kept sentence above it, never over each other,
         // and each Escape closes only its own.
         let gapsOpen = "document.querySelector('#request-header-gaps').getAttribute('aria-expanded')"

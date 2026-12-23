@@ -157,34 +157,33 @@ extension OriginTraceApp {
             if ((await fetch('/' + privatePath)).status !== 404) throw new Error(`Private asset exposed: ${privatePath}`);
           }
           window.__rebSmokePrivateAssetsBlocked = true;
+          // The backend answers these in either window: a 400 names the missing selection, a 404 would mean nobody was asked.
+          for (const route of ['/api/xrefs', '/api/flow-graph']) {
+            const refused = await fetch(route), body = await refused.json();
+            if (refused.status !== 400 || body.code !== 'invalid_request') throw new Error(`${route} did not reach a backend: ${refused.status}`);
+          }
           if (typeof mountFloat32Inspector !== 'function' || typeof createFloat32Controller !== 'function' ||
               typeof float32Panel?.controller?.run !== 'function' || typeof float32Panel.controller.snapshot !== 'function') {
             throw new Error('Packaged Float32 module/controller did not load');
           }
-          const float32Live = location.protocol === 'http:';
+          // Both windows ask a backend: the live page its own, the stored one the bundled backend over reb://.
           const float32Disabled = document.querySelector('#float32-run').disabled;
-          if (float32Disabled !== !float32Live || Boolean(float32Unavailable(location.protocol)) !== !float32Live) {
-            throw new Error('Packaged Float32 backend availability is incorrect');
-          }
-          let float32Output = null;
-          if (float32Live) {
-            await float32Panel.controller.run({protocol_version:1,
-              input:{representation:'float32-le',channels:1,frames:1,source:{kind:'bits',words:['80000000']}},
-              reference:{representation:'float32-le',channels:1,frames:1,source:{kind:'bits',words:['00000000']}},
-              tolerances:{absolute:0,relative:0,ulps:0},detail:{start:0,limit:1}});
-            const completed = float32Panel.controller.snapshot();
-            if (completed.pending || completed.status !== 'ready' || completed.stale) throw new Error('Packaged Float32 operation did not complete');
-            const report=completed.report,row=report.detail.rows[0],comparison=report.comparison;
-            float32Output={profile:report.profile,input_sha256:report.input.sha256,reference_sha256:report.reference.sha256,
-              input_bits:row.input.bits,reference_bits:row.reference.bits,input_sign_bit:row.input.sign_bit,reference_sign_bit:row.reference.sign_bit,
-              input_class:row.input.class,reference_class:row.reference.class,raw_bytes_equal:comparison.raw_bytes_equal,
-              all_bits_equal:comparison.all_bits_equal,all_numeric_equal:comparison.all_numeric_equal,
-              all_within_tolerance:comparison.all_within_tolerance,finite_pairs:comparison.finite_pairs,
-              excluded_nonfinite_pairs:comparison.excluded_nonfinite_pairs,absolute_delta:row.difference.absolute_delta,
-              relative_delta:row.difference.relative_delta,ulp_distance:row.difference.ulp_distance,rms_delta:comparison.rms_delta};
-          }
-          window.__rebSmokeFloat32={module_ready:true,mode:float32Live?'live_http':'stored_native',run_disabled:float32Disabled,output:float32Output};
-
+          if (float32Disabled || float32Unavailable(location.protocol)) throw new Error('Packaged Float32 backend availability is incorrect');
+          await float32Panel.controller.run({protocol_version:1,
+            input:{representation:'float32-le',channels:1,frames:1,source:{kind:'bits',words:['80000000']}},
+            reference:{representation:'float32-le',channels:1,frames:1,source:{kind:'bits',words:['00000000']}},
+            tolerances:{absolute:0,relative:0,ulps:0},detail:{start:0,limit:1}});
+          const completed = float32Panel.controller.snapshot();
+          if (completed.pending || completed.status !== 'ready' || completed.stale) throw new Error('Packaged Float32 operation did not complete');
+          const report=completed.report,row=report.detail.rows[0],comparison=report.comparison;
+          const float32Output={profile:report.profile,input_sha256:report.input.sha256,reference_sha256:report.reference.sha256,
+            input_bits:row.input.bits,reference_bits:row.reference.bits,input_sign_bit:row.input.sign_bit,reference_sign_bit:row.reference.sign_bit,
+            input_class:row.input.class,reference_class:row.reference.class,raw_bytes_equal:comparison.raw_bytes_equal,
+            all_bits_equal:comparison.all_bits_equal,all_numeric_equal:comparison.all_numeric_equal,
+            all_within_tolerance:comparison.all_within_tolerance,finite_pairs:comparison.finite_pairs,
+            excluded_nonfinite_pairs:comparison.excluded_nonfinite_pairs,absolute_delta:row.difference.absolute_delta,
+            relative_delta:row.difference.relative_delta,ulp_distance:row.difference.ulp_distance,rms_delta:comparison.rms_delta};
+          window.__rebSmokeFloat32={module_ready:true,mode:location.protocol==='http:'?'live_http':'stored_native',run_disabled:float32Disabled,output:float32Output};
           const artifacts = await fetch('/api/artifacts?limit=500').then(response => response.json());
           const source = artifacts.artifacts?.find(artifact => artifact.kind === 'javascript');
           if (source) {

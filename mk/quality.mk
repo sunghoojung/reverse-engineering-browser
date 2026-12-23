@@ -201,6 +201,8 @@ $(UI_STARTUP_DEPS): tools/ui-startup-deps/package-lock.json
 
 native-only-check: $(UI_STARTUP_DEPS)
 	node tools/check-native-only-ui.mjs
+	node tools/check-workspace-keyboard.mjs
+	node tools/check-stored-window-routes.mjs
 	node tools/check-debugger-sidebar.mjs
 	node tools/check-wasm-diff-ui.mjs
 	node tools/check-traffic-payload-ui.mjs
@@ -495,4 +497,3 @@ capture-completeness-check:
 
 .PHONY: native-artifact-capture-check
 .PHONY: native-transport-loss-check
-

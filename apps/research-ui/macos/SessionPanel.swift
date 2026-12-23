@@ -34,6 +34,8 @@ final class NativeSessionPanel: NSObject, WKScriptMessageHandlerWithReply {
     case start(LiveCaptureMode, LiveSessionOptions)
     case retry
     case offline
+    // The page's Start a session: what New Live Session in the menu does.
+    case new
     // Open an ended session's folder in the offline workspace.
     case review(URL)
   }
@@ -79,6 +81,11 @@ final class NativeSessionPanel: NSObject, WKScriptMessageHandlerWithReply {
   }
   var sharing = Sharing() {
     didSet { if sharing != oldValue { publish() } }
+  }
+  // No session runs, so the page may offer to start one. Rides on every state,
+  // as sharing does.
+  var canStart = false {
+    didSet { if canStart != oldValue { publish() } }
   }
   // The titlebar label opens Settings.
   var openSettings: (() -> Void)?
@@ -214,6 +221,11 @@ final class NativeSessionPanel: NSObject, WKScriptMessageHandlerWithReply {
     case "openSettings":
       openSettings?()
       return (["ok": true], nil)
+    case "new":
+      // Opens the choices and starts nothing. The unsaved-work guard can
+      // decline it, so it answers no decision.
+      guard content == .hidden, canStart else { throw SessionPanelRefusal("A session is already open or starting.") }
+      return (["ok": true], .new)
     case "start":
       guard case .choose = content else { throw SessionPanelRefusal("This start choice is no longer open.") }
       // The session options, then the mode alone (LivePanelStart.parse).
@@ -309,6 +321,7 @@ final class NativeSessionPanel: NSObject, WKScriptMessageHandlerWithReply {
   private func state() -> [String: Any] {
     var value = panelState()
     value["sharing"] = ["on": sharing.on, "saved": sharing.saved]
+    value["canStart"] = canStart && content == .hidden
     return value
   }
 

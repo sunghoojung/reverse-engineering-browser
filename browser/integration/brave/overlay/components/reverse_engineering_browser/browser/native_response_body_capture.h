@@ -19,8 +19,8 @@
 #include <vector>
 
 #include "base/no_destructor.h"
-#include "brave/components/reverse_engineering_browser/browser/native_artifact_body_tee.h"
 #include "brave/components/reverse_engineering_browser/browser/native_artifact_stream.h"
+#include "brave/components/reverse_engineering_browser/common/native_artifact_body_tee.h"
 #include "brave/components/reverse_engineering_browser/common/native_network_response_body.h"
 #include "brave/components/reverse_engineering_browser/common/native_probe_event.h"
 #include "mojo/public/cpp/system/data_pipe.h"
@@ -60,6 +60,10 @@ class NativeResponseBodyCapture final {
       const network::ResourceRequest& request,
       const network::mojom::URLResponseHead& response_head,
       mojo::ScopedDataPipeConsumerHandle body);
+  // Says that the body of the response `creator_event_id` records was not kept.
+  void RecordNotKept(std::uint64_t creator_event_id,
+                     const network::mojom::URLResponseHead& response_head,
+                     NativeResponseBodyState state) noexcept;
   // The loader's completion status; the source pipe closing alone is not.
   void OnCompleted(std::uint64_t request_id, std::uint64_t frame_id, int error_code) noexcept;
   void OnTransferCompleted(std::uint64_t artifact_id, bool accepted) noexcept;

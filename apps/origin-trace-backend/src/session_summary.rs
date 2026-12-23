@@ -34,6 +34,7 @@ mod script_sources;
 mod stored;
 #[cfg(test)]
 mod tests;
+mod worker_answers;
 
 pub use completeness::{completeness, read_files as completeness_files};
 use event_counts::EventCounts;
@@ -48,6 +49,7 @@ use refusals::Refusals;
 pub(crate) use refusals::{kept_body, names_disk_reserve};
 use script_sources::ScriptSources;
 use stored::Stored;
+use worker_answers::WorkerAnswers;
 
 /// What the answer lists; each list says how many it leaves out.
 const FRAMES: usize = 32;
@@ -160,6 +162,7 @@ pub(crate) struct Fold {
     request_tabs: RequestTabs,
     refusals: Refusals,
     header_coverage: HeaderCoverage,
+    worker_answers: WorkerAnswers,
     script_sources: ScriptSources,
     dispatch_sites: dispatch_sites::Folded,
 }
@@ -170,6 +173,7 @@ impl Fold {
         self.request_tabs.record(event);
         self.refusals.record(event);
         self.header_coverage.record(event);
+        self.worker_answers.record(event);
         self.script_sources.record(event);
         self.dispatch_sites.record(event);
     }
@@ -180,6 +184,7 @@ impl Fold {
         self.request_tabs.write(transaction)?;
         self.refusals.write(transaction)?;
         self.header_coverage.write(transaction)?;
+        self.worker_answers.write(transaction)?;
         self.script_sources.write(transaction)?;
         self.dispatch_sites.write(transaction)
     }
@@ -882,7 +887,7 @@ pub fn add_response_bodies(summary: &mut Value, counts: std::result::Result<Valu
             "response_bodies_not_observed",
             "info",
             format!(
-                "{} never reached the browser proxy, so {} not retained under {} own request: {worker} served by a service worker, {reused} reused from the memory cache and {local} answered in the renderer. Traffic links a reuse to the request whose response it reused, and a service worker answer to the worker's own fetch of the same URL, when those were retained.",
+                "{} never reached the browser proxy, so {} not retained under {} own request: {worker} served by a service worker whose answer has no record, {reused} reused from the memory cache and {local} answered in the renderer. Traffic links a reuse to the request whose response it reused, and a service worker answer to the worker's own fetch of the same URL, when those were retained.",
                 plural(worker + reused + local, "response", "responses"),
                 if worker + reused + local == 1 {
                     "its body is"

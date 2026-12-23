@@ -26,10 +26,10 @@
 #include "base/task/thread_pool.h"
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
-#include "brave/components/reverse_engineering_browser/browser/native_artifact_body_tee.h"
 #include "brave/components/reverse_engineering_browser/browser/native_network_capture_sink.h"
 #include "brave/components/reverse_engineering_browser/browser/native_probe_session.h"
 #include "brave/components/reverse_engineering_browser/browser/native_response_body_capture.h"
+#include "brave/components/reverse_engineering_browser/common/native_artifact_body_tee.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_invocation.h"
 #include "crypto/hash.h"
 #include "services/network/public/cpp/data_element.h"
@@ -207,6 +207,12 @@ void NativeArtifactCaptureSink::SetEmitter(
                        generation_.load(std::memory_order_acquire)),
         base::Nanoseconds(static_cast<std::int64_t>(delay)));
   }
+}
+
+bool NativeArtifactCaptureSink::KeepsAsSource(
+    const network::ResourceRequest& request,
+    const network::mojom::URLResponseHead& response_head) {
+  return Classify(request, response_head) != NativeArtifactKind::kUnknown;
 }
 
 mojo::ScopedDataPipeConsumerHandle NativeArtifactCaptureSink::MaybeCaptureResponse(

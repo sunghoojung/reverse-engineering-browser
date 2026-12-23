@@ -2121,8 +2121,9 @@ that request's retained bytes, labelled as the reused request's, with
 16 MiB by an older browser, a snapshot and when it was recorded, stopped, or
 not retained); a
 named row on another host or started after the reuse is not its source, and
-one not recorded says so. A service worker's answer lists the worker's own
-requests for the same URL made while it was open, from the request index, each
+one not recorded says so. A service worker's answer shows its own body, as any
+response does. In a session of a browser that did not record those answers, it
+lists the worker's own requests for the same URL made while it was open, from the request index, each
 with **Open the worker's request** and its body case; the records do not say
 whether the worker answered with those bytes, so they are never shown as the
 page's, and no match says what was searched. A refused end shows the newest

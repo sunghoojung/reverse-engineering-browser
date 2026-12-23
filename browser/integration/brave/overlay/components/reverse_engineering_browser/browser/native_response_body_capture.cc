@@ -63,6 +63,26 @@ std::string ArtifactUrl(const GURL& url) {
   return spec;
 }
 
+NativeResponseBodySummary SummaryOf(const network::mojom::URLResponseHead& response_head) {
+  NativeResponseBodySummary summary;
+  SetNativeResponseContentType(response_head.mime_type, summary);
+  if (response_head.headers) {
+    if (const auto codings = response_head.headers->GetNormalizedHeader("Content-Encoding")) {
+      SetNativeResponseCodings(*codings, summary);
+    }
+  }
+  if (response_head.was_fetched_via_cache) {
+    summary.flags |= kNativeResponseBodyFromCache;
+  }
+  if (response_head.was_fetched_via_service_worker) {
+    summary.flags |= kNativeResponseBodyServiceWorker;
+  }
+  if (!response_head.client_side_content_decoding_types.empty()) {
+    summary.flags |= kNativeResponseBodyStillEncoded;
+  }
+  return summary;
+}
+
 }  // namespace
 
 NativeResponseBodyCapture& NativeResponseBodyCapture::Get() {
@@ -99,6 +119,15 @@ void NativeResponseBodyCapture::NoteResponseStarted(const NativeProbeHeader& hea
   }
 }
 
+void NativeResponseBodyCapture::RecordNotKept(const std::uint64_t creator_event_id,
+                                              const network::mojom::URLResponseHead& response_head,
+                                              const NativeResponseBodyState state) noexcept {
+  if (IsEnabled() && creator_event_id != 0 &&
+      last_response_started_.sequence_number == creator_event_id) {
+    Refuse(last_response_started_, SummaryOf(response_head), state);
+  }
+}
+
 mojo::ScopedDataPipeConsumerHandle NativeResponseBodyCapture::MaybeCapture(
     const std::uint64_t creator_event_id,
     const network::ResourceRequest& request,
@@ -110,22 +139,7 @@ mojo::ScopedDataPipeConsumerHandle NativeResponseBodyCapture::MaybeCapture(
     return body;
   }
   const NativeProbeHeader parent = last_response_started_;
-  NativeResponseBodySummary summary;
-  SetNativeResponseContentType(response_head.mime_type, summary);
-  if (response_head.headers) {
-    if (const auto codings = response_head.headers->GetNormalizedHeader("Content-Encoding")) {
-      SetNativeResponseCodings(*codings, summary);
-    }
-  }
-  if (response_head.was_fetched_via_cache) {
-    summary.flags |= kNativeResponseBodyFromCache;
-  }
-  if (response_head.was_fetched_via_service_worker) {
-    summary.flags |= kNativeResponseBodyServiceWorker;
-  }
-  if (!response_head.client_side_content_decoding_types.empty()) {
-    summary.flags |= kNativeResponseBodyStillEncoded;
-  }
+  NativeResponseBodySummary summary = SummaryOf(response_head);
   const std::string url = ArtifactUrl(request.url);
   std::optional<NativeResponseBodyState> refusal;
   if (response_head.headers && response_head.headers->response_code() == kStatusNotModified) {

@@ -72,7 +72,13 @@ const lost = shownRows.find(row => row.endLost);
 assert(lost && lost.status === 'incomplete' && view.trafficStatusCell(lost).text === 'End lost');
 const raced = shownRows.find(row => row.raceNetwork);
 assert(raced && raced.status === 'failed' && raced.fromServiceWorker && view.trafficStatusCell(raced).text === 'Failed');
-assert.equal(shownRows.filter(row => row.endLost || row.raceNetwork).length, 2);
+assert.equal(shownRows.filter(row => row.endLost || row.raceNetwork).length, 3);
+// What a service worker answered is the row's response and body, although the
+// network attempt that raced it was answered later.
+const answered = model.filter(row => row.fromServiceWorker && row.responseStarted);
+assert.deepEqual(answered.filter(row => row.path.startsWith('made.test')).map(row => [row.mimeType, row.responseBody?.artifactId ?? null, row.raceNetwork]),
+  [['application/json', '601', false], ['text/javascript', null, false], ['text/plain', null, false], ['text/plain', '602', true]],
+  'a worker\'s answer decides its row');
 // A watched request names its rule and its first match record, from the backend's decode.
 const watched = shownRows.filter(row => row.watch);
 const matches = golden.events.filter(event => event.type === 'request_watch_match');

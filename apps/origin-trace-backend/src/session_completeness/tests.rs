@@ -2,7 +2,7 @@
 //! each way a session can be short reads incomplete with a cause that names it.
 use super::{
     ArtifactNames, ExclusionCount, ExclusionRecords, Files, IndexState, Inputs, LeftOut,
-    Unattributed,
+    Unattributed, WorkerAnswers,
     artifact_store::{Manifest, Pass, Store},
     assess,
     files::{Clears, Record},
@@ -184,6 +184,7 @@ struct Case {
     ends: Ends,
     exclusions: Vec<(LeftOut, u64)>,
     unattributed: Unattributed,
+    worker_answers: WorkerAnswers,
     /// The exclusion records, by (session, carrier, process).
     exclusion_records: ExclusionRecords,
     names: Option<ArtifactNames>,
@@ -205,6 +206,7 @@ impl Case {
             },
             exclusions: Vec::new(),
             unattributed: Unattributed::default(),
+            worker_answers: WorkerAnswers::default(),
             exclusion_records: ExclusionRecords::new(),
             names: None,
             index: index(),
@@ -242,6 +244,7 @@ impl Case {
             ends: &self.ends,
             exclusions: &self.exclusions,
             unattributed: self.unattributed,
+            worker_answers: self.worker_answers,
             exclusion_records: &self.exclusion_records,
             names: self.names.as_ref(),
             left_out: &[],

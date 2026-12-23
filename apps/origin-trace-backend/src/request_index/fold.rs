@@ -53,6 +53,7 @@ impl Row {
             redirected: false,
             scheme_only: false,
             worker_answer: None,
+            worker_response: false,
             browser: false,
             end_lost: false,
             mime: None,
@@ -283,8 +284,8 @@ pub(super) fn fold_lifecycle(
     if kind == "request_started" {
         row.worker_started |= flags & 4 != 0;
         // Kind 2 is a download, which carries the main frame's type.
-        row.main_frame |= number(&event["resource_type"]) == 0
-            && !matches!(loader_kind, 2 | CORS_PREFLIGHT_KIND);
+        row.main_frame |=
+            number(&event["resource_type"]) == 0 && !matches!(loader_kind, 2 | CORS_PREFLIGHT_KIND);
         if loader_kind == CORS_PREFLIGHT_KIND {
             row.preflight_of = Some((
                 text(&event["session_id"]),
@@ -303,12 +304,17 @@ pub(super) fn fold_lifecycle(
         row.shields = Some(shields.into());
     }
     row.redirected |= kind == "request_redirected";
-    if kind == "response_started"
+    // What a service worker answered with is what the page received, whatever
+    // a network attempt that raced it also got.
+    let by_worker = kind == "response_started" && flags & 4 != 0 && context_token(event).is_none();
+    let shown = response.is_some() && (by_worker || !row.worker_response);
+    if shown
         && let Some(sequence) = canonical(&event["sequence_number"], true)
-        && row
-            .response
-            .as_ref()
-            .is_none_or(|(_, _, newest)| *newest < sequence)
+        && (by_worker && !row.worker_response
+            || row
+                .response
+                .as_ref()
+                .is_none_or(|(_, _, newest)| *newest < sequence))
     {
         row.response = Some((
             text(&event["session_id"]),
@@ -316,6 +322,7 @@ pub(super) fn fold_lifecycle(
             sequence,
         ));
     }
+    row.worker_response |= by_worker;
     // A renderer completion carries the response's cache and service-worker
     // flags, and a service worker's end without a response its own.
     if response.is_some() || matches!(kind, "request_completed" | "request_failed") {
@@ -331,8 +338,10 @@ pub(super) fn fold_lifecycle(
         }
     }
     if let Some((mime, protocol)) = &response {
-        row.mime = mime.clone();
-        row.protocol = protocol.clone();
+        if shown {
+            row.mime = mime.clone();
+            row.protocol = protocol.clone();
+        }
         row.response_ns.get_or_insert(time);
     }
     if incoming == 5 {

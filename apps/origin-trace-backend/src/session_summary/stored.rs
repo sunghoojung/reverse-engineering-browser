@@ -36,6 +36,8 @@ pub(super) struct Stored {
     pub(super) missing: BTreeMap<String, u64>,
     pub(super) request_tabs: Value,
     pub(super) unresolved: BTreeMap<String, u64>,
+    /// Requests a service worker answered whose answer no record holds.
+    pub(super) worker_answers: u64,
 }
 
 /// The bodies whose record says they were kept and whose artifact the receiver
@@ -104,6 +106,7 @@ impl Stored {
             missing: BTreeMap::new(),
             request_tabs: request_tabs::empty_document(),
             unresolved: BTreeMap::new(),
+            worker_answers: 0,
         }
     }
 
@@ -282,6 +285,7 @@ impl Stored {
             missing: counts_named(connection, "missing:")?,
             request_tabs: request_tabs::document(connection, &unresolved)?,
             unresolved,
+            worker_answers: super::worker_answers::unrecorded(connection)?,
         })
     }
 

@@ -120,7 +120,7 @@ function trafficResponseUnseen(request, contentSession, kind = responseBodyCase(
     memory_cache: request?.staticData
       ? 'Decoded in the renderer: Blink decoded this data: URL or MHTML archive resource itself, so no request was made and no body passed the browser. A data: URL\'s content is the URL itself.'
       : 'Reused from the memory cache: Blink answered this load from a resource it already held, so no request was made and no body passed the browser.',
-    service_worker: 'Served by a service worker: the worker answered in the renderer, which the browser network proxy never sees, so the bytes the page received are not retained for this request.',
+    service_worker: 'Served by a service worker, and its answer was not recorded, so the bytes the page received are not kept. Sessions of older browsers record no such answer.',
     redirected: 'Every response was a redirect, and the request ended without another. Chromium discards redirect bodies.',
     failed_before_response: request?.fromServiceWorker
       ? `The service worker ended this request without a response${error}, so there was no body.`

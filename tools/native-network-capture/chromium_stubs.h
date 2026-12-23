@@ -23,6 +23,12 @@
 #define BUILDFLAG(flag) (flag)
 #define IS_POSIX 1
 #define FROM_HERE ::base::Location()
+namespace mojo {
+// A service worker's answer carries one; tools/native-artifact-capture reads it.
+struct ScopedDataPipeConsumerHandle {
+  bool is_valid() const { return false; }
+};
+}  // namespace mojo
 template <class T>
 using scoped_refptr = std::shared_ptr<T>;
 namespace base {

@@ -490,6 +490,7 @@ void Lifecycle(reb::ArtifactReceiver& receiver) {
 
 #include "guest_dependencies_test.h"
 #include "probe_host_test.h"
+#include "service_worker_answers_test.h"
 }  // namespace
 
 void NativeWasmExecutionOutcomes(reb::ArtifactReceiver& receiver) {
@@ -657,6 +658,7 @@ int main(int argc, char** argv) {
     SessionDeadlineEndsStreams();
     NativeProbeHostRendererTargets();
     NativeProbeHostArtifactCredit();
+    ServiceWorkerAnswers();
     NativeProbeHostRecordingRings();
     RequestBodyPolicy(output);
     ResponseBodyLimits(receiver, output);

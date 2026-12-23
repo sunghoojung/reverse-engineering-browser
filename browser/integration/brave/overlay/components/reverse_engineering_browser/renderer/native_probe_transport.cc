@@ -27,6 +27,7 @@
 #include "brave/components/reverse_engineering_browser/renderer/native_recording_sink.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_script_cookie_sink.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_script_position.h"
+#include "brave/components/reverse_engineering_browser/renderer/native_service_worker_answer.h"
 #include "mojo/public/cpp/base/big_buffer.h"
 #include "third_party/blink/public/platform/platform.h"
 #include "third_party/blink/public/web/web_local_frame.h"
@@ -238,6 +239,7 @@ void NativeProbeTransport::Configure(const std::uint64_t session_id,
        .capture_browser_internal = capture_browser_internal,
        .exclusion_counter = &NativeProbeTransport::CountExclusion,
        .target_emitter = &NativeProbeTransport::EmitRendererTarget,
+       .answer_emitter = &NativeProbeTransport::EmitServiceWorkerAnswer,
        .complete_recording = complete_recording});
   NativeScriptCookieSink::Get().Configure(capture_request_content, &CurrentNativeScriptFrame);
   if (!guest_adapter_json.empty())
@@ -554,6 +556,24 @@ bool NativeProbeTransport::EmitRendererTarget(const NativeProbeEvent& child,
     queue->NoteNumbersSentByMojo(1);
   (*host)->CaptureRendererTarget(EventRecordBytes(child), std::string(origin), std::string(target));
   return true;
+}
+
+// The answer has no number of this stream: the browser records it.
+void NativeProbeTransport::EmitServiceWorkerAnswer(const std::uint64_t session_id,
+                                                   const std::uint32_t request_id,
+                                                   const std::uint64_t frame_id,
+                                                   NativeServiceWorkerAnswer& answer) noexcept {
+  auto& transport = Get();
+  auto* const host = transport.HostForCurrentSequence();
+  if (!transport.queue_.load(std::memory_order_acquire) || !*host) {
+    return;
+  }
+  (*host)->CaptureServiceWorkerAnswer(
+      session_id, request_id, frame_id,
+      mojom::NativeServiceWorkerAnswer::New(
+          answer.url, answer.resource_type, answer.mime_type,
+          std::vector<std::uint8_t>(answer.raw_headers.begin(), answer.raw_headers.end()),
+          answer.has_body, std::move(answer.body)));
 }
 
 bool NativeProbeTransport::EmitArtifact(const NativeArtifactKind kind,

@@ -46,7 +46,7 @@ pub const SIDECAR_SUFFIX: &str = ".requests-v2";
 const LEGACY_SUFFIX: &str = ".requests-v1";
 const FORMAT: &str = "reb-request-index-v2";
 /// The index's row layout; an index of another layout is rebuilt from byte 0.
-const LAYOUT: &str = "reb-request-index-v2/7+preflights";
+const LAYOUT: &str = "reb-request-index-v2/8+worker-answers";
 const RECORD_BYTES: usize = 4096;
 /// How long a read folds new records before it answers from what is indexed.
 /// The backend's indexer folds the rest in the background, so a long store
@@ -221,6 +221,8 @@ struct Row {
     /// A renderer completion with from_service_worker: what the page received,
     /// as failed, status code and error (protocol/native-network-v3.md).
     worker_answer: Option<(bool, i64, i64)>,
+    /// `response` is what a service worker answered with.
+    worker_response: bool,
     /// A record of the row carries a BrowserContext: the browser proxy saw it.
     browser: bool,
     /// A service_worker_end_lost gap names the row.

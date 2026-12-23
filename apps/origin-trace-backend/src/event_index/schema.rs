@@ -15,8 +15,9 @@
 /// what says whether an armed JavaScript dispatch site stayed quiet, and the
 /// seventeenth the byte range of every line it leaves out, as the second
 /// layouts of the other two do. The eighteenth keeps the Wasm executions the
-/// sample windows refused.
-pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/18";
+/// sample windows refused, the nineteenth the requests a service worker
+/// answered and whether the answer was recorded.
+pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/19";
 pub(super) const EDGES_FORMAT: &str = "reb-edge-index-v1/2";
 pub(super) const PROFILES_FORMAT: &str = "reb-signal-profile-index-v1/2";
 
@@ -126,6 +127,13 @@ pub(crate) const EVENT_SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS dispatch_unarmed(session INTEGER NOT NULL, process INTEGER NOT NULL,
         thread INTEGER NOT NULL, slot INTEGER NOT NULL,
         PRIMARY KEY(session, process, thread, slot)) WITHOUT ROWID;
+    -- Requests a service worker answered, by the renderer's process and
+    -- request ID: `seen` has bit 1 for the renderer's end, 2 for the answer.
+    CREATE TABLE IF NOT EXISTS summary_worker_answers(session INTEGER NOT NULL,
+        process INTEGER NOT NULL, request INTEGER NOT NULL, seen INTEGER NOT NULL,
+        PRIMARY KEY(session, process, request)) WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS summary_worker_answers_unrecorded ON summary_worker_answers(session)
+        WHERE seen = 1;
     CREATE TABLE IF NOT EXISTS summary_drops(session INTEGER NOT NULL, time INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS summary_drops_time ON summary_drops(session, time);
     -- Each browser request's header hops and lifecycle, and why its final

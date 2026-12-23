@@ -1733,7 +1733,7 @@
             "name": "request_id",
             "in": "query",
             "required": true,
-            "description": "Browser request ID of the request records.",
+            "description": "Browser request ID of the request records. The headers of a service worker's answer are under the answer's own ID: the member of the get_requests row whose request_id is above 6755399441055744.",
             "schema": {
               "$ref": "#/components/schemas/NonzeroUint64String"
             }
@@ -26978,7 +26978,7 @@
           },
           "race_network": {
             "type": "boolean",
-            "description": "A service worker race route: the renderer's own completion flagged from_service_worker sits on a row with browser records. failed, interrupted, status and error_code are that completion's, what the page received; the worker or the network may have answered, and the records do not say which (protocol/native-network-v3.md)."
+            "description": "A service worker race route: the renderer's own completion flagged from_service_worker sits on a row with browser records. failed, interrupted, status and error_code are that completion's, what the page received. A member with a request_id above 2^52 + 2^51 is the worker's own answer: mime_type, protocol and response_body are then its. Without one, the worker or the network may have answered, and the records do not say which (protocol/native-network-v3.md)."
           },
           "end_lost": {
             "type": "boolean",

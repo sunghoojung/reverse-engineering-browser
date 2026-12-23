@@ -129,8 +129,9 @@ checks:
   a shared worker's. Every other one is a `get_requests` row with `initiator`
   `preflight`, and `preflight_for` names the request the browser sent it for.
 - `response_bodies_not_observed`: some responses never reached the browser
-  proxy (served by a service worker, reused from the memory cache, answered in
-  the renderer), so no body is retained under their own request.
+  proxy (served by a service worker whose answer has no record, reused from
+  the memory cache, answered in the renderer), so no body is retained under
+  their own request.
   `response_bodies.cases` counts every request's body case; each
   `get_requests` row names its own as `response_body.case`, and a reuse's
   `memory_cache_source` names the request whose retained body Blink reused.

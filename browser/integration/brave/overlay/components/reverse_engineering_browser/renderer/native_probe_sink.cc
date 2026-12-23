@@ -1716,6 +1716,7 @@ void NativeProbeSink::SetEmitters(const NativeRendererProbeEmitter emitter,
   exclusion_counter_.store(active ? network_scope.exclusion_counter : nullptr,
                            std::memory_order_relaxed);
   target_emitter_.store(active ? network_scope.target_emitter : nullptr, std::memory_order_relaxed);
+  answer_emitter_.store(active ? network_scope.answer_emitter : nullptr, std::memory_order_relaxed);
   emitter_.store(emitter, std::memory_order_relaxed);
   artifact_emitter_.store(artifact_emitter, std::memory_order_relaxed);
   // A replacement configuration starts both Wasm sample indexes at 0 and
@@ -3026,6 +3027,31 @@ void NativeProbeSink::RecordServiceWorkerRequestEndSlow(const std::int32_t reque
   gap.header.initiator_request_id = id;
   SetPayload(gap, "service_worker_end_lost");
   static_cast<void>(EmitStatus(gap, config_generation));
+}
+
+void NativeProbeSink::RecordServiceWorkerAnswer(const std::int32_t request_id,
+                                                NativeServiceWorkerAnswer& answer) noexcept {
+  const std::uint64_t config_generation = config_generation_.load(std::memory_order_acquire);
+  if ((config_generation & 1U) != 0) {
+    return;
+  }
+  const auto id = static_cast<std::uint32_t>(request_id);
+  NativeRendererRequest start;
+  const bool read =
+      g_service_worker_starts.Read(id, start) || g_service_worker_starts.Read(id, start);
+  if (read && start.generation != config_generation) {
+    return;
+  }
+  const bool named = read && start.request_id == id;
+  const NativeServiceWorkerAnswerEmitter emitter = answer_emitter_.load(std::memory_order_relaxed);
+  const std::uint64_t session_id = session_id_.load(std::memory_order_relaxed);
+  const std::uint64_t category_mask = category_mask_.load(std::memory_order_relaxed);
+  std::atomic_thread_fence(std::memory_order_acquire);
+  if (config_generation_.load(std::memory_order_acquire) != config_generation || !emitter ||
+      (category_mask & NativeProbeCategoryMask(NativeProbeCategory::kNetwork)) == 0) {
+    return;
+  }
+  emitter(session_id, id, named ? start.frame_id : 0, answer);
 }
 
 NativeMemoryCacheAdmission NativeProbeSink::AdmitMemoryCacheReuse(

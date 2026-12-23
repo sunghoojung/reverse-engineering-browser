@@ -1,0 +1,68 @@
+diff --git a/content/renderer/service_worker/service_worker_subresource_loader.cc b/content/renderer/service_worker/service_worker_subresource_loader.cc
+index 275fbbd..28a1d44 100644
+--- a/content/renderer/service_worker/service_worker_subresource_loader.cc
++++ b/content/renderer/service_worker/service_worker_subresource_loader.cc
+@@ -21,6 +21,7 @@
+ #include "base/timer/elapsed_timer.h"
+ #include "base/trace_event/trace_event.h"
+ #include "brave/components/reverse_engineering_browser/renderer/native_probe_sink.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_service_worker_answer.h"
+ #include "content/common/features.h"
+ #include "content/common/fetch/fetch_request_type_converters.h"
+ #include "content/common/service_worker/race_network_request_url_loader_client.h"
+@@ -949,8 +950,23 @@ void ServiceWorkerSubresourceLoader::StartResponse(
+   bool body_stream_is_valid =
+       !body_as_stream.is_null() && body_as_stream->stream.is_valid();
+ 
++  // The browser proxy never sees this answer, so the renderer hands it over;
++  // see protocol/native-network-v3.md.
++  const bool reb_wanted = reb::WantsNativeServiceWorkerAnswers();
++  reb::NativeServiceWorkerAnswer reb_answer;
++  if (reb_wanted) {
++    reb_answer.url = resource_request_.url.spec();
++    reb_answer.resource_type = resource_request_.resource_type;
++    reb_answer.mime_type = response_head_->mime_type;
++    reb_answer.raw_headers = response_head_->headers->raw_headers();
++    reb_answer.has_body = body_stream_is_valid || response->blob;
++  }
++
+   // Handle the case where there is no body content.
+   if (!body_stream_is_valid && !response->blob) {
++    if (reb_wanted) {
++      reb::RecordNativeServiceWorkerAnswer(request_id_, std::move(reb_answer));
++    }
+     CommitEmptyResponseAndComplete();
+     return;
+   }
+@@ -963,6 +979,10 @@ void ServiceWorkerSubresourceLoader::StartResponse(
+     stream_waiter_ = std::make_unique<StreamWaiter>(
+         this, std::move(body_as_stream->callback_receiver));
+     data_pipe = std::move(body_as_stream->stream);
++    if (reb_wanted) {
++      data_pipe = reb::CopyNativeServiceWorkerStream(std::move(data_pipe),
++                                                     reb_answer);
++    }
+   }
+ 
+   // Handle a blob response body.
+@@ -980,9 +1000,20 @@ void ServiceWorkerSubresourceLoader::StartResponse(
+       CommitCompleted(error, "Failed to read blob body");
+       return;
+     }
++    // A second read, which the page's own does not wait for.
++    if (reb_wanted) {
++      if (mojo::ScopedDataPipeProducerHandle reb_body =
++              reb::OpenNativeServiceWorkerBody(reb_answer);
++          reb_body.is_valid()) {
++        body_as_blob_->ReadAll(std::move(reb_body), mojo::NullRemote());
++      }
++    }
+   }
+ 
+   DCHECK(data_pipe.is_valid());
++  if (reb_wanted) {
++    reb::RecordNativeServiceWorkerAnswer(request_id_, std::move(reb_answer));
++  }
+ 
+   // Read side data if necessary.  We only do this if both the
+   // |side_data_blob| is available to read and the request is destined

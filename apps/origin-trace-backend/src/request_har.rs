@@ -34,6 +34,7 @@ mod bodies;
 mod stored;
 #[cfg(test)]
 mod tests;
+mod worker_answer;
 
 use address::{Address, http_version};
 use bodies::Gap;
@@ -59,7 +60,8 @@ struct Hop<'a> {
 }
 
 /// The records of `row` that `build` reads: every record of its root
-/// request. `artifacts` are the manifest records `artifacts_of` found.
+/// request, and of the answer a service worker gave it. `artifacts` are the
+/// manifest records `artifacts_of` found.
 fn entries(
     row: &Value,
     records: &[Value],
@@ -70,8 +72,9 @@ fn entries(
     source_bodies: bool,
 ) -> Vec<Entry> {
     let Some((session, process, request)) = root_of(row) else {
-        return vec![unlinked(row, &[], artifacts, root, source_bodies)];
+        return vec![unlinked(row, &[], &[], artifacts, root, source_bodies)];
     };
+    let worker = worker_answer::blocks(row, records, drops, artifacts, root, credentials);
     let ours = |event: &Value| {
         event["session_id"] == session.as_str()
             && event["request_id"] == request.as_str()
@@ -121,7 +124,7 @@ fn entries(
         .collect();
     if hops.is_empty() {
         let own: Vec<&Value> = records.iter().filter(|event| ours(event)).collect();
-        return vec![unlinked(row, &own, artifacts, root, source_bodies)];
+        return vec![unlinked(row, &own, &worker, artifacts, root, source_bodies)];
     }
     let headers = request_headers::build(
         records,
@@ -166,9 +169,16 @@ fn entries(
                             .find(|block| block["headers"].is_array())
                     })
             });
+            // The worker's answer is the response, whatever the network said
+            // to the attempt it raced.
+            let from_worker = final_hop && !worker.is_empty();
+            let response_side = if from_worker {
+                worker.iter().collect()
+            } else {
+                side(hop_blocks, "response")
+            };
             // An early_hints block is a 103's, never this response's.
-            let received = hop_blocks.and_then(|entry| {
-                let response = entry["response"].as_array()?;
+            let received = Some(&response_side).and_then(|response| {
                 response
                     .iter()
                     .rev()
@@ -178,6 +188,7 @@ fn entries(
                             block["source"] == "browser" && block["headers"].is_array()
                         })
                     })
+                    .copied()
             });
             let request_headers = har_headers(sent);
             let response_headers = har_headers(received);
@@ -234,11 +245,10 @@ fn entries(
             // The final hop of a request that never got a response has none.
             let answered = !row["response_body"]["response_started"].is_null();
             if !final_hop || answered {
-                let blocks = side(hop_blocks, "response");
                 gaps.extend(bodies::header_gaps(
                     "response_headers",
-                    &blocks,
-                    absent.or(Some("no_raw_response")),
+                    &response_side,
+                    absent.or(Some("no_raw_response")).filter(|_| !from_worker),
                 ));
             }
             for (part, headers) in [
@@ -453,6 +463,7 @@ fn body_record<'a>(records: &'a [Value], start: &Hop) -> Option<&'a Value> {
 fn unlinked(
     row: &Value,
     own: &[&Value],
+    worker: &[Value],
     artifacts: &[Value],
     root: &Path,
     source_bodies: bool,
@@ -469,6 +480,11 @@ fn unlinked(
     let response = bodies::response_body(row, method, artifacts, root, source_bodies);
     let case = &row["response_body"]["case"];
     let mut gaps: Vec<Gap> = url_gap.clone().into_iter().collect();
+    let received = worker
+        .iter()
+        .rev()
+        .find(|block| block["headers"].is_array());
+    let response_headers = har_headers(received);
     // Blink made no request for these, so there were no headers.
     if row["memory_cache"] != true && row["static_data"] != true {
         let reason = |kind: &str| match of(kind) {
@@ -480,7 +496,13 @@ fn unlinked(
             case.as_str(),
             Some("pending" | "failed_before_response" | "cancelled_before_response")
         ) {
-            gaps.push(Gap::new("response_headers", reason("response_headers")));
+            if worker.is_empty() {
+                gaps.push(Gap::new("response_headers", reason("response_headers")));
+            } else {
+                let blocks: Vec<&Value> = worker.iter().collect();
+                gaps.extend(bodies::header_gaps("response_headers", &blocks, None));
+                gaps.extend(withheld("response_headers", &response_headers));
+            }
         }
     }
     gaps.extend(request.gaps);
@@ -506,7 +528,8 @@ fn unlinked(
         "time": time,
         "request": har_request,
         "response": {"status": row["status"].as_u64().unwrap_or(0), "statusText": "", "httpVersion": version,
-            "cookies": [], "headers": [], "content": content(row, &response),
+            "cookies": cookies(&response_headers, "set-cookie"), "headers": response_headers,
+            "content": content(row, &response),
             "redirectURL": "", "headersSize": -1, "bodySize": -1},
         "cache": {},
         "timings": {"send": 0, "wait": time, "receive": 0},
@@ -898,7 +921,8 @@ pub(crate) fn visit_rows(
     Ok(visited)
 }
 
-/// One row's entries from every record of its root request.
+/// One row's entries from every record of its root request, and of the
+/// answer a service worker gave it.
 fn row_entries(
     row: &Value,
     drops: &mut HashMap<String, Drops>,
@@ -937,7 +961,8 @@ fn row_entries(
             ("request_id", ids(&request)?),
         ],
     );
-    let records = event_query::read_request_range(export.store, range, &filter)?.records;
+    let mut records = event_query::read_request_range(export.store, range, &filter)?.records;
+    records.extend(worker_answer::records(export.store, range, row)?);
     if !drops.contains_key(&session) {
         let tally = export.gaps.drops(export.store, &session)?;
         drops.insert(session.clone(), tally);

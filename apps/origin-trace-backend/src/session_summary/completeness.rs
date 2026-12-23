@@ -6,7 +6,7 @@ use crate::{
     event_index::{self, Ends, Indexes},
     index_db::{Position, SqlResult},
     session_completeness::{
-        self, ArtifactNames, Files, IndexState, Inputs, LeftOut, Unattributed,
+        self, ArtifactNames, Files, IndexState, Inputs, LeftOut, Unattributed, WorkerAnswers,
         files::{self, Record, Stores},
     },
 };
@@ -172,6 +172,11 @@ pub(super) fn assess(
             blocks: stored.unattributed_blocks,
             lists: stored.unattributed_lists,
         },
+        // A content session records the headers of every request.
+        worker_answers: WorkerAnswers {
+            unrecorded: stored.worker_answers,
+            content: stored.count("request_headers") > 0,
+        },
         index: &index,
         broker_connected,
     })
@@ -195,6 +200,7 @@ pub(super) fn without_store(files: &Files, broker_connected: bool) -> Value {
         failures: &[],
         content: &[],
         unattributed: Unattributed::default(),
+        worker_answers: WorkerAnswers::default(),
         index: &IndexState::default(),
         broker_connected,
     })

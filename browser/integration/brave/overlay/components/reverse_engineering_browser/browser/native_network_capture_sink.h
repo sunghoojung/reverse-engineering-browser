@@ -17,6 +17,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "base/files/file_path.h"
@@ -25,8 +26,10 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/no_destructor.h"
 #include "base/synchronization/lock.h"
+#include "mojo/public/cpp/system/data_pipe.h"
 #include "net/cookies/canonical_cookie.h"
 #include "net/cookies/cookie_access_result.h"
+#include "url/gurl.h"
 
 #include "brave/components/reverse_engineering_browser/common/native_artifact_header.h"
 #include "brave/components/reverse_engineering_browser/common/native_navigation_initiator_hook.h"
@@ -60,6 +63,23 @@ class URLResponseHead;
 namespace reb {
 
 struct NativeRequestBodyReadOutcome;
+
+// A page's request its service worker answered: its renderer record.
+struct NativeAnsweredRequest final {
+  std::uint32_t process_id = 0;
+  std::uint32_t request_id = 0;
+  std::uint32_t tab_id = 0;
+  std::uint64_t frame_id = 0;
+};
+// The answer (mojom::NativeServiceWorkerAnswer).
+struct NativeNetworkAnswer final {
+  GURL url;
+  std::int32_t resource_type = 0;
+  std::string mime_type;
+  std::string raw_headers;
+  bool has_body = false;
+  mojo::ScopedDataPipeConsumerHandle body;
+};
 
 // Browser-process observation boundary for Brave's existing URL loader factory
 // and client proxies. Registering an emitter explicitly enables capture for one
@@ -170,6 +190,18 @@ class NativeNetworkCaptureSink final {
   // active: a CORS preflight becomes a request of its own, tied to the one it
   // was sent for, or is counted (native_network_capture_preflights.cc).
   void RecordCorsPreflight(const NativeCorsPreflight& preflight) noexcept;
+  // UI sequence, as every call of an answer is. What a service worker answered
+  // a page's request with: a response_started, its headers and its body, joined
+  // to the renderer's row (native_network_capture_answers.cc).
+  void RecordServiceWorkerAnswer(const NativeAnsweredRequest& asked,
+                                 NativeNetworkAnswer answer) noexcept;
+  // The renderer's own end of a request with such an answer, which says
+  // whether its body arrived whole.
+  void EndServiceWorkerAnswer(std::uint32_t process_id,
+                              std::uint32_t request_id,
+                              std::int32_t error_code) noexcept;
+  // The process ended, so no such end follows.
+  void ForgetServiceWorkerAnswers(std::uint32_t process_id) noexcept;
   // Keeps a navigation's renderer stack by DevTools ID until its request starts.
   bool NoteNavigationInitiator(std::string_view devtools_request_id,
                                std::uint32_t renderer_process_id,
@@ -344,6 +376,11 @@ class NativeNetworkCaptureSink final {
   // Newest kept, oldest first; header_lock_.
   std::deque<UnclaimedBlock> unclaimed_blocks_;
   std::uint64_t preflights_ = 0;
+  // Answers whose request has not ended, by its process and renderer request
+  // ID: the ID and frame of their records.
+  std::map<std::pair<std::uint32_t, std::uint32_t>, std::pair<std::uint64_t, std::uint64_t>>
+      open_answers_;
+  std::uint64_t worker_answers_ = 0;
   // Pending navigation links, newest kept.
   struct NavigationInitiator final {
     std::string devtools_id;

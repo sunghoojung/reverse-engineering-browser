@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -40,6 +41,10 @@ using scoped_refptr = std::shared_ptr<T>;
 
 namespace base {
 using OnceClosure = OnceCallback<void()>;
+template <class T, class... Args>
+scoped_refptr<T> MakeRefCounted(Args&&... args) {
+  return std::make_shared<T>(std::forward<Args>(args)...);
+}
 // Chromium 157 counts URLLoaderCompletionStatus lengths as unsigned
 // base::ByteSize; the sink converts them with base::saturated_cast.
 class ByteSize {
@@ -270,6 +275,7 @@ class GURL {
   const std::string& spec() const { return value_; }
   bool is_valid() const { return !scheme_.empty(); }
   bool SchemeIs(std::string_view scheme) const { return scheme_ == scheme; }
+  bool SchemeIsHTTPOrHTTPS() const { return scheme_ == "http" || scheme_ == "https"; }
   std::string_view scheme() const { return scheme_; }
   std::string_view host() const { return host_; }
   std::string_view path() const { return path_; }
@@ -284,6 +290,16 @@ class GURL {
 namespace net {
 class HttpResponseHeaders {
  public:
+  HttpResponseHeaders() = default;
+  // net::HttpResponseHeaders::raw_headers(): each line ends in a zero byte. The
+  // sink reads the status and the codings of a service worker's answer from it.
+  explicit HttpResponseHeaders(std::string raw) : raw_(std::move(raw)) {
+    std::from_chars(raw_.data() + 9, raw_.data() + 12, code);
+    constexpr std::string_view kCoding = "Content-Encoding: ";
+    if (const auto at = raw_.find(kCoding); at != std::string::npos) {
+      content_encoding = raw_.substr(at + kCoding.size()).c_str();
+    }
+  }
   int code = 200;
   std::optional<std::string> content_encoding;
   int response_code() const { return code; }
@@ -291,6 +307,9 @@ class HttpResponseHeaders {
     return name == "Content-Encoding" ? content_encoding : std::nullopt;
   }
   bool EnumerateHeaderLines(std::size_t*, std::string*, std::string*) const { return false; }
+
+ private:
+  std::string raw_;
 };
 struct RedirectInfo {
   std::string new_method = "GET";
@@ -340,6 +359,25 @@ namespace mojo {
 struct ScopedDataPipeConsumerHandle {
   int id = 0;
   bool is_valid() const { return id != 0; }
+};
+// Reads a pipe to its end; a test ends it.
+class DataPipeDrainer {
+ public:
+  class Client {
+   public:
+    virtual ~Client() = default;
+    virtual void OnDataAvailable(base::span<const std::uint8_t> data) = 0;
+    virtual void OnDataComplete() = 0;
+  };
+  DataPipeDrainer(Client* client, ScopedDataPipeConsumerHandle source) {
+    reading.insert_or_assign(source.id, client);
+  }
+  static void Complete(int id) {
+    Client* const client = reading.at(id);
+    reading.erase(id);
+    client->OnDataComplete();
+  }
+  static inline std::map<int, Client*> reading;
 };
 }  // namespace mojo
 namespace mojo_base {
@@ -900,6 +938,15 @@ class NativeProbeClient {
   virtual void NativeSourceArtifactSettled(std::uint64_t, bool) = 0;
   virtual void GrantRecordingRings(std::uint64_t, std::vector<base::File>) = 0;
 };
+struct NativeServiceWorkerAnswer {
+  std::string url;
+  std::int32_t resource_type = 0;
+  std::string mime_type;
+  std::vector<std::uint8_t> raw_headers;
+  bool has_body = false;
+  mojo::ScopedDataPipeConsumerHandle body;
+};
+using NativeServiceWorkerAnswerPtr = std::unique_ptr<NativeServiceWorkerAnswer>;
 class NativeProbeHost {
  public:
   virtual ~NativeProbeHost() = default;
@@ -922,6 +969,10 @@ class NativeProbeHost {
   virtual void CaptureRendererTarget(const std::vector<std::uint8_t>&,
                                      const std::string&,
                                      const std::string&) = 0;
+  virtual void CaptureServiceWorkerAnswer(std::uint64_t,
+                                          std::uint32_t,
+                                          std::uint64_t,
+                                          NativeServiceWorkerAnswerPtr) = 0;
   virtual void CaptureGeneratedArtifact(std::uint16_t,
                                         std::uint16_t,
                                         std::uint64_t,

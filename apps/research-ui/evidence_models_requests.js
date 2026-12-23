@@ -68,6 +68,13 @@
         return code !== 204 && code !== 205 && (code !== 0 || row.errorCode !== -3) && !savedType(row.mimeType);
       }
 
+      // What a service worker answered a page's request with, which is what the
+      // page received, whatever a network attempt that raced it also got
+      // (protocol/native-network-v3.md).
+      function fromWorker(event) {
+        return event.type === 'response_started' && event.protocol_version >= 2 && (event.flags & 4) !== 0 && !browserContextToken(event);
+      }
+
       function attachRequestDetails(requests, events, browserRequestKeys) {
         const byId = new Map(requests.map(request => [request.id, request]));
         for (const event of events) {
@@ -81,7 +88,8 @@
           request.body = bodyEvent ? decodeRequestBodyRecord(bodyEvent) ?? {malformed: true} : null;
           // The final response's newest body record: a later end supersedes partial snapshots.
           const newest = (latest, event) => !latest || BigInt(event.sequence_number) > BigInt(latest.sequence_number) ? event : latest;
-          const response = request.events.filter(event => event.type === 'response_started').reduce(newest, null);
+          const responses = request.events.filter(event => event.type === 'response_started');
+          const response = responses.filter(fromWorker).reduce(newest, null) ?? responses.reduce(newest, null);
           request.responseStarted = response ? {sequenceNumber: response.sequence_number, sessionId: response.session_id,
             processId: response.process_id, monotonicTimeNs: response.monotonic_time_ns} : null;
           request.redirected = request.events.some(event => event.type === 'request_redirected');
@@ -335,6 +343,8 @@
           const terminal = rank >= 5;
           const versioned = event.protocol_version >= 2;
           const response = versioned && event.type === 'response_started' ? responseMetadata(payload) : null;
+          const workerResponse = Boolean(previous?.workerResponse) || fromWorker(event);
+          const shownResponse = fromWorker(event) || !workerResponse ? response : null;
           const ended = versioned && incomingRank === 5;
           // A renderer completion carries the response's cache and service-worker
           // flags, and a service worker's end without a response its own.
@@ -404,8 +414,9 @@
             // The row of the request whose response a version 2 reuse names.
             memoryCacheSource: (event.type === 'memory_cache_reuse' ? decodeMemoryCacheReuse(event)?.source : null) ??
               previous?.memoryCacheSource ?? null,
-            mimeType: response ? response.mimeType : previous?.mimeType ?? null,
-            protocol: response ? response.protocol : previous?.protocol ?? null,
+            workerResponse,
+            mimeType: shownResponse ? shownResponse.mimeType : previous?.mimeType ?? null,
+            protocol: shownResponse ? shownResponse.protocol : previous?.protocol ?? null,
             responseTimestamp: previous?.responseTimestamp ?? (response ? timestamp : null),
             errorCode: versioned && event.error_code !== 0 ? event.error_code : previous?.errorCode ?? 0,
             loaderObserved,

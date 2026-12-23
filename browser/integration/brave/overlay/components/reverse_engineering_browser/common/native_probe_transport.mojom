@@ -216,6 +216,21 @@ union NativeWasmRecord {
   NativeWasmExecutionRecord execution;
 };
 
+// What a service worker answered a request of the renderer's page with
+// (protocol/native-network-v3.md, "What a service worker answers").
+struct NativeServiceWorkerAnswer {
+  string url;
+  // blink.mojom.ResourceType of the request.
+  int32 resource_type;
+  string mime_type;
+  // net::HttpResponseHeaders::raw_headers().
+  array<uint8> raw_headers;
+  bool has_body;
+  // A copy the page does not read. Absent beside has_body when the renderer
+  // could not make one.
+  handle<data_pipe_consumer>? body;
+};
+
 // Process-wide renderer connection. Event records travel through the shared
 // queue. Mojo carries lifecycle changes and one coalesced wake-up per batch.
 interface NativeProbeHost {
@@ -256,6 +271,13 @@ interface NativeProbeHost {
   // as its request_target artifact, named by `origin` (scheme, host and
   // explicit port). protocol/native-network-v3.md, Memory-cache reuse.
   CaptureRendererTarget(array<uint8> event_record, string origin, string target);
+  // The answer to the renderer's recorded request_initiated `request_id`, whose
+  // frame is `frame_id`. The browser drains the ring first, so it knows whether
+  // that start was left out, and an end already in it completes the body.
+  CaptureServiceWorkerAnswer(uint64 session_id,
+                             uint32 request_id,
+                             uint64 frame_id,
+                             NativeServiceWorkerAnswer answer);
   // The renderer took its last free recording ring below the low-water mark, or
   // found none. Asks for `count` more worker rings; the answer is a
   // GrantRecordingRings, and nothing waits for it.

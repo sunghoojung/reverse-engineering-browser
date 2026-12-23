@@ -905,6 +905,7 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `named_gap` | loss | A capture limit named a gap (one cause per category and reason). `unit` says what `count` counts. |
 | `sample_policy_excluded` | exclusion | The session's own sample policy left modules or functions out: a gap reason that ends in `_filtered` (one cause per category and reason). `unit` says what `count` counts. |
 | `network_headers_unattributed` | loss | Network header blocks (`header_blocks`) and cookie lists (`cookie_lists`) arrived for requests the capture no longer tracked, so they are on no request. |
+| `worker_answers_not_recorded` | loss, or unproven without request content | A service worker answered requests of a page and the answers have no record, so the headers and the body or script text the page received are not in the session. A browser before Chromium patch `0080` records none ([what a service worker answers](native-network-v3.md#what-a-service-worker-answers)). |
 | `counters_saturated` | unproven | A drop or gap counter reached its limit, so totals are a floor. |
 | `browser_end_missing` | unproven | A stream the store holds has no end record. |
 | `no_streams` | unproven | The store holds no stream, so there is nothing to rest a claim on. |

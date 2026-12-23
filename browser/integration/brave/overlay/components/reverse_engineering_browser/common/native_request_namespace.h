@@ -32,8 +32,13 @@ enum class NativeUrlLoaderFactoryKind : int {
 // below 2^53, where JavaScript still holds it exactly.
 inline constexpr std::uint64_t kNativePreflightRequestBase = std::uint64_t{1} << 52U;
 
+// What a service worker answered a renderer's request with has none either: the
+// proxy never sees that request.
+inline constexpr std::uint64_t kNativeWorkerAnswerRequestBase =
+    kNativePreflightRequestBase + (std::uint64_t{1} << 51U);
+
 [[nodiscard]] constexpr bool IsNativePreflightRequest(const std::uint64_t request_id) noexcept {
-  return request_id > kNativePreflightRequestBase;
+  return request_id > kNativePreflightRequestBase && request_id <= kNativeWorkerAnswerRequestBase;
 }
 
 inline bool NativeRendererIssuedRequestId(int factory_type) noexcept {

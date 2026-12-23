@@ -26,10 +26,10 @@
 #include "base/functional/callback_helpers.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/no_destructor.h"
-#include "brave/components/reverse_engineering_browser/browser/native_artifact_body_tee.h"
 #include "brave/components/reverse_engineering_browser/browser/native_artifact_socket_client.h"
 #include "brave/components/reverse_engineering_browser/browser/native_artifact_stream.h"
 #include "brave/components/reverse_engineering_browser/browser/native_request_body_reader.h"
+#include "brave/components/reverse_engineering_browser/common/native_artifact_body_tee.h"
 #include "brave/components/reverse_engineering_browser/common/native_artifact_memory_pool.h"
 #include "brave/components/reverse_engineering_browser/common/native_network_request.h"
 #include "brave/components/reverse_engineering_browser/common/native_network_response_body.h"
@@ -116,6 +116,10 @@ class NativeArtifactCaptureSink final {
                   std::uint64_t expires_at_monotonic_ns,
                   const NativeResponseBodyPolicy& response_bodies = {}) noexcept;
 
+  // Whether a response is kept as a script or a module, which every session
+  // does, rather than as a body, which only a content session does.
+  [[nodiscard]] static bool KeepsAsSource(const network::ResourceRequest& request,
+                                          const network::mojom::URLResponseHead& response_head);
   [[nodiscard]] mojo::ScopedDataPipeConsumerHandle MaybeCaptureResponse(
       std::uint64_t request_id,
       std::uint64_t frame_id,

@@ -57,6 +57,7 @@ stored v1 or v2 meaning. [SAFETY.md](../SAFETY.md) governs capture and export.
 | Exclusion class 72, loader kind 11, Chromium patch 0079 | `cors_preflight`, `observe-cors-preflights` | [CORS preflights](#cors-preflights) |
 | Probe queue version 4 | the memory-cache counters | Request scope and tabs |
 | Chromium patch 0038 | `record-synchronous-requests-on-calling-thread` | Request scope and tabs |
+| Chromium patch 0080, Mojo `NativeProbeHost.CaptureServiceWorkerAnswer` | `keep-worker-answers-and-late-callers` | [What a service worker answers](#what-a-service-worker-answers) |
 | Chromium patch 0039, 0040 | `finish-service-worker-ends`, `record-memory-cache-reuse` | Request scope and tabs |
 | `memory_cache_reuse` payload version 2 | flag bit 2 `source_named` | Request scope and tabs |
 | `response_body` payload version 2 | flag bit 7 `snapshots_withheld` | Response bodies |
@@ -252,7 +253,8 @@ either.
 A page request the controlling service worker handles has no browser record:
 `content::ServiceWorkerSubresourceLoader` dispatches it to the service worker
 inside the renderer. A response it sends carries `from_service_worker` and
-finishes as above. Chromium patch `0039-finish-service-worker-ends` finishes the
+finishes as above; [what it holds](#what-a-service-worker-answers) is recorded
+too. Chromium patch `0039-finish-service-worker-ends` finishes the
 rest, when the loader ends a request itself
 (`NativeServiceWorkerEndsRequest` in `renderer/native_renderer_request.h`): it
 sent no response (`kSentBody`), has not ended the request already
@@ -283,8 +285,9 @@ fallback's head gets service-worker timing only (`RewriteResponseHead`). So a
 renderer completion with `from_service_worker` on a row that also has browser
 records is always a race, and consumers take the row's outcome (failed,
 status, error) from that completion, and mark the row `race_network`. That
-completion is what the page received whichever side answered; the records do
-not say which side that was, so consumers do not name it.
+completion is what the page received whichever side answered. A recorded
+[answer](#what-a-service-worker-answers) on the row says it was the worker;
+without one the records do not say which side it was.
 
 The loader knows only the renderer request ID, so the renderer keeps recorded
 http(s) starts in 1,024 slots indexed by the request ID's low 10 bits
@@ -1016,6 +1019,63 @@ Still required before declaring this browser-ready:
    `non_ordinary_page_reuse` exclusion; a page that reuses more than 4,096
    resources reports the rest as `memory_cache_reuse` exclusions.
 
+## What a service worker answers
+
+The network proxy never sees what a service worker answers a page's request
+with, whether the worker made it (`new Response(...)`), read it from Cache
+Storage or passed its own `fetch` on. Chromium patch
+`0080-keep-worker-answers-and-late-callers` takes it where
+`content::ServiceWorkerSubresourceLoader` sends it to the page
+(`StartResponse`), in the page's renderer, which hands it to the browser in
+`NativeProbeHost.CaptureServiceWorkerAnswer`: the URL, the resource type, the
+MIME type, the raw headers and a data pipe with the body. The browser
+(`browser/native_network_capture_answers.cc`) records it as it records a
+response from the network:
+
+- `response_started` with flag 4 (`from_service_worker`), the status, MIME type
+  and frame, zero BrowserContext identifiers, and the renderer's request in
+  `initiator_process_id` and `initiator_request_id`, so it is a record of the
+  page's own row. Its request ID is 2^52 + 2^51 plus a counter: apart from the
+  proxy's and the preflights', and below 2^53.
+- `response_headers`, source `browser`, with the headers the worker set.
+- Its body, through the tee, limits and states of any
+  [response body](#response-bodies): a script or a Wasm module is a source
+  artifact in every session, so the text of a script a worker made is in
+  Sources and a `script_compiled` record finds it; any other body is a
+  `response_body` in a session with request content.
+
+The page never waits for this copy:
+
+- A body the worker's renderer sends as a Blob (text, a buffer, a Blob, Cache
+  Storage) is read a second time.
+- A stream can be read once only, so the renderer copies it as it passes. A
+  browser that is out of room holds the stream back, as it does a response from
+  the network; one that stopped reading does not.
+
+The body is whole when the renderer's own end of the request
+([service worker ends](#service-worker-ends-without-a-response)) says so, which
+the browser reads from the renderer's ring; without one for ten seconds it is
+kept with `completion_unobserved`. A body the renderer could make no pipe for is
+`not_captured_transfer_refused`.
+
+On a `race_network` row the worker's answer decides the response, its MIME type
+and its body, whatever the network attempt got and whichever came last: the
+renderer hands over only an answer the page received.
+
+A worker's answer that no record holds is told, never dropped in silence: an
+older browser records none, and a message can be lost with its process. The
+verdict counts the renderer completions with `from_service_worker` that have no
+such `response_started` as `worker_answers_not_recorded`: a loss in a session
+with request content, unproven in another, where only a script's text would be
+missing ([completeness](capture-completeness-v1.md)). Not covered are a
+navigation a worker answers
+([why](#service-worker-answers-the-browser-proxy-never-sees)) and a redirect a
+worker answers with, whose target's answer is recorded.
+
+`make native-probe-admission-check` drives the renderer's copy: room, a browser
+that stopped reading, no pipe, a replaced start. `make
+native-artifact-capture-check` drives the browser's records, bodies and ends.
+
 ## CORS preflights
 
 Before a cross-origin request that needs the server's permission, the network
@@ -1325,7 +1385,7 @@ this order:
 | `preflight` | Is a [CORS preflight](#cors-preflights) with a response: the network service reads its status and headers and drops any body |
 | `no_record` | Has a response but no body record: a metadata session, a body still arriving, or a record outside what was read |
 | `memory_cache` | Is a `memory_cache_reuse`: Blink answered from a resource it held and made no request |
-| `service_worker` | Ended with a renderer completion flagged `from_service_worker`: the worker answered in the renderer |
+| `service_worker` | Ended with a renderer completion flagged `from_service_worker`, and [the worker's answer](#what-a-service-worker-answers) has no record |
 | `failed_before_response`, `cancelled_before_response` | Failed before any response, with `ERR_ABORTED` for the second, after a redirect or not |
 | `interrupted` | The proxy's observation ended first (`proxy_destroyed`, `redirect_handoff`) |
 | `end_lost` | A `service_worker_end_lost` gap names it |
@@ -1349,7 +1409,8 @@ The Response and Preview tabs say which case applies, and never show an
 absent body as empty. `get_requests` gives every row its case as
 `response_body`, and `get_session_summary` counts the cases in
 `response_bodies`, with a `response_bodies_not_observed` check when service
-workers, the memory cache or the renderer answered some.
+workers whose answer has no record, the memory cache or the renderer answered
+some.
 
 Where those bytes are retained under another request, Traffic shows or links
 them instead of nothing:
@@ -1367,7 +1428,7 @@ them instead of nothing:
   arrived and when relative to the reuse, stopped mid-body, or not retained.
   For a `multipart/x-mixed-replace` source Blink holds the last part while the
   retained body has every part, which the view says.
-- A service worker answer has no digest of its own to match. Traffic lists the
+- A service worker answer without a record has no digest to match. Traffic lists the
   requests the service worker itself made (`request_started` flag 4) for the
   same host, path and query that started while the page's request was open,
   read through `get_requests` with that time range, and links each with its
@@ -1381,22 +1442,21 @@ them instead of nothing:
   no match, so no match is never a claim that the bytes are nowhere.
 - A `shared` record already names the earlier artifact with the same digest.
 
-#### Service-worker bodies are not retained for the page's request
+#### Service-worker answers the browser proxy never sees
 
 At the pin no response a service worker sends a page passes through
 `BraveProxyingURLLoaderFactory`, which wraps only the network factories
 `ContentBrowserClient::WillCreateURLLoaderFactory` hands it:
 
 - A controlled page's subresource request goes to
-  `content::ServiceWorkerSubresourceLoader` in the page's renderer. It
-  dispatches the fetch event over `blink.mojom.ControllerServiceWorker` and
-  sends the worker's response to the page's `URLLoaderClient` from the stream
-  or blob the worker's renderer gave it (`StartResponse`); the browser sees
-  neither.
+  `content::ServiceWorkerSubresourceLoader` in the page's renderer, which sends
+  the worker's response to the page from the stream or blob the worker's
+  renderer gave it. That renderer hands the answer over
+  ([what a service worker answers](#what-a-service-worker-answers)).
 - A controlled navigation is answered by
   `content::ServiceWorkerMainResourceLoader`, which the navigation's
-  interceptor chain runs instead of the network factory, so the proxied
-  network loader is never created for it.
+  interceptor chain runs instead of the network factory. Such a navigation has
+  no row, and the document's bytes are not kept.
 - A fallback, a race network request, a synthetic network request and a
   navigation preload do reach a proxied factory. A subresource fallback uses
   the page's own network factory. For a main resource,
@@ -1410,16 +1470,8 @@ At the pin no response a service worker sends a page passes through
   `ServiceWorkerFetchDispatcher::MaybeStartNavigationPreload` gives resource
   type `kNavigationPreloadMainFrame` or `kNavigationPreloadSubFrame` and the
   `Service-Worker-Navigation-Preload` header, whose body case is that of any
-  proxied response and whose body is retained under that row. The navigation
-  itself has no row of its own, and the records do not say whether the worker
-  answered with those bytes unchanged.
-
-Retaining those bytes would mean a second tee in one of those loaders, one in
-the renderer, which may not open harness sockets or send artifacts, and one in
-a browser loader the proxy does not own. Both are second capture paths, which
-#428 rules out. When the worker took the bytes from its own `fetch`, that
-request passes through the proxy and its body is retained under the worker's
-row, which Traffic links as above.
+  proxied response and whose body is retained under that row. The records do
+  not say whether the worker answered with those bytes unchanged.
 
 ### Agent access
 

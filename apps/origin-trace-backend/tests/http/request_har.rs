@@ -443,6 +443,100 @@ async fn an_unlinked_har_entry_adds_up_and_names_what_it_lacks() {
     assert_eq!(log["_reb"]["complete"], false);
 }
 
+/// What a service worker answered is under a request ID of its own, and is the
+/// response of the entry all the same: also of one a network attempt raced.
+#[tokio::test]
+async fn a_service_workers_answer_is_the_response_of_its_har_entry() {
+    let mut store = Store::default();
+    let page = |set: Value| {
+        let mut value = json!({"process_id": 9, "flags": 4});
+        for (key, field) in set.as_object().unwrap() {
+            value[key] = field.clone();
+        }
+        value
+    };
+    let answer = |store: &mut Store, asked: u64, number: u64, state: u8, block: &[u8]| {
+        let id = (1 << 52) + (1 << 51) + number;
+        let link = json!({"initiator_process_id": 9, "initiator_request_id": asked,
+            "status_code": 200, "flags": 4});
+        let response = store.event(id, "response_started", 0, b"text/plain", link);
+        let mut headers = vec![0u8; 128];
+        (headers[0], headers[2], headers[4], headers[5]) = (2, 128, 1, state);
+        headers[8] = 2;
+        headers[12] = block.len() as u8;
+        headers[20..22].copy_from_slice(&200u16.to_le_bytes());
+        headers[48..80].copy_from_slice(&Sha256::digest(block));
+        let creator = store.next();
+        let artifact = store.artifact("response_headers", "network_request", creator, block);
+        let set = if state == 1 {
+            json!({"artifact_id": artifact})
+        } else {
+            json!({})
+        };
+        store.event(id, "response_headers", response, &headers, set);
+        let mut out = vec![0u8; 128];
+        (out[0], out[2], out[4], out[8], out[16]) = (3, 128, 1, 4, 4);
+        out[32..64].copy_from_slice(&Sha256::digest(b"made"));
+        let creator = store.next();
+        let artifact = store.artifact("response_body", "network_response", creator, b"made");
+        store.manifest.last_mut().unwrap()["creator_event_id"] = json!(response.to_string());
+        let set = json!({"artifact_id": artifact});
+        store.event(id, "response_body", response, &out, set);
+    };
+    let block = b"Content-Type: text/plain\r\nX-Made-By: worker\r\n";
+    let set = page(json!({"flags": 0}));
+    let start = store.event(41, "request_initiated", 0, b"GET example.test", set);
+    answer(&mut store, 41, 1, 1, block);
+    let set = page(json!({"status_code": 200, "decoded_body_length": "4"}));
+    store.event(41, "request_completed", start, b"completed", set.clone());
+    // 42: the block was not kept. 43: the network was asked as well.
+    let start = store.event(
+        42,
+        "request_initiated",
+        0,
+        b"GET example.test",
+        page(json!({})),
+    );
+    answer(&mut store, 42, 2, 5, block);
+    store.event(42, "request_completed", start, b"completed", set.clone());
+    let start = store.event(
+        43,
+        "request_initiated",
+        0,
+        b"GET example.test",
+        page(json!({})),
+    );
+    let raced = json!({"initiator_process_id": 9, "initiator_request_id": 43, "resource_type": 13,
+        "browser_context_id_high": "5", "browser_context_id_low": "6"});
+    let sent = store.event(60, "request_started", 0, b"GET example.test", raced);
+    answer(&mut store, 43, 3, 1, block);
+    store.finish(60, sent, b"text/html", 1, b"from the network");
+    store.event(43, "request_completed", start, b"completed", set);
+
+    let server = Server::start().await;
+    store.write(&server);
+    let log = archive(&server, "credential_values=1").await;
+    let entries = log["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 3, "{log}");
+    let made = json!([{"name": "Content-Type", "value": "text/plain"},
+        {"name": "X-Made-By", "value": "worker"}]);
+    for (entry, headers, missing) in [
+        (&entries[0], &made, vec![]),
+        (
+            &entries[1],
+            &json!([]),
+            vec!["not_captured_artifact_unavailable"],
+        ),
+        (&entries[2], &made, vec![]),
+    ] {
+        let response = &entry["response"];
+        assert_eq!(&response["headers"], headers, "{entry}");
+        assert_eq!(response["content"]["text"], "made", "{entry}");
+        assert_eq!(response["content"]["mimeType"], "text/plain", "{entry}");
+        assert_eq!(reasons(entry, "response_headers"), missing, "{entry}");
+    }
+}
+
 /// The memory of the backend in megabytes.
 fn resident(server: &Server) -> u64 {
     let output = std::process::Command::new("ps")

@@ -44,3 +44,39 @@ class Exchanges(EvidenceCase):
         self.assertEqual(self.statuses(), {"CORS preflights": "FAIL"})
         self.assertIn("0 rows, the server saw 1 preflights", self.report.lines[-1].detail)
         self.assertIn("None counted, expected 1", self.report.lines[-1].detail)
+
+    def worker_answers(self):
+        bodies = {**exchanges.MADE, "/exchanges/worker/passed": exchanges.PASSED}
+        for path, body in bodies.items():
+            row = self.build.row(f"{path}?r=1", from_service_worker=True, status=exchanges.MADE_STATUS)
+            self.build.kept_body(row, body)
+            # The answer's records are under an ID of their own.
+            row["members"].append({"session_id": "1", "process_id": 7, "request_id": f"{row['root']['request_id']}9",
+                                   "records": 3})
+            self.backend.answers[("/api/request-headers", f"{row['root']['request_id']}9")] = {"hops": [{
+                "hop": 0, "request": [], "response": [self.build.block("browser", [("X-Made-By", "worker")], 203)]}]}
+        self.build.row("/exchanges/worker/passed?r=1", from_service_worker=False)
+        script = self.build.row("/exchanges/worker/made.js?r=1", from_service_worker=True)
+        script["response_body"] = {"case": "source_artifact", "response_started": {"sequence_number": "77"}}
+        self.backend.artifact("javascript", exchanges.MADE_SCRIPT, creator_event_id="77")
+        self.backend.artifact("javascript", b"another script", creator_event_id="78")
+        self.beacon("exchanges:worker", {"text": "text a worker made\n", "blob": "a blob a worker made\n",
+                                         "stream": "first second third", "passed": exchanges.PASSED.decode(),
+                                         "script": "ran"})
+
+    def test_worker_answers_pass_when_every_one_is_kept(self):
+        self.worker_answers()
+        exchanges.verify_worker_answers(self.run_)
+        self.assertEqual(self.statuses(), {"service worker answers": "PASS"}, self.report.lines)
+
+    def test_worker_answers_fail_without_a_body_or_a_script(self):
+        self.worker_answers()
+        self.backend.rows[0]["response_body"] = {"case": "service_worker"}
+        self.backend.rows[-1]["response_body"] = {"case": "service_worker"}
+        self.backend.answers[("/api/request-headers", "1029")] = {"hops": []}
+        exchanges.verify_worker_answers(self.run_)
+        self.assertEqual(self.statuses(), {"service worker answers": "FAIL"})
+        detail = self.report.lines[-1].detail
+        self.assertIn("/exchanges/worker/text: the body is service_worker", detail)
+        self.assertIn("/exchanges/worker/blob: the headers the worker set are not kept", detail)
+        self.assertIn("0 source artifacts", detail)

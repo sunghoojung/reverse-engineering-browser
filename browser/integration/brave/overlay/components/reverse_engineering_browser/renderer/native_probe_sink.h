@@ -84,6 +84,15 @@ using NativeRendererTargetEmitter = bool (*)(const NativeProbeEvent& child,
                                              std::string_view target,
                                              std::uint64_t config_generation) noexcept;
 
+struct NativeServiceWorkerAnswer;
+
+// Hands a service worker's answer to the request `request_id` of this process,
+// whose start was recorded in `frame_id`, to the browser. Takes the body.
+using NativeServiceWorkerAnswerEmitter = void (*)(std::uint64_t session_id,
+                                                  std::uint32_t request_id,
+                                                  std::uint64_t frame_id,
+                                                  NativeServiceWorkerAnswer& answer) noexcept;
+
 // Network gates of one configuration, published by SetEmitters.
 struct NativeNetworkScope final {
   // --reb-capture-request-content: renderer request targets follow it.
@@ -92,6 +101,7 @@ struct NativeNetworkScope final {
   bool capture_browser_internal = false;
   NativeProbeExclusionCounter exclusion_counter = nullptr;
   NativeRendererTargetEmitter target_emitter = nullptr;
+  NativeServiceWorkerAnswerEmitter answer_emitter = nullptr;
   // --reb-complete-recording, only beside request content.
   bool complete_recording = false;
 };
@@ -691,6 +701,11 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
       RecordServiceWorkerRequestEndSlow(request_id, target, target_length, port, error_code);
     }
   }
+  // What a service worker answered the recorded start `request_id` with, from
+  // renderer/native_service_worker_answer.h. A start that another one of the
+  // same configuration has replaced since leaves the answer without a frame.
+  void RecordServiceWorkerAnswer(std::int32_t request_id,
+                                 NativeServiceWorkerAnswer& answer) noexcept;
   // Admits one memory-cache reuse into the configuration after the Network
   // category, expiry and page checks, so the caller converts nothing for a
   // reuse it will not record. A reuse in a page that is not ordinary is
@@ -1237,6 +1252,7 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   std::atomic<bool> complete_recording_{false};
   std::atomic<NativeProbeExclusionCounter> exclusion_counter_{nullptr};
   std::atomic<NativeRendererTargetEmitter> target_emitter_{nullptr};
+  std::atomic<NativeServiceWorkerAnswerEmitter> answer_emitter_{nullptr};
   // Bytes sent to the browser and not yet released, across every thread and
   // configuration: a buffer of a replaced configuration still pins memory.
   std::atomic<std::uint64_t> artifact_credit_used_{0};

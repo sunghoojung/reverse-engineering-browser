@@ -211,12 +211,7 @@ impl RequestIndex {
         // The request a CORS preflight was sent for, null until the index holds
         // it, and the preflights that were sent for this row.
         document["preflight_for"] = json!(asking_row(db, &row)?.as_ref().map(named));
-        document["preflights"] = json!(
-            preflights(db, &row)?
-                .iter()
-                .map(named)
-                .collect::<Vec<_>>()
-        );
+        document["preflights"] = json!(preflights(db, &row)?.iter().map(named).collect::<Vec<_>>());
         let owned = row.extension.is_some() || !tabs.is_empty();
         document["tab_reason"] = json!((!owned).then(|| {
             crate::request_tabs::unresolved_reason(

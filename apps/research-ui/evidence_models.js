@@ -662,6 +662,7 @@
         refusals_unrecorded: 'Records refused without a marker', broker_refusals: 'Records refused',
         queue_drops: 'Records dropped', broker_queue_drops: 'Records dropped', named_gap: 'Records not kept',
         sample_policy_excluded: 'Steps filtered out', network_headers_unattributed: 'Headers that belong to no request',
+        worker_answers_not_recorded: 'Answers of service workers not recorded',
         counters_saturated: 'A counter reached its maximum', browser_end_missing: 'A process sent no final counts',
         no_streams: 'No records to judge', stream_records_missing: 'Records missing',
         stream_starts_late: 'A process starts late', stream_ledger_overclaims: 'A process counted more than it sent',

@@ -367,6 +367,31 @@ fn headers_and_cookie_lists_on_no_request_are_a_loss() {
     );
 }
 
+/// Content a content session keeps is lost with the answer; elsewhere only a
+/// script's text would be, and nothing says there was one.
+#[test]
+fn a_service_workers_answer_without_a_record_is_told() {
+    let mut case = Case::complete();
+    case.worker_answers = WorkerAnswers {
+        unrecorded: 3,
+        content: true,
+    };
+    let verdict = case.verdict();
+    assert_eq!(verdict["verdict"], "incomplete");
+    assert_eq!(codes(&verdict, "loss"), ["worker_answers_not_recorded"]);
+    let found = cause(&verdict, "worker_answers_not_recorded");
+    assert_eq!(found["count"], "3");
+    case.worker_answers.content = false;
+    case.worker_answers.unrecorded = 1;
+    let verdict = case.verdict();
+    assert_eq!(verdict["verdict"], "unproven");
+    assert_eq!(codes(&verdict, "unproven"), ["worker_answers_not_recorded"]);
+    assert!(
+        message(&verdict, "worker_answers_not_recorded")
+            .starts_with("1 request was answered by a service worker, and that answer is not")
+    );
+}
+
 #[test]
 fn a_named_gap_says_what_its_count_counts() {
     let case = |reason: &str, count: u64| {

@@ -179,6 +179,14 @@ pub struct Unattributed {
     pub lists: u64,
 }
 
+/// Requests a service worker answered whose answer no record holds, and
+/// whether the session keeps what requests carry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WorkerAnswers {
+    pub unrecorded: u64,
+    pub content: bool,
+}
+
 /// Everything the verdict reads. The index parts come from the event index at
 /// one position, the files from the session folder.
 pub struct Inputs<'a> {
@@ -203,6 +211,7 @@ pub struct Inputs<'a> {
     pub failures: &'a [(String, u64)],
     pub content: &'a [(String, String, u64)],
     pub unattributed: Unattributed,
+    pub worker_answers: WorkerAnswers,
     pub index: &'a IndexState,
     /// The backend sees a live broker, whatever the lock says.
     pub broker_connected: bool,
@@ -310,6 +319,33 @@ fn exclusions(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
             .count(total)
             .with("reasons", reasons)
             .with("reasons_omitted", json!(text(omitted))),
+        );
+    }
+    let WorkerAnswers {
+        unrecorded,
+        content,
+    } = inputs.worker_answers;
+    if unrecorded > 0 {
+        let answers = plural(
+            unrecorded,
+            "request was answered by a service worker, and that answer is",
+            "requests were answered by a service worker, and those answers are",
+        );
+        causes.push(
+            Cause::new(
+                "worker_answers_not_recorded",
+                if content {
+                    Certainty::Loss
+                } else {
+                    Certainty::Unproven
+                },
+                if content {
+                    format!("{answers} not recorded: the headers and the body or script text the page received are not in this session.")
+                } else {
+                    format!("{answers} not recorded, so a script's text among them, which every session keeps, would be missing without a record.")
+                },
+            )
+            .count(unrecorded),
         );
     }
     for (category, reason, count) in inputs.content {

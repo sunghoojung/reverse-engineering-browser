@@ -99,7 +99,10 @@ fn browser_internal_exclusions_are_named_counts_not_gaps() {
         .find(|check| check["code"] == "cors_preflight_not_recorded")
         .unwrap();
     assert_eq!(
-        (preflights["severity"].as_str(), preflights["count"].as_str()),
+        (
+            preflights["severity"].as_str(),
+            preflights["count"].as_str()
+        ),
         (Some("info"), Some("6"))
     );
     assert_eq!(checks[0]["code"], "network_tab_unresolved");

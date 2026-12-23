@@ -300,7 +300,7 @@ pub(super) fn body_case_meaning(case: &str) -> &'static str {
         }
         "memory_cache" => "reused from Blink's memory cache: no request was made",
         "service_worker" => {
-            "answered by a service worker in the renderer, which the browser proxy never sees"
+            "answered by a service worker, and the answer was not recorded: the browser that recorded this session does not record them, or could not record this one"
         }
         "failed_before_response" => "failed before any response",
         "cancelled_before_response" => "cancelled before any response",

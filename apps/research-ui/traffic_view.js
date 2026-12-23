@@ -306,11 +306,12 @@ function trafficSizeCell(request) {
     resource: resource === null ? '' : trafficBytesLabel(resource), title: lines.join('\n')};
 }
 
-const TRAFFIC_INITIATOR_LABELS = Object.freeze({preflight: 'Preflight', script: 'Script', parser: 'Parser', style: 'CSS', module_import: 'Module import',
+const TRAFFIC_INITIATOR_LABELS = Object.freeze({preflight: 'Preflight', script: 'Script', script_not_held: 'Script, stack gone', parser: 'Parser', style: 'CSS', module_import: 'Module import',
   not_known: 'Not known', renderer: 'Renderer', worker: 'Service worker', browser: 'Browser', worker_script: 'Worker script', worker_loader: 'Worker loader', worker_unwalked: 'Worker, not walked'});
 const TRAFFIC_INITIATOR_TITLES = Object.freeze({
   preflight: 'A CORS preflight: the browser asked the server whether the page may send a cross-origin request. The Initiator tab names that request.',
   script: 'JavaScript or WebAssembly asked for this request. The Initiator tab shows its call stack.',
+  script_not_held: 'A script asked for this request earlier. When the request started, newer calls had taken the place of its call stack.',
   parser: 'The HTML or XML parser asked for this request while it read the document.',
   style: 'A style sheet or a style attribute asked for this request.',
   module_import: 'An import statement of a module script asked for this request.',
@@ -427,6 +428,9 @@ const TRAFFIC_BLOCKED_REASONS = Object.freeze({csp: 'the page\'s Content Securit
   unsupported_scheme: 'fetch does not load URLs of this scheme',
   integrity_policy: 'the page requires integrity metadata that it does not have',
   subresource_filter: 'Chromium\'s ad filter matched it', inspector: 'DevTools was told to block it',
+  url_credentials: 'its address holds a user name or a password',
+  svg_image: 'an SVG image may load only data: addresses',
+  svg_use_data_url: 'an SVG use element may not load a data: address',
   other: 'a check of the browser did not allow it'});
 function trafficFailureText(request) {
   if (request.shields === 'blocked') return 'Blocked by Shields';

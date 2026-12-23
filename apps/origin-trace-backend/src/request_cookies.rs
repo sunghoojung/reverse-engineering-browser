@@ -5,7 +5,7 @@
 //! check. Values and received lines are withheld with their length and
 //! SHA-256 unless the caller asks for them, like credential headers; a script
 //! write links to a sent cookie by equal value digests either way.
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -13,8 +13,8 @@ use sha2::{Digest, Sha256};
 
 use crate::evidence;
 use crate::request_headers::{
-    Credentials, Drops, STATES, child_payload, le, lifecycle_of, provisional_hops, qualified,
-    span_of, too_long,
+    Credentials, Drops, STATES, arrived, child_payload, le, lifecycle_of, qualified, span_of,
+    too_long,
 };
 
 mod provenance;
@@ -22,7 +22,7 @@ mod script;
 #[cfg(test)]
 mod tests;
 
-pub use provenance::Provenance;
+pub use provenance::{Provenance, RequestsWithoutLists};
 pub(crate) use script::decode_script;
 
 /// Version 1's list limit; version 2 retains a list of any length.
@@ -533,44 +533,23 @@ pub fn build(
     }
     // A content session records a provisional block for every hop; a hop
     // the network never reported has no list, and says why.
-    let (provisional, process) = provisional_hops(events, session, request);
+    let (arrived, process) = arrived(events, session, request, |event| {
+        starts.get(&parent_key(event)).map(String::as_str) == Some(request)
+    });
     let lifecycle = lifecycle_of(events, session, request, process);
     let dropped = span_of(events, session, request, process)
         .is_some_and(|(first, last)| drops.during(first, last, lifecycle.ended));
-    let last = provisional.iter().next_back().copied();
-    for hop in &provisional {
-        hops.entry(*hop).or_default();
+    for hop in arrived.asked() {
+        hops.entry(hop).or_default();
     }
-    // A sent list comes with the raw request, so a later hop's list means the
-    // factory observed and tracked the request.
-    let sent_hops: BTreeSet<u32> = hops
-        .iter()
-        .filter(|(_, (sent, _))| !sent.is_empty())
-        .map(|(hop, _)| *hop)
-        .collect();
     let hops: Vec<Value> = hops
         .into_iter()
         .map(|(hop, (sent, received))| {
-            let counted = provisional.contains(&hop);
-            let later_reported = sent_hops.range(hop + 1..).next().is_some();
-            let sent_missing = if counted && sent.is_empty() {
-                json!(qualified(
-                    lifecycle.missing_reason(Some(hop) == last, later_reported),
-                    dropped
-                ))
-            } else {
-                Value::Null
-            };
-            let received_missing = if counted && !sent.is_empty() && received.is_empty() {
-                json!(qualified(
-                    lifecycle.missing_received_reason(Some(hop) == last),
-                    dropped
-                ))
-            } else {
-                Value::Null
-            };
+            let missing = arrived.missing(hop, &lifecycle);
+            let reason = |part: Option<&'static str>| part.map(|reason| qualified(reason, dropped));
             json!({"hop": hop, "sent": sent, "received": received,
-                "sent_missing": sent_missing, "received_missing": received_missing})
+                "sent_missing": reason(missing.sent),
+                "received_missing": reason(missing.received)})
         })
         .collect();
     json!({

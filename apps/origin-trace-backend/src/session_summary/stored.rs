@@ -1,5 +1,6 @@
 //! The stored counts the answer lists, read at one position of the index.
 use super::refusals::{DISK_RESERVE, KEPT_BODIES};
+use super::worker_answers::{Unrecorded, unrecorded};
 use super::{FRAME_TYPES, FRAMES, SESSIONS, counts_named};
 use crate::{
     error::Result,
@@ -36,8 +37,7 @@ pub(super) struct Stored {
     pub(super) missing: BTreeMap<String, u64>,
     pub(super) request_tabs: Value,
     pub(super) unresolved: BTreeMap<String, u64>,
-    /// Requests a service worker answered whose answer no record holds.
-    pub(super) worker_answers: u64,
+    pub(super) worker_answers: Unrecorded,
 }
 
 /// The bodies whose record says they were kept and whose artifact the receiver
@@ -106,7 +106,7 @@ impl Stored {
             missing: BTreeMap::new(),
             request_tabs: request_tabs::empty_document(),
             unresolved: BTreeMap::new(),
-            worker_answers: 0,
+            worker_answers: Unrecorded::default(),
         }
     }
 
@@ -285,7 +285,7 @@ impl Stored {
             missing: counts_named(connection, "missing:")?,
             request_tabs: request_tabs::document(connection, &unresolved)?,
             unresolved,
-            worker_answers: super::worker_answers::unrecorded(connection)?,
+            worker_answers: unrecorded(connection)?,
         })
     }
 

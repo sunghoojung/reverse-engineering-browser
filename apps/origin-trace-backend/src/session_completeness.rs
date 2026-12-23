@@ -180,11 +180,13 @@ pub struct Unattributed {
     pub lists: u64,
 }
 
-/// Requests a service worker answered whose answer no record holds, and
-/// whether the session keeps what requests carry.
+/// Requests a service worker answered whose answer no record holds, those that
+/// raced one against the network and may have been, and whether the session
+/// keeps what requests carry.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct WorkerAnswers {
     pub unrecorded: u64,
+    pub races: u64,
     pub content: bool,
 }
 
@@ -324,6 +326,7 @@ fn exclusions(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
     }
     let WorkerAnswers {
         unrecorded,
+        races,
         content,
     } = inputs.worker_answers;
     if unrecorded > 0 {
@@ -347,6 +350,19 @@ fn exclusions(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
                 },
             )
             .count(unrecorded),
+        );
+    }
+    if races > 0 {
+        causes.push(
+            Cause::new(
+                "worker_race_undecided",
+                Certainty::Unproven,
+                format!(
+                    "{} the network as well as a service worker, and the records do not say which of them answered the page. What the network answered is recorded; an answer of the worker would not be.",
+                    plural(races, "request asked", "requests asked")
+                ),
+            )
+            .count(races),
         );
     }
     for (category, reason, count) in inputs.content {

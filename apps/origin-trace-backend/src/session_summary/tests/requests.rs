@@ -388,14 +388,14 @@ fn a_service_workers_answers_are_counted_when_no_record_holds_them() {
         let lines: Vec<String> = events.iter().map(Value::to_string).collect();
         std::fs::write(&store, lines.join("\n") + "\n").unwrap();
         let summary = summarize(&store, &artifacts, &IDLE);
-        summary["completeness"]["losses"]
-            .as_array()
-            .unwrap()
+        ["losses", "unproven"]
             .iter()
-            .chain(summary["completeness"]["unproven"].as_array().unwrap())
-            .filter(|code| *code == "worker_answers_not_recorded")
-            .count()
+            .flat_map(|list| summary["completeness"][*list].as_array().unwrap().clone())
+            .filter_map(|code| code.as_str().map(str::to_owned))
+            .filter(|code| code.starts_with("worker_"))
+            .collect::<Vec<_>>()
     };
+    let none: [&str; 0] = [];
     let recorded = vec![
         // The end may enter the store before the answer it belongs to.
         record(1, "request_completed", 9, 31, 200),
@@ -403,10 +403,34 @@ fn a_service_workers_answers_are_counted_when_no_record_holds_them() {
         answer(3, 32),
         record(4, "request_failed", 9, 33, 0),
     ];
-    assert_eq!(write(recorded.clone()), 0);
+    assert_eq!(write(recorded.clone()), none);
     let mut unrecorded = recorded;
     unrecorded.push(record(5, "request_completed", 9, 34, 200));
-    assert_eq!(write(unrecorded), 1);
+    assert_eq!(write(unrecorded), ["worker_answers_not_recorded"]);
+
+    // The network answered this one too, so the page may have heard it from
+    // there: no loss, and no more than undecided while nothing says that the
+    // browser records the answers of workers.
+    let mut network = answer(1, 35);
+    network["flags"] = json!(0);
+    network["browser_context_id_high"] = json!("5");
+    let raced = vec![network, record(2, "request_completed", 9, 35, 200)];
+    assert_eq!(write(raced.clone()), ["worker_race_undecided"]);
+    // A browser that does, as its stacks or another answer show, recorded
+    // none, so the network won.
+    for shown in ["stack", "answer"] {
+        let mut events = raced.clone();
+        events.push(match shown {
+            "answer" => answer(3, 36),
+            _ => {
+                let mut stack = record(3, "request_initiator_stack", 9, 0, 0);
+                stack["flags"] = json!(0);
+                stack["payload"] = json!(format!("04{}", "00".repeat(127)));
+                stack
+            }
+        });
+        assert_eq!(write(events), none, "{shown}");
+    }
 }
 
 /// The receiver can refuse a body the browser has already read. Its record then

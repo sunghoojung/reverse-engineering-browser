@@ -5,7 +5,7 @@
 
       // The reasons Blink names for a request it refused; a later browser's is 'other'.
       const BLOCKED_REASONS = Object.freeze(['csp', 'mixed_content', 'same_origin_mode', 'no_cors_redirect_mode', 'unsupported_scheme',
-        'integrity_policy', 'subresource_filter', 'inspector', 'other']);
+        'integrity_policy', 'subresource_filter', 'inspector', 'url_credentials', 'svg_image', 'svg_use_data_url', 'other']);
 
       // A child record joins its exact parent lifecycle record, never by URL.
       function requestChildOf(details, parent, type) {
@@ -495,7 +495,9 @@
           const [version, stackState] = [byte(0), byte(4)];
           // Version 3 names the thread whose isolate walked it: 2-4 are workers.
           const thread = version >= 3 ? byte(80) : 0;
-          if (thread >= 2 && thread <= 4 && stackState !== 3) {
+          // Version 4: script asked, and its stack was no longer held.
+          if (version >= 4 && stackState === 2 && byte(96) === 4) row.initiator = 'script_not_held';
+          else if (thread >= 2 && thread <= 4 && stackState !== 3) {
             row.initiator = stackState === 2 ? 'worker_loader' : stackState === 6 ? 'worker_unwalked' : 'worker_script';
           }
           else if ([1, 4, 5].includes(stackState)) row.initiator = 'script';

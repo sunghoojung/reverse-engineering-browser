@@ -16289,7 +16289,10 @@
               "scripts_unreadable",
               "shields_blocked_entries",
               "shields_replaced_entries",
-              "shields_scripts_left_out"
+              "shields_scripts_left_out",
+              "service_worker_entries",
+              "page_refused_entries",
+              "preflight_entries"
             ],
             "properties": {
               "complete": {
@@ -16377,6 +16380,21 @@
                 "type": "integer",
                 "minimum": 0,
                 "description": "Script artifacts on mapped hosts that hold code Shields ran in the page, which are not read."
+              },
+              "service_worker_entries": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Responses a service worker gave the page. Only what the page sent is read from them, and what the server answered to a request that asked both."
+              },
+              "page_refused_entries": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Requests the page's renderer refused before they were sent (blocked_reason). They stay in the map, with no response: the host was named, not asked."
+              },
+              "preflight_entries": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "CORS preflights, the OPTIONS requests the browser sent on its own. They count in a host's methods and statuses like any other."
               }
             }
           },
@@ -17611,7 +17629,7 @@
               "not_retained_budget",
               "not_walked_thread_limit"
             ],
-            "description": "no_script: no script ran when the request started, and none is known to have asked for it earlier; starter says what asked. not_retained_budget: written only by earlier producers, which sent at most 1,024 stack artifacts per thread and configuration; current ones send every stack. not_walked_thread_limit, also only from earlier producers: a worker found 32 other workers in its renderer holding stack tables, so nothing was walked; scope names it."
+            "description": "no_script: no script ran when the request started, and the stack of none that asked for it earlier is held; starter says what asked. not_retained_budget: written only by earlier producers, which sent at most 1,024 stack artifacts per thread and configuration; current ones send every stack. not_walked_thread_limit, also only from earlier producers: a worker found 32 other workers in its renderer holding stack tables, so nothing was walked; scope names it."
           },
           "starter": {
             "enum": [
@@ -17619,9 +17637,10 @@
               "parser",
               "style",
               "module_import",
+              "script_not_held",
               null
             ],
-            "description": "With state no_script, what asked for the request: the HTML or XML parser, a style rule or attribute, an import of a module script, or not_known. Null in every other state, and for a record before version 4, which did not say."
+            "description": "With state no_script, what asked for the request: the HTML or XML parser, a style rule or attribute, an import of a module script, a script whose stack the browser no longer held when the request started (script_not_held), or not_known. Null in every other state, and for a record before version 4, which did not say."
           },
           "asked_earlier": {
             "type": "boolean",
@@ -18724,8 +18743,10 @@
             "required": [
               "complete",
               "requests_without_lists",
+              "requests_in_progress",
               "lists_not_captured",
               "lists_without_request",
+              "lists_malformed",
               "lists_unreadable"
             ],
             "description": "Cookie lists the capture lost, each of which may have set or sent this cookie. set_by and sent_with are proof of absence only when complete is true and coverage.complete is true.",
@@ -18739,6 +18760,11 @@
                 "minimum": 0,
                 "description": "Requests that reached the network and have no record of what they sent or received: each has a sent_cookies or received_cookies part with the reason no_record or download in headers_lost of its get_requests row. In a session without request content, which records no cookie lists, every request that was sent."
               },
+              "requests_in_progress": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Requests that have not ended and whose last hop has no record of what it sent or received, so a list may still come: get_request_cookies gives in_progress for it."
+              },
               "lists_not_captured": {
                 "type": "integer",
                 "minimum": 0,
@@ -18748,6 +18774,11 @@
                 "type": "integer",
                 "minimum": 0,
                 "description": "Lists that arrived for a request the browser no longer followed, as the last list record of each process counts them."
+              },
+              "lists_malformed": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "List records that are not valid, so nothing says what they held. malformed_records names them."
               },
               "lists_unreadable": {
                 "type": "integer",
@@ -27037,6 +27068,9 @@
               "integrity_policy",
               "subresource_filter",
               "inspector",
+              "url_credentials",
+              "svg_image",
+              "svg_use_data_url",
               "other",
               null
             ],
@@ -27277,6 +27311,7 @@
             "enum": [
               "preflight",
               "script",
+              "script_not_held",
               "parser",
               "style",
               "module_import",
@@ -27289,7 +27324,7 @@
               "browser",
               null
             ],
-            "description": "Who started the request: the network service for a CORS preflight (preflight; preflight_for names the request it asks for), script, the parser, a style rule or a module import in a renderer (from its request_initiator_stack), not_known when that record says no script ran but not what asked, as every one before version 4 does, script that started a navigation (a navigation_initiator_link), a renderer without a stack record, a service worker, or the browser process; null without a versioned record."
+            "description": "Who started the request: the network service for a CORS preflight (preflight; preflight_for names the request it asks for), script, the parser, a style rule or a module import in a renderer (from its request_initiator_stack), script_not_held when script asked earlier and its stack was no longer held, not_known when that record says no script ran but not what asked, as every one before version 4 does, script that started a navigation (a navigation_initiator_link), a renderer without a stack record, a service worker, or the browser process; null without a versioned record."
           },
           "initiator_frame": {
             "oneOf": [
@@ -54538,7 +54573,7 @@
           },
           "exclusions": {
             "type": "array",
-            "description": "Evidence the capture counted instead of recording, by class, from capture_exclusion records (protocol/native-network-v3.md). Requests are chrome, chrome_untrusted, brave, devtools and chrome_search scheme loads, webui_request requests WebUI renderers sent through the browser proxy, extension_worker requests of extension workers, devtools_load requests of the DevTools factory, service_worker_no_page requests of service workers no page used in this browser and browser_prefetch browser-initiated prefetches with no page; webui_renderer counts renderer processes with WebUI bindings or a WebUI process lock that were not admitted; memory_cache_reuse counts the memory-cache reuses a renderer from an earlier build did not record past its 4,096 per configuration, which would have been tab rows (current renderers record every reuse); non_ordinary_page_reuse counts its reuses in pages that are not ordinary (an SVG image's own document or a page popup), which no tab owns; cors_preflight counts the CORS preflights no recorded request names: all of them in a session without request content, those sent for a request the session does not record, and each request of a shared worker that needs one, also where an earlier answer still held, because the network service reports none of those. These are named exclusions, never gaps or drops. Empty when nothing was excluded or REB_CAPTURE_BROWSER_INTERNAL=1 recorded browser-internal loads.",
+            "description": "Evidence the capture counted instead of recording, by class, from capture_exclusion records (protocol/native-network-v3.md). Requests are chrome, chrome_untrusted, brave, devtools and chrome_search scheme loads, webui_request requests WebUI renderers sent through the browser proxy, extension_worker requests of extension workers, devtools_load requests of the DevTools factory, service_worker_no_page requests of service workers no page used in this browser and browser_prefetch browser-initiated prefetches with no page; webui_renderer counts renderer processes with WebUI bindings or a WebUI process lock that were not admitted; memory_cache_reuse counts the memory-cache reuses a renderer from an earlier build did not record past its 4,096 per configuration, which would have been tab rows (current renderers record every reuse); non_ordinary_page_reuse counts its reuses in pages that are not ordinary (an SVG image's own document or a page popup), which no tab owns; cors_preflight counts the CORS preflights that have no row: those sent for a request that has no record, and, where the network service reports none (every request of a session without request content, and those of a shared worker), each request and redirect that needs one by the CORS rule, which is an upper bound, for one whose answer the browser still held was not sent. These are named exclusions, never gaps or drops. Empty when nothing was excluded or REB_CAPTURE_BROWSER_INTERNAL=1 recorded browser-internal loads.",
             "items": {
               "type": "object",
               "additionalProperties": false,

@@ -1170,7 +1170,7 @@ plain message:
 | `browser_internal_excluded` | Capture counted `chrome:`, `devtools:` and other browser-internal requests, requests WebUI renderers sent (`webui_request`), or WebUI renderers, instead of recording them; `count` is the requests. Not a gap. |
 | `no_tab_traffic_excluded` | Capture counted extension-worker requests, DevTools loads, requests of service workers no page used in this browser, and browser-initiated prefetches with no page, instead of recording them; `count` is the requests. Not a gap. `REB_CAPTURE_EXTENSION_TRAFFIC=1` records the extension requests instead. |
 | `memory_cache_reuse_not_recorded` | Renderers from an earlier build counted memory-cache reuses past their 4,096 records per capture configuration instead of recording them; `count` is the reuses. Not a gap. Current renderers record every reuse, so it appears only for such evidence. Reuses in pages that are not ordinary (an SVG image's own document or a page popup), which no tab owns, are the separate `non_ordinary_page_reuse` exclusion. |
-| `cors_preflight_not_recorded` | Severity `info`: `count` CORS preflights that no recorded request names, so they are counted (`cors_preflight` in `exclusions`) instead of having a row: a session without request content, a request the session does not record, or a shared worker, whose count is an upper bound. Not a gap. Every other preflight is a row with initiator `preflight` ([contract](native-network-v3.md#cors-preflights)). |
+| `cors_preflight_not_recorded` | Severity `info`: `count` CORS preflights that are counted (`cors_preflight` in `exclusions`) instead of having a row. In a session without request content, and for a shared worker's requests in any session, the browser reports none, so each request and redirect that needs one by the CORS rule is counted: an upper bound, for a preflight whose answer the browser still held was not sent. The rest were sent for a request that has no record. Not a gap. Every other preflight is a row with initiator `preflight` ([contract](native-network-v3.md#cors-preflights)). |
 | `response_bodies_not_observed` | `count` responses never reached the browser proxy, so their bodies are not retained under their own request: the message counts those a service worker served whose answer has no record, those reused from the memory cache and those answered in the renderer. Traffic links a reuse to the request whose response it reused, and a service worker answer to the worker's own fetch of the same URL, where those were retained. |
 | `response_snapshots_withheld` | `count` response bodies had a snapshot withheld while they arrived: one body's snapshots together copy at most four times what it kept plus 64 MiB, so their newest snapshot is older than the schedule would make it ([partial bodies](native-network-v3.md#partial-bodies)). Older sessions also withheld snapshots at their response body budget's shares. The body itself is retained whole when it ends. |
 | `network_tab_unresolved` | Severity `error`: `count` request rows have no tab, and the message counts them by reason. A capture bug; `request_tabs.unresolved_requests` names up to 16 by `process_id` and `request_id`, each with its `reason`. |
@@ -1960,8 +1960,19 @@ waits for one when its client reads on.
   memory-cache reuse. `_reb.shields` is `blocked` or `replaced` on the final hop
   of a request Brave Shields refused or answered themselves. `_reb.blocked_reason`
   is why the page's renderer refused a request before it was sent (the row's
-  field); such an entry is `unlinked` and misses no headers or body, since none
-  were on the wire.
+  field); such an entry is `unlinked` and misses no headers, since none were on
+  the wire. The body of one that is no `GET` or `HEAD` is missing
+  (`request_body`, `no_record`): the page may have tried to send one.
+- `_reb.from_service_worker` says that a service worker had a part in the
+  response, and `entry.comment` says which. Most often the worker answered, and
+  the entry is `unlinked`, for nothing went to a server. When the request asked
+  the server as well (`_reb.race_network`, a race) and the worker's answer is
+  recorded, that answer is the entry's response, as it is the page's.
+  `_reb.network_answer` then holds what the server said, or null when it gave no
+  response: `status`, `mime_type`, `protocol`, `remote_address`, `headers` in
+  the form of the entry's own, the sequence number of its `response_started`,
+  and the artifact of its body when one was kept. Without a recorded answer of
+  the worker the response is the server's.
 - A hop's URL is its `request_target` child, read whole from its verified
   artifact past 116 bytes. Without request content the session kept only the
   scheme and host, and of a redirect only the host, and `_reb.url_complete` is
@@ -2001,8 +2012,8 @@ waits for one when its client reads on.
   `request_body_artifact_id` and `response_body_artifact_id` name the bytes.
 - `_reb.missing` lists what the entry does not hold as it was on the wire, each
   with its `part` (`url`, `request_headers`, `request_body`,
-  `response_headers`, `response_body`), a `reason`, and the `artifact_id` of
-  what was kept, if any. A reason is a body state or case;
+  `response_headers`, `response_body`, or `network_answer` for the headers of
+  that field), a `reason`, and the `artifact_id` of what was kept, if any. A reason is a body state or case;
   `artifact_missing`, `artifact_mismatch` (its bytes no longer have their size
   or SHA-256) or `artifact_unreadable`; `source_artifact_missing` or
   `source_artifact_ambiguous`; `host_only`, `target_cut` or `scheme_unknown` for
@@ -2104,6 +2115,11 @@ reuses it. Design and rule review: [Backend map v1](../docs/product/backend-map-
   `coverage.shields_scripts_left_out`. A request Shields refused is the page's
   own and stays, counted in `shields_blocked_entries`; from a stand-in Shields
   answered with only the request is read (`shields_replaced_entries`).
+- Nor is what a service worker answered (`service_worker_entries`), which it may
+  have made itself: only the request is read, and the server's own answer when
+  the request asked both. A request the page's renderer refused stays with no
+  response (`page_refused_entries`), and `preflight_entries` counts the CORS
+  preflights among the entries.
 - Browser pages (new tab, theme, `chrome:` resources) are not the site's
   traffic: an entry whose URL is not http, https, ws or wss, or whose host-only
   row names no network host, is skipped and counted in

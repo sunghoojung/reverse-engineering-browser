@@ -174,7 +174,8 @@ pub(super) fn assess(
         },
         // A content session records the headers of every request.
         worker_answers: WorkerAnswers {
-            unrecorded: stored.worker_answers,
+            unrecorded: stored.worker_answers.answers,
+            races: stored.worker_answers.races,
             content: stored.count("request_headers") > 0,
         },
         index: &index,

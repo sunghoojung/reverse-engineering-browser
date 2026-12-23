@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS rows(
     end_offset INTEGER NOT NULL,
     loader INTEGER NOT NULL,
     start_request TEXT,
-    lists_missing INTEGER NOT NULL);
+    cookie_lists INTEGER NOT NULL);
 -- Each row's folded state as JSON (`encode`).
 CREATE TABLE IF NOT EXISTS states(ordinal INTEGER PRIMARY KEY, data BLOB NOT NULL);
 -- Third-party rows compare their site with their tab's latest document.
@@ -69,9 +69,10 @@ CREATE TABLE IF NOT EXISTS preflights(
     sequence TEXT NOT NULL,
     ordinal INTEGER NOT NULL,
     PRIMARY KEY (session, process, sequence, ordinal)) WITHOUT ROWID;
--- The requests of a session that no cookie list accounts for, which the
--- provenance of a cookie counts.
-CREATE INDEX IF NOT EXISTS rows_lists_missing ON rows(root_session) WHERE lists_missing = 1;
+-- The requests of a session with a cookie list that has no record (1) or may
+-- still come (2), which the provenance of a cookie counts.
+CREATE INDEX IF NOT EXISTS rows_cookie_lists ON rows(root_session, cookie_lists)
+    WHERE cookie_lists != 0;
 -- The session summary counts every row's body case from this compact index,
 -- without reading the rows or sorting them.
 CREATE INDEX IF NOT EXISTS rows_body_cases ON rows(body_case, body_withheld, body_earlier);

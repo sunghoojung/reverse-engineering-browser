@@ -313,7 +313,8 @@ await settle();
 // A list or source the store could not read in time is named, never a limit.
 // Lists the capture lost may name the cookie too, so the answer counts them.
 provenanceAnswer = {...provenanceAnswer, lists_unread: 2, stacks_unresolved: 1, list_coverage: {complete: false,
-  requests_without_lists: 2, lists_not_captured: 1, lists_without_request: 0, lists_unreadable: 0}};
+  requests_without_lists: 2, requests_in_progress: 3, lists_not_captured: 1, lists_without_request: 0,
+  lists_malformed: 1, lists_unreadable: 0}};
 await new Promise(resolve => setTimeout(resolve, 5100));
 [...panel.querySelectorAll('.traffic-cookie-name')].find(node => node.textContent === 'track')
   .dispatchEvent(new window.Event('click'));
@@ -325,7 +326,7 @@ await settle();
   assert.match(text, /The store could not read 2 retained cookie lists yet; the next refresh asks again\./);
   assert.match(text, /1 script call was not resolved to source: the artifact manifest could not be read in time\./);
   assert.doesNotMatch(text, /limit/);
-  assert.match(text, /Not every cookie list of this session was recorded \(2 requests with no list, 1 list not kept\), so track may also have been set or sent elsewhere\./);
+  assert.match(text, /Not every cookie list of this session was recorded \(2 requests with no list, 3 requests still open, 1 list not kept, 1 list with a damaged record\), so track may also have been set or sent elsewhere\./);
   assert.match(panel.querySelector('.traffic-cookie-provenance-head + p').textContent, /^Not every cookie list/,
     'What is missing is said above the lists');
 }

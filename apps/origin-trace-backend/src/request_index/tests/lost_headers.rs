@@ -13,6 +13,7 @@ fn browser(extra: Value) -> Value {
 }
 
 /// A child of `parent`: a header block with a `source`, or a cookie list.
+#[derive(Clone, Copy)]
 struct Child {
     kind: &'static str,
     source: u8,
@@ -109,6 +110,40 @@ pub(super) fn lost_headers(store: &mut Store) {
     push_child(store, 1298, &start, &PROVISIONAL);
     // A preflight sends no cookies, so it lacks none.
     sent(store, 1299, 0, 11, &[PROVISIONAL, NETWORK]);
+    let network = child("request_headers", 2, 1, 1);
+    let sent_next = child("cookie_list", 1, 1, 1);
+    let received = child("cookie_list", 2, 1, 1);
+    // What the redirect set was not reported, and all of the next hop was.
+    let children = [
+        PROVISIONAL,
+        NETWORK,
+        SENT,
+        second,
+        network,
+        sent_next,
+        received,
+    ];
+    sent(store, 1300, 0, 3, &children);
+    // The last hop was sent, as its headers say, but its list is missing.
+    let children = [
+        PROVISIONAL,
+        NETWORK,
+        SENT,
+        RECEIVED,
+        second,
+        network,
+        received,
+    ];
+    sent(store, 1301, 0, 3, &children);
+    // The list of what was received is no valid record.
+    let malformed = child("cookie_list", 2, 9, 0);
+    sent(store, 1302, 0, 3, &[PROVISIONAL, NETWORK, SENT, malformed]);
+    // Nothing was sent for the first hop, an internal redirect.
+    let children = [PROVISIONAL, second, network, sent_next, received];
+    sent(store, 1303, 0, 3, &children);
+    // Both lists of a first hop that was sent are missing.
+    let children = [PROVISIONAL, NETWORK, second, network, sent_next, received];
+    sent(store, 1304, 0, 3, &children);
 }
 
 #[test]
@@ -156,11 +191,22 @@ fn a_row_says_which_headers_and_cookies_were_lost() {
             all("no_record"),
             none(),
             none(),
+            vec!["received_cookies no_record".into()],
+            vec!["sent_cookies no_record".into()],
+            vec!["received_cookies no_record".into()],
+            none(),
+            vec![
+                "sent_cookies no_record".into(),
+                "received_cookies no_record".into(),
+            ],
         ]
     );
-    // The requests whose lists have no record, for a cookie's provenance.
-    assert_eq!(index.requests_without_lists("1").unwrap(), 4);
-    assert_eq!(index.requests_without_lists("2").unwrap(), 0);
+    // The requests whose lists have no record, and the open one, whose lists
+    // may still come, for a cookie's provenance.
+    let without = index.requests_without_lists("1").unwrap();
+    assert_eq!((without.lost, without.open), (8, 1));
+    let without = index.requests_without_lists("2").unwrap();
+    assert_eq!((without.lost, without.open), (0, 0));
 }
 
 /// A session that keeps no headers has no lists at all: its rows lost
@@ -170,5 +216,6 @@ fn a_metadata_session_has_no_lists_to_answer_from() {
     let (_root, mut index) = stopped::store(|store| sent(store, 1, 0, 3, &[]));
     let answer = page(&mut index, "limit=50");
     assert_eq!(answer["requests"][0]["headers_lost"], json!([]));
-    assert_eq!(index.requests_without_lists("1").unwrap(), 1);
+    let without = index.requests_without_lists("1").unwrap();
+    assert_eq!((without.lost, without.open), (1, 0));
 }

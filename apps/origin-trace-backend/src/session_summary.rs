@@ -573,7 +573,7 @@ pub fn build(
             "cors_preflight_not_recorded",
             "info",
             format!(
-                "{} counted, not recorded, because no recorded request names them: the session kept no request content, the request they were sent for is not recorded, or a shared worker sent it. The network service reports no preflight of a shared worker, so each of its requests that needs one is counted, also where an earlier answer still held. This is a named exclusion, not a gap.",
+                "{} counted, not recorded, because the browser tells them only for requests whose content is recorded, and never for a shared worker's. Each request and redirect that needed one is counted, which is an upper bound: one whose answer the browser still held was not sent again. This is a named exclusion, not a gap.",
                 plural(preflights, "CORS preflight was", "CORS preflights were")
             ),
         );

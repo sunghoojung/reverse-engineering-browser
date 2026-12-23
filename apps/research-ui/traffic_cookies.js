@@ -475,8 +475,10 @@ function trafficCookieProvenance(name, {requests = [], events = [], openRequest,
   // Requests whose lists the capture lost may have set or sent it too.
   const kept = answered ? read.listCoverage : null;
   const lostLists = kept ? [[kept.requests_without_lists, count => `${plural(count, 'request')} with no list`],
+    [kept.requests_in_progress, count => `${plural(count, 'request')} still open`],
     [kept.lists_not_captured, count => `${plural(count, 'list')} not kept`],
     [kept.lists_without_request, count => `${plural(count, 'list')} too late to belong to a request`],
+    [kept.lists_malformed, count => `${plural(count, 'list')} with a damaged record`],
     [kept.lists_unreadable, count => `${plural(count, 'list')} that could not be read`]]
     .filter(([count]) => count > 0).map(([count, text]) => text(count)) : [];
   const listNote = lostLists.length

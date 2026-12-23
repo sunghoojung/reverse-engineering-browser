@@ -393,6 +393,7 @@ fn a_service_workers_answer_without_a_record_is_told() {
     let mut case = Case::complete();
     case.worker_answers = WorkerAnswers {
         unrecorded: 3,
+        races: 0,
         content: true,
     };
     let verdict = case.verdict();
@@ -409,6 +410,16 @@ fn a_service_workers_answer_without_a_record_is_told() {
         message(&verdict, "worker_answers_not_recorded")
             .starts_with("1 request was answered by a service worker, and that answer is not")
     );
+    // The network answered these too, so nothing says that anything is lost.
+    case.worker_answers = WorkerAnswers {
+        unrecorded: 0,
+        races: 2,
+        content: true,
+    };
+    let verdict = case.verdict();
+    assert_eq!(verdict["verdict"], "unproven");
+    assert_eq!(codes(&verdict, "unproven"), ["worker_race_undecided"]);
+    assert_eq!(cause(&verdict, "worker_race_undecided")["count"], "2");
 }
 
 #[test]

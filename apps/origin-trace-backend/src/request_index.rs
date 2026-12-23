@@ -10,6 +10,7 @@ use crate::{
     error::Result,
     event_query::RecordRange,
     index_db::{self, Indexed, Position, SqlResult},
+    request_cookies::RequestsWithoutLists,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -34,12 +35,14 @@ mod tests;
 mod view;
 
 pub use query::RequestQuery;
-pub(crate) use records::{decode_target, network_target, reuse_host, scheme_name};
+pub(crate) use records::{
+    decode_target, network_target, response_metadata, reuse_host, scheme_name,
+};
 pub use shared::SharedIndex;
 pub(crate) use view::{reuse_host_differs, site};
 
 use batch::Batch;
-use lost_headers::HeaderFacts;
+use lost_headers::{HeaderFacts, Lists};
 use query::TabScope;
 use sql::{SCHEMA, collect, register};
 
@@ -607,18 +610,25 @@ impl RequestIndex {
         )
     }
 
-    /// Ended requests of a session that the browser sent and no cookie list
-    /// accounts for.
-    pub fn requests_without_lists(&mut self, session: &str) -> Result<u64> {
+    /// The requests of a session that the browser sent and whose cookie lists
+    /// are not all recorded.
+    pub fn requests_without_lists(&mut self, session: &str) -> Result<RequestsWithoutLists> {
         self.read()?;
-        self.db()
-            .prepare_cached(
-                "SELECT COUNT(*) FROM rows WHERE root_session = ?1 AND lists_missing = 1",
+        let db = self.db();
+        let count = |lists: Lists| {
+            db.prepare_cached(
+                "SELECT COUNT(*) FROM rows WHERE root_session = ?1 AND cookie_lists = ?2
+                     AND cookie_lists != 0",
             )
             .sql()?
-            .query_row([session], |row| row.get::<_, i64>(0))
+            .query_row(params![session, lists as u8], |row| row.get::<_, i64>(0))
             .sql()
             .map(|count| count as u64)
+        };
+        Ok(RequestsWithoutLists {
+            lost: count(Lists::Missing)?,
+            open: count(Lists::Open)?,
+        })
     }
 
     fn session_ranges(&mut self, query: &str, session: &str) -> Result<(Vec<RecordRange>, bool)> {

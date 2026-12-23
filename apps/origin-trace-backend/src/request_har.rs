@@ -34,7 +34,7 @@ mod bodies;
 mod stored;
 #[cfg(test)]
 mod tests;
-mod worker_answer;
+pub(crate) mod worker_answer;
 
 use address::{Address, http_version};
 use bodies::Gap;
@@ -290,9 +290,22 @@ fn entries(
                 gaps.extend(body.gaps);
                 body.stored
             });
+            let (network_answer, network_gaps) = if from_worker {
+                worker_answer::network(records.iter().filter(|event| ours(event)), hop_blocks)
+            } else {
+                (Value::Null, Vec::new())
+            };
+            gaps.extend(network_gaps);
             let mut response_body = None;
             let (content, body_case, response_artifact) = if final_hop {
-                let body = bodies::response_body(row, &hop_method, artifacts, root, source_bodies);
+                let body = bodies::response_body(
+                    row,
+                    &hop_method,
+                    &response_headers,
+                    artifacts,
+                    root,
+                    source_bodies,
+                );
                 let content = content(row, &body);
                 gaps.extend(body.gaps);
                 response_body = body.stored;
@@ -336,6 +349,8 @@ fn entries(
                     "error_code": if final_hop { row["error_code"].clone() } else { json!(0) },
                     "from_cache": final_hop && row["from_cache"] == true,
                     "from_service_worker": final_hop && row["from_service_worker"] == true,
+                    "race_network": final_hop && row["race_network"] == true,
+                    "network_answer": network_answer,
                     "monotonic_time_ns": start.to_string(),
                     "protocol": protocol,
                     "url_complete": url_complete,
@@ -350,6 +365,12 @@ fn entries(
                     "missing": documents(&gaps),
                 },
             });
+            if let Some(comment) = final_hop
+                .then(|| worker_answer::comment(row, &entry["_reb"]["network_answer"]))
+                .flatten()
+            {
+                entry["comment"] = json!(comment);
+            }
             if index > 0 && resent {
                 // Whose record this is: this hop has none of its own.
                 entry["_reb"]["request_body_hop"] = json!(0);
@@ -477,7 +498,6 @@ fn unlinked(
         comment: url_comment,
     } = address::of_row(row, own, artifacts, root);
     let request = bodies::request_body(of("request_body"), method, artifacts, root);
-    let response = bodies::response_body(row, method, artifacts, root, source_bodies);
     let case = &row["response_body"]["case"];
     let mut gaps: Vec<Gap> = url_gap.clone().into_iter().collect();
     let received = worker
@@ -485,6 +505,14 @@ fn unlinked(
         .rev()
         .find(|block| block["headers"].is_array());
     let response_headers = har_headers(received);
+    let response = bodies::response_body(
+        row,
+        method,
+        &response_headers,
+        artifacts,
+        root,
+        source_bodies,
+    );
     // Blink made no request for these, so there were no headers.
     let refused = !row["blocked_reason"].is_null();
     if row["memory_cache"] != true && row["static_data"] != true && !refused {
@@ -506,8 +534,8 @@ fn unlinked(
             }
         }
     }
-    // Nor was the body sent of one it refused.
-    gaps.extend(request.gaps.into_iter().filter(|_| !refused));
+    // One it refused may have had a body, which the page tried to send.
+    gaps.extend(request.gaps);
     gaps.extend(response.gaps.iter().cloned());
     // Only the whole duration is known, not where the response began.
     let time = row["duration_ns"]
@@ -525,7 +553,7 @@ fn unlinked(
     if let Some(data) = request.post_data {
         har_request["postData"] = data;
     }
-    let document = json!({
+    let mut document = json!({
         "startedDateTime": iso_date(start),
         "time": time,
         "request": har_request,
@@ -538,11 +566,15 @@ fn unlinked(
         "_reb": {"row_id": row["id"], "hop": 0, "hops": 0, "outcome": "unlinked",
             "monotonic_time_ns": start.to_string(), "protocol": protocol, "url_complete": url_gap.is_none(),
             "memory_cache": row["memory_cache"], "blocked_reason": row["blocked_reason"],
+            "from_service_worker": row["from_service_worker"] == true,
             "target_kind": row["target_kind"],
             "request_body": request.state, "request_body_artifact_id": request.artifact,
             "response_body": case, "response_body_artifact_id": response.artifact,
             "missing": documents(&gaps)},
     });
+    if let Some(comment) = worker_answer::comment(row, &Value::Null) {
+        document["comment"] = json!(comment);
+    }
     Entry {
         document,
         request_body: request.stored,

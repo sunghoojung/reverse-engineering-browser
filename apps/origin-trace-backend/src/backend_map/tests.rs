@@ -622,6 +622,65 @@ fn a_long_capture_is_refused_not_returned() {
     assert_eq!(out["coverage"]["captures_refused"], 1);
 }
 
+/// What a service worker gave looks like a server's answer and is none. What
+/// the server said to a request that asked both is.
+#[test]
+fn what_a_service_worker_answered_is_not_read_as_the_servers() {
+    let mut map = Map::default();
+    let worker = json!([{"name": "Server", "value": "Vercel"}]);
+    let answered = || {
+        let url = "https://app.example.com/api/me";
+        entry(url, json!([]), worker.clone(), None, Some("{}"))
+    };
+    let mut row = json!({"id": "1", "type": "fetch", "mime_type": "application/json",
+        "from_service_worker": true, "members": []});
+    map.add_row(&row, &[answered()]);
+    // The worker won this race, as the member with its answer says.
+    (row["id"], row["race_network"]) = (json!("2"), json!(true));
+    row["members"] = json!([{"session_id": "1", "request_id": ((3u64 << 51) + 1).to_string()}]);
+    let mut raced = answered();
+    raced["_reb"]["network_answer"] = json!({"status": 500, "mime_type": "text/html",
+        "protocol": "h2", "remote_address": null, "headers": [{"name": "Server", "value": "nginx"}]});
+    map.add_row(&row, &[raced]);
+    let out = map.document(json!({"complete": true}));
+    let found: Vec<_> = out["technologies"].as_array().unwrap().iter().collect();
+    assert_eq!(found.len(), 1, "{out:#}");
+    assert_eq!(found[0]["id"], "nginx");
+    assert_eq!(out["coverage"]["service_worker_entries"], 2);
+    assert_eq!(out["coverage"]["entries_with_response_headers"], 1);
+    assert_eq!(out["coverage"]["response_bodies_read"], 0);
+    let host = &out["hosts"][0];
+    assert_eq!(host["statuses"]["5xx"], 1, "{host:#}");
+    assert!(host["statuses"].get("2xx").is_none(), "{host:#}");
+
+    // The server won this one, so the entry's response is its own.
+    let mut map = Map::default();
+    row["members"] = json!([]);
+    map.add_row(&row, &[answered()]);
+    let out = map.document(json!({"complete": true}));
+    assert_eq!(out["technologies"][0]["id"], "vercel", "{out:#}");
+    assert_eq!(out["coverage"]["service_worker_entries"], 0);
+}
+
+#[test]
+fn requests_the_page_refused_and_preflights_are_counted_by_name() {
+    let mut map = Map::default();
+    let url = "https://api.example.com/v1/items";
+    let refused = json!({"id": "1", "type": "fetch", "blocked_reason": "csp"});
+    let mut unsent = entry(url, json!([]), json!([]), None, None);
+    unsent["response"]["status"] = json!(0);
+    map.add_row(&refused, &[unsent]);
+    let preflight = json!({"id": "2", "type": "fetch", "initiator": "preflight"});
+    map.add_row(
+        &preflight,
+        &[entry(url, json!([]), json!([]), None, None)],
+    );
+    let out = map.document(json!({"complete": true}));
+    assert_eq!(out["coverage"]["entries"], 2);
+    assert_eq!(out["coverage"]["page_refused_entries"], 1);
+    assert_eq!(out["coverage"]["preflight_entries"], 1);
+}
+
 #[test]
 fn what_shields_added_is_left_out_of_the_map() {
     let mut map = Map::default();

@@ -19,6 +19,8 @@ use regex::Regex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::request_har::worker_answer;
+
 mod declared;
 mod document;
 mod routes;
@@ -271,6 +273,9 @@ struct Coverage {
     shields_blocked: u64,
     shields_replaced: u64,
     shields_scripts: u64,
+    worker_answers: u64,
+    page_refused: u64,
+    preflights: u64,
 }
 
 /// One HAR entry seen through what rules may read.
@@ -402,25 +407,37 @@ impl Map {
                 })
                 .unwrap_or_default();
             let final_hop = position == last;
-            // A stand-in Shields answered with says nothing about the server,
-            // so only what the page sent is read from that entry.
-            let stand_in = final_hop && shields == Some("replaced");
-            if stand_in {
+            // A stand-in Shields answered with and what a service worker gave
+            // say nothing about the server, so only what the page sent is read
+            // from that entry, and what the server said to a request that asked
+            // both.
+            let worker = final_hop && worker_answer::answered(row);
+            let stand_in = worker || final_hop && shields == Some("replaced");
+            if worker {
+                self.coverage.worker_answers += 1;
+            } else if stand_in {
                 self.coverage.shields_replaced += 1;
             } else if final_hop && shields == Some("blocked") {
                 self.coverage.shields_blocked += 1;
             }
-            let response = if stand_in {
-                &Value::Null
-            } else {
-                &entry["response"]
-            };
-            let mime = if final_hop && !stand_in {
-                row["mime_type"].as_str().unwrap_or("")
-            } else {
-                ""
+            if !row["blocked_reason"].is_null() {
+                self.coverage.page_refused += 1;
             }
-            .to_ascii_lowercase();
+            if row["initiator"] == "preflight" {
+                self.coverage.preflights += 1;
+            }
+            let network = &reb["network_answer"];
+            let stand_in = stand_in && network.is_null();
+            let (response, mime) = if stand_in {
+                (&Value::Null, "")
+            } else if worker {
+                (network, network["mime_type"].as_str().unwrap_or(""))
+            } else if final_hop {
+                (&entry["response"], row["mime_type"].as_str().unwrap_or(""))
+            } else {
+                (&entry["response"], "")
+            };
+            let mime = mime.to_ascii_lowercase();
             let mut cookies = BTreeSet::new();
             cookie_names(&entry["request"]["headers"], &mut cookies);
             cookie_names(&response["headers"], &mut cookies);
@@ -446,7 +463,7 @@ impl Map {
                     None
                 }
                 _ => {
-                    if final_hop && !stand_in {
+                    if final_hop && !stand_in && !worker {
                         self.coverage.bodies_absent += 1;
                     }
                     None
@@ -462,7 +479,12 @@ impl Map {
             if request_body.is_some() {
                 self.coverage.request_bodies_read += 1;
             }
-            let address: Option<IpAddr> = entry["serverIPAddress"]
+            let address = if worker {
+                &network["remote_address"]
+            } else {
+                &entry["serverIPAddress"]
+            };
+            let address: Option<IpAddr> = address
                 .as_str()
                 .filter(|_| !stand_in)
                 .and_then(|text| {
@@ -489,7 +511,10 @@ impl Map {
                     .to_owned(),
                 status: response["status"].as_u64().unwrap_or(0),
                 // Not `httpVersion`, which also names one the capture did not.
-                protocol: reb["protocol"].as_str().unwrap_or("").to_ascii_lowercase(),
+                protocol: if worker { network } else { reb }["protocol"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_ascii_lowercase(),
                 mime,
                 address,
                 providers,

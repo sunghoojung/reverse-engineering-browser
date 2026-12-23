@@ -38,6 +38,15 @@ struct Position {
     calls: Vec<usize>,
 }
 
+/// The requests of a session whose cookie lists are not all recorded.
+#[derive(Clone, Copy, Default)]
+pub struct RequestsWithoutLists {
+    /// Those that were sent and have no record of a list.
+    pub lost: u64,
+    /// Those that have not ended, so that a list may still come.
+    pub open: u64,
+}
+
 /// Everything that touched cookie `name` in `session_id`, folded from the
 /// session's `script_cookie` and `cookie_list` records in store order. No
 /// window bounds it: the request index locates every one, each distinct list
@@ -57,8 +66,10 @@ pub struct Provenance<'a> {
     lists: HashMap<String, Option<Vec<Cookie>>>,
     /// Lists whose manifest record could not be read in time.
     unread: BTreeSet<String>,
-    /// List records that say their list was not kept.
+    /// List records that say their list was not kept, and those that are no
+    /// valid record.
     lists_refused: u64,
+    lists_malformed: u64,
     /// Lists that came for a request the capture no longer followed: the
     /// newest count of each process, since a record carries the count so far.
     lists_unattributed: HashMap<u64, u64>,
@@ -95,6 +106,7 @@ impl<'a> Provenance<'a> {
             lists: HashMap::new(),
             unread: BTreeSet::new(),
             lists_refused: 0,
+            lists_malformed: 0,
             lists_unattributed: HashMap::new(),
             pending: Vec::new(),
             positions: HashMap::new(),
@@ -158,6 +170,7 @@ impl<'a> Provenance<'a> {
     fn list(&mut self, event: &Value) {
         let Some(list) = decode_list(event) else {
             self.malformed.push(event["sequence_number"].clone());
+            self.lists_malformed += 1;
             return;
         };
         let unattributed = self
@@ -232,12 +245,10 @@ impl<'a> Provenance<'a> {
     /// The answer. Each distinct script position resolves through the index's
     /// script identities and the manifest records `select` returns for the
     /// stack and source digests they name, or None when it could not read them.
-    /// `requests_without_lists` counts the session's requests that were sent
-    /// and have no record of a list.
     pub fn finish(
         mut self,
         drops: &Drops,
-        requests_without_lists: u64,
+        requests: RequestsWithoutLists,
         identities_of: &dyn Fn(u64) -> IndexedIdentities,
         select: &dyn Fn(&BTreeSet<String>) -> Option<Vec<Value>>,
     ) -> Value {
@@ -362,15 +373,19 @@ impl<'a> Provenance<'a> {
             },
             // Any of these may have named this cookie.
             "list_coverage": {
-                "complete": requests_without_lists == 0
+                "complete": requests.lost == 0
+                    && requests.open == 0
+                    && self.lists_malformed == 0
                     && self.lists_refused == 0
                     && lists_without_request == 0
                     && lists_unreadable == 0
                     && self.unread.is_empty()
                     && records_dropped == 0,
-                "requests_without_lists": requests_without_lists,
+                "requests_without_lists": requests.lost,
+                "requests_in_progress": requests.open,
                 "lists_not_captured": self.lists_refused,
                 "lists_without_request": lists_without_request,
+                "lists_malformed": self.lists_malformed,
                 "lists_unreadable": lists_unreadable,
             },
             "malformed_records": self.malformed,

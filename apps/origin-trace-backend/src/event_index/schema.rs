@@ -129,12 +129,14 @@ pub(crate) const EVENT_SCHEMA: &str = "
         thread INTEGER NOT NULL, slot INTEGER NOT NULL,
         PRIMARY KEY(session, process, thread, slot)) WITHOUT ROWID;
     -- Requests a service worker answered, by the renderer's process and
-    -- request ID: `seen` has bit 1 for the renderer's end, 2 for the answer.
+    -- request ID: `seen` has bit 1 for the renderer's end, 2 for the answer, 4
+    -- for one the network gave in a race. Process 0 with bit 8 is a session
+    -- whose browser records such answers.
     CREATE TABLE IF NOT EXISTS summary_worker_answers(session INTEGER NOT NULL,
         process INTEGER NOT NULL, request INTEGER NOT NULL, seen INTEGER NOT NULL,
         PRIMARY KEY(session, process, request)) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS summary_worker_answers_unrecorded ON summary_worker_answers(session)
-        WHERE seen = 1;
+        WHERE seen IN (1, 5);
     CREATE TABLE IF NOT EXISTS summary_drops(session INTEGER NOT NULL, time INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS summary_drops_time ON summary_drops(session, time);
     -- Each browser request's header hops and lifecycle, and why its final

@@ -5,7 +5,7 @@
 use super::{Row, fold::CORS_PREFLIGHT_KIND, records::context_token};
 use crate::{
     request_cookies,
-    request_headers::{self, Lifecycle, STATES},
+    request_headers::{self, HopRecords, Lifecycle, Part, STATES},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -21,55 +21,34 @@ const PARTS: [&str; 4] = [
 const NO_RECORD: &str = "no_record";
 
 /// What a content session's row has of its header blocks and cookie lists:
-/// the last hop each kind was reported for, and the parts a record says were
-/// not kept.
+/// the hops each kind arrived for, and the parts a record says were not kept.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct HeaderFacts {
-    /// `browser` request blocks, which every hop has, and `network` ones.
-    provisional: Option<u32>,
-    network: Option<u32>,
-    sent: Option<u32>,
-    received: Option<u32>,
+    arrived: HopRecords,
     /// Index into `PARTS` and state, each pair once.
     refused: Vec<(u8, u8)>,
 }
 
 /// Folds a header block or cookie list record into its row.
 pub(super) fn fold_part(row: &mut Row, event: &Value, kind: &str) {
-    let (part, state, hop) = match kind {
+    let (part, state) = match kind {
         "request_headers" | "response_headers" => {
             let Some(block) = request_headers::block_facts(event) else {
                 return;
             };
-            let facts = row.headers.get_or_insert_default();
-            if !block.response {
-                let held = if block.source == 1 {
-                    &mut facts.provisional
-                } else {
-                    &mut facts.network
-                };
-                *held = (*held).max(Some(block.hop));
-            }
-            (u8::from(block.response), block.state, None)
+            (u8::from(block.response), block.state)
         }
         "cookie_list" => {
             let Some(list) = request_cookies::list_facts(event) else {
                 return;
             };
-            (if list.sent { 2 } else { 3 }, list.state, Some(list.hop))
+            (if list.sent { 2 } else { 3 }, list.state)
         }
         _ => return,
     };
     let facts = row.headers.get_or_insert_default();
-    if hop.is_some() {
-        let held = if part == 2 {
-            &mut facts.sent
-        } else {
-            &mut facts.received
-        };
-        *held = (*held).max(hop);
-    }
+    facts.arrived.record(event);
     // States 4 to 8: a record of what was not kept.
     if state >= 4 && !facts.refused.contains(&(part, state)) {
         facts.refused.push((part, state));
@@ -85,11 +64,11 @@ pub(super) fn fold_lifecycle(row: &mut Row, event: &Value) {
     }
 }
 
-/// Why nothing reported what a request sent, when it did reach the network:
-/// a download, whose factory has no observer, or an absence without a reason.
-fn unreported(lifecycle: &Lifecycle) -> Option<&'static str> {
-    match lifecycle.missing_reason(true, false) {
-        "not_reported" => Some(NO_RECORD),
+/// Why a part of a hop that reached the network has no record: a download,
+/// whose factory has no observer, or an absence without a reason.
+fn unreported(lifecycle: &Lifecycle, reason: Option<&'static str>) -> Option<&'static str> {
+    match reason? {
+        "not_reported" | "no_raw_response" => Some(NO_RECORD),
         "download" if lifecycle.ended => Some("download"),
         _ => None,
     }
@@ -106,49 +85,80 @@ pub(super) fn lost(row: &Row) -> Vec<(&'static str, &'static str)> {
         .iter()
         .map(|&(part, state)| (part, STATES[usize::from(state)]))
         .collect::<Vec<_>>();
-    // The final hop has a provisional block and nothing from the network.
-    let unreported = unreported(&lifecycle)
-        .filter(|_| facts.provisional.is_some() && facts.network < facts.provisional);
     // A preflight sends no cookies and takes none.
     let cookies = row.browser_start != Some(CORS_PREFLIGHT_KIND);
-    if let Some(reason) = unreported {
-        lost.push((0, reason));
-        if cookies && facts.sent < facts.provisional {
-            lost.push((2, reason));
+    let last = facts.arrived.asked().next_back();
+    for hop in facts.arrived.asked() {
+        let missing = facts.arrived.missing(hop, &lifecycle);
+        let sent = unreported(&lifecycle, missing.sent).filter(|_| cookies);
+        // Every hop but the last was answered, by its redirect. A list of what
+        // the server set is lost with the sent one, or alone.
+        let answered = Some(hop) != last || lifecycle.responded;
+        let received = sent
+            .filter(|_| !facts.arrived.has(Part::ReceivedCookies, hop))
+            .or(unreported(&lifecycle, missing.received).filter(|_| cookies))
+            .filter(|_| answered);
+        for (part, reason) in [
+            (0, unreported(&lifecycle, missing.network)),
+            (2, sent),
+            (3, received),
+        ] {
+            lost.extend(reason.map(|reason| (part, reason)));
         }
     }
-    if cookies
-        && lifecycle.responded
-        && facts.received < facts.provisional.max(facts.sent)
-        && (unreported.is_some()
-            || facts.sent.is_some()
-                && facts.sent >= facts.provisional
-                && !lifecycle.from_cache
-                && !lifecycle.from_service_worker
-                && lifecycle.missing_received_reason(true) == "no_raw_response")
-    {
-        lost.push((3, unreported.unwrap_or(NO_RECORD)));
-    }
     lost.sort_by_key(|(part, _)| *part);
+    lost.dedup();
     lost.into_iter()
         .map(|(part, reason)| (PARTS[usize::from(part)], reason))
         .collect()
 }
 
-/// Whether the browser sent the request and a cookie list of it has no
-/// record. In a session that kept no headers that is every request.
-pub(super) fn lists_missing(row: &Row) -> bool {
+/// What a row says about the cookie lists of a request the browser sent.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(super) enum Lists {
+    /// Every list has a record, or none was made.
+    Recorded = 0,
+    /// A list has no record. In a session that kept no headers that is so of
+    /// every request.
+    Missing = 1,
+    /// The request has not ended, so a list may still come.
+    Open = 2,
+}
+
+pub(super) fn lists(row: &Row) -> Lists {
+    let lifecycle = Lifecycle::from_bits(row.lifecycle);
     match &row.headers {
-        Some(facts) if facts.provisional.is_some() => lost(row).iter().any(|(part, reason)| {
-            matches!(*part, "sent_cookies" | "received_cookies")
-                && matches!(*reason, NO_RECORD | "download")
-        }),
+        Some(facts) if facts.arrived.asked().next().is_some() => {
+            let without = lost(row).iter().any(|(part, reason)| {
+                matches!(*part, "sent_cookies" | "received_cookies")
+                    && matches!(*reason, NO_RECORD | "download")
+            });
+            let open = facts.arrived.asked().any(|hop| {
+                let missing = facts.arrived.missing(hop, &lifecycle);
+                [missing.sent, missing.received].contains(&Some("in_progress"))
+            });
+            match (
+                without,
+                open && row.browser_start != Some(CORS_PREFLIGHT_KIND),
+            ) {
+                (true, _) => Lists::Missing,
+                (false, true) => Lists::Open,
+                (false, false) => Lists::Recorded,
+            }
+        }
         facts => {
-            row.browser
+            let sent = row.browser
                 && row.scheme_class <= 4
                 && !matches!(row.browser_start, None | Some(CORS_PREFLIGHT_KIND))
-                && facts.as_ref().is_none_or(|facts| facts.sent.is_none())
-                && unreported(&Lifecycle::from_bits(row.lifecycle)).is_some()
+                && facts
+                    .as_ref()
+                    .is_none_or(|facts| !facts.arrived.has(Part::SentCookies, 0));
+            match lifecycle.missing_reason(true, false) {
+                "in_progress" if sent => Lists::Open,
+                reason if sent && unreported(&lifecycle, Some(reason)).is_some() => Lists::Missing,
+                _ => Lists::Recorded,
+            }
         }
     }
 }

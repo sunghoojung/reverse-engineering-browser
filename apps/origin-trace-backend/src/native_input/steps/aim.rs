@@ -38,7 +38,7 @@ pub(super) struct Mark<N> {
     /// What stands for a box that is hidden.
     label: Option<Label<N>>,
     redrawn: bool,
-    /// A box too small to see, with no label that the browser tells of.
+    /// A box that is hidden, with no label that the browser tells of.
     pub unseen: bool,
 }
 
@@ -396,7 +396,7 @@ impl<D: Desk> Scene<D> {
             // The browser can answer with the label around the text.
             label.parts.extend(
                 text.parent()
-                    .filter(|group| label::holds_one_box(group) && frame_of(group).height < 200.0),
+                    .filter(|group| label::holds_one_box(group) && label::is_row(group)),
             );
             label.parts.push(text);
         }
@@ -541,12 +541,17 @@ impl<D: Desk> Scene<D> {
                     continue;
                 }
                 let frame = frame_of(&mark.node);
-                mark.unseen = is_box(&mark.node)
-                    && (frame.width <= 2.0 || frame.height <= 2.0)
-                    && mark
-                        .label
+                let no_label = |label: &Label<_>| label.places.is_empty();
+                // The page can also leave it larger, under its own drawing.
+                let is_drawn_over = || {
+                    let own = label::own_group(&mark.node);
+                    instead
                         .as_ref()
-                        .is_none_or(|label| label.places.is_empty());
+                        .is_some_and(|found: &D::Node| found.within(&own))
+                };
+                mark.unseen = is_box(&mark.node)
+                    && mark.label.as_ref().is_none_or(no_label)
+                    && (frame.width <= 2.0 || frame.height <= 2.0 || is_drawn_over());
                 return Err(self.covered(mark, instead.as_ref()));
             };
             let from = self.desk.pointer();

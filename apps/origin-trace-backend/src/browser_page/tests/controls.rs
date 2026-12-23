@@ -518,6 +518,16 @@ fn what_tells_a_control_from_those_that_read_alike_is_known() {
     assert_eq!(rows.nodes[5].name, "Delete");
     // The words of the row, and those of the next one, which stand as near.
     assert_eq!(of(&rows, 5), (vec![3, 6], false));
+    // The button of the row before it is none of these, though the first row has
+    // no button there.
+    for names in [&["One", "Two"][..], &["One", "Two", "Three"]] {
+        let rows = table(names, &["Edit", "Share", "Delete"]);
+        assert_eq!(rows.nodes[6].name, "Share");
+        assert_eq!(of(&rows, 6), (vec![4, 8], false));
+    }
+    // Two rows have the same words, so what comes after them counts as well.
+    let twice = table(&["One", "One", "Three"], &["Edit"]);
+    assert_eq!(of(&twice, 1), (vec![0, 2], false));
     // Nothing else reads like this one.
     assert!(of(&rows, 9).0.is_empty());
     // Nothing tells these apart.

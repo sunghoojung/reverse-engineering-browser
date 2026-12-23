@@ -66,9 +66,9 @@ impl<N: Live> Refs<N> {
     }
 
     /// Gives a ref to the element that took the place of the one it named,
-    /// which the page has made anew since. `now` is the page as it is, with the
-    /// element of each node, and `place` where the old one was last seen, if it
-    /// was since the snapshot.
+    /// which the page has made anew since, or only what told it from others that
+    /// read alike. `now` is the page as it is, with the element of each node,
+    /// and `place` where the old one was last seen, if it was since the snapshot.
     pub fn renew(
         &mut self,
         number: u64,
@@ -82,24 +82,35 @@ impl<N: Live> Refs<N> {
             let mut others = self.handles.iter().enumerate();
             others.any(|(other, handle)| other != of && handle.same(&handles[index]))
         };
-        let found = again(&self.snapshot, at, &place, now, |index| taken(at, index))
-            .ok_or_else(|| {
-                Error::conflict(format!(
-                    "The page has removed {} or made it anew since the snapshot, and nothing there now is certain to be the same control. Call get_browser_snapshot and use a ref from it. If the page keeps drawing itself anew, click by role and name (with nth), or by x and y.",
-                    ref_name(number)
-                ))
-                .with_code(Code::StateConflict)
-            })?;
-        // It stands among the same things as before, so what told it apart and
-        // was made anew with it is as far away from it as it was.
-        let left = |index: &usize| !handles.iter().any(|new| new.same(&self.handles[*index]));
+        let gone = || {
+            Error::conflict(format!(
+                "The page has removed {} or made it anew since the snapshot, and nothing there now is certain to be the same control. Call get_browser_snapshot and use a ref from it. If the page keeps drawing itself anew, click by role and name (with nth), or by x and y.",
+                ref_name(number)
+            ))
+            .with_code(Code::StateConflict)
+        };
+        let found_now = |index: usize| {
+            let old = &self.handles[index];
+            handles.iter().position(|new| new.same(old))
+        };
+        // One that lives on can have moved with its row, whose words are new.
+        let found = found_now(at)
+            .or_else(|| again(&self.snapshot, at, &place, now, |index| taken(at, index)))
+            .ok_or_else(gone)?;
+        // What told it apart and was made anew is as far away from it as it was,
+        // and is compared with what stood there before the ref is used.
         let beside = tells_apart(&self.snapshot.nodes, at)
             .0
             .into_iter()
-            .filter(left)
-            .filter_map(|index| Some((index, (found + index).checked_sub(at)?)))
-            .filter(|(index, new)| *new < handles.len() && !taken(*index, *new))
-            .collect::<Vec<_>>();
+            .filter(|index| found_now(*index).is_none())
+            .map(|index| {
+                (found + index)
+                    .checked_sub(at)
+                    .filter(|new| *new < handles.len() && !taken(index, *new))
+                    .map(|new| (index, new))
+            })
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(gone)?;
         for (index, new) in beside {
             self.handles[index] = handles[new].clone_handle();
         }

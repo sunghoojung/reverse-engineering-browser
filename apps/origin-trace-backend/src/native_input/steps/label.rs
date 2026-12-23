@@ -37,14 +37,22 @@ pub(super) fn holds_one_box<N: Live>(group: &N) -> bool {
     boxes_in(group).is_some_and(|boxes| boxes.len() < 2)
 }
 
-/// The largest group around a hidden box that holds no other one, which is what
+/// Whether a group is no higher than a box to tick with its words, which a part
+/// of a page with an overlay of its own is.
+pub(super) fn is_row(group: &impl Node) -> bool {
+    frame_of(group).height < 200.0
+}
+
+/// The largest row around a hidden box that holds no other one, which is what
 /// the page shows for it.
 pub(super) fn own_group<N: Live>(node: &N) -> N {
     let mut own = node.clone_handle();
     for _ in 0..4 {
         match own.parent() {
             Some(group)
-                if group.role().as_deref() != Some("AXWebArea") && holds_one_box(&group) =>
+                if group.role().as_deref() != Some("AXWebArea")
+                    && is_row(&group)
+                    && holds_one_box(&group) =>
             {
                 own = group;
             }

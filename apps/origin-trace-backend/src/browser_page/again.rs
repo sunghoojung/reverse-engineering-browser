@@ -4,6 +4,7 @@
 //! A click on the wrong control cannot be taken back, and a refused ref costs
 //! one more snapshot, so every doubt is a refusal.
 use super::*;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How many nodes to each side of a control have to be as they were.
 const AROUND: usize = 16;
@@ -128,10 +129,12 @@ impl<'a> Place<'a> {
 /// The nodes beside the node `at` that tell it from the others that read as it
 /// does: in a list, where the next of them is near, all that differs from the
 /// same place in another row, and otherwise the nearest that differs to either
-/// side. A value counts only where nothing else differs, since an agent fills
+/// side. What the page has more than once, as the buttons of every row, differs
+/// only where a list begins or ends, and counts where nothing else differs. A
+/// value counts only where nothing else differs, since an agent fills
 /// the fields of a row before it presses the row's button, and the second part
-/// of the answer says whether it is values that differ. Empty for a control that nothing else reads like, or that nothing
-/// tells apart.
+/// of the answer says whether it is values that differ. Empty for a control that
+/// nothing else reads like, or that nothing tells apart.
 pub fn tells_apart(nodes: &[PageNode], at: usize) -> (Vec<usize>, bool) {
     let place = Place::new(nodes, at);
     let ways = place.alike.windows(2).filter(|pair| pair.contains(&at));
@@ -140,30 +143,32 @@ pub fn tells_apart(nodes: &[PageNode], at: usize) -> (Vec<usize>, bool) {
         .filter(|way| (1..=AROUND).contains(way))
         .min();
     let (reach, most) = row.map_or((nodes.len(), 1), |row| (row, row));
-    let mut found = std::collections::BTreeSet::new();
+    let mut found = BTreeSet::new();
     let mut by_value = false;
     for (alike, value) in [(reads_alike as fn(&_, &_) -> _, false), (same_beside, true)] {
         by_value = value;
+        let mut known = BTreeMap::new();
+        let mut is_single = |index: usize| {
+            *known.entry(index).or_insert_with(|| {
+                let mut same = nodes.iter().filter(|node| alike(node, &nodes[index]));
+                same.nth(1).is_none()
+            })
+        };
         for other in place.alike.iter().filter(|other| **other != at) {
             let after = place.after(at).zip(place.after(*other)).enumerate();
             let before = place.before(at).zip(place.before(*other)).enumerate();
             let differs = |(away, (mine, its)): (usize, (&PageNode, &PageNode))| {
                 (!alike(mine, its)).then_some(away)
             };
-            found.extend(
-                after
-                    .take(reach)
-                    .filter_map(differs)
-                    .take(most)
-                    .map(|away| at + 1 + away),
-            );
-            found.extend(
-                before
-                    .take(reach)
-                    .filter_map(differs)
-                    .take(most)
-                    .map(|away| at - 1 - away),
-            );
+            let after = after.take(reach).filter_map(differs).take(most);
+            let before = before.take(reach).filter_map(differs).take(most);
+            let all = after
+                .map(|away| at + 1 + away)
+                .chain(before.map(|away| at - 1 - away))
+                .collect::<Vec<_>>();
+            let single = all.iter().copied().filter(|index| is_single(*index));
+            let single = single.collect::<Vec<_>>();
+            found.extend(if single.is_empty() { all } else { single });
         }
         if !found.is_empty() {
             break;

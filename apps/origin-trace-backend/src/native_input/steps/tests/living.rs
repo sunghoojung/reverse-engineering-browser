@@ -336,6 +336,20 @@ fn a_field_of_a_row_gets_no_text_once_the_row_is_about_something_else() {
     let ran = run(&world, typing(30, "9"));
     assert_eq!(ran.answer()["confirmed"], true, "{:?}", ran.said);
     assert!(ran.typed().iter().all(|(to, _)| *to == Some(field)));
+    // The row before it goes away, with its button that stood beside this field.
+    let (world, _, field) = make();
+    let first = world.0.borrow().refs[&20];
+    let ran = after(
+        &world,
+        |world| {
+            for part in row_of(world, first) {
+                world.elements[part].gone = true;
+            }
+        },
+        typing(30, "9"),
+    );
+    assert_eq!(ran.answer()["confirmed"], true, "{:?}", ran.said);
+    assert!(ran.typed().iter().all(|(to, _)| *to == Some(field)));
     let (world, button, _) = make();
     world.0.borrow_mut().clicked = Some(Box::new(move |world| say(world, button, "Mallory")));
     let ran = run(&world, typing(30, "9"));
@@ -394,6 +408,42 @@ fn a_control_made_anew_is_used_whenever_it_was() {
         // It names the new one from then on.
         assert_eq!(act(&world, click(21)).pressed(), [Some(on)]);
     }
+}
+
+/// A list moves its rows, and Chromium makes the words of a moved row anew while
+/// the button stays the same element.
+#[test]
+fn a_button_that_moved_with_its_row_is_still_the_one_of_that_row() {
+    let names = ["Alice", "Bob", "Carol"];
+    let moved = |words: Option<&'static str>| {
+        let (world, buttons) = rows(&names);
+        let change = |world: &mut World| {
+            let old = row_of(world, buttons[1]);
+            world.remake(old[0]);
+            for part in row_of(world, buttons[1]) {
+                world.frame(part).y += 200.0;
+            }
+            if let Some(words) = words {
+                say(world, buttons[1], words);
+            }
+        };
+        let ran = after(&world, change, click(21));
+        (ran, buttons[1])
+    };
+    let (ran, button) = moved(None);
+    assert_eq!(ran.pressed(), [Some(button)], "{:?}", ran.said);
+    // Neither the button nor what tells it apart is another one.
+    assert!(ran.answer().get("note").is_none(), "{:?}", ran.said);
+    let (ran, _) = moved(Some("Mallory"));
+    let said = ran.unsent(Code::StateConflict);
+    assert!(said.contains("Several controls read like e21"), "{said}");
+    // The words are gone, and another row's stand there.
+    let (world, buttons) = rows(&names);
+    let bare = |world: &mut World| {
+        let words = row_of(world, buttons[1])[0];
+        world.elements[words].gone = true;
+    };
+    after(&world, bare, click(21)).unsent(Code::StateConflict);
 }
 
 /// A clock beside it goes on whenever the page draws itself, so that every new

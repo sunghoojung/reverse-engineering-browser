@@ -209,6 +209,37 @@ fn a_hidden_box_is_changed_by_its_key_before_the_area_around_it_is_pressed() {
     );
 }
 
+/// The box of a switch can be as wide as what the page draws over it, and only
+/// a few points high.
+#[test]
+fn a_box_under_its_own_drawing_is_changed_by_its_key() {
+    let build = |row: (f64, f64, f64, f64), over: (f64, f64, f64, f64)| {
+        let world = page();
+        let ticked = {
+            let mut world = world.0.borrow_mut();
+            let (group, ticked) = hidden_box(&mut world, row);
+            *world.frame(ticked) = element("", "", (20.0, 400.0, 43.0, 4.0)).frame.unwrap();
+            world.add(group, element("AXGroup", "", over));
+            ticked
+        };
+        (world, ticked)
+    };
+    let drawing = (18.0, 385.0, 47.0, 26.0);
+    let (world, ticked) = build((15.0, 380.0, 52.0, 32.0), drawing);
+    let ran = run(&world, click(20));
+    assert!(ran.pressed().is_empty(), "{:?}", ran.events());
+    assert_eq!(ran.typed(), [(Some(ticked), SPACE)], "{:?}", ran.said);
+    assert_eq!(ran.answer()["checked"], true);
+    // A dialog that the page keeps in the same part of itself is no drawing.
+    for frame in [(20.0, 400.0, 43.0, 4.0), (20.0, 400.0, 1.0, 1.0)] {
+        let (world, ticked) = build((0.0, 0.0, 800.0, 600.0), (0.0, 350.0, 500.0, 200.0));
+        *world.0.borrow_mut().frame(ticked) = element("", "", frame).frame.unwrap();
+        let ran = run(&world, click(20));
+        let said = ran.unsent(Code::TargetUnavailable);
+        assert!(said.contains("covers e20"), "{said}");
+    }
+}
+
 #[test]
 fn a_hidden_box_under_an_overlay_is_covered_as_a_button_is() {
     for (what, name) in [(SAVE, "e1"), (HIDDEN, "e5")] {

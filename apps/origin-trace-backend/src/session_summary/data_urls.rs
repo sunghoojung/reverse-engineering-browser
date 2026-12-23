@@ -48,13 +48,12 @@ impl LongUrls {
                     self.urls.push((request(), length, bytes[12..].to_vec()));
                 }
             }
-            Some("request_initiator_stack") => {
+            Some("request_initiator_stack")
                 if request_stack::payload(event)
                     .and_then(|bytes| request_stack::decode_record(&bytes))
-                    .is_some_and(|stack| stack.asked_by_script())
-                {
-                    self.scripts.insert(request());
-                }
+                    .is_some_and(|stack| stack.asked_by_script()) =>
+            {
+                self.scripts.insert(request());
             }
             _ => {}
         }

@@ -1738,7 +1738,7 @@
             "name": "request_id",
             "in": "query",
             "required": true,
-            "description": "Browser request ID of the request records. The headers of a service worker's answer are under the answer's own ID, which service_worker_answer names.",
+            "description": "Browser request ID of the request records.",
             "schema": {
               "$ref": "#/components/schemas/NonzeroUint64String"
             }

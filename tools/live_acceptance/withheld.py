@@ -17,12 +17,15 @@ FRAME = "<!doctype html><title>framed</title><p>" + "the text of a data: documen
 FRAME_URL = "data:text/html;charset=utf-8," + quote(FRAME, safe="")
 IMAGE_URL = ("data:image/svg+xml," + quote('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20">'
                                            + '<path d="M0 0h20v20H0z"/>' * 8 + "</svg>", safe=""))
+MADE_TIMES = 20
 DATA_PAGE = document("data: URLs", f"""<img id="drawn" src="{IMAGE_URL}" alt="">
 <iframe id="framed" src="{FRAME_URL}"></iframe>
 <script>
 REB.run('withheld:data', async () => {{
   await new Promise(resolve => {{ if (document.readyState === 'complete') resolve(); else addEventListener('load', resolve); }});
-  return document.getElementById('drawn').naturalWidth;
+  // No document holds this one: the script makes it as it runs.
+  const answer = await fetch('data:text/plain,' + 'made-by-the-script-'.repeat({MADE_TIMES}));
+  return [document.getElementById('drawn').naturalWidth, (await answer.text()).length];
 }});
 </script>""")
 
@@ -148,8 +151,9 @@ def drive(run: Run) -> None:
 
 
 def verify_data_urls(run: Run) -> None:
-    ok, width = run.result("withheld:data")
-    problems = [] if ok and width == 20 else [f"the page drew an image {width} wide, expected 20"]
+    ok, seen = run.result("withheld:data")
+    want = [20, len("made-by-the-script-") * MADE_TIMES]
+    problems = [] if ok and seen == want else [f"the page drew an image and read a text of {seen}, expected {want}"]
     documents = find_rows(run.rows(), target=FRAME_URL.removeprefix("data:"))
     body = (documents[0].get("response_body") or {}) if len(documents) == 1 else {}
     if body.get("case") != "captured" or run.api.content(body["artifact_id"]) != FRAME.encode():
@@ -160,12 +164,16 @@ def verify_data_urls(run: Run) -> None:
     long = [cause for cause in causes if cause.get("code") == "long_data_urls"]
     if [cause.get("certainty") for cause in long] != ["exclusion"] or int(long[0].get("count") or 0) < 2:
         problems.append(f"the verdict names {long}, expected one exclusion that counts both URLs")
+    made = [cause.get("certainty") for cause in causes if cause.get("code") == "script_data_urls"]
+    if made != ["unproven"]:
+        problems.append(f"the verdict says {made} of the URL the script made, expected one unproven cause")
     lost = [(cause.get("category"), cause.get("reason")) for cause in causes
             if cause.get("code") == "request_content_not_retained"]
     if lost:
         problems.append(f"the verdict counts content as lost: {lost}")
     run.report.check(ISSUE, "data: URLs", problems,
-                     "the HTML of a data: document is kept whole, and long data: URLs are a named exclusion, not a loss")
+                     "the HTML of a data: document is kept whole, long data: URLs of the page are a named exclusion, "
+                     "and the one a script made is counted apart")
 
 
 def verify_blocked_bodies(run: Run) -> None:

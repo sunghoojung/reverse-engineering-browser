@@ -15,12 +15,13 @@ class Withheld(EvidenceCase):
         self.get(f"/__beacon?m={name}", method="POST", body=json.dumps({"ok": True, "value": value}))
 
     def data_urls(self):
-        self.beacon("withheld:data", 20)
+        self.beacon("withheld:data", [20, 380])
         self.build.row(withheld.IMAGE_URL.removeprefix("data:"), response_body={"case": "renderer_answered"})
         row = self.build.row(withheld.FRAME_URL.removeprefix("data:"))
         self.build.kept_body(row, withheld.FRAME.encode())
         self.backend.answers[COMPLETENESS] = {"causes": [
-            {"code": "long_data_urls", "certainty": "exclusion", "count": "2"}]}
+            {"code": "long_data_urls", "certainty": "exclusion", "count": "2"},
+            {"code": "script_data_urls", "certainty": "unproven", "count": "1"}]}
         return row
 
     def test_data_urls_pass_when_the_document_is_kept(self):
@@ -38,6 +39,7 @@ class Withheld(EvidenceCase):
         detail = self.report.lines[-1].detail
         self.assertIn("body not_captured_transfer_refused, expected its HTML", detail)
         self.assertIn("counts content as lost", detail)
+        self.assertIn("says [] of the URL the script made", detail)
 
     def blocked_bodies(self):
         rows = {}

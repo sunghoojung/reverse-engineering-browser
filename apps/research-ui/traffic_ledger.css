@@ -282,6 +282,7 @@
       .traffic-cookie-provenance-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
       .traffic-cookie-provenance h2 { margin: 0; font: 600 12px/20px var(--sans); overflow-wrap: anywhere; }
       .traffic-cookie-provenance h3 { margin: 8px 0 2px; color: var(--muted); font: 600 11px/16px var(--sans); }
+      .traffic-cookie-provenance .traffic-headers-note { margin-inline: 0; }
       .traffic-cookie-provenance-list { margin: 0; padding-left: 16px; font: 11px/16px var(--mono); overflow-wrap: anywhere; }
       /* Payload: cut and partial states first, then the query and body. Each
          view scrolls inside the panel and renders rows only as they near view. */

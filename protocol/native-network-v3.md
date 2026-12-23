@@ -182,12 +182,11 @@ renderer did not record past its budget, which would have been tab rows, and
 class 71 `non_ordinary_page_reuse` those in a page that is not ordinary, which
 no tab owns; both always have its `initiator_process_id`. Class 72
 `cors_preflight` counts the [preflights](#preflights-that-are-counted) no
-recorded request names, browser-wide. Classes 73
-`web_transport` and 74 `web_rtc_connection` count the connections of those kinds
-that were opened, whose traffic no record holds
+recorded request names, browser-wide. Classes 73 `web_transport` and 74
+`web_rtc_connection` count the connections of those kinds that were opened,
+whose traffic no record holds
 ([WebSocket records](native-websocket-v1.md#what-a-session-says-it-left-out));
-both have `initiator_process_id` 0. Consumers keep 68
-and 69 valid. The count is cumulative within the session for
+both have `initiator_process_id` 0. Consumers keep 68 and 69 valid. The count is cumulative within the session for
 one `(initiator_process_id, class)`, so a later record supersedes an earlier
 one and a lost record loses nothing that a later one reports. Consumers take
 the newest count per producer and class and sum by class. An exclusion is
@@ -1208,7 +1207,10 @@ Not recorded, since another process or object refuses it:
 - A document or frame that CSP (`frame-src`, `form-action`), mixed content or a
   policy of the browser refuses. `NavigationRequest` in the browser process
   ends it before it asks for a loader; it would need a hook there.
-- A WebSocket or WebTransport connection that CSP refuses in its constructor.
+- A WebTransport connection that CSP refuses in its constructor.
+
+A WebSocket the page's security refused has a row whose payload is the reason
+alone ([WebSocket records](native-websocket-v1.md#the-records-of-one-connection)).
 
 Inactive, a refused load costs one atomic load. Active, it costs what a
 `data:` load does.

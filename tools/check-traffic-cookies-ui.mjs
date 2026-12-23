@@ -326,6 +326,8 @@ await settle();
   assert.match(text, /1 script call was not resolved to source: the artifact manifest could not be read in time\./);
   assert.doesNotMatch(text, /limit/);
   assert.match(text, /Not every cookie list of this session was recorded \(2 requests with no list, 1 list not kept\), so track may also have been set or sent elsewhere\./);
+  assert.match(panel.querySelector('.traffic-cookie-provenance-head + p').textContent, /^Not every cookie list/,
+    'What is missing is said above the lists');
 }
 panel.querySelector('.traffic-cookie-provenance button').dispatchEvent(new window.Event('click'));
 await settle();

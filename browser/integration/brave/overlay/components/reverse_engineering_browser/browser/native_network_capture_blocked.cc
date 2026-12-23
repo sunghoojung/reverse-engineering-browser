@@ -20,7 +20,8 @@ namespace reb {
 void NativeNetworkCaptureSink::NoteRawResponse(
     TrackedHeaders& entry,
     const std::vector<network::mojom::HttpRawHeaderPairPtr>& headers) {
-  RawAnswer answer{.hop = entry.raw_hop->hop};
+  RawAnswer answer;
+  answer.hop = entry.raw_hop->hop;
   for (const auto& header : headers) {
     if (header && !answer.length) {
       answer.length = NativeAnnouncedBodyLength(header->key, header->value);

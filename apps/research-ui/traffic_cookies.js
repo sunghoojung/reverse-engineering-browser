@@ -512,8 +512,10 @@ function trafficCookieProvenance(name, {requests = [], events = [], openRequest,
     answered && read.unread ? `The store could not read ${read.unread} retained cookie list${read.unread === 1 ? '' : 's'} yet; the next refresh asks again.` : '',
     answered && read.malformed ? `${read.malformed} malformed record${read.malformed === 1 ? ' was' : 's were'} skipped.` : '',
     answered && read.stacksUnresolved ? `${read.stacksUnresolved} script call${read.stacksUnresolved === 1 ? ' was' : 's were'} not resolved to source: the artifact manifest could not be read in time.` : '',
-    listNote, unnamedNote]
+    unnamedNote]
     .filter(Boolean);
+  // Above the groups, whose lists can be hundreds of entries long.
+  if (listNote) heading.after(trafficNode('p', 'traffic-headers-note', listNote));
   if (notes.length) section.append(trafficNode('p', 'traffic-headers-note', notes.join(' ')));
   return {section, key: JSON.stringify([name, setBy.length, sentWith.length, scripts.length, loading, unread, frames?.size ?? null, read.status,
     read.setBy?.length, read.sentWith?.length, read.script?.length, read.complete, read.scriptComplete, read.unread, unnamedNote, listNote])};

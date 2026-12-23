@@ -622,7 +622,7 @@ pub fn build(
             "cors_preflight_not_recorded",
             "info",
             format!(
-                "{} counted, not recorded, because the browser tells them only for requests whose content is recorded, and never for a shared worker's. Each request and redirect that needed one is counted, which is an upper bound: one whose answer the browser still held was not sent again. This is a named exclusion, not a gap.",
+                "{} counted, not recorded, because the browser tells them only for requests whose content is recorded, and never for a shared worker's. Each request and redirect that needed one is counted, which is an upper bound: one whose answer the browser still held, or whose request Shields blocked, was not sent. This is a named exclusion, not a gap.",
                 plural(preflights, "CORS preflight was", "CORS preflights were")
             ),
         );

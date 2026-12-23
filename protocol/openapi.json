@@ -19144,7 +19144,7 @@
               "process_id",
               "request_id"
             ],
-            "description": "The answer a service worker gave to this request, when a record names one. Its records have this request_id, so the headers the worker gave are what this operation returns for it. Null when no record names an answer, and for the answer's own ID.",
+            "description": "The answer a service worker gave to this request, when a record names one. Its records have this request_id, so the headers the worker gave are what this operation returns for it. Null when no record names an answer, for the answer's own ID, and when several renderers gave a request this request_id.",
             "properties": {
               "session_id": {
                 "$ref": "#/components/schemas/NonzeroUint64String"

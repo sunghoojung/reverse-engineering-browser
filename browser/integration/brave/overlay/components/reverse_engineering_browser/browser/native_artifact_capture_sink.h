@@ -127,8 +127,12 @@ class NativeArtifactCaptureSink final {
       const network::ResourceRequest& request,
       const network::mojom::URLResponseHead& response_head,
       mojo::ScopedDataPipeConsumerHandle body);
-  // UI sequence, as every call of a service worker's answer is. The end of the
-  // request it answered: its script or module is whole only if that is.
+  // UI sequence, as every call of a service worker's answer is. Whether its copy
+  // is still open, as a source or a body.
+  [[nodiscard]] bool HoldsWorkerAnswer(std::uint64_t request_id,
+                                       std::uint64_t frame_id) const noexcept;
+  // The end of the request it answered: its script or module is whole only if
+  // that is.
   void EndWorkerAnswer(std::uint64_t request_id, std::int32_t error_code) noexcept;
   // Names the script or module of an answer whose bytes the sink cannot get.
   void RecordSourceNotKept(std::uint64_t request_id,
@@ -276,7 +280,8 @@ class NativeArtifactCaptureSink final {
     NativeArtifactStream stream;
     // What a service worker answered: its copy ends alike when the page has
     // read it whole and when the page stopped reading, so it waits for the end
-    // of the request, which says which of the two it was.
+    // of the request, which says which of the two it was. One that never comes
+    // is waited for kNativeCompletionWaitNs after the copy ended.
     bool awaits_end = false;
     bool source_closed = false;
   };
@@ -295,6 +300,9 @@ class NativeArtifactCaptureSink final {
     std::uint32_t creator_process_id = 0;
     NativeProbeCategory result_category = NativeProbeCategory::kArtifact;
     bool tracked_stream = false;
+    // A service worker's script or module kept without the end of its request:
+    // its artifact_captured says that nothing confirmed it is whole.
+    bool completion_unobserved = false;
     // A header block or cookie list; its ACK decides whether later requests
     // can share it by artifact ID.
     bool shared_block = false;
@@ -418,6 +426,10 @@ class NativeArtifactCaptureSink final {
   void WaitToSendArtifacts();
   void SendWaitingArtifacts(std::uint64_t generation);
   void OnBodyComplete(std::uint64_t artifact_id, NativeArtifactBodyEnd end);
+  // Keeps what a service worker answered though its request reported no end.
+  void KeepWithoutEnd(std::uint64_t artifact_id);
+  // Takes a response stream that is over out of those that are open.
+  ResponseStream CloseResponseStream(std::map<std::uint64_t, ResponseStream>::iterator found);
   // Ends a response stream that failed, with the reason it carries.
   void FailResponseStream(std::uint64_t artifact_id, const char* reason);
   void OnRequestBodyRead(std::uint64_t generation,

@@ -10,6 +10,8 @@ struct WorkerAnswer {
   bool has_body = true;
   // No pipe for a body the answer has.
   bool refused = false;
+  // A pipe for a body the answer says it has not.
+  bool stray = false;
 };
 
 void ServiceWorkerAnswers() {
@@ -31,7 +33,7 @@ void ServiceWorkerAnswers() {
   auto* queue = static_cast<reb::NativeProbeQueue*>(mapping.memory());
   std::uint64_t sequence = 900;
   // The renderer's own end of a request, which the ring carries.
-  const auto end = [&](const std::uint32_t request_id, const int error, const bool worker = true) {
+  const auto end_of = [&](const std::uint32_t request_id, const int error, const bool worker) {
     NativeProbeEvent event;
     event.header.category = reb::NativeProbeCategory::kNetwork;
     event.header.type =
@@ -45,10 +47,13 @@ void ServiceWorkerAnswers() {
     if (worker) {
       event.header.flags |= static_cast<std::uint16_t>(reb::NativeProbeFlag::kFromServiceWorker);
     }
-    Check(queue->TryPush(event), "The ring admits the end");
+    return event;
+  };
+  const auto end = [&](const std::uint32_t request_id, const int error, const bool worker = true) {
+    Check(queue->TryPush(end_of(request_id, error, worker)), "The ring admits the end");
   };
   const auto answer = [&](const std::uint32_t request_id, const WorkerAnswer& spec = {}) {
-    const int pipe = spec.has_body && !spec.refused ? next_pipe++ : 0;
+    const int pipe = (spec.has_body && !spec.refused) || spec.stray ? next_pipe++ : 0;
     host->CaptureServiceWorkerAnswer(
         kSession, request_id, kFrame,
         std::make_unique<reb::mojom::NativeServiceWorkerAnswer>(
@@ -216,6 +221,87 @@ void ServiceWorkerAnswers() {
   host->EventsAvailable();
   Check(failed(74, "body_incomplete"), "The second one ends as its request does");
 
+  // The ring and the answers are read apart, so an end can be read before its
+  // answer: with an answer that came sooner, or because the ring was full.
+  const auto ask_script = [&](const std::uint32_t request_id) {
+    const int pipe = answer(request_id, js);
+    return std::pair{pipe, transfers.rbegin()->first};
+  };
+  const auto ended = [&](const std::uint64_t artifact) { return transfers.at(artifact)->ended; };
+  // What the record of a source that was stored whole says of it.
+  const auto stored = [&](const std::uint64_t artifact) {
+    Check(ended(artifact) && std::ranges::equal(transfers.at(artifact)->content, script),
+          "The text is stored whole");
+    NativeArtifactCaptureSink::TransferCompleted(artifact,
+                                                 reb::NativeArtifactReceiveStatus::kAccepted);
+    transfers.erase(artifact);
+    const auto& record = LastOf(NativeProbeType::kArtifactCaptured);
+    Check(record.header.artifact_id == artifact, "Its record names it");
+    return Payload(record);
+  };
+  end(80, 0);
+  end(81, 0);
+  const auto [one_pipe, one] = ask_script(80);
+  const auto [two_pipe, two] = ask_script(81);
+  deliver(one_pipe, script);
+  deliver(two_pipe, script);
+  Check(stored(one) == "accepted" && stored(two) == "accepted",
+        "Two answers that waited while both ends were read are whole");
+  end(82, 0);
+  host->EventsAvailable();
+  const auto [woken_pipe, woken] = ask_script(82);
+  deliver(woken_pipe, script);
+  Check(stored(woken) == "accepted", "So is one whose end a wake-up read just before");
+  end(83, -3);
+  host->EventsAvailable();
+  deliver(answer(83, js), half);
+  Check(failed(83, "body_incomplete"), "An end that was read first says as well that it failed");
+
+  // An end the full ring refused never comes: the text is kept after the wait of
+  // any body, and its record says that nothing confirmed it.
+  while (queue->TryPush(end_of(29'999, 0, false))) {
+  }
+  Check(!queue->TryPush(end_of(84, 0, true)), "The full ring refuses the end");
+  host->EventsAvailable();
+  const auto [lost_pipe, lost] = ask_script(84);
+  AdvanceSockets(60 * kSecond);
+  Check(!ended(lost), "A copy that is still arriving has no time limit");
+  deliver(lost_pipe, script);
+  AdvanceSockets(9 * kSecond);
+  Check(!ended(lost), "Its request may still end");
+  AdvanceSockets(kSecond);
+  Check(stored(lost) == "completion_unobserved", "A script whose end was lost is kept and marked");
+  const auto settled = events.size();
+  end(84, -3);
+  host->EventsAvailable();
+  Check(events.size() == settled + 1, "An end after that changes nothing");
+
+  // So is one whose end was let go for 1,024 newer ones no answer was read for.
+  const auto newer = [&](const std::uint32_t first, const std::uint32_t ends) {
+    for (std::uint32_t i = 0; i < ends; ++i) {
+      end(first + i, 0);
+      host->EventsAvailable();
+    }
+  };
+  newer(30'000, 1025);
+  const auto [gone_pipe, gone] = ask_script(30'000);
+  const auto [oldest_pipe, oldest] = ask_script(30'001);
+  deliver(gone_pipe, script);
+  deliver(oldest_pipe, script);
+  Check(!ended(gone) && stored(oldest) == "accepted", "The newest 1,024 ends are held");
+  AdvanceSockets(10 * kSecond);
+  Check(stored(gone) == "completion_unobserved", "A script whose end was let go is kept");
+
+  // The session's deadline leaves the receiver time to store what still waits.
+  AdvanceSockets(kResponseExpiry - static_cast<std::uint64_t>(base::test_now_ns) - kSecond);
+  const auto [last_pipe, last] = ask_script(85);
+  deliver(last_pipe, script);
+  AdvanceSockets(kSecond / 2);
+  Check(!ended(last), "A script waits for its end until just before the deadline");
+  AdvanceSockets(kSecond / 4);
+  Check(stored(last) == "completion_unobserved", "And is kept before the session is over");
+  ConfigureResponses({.enabled = false});
+
   // Another session's answer, one without a request and one of an ended
   // session are not this session's records.
   const auto responses = count(NativeProbeType::kResponseStarted);
@@ -228,14 +314,24 @@ void ServiceWorkerAnswers() {
   host->CaptureServiceWorkerAnswer(kSession, 62, kFrame, nullptr);
   session.active = false;
   refused(kSession, 62);
-  Check(count(NativeProbeType::kResponseStarted) == responses, "Nothing is recorded for them");
   session.active = true;
+  // Nor is one that sends a body it says is not there, which no limit counts.
+  const auto open_copies = NativeArtifactBodyTee::pending.size();
+  answer(62, {.mime = "text/javascript", .resource_type = 3, .has_body = false, .stray = true});
+  Check(count(NativeProbeType::kResponseStarted) == responses && transfers.size() == 1 &&
+            NativeArtifactBodyTee::pending.size() == open_copies,
+        "Nothing is recorded for them");
 
   // A process has so many answers open at once, and the body of one past them
-  // is named. Its end frees a place, and an answer without a body needs none.
+  // is named. One is over when its copy is, whether its request's end was read
+  // or not, and an answer without a body needs no place.
   ConfigureResponses();
   std::uint32_t open = 1000;
-  for (std::size_t i = 0; i < reb::kNativeHeaderTrackedRequests; ++i) {
+  const int first_pipe = answer(++open);
+  const int second_pipe = answer(++open);
+  const int third_pipe = answer(++open);
+  const int fourth_pipe = answer(++open);
+  for (std::size_t i = 4; i < reb::kNativeHeaderTrackedRequests; ++i) {
     answer(++open);
   }
   const auto bodies = count(NativeProbeType::kResponseBody);
@@ -253,17 +349,32 @@ void ServiceWorkerAnswers() {
   over(js);
   Check(Payload(LastOf(NativeProbeType::kArtifactCaptureFailed)) == "worker_answer_limit",
         "And so is its script");
+  const auto refusals = count(NativeProbeType::kArtifactCaptureFailed);
   end(1001, -3);
   host->EventsAvailable();
-  const auto refusals = count(NativeProbeType::kArtifactCaptureFailed);
   over(js);
-  Check(count(NativeProbeType::kArtifactCaptureFailed) == refusals, "An ended one gives its place");
+  Check(count(NativeProbeType::kArtifactCaptureFailed) == refusals + 1,
+        "One whose request ended keeps its place while its copy is open");
+  deliver(first_pipe, half);
+  over(js);
+  Check(count(NativeProbeType::kArtifactCaptureFailed) == refusals + 1,
+        "And gives it when the copy ends");
+  deliver(second_pipe, half);
+  over(js);
+  Check(count(NativeProbeType::kArtifactCaptureFailed) == refusals + 2,
+        "One whose copy ended keeps its place while its request may end");
+  AdvanceSockets(10 * kSecond);
+  over(js);
+  Check(count(NativeProbeType::kArtifactCaptureFailed) == refusals + 2,
+        "And gives it once the wait for that end is over");
 
   // The end of the process is the end of its answers: what arrived of a body is
   // kept and not said to be whole, and a script waiting for its end is not kept.
-  end(1002, -3);
   end(1003, -3);
+  end(1004, -3);
   host->EventsAvailable();
+  deliver(third_pipe, half);
+  deliver(fourth_pipe, half);
   const int orphan = answer(63);
   const int orphan_script = answer(64, js);
   const auto script_answer = LastOf(NativeProbeType::kResponseStarted).header.request_id;

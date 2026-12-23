@@ -257,6 +257,7 @@ class NativeArtifactSocketClient {
 };
 enum class NativeArtifactBodyEnd : std::uint8_t { kSourceClosed, kSourceFailed, kTargetClosed };
 // This pipeline carries no response bodies.
+inline constexpr std::int64_t kNativeCompletionWaitNs = 10'000'000'000;
 class NativeResponseBodyCapture {
  public:
   static NativeResponseBodyCapture& Get() {
@@ -272,6 +273,7 @@ class NativeResponseBodyCapture {
                                                   mojo::ScopedDataPipeConsumerHandle body) {
     return body;
   }
+  bool IsOpen(std::uint64_t, std::uint64_t) const { return false; }
   void OnTransferCompleted(std::uint64_t, bool) {}
   bool OnStreamRefused(std::uint64_t, NativeArtifactReceiveStatus) { return false; }
   void Flush() {}
@@ -297,6 +299,7 @@ class NativeNetworkCaptureSink {
   }
   void FlushDeferredBodies() {}
   void HeaderBlockSettled(std::uint64_t, bool) {}
+  void WorkerAnswerClosed(std::uint64_t) {}
 };
 class NativeArtifactBodyTee {
  public:

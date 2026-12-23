@@ -254,7 +254,11 @@ void NativeNetworkCaptureSink::StartUnreportedCors(
     return;
   }
   CountUnreportedPreflight(cors, request.url);
-  unreported_cors_.insert_or_assign(request_id, std::move(cors));
+  // With the redirect mode `error` the request fails at a redirect, and with
+  // `manual` the page gets the redirect itself: none is followed, so none asks.
+  if (request.redirect_mode == network::mojom::RedirectMode::kFollow) {
+    unreported_cors_.insert_or_assign(request_id, std::move(cors));
+  }
 }
 
 void NativeNetworkCaptureSink::RedirectUnreportedCors(

@@ -34,6 +34,10 @@ class URLResponseHead;
 
 namespace reb {
 
+// A body, or a service worker's script, whose request reports no completion is
+// kept after this wait.
+inline constexpr std::int64_t kNativeCompletionWaitNs = 10'000'000'000;
+
 // Retains response bodies other than scripts and Wasm through the existing
 // response tee (protocol/native-network-v3.md), streamed to the receiver as
 // they arrive. It shares the artifact sink's in-flight pool, artifact IDs and
@@ -74,6 +78,10 @@ class NativeResponseBodyCapture final {
                  bool size_due) noexcept;
   // The loader's completion status; the source pipe closing alone is not.
   void OnCompleted(std::uint64_t request_id, std::uint64_t frame_id, int error_code) noexcept;
+  // Whether that body is still open: arriving, or waiting for its completion.
+  [[nodiscard]] bool IsOpen(std::uint64_t request_id, std::uint64_t frame_id) const noexcept {
+    return bodies_.contains({request_id, frame_id});
+  }
   void OnTransferCompleted(std::uint64_t artifact_id, bool accepted) noexcept;
   // The receiver refused, or the channel lost, a stream whose body is still
   // open; it becomes not_captured_disk_reserve when the receiver's disk reserve

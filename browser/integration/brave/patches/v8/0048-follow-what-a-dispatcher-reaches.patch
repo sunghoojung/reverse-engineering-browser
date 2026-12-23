@@ -1,0 +1,2832 @@
+diff --git a/BUILD.gn b/BUILD.gn
+index b2b56c4..84db70e 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -8970,12 +8970,18 @@ if (!is_component_build && is_posix) {
+     sources = [
+       "src/reb-replay/engine.cc",
+       "src/reb-replay/engine.h",
++      "src/reb-replay/follower-items.cc",
++      "src/reb-replay/follower-scope.cc",
++      "src/reb-replay/follower.cc",
++      "src/reb-replay/follower.h",
+       "src/reb-replay/global-shape.cc",
+       "src/reb-replay/global-shape.h",
+       "src/reb-replay/json.cc",
+       "src/reb-replay/json.h",
+       "src/reb-replay/light.cc",
+       "src/reb-replay/light.h",
++      "src/reb-replay/memory-watch.cc",
++      "src/reb-replay/memory-watch.h",
+       "src/reb-replay/recording.cc",
+       "src/reb-replay/recording.h",
+       "src/reb-replay/replayer-embedder.cc",
+@@ -8986,6 +8992,8 @@ if (!is_component_build && is_posix) {
+       "src/reb-replay/replayer.h",
+       "src/reb-replay/session.cc",
+       "src/reb-replay/session.h",
++      "src/reb-replay/state-file.cc",
++      "src/reb-replay/state-file.h",
+       "src/reb-replay/state-reader.cc",
+       "src/reb-replay/state-reader.h",
+       "src/reb-replay/stream.cc",
+diff --git a/src/reb-replay/follower-items.cc b/src/reb-replay/follower-items.cc
+new file mode 100644
+index 0000000..fc6a33c
+--- /dev/null
++++ b/src/reb-replay/follower-items.cc
+@@ -0,0 +1,406 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++// The items of what the follower opens: lists with or without holes, typed
++// arrays and buffers, and `arguments`. Each is compared with what it held at
++// the dispatch before, and the runs that differ are written.
++
++#include <algorithm>
++#include <cstring>
++#include <utility>
++
++#include "src/execution/isolate-inl.h"
++#include "src/objects/arguments-inl.h"
++#include "src/objects/contexts-inl.h"
++#include "src/objects/dictionary-inl.h"
++#include "src/objects/js-array-inl.h"
++#include "src/objects/js-objects-inl.h"
++#include "src/objects/objects-inl.h"
++#include "src/reb-replay/follower.h"
++
++namespace v8::internal::reb_replay {
++
++namespace {
++
++// What the items of a holder were read from.
++constexpr int kNoItems = 0;
++constexpr int kFarItems = 1;
++constexpr int kElements = 100;  // and the elements kind
++constexpr int kBytes = 1000;    // and the type of the array
++
++StateValue TypedItem(const uint8_t* data, size_t at, int type,
++                     StateFile* file) {
++  auto read = [&](auto kind) {
++    decltype(kind) item;
++    std::memcpy(&item, data + at * sizeof(item), sizeof(item));
++    return item;
++  };
++  switch (static_cast<ExternalArrayType>(type)) {
++    case kExternalInt8Array:
++      return StateValue::Whole(read(int8_t{}));
++    case kExternalUint8Array:
++    case kExternalUint8ClampedArray:
++      return StateValue::Whole(read(uint8_t{}));
++    case kExternalInt16Array:
++      return StateValue::Whole(read(int16_t{}));
++    case kExternalUint16Array:
++      return StateValue::Whole(read(uint16_t{}));
++    case kExternalInt32Array:
++      return StateValue::Whole(read(int32_t{}));
++    case kExternalUint32Array:
++      return StateValue::Whole(read(uint32_t{}));
++    case kExternalFloat32Array:
++      return StateValue::Number(read(float{}));
++    case kExternalFloat64Array:
++      return StateValue::Number(read(double{}));
++    case kExternalBigInt64Array:
++      return {StateValue::kInt64, static_cast<uint64_t>(read(int64_t{}))};
++    case kExternalBigUint64Array:
++      return {StateValue::kBigInt,
++              file->Text(std::to_string(read(uint64_t{})))};
++    default:
++      return {StateValue::kOther, 0};
++  }
++}
++
++}  // namespace
++
++Tagged<Object> StateFollower::InScope(Tagged<Context> context, int index) {
++  return TaggedField<Object>::load(context, Context::OffsetOfElementAt(index));
++}
++
++bool StateFollower::NumberInCell(Tagged<Object>* value, StateValue* number) {
++  if (!IsContextCell(*value)) return false;
++  Tagged<ContextCell> cell = Cast<ContextCell>(*value);
++  switch (cell->state()) {
++    case ContextCell::kInt32:
++      *number = StateValue::Whole(cell->int32_value());
++      return true;
++    case ContextCell::kFloat64:
++      *number = StateValue::Number(cell->float64_value());
++      return true;
++    default:
++      *value = cell->tagged_value();
++      return false;
++  }
++}
++
++StateValue StateFollower::ItemValue(Holder* holder, uint64_t place, uint64_t at,
++                                    Tagged<Object> value) {
++  if (IsSmi(value)) return StateValue::Whole(Smi::ToInt(value));
++  Tagged<HeapObject> object = Cast<HeapObject>(value);
++  if (IsHeapNumber(object)) {
++    return StateValue::Number(Cast<HeapNumber>(object)->value());
++  }
++  if (IsAnyHole(object)) return {};
++  if (IsString(object)) {
++    Tagged<String> text = Cast<String>(object);
++    if (text->length() < kGrows) {
++      return {StateValue::kText, file_->Text(TextOf(text))};
++    }
++  } else if (!IsJSReceiver(object)) {
++    Slot none;
++    return ValueOf(&none, object);
++  }
++  std::unique_ptr<Slot>& slot = holder->slots[at];
++  if (slot == nullptr) {
++    slot = std::make_unique<Slot>();
++    slot->place = file_->Place(site_, place, StateFile::Key::kItem, at);
++  }
++  return ValueOf(slot.get(), object);
++}
++
++// Writes the items that are not what they were.
++void StateFollower::WriteItems(Slot* slot, std::vector<StateValue> now,
++                               uint64_t length) {
++  Holder* holder = slot->holder.get();
++  if (!holder->far.empty()) {
++    // The list was sparse. What it held then stands in |far|.
++    holder->items.assign(holder->far.rbegin()->first + 1, StateValue());
++    for (const auto& [at, value] : holder->far) holder->items[at] = value;
++    holder->far.clear();
++  }
++  runs_.clear();
++  const std::vector<StateValue>& before = holder->items;
++  for (size_t at = 0; at < now.size(); ++at) {
++    if (at < before.size() ? now[at] == before[at]
++                           : now[at].tag == StateValue::kAbsent) {
++      continue;
++    }
++    if (runs_.empty() || runs_.back().from + runs_.back().values.size() != at) {
++      runs_.push_back({at, {}});
++    }
++    runs_.back().values.push_back(now[at]);
++  }
++  // What stood behind the new end is gone with the length alone.
++  if (!runs_.empty() || length != holder->length ||
++      now.size() < before.size()) {
++    file_->Items(slot->place, length, runs_);
++  }
++  holder->length = length;
++  holder->items = std::move(now);
++}
++
++void StateFollower::OpenFar(Slot* slot, std::map<uint64_t, StateValue> now,
++                            uint64_t length) {
++  Holder* holder = slot->holder.get();
++  for (size_t at = 0; at < holder->items.size(); ++at) {
++    if (holder->items[at].tag != StateValue::kAbsent) {
++      holder->far[at] = holder->items[at];
++    }
++  }
++  holder->items.clear();
++  runs_.clear();
++  auto put = [&](uint64_t at, StateValue value) {
++    if (runs_.empty() || runs_.back().from + runs_.back().values.size() != at) {
++      runs_.push_back({at, {}});
++    }
++    runs_.back().values.push_back(value);
++  };
++  auto old = holder->far.begin();
++  auto fresh = now.begin();
++  while (old != holder->far.end() || fresh != now.end()) {
++    if (fresh == now.end() ||
++        (old != holder->far.end() && old->first < fresh->first)) {
++      put(old->first, StateValue());
++      ++old;
++      continue;
++    }
++    if (old != holder->far.end() && old->first == fresh->first) {
++      if (!(old->second == fresh->second)) put(fresh->first, fresh->second);
++      ++old;
++    } else {
++      put(fresh->first, fresh->second);
++    }
++    ++fresh;
++  }
++  if (!runs_.empty() || length != holder->length) {
++    file_->Items(slot->place, length, runs_);
++  }
++  holder->length = length;
++  holder->far = std::move(now);
++  holder->kind = kFarItems;
++  holder->raw.clear();
++}
++
++void StateFollower::OpenBytes(Slot* slot, const void* data, size_t length,
++                              int type) {
++  Holder* holder = slot->holder.get();
++  size_t width = 1;
++  switch (static_cast<ExternalArrayType>(type)) {
++#define WIDTH_OF(Type, type, TYPE, ctype) \
++  case kExternal##Type##Array:            \
++    width = sizeof(ctype);                \
++    break;
++    TYPED_ARRAYS(WIDTH_OF)
++#undef WIDTH_OF
++    default:
++      return;
++  }
++  const uint8_t* bytes = static_cast<const uint8_t*>(data);
++  const size_t size = length * width;
++  std::vector<uint8_t>& raw = holder->raw;
++  const bool fresh = holder->kind != kBytes + type || raw.size() != size;
++  if (!fresh && (size == 0 || std::memcmp(raw.data(), bytes, size) == 0)) {
++    return;
++  }
++  if (fresh) {
++    std::vector<StateValue> now(length);
++    for (size_t at = 0; at < length; ++at) {
++      now[at] = TypedItem(bytes, at, type, file_);
++    }
++    WriteItems(slot, std::move(now), length);
++    // The copy is enough from here on.
++    holder->items.clear();
++    holder->items.shrink_to_fit();
++    holder->kind = kBytes + type;
++    raw.assign(bytes, bytes + size);
++    return;
++  }
++  runs_.clear();
++  for (size_t at = 0; at < length; ++at) {
++    // A block at a time over what is equal.
++    constexpr size_t kBlock = 256;
++    const size_t from = at * width;
++    if (size - from >= kBlock &&
++        std::memcmp(raw.data() + from, bytes + from, kBlock) == 0) {
++      at += kBlock / width - 1;
++      continue;
++    }
++    if (std::memcmp(raw.data() + from, bytes + from, width) == 0) continue;
++    if (runs_.empty() || runs_.back().from + runs_.back().values.size() != at) {
++      runs_.push_back({at, {}});
++    }
++    runs_.back().values.push_back(TypedItem(bytes, at, type, file_));
++    std::memcpy(raw.data() + from, bytes + from, width);
++  }
++  file_->Items(slot->place, length, runs_);
++}
++
++void StateFollower::OpenItems(Slot* slot, Tagged<JSObject> object) {
++  Holder* holder = slot->holder.get();
++  const ElementsKind kind = object->map()->elements_kind();
++  const bool array = IsJSArray(object);
++  uint64_t length = 0;
++  if (array) {
++    length = static_cast<uint64_t>(
++        Object::NumberValue(Cast<JSArray>(object)->length()));
++  }
++  if (IsDictionaryElementsKind(kind)) {
++    std::map<uint64_t, StateValue> now;
++    Tagged<NumberDictionary> items = Cast<NumberDictionary>(object->elements());
++    const ReadOnlyRoots roots(isolate_);
++    for (InternalIndex at : items->IterateEntries()) {
++      Tagged<Object> key;
++      if (!items->ToKey(roots, at, &key)) continue;
++      const uint64_t index = static_cast<uint64_t>(Object::NumberValue(key));
++      now[index] =
++          items->DetailsAt(at).kind() == PropertyKind::kAccessor
++              ? StateValue{StateValue::kAccessor, 0}
++              : ItemValue(holder, slot->place, index, items->ValueAt(at));
++      if (!array) length = std::max(length, index + 1);
++    }
++    OpenFar(slot, std::move(now), length);
++    return;
++  }
++  if (IsDoubleElementsKind(kind)) {
++    // Without items it is the empty array of the other kinds.
++    const size_t room = object->elements()->ulength().value();
++    if (room == 0) {
++      holder->kind = kElements + kind;
++      WriteItems(slot, {}, array ? length : 0);
++      return;
++    }
++    Tagged<FixedDoubleArray> items = Cast<FixedDoubleArray>(object->elements());
++    const size_t count = array ? std::min<uint64_t>(length, room) : room;
++    std::vector<StateValue> now(count);
++    for (size_t at = 0; at < count; ++at) {
++      if (items->is_the_hole(static_cast<int>(at))) continue;
++      now[at] = StateValue::Number(items->get_scalar(static_cast<int>(at)));
++    }
++    holder->kind = kElements + kind;
++    WriteItems(slot, std::move(now), array ? length : count);
++    return;
++  }
++  if (IsSloppyArgumentsElementsKind(kind)) {
++    OpenArguments(slot, Cast<SloppyArgumentsElements>(object->elements()));
++    return;
++  }
++  // The other kinds are of objects that `IsRead` does not name.
++  if (!IsSmiOrObjectElementsKind(kind) &&
++      !IsAnyNonextensibleElementsKind(kind)) {
++    return;
++  }
++  Tagged<FixedArray> items = Cast<FixedArray>(object->elements());
++  const size_t room = items->ulength().value();
++  size_t count = array ? std::min<uint64_t>(length, room) : room;
++  if (!array) {
++    while (count > 0 && IsAnyHole(items->get(static_cast<int>(count - 1)))) {
++      --count;
++    }
++    length = count;
++  }
++  if (count == 0 && holder->kind <= kNoItems) {
++    holder->kind = kNoItems;
++    if (length != holder->length) WriteItems(slot, {}, length);
++    return;
++  }
++  const size_t size = count * kTaggedSize;
++  const uint8_t* now_raw = reinterpret_cast<const uint8_t*>(
++      items->RawFieldOfFirstElement().address());
++  std::vector<uint8_t>& raw = holder->raw;
++  const bool small = IsSmiElementsKind(kind);
++  // The bits of a small whole number say all of it. Those of a reference say
++  // the same object only while nothing was moved.
++  const bool comparable = holder->kind == kElements + kind &&
++                          raw.size() == size && holder->length == length &&
++                          (small || holder->raw_gc == gc_);
++  if (comparable &&
++      (size == 0 || std::memcmp(raw.data(), now_raw, size) == 0)) {
++    if (small) return;
++    // What the items hold can have changed.
++    for (auto& [at, item] : holder->slots) {
++      if (at >= holder->items.size()) break;
++      const StateValue before = holder->items[at];
++      if (!before.Holds() && before.tag != StateValue::kFunction &&
++          before.tag != StateValue::kSame &&
++          before.tag != StateValue::kLeftOut) {
++        continue;
++      }
++      const StateValue value =
++          ValueOf(item.get(), items->get(static_cast<int>(at)));
++      if (value == before) continue;
++      holder->items[at] = value;
++      runs_.assign(1, {at, {value}});
++      file_->Items(slot->place, length, runs_);
++    }
++    return;
++  }
++  const bool by_bits = comparable;
++  std::vector<StateValue> now(count);
++  for (size_t at = 0; at < count; ++at) {
++    if (by_bits && at < holder->items.size() &&
++        std::memcmp(raw.data() + at * kTaggedSize, now_raw + at * kTaggedSize,
++                    kTaggedSize) == 0) {
++      const StateValue before = holder->items[at];
++      if (!before.Holds() && before.tag != StateValue::kFunction &&
++          before.tag != StateValue::kSame &&
++          before.tag != StateValue::kLeftOut) {
++        now[at] = before;
++        continue;
++      }
++    }
++    now[at] =
++        ItemValue(holder, slot->place, at, items->get(static_cast<int>(at)));
++  }
++  holder->kind = kElements + kind;
++  holder->raw_gc = gc_;
++  raw.assign(now_raw, now_raw + size);
++  WriteItems(slot, std::move(now), length);
++}
++
++// The `arguments` of a function that is not strict. An item that is also a
++// parameter stands with the function's variables.
++void StateFollower::OpenArguments(Slot* slot,
++                                  Tagged<SloppyArgumentsElements> elements) {
++  Holder* holder = slot->holder.get();
++  std::map<uint64_t, StateValue> now;
++  uint64_t length = 0;
++  const auto put = [&](uint64_t at, Tagged<Object> value) {
++    if (IsAnyHole(value)) return;
++    StateValue number;
++    now[at] = NumberInCell(&value, &number)
++                  ? number
++                  : ItemValue(holder, slot->place, at, value);
++    length = std::max(length, at + 1);
++  };
++  Tagged<Object> rest = elements->arguments();
++  if (IsNumberDictionary(rest)) {
++    Tagged<NumberDictionary> items = Cast<NumberDictionary>(rest);
++    const ReadOnlyRoots roots(isolate_);
++    for (InternalIndex at : items->IterateEntries()) {
++      Tagged<Object> key;
++      if (!items->ToKey(roots, at, &key) ||
++          items->DetailsAt(at).kind() == PropertyKind::kAccessor) {
++        continue;
++      }
++      put(static_cast<uint64_t>(Object::NumberValue(key)), items->ValueAt(at));
++    }
++  } else {
++    Tagged<FixedArray> items = Cast<FixedArray>(rest);
++    for (uint32_t at = 0; at < items->ulength().value(); ++at) {
++      put(at, items->get(static_cast<int>(at)));
++    }
++  }
++  for (uint32_t at = 0; at < elements->ulength().value(); ++at) {
++    Tagged<Object> index = elements->mapped_entries(at, kRelaxedLoad);
++    if (IsSmi(index)) {
++      put(at, InScope(elements->context(), Smi::ToInt(index)));
++    }
++  }
++  OpenFar(slot, std::move(now), length);
++}
++
++}  // namespace v8::internal::reb_replay
+diff --git a/src/reb-replay/follower-scope.cc b/src/reb-replay/follower-scope.cc
+new file mode 100644
+index 0000000..a2de0ae
+--- /dev/null
++++ b/src/reb-replay/follower-scope.cc
+@@ -0,0 +1,299 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++// Where the follower starts at a pause: the variables of the frame, of the
++// scopes around it, the globals its code uses, and for WebAssembly the locals,
++// the globals and the memories. What hangs below them is in follower.cc.
++
++#include <algorithm>
++#include <optional>
++#include <utility>
++
++#include "src/debug/debug-frames.h"
++#include "src/debug/debug-scope-info.h"
++#include "src/execution/frames-inl.h"
++#include "src/execution/isolate-inl.h"
++#include "src/heap/heap-inl.h"
++#include "src/interpreter/bytecode-array-iterator.h"
++#include "src/objects/contexts-inl.h"
++#include "src/objects/dictionary-inl.h"
++#include "src/objects/js-function-inl.h"
++#include "src/objects/js-objects-inl.h"
++#include "src/objects/objects-inl.h"
++#include "src/objects/property-cell-inl.h"
++#include "src/reb-replay/follower.h"
++
++#if V8_ENABLE_WEBASSEMBLY
++#include "src/objects/backing-store.h"
++#include "src/wasm/wasm-debug.h"
++#include "src/wasm/wasm-objects-inl.h"
++#include "src/wasm/wasm-value.h"
++#endif  // V8_ENABLE_WEBASSEMBLY
++
++namespace v8::internal::reb_replay {
++
++uint32_t StateFollower::Collections() const {
++  return isolate_->heap()->gc_count().value();
++}
++
++// The variables that stand in registers and parameters of the frame. Those that
++// a function inside captured are in the contexts, which are read by themselves.
++void StateFollower::FindRegisters(InterpretedFrame* frame) {
++  registers_found_ = true;
++  FrameInspector inspector(frame, 0, isolate_);
++  DirectHandle<DebugScriptScopeInfo> info =
++      EnsureDebugScriptScopeInfo(isolate_, inspector.GetScript());
++  if (info.is_null()) return;
++  std::optional<DebugScriptScope> closure =
++      FindClosureScope(info, inspector.GetFunction()->shared());
++  if (!closure.has_value()) return;
++  std::optional<DebugScriptScope> scope =
++      FindInnermostScope(*closure, inspector.GetSourcePosition());
++  while (scope.has_value()) {
++    for (int at = 0; at < scope->variable_count(); ++at) {
++      const DebugVariableInfo variable = scope->variable(at);
++      if (variable.is_synthetic ||
++          (variable.location != VariableLocation::LOCAL &&
++           variable.location != VariableLocation::PARAMETER)) {
++        continue;
++      }
++      auto found = std::make_unique<Register>();
++      found->name = TextOf(variable.name);
++      found->location = variable.location;
++      found->index = variable.index;
++      registers_.push_back(std::move(found));
++    }
++    if (scope->scope_index() == closure->scope_index()) break;
++    scope = scope->parent();
++  }
++  for (std::unique_ptr<Register>& found : registers_) {
++    found->slot.place =
++        file_->Place(site_, StateFile::kNoPlace, StateFile::Key::kName,
++                     file_->Text(found->name));
++  }
++}
++
++// The names of globals that a function's code uses. A page whose machine stands
++// at the top of a script keeps its state in them.
++void StateFollower::FindGlobals(Tagged<SharedFunctionInfo> function) {
++  if (!function->HasBytecodeArray()) return;  // asked again when it ran
++  if (!scanned_.try_emplace(function.ptr(), true).second) return;
++  Tagged<BytecodeArray> code = function->GetBytecodeArray(isolate_);
++  interpreter::BytecodeArrayIterator it(handle(code, isolate_));
++  for (; !it.done(); it.Advance()) {
++    switch (it.current_bytecode()) {
++      case interpreter::Bytecode::kLdaGlobal:
++      case interpreter::Bytecode::kLdaGlobalInsideTypeof:
++      case interpreter::Bytecode::kStaGlobal:
++        break;
++      default:
++        continue;
++    }
++    Tagged<Object> name =
++        it.GetConstantAtIndex(it.GetConstantPoolIndexOperand(0));
++    if (IsString(name)) found_globals_.push_back(TextOf(Cast<String>(name)));
++  }
++}
++
++// Finds where the globals stand. It makes handles and texts, so it runs before
++// the walk.
++void StateFollower::PrepareGlobals() {
++  for (const std::string& name : found_globals_) {
++    auto [found, made] = globals_.try_emplace(name);
++    if (!made) continue;
++    found->second = std::make_unique<Global>();
++    globals_new_ = true;
++  }
++  found_globals_.clear();
++  // Another window of the page has its own.
++  const Address window = isolate_->native_context()->ptr();
++  if (globals_gc_ == Collections() && globals_of_ == window && !globals_new_) {
++    return;
++  }
++  HandleScope scope(isolate_);
++  DirectHandle<NativeContext> native = isolate_->native_context();
++  DirectHandle<JSGlobalObject> global(native->global_object(), isolate_);
++  std::vector<std::pair<Global*, DirectHandle<String>>> names;
++  for (auto& [name, one] : globals_) {
++    names.emplace_back(one.get(),
++                       isolate_->factory()->InternalizeUtf8String(
++                           base::VectorOf(name.data(), name.size())));
++  }
++  // Nothing is made from here on, so what is noted stays where it is.
++  DirectHandle<ScriptContextTable> scripts(native->script_context_table(),
++                                           isolate_);
++  for (auto& [one, name] : names) {
++    one->holder = kNullAddress;
++    VariableLookupResult found;
++    if (scripts->Lookup(name, &found)) {
++      one->holder = scripts->get(found.context_index).ptr();
++      one->index = found.slot_index;
++      continue;
++    }
++    Tagged<GlobalDictionary> all = global->global_dictionary(kAcquireLoad);
++    const InternalIndex entry =
++        all->FindEntry(isolate_, Handle<Name>(*name, isolate_));
++    if (entry.is_not_found()) continue;
++    Tagged<PropertyCell> cell = all->CellAt(entry);
++    // What the browser put there does not show up in a `for in`; what a page
++    // does, does.
++    if (cell->property_details().kind() == PropertyKind::kAccessor ||
++        !cell->property_details().IsEnumerable()) {
++      continue;
++    }
++    one->holder = cell.ptr();
++    one->index = -1;
++  }
++  globals_gc_ = Collections();
++  globals_of_ = isolate_->native_context()->ptr();
++  // A name that is not there yet is looked for again.
++  globals_new_ = std::any_of(globals_.begin(), globals_.end(), [](auto& one) {
++    return one.second->holder == kNullAddress;
++  });
++}
++
++StateFollower::Slot* StateFollower::PlaceOf(Global* global,
++                                            const std::string& name) {
++  if (!global->placed) {
++    global->placed = true;
++    global->slot.place = file_->Place(site_, StateFile::kNoPlace,
++                                      StateFile::Key::kName, file_->Text(name));
++  }
++  return &global->slot;
++}
++
++void StateFollower::Read(InterpretedFrame* frame, uint64_t word,
++                         uint32_t bits) {
++  if (scanned_gc_ != Collections()) scanned_.clear();
++  scanned_gc_ = Collections();
++  {
++    HandleScope scope(isolate_);
++    FindGlobals(frame->function()->shared());
++    PrepareGlobals();
++  }
++  Begin(frame->fp(), word, bits, nullptr);
++  if (!registers_found_) FindRegisters(frame);
++  DisallowGarbageCollection no_gc;
++  gc_ = Collections();
++  for (std::unique_ptr<Register>& one : registers_) {
++    Put(&one->slot, one->location == VariableLocation::LOCAL
++                        ? frame->ReadInterpreterRegister(one->index)
++                        : frame->GetParameter(one->index));
++  }
++  Tagged<Object> self = frame->receiver();
++  if (IsJSReceiver(self)) {
++    if (receiver_ == nullptr) {
++      receiver_ = std::make_unique<Slot>();
++      receiver_->place =
++          file_->Place(site_, StateFile::kNoPlace, StateFile::Key::kThis, 0);
++    }
++    Put(receiver_.get(), self);
++  }
++  Tagged<Context> context = Cast<Context>(frame->context());
++  for (size_t level = 0; !IsNativeContext(context);
++       ++level, context = context->previous()) {
++    if (level == scopes_.size()) scopes_.push_back(std::make_unique<Holder>());
++    taken_.try_emplace(context.ptr(), StateFile::kNoPlace);
++    ReadContext(scopes_[level].get(), StateFile::kNoPlace, context);
++  }
++  for (auto& [name, one] : globals_) {
++    // The variables of the dispatcher's own script were just read.
++    if (one->holder == kNullAddress || taken_.contains(one->holder)) continue;
++    Tagged<HeapObject> holder = Cast<HeapObject>(Tagged<Object>(one->holder));
++    if (one->index >= 0) {
++      PutVariable(PlaceOf(one.get(), name), Cast<Context>(holder), one->index);
++    } else {
++      Put(PlaceOf(one.get(), name), Cast<PropertyCell>(holder)->value());
++    }
++  }
++  // The nearest first: the shortest way to an object is the one it is shown at.
++  for (size_t at = 0; at < waiting_.size(); ++at) {
++    const Waiting next = waiting_[at];
++    Open(next);
++  }
++}
++
++#if V8_ENABLE_WEBASSEMBLY
++namespace {
++StateValue NumberOf(const wasm::WasmValue& value) {
++  if (value.type() == wasm::kWasmI32) {
++    return StateValue::Whole(value.to<int32_t>());
++  }
++  if (value.type() == wasm::kWasmI64) {
++    return {StateValue::kInt64, static_cast<uint64_t>(value.to<int64_t>())};
++  }
++  if (value.type() == wasm::kWasmF32) {
++    return StateValue::Number(value.to<float>());
++  }
++  if (value.type() == wasm::kWasmF64) {
++    return StateValue::Number(value.to<double>());
++  }
++  return {StateValue::kOther, 0};
++}
++}  // namespace
++
++void StateFollower::Read(WasmFrame* frame, uint64_t word, uint32_t bits) {
++  wasm::DebugInfo* info = frame->native_module()->GetDebugInfo();
++  const Address pc = frame->pc(), fp = frame->fp();
++  const Address callee = frame->callee_fp();
++  // What a br_table or an indirect call picks by is on top of the stack.
++  const int depth = info->GetStackDepth(pc, isolate_);
++  int64_t pick = 0;
++  bool picks = false;
++  if (depth > 0) {
++    const wasm::WasmValue top =
++        info->GetStackValue(depth - 1, pc, fp, callee, isolate_);
++    picks = top.type() == wasm::kWasmI32;
++    if (picks) pick = top.to<uint32_t>();
++  }
++  Begin(fp, word, bits, picks ? &pick : nullptr);
++  const int count = info->GetNumLocals(pc, isolate_);
++  for (int at = 0; at < count; ++at) {
++    if (static_cast<size_t>(at) == locals_.size()) {
++      locals_.push_back(std::make_unique<Slot>());
++      locals_.back()->place =
++          file_->Place(site_, StateFile::kNoPlace, StateFile::Key::kLocal, at);
++    }
++    Put(locals_[at].get(),
++        NumberOf(info->GetLocalValue(at, pc, fp, callee, isolate_)));
++  }
++  Tagged<WasmTrustedInstanceData> data = frame->trusted_instance_data();
++  const wasm::WasmModule* module = frame->native_module()->module();
++  if (wasm_globals_.empty()) wasm_globals_.resize(module->globals.size());
++  for (size_t at = 0; at < module->globals.size(); ++at) {
++    const wasm::WasmGlobal& global = module->globals[at];
++    if (!global.mutability || !global.type.is_numeric()) continue;
++    if (wasm_globals_[at] == nullptr) {
++      wasm_globals_[at] = std::make_unique<Slot>();
++      wasm_globals_[at]->place =
++          file_->Place(site_, StateFile::kNoPlace, StateFile::Key::kGlobal, at);
++    }
++    Put(wasm_globals_[at].get(),
++        NumberOf(data->GetGlobalValue(isolate_, global)));
++  }
++  for (size_t at = 0; at < module->memories.size(); ++at) {
++    if (at == memories_.size()) {
++      memories_.push_back(std::make_unique<Memory>());
++      memories_.back()->place =
++          file_->Place(site_, StateFile::kNoPlace, StateFile::Key::kMemory, at);
++    }
++    Memory& memory = *memories_[at];
++    uint8_t* base = data->memory_base(static_cast<uint32_t>(at));
++    const uint64_t size = data->memory_size(static_cast<uint32_t>(at));
++    const auto store = [&] {
++      return data->memory_object(static_cast<int>(at))
++          ->backing_store()
++          .as_shared_ptr();
++    };
++    const std::vector<StateFile::ByteRun>& runs =
++        memory.watch.Changes(store, base, size);
++    if (runs.empty() && size == memory.size) continue;
++    file_->Memory(memory.place, base, size, runs);
++    memory.size = size;
++  }
++}
++#endif  // V8_ENABLE_WEBASSEMBLY
++
++}  // namespace v8::internal::reb_replay
+diff --git a/src/reb-replay/follower.cc b/src/reb-replay/follower.cc
+new file mode 100644
+index 0000000..5a3a4ab
+--- /dev/null
++++ b/src/reb-replay/follower.cc
+@@ -0,0 +1,617 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#include "src/reb-replay/follower.h"
++
++#include <algorithm>
++#include <cmath>
++#include <cstring>
++#include <utility>
++
++#include "src/execution/isolate-inl.h"
++#include "src/heap/heap-inl.h"
++#include "src/objects/bigint.h"
++#include "src/objects/contexts-inl.h"
++#include "src/objects/dictionary-inl.h"
++#include "src/objects/js-array-buffer-inl.h"
++#include "src/objects/js-array-inl.h"
++#include "src/objects/js-collection-inl.h"
++#include "src/objects/js-function-inl.h"
++#include "src/objects/js-objects-inl.h"
++#include "src/objects/objects-inl.h"
++#include "src/objects/ordered-hash-table-inl.h"
++#include "src/objects/scope-info-inl.h"
++
++namespace v8::internal::reb_replay {
++
++namespace {
++
++// How many objects the follower opens at one dispatch, the nearest first. A
++// machine keeps its state near its dispatcher; a page's whole model may hang
++// from the same `this`, and walking it at each of a million dispatches would
++// take hours. What lies beyond is marked in the file as left out, and counted.
++constexpr size_t kMostObjects = 20000;
++// Several views of so many bytes are written once. An asm.js or Emscripten
++// program has eight of its whole memory.
++constexpr size_t kManyBytes = 4096;
++
++void AddUnit(std::string* text, uint32_t unit) {
++  if (unit < 0x80) {
++    text->push_back(static_cast<char>(unit));
++  } else if (unit < 0x800) {
++    text->push_back(static_cast<char>(0xc0 | unit >> 6));
++    text->push_back(static_cast<char>(0x80 | (unit & 0x3f)));
++  } else if (unit < 0x10000) {
++    text->push_back(static_cast<char>(0xe0 | unit >> 12));
++    text->push_back(static_cast<char>(0x80 | (unit >> 6 & 0x3f)));
++    text->push_back(static_cast<char>(0x80 | (unit & 0x3f)));
++  } else {
++    text->push_back(static_cast<char>(0xf0 | unit >> 18));
++    text->push_back(static_cast<char>(0x80 | (unit >> 12 & 0x3f)));
++    text->push_back(static_cast<char>(0x80 | (unit >> 6 & 0x3f)));
++    text->push_back(static_cast<char>(0x80 | (unit & 0x3f)));
++  }
++}
++
++std::string TextOf(Tagged<BigInt> number) {
++  uint32_t count = number->Words64Count();
++  if (count == 0) return "0";
++  std::vector<uint64_t> words(count);
++  int sign = 0;
++  number->ToWordsArray64(&sign, &count, words.data());
++  std::string text = sign != 0 ? "-" : "";
++  if (count == 1) return text + std::to_string(words[0]);
++  text += "0x";
++  for (size_t at = words.size(); at-- > 0;) {
++    char part[17];
++    std::snprintf(part, sizeof(part),
++                  at + 1 == words.size() ? "%llx" : "%016llx",
++                  static_cast<unsigned long long>(words[at]));
++    text += part;
++  }
++  return text;
++}
++
++// Code of the page, and not of V8, of the browser or of a snapshot.
++bool IsOfThePage(Tagged<JSFunction> function) {
++  return function->shared()->IsUserJavaScript();
++}
++
++// An object that the browser gave the page, whose fields are the browser's.
++bool IsOutside(Tagged<JSReceiver> object) {
++  const InstanceType type = object->map()->instance_type();
++  return InstanceTypeChecker::IsJSApiObject(type) ||
++         InstanceTypeChecker::IsJSSpecialObject(type);
++}
++
++// Whether everything such an object holds is read: its items, its properties or
++// the entries of its table. Others, a Date or a suspended generator, keep more
++// than that, so they are named as something else and not shown as empty.
++bool IsRead(Tagged<JSReceiver> object) {
++  const InstanceType type = object->map()->instance_type();
++  return type == JS_OBJECT_TYPE || type == JS_OBJECT_PROTOTYPE_TYPE ||
++         type == JS_ARGUMENTS_OBJECT_TYPE || type == JS_ERROR_TYPE ||
++         type == JS_REG_EXP_TYPE || type == JS_WEAK_MAP_TYPE ||
++         IsJSFunction(object) || IsJSArray(object) || IsJSMap(object) ||
++         IsJSSet(object) || IsJSArrayBuffer(object) || IsJSTypedArray(object) ||
++         IsJSDataView(object);
++}
++
++}  // namespace
++
++// A surrogate that stands alone keeps its three bytes, so a program kept in a
++// text can be read back unit by unit.
++std::string TextOf(Tagged<String> text) {
++  const uint32_t length = text->length();
++  std::vector<uint16_t> units(length);
++  if (length != 0) String::WriteToFlat(text, units.data(), 0, length);
++  std::string out;
++  out.reserve(length);
++  for (uint32_t at = 0; at < length; ++at) {
++    const uint32_t unit = units[at];
++    if ((unit & 0xfc00) == 0xd800 && at + 1 < length &&
++        (units[at + 1] & 0xfc00) == 0xdc00) {
++      AddUnit(&out, 0x10000 + ((unit & 0x3ff) << 10) + (units[++at] & 0x3ff));
++    } else {
++      AddUnit(&out, unit);
++    }
++  }
++  return out;
++}
++
++StateFollower::StateFollower(Isolate* isolate, StateFile* file, uint64_t site)
++    : isolate_(isolate), file_(file), site_(site) {}
++
++StateFollower::~StateFollower() = default;
++
++bool StateFollower::Take(Address object, uint64_t place, uint64_t* other) {
++  const auto [found, made] = taken_.try_emplace(object, place);
++  *other = found->second;
++  return made;
++}
++
++bool StateFollower::TakeBytes(Tagged<JSReceiver> object, uint64_t place,
++                              uint64_t* other) {
++  Address data = kNullAddress;
++  size_t size = 0;
++  if (IsJSTypedArray(object)) {
++    Tagged<JSTypedArray> array = Cast<JSTypedArray>(object);
++    if (array->WasDetached() || array->IsOutOfBounds()) return true;
++    data = reinterpret_cast<Address>(array->DataPtr());
++    size = array->GetByteLength();
++  } else if (IsJSArrayBuffer(object)) {
++    Tagged<JSArrayBuffer> buffer = Cast<JSArrayBuffer>(object);
++    if (buffer->was_detached()) return true;
++    data = reinterpret_cast<Address>(buffer->backing_store());
++    size = buffer->GetByteLength();
++  }
++  if (size < kManyBytes) return true;
++  const auto [found, made] = taken_bytes_.try_emplace(data, place, size);
++  *other = found->second.first;
++  return made || found->second.second != size;
++}
++
++void StateFollower::Begin(Address frame, uint64_t word, uint32_t bits,
++                          const int64_t* pick) {
++  gc_ = Collections();
++  // The stack grows down: a frame below this one is gone.
++  while (!frames_.empty() && frames_.back() < frame) frames_.pop_back();
++  if (frames_.empty() || frames_.back() != frame) frames_.push_back(frame);
++  file_->Step(site_, word, bits, frames_.size() - 1, pick);
++  taken_.clear();
++  taken_bytes_.clear();
++  waiting_.clear();
++  opened_ = 0;
++}
++
++void StateFollower::Put(Slot* slot, StateValue value) {
++  if (slot->value == value) return;
++  if (value.tag == StateValue::kLeftOut) ++left_out_;
++  slot->value = value;
++  file_->Set(slot->place, value);
++}
++
++void StateFollower::Put(Slot* slot, Tagged<Object> value) {
++  Put(slot, ValueOf(slot, value));
++}
++
++StateValue StateFollower::TextValue(Slot* slot, Tagged<String> text) {
++  // A text never changes, so the same one at the same place in the heap is the
++  // one that was read, unless a collection moved another there.
++  if (slot->text_at == text.ptr() && slot->text_gc == gc_) {
++    return {StateValue::kText, slot->text};
++  }
++  const bool had = slot->text_at != kNullAddress;
++  slot->text_at = text.ptr();
++  slot->text_gc = gc_;
++  std::string letters = TextOf(text);
++  const std::string& before = slot->letters;
++  if (had && before.size() >= kGrows && letters.size() >= before.size() &&
++      std::memcmp(letters.data(), before.data(), before.size()) == 0) {
++    if (letters.size() > before.size()) {
++      slot->text = file_->TextAfter(slot->text, letters.data() + before.size(),
++                                    letters.size() - before.size());
++      slot->letters = std::move(letters);
++    }
++  } else {
++    slot->text = file_->Text(letters);
++    slot->letters = letters.size() >= kGrows ? std::move(letters) : "";
++  }
++  return {StateValue::kText, slot->text};
++}
++
++StateValue StateFollower::ValueOf(Slot* slot, Tagged<Object> value) {
++  if (IsSmi(value)) return StateValue::Whole(Smi::ToInt(value));
++  Tagged<HeapObject> object = Cast<HeapObject>(value);
++  if (IsHeapNumber(object)) {
++    return StateValue::Number(Cast<HeapNumber>(object)->value());
++  }
++  if (IsString(object)) return TextValue(slot, Cast<String>(object));
++  if (IsUndefined(object)) return {StateValue::kUndefined, 0};
++  if (IsNull(object)) return {StateValue::kNull, 0};
++  if (IsTrue(object)) return {StateValue::kTrue, 0};
++  if (IsFalse(object)) return {StateValue::kFalse, 0};
++  if (IsAnyHole(object)) return {StateValue::kNotSet, 0};
++  if (IsBigInt(object)) {
++    return {StateValue::kBigInt, file_->Text(TextOf(Cast<BigInt>(object)))};
++  }
++  if (IsSymbol(object)) {
++    Tagged<Object> description = Cast<Symbol>(object)->description();
++    return {
++        StateValue::kSymbol,
++        file_->Text(IsString(description) ? TextOf(Cast<String>(description))
++                                          : std::string())};
++  }
++  if (!IsJSReceiver(object)) return {StateValue::kOther, 0};
++  Tagged<JSReceiver> receiver = Cast<JSReceiver>(object);
++  if (IsOutside(receiver)) return {StateValue::kOutside, 0};
++  if (!IsRead(receiver)) return {StateValue::kOther, 0};
++  const bool function = IsJSFunction(receiver);
++  StateValue found{StateValue::kObject, 0};
++  if (function) {
++    Tagged<SharedFunctionInfo> shared = Cast<JSFunction>(receiver)->shared();
++    Tagged<String> name = shared->Name();
++    if (name->length() == 0) name = shared->inferred_name();
++    found = {StateValue::kFunction, file_->Text(TextOf(name))};
++    if (!IsOfThePage(Cast<JSFunction>(receiver))) return found;
++  } else if (IsJSArray(receiver) || IsJSTypedArray(receiver) ||
++             IsJSArrayBuffer(receiver) || IsJSDataView(receiver) ||
++             IsJSSet(receiver)) {
++    found.tag = StateValue::kList;
++  }
++  if (opened_ >= kMostObjects) {
++    return function ? found : StateValue{StateValue::kLeftOut, 0};
++  }
++  uint64_t other = 0;
++  if (!Take(receiver.ptr(), slot->place, &other)) {
++    // Two names of one function say no more than one.
++    return function ? found : StateValue{StateValue::kSame, other};
++  }
++  if (!TakeBytes(receiver, slot->place, &other)) {
++    return {StateValue::kSame, other};
++  }
++  ++opened_;
++  waiting_.push_back({slot, receiver.ptr()});
++  return found;
++}
++
++class StateFollower::Properties final {
++ public:
++  Properties(StateFollower* follower, Holder* holder, uint64_t parent)
++      : follower_(follower), holder_(holder), parent_(parent) {}
++
++  Slot* Next(Tagged<Name> name, StateFile::Key key) {
++    std::vector<Property>& all = holder_->properties;
++    if (next_ < all.size() && all[next_].name_at == name.ptr() &&
++        all[next_].name_gc == follower_->gc_ && !all[next_].gone) {
++      return all[next_++].slot.get();
++    }
++    std::string text;
++    if (IsString(name)) {
++      text = TextOf(Cast<String>(name));
++    } else if (IsString(Cast<Symbol>(name)->description())) {
++      text = TextOf(Cast<String>(Cast<Symbol>(name)->description()));
++    }
++    size_t found = next_;
++    while (found < all.size() &&
++           (all[found].name != text || all[found].key != key)) {
++      ++found;
++    }
++    if (found == all.size()) {
++      Property made;
++      made.name = text;
++      made.key = key;
++      made.slot = std::make_unique<Slot>();
++      made.slot->place = follower_->file_->Place(follower_->site_, parent_, key,
++                                                 follower_->file_->Text(text));
++      all.push_back(std::move(made));
++    }
++    // Properties mostly keep their order, so most are where they were.
++    if (found != next_) std::swap(all[found], all[next_]);
++    Property& property = all[next_++];
++    property.name_at = name.ptr();
++    property.name_gc = follower_->gc_;
++    property.gone = false;
++    return property.slot.get();
++  }
++
++  // What was not named again is no longer there.
++  void End() {
++    std::vector<Property>& all = holder_->properties;
++    for (size_t at = next_; at < all.size(); ++at) {
++      if (all[at].gone) continue;
++      all[at].gone = true;
++      follower_->Put(all[at].slot.get(), StateValue());
++    }
++  }
++
++ private:
++  StateFollower* const follower_;
++  Holder* const holder_;
++  const uint64_t parent_;
++  size_t next_ = 0;
++};
++
++// The entries of a table whose keys have no text. An entry keeps the number it
++// got when it was first seen; the hash of its key says that it is the same one.
++class StateFollower::Entries final {
++ public:
++  Entries(StateFollower* follower, Holder* holder, uint64_t parent)
++      : follower_(follower), holder_(holder), parent_(parent) {}
++
++  Slot* Next(Tagged<Object> key) {
++    Tagged<Object> hash = Object::GetHash(key);
++    const int64_t number = IsSmi(hash) ? Smi::ToInt(hash) : -1;
++    seen_.resize(holder_->entries.size(), false);
++    size_t at = 0;
++    while (at < seen_.size() &&
++           (seen_[at] || holder_->entries[at].first != number)) {
++      ++at;
++    }
++    if (at == seen_.size()) {
++      auto slot = std::make_unique<Slot>();
++      slot->place = follower_->file_->Place(follower_->site_, parent_,
++                                            StateFile::Key::kEntry, at);
++      holder_->entries.emplace_back(number, std::move(slot));
++      seen_.push_back(false);
++    }
++    seen_[at] = true;
++    return holder_->entries[at].second.get();
++  }
++
++  void End() {
++    seen_.resize(holder_->entries.size(), false);
++    for (size_t at = 0; at < seen_.size(); ++at) {
++      if (!seen_[at]) {
++        follower_->Put(holder_->entries[at].second.get(), StateValue());
++      }
++    }
++  }
++
++ private:
++  StateFollower* const follower_;
++  Holder* const holder_;
++  const uint64_t parent_;
++  std::vector<bool> seen_;
++};
++
++void StateFollower::OpenProperties(Slot* slot, Tagged<JSObject> object) {
++  Tagged<Map> map = object->map();
++  const bool function = IsJSFunction(object);
++  if (!map->is_dictionary_map()) {
++    // The `length` of an array, and what every function has.
++    const int usual = IsJSArray(object) ? 1 : function ? 5 : 0;
++    if (map->NumberOfOwnDescriptors() <= usual &&
++        slot->holder->properties.empty()) {
++      return;
++    }
++  }
++  Properties properties(this, slot->holder.get(), slot->place);
++  auto follows = [&](Tagged<Name> name, StateFile::Key* key) {
++    if (IsSymbol(name)) {
++      *key = StateFile::Key::kPrivate;
++      return Cast<Symbol>(name)->IsAnyPrivateName() &&
++             !Cast<Symbol>(name)->IsPrivateBrand();
++    }
++    *key = StateFile::Key::kName;
++    if (IsJSArray(object))
++      return !name->Equals(ReadOnlyRoots(isolate_).length_string());
++    const ReadOnlyRoots roots(isolate_);
++    return !function ||
++           (name != roots.length_string() && name != roots.name_string() &&
++            name != roots.prototype_string() &&
++            name != roots.arguments_string() && name != roots.caller_string());
++  };
++  StateFile::Key key;
++  if (map->is_dictionary_map()) {
++    const ReadOnlyRoots roots(isolate_);
++    Tagged<NameDictionary> all = object->property_dictionary();
++    // In the order they were added, as in an object that is no dictionary. The
++    // first place that shows an object holds it, and that should stay the same
++    // when a `delete` makes a dictionary of the object around it.
++    order_.clear();
++    for (InternalIndex at : all->IterateEntries()) {
++      Tagged<Object> name;
++      if (!all->ToKey(roots, at, &name) || !follows(Cast<Name>(name), &key)) {
++        continue;
++      }
++      order_.emplace_back(all->DetailsAt(at).dictionary_index(), at.as_int());
++    }
++    std::sort(order_.begin(), order_.end());
++    for (const auto& [_, number] : order_) {
++      const InternalIndex at(number);
++      Tagged<Name> name = Cast<Name>(all->KeyAt(at));
++      follows(name, &key);
++      Slot* found = properties.Next(name, key);
++      if (all->DetailsAt(at).kind() == PropertyKind::kAccessor) {
++        Put(found, StateValue{StateValue::kAccessor, 0});
++      } else {
++        Put(found, all->ValueAt(at));
++      }
++    }
++  } else {
++    Tagged<DescriptorArray> all = map->instance_descriptors();
++    for (InternalIndex at : map->IterateOwnDescriptors()) {
++      Tagged<Name> name = all->GetKey(at);
++      if (!follows(name, &key)) continue;
++      const PropertyDetails details = all->GetDetails(at);
++      Slot* found = properties.Next(name, key);
++      if (details.kind() == PropertyKind::kAccessor) {
++        Put(found, StateValue{StateValue::kAccessor, 0});
++      } else if (details.location() == PropertyLocation::kField) {
++        Put(found,
++            object->RawFastPropertyAt(FieldIndex::ForDetails(map, details)));
++      } else {
++        Put(found, all->GetStrongValue(at));
++      }
++    }
++  }
++  properties.End();
++}
++
++void StateFollower::PutVariable(Slot* slot, Tagged<Context> context,
++                                int index) {
++  Tagged<Object> value = InScope(context, index);
++  StateValue number;
++  if (NumberInCell(&value, &number)) {
++    Put(slot, number);
++  } else {
++    Put(slot, value);
++  }
++}
++
++void StateFollower::ReadContext(Holder* holder, uint64_t parent,
++                                Tagged<Context> context) {
++  DisallowGarbageCollection no_gc;
++  Tagged<ScopeInfo> info = context->scope_info();
++  Properties properties(this, holder, parent);
++  const int first = info->ContextHeaderLength();
++  for (auto it : ScopeInfo::IterateLocalNames(info, no_gc)) {
++    Tagged<String> name = it->name();
++    if (ScopeInfo::VariableIsSynthetic(name)) continue;
++    PutVariable(properties.Next(name, StateFile::Key::kName), context,
++                first + it->index());
++  }
++  properties.End();
++}
++
++// The variables a function of the page keeps from where it was made.
++void StateFollower::OpenVariables(Slot* function, Tagged<Context> context) {
++  Holder* holder = function->holder.get();
++  for (size_t level = 0; !IsNativeContext(context);
++       ++level, context = context->previous()) {
++    uint64_t other = 0;
++    if (level == holder->levels.size()) {
++      if (taken_.contains(context.ptr())) return;
++      auto made = std::make_unique<Slot>();
++      made->place =
++          file_->Place(site_, function->place, StateFile::Key::kClosure, level);
++      made->holder = std::make_unique<Holder>();
++      holder->levels.push_back(std::move(made));
++    }
++    Slot* scope = holder->levels[level].get();
++    // Another function, or the dispatcher itself, showed these already.
++    if (!Take(context.ptr(), scope->place, &other)) return;
++    ReadContext(scope->holder.get(), scope->place, context);
++  }
++}
++
++void StateFollower::Open(const Waiting& waiting) {
++  Slot* slot = waiting.slot;
++  if (slot->holder == nullptr) slot->holder = std::make_unique<Holder>();
++  Tagged<JSObject> object = Cast<JSObject>(Tagged<Object>(waiting.object));
++  if (IsJSFunction(object)) {
++    Tagged<JSFunction> function = Cast<JSFunction>(object);
++    FindGlobals(function->shared());
++    OpenVariables(slot, function->context());
++    OpenProperties(slot, object);
++    return;
++  }
++  if (IsJSTypedArray(object)) {
++    Tagged<JSTypedArray> array = Cast<JSTypedArray>(object);
++    if (array->WasDetached() || array->IsOutOfBounds()) {
++      OpenBytes(slot, nullptr, 0, array->type());
++      return;
++    }
++    OpenBytes(slot, array->DataPtr(), array->GetLength(), array->type());
++    return;
++  }
++  if (IsJSArrayBuffer(object)) {
++    Tagged<JSArrayBuffer> buffer = Cast<JSArrayBuffer>(object);
++    const size_t size = buffer->was_detached() ? 0 : buffer->GetByteLength();
++    OpenBytes(slot, buffer->backing_store(), size, kExternalUint8Array);
++    return;
++  }
++  if (IsJSDataView(object)) {
++    Tagged<JSDataView> view = Cast<JSDataView>(object);
++    if (view->WasDetached()) {
++      OpenBytes(slot, nullptr, 0, kExternalUint8Array);
++    } else {
++      OpenBytes(slot, view->data_pointer(), view->byte_length(),
++                kExternalUint8Array);
++    }
++    return;
++  }
++  if (IsJSSet(object)) {
++    OpenSet(slot, Cast<JSSet>(object));
++    return;
++  }
++  if (IsJSMap(object)) {
++    OpenMap(slot, Cast<JSMap>(object));
++    return;
++  }
++  if (IsJSWeakMap(object)) {
++    OpenWeakMap(slot, Cast<JSWeakMap>(object));
++    return;
++  }
++  OpenItems(slot, object);
++  OpenProperties(slot, object);
++  OpenPrototype(slot, object);
++}
++
++// The methods of a machine that is a class stand at its prototype, and what
++// they keep from around them may be part of the machine.
++void StateFollower::OpenPrototype(Slot* slot, Tagged<JSObject> object) {
++  Tagged<Map> map = object->map();
++  Tagged<Object> prototype = map->prototype();
++  if (map->instance_type() != JS_OBJECT_TYPE || !IsJSObject(prototype) ||
++      prototype == isolate_->native_context()->initial_object_prototype()) {
++    return;
++  }
++  Tagged<Object> made_by = map->GetConstructor();
++  if (!IsJSFunction(made_by) ||
++      (!IsOfThePage(Cast<JSFunction>(made_by)) &&
++       made_by != isolate_->native_context()->object_function())) {
++    return;
++  }
++  std::unique_ptr<Slot>& found = slot->holder->prototype;
++  if (found == nullptr) {
++    found = std::make_unique<Slot>();
++    found->place =
++        file_->Place(site_, slot->place, StateFile::Key::kPrototype, 0);
++  }
++  Put(found.get(), prototype);
++}
++
++// A Set is a list in the order its items came.
++void StateFollower::OpenSet(Slot* slot, Tagged<JSSet> set) {
++  Tagged<OrderedHashSet> table = Cast<OrderedHashSet>(set->table());
++  std::map<uint64_t, StateValue> items;
++  uint64_t at = 0;
++  for (InternalIndex entry : table->IterateEntries()) {
++    Tagged<Object> item = table->KeyAt(entry);
++    if (IsAnyHole(item)) continue;
++    items[at] = ItemValue(slot->holder.get(), slot->place, at, item);
++    ++at;
++  }
++  OpenFar(slot, std::move(items), at);
++}
++
++// A Map with whole numbers for keys is a list with holes, and one with texts an
++// object. Entries with other keys are numbered.
++void StateFollower::OpenMap(Slot* slot, Tagged<JSMap> map) {
++  Holder* holder = slot->holder.get();
++  Tagged<OrderedHashMap> table = Cast<OrderedHashMap>(map->table());
++  std::map<uint64_t, StateValue> items;
++  Entries entries(this, holder, slot->place);
++  Properties properties(this, holder, slot->place);
++  uint64_t length = 0;
++  for (InternalIndex entry : table->IterateEntries()) {
++    Tagged<Object> key = table->KeyAt(entry);
++    if (IsAnyHole(key)) continue;
++    Tagged<Object> value = table->ValueAt(entry);
++    if (IsString(key)) {
++      Put(properties.Next(Cast<Name>(key), StateFile::Key::kName), value);
++      continue;
++    }
++    const double number = IsNumber(key) ? Object::NumberValue(key) : -1;
++    if (number < 0 || number > kMaxUInt32 || number != std::floor(number)) {
++      Put(entries.Next(key), value);
++      continue;
++    }
++    const uint64_t at = static_cast<uint64_t>(number);
++    items[at] = ItemValue(holder, slot->place, at, value);
++    length = std::max(length, at + 1);
++  }
++  properties.End();
++  entries.End();
++  OpenFar(slot, std::move(items), length);
++}
++
++// What a compiler makes of a private field in older JavaScript: a WeakMap with
++// the machine as its key.
++void StateFollower::OpenWeakMap(Slot* slot, Tagged<JSWeakMap> map) {
++  Tagged<EphemeronHashTable> table = Cast<EphemeronHashTable>(map->table());
++  const ReadOnlyRoots roots(isolate_);
++  Entries entries(this, slot->holder.get(), slot->place);
++  for (InternalIndex entry : table->IterateEntries()) {
++    Tagged<Object> key;
++    if (!table->ToKey(roots, entry, &key)) continue;
++    Put(entries.Next(key), table->ValueAt(entry));
++  }
++  entries.End();
++}
++
++}  // namespace v8::internal::reb_replay
+diff --git a/src/reb-replay/follower.h b/src/reb-replay/follower.h
+new file mode 100644
+index 0000000..193553f
+--- /dev/null
++++ b/src/reb-replay/follower.h
+@@ -0,0 +1,209 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#ifndef V8_REB_REPLAY_FOLLOWER_H_
++#define V8_REB_REPLAY_FOLLOWER_H_
++
++// Follows everything a dispatcher can reach, from one dispatch to the next.
++//
++// A recipe that names variables needs someone who knows which ones are the
++// guest's registers. In obfuscated code nobody does yet. So the follower reads
++// all of it: the variables of the function and of those around it, `this`, the
++// globals the code uses, the variables kept by the functions it can reach, and
++// what hangs below all these. For WebAssembly: the locals, the globals and the
++// memories. It writes only what changed since the dispatch before.
++//
++// It reads raw fields and allocates nothing in V8's heap while it walks, so it
++// runs no code of the page and moves no object. What it leaves out, because it
++// is too much, stands in the file as left out.
++
++#include <cstdint>
++#include <map>
++#include <memory>
++#include <string>
++#include <unordered_map>
++#include <utility>
++#include <vector>
++
++#include "src/execution/isolate.h"
++#include "src/objects/scope-info.h"
++#include "src/reb-replay/memory-watch.h"
++#include "src/reb-replay/state-file.h"
++
++namespace v8::internal {
++class InterpretedFrame;
++class JSMap;
++class JSSet;
++class JSWeakMap;
++class SharedFunctionInfo;
++class SloppyArgumentsElements;
++class WasmFrame;
++}  // namespace v8::internal
++
++namespace v8::internal::reb_replay {
++
++// The text in UTF-8, with lone surrogates as they are.
++std::string TextOf(Tagged<String> text);
++
++class StateFollower final {
++ public:
++  StateFollower(Isolate* isolate, StateFile* file, uint64_t site);
++  ~StateFollower();
++
++  // One dispatch, while |frame| stands at it.
++  void Read(InterpretedFrame* frame, uint64_t word, uint32_t bits);
++#if V8_ENABLE_WEBASSEMBLY
++  void Read(WasmFrame* frame, uint64_t word, uint32_t bits);
++#endif  // V8_ENABLE_WEBASSEMBLY
++
++  uint64_t left_out() const { return left_out_; }
++
++ private:
++  // Texts from this length on are kept, to see that one grew at its end.
++  static constexpr size_t kGrows = 16;
++
++  struct Holder;
++  // A place: a variable, a property, or an item that holds something itself.
++  struct Slot {
++    uint64_t place = 0;
++    StateValue value;
++    // The text that stood here last, to know the same one without reading it.
++    Address text_at = kNullAddress;
++    uint32_t text_gc = 0;
++    uint64_t text = 0;
++    std::string letters;  // of a text long enough to grow
++    std::unique_ptr<Holder> holder;
++  };
++  struct Property {
++    Address name_at = kNullAddress;
++    uint32_t name_gc = 0;
++    std::string name;
++    StateFile::Key key = StateFile::Key::kName;
++    bool gone = false;
++    std::unique_ptr<Slot> slot;
++  };
++  // What an object held when it was last read.
++  struct Holder {
++    int kind = -1;  // of the items, to know when |raw| can be compared
++    uint32_t raw_gc = 0;
++    std::vector<uint8_t> raw;  // the items as they stood in V8's heap
++    uint64_t length = 0;
++    std::vector<StateValue> items;
++    std::map<uint64_t, StateValue>
++        far;  // of a list with great holes, in place of |items|
++    std::map<uint64_t, std::unique_ptr<Slot>>
++        slots;  // items that hold something
++    std::vector<Property> properties;
++    std::vector<std::unique_ptr<Slot>> levels;  // of a function's variables
++    std::unique_ptr<Slot> prototype;
++    // Of a table, by the hash of the key.
++    std::vector<std::pair<int64_t, std::unique_ptr<Slot>>> entries;
++  };
++  // An object whose content is still to be read at this dispatch.
++  struct Waiting {
++    Slot* slot;
++    Address object;
++  };
++  // Reads the properties of one object in order, against those it had.
++  class Properties;
++  class Entries;
++
++  void Begin(Address frame, uint64_t word, uint32_t bits, const int64_t* pick);
++  void FindRegisters(InterpretedFrame* frame);
++  void FindGlobals(Tagged<SharedFunctionInfo> function);
++  void PrepareGlobals();
++  uint32_t Collections() const;
++
++  void Put(Slot* slot, Tagged<Object> value);
++  void Put(Slot* slot, StateValue value);
++  StateValue ValueOf(Slot* slot, Tagged<Object> value);
++  StateValue TextValue(Slot* slot, Tagged<String> text);
++  // The same for one of many items, which keep no copy.
++  StateValue ItemValue(Holder* holder, uint64_t place, uint64_t at,
++                       Tagged<Object> value);
++
++  void Open(const Waiting& waiting);
++  void OpenItems(Slot* slot, Tagged<JSObject> object);
++  void OpenBytes(Slot* slot, const void* data, size_t length, int kind);
++  void OpenFar(Slot* slot, std::map<uint64_t, StateValue> now, uint64_t length);
++  void OpenArguments(Slot* slot, Tagged<SloppyArgumentsElements> elements);
++  void OpenSet(Slot* slot, Tagged<JSSet> set);
++  void OpenMap(Slot* slot, Tagged<JSMap> map);
++  void OpenWeakMap(Slot* slot, Tagged<JSWeakMap> map);
++  void OpenProperties(Slot* slot, Tagged<JSObject> object);
++  void OpenPrototype(Slot* slot, Tagged<JSObject> object);
++  void OpenVariables(Slot* function, Tagged<Context> context);
++  void ReadContext(Holder* holder, uint64_t parent, Tagged<Context> context);
++  // What stands in a scope's place: the value, or the cell that holds it.
++  static Tagged<Object> InScope(Tagged<Context> context, int index);
++  // A variable whose value the compilers watch stands in a cell of its own.
++  // True when the cell holds a bare number, else |value| is what it holds.
++  static bool NumberInCell(Tagged<Object>* value, StateValue* number);
++  void PutVariable(Slot* slot, Tagged<Context> context, int index);
++  void WriteItems(Slot* slot, std::vector<StateValue> now, uint64_t length);
++  // True, and the object is taken for |place|, when no other place has it at
++  // this dispatch.
++  bool Take(Address object, uint64_t place, uint64_t* other);
++  // The same for the bytes that a large typed array or buffer shows.
++  bool TakeBytes(Tagged<JSReceiver> object, uint64_t place, uint64_t* other);
++
++  Isolate* const isolate_;
++  StateFile* const file_;
++  const uint64_t site_;
++  uint32_t gc_ = 0;
++  uint64_t left_out_ = 0;
++  size_t opened_ = 0;
++
++  // The frames of the dispatcher that are on the stack, the outermost first. A
++  // machine whose handler runs the machine again has more than one.
++  std::vector<Address> frames_;
++
++  struct Register {
++    std::string name;
++    VariableLocation location = VariableLocation::LOCAL;
++    int index = 0;
++    Slot slot;
++  };
++  bool registers_found_ = false;
++  std::vector<std::unique_ptr<Register>> registers_;
++  std::unique_ptr<Slot> receiver_;
++  std::vector<std::unique_ptr<Holder>> scopes_;
++
++  struct Global {
++    Slot slot;
++    bool placed = false;
++    // Where it stands: a slot of a script's variables, or a property's cell.
++    Address holder = kNullAddress;
++    int index = -1;
++  };
++  std::map<std::string, std::unique_ptr<Global>> globals_;
++  Slot* PlaceOf(Global* global, const std::string& name);
++  std::unordered_map<Address, bool> scanned_;  // functions, until the next GC
++  uint32_t scanned_gc_ = 0;
++  std::vector<std::string> found_globals_;
++  uint32_t globals_gc_ = ~uint32_t{0};
++  Address globals_of_ = kNullAddress;
++  bool globals_new_ = false;
++
++  std::unordered_map<Address, uint64_t> taken_;
++  // By where the bytes start: the place that shows them, and how many.
++  std::unordered_map<Address, std::pair<uint64_t, size_t>> taken_bytes_;
++  std::vector<Waiting> waiting_;
++  std::vector<StateFile::Run> runs_;
++  std::vector<std::pair<int, int>> order_;  // of the properties of a dictionary
++
++  std::vector<std::unique_ptr<Slot>> locals_;
++  std::vector<std::unique_ptr<Slot>> wasm_globals_;
++  struct Memory {
++    uint64_t place = 0;
++    uint64_t size = 0;
++    MemoryWatch watch;
++  };
++  std::vector<std::unique_ptr<Memory>> memories_;
++};
++
++}  // namespace v8::internal::reb_replay
++
++#endif  // V8_REB_REPLAY_FOLLOWER_H_
+diff --git a/src/reb-replay/main.cc b/src/reb-replay/main.cc
+index 3c5bd98..d22f6f5 100644
+--- a/src/reb-replay/main.cc
++++ b/src/reb-replay/main.cc
+@@ -18,6 +18,7 @@
+ 
+ #include <unistd.h>
+ 
++#include <algorithm>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+@@ -215,7 +216,14 @@ class Program final {
+       }
+     }
+     if (!MakeFolder(arguments.out, &error)) Broken(error);
+-    if (!sites_.empty()) {
++    const auto follows = [](const Site& site) { return site.follow; };
++    if (std::any_of(sites_.begin(), sites_.end(), follows)) {
++      follows_ = true;
++      if (!followed_.Open(arguments.out + "/states.bin", &error)) {
++        Broken(error);
++      }
++    }
++    if (!std::all_of(sites_.begin(), sites_.end(), follows)) {
+       const std::string path = arguments.out + "/values.jsonl";
+       if (!WriteNewFile(path, "", &error)) Broken(error);
+       values_ = std::fopen(path.c_str(), "ab");
+@@ -231,6 +239,7 @@ class Program final {
+     session_->set_run_task([](v8::Isolate* isolate) {
+       return v8::platform::PumpMessageLoop(g_platform, isolate);
+     });
++    if (follows_) session_->set_states(&followed_);
+     if (!sites_.empty()) {
+       session_->set_values(
+           sites_, [this](const State& state, v8::NativeRecordingPosition at) {
+@@ -276,6 +285,12 @@ class Program final {
+       std::fprintf(stderr, "reb-replay: values.jsonl could not be written\n");
+       _exit(kExitUsage);
+     }
++    uint64_t left_out = 0;
++    for (const auto& site : session_->armed()) left_out += site.left_out;
++    if (follows_ && !followed_.End(left_out)) {
++      std::fprintf(stderr, "reb-replay: states.bin could not be written\n");
++      _exit(kExitUsage);
++    }
+     // Every word up to the first that differs, then the end every whole stream
+     // has. The recording's words after that are not made up.
+     std::vector<uint64_t> words = session_->Words();
+@@ -399,10 +414,15 @@ class Program final {
+       const auto& armed = session_->armed();
+       for (size_t i = 0; i < armed.size(); ++i) {
+         if (i != 0) text += ", ";
+-        text += "{\"found\": " + std::string(armed[i].armed ? "true" : "false") +
+-                ", \"offset\": " + std::to_string(armed[i].offset) +
+-                ", \"states\": " + std::to_string(armed[i].pauses) +
+-                ", \"problem\": " + JsonText(armed[i].problem) + "}";
++        text +=
++            "{\"found\": " + std::string(armed[i].armed ? "true" : "false") +
++            ", \"offset\": " + std::to_string(armed[i].offset) +
++            ", \"states\": " + std::to_string(armed[i].pauses) +
++            (sites_[i].follow
++                 ? ", \"followed\": " + std::to_string(armed[i].followed) +
++                       ", \"left_out\": " + std::to_string(armed[i].left_out)
++                 : "") +
++            ", \"problem\": " + JsonText(armed[i].problem) + "}";
+       }
+       text += "]},\n";
+     }
+@@ -478,6 +498,8 @@ class Program final {
+   std::string shape_digest_;
+   std::string recipe_digest_;
+   std::vector<Site> sites_;
++  bool follows_ = false;
++  StateFile followed_;
+   std::unique_ptr<Session> session_;
+   static constexpr size_t kMostValuesBytes = size_t{1} << 30;
+   size_t values_bytes_ = 0;
+diff --git a/src/reb-replay/memory-watch.cc b/src/reb-replay/memory-watch.cc
+new file mode 100644
+index 0000000..57d9c0c
+--- /dev/null
++++ b/src/reb-replay/memory-watch.cc
+@@ -0,0 +1,206 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#include "src/reb-replay/memory-watch.h"
++
++#include <signal.h>
++#include <sys/mman.h>
++#include <unistd.h>
++
++#include <algorithm>
++#include <cstring>
++#include <utility>
++
++#include "src/base/logging.h"
++#include "src/objects/backing-store.h"
++
++namespace v8::internal::reb_replay {
++
++namespace {
++
++// A machine has one memory, or a few.
++constexpr size_t kMostWatches = 16;
++MemoryWatch* g_watches[kMostWatches] = {};
++struct sigaction g_before_bus, g_before_segv;
++bool g_handling = false;
++
++// How often a page must change in a row to stay writable, and how often in a
++// row it must not to be watched again.
++constexpr uint8_t kBusy = 3;
++constexpr uint8_t kQuiet = 64;
++
++// Differing bytes with fewer equal ones than this between them are one run: a
++// run costs about as much to write.
++constexpr size_t kNear = 4;
++
++// Runs in the page's code, on the thread that wrote: it touches what is already
++// there and allocates nothing.
++void OnFault(int signal, siginfo_t* info, void* context) {
++  const uintptr_t address = reinterpret_cast<uintptr_t>(info->si_addr);
++  for (MemoryWatch* watch : g_watches) {
++    if (watch != nullptr && watch->TakeFault(address)) return;
++  }
++  const struct sigaction& before =
++      signal == SIGBUS ? g_before_bus : g_before_segv;
++  if ((before.sa_flags & SA_SIGINFO) != 0 && before.sa_sigaction != nullptr) {
++    before.sa_sigaction(signal, info, context);
++    return;
++  }
++  // Nobody's fault but the program's: let it end the way it would have.
++  sigaction(signal, &before, nullptr);
++}
++
++void Handle() {
++  if (g_handling) return;
++  g_handling = true;
++  struct sigaction action = {};
++  action.sa_sigaction = OnFault;
++  action.sa_flags = SA_SIGINFO | SA_ONSTACK;
++  sigemptyset(&action.sa_mask);
++  CHECK_EQ(0, sigaction(SIGBUS, &action, &g_before_bus));
++  CHECK_EQ(0, sigaction(SIGSEGV, &action, &g_before_segv));
++}
++
++}  // namespace
++
++MemoryWatch::MemoryWatch()
++    : page_bytes_(static_cast<size_t>(sysconf(_SC_PAGESIZE))) {
++  for (MemoryWatch*& watch : g_watches) {
++    if (watch != nullptr) continue;
++    watch = this;
++    guarded_ = true;
++    break;
++  }
++  if (guarded_) Handle();
++}
++
++MemoryWatch::~MemoryWatch() {
++  Release();
++  for (MemoryWatch*& watch : g_watches) {
++    if (watch == this) watch = nullptr;
++  }
++}
++
++bool MemoryWatch::TakeFault(uintptr_t address) {
++  const uintptr_t base = reinterpret_cast<uintptr_t>(base_);
++  if (base_ == nullptr || address < base || address >= base + size_) {
++    return false;
++  }
++  const size_t page = (address - base) / page_bytes_;
++  // A page that is writable did not fault because of the watch.
++  if (pages_[page].open) return false;
++  if (!Protect(page, true)) return false;
++  pages_[page].open = true;
++  open_.push_back(static_cast<uint32_t>(page));  // there is room
++  return true;
++}
++
++bool MemoryWatch::Protect(size_t page, bool writable) {
++  return mprotect(base_ + page * page_bytes_, page_bytes_,
++                  writable ? PROT_READ | PROT_WRITE : PROT_READ) == 0;
++}
++
++void MemoryWatch::Release() {
++  // The pages of a memory that is gone may belong to somebody else by now.
++  if (base_ != nullptr && size_ != 0 && !store_.expired()) {
++    mprotect(base_, size_, PROT_READ | PROT_WRITE);
++  }
++  base_ = nullptr;
++  size_ = 0;
++  store_.reset();
++}
++
++void MemoryWatch::Watch(uint8_t* base, size_t size) {
++  base_ = base;
++  size_ = size;
++  pages_.assign((size + page_bytes_ - 1) / page_bytes_, Page());
++  open_.clear();
++  open_.reserve(pages_.size());
++  const bool whole_pages =
++      reinterpret_cast<uintptr_t>(base) % page_bytes_ == 0 &&
++      size % page_bytes_ == 0;
++  if (!guarded_ || !whole_pages || size == 0 ||
++      mprotect(base, size, PROT_READ) != 0) {
++    // Every page is compared each time then: slower, and the same answer.
++    guarded_ = false;
++    for (size_t page = 0; page < pages_.size(); ++page) {
++      pages_[page].open = true;
++      open_.push_back(static_cast<uint32_t>(page));
++    }
++  }
++}
++
++bool MemoryWatch::ComparePage(size_t page) {
++  const size_t from = page * page_bytes_;
++  const size_t end = std::min(from + page_bytes_, size_);
++  if (std::memcmp(base_ + from, copy_.data() + from, end - from) == 0) {
++    return false;
++  }
++  size_t at = from;
++  while (at < end) {
++    // Eight bytes at a time over what is equal.
++    while (at + 8 <= end) {
++      uint64_t left, right;
++      std::memcpy(&left, base_ + at, 8);
++      std::memcpy(&right, copy_.data() + at, 8);
++      if (left != right) break;
++      at += 8;
++    }
++    while (at < end && base_[at] == copy_[at]) ++at;
++    if (at == end) break;
++    size_t last = at;
++    for (size_t next = at + 1; next < end && next - last <= kNear; ++next) {
++      if (base_[next] != copy_[next]) last = next;
++    }
++    if (!runs_.empty() &&
++        runs_.back().from + runs_.back().length + kNear > at) {
++      runs_.back().length = last + 1 - runs_.back().from;
++    } else {
++      runs_.push_back({at, last + 1 - at});
++    }
++    at = last + 1;
++  }
++  std::memcpy(copy_.data() + from, base_ + from, end - from);
++  return true;
++}
++
++const std::vector<StateFile::ByteRun>& MemoryWatch::Changes(
++    const std::function<std::shared_ptr<BackingStore>()>& store, uint8_t* base,
++    size_t size) {
++  runs_.clear();
++  if (base != base_ || size != size_ || store_.expired()) {
++    // The first time, or the memory grew. A memory that shrinks does not exist.
++    Release();
++    store_ = store();
++    copy_.resize(size, 0);
++    Watch(base, size);
++    for (size_t page = 0; page < pages_.size(); ++page) ComparePage(page);
++    return runs_;
++  }
++  std::sort(open_.begin(), open_.end());
++  size_t kept = 0;
++  for (uint32_t number : open_) {
++    Page& page = pages_[number];
++    if (ComparePage(number)) {
++      page.same = 0;
++      if (page.changed < kBusy) ++page.changed;
++      page.busy = page.busy || page.changed == kBusy;
++    } else {
++      page.changed = 0;
++      if (page.same < kQuiet) ++page.same;
++      if (page.same == kQuiet) page.busy = false;
++    }
++    if (guarded_ && !page.busy && Protect(number, false)) {
++      page.open = false;
++      page.same = 0;
++      continue;
++    }
++    open_[kept++] = number;
++  }
++  open_.resize(kept);
++  return runs_;
++}
++
++}  // namespace v8::internal::reb_replay
+diff --git a/src/reb-replay/memory-watch.h b/src/reb-replay/memory-watch.h
+new file mode 100644
+index 0000000..e07f104
+--- /dev/null
++++ b/src/reb-replay/memory-watch.h
+@@ -0,0 +1,77 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#ifndef V8_REB_REPLAY_MEMORY_WATCH_H_
++#define V8_REB_REPLAY_MEMORY_WATCH_H_
++
++// Finds what was written to a WebAssembly memory since it was last asked.
++//
++// Comparing 16 MiB at every dispatch costs a millisecond each. So the memory is
++// made read-only between two dispatches: the first write to a page faults, the
++// handler notes the page and lets the write through, and only noted pages are
++// compared. This sees every writer: the machine's own stores, `memory.fill`,
++// and the page's JavaScript through a typed array. A page that is written at
++// most dispatches stays writable and is always compared, which is cheaper than
++// its faults.
++
++#include <cstdint>
++#include <functional>
++#include <memory>
++#include <vector>
++
++#include "src/reb-replay/state-file.h"
++
++namespace v8::internal {
++class BackingStore;
++}
++
++namespace v8::internal::reb_replay {
++
++class MemoryWatch final {
++ public:
++  MemoryWatch();
++  ~MemoryWatch();
++  MemoryWatch(const MemoryWatch&) = delete;
++  MemoryWatch& operator=(const MemoryWatch&) = delete;
++
++  // The ranges that hold something else than at the last call, in order; at the
++  // first call, those that are not zero. |store| is asked for when the memory
++  // is another one than before. It is not kept alive: V8 counts who holds a
++  // memory, and one more holder would change what the replay's stream says of
++  // it.
++  const std::vector<StateFile::ByteRun>& Changes(
++      const std::function<std::shared_ptr<BackingStore>()>& store,
++      uint8_t* base, size_t size);
++
++  // Public for the signal handler alone. True when the address was watched.
++  bool TakeFault(uintptr_t address);
++
++ private:
++  struct Page {
++    bool open = false;    // writable, so it is compared at the next call
++    bool busy = false;    // it stays open: it changes at most calls
++    uint8_t changed = 0;  // calls in a row that found a change
++    uint8_t same = 0;     // calls in a row that found none, while busy
++  };
++  void Watch(uint8_t* base, size_t size);
++  void Release();
++  bool Protect(size_t page, bool writable);
++  // Adds what differs to |runs_|. True when anything did.
++  bool ComparePage(size_t page);
++
++  std::weak_ptr<BackingStore> store_;
++  uint8_t* base_ = nullptr;
++  size_t size_ = 0;
++  const size_t page_bytes_;
++  bool guarded_ = false;  // the pages could be made read-only
++  std::vector<uint8_t> copy_;
++  std::vector<Page> pages_;
++  std::vector<uint32_t> open_;  // the open pages; room for all from the start
++  std::vector<StateFile::ByteRun> runs_;
++};
++
++}  // namespace v8::internal::reb_replay
++
++#endif  // V8_REB_REPLAY_MEMORY_WATCH_H_
+diff --git a/src/reb-replay/session.cc b/src/reb-replay/session.cc
+index 5e79d55..5de163e 100644
+--- a/src/reb-replay/session.cc
++++ b/src/reb-replay/session.cc
+@@ -1120,6 +1120,12 @@ Outcome Session::Run(v8::ArrayBuffer::Allocator* allocator) {
+         CheckFollows();
+         return true;
+       });
++      reader_->set_file(states_, [this] {
++        const v8::NativeRecordingPosition at =
++            v8::GetNativeRecordingPosition(isolate_);
++        return std::make_pair(static_cast<uint64_t>(at.word),
++                              static_cast<uint32_t>(at.bits));
++      });
+       reader_->set_sink([this](const State& state) {
+         state_sink_(state, v8::GetNativeRecordingPosition(isolate_));
+       });
+diff --git a/src/reb-replay/session.h b/src/reb-replay/session.h
+index f86a32c..b48481b 100644
+--- a/src/reb-replay/session.h
++++ b/src/reb-replay/session.h
+@@ -69,6 +69,8 @@ class Session final : public ReplayHost, public v8::NativeRecordingSink {
+       std::function<void(v8::Isolate*, v8::Local<v8::ObjectTemplate>)> setup) {
+     setup_ = std::move(setup);
+   }
++  // The file of the sites that are followed.
++  void set_states(StateFile* file) { states_ = file; }
+   // Reads the state of these places at every pass, and gives each with the
+   // position of the replay's own stream it was read at.
+   void set_values(std::vector<Site> sites,
+@@ -226,6 +228,7 @@ class Session final : public ReplayHost, public v8::NativeRecordingSink {
+   // The name the stream gives the window of each global object that ran code.
+   std::map<uint64_t, uint64_t> realm_of_global_;
+   std::unique_ptr<Replayer> replayer_;
++  StateFile* states_ = nullptr;
+   std::unique_ptr<StateReader> reader_;
+   std::vector<StateReader::Armed> armed_;  // once the reader is gone
+   size_t pauses_ = 0;
+diff --git a/src/reb-replay/state-file.cc b/src/reb-replay/state-file.cc
+new file mode 100644
+index 0000000..38c507a
+--- /dev/null
++++ b/src/reb-replay/state-file.cc
+@@ -0,0 +1,265 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#include "src/reb-replay/state-file.h"
++
++#include <algorithm>
++#include <cmath>
++#include <cstring>
++
++#include "src/base/logging.h"
++#include "src/reb-replay/recording.h"
++
++namespace v8::internal::reb_replay {
++
++namespace {
++
++constexpr char kMagic[] = "REBSTAT1";
++constexpr size_t kBufferBytes = 1 << 20;
++
++enum Record : uint8_t {
++  kSite = 1,
++  kText = 2,
++  kTextAfter = 3,
++  kPlace = 4,
++  kStep = 5,
++  kSet = 6,
++  kItems = 7,
++  kMemory = 8,
++  kEnd = 9,
++};
++
++// How the items of a run are written.
++enum RunForm : uint8_t { kTagged = 0, kWholeNumbers = 1, kRepeated = 2 };
++
++// From so many equal items on, a run says the item once. A fresh block of
++// memory is mostly zeros.
++constexpr size_t kRepeats = 8;
++
++}  // namespace
++
++StateValue StateValue::Number(double number) {
++  constexpr double kMost = 9007199254740992.0;  // 2^53
++  if (number >= -kMost && number <= kMost && std::trunc(number) == number &&
++      !(number == 0 && std::signbit(number))) {
++    return Whole(static_cast<int64_t>(number));
++  }
++  StateValue value{kNumber, 0};
++  std::memcpy(&value.bits, &number, sizeof(number));
++  return value;
++}
++
++StateFile::~StateFile() {
++  if (file_ != nullptr) std::fclose(file_);
++}
++
++bool StateFile::Open(const std::string& path, std::string* error) {
++  file_ = std::fopen(path.c_str(), "wbx");
++  if (file_ == nullptr) {
++    *error = path + ": could not be made";
++    return false;
++  }
++  std::setvbuf(file_, nullptr, _IONBF, 0);
++  buffer_.reserve(kBufferBytes + 4096);
++  Bytes(kMagic, sizeof(kMagic) - 1);
++  return true;
++}
++
++void StateFile::Unsigned(uint64_t value) {
++  while (value >= 0x80) {
++    Byte(static_cast<uint8_t>(value) | 0x80);
++    value >>= 7;
++  }
++  Byte(static_cast<uint8_t>(value));
++}
++
++void StateFile::Bytes(const void* data, size_t size) {
++  const uint8_t* bytes = static_cast<const uint8_t*>(data);
++  buffer_.insert(buffer_.end(), bytes, bytes + size);
++}
++
++void StateFile::Flush() {
++  if (!buffer_.empty() && !failed_ &&
++      std::fwrite(buffer_.data(), 1, buffer_.size(), file_) != buffer_.size()) {
++    failed_ = true;
++  }
++  buffer_.clear();
++}
++
++uint64_t StateFile::Text(const std::string& text) {
++  constexpr size_t kShort = 64;
++  const auto [found, made] = numbers_.try_emplace(
++      text.size() <= kShort ? text
++                            : std::to_string(text.size()) + ":" +
++                                  Sha256(text.data(), text.size()),
++      texts_);
++  if (made) {
++    ++texts_;
++    Byte(kText);
++    Unsigned(text.size());
++    Bytes(text.data(), text.size());
++  }
++  return found->second;
++}
++
++uint64_t StateFile::TextAfter(uint64_t before, const char* more,
++                              size_t length) {
++  Byte(kTextAfter);
++  Unsigned(before);
++  Unsigned(length);
++  Bytes(more, length);
++  return texts_++;
++}
++
++uint64_t StateFile::Place(uint64_t site, uint64_t parent, Key kind,
++                          uint64_t key) {
++  Byte(kPlace);
++  if (parent == kNoPlace) {
++    Unsigned(0);
++    Unsigned(site);
++  } else {
++    Unsigned(parent + 1);
++  }
++  Byte(static_cast<uint8_t>(kind));
++  Unsigned(key);
++  return places_++;
++}
++
++void StateFile::Site(uint64_t site, bool wasm, const std::string& sha256,
++                     int64_t asked, int64_t paused) {
++  Byte(kSite);
++  Unsigned(site);
++  Byte(wasm ? 1 : 0);
++  Unsigned(sha256.size());
++  Bytes(sha256.data(), sha256.size());
++  Unsigned(asked);
++  Unsigned(paused);
++}
++
++void StateFile::Step(uint64_t site, uint64_t word, uint32_t bits,
++                     uint64_t depth, const int64_t* pick) {
++  if (buffer_.size() >= kBufferBytes) Flush();
++  Byte(kStep);
++  Unsigned(site);
++  DCHECK_GE(word, word_);
++  Unsigned(word - word_);
++  word_ = word;
++  Unsigned(bits);
++  Unsigned(depth);
++  Byte(pick != nullptr ? 1 : 0);
++  if (pick != nullptr) Signed(*pick);
++  ++steps_;
++}
++
++void StateFile::Value(StateValue value) {
++  Byte(value.tag);
++  switch (value.tag) {
++    case StateValue::kWhole:
++    case StateValue::kInt64:
++      Signed(static_cast<int64_t>(value.bits));
++      break;
++    case StateValue::kNumber:
++      Bytes(&value.bits, sizeof(value.bits));
++      break;
++    case StateValue::kBigInt:
++    case StateValue::kText:
++    case StateValue::kSymbol:
++    case StateValue::kFunction:
++    case StateValue::kSame:
++      Unsigned(value.bits);
++      break;
++    default:
++      break;
++  }
++}
++
++void StateFile::Set(uint64_t place, StateValue value) {
++  Byte(kSet);
++  Unsigned(place);
++  Value(value);
++}
++
++void StateFile::Items(uint64_t place, uint64_t length,
++                      const std::vector<Run>& runs) {
++  parts_.clear();
++  for (const Run& run : runs) {
++    const std::vector<StateValue>& values = run.values;
++    size_t start = 0;
++    const auto plain = [&](size_t end) {
++      if (start == end) return;
++      const bool whole =
++          std::all_of(values.begin() + start, values.begin() + end,
++                      [](const StateValue& value) {
++                        return value.tag == StateValue::kWhole;
++                      });
++      parts_.push_back(
++          {&run, start, end - start, whole ? kWholeNumbers : kTagged});
++    };
++    for (size_t at = 0; at < values.size();) {
++      size_t end = at + 1;
++      while (end < values.size() && values[end] == values[at]) ++end;
++      if (end - at >= kRepeats) {
++        plain(at);
++        parts_.push_back({&run, at, end - at, kRepeated});
++        start = end;
++      }
++      at = end;
++    }
++    plain(values.size());
++  }
++  Byte(kItems);
++  Unsigned(place);
++  Unsigned(length);
++  Unsigned(parts_.size());
++  uint64_t before = 0;
++  for (const Part& part : parts_) {
++    const uint64_t from = part.run->from + part.at;
++    Unsigned(from - before);
++    Unsigned(part.count);
++    Byte(part.form);
++    const StateValue* values = part.run->values.data() + part.at;
++    if (part.form == kRepeated) {
++      Value(values[0]);
++    } else {
++      for (size_t at = 0; at < part.count; ++at) {
++        if (part.form == kWholeNumbers) {
++          Signed(static_cast<int64_t>(values[at].bits));
++        } else {
++          Value(values[at]);
++        }
++      }
++    }
++    before = from + part.count;
++    if (buffer_.size() >= kBufferBytes) Flush();
++  }
++}
++
++void StateFile::Memory(uint64_t place, const uint8_t* base, uint64_t size,
++                       const std::vector<ByteRun>& runs) {
++  Byte(kMemory);
++  Unsigned(place);
++  Unsigned(size);
++  Unsigned(runs.size());
++  uint64_t at = 0;
++  for (const ByteRun& run : runs) {
++    Unsigned(run.from - at);
++    Unsigned(run.length);
++    Bytes(base + run.from, run.length);
++    at = run.from + run.length;
++    if (buffer_.size() >= kBufferBytes) Flush();
++  }
++}
++
++bool StateFile::End(uint64_t left_out) {
++  Byte(kEnd);
++  Unsigned(steps_);
++  Unsigned(left_out);
++  Flush();
++  if (std::fclose(file_) != 0) failed_ = true;
++  file_ = nullptr;
++  return !failed_;
++}
++
++}  // namespace v8::internal::reb_replay
+diff --git a/src/reb-replay/state-file.h b/src/reb-replay/state-file.h
+new file mode 100644
+index 0000000..80a668f
+--- /dev/null
++++ b/src/reb-replay/state-file.h
+@@ -0,0 +1,145 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#ifndef V8_REB_REPLAY_STATE_FILE_H_
++#define V8_REB_REPLAY_STATE_FILE_H_
++
++// Writes `states.bin`: what a guest VM held at every dispatch, as the changes
++// from one dispatch to the next. protocol/vm-states-v1.md is its contract.
++//
++// A step of an interpreter changes a few cells of what may be megabytes, so a
++// step costs the bytes of its changes and not of the state.
++
++#include <cstdint>
++#include <cstdio>
++#include <string>
++#include <unordered_map>
++#include <vector>
++
++namespace v8::internal::reb_replay {
++
++// What one place holds, small enough to compare: a number, the number of a
++// text, or what kind of thing stands there.
++struct StateValue {
++  enum Tag : uint8_t {
++    kAbsent = 0,  // no such property, variable or item
++    kUndefined = 1,
++    kNull = 2,
++    kTrue = 3,
++    kFalse = 4,
++    kNotSet = 5,     // a `let` before its line ran
++    kWhole = 6,      // a whole number of at most 53 bits, |bits| signed
++    kNumber = 7,     // any other number, |bits| of the double
++    kBigInt = 8,     // |bits|: its digits as a text
++    kInt64 = 9,      // a 64-bit integer of WebAssembly, |bits| signed
++    kText = 10,      // |bits|: the text
++    kSymbol = 11,    // |bits|: its description
++    kFunction = 12,  // |bits|: its name
++    kObject = 13,    // what it holds stands at the places below this one
++    kList = 14,      // the same, and its items are the point
++    kSame = 15,      // |bits|: the place where the same object already stands
++    kAccessor = 16,  // reading it would run code of the page
++    kOutside = 17,   // an object of the browser
++    kLeftOut = 18,   // deeper or more than the reader follows
++    kOther = 19,
++  };
++  Tag tag = kAbsent;
++  uint64_t bits = 0;
++
++  bool operator==(const StateValue&) const = default;
++  static StateValue Number(double number);
++  static StateValue Whole(int64_t number) {
++    return {kWhole, static_cast<uint64_t>(number)};
++  }
++  bool Holds() const { return tag == kObject || tag == kList; }
++};
++
++class StateFile final {
++ public:
++  // What the key of a place is.
++  enum class Key : uint8_t {
++    kName = 0,       // a variable or a property, by its text
++    kItem = 1,       // an item of a list, by its number
++    kThis = 2,       // what `this` is in the function that dispatches
++    kClosure = 3,    // the variables a function keeps, below the function
++    kLocal = 4,      // a local of a WebAssembly function, by its number
++    kGlobal = 5,     // a global of a WebAssembly instance
++    kMemory = 6,     // a memory of a WebAssembly instance
++    kPrivate = 7,    // a private field, by its text
++    kPrototype = 8,  // where an object of the page's classes has its methods
++    kEntry = 9,      // of a Map or WeakMap whose key is no text and no index
++  };
++  static constexpr uint64_t kNoPlace = ~uint64_t{0};
++
++  // A run of items next to each other.
++  struct Run {
++    uint64_t from = 0;
++    std::vector<StateValue> values;
++  };
++  struct ByteRun {
++    uint64_t from = 0;
++    uint64_t length = 0;
++  };
++
++  ~StateFile();
++  bool Open(const std::string& path, std::string* error);
++
++  // The number of a text, in UTF-8 with lone surrogates as they are. The same
++  // text has the same number.
++  uint64_t Text(const std::string& text);
++  // The number of a text that is text |before| and then |more|. A machine that
++  // builds its output one letter at a time would otherwise cost the square of
++  // the output's length.
++  uint64_t TextAfter(uint64_t before, const char* more, size_t length);
++
++  uint64_t Place(uint64_t site, uint64_t parent, Key kind, uint64_t key);
++
++  void Site(uint64_t site, bool wasm, const std::string& sha256, int64_t asked,
++            int64_t paused);
++  void Step(uint64_t site, uint64_t word, uint32_t bits, uint64_t depth,
++            const int64_t* pick);
++  void Set(uint64_t place, StateValue value);
++  void Items(uint64_t place, uint64_t length, const std::vector<Run>& runs);
++  void Memory(uint64_t place, const uint8_t* base, uint64_t size,
++              const std::vector<ByteRun>& runs);
++  // Ends the file. False when anything could not be written.
++  bool End(uint64_t left_out);
++
++  uint64_t steps() const { return steps_; }
++
++ private:
++  void Byte(uint8_t byte) { buffer_.push_back(byte); }
++  void Unsigned(uint64_t value);
++  void Signed(int64_t value) {
++    Unsigned((static_cast<uint64_t>(value) << 1) ^
++             static_cast<uint64_t>(value >> 63));
++  }
++  void Bytes(const void* data, size_t size);
++  void Value(StateValue value);
++  void Flush();
++
++  // A stretch of a run that is written in one form.
++  struct Part {
++    const Run* run;
++    size_t at;
++    size_t count;
++    uint8_t form;
++  };
++
++  FILE* file_ = nullptr;
++  std::vector<Part> parts_;
++  bool failed_ = false;
++  std::vector<uint8_t> buffer_;
++  // By the text itself when it is short, else by its length and SHA-256.
++  std::unordered_map<std::string, uint64_t> numbers_;
++  uint64_t texts_ = 0;
++  uint64_t places_ = 0;
++  uint64_t steps_ = 0;
++  uint64_t word_ = 0;
++};
++
++}  // namespace v8::internal::reb_replay
++
++#endif  // V8_REB_REPLAY_STATE_FILE_H_
+diff --git a/src/reb-replay/state-reader.cc b/src/reb-replay/state-reader.cc
+index 6785f1d..b9aaa88 100644
+--- a/src/reb-replay/state-reader.cc
++++ b/src/reb-replay/state-reader.cc
+@@ -261,14 +261,32 @@ bool ReadSource(const Json* json, Site::Source* source) {
+   return source->value >= 0 && source->memory >= 0;
+ }
+ 
++// `"follow": true`, or an object that says how far.
++bool ReadFollow(const Json& item, Site* site) {
++  const Json* follow = item.Find("follow");
++  if (follow == nullptr) return true;
++  site->follow = follow->boolean || follow->IsObject();
++  if (const Json* steps = follow->Find("most_steps")) {
++    const int64_t most = steps->Integer(-1);
++    if (most < 1) return false;
++    site->most_steps = static_cast<uint64_t>(most);
++  }
++  return site->follow;
++}
++
+ bool ReadJavaScriptSite(const Json& item, Site* site) {
+   const Json* place = item.Find("site");
+-  const Json* names = item.Find("names");
+-  if (place == nullptr || names == nullptr || names->items.empty()) return false;
++  if (place == nullptr || !ReadFollow(item, site)) return false;
+   const Json* digest = place->Find("source_sha256");
+   if (digest == nullptr || !IsDigest(digest->text)) return false;
+   site->source_sha256 = digest->text;
+   site->offset = IntegerOf(place->Find("anchor_offset"), -1);
++  if (site->follow) {
++    site->function_offset = IntegerOf(place->Find("function_offset"), -1);
++    return site->function_offset >= 0 && site->offset >= site->function_offset;
++  }
++  const Json* names = item.Find("names");
++  if (names == nullptr || names->items.empty()) return false;
+   for (const Json& name : names->items) {
+     if (!name.IsString()) return false;
+     site->names.push_back(name.text);
+@@ -285,6 +303,8 @@ bool ReadWasmSite(const Json& item, Site* site) {
+   site->wasm = true;
+   site->module_sha256 = digest->text;
+   site->offset = IntegerOf(place->Find("dispatch_module_offset"), -1);
++  if (!ReadFollow(item, site)) return false;
++  if (site->follow) return site->offset >= 8;
+   const Json* pc = place->Find("pc");
+   const Json* program = place->Find("bytecode");
+   const Json* opcode = place->Find("opcode");
+@@ -406,7 +426,9 @@ void StateReader::ScriptCompiled(v8::Local<v8::debug::Script> script,
+   std::string digest, text;
+   for (size_t at = 0; at < sites_.size(); ++at) {
+     const Site& site = sites_[at];
+-    if (armed_[at].armed || site.wasm != wasm) continue;
++    // A page can compile its interpreter again and again, so a site that is
++    // followed is armed in each copy.
++    if ((armed_[at].armed && !site.follow) || site.wasm != wasm) continue;
+     int offset = static_cast<int>(site.offset);
+     if (wasm) {
+ #if V8_ENABLE_WEBASSEMBLY
+@@ -437,6 +459,10 @@ void StateReader::ScriptCompiled(v8::Local<v8::debug::Script> script,
+       }
+     }
+     v8::debug::Location location = script->GetSourceLocation(offset);
++    if (site.follow && !wasm && !PlaceToFollow(script, site, &location)) {
++      armed_[at].problem = "V8 cannot pause in this function before the choice";
++      continue;
++    }
+     v8::debug::BreakpointId id = 0;
+     if (!script->SetBreakpoint(v8::String::Empty(isolate_), &location, &id)) {
+       armed_[at].problem = "V8 cannot pause at this place";
+@@ -446,9 +472,52 @@ void StateReader::ScriptCompiled(v8::Local<v8::debug::Script> script,
+     armed_[at].offset =
+         script->GetSourceOffset(location).FromMaybe(static_cast<int>(offset));
+     site_of_[id] = at;
++    if (site.follow && file_ != nullptr && !followers_.contains(at)) {
++      file_->Site(at, wasm, digest, site.offset, armed_[at].offset);
++      followers_[at] = std::make_unique<StateFollower>(isolate(), file_, at);
++    }
+   }
+ }
+ 
++bool StateReader::PlaceToFollow(v8::Local<v8::debug::Script> script,
++                                const Site& site,
++                                v8::debug::Location* place) const {
++  std::vector<v8::debug::BreakLocation> found;
++  const int from = static_cast<int>(site.function_offset);
++  const int to = static_cast<int>(site.offset);
++  if (!script->GetPossibleBreakpoints(script->GetSourceLocation(from),
++                                      script->GetSourceLocation(to + 1), true,
++                                      &found)) {
++    return false;
++  }
++  int best = -1;
++  for (const v8::debug::BreakLocation& one : found) {
++    const int offset = script->GetSourceOffset(one).FromMaybe(-1);
++    if (offset > to || offset <= best) continue;
++    best = offset;
++    *place = one;
++  }
++  return best >= 0;
++}
++
++void StateReader::Follow(size_t site, CommonFrame* frame) {
++  Armed& armed = armed_[site];
++  StateFollower* follower = followers_[site].get();
++  if (follower == nullptr) return;
++  const auto [word, bits] = position_();
++  if (frame->is_interpreted()) {
++    follower->Read(InterpretedFrame::cast(frame), word, bits);
++#if V8_ENABLE_WEBASSEMBLY
++  } else if (frame->is_wasm()) {
++    follower->Read(WasmFrame::cast(frame), word, bits);
++#endif  // V8_ENABLE_WEBASSEMBLY
++  } else {
++    return;
++  }
++  ++armed.followed;
++  armed.left_out = follower->left_out();
++}
++
+ void StateReader::BreakProgramRequested(
+     v8::Local<v8::Context>, const std::vector<v8::debug::BreakpointId>& hit,
+     v8::debug::BreakReasons) {
+@@ -468,6 +537,15 @@ void StateReader::BreakProgramRequested(
+     auto found = site_of_.find(id);
+     if (found == site_of_.end()) continue;
+     const size_t site = found->second;
++    if (sites_[site].follow) {
++      const uint64_t most = sites_[site].most_steps;
++      if (most == 0 || armed_[site].pauses < most) Follow(site, frame);
++      if (++armed_[site].pauses >= most && most != 0 && !sites_[site].wasm) {
++        // The rest runs without a pause.
++        v8::debug::RemoveBreakpoint(isolate_, id);
++      }
++      continue;
++    }
+     State state;
+     state.site = site;
+     state.step = armed_[site].pauses++;
+diff --git a/src/reb-replay/state-reader.h b/src/reb-replay/state-reader.h
+index 4dde28d..bf1dd35 100644
+--- a/src/reb-replay/state-reader.h
++++ b/src/reb-replay/state-reader.h
+@@ -19,6 +19,7 @@
+ #include <cstdint>
+ #include <functional>
+ #include <map>
++#include <memory>
+ #include <string>
+ #include <utility>
+ #include <vector>
+@@ -26,7 +27,9 @@
+ #include "src/debug/debug-interface.h"
+ #include "src/execution/isolate.h"
+ #include "src/objects/scope-info.h"
++#include "src/reb-replay/follower.h"
+ #include "src/reb-replay/json.h"
++#include "src/reb-replay/state-file.h"
+ 
+ namespace v8::internal {
+ class CommonFrame;
+@@ -73,6 +76,14 @@ struct Site {
+     int width = 1;  // 1 bytes, 4 signed 32-bit words
+   };
+   std::vector<Range> ranges;
++
++  // Everything the dispatcher can reach, in place of what is named above. The
++  // offset is where the recording says the choice was made: the pause is at it,
++  // or at the last place before it in the same function where V8 can pause.
++  bool follow = false;
++  int64_t function_offset = -1;  // JavaScript: where that function starts
++  uint64_t most_steps =
++      0;  // the replay goes on without pauses after so many; 0: no end
+ };
+ 
+ // Reads a `reb-replay-values-v1` recipe.
+@@ -121,6 +132,13 @@ class StateReader final : public v8::debug::DebugDelegate {
+   void set_goes_on(std::function<bool()> goes_on) {
+     goes_on_ = std::move(goes_on);
+   }
++  // Where the sites that are followed are written, and the word of the stream
++  // that stands at a pause.
++  void set_file(StateFile* file,
++                std::function<std::pair<uint64_t, uint32_t>()> position) {
++    file_ = file;
++    position_ = std::move(position);
++  }
+   // Given each state in place of keeping it.
+   void set_sink(std::function<void(const State&)> sink) {
+     sink_ = std::move(sink);
+@@ -144,6 +162,8 @@ class StateReader final : public v8::debug::DebugDelegate {
+     uint64_t pauses = 0;
+     std::vector<Place> places;
+     std::string problem;
++    uint64_t followed = 0;  // of |pauses|, those in the file of states
++    uint64_t left_out = 0;
+   };
+   const std::vector<Armed>& armed() const { return armed_; }
+   const std::vector<Site>& sites() const { return sites_; }
+@@ -151,6 +171,10 @@ class StateReader final : public v8::debug::DebugDelegate {
+  private:
+   std::vector<std::string> ReadScopes(const Site& site, CommonFrame* frame);
+   void FindPlaces(size_t site, InterpretedFrame* frame);
++  // The last place at or before the site's offset where V8 can pause.
++  bool PlaceToFollow(v8::Local<v8::debug::Script> script, const Site& site,
++                     v8::debug::Location* place) const;
++  void Follow(size_t site, CommonFrame* frame);
+   std::vector<std::string> ReadRegisters(size_t site, CommonFrame* common);
+ #if V8_ENABLE_WEBASSEMBLY
+   std::vector<std::string> ReadWasm(size_t site, CommonFrame* common);
+@@ -163,6 +187,9 @@ class StateReader final : public v8::debug::DebugDelegate {
+   std::function<bool()> goes_on_;
+   std::function<void(const State&)> sink_;
+   std::vector<Armed> armed_;
++  StateFile* file_ = nullptr;
++  std::function<std::pair<uint64_t, uint32_t>()> position_;
++  std::map<size_t, std::unique_ptr<StateFollower>> followers_;
+   std::map<v8::debug::BreakpointId, size_t> site_of_;
+   bool stopped_ = false;
+   size_t pauses_ = 0;
+diff --git a/test/cctest/test-reb-replay-values.cc b/test/cctest/test-reb-replay-values.cc
+index cb87c8b..620aca8 100644
+--- a/test/cctest/test-reb-replay-values.cc
++++ b/test/cctest/test-reb-replay-values.cc
+@@ -12,7 +12,9 @@
+ // The second run must write the recording again, word for word, or what was
+ // read is not the state of the first.
+ //
+-// The reader is src/reb-replay/state-reader.h, which the program reb-replay
++// Two readers do that. One reads the variables a recipe names, and the other
++// follows everything the dispatcher reaches (src/reb-replay/follower.h). Both
++// start in src/reb-replay/state-reader.h, which the program reb-replay
+ // uses too. What happens when an input of the recording was altered is checked
+ // with that program (tools/check-native-replays.py): such a replay ends its
+ // process.
+@@ -406,6 +408,176 @@ UNINITIALIZED_TEST(RebReplayReadsAWasmMachineAtEveryDispatch) {
+ 
+ #endif  // V8_ENABLE_WEBASSEMBLY
+ 
++namespace {
++
++// A machine that keeps its state in every kind of thing a page can. Nobody
++// tells the reader where: it follows what the dispatcher reaches. The page's
++// log holds the same by name, and tools/check-native-replays.py compares the
++// two.
++const char kKindsGuest[] = R"JS(
++var log = [];
++var rounds = 0;
++let mode = 'start';
++const noise = hostNoise;
++function pack(first, second) { first += 1; return arguments; }
++function reach(code) {
++  const hidden = new WeakMap();
++  const kept = [3, 1, 4];
++  let calls = 0;
++  const helper = function() { calls += 2; kept.push(calls); return calls; };
++  class Machine {
++    #secret = 7;
++    static shared = {uses: 0};
++    constructor() {
++      this.code = code;
++      this.pc = 0;
++      this.out = '';
++      this.stack = [];
++      this.again = this.stack;
++      this.names = new Map([['r0', 0], [5, 'five']]);
++      this.seen = new Set();
++      this.sparse = [];
++      this.holes = [1, , 3];
++      this.bytes = new Uint8Array(300);
++      this.words = new Uint32Array(this.bytes.buffer, 0, 4);
++      this.halves = new Float32Array(4);
++      this.wide = new Uint8Array(8192);
++      this.same = new Uint32Array(this.wide.buffer);
++      this.big = 1n;
++      this.chain = {next: null, value: 0};
++      this.last = undefined;
++      this.none = null;
++      this.half = 0.5;
++      this.on = true;
++      this.fn = helper;
++      this.given = pack(noise, 'b', 2);
++      this.marks = new Map([[helper, 1], [-1, 'neg'], [0.5, 'half']]);
++      this.when = new Date(0);
++      hidden.set(this, {turns: 0});
++    }
++    get trap() { throw new Error('the reader ran code of the page'); }
++    secret() { return this.#secret; }
++    write() {
++      const at = [];
++      this.sparse.forEach((value, index) => at.push([index, value]));
++      log.push(JSON.stringify({
++        pc: this.pc, out: this.out, stack: this.stack,
++        r0: this.names.get('r0'), five: this.names.get(5),
++        seen: [...this.seen], sparse: at, holes: this.holes[2],
++        bytes: Array.from(this.bytes), halves: Array.from(this.halves),
++        wide: [this.wide[0], this.wide[5000], this.wide[8191]],
++        big: String(this.big), chain: this.chain, half: this.half,
++        on: this.on, secret: this.#secret, gone: this.gone, calls: calls,
++        kept: kept, rounds: rounds, mode: mode, uses: Machine.shared.uses,
++        extra: this.stack.extra,
++        given: [this.given[1], this.given[2]], turns: hidden.get(this).turns,
++        marks: [...this.marks.values()]}));
++    }
++    run() {
++      while (true) {
++        const op = this.code[this.pc];
++        this.write();
++        switch (op) {
++          case 0: this.stack.push(this.code[++this.pc]); break;
++          case 1: this.stack.push(noise()); break;
++          case 2: this.names.set('r0', this.stack.pop());
++                  this.names.set(5, 'n' + this.pc); break;
++          case 3: this.out += String.fromCharCode(97 + this.stack.length)
++                      .repeat(9); break;
++          case 4: this.seen.add(this.stack.length); this.seen.delete(1); break;
++          case 5: this.sparse[100000 + this.pc] = this.pc; break;
++          case 6: this.words[1] = 4000000000; this.halves[2] = 0.1;
++                  this.bytes[299]++; break;
++          case 7: this.big = this.big * 12345678901234567890n; break;
++          case 8: this.chain = {next: this.chain, value: this.pc}; break;
++          case 9: this.half = this.half / -3; this.on = !this.on; break;
++          case 10: this.#secret++; this.fn(); rounds++; mode = 'round';
++                   hidden.get(this).turns++; this.given[1] = rounds;
++                   this.marks.set(helper, this.pc + rounds);
++                   if (rounds == 3) this.marks.delete(-1); break;
++          case 11: this.gone = {here: 1}; break;
++          case 12: delete this.gone; this.stack.extra = 'x'; break;
++          case 13: this.wide[5000] = this.pc; this.same[2047] = 0xff000000;
++                   break;
++          case 14: Machine.shared.uses++; this.holes.length = 40; break;
++          case 15: this.stack.length = 0; this.chain.value = -0; break;
++          case 16: if (rounds < 12) this.pc = -1; break;
++          case 17: return this.out.length + this.secret();
++        }
++        this.pc++;
++      }
++    }
++  }
++  return new Machine().run();
++}
++reach([0, 41, 1, 2, 3, 4, 0, -7, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
++)JS";
++
++// Follows a machine from its dispatcher, to a file nobody keeps.
++void CheckFollowsEveryStep(const Guest& guest, const Recording& recording) {
++  RecordingFlags flags(true);
++  Watchdog watchdog;
++  std::string folder = "/tmp/reb-replay-states-XXXXXX";
++  CHECK_NOT_NULL(mkdtemp(folder.data()));
++  const std::string path = folder + "/states.bin";
++  replay::StateFile file;
++  std::string error;
++  CHECK(file.Open(path, &error));
++  replay::Session session(Ended(recording.words), EndedEarly);
++  session.set_global_setup(
++      [](v8::Isolate* isolate, v8::Local<v8::ObjectTemplate> global) {
++        global->Set(isolate, "hostNoise", Replayed(isolate, 0));
++      });
++  session.set_script_ended(
++      [](bool threw, const std::string&) { CHECK(!threw); });
++  session.set_states(&file);
++  session.set_values(
++      {guest.site},
++      [](const replay::State&, v8::NativeRecordingPosition) { CHECK(false); },
++      Reading::kRegisters);
++  const replay::Outcome outcome = session.Run(CcTest::array_buffer_allocator());
++  CHECK(outcome.verdict == replay::Verdict::kMatched);
++  CHECK_EQ(session.compared(), session.expected().words.size());
++  CHECK_EQ(1, session.armed().size());
++  const auto& armed = session.armed()[0];
++  CHECK(armed.problem.empty());
++  CHECK_EQ(recording.truth.size(), armed.followed);
++  CHECK_EQ(0, armed.left_out);
++  CHECK(file.End(armed.left_out));
++  CHECK_EQ(0, std::remove(path.c_str()));
++  CHECK_EQ(0, rmdir(folder.c_str()));
++  std::printf("reb replay values, %s: %zu dispatches followed\n", guest.name,
++              static_cast<size_t>(armed.followed));
++}
++
++}  // namespace
++
++// Everything a dispatcher reaches, whatever the page keeps it in.
++UNINITIALIZED_TEST(RebReplayFollowsEverythingAMachineReaches) {
++  const std::string source = kKindsGuest;
++  Site site;
++  site.follow = true;
++  site.marker = "switch (op)";
++  site.function_offset = static_cast<int64_t>(source.find("() {\n      while"));
++  const Guest guest{"every kind", kKindsGuest, kPageLog, site};
++  const Recording recording = Record(guest, source);
++  CHECK_LE(kFewestSteps, recording.truth.size());
++  CheckFollowsEveryStep(guest, recording);
++}
++
++#if V8_ENABLE_WEBASSEMBLY
++// The same for the machine in Wasm: its locals, its memory and what it picks
++// by.
++UNINITIALIZED_TEST(RebReplayFollowsAWasmMachine) {
++  Site site;
++  site.wasm = true;
++  site.follow = true;
++  site.offset = 131;  // the br_table
++  const Guest guest{"wasm machine", kWasmGuest, kWasmLog, site};
++  CheckFollowsEveryStep(guest, Record(guest, guest.source, false));
++}
++#endif  // V8_ENABLE_WEBASSEMBLY
++
+ // What a dispatch costs in a replay. Printed; only the outcome is asserted. The
+ // recording is not left for the reader job: it is long and says nothing new.
+ // The browser's own records split a branch word, and a replay has none of them.

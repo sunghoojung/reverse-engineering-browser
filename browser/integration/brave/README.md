@@ -1033,6 +1033,12 @@ what the browser put on it before is recorded, such as the `data` of an `ImageDa
 and so is that an array was frozen, such as `navigator.languages`.
 `test-reb-host-inputs` holds both. The patch needs no Chromium change and applies on top of `0045`.
 
+V8 patch `0048` lets `reb-replay`
+[follow a dispatcher](../../../docs/product/replay-tool-v1.md#following-a-dispatcher):
+it reads everything the dispatcher reaches at every pause and writes what changed to
+`states.bin`. It changes `src/reb-replay/` and its test file alone, so the V8 of a
+browser stays the same. It applies on top of `0046`; `0047` is another change.
+
 V8 patch `0039` moves the replaying code of those tests into a library,
 `src/reb-replay/`, and adds the program `reb-replay`, which replays a recording
 folder. In V8 it changes three places a browser runs, each behind one pointer that

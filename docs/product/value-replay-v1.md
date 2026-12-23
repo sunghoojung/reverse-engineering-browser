@@ -51,7 +51,8 @@ A breakpoint is set at the dispatch when the script is compiled, through V8's ow
 debug interface, which is what DevTools uses. V8 puts it in a copy of the
 bytecode, so the source is not edited and the stream does not change. The test
 finds the dispatch by its text; a product would take its source position from the
-recording. Two readers were compared and agree:
+recording. Two readers were compared and agree (a third, which needs no names, came
+[later](replay-tool-v1.md#following-a-dispatcher)):
 
 | Per dispatch, x64 | Time |
 | --- | --- |
@@ -78,7 +79,8 @@ that the stream records, and it could run a getter of the page.
   gave no place, because nothing uses it, does not exist to be read.
 - *Variables of functions that have returned and that no closure captured.* Those
   a closure captured are readable from code that can reach them, as in the second
-  guest. State held only by another closure needs a walk from that function.
+  guest. State held only by another closure needs a walk from that function, which
+  [following a dispatcher](replay-tool-v1.md#following-a-dispatcher) does.
 - *Places between statements.* JavaScript can pause at statements, calls and
   returns, not at every bytecode. Wasm can pause at every instruction.
 - *Values an optimizing compiler removed*: this does not arise, because a replay,

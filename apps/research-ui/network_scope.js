@@ -11,11 +11,13 @@
   // workers no page used and browser prefetches with no page.
   const NO_TAB_CLASSES = Object.freeze({65: 'extension', 66: 'devtools', 68: 'serviceWorker', 69: 'prefetch'});
   // Counted only browser-wide, so their producer is always 0.
-  const BROWSER_WIDE_CLASSES = Object.freeze([WEBUI_RENDERER_CLASS, 66, WEBUI_REQUEST_CLASS, 69]);
+  const BROWSER_WIDE_CLASSES = Object.freeze([WEBUI_RENDERER_CLASS, 66, WEBUI_REQUEST_CLASS, 69, 73, 74]);
   // Memory-cache reuses a renderer did not record, always with that renderer.
   const MEMORY_CACHE_CLASS = 70;
   // Those in a page that is not ordinary (an SVG image's own document, a popup), which no tab owns.
   const NON_ORDINARY_PAGE_CLASS = 71;
+  // Connections that were counted and not recorded (protocol/native-websocket-v1.md).
+  const CONNECTION_CLASSES = Object.freeze({73: 'webTransport', 74: 'webRtc'});
   const INTERNAL_URL = /^(?:brave|chrome|chrome-search|chrome-untrusted|devtools):/i;
 
   // Same rules as include/reb/network_scope.hpp and tools/validate-evidence-store.py.
@@ -36,6 +38,7 @@
     if (view.getUint16(0, true) !== 1 || view.getUint16(2, true) !== 16 || bytes[5] || bytes[6] || bytes[7] ||
         count === 0n || !(exclusionClass in INTERNAL_SCHEME_CLASSES || exclusionClass === WEBUI_RENDERER_CLASS ||
           exclusionClass === WEBUI_REQUEST_CLASS || exclusionClass in NO_TAB_CLASSES ||
+          exclusionClass in CONNECTION_CLASSES ||
           exclusionClass === MEMORY_CACHE_CLASS || exclusionClass === NON_ORDINARY_PAGE_CLASS) ||
         (BROWSER_WIDE_CLASSES.includes(exclusionClass) && event.initiator_process_id !== 0) ||
         ([MEMORY_CACHE_CLASS, NON_ORDINARY_PAGE_CLASS].includes(exclusionClass) && event.initiator_process_id === 0)) return null;
@@ -52,7 +55,7 @@
       if (!newest.has(key) || newest.get(key).count < value.count) newest.set(key, value);
     }
     const totals = {requests: 0n, renderers: 0n, byScheme: new Map(), extension: 0n, devtools: 0n,
-      serviceWorker: 0n, prefetch: 0n, memoryCache: 0n, nonOrdinaryPage: 0n};
+      serviceWorker: 0n, prefetch: 0n, memoryCache: 0n, nonOrdinaryPage: 0n, webTransport: 0n, webRtc: 0n};
     for (const {exclusionClass, count} of newest.values()) {
       if (exclusionClass === WEBUI_RENDERER_CLASS) {
         totals.renderers += count;
@@ -66,8 +69,9 @@
         totals.nonOrdinaryPage += count;
         continue;
       }
-      if (exclusionClass in NO_TAB_CLASSES) {
-        totals[NO_TAB_CLASSES[exclusionClass]] += count;
+      const counted = NO_TAB_CLASSES[exclusionClass] ?? CONNECTION_CLASSES[exclusionClass];
+      if (counted) {
+        totals[counted] += count;
         continue;
       }
       const scheme = INTERNAL_SCHEME_CLASSES[exclusionClass] ?? 'webui';
@@ -90,6 +94,8 @@
     ['prefetch', 'browser prefetch', 'browser prefetches', 'not recorded', NO_PAGE],
     ['memoryCache', 'memory-cache reuse', 'memory-cache reuses', 'not recorded'],
     ['nonOrdinaryPage', 'memory-cache reuse', 'memory-cache reuses', 'in SVG images or popups not recorded'],
+    ['webTransport', 'WebTransport session', 'WebTransport sessions', 'not recorded'],
+    ['webRtc', 'WebRTC connection', 'WebRTC connections', 'not recorded'],
   ];
   function captureExclusionItems(totals) {
     return EXCLUSION_ITEMS.filter(([total]) => totals?.[total] > 0n)

@@ -30,6 +30,7 @@
 #include "brave/components/reverse_engineering_browser/browser/native_network_capture_sink.h"
 #include "brave/components/reverse_engineering_browser/browser/native_probe_session.h"
 #include "brave/components/reverse_engineering_browser/browser/native_response_body_capture.h"
+#include "brave/components/reverse_engineering_browser/browser/native_websocket_capture.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_invocation.h"
 #include "crypto/hash.h"
 #include "services/network/public/cpp/data_element.h"
@@ -1057,6 +1058,7 @@ void NativeArtifactCaptureSink::FlushBeforeExpiry(const std::uint64_t generation
 void NativeArtifactCaptureSink::FlushPendingWork(const std::string_view guest_reason,
                                                  const std::string_view wasm_reason) {
   NativeResponseBodyCapture::Get().Flush();
+  NativeWebSocketCapture::Get().Flush();
   for (const auto& key : guest_unsettled_dispatches_) {
     auto& pending = guest_dispatches_.at(key);
     pending.failed = true;
@@ -1698,17 +1700,17 @@ void NativeArtifactCaptureSink::PumpGeneratedStream(const std::uint64_t artifact
   }
 }
 
-void NativeArtifactCaptureSink::TrackResponseBody(const std::uint64_t artifact_id,
-                                                  const std::uint64_t request_id,
-                                                  const std::uint64_t frame_id,
-                                                  const std::uint64_t creator_event_id) noexcept {
+void NativeArtifactCaptureSink::TrackStream(const std::uint64_t artifact_id,
+                                            const std::uint64_t request_id,
+                                            const std::uint64_t frame_id,
+                                            const std::uint64_t creator_event_id) noexcept {
   pending_.emplace(artifact_id,
                    PendingContext{.request_id = request_id,
                                   .frame_id = frame_id,
                                   .session_id = session_id_.load(std::memory_order_relaxed),
                                   .generation = generation_.load(std::memory_order_acquire),
                                   .parent_event_id = creator_event_id,
-                                  .response_body = true});
+                                  .tracked_stream = true});
 }
 
 void NativeArtifactCaptureSink::TransferCompleted(
@@ -1724,7 +1726,8 @@ void NativeArtifactCaptureSink::OnTransferCompleted(
   response_streams_.erase(artifact_id);
   generated_streams_.erase(artifact_id);
   if (status != NativeArtifactReceiveStatus::kAccepted &&
-      NativeResponseBodyCapture::Get().OnStreamRefused(artifact_id, status)) {
+      (NativeResponseBodyCapture::Get().OnStreamRefused(artifact_id, status) ||
+       NativeWebSocketCapture::Get().OnStreamRefused(artifact_id, status))) {
     return;
   }
   const auto found = pending_.find(artifact_id);
@@ -1759,8 +1762,9 @@ void NativeArtifactCaptureSink::SettleTransfer(const std::uint64_t artifact_id,
   if (context.shared_block) {
     NativeNetworkCaptureSink::Get().HeaderBlockSettled(artifact_id, accepted);
   }
-  if (context.response_body) {
+  if (context.tracked_stream) {
     NativeResponseBodyCapture::Get().OnTransferCompleted(artifact_id, accepted);
+    NativeWebSocketCapture::Get().OnTransferCompleted(artifact_id, accepted);
   }
   if (auto receipt = guest_receipts_.find(artifact_id); receipt != guest_receipts_.end()) {
     receipt->second = accepted ? GuestReceipt::kAccepted : GuestReceipt::kRejected;

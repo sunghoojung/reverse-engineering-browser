@@ -33,6 +33,7 @@ JS_DISPATCH_TEST := $(BUILD_DIR)/tests/js-dispatch-test
 NETWORK_REQUEST_TEST := $(BUILD_DIR)/tests/network-request-test
 NETWORK_SCOPE_TEST := $(BUILD_DIR)/tests/network-scope-test
 TAB_LINK_TEST := $(BUILD_DIR)/tests/tab-link-test
+WEBSOCKET_TEST := $(BUILD_DIR)/tests/websocket-test
 JS_INVOCATION_TEST := $(BUILD_DIR)/tests/js-invocation-test
 REQUEST_STACK_TEST := $(BUILD_DIR)/tests/request-stack-test
 DEBUGGER_OBSERVATION_TEST := $(BUILD_DIR)/tests/debugger-observation-test
@@ -42,7 +43,7 @@ RECORDING_RING_TEST := $(BUILD_DIR)/tests/recording-ring-test
 RECORDING_TRANSPORT_TEST := $(BUILD_DIR)/tests/recording-transport-test
 RECORDING_VERIFY_TEST := $(BUILD_DIR)/tests/recording-verify-test
 RECORDING_HARDENING_TEST := $(BUILD_DIR)/tests/recording-hardening-test
-NATIVE_TEST_BINARIES := $(RECORDING_RING_TEST) $(RECORDING_TRANSPORT_TEST) $(RECORDING_VERIFY_TEST) $(RECORDING_HARDENING_TEST) $(ARTIFACT_TEST_BINARY) $(EVENT_TEST_BINARY) $(EVENT_BROKER_TEST_BINARY) $(VM_DISPATCH_TEST_BINARY) $(OWNED_REGISTER_SAMPLER_TEST) $(PAGE_GUEST_SAMPLER_TEST) $(NATIVE_GUEST_TEST) $(JS_DISPATCH_TEST) $(NETWORK_REQUEST_TEST) $(NETWORK_SCOPE_TEST) $(TAB_LINK_TEST) $(JS_INVOCATION_TEST) $(REQUEST_STACK_TEST) $(DEBUGGER_OBSERVATION_TEST) $(DEBUGGER_PAUSE_WIRE_TEST) $(NATIVE_CONSOLE_DOCUMENT_START_TEST)
+NATIVE_TEST_BINARIES := $(RECORDING_RING_TEST) $(RECORDING_TRANSPORT_TEST) $(RECORDING_VERIFY_TEST) $(RECORDING_HARDENING_TEST) $(ARTIFACT_TEST_BINARY) $(EVENT_TEST_BINARY) $(EVENT_BROKER_TEST_BINARY) $(VM_DISPATCH_TEST_BINARY) $(OWNED_REGISTER_SAMPLER_TEST) $(PAGE_GUEST_SAMPLER_TEST) $(NATIVE_GUEST_TEST) $(JS_DISPATCH_TEST) $(NETWORK_REQUEST_TEST) $(NETWORK_SCOPE_TEST) $(TAB_LINK_TEST) $(WEBSOCKET_TEST) $(JS_INVOCATION_TEST) $(REQUEST_STACK_TEST) $(DEBUGGER_OBSERVATION_TEST) $(DEBUGGER_PAUSE_WIRE_TEST) $(NATIVE_CONSOLE_DOCUMENT_START_TEST)
 ORIGIN_TRACE_BACKEND := apps/origin-trace-backend/target/debug/origin-trace-backend
 VM_ANALYZER := apps/origin-trace-backend/target/debug/origin-trace-vm
 
@@ -243,6 +244,8 @@ $(NETWORK_SCOPE_TEST): $(BUILD_DIR)/tests/network_scope_test.o $(BUILD_DIR)/src/
 $(BUILD_DIR)/tests/tab_link_test.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
 $(TAB_LINK_TEST): $(BUILD_DIR)/tests/tab_link_test.o $(BUILD_DIR)/src/capture/event.o \
 	$(BUILD_DIR)/src/evidence/origin_trace.o
+$(BUILD_DIR)/tests/websocket_test.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
+$(WEBSOCKET_TEST): $(BUILD_DIR)/tests/websocket_test.o $(BUILD_DIR)/src/capture/event.o
 # Overlay producer and core consumer of request stack records and artifacts.
 $(BUILD_DIR)/tests/request_stack_test.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
 $(REQUEST_STACK_TEST): $(BUILD_DIR)/tests/request_stack_test.o $(BUILD_DIR)/src/capture/event.o \

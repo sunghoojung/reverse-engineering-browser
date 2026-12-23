@@ -57,7 +57,7 @@
           'navigation_initiator_link', 'async_task_stack',
           'request_extension_link', 'request_watch_match', 'listener_dispatch', 'timer_observation',
           'csp_violation', 'exception_observation', 'dom_mutation', 'memory_cache_reuse', 'broker_refusal',
-          'capture_stream_end',
+          'capture_stream_end', 'websocket_recorder', 'websocket_opened', 'websocket_messages', 'websocket_closed',
           'debugger_attached', 'debugger_paused', 'debugger_resumed', 'debugger_breakpoint'
         ])
       };
@@ -67,11 +67,11 @@
         [18, 'brave'], [19, 'devtools'], [20, 'chrome-search']]);
       const schemeClassTypes = new Set(['request_initiated', 'request_started', 'request_completed', 'request_failed',
         'memory_cache_reuse']);
-      // Loader kinds: browser 1..10 on request_started, renderer 16..21 on
+      // Loader kinds: browser 1..10 and 12 on request_started, renderer 16..21 on
       // request_initiated and memory_cache_reuse.
       const loaderKindValid = event => event.protocol_version === 3 && event.category === 'network' &&
         Number.isInteger(event.loader_kind) && (event.type === 'request_started'
-          ? event.loader_kind >= 1 && event.loader_kind <= 10
+          ? (event.loader_kind >= 1 && event.loader_kind <= 10) || event.loader_kind === 12
           : ['request_initiated', 'memory_cache_reuse'].includes(event.type) && event.loader_kind >= 16 &&
             event.loader_kind <= 22);
       const uint64Fields = [
@@ -99,20 +99,22 @@
       // Children of a lifecycle record (protocol/native-network-v2.md and v3).
       // They describe a request; they never advance its lifecycle rank.
       const networkRequestDetailTypes = new Set(['request_target', 'request_body', 'response_body', 'request_headers',
-        'response_headers', 'cookie_list', 'request_initiator_stack', 'navigation_initiator_link', 'request_watch_match']);
+        'response_headers', 'cookie_list', 'request_initiator_stack', 'navigation_initiator_link', 'request_watch_match',
+        'websocket_opened', 'websocket_messages', 'websocket_closed']);
       // Session-level network records the backend keeps in its network window.
       const networkContextTypes = new Set(['capture_exclusion', 'tab_set', 'request_tab_link',
-        'request_extension_link']);
+        'request_extension_link', 'websocket_recorder']);
       const networkRequestArtifactKinds = new Set(['request_body', 'request_target', 'request_headers', 'response_headers',
         'cookie_list']);
       const artifactKinds = new Set([
         'javascript', 'wasm', 'source_map', 'response_body', 'canvas_data_url',
         'bytecode_buffer', 'wasm_guest_adapter', 'request_body', 'request_target', 'request_headers', 'response_headers',
-        'cookie_list', 'stack', 'wasm_error'
+        'cookie_list', 'stack', 'wasm_error', 'websocket_messages'
       ]);
       // Every kind Sources lists, plus Canvas images. Traffic reads a request's other
       // records by ID, so only these need the artifact catalog past its unfiltered prefix.
-      const catalogOnlyArtifactKinds = [...artifactKinds].filter(kind => !networkRequestArtifactKinds.has(kind) && kind !== 'stack' && kind !== 'wasm_error');
+      const catalogOnlyArtifactKinds = [...artifactKinds].filter(kind => !networkRequestArtifactKinds.has(kind) &&
+        !['stack', 'wasm_error', 'websocket_messages'].includes(kind));
       const artifactCaptureOrigins = new Set([
         'unknown', 'network_response', 'dynamic_javascript', 'webassembly_compile',
         'webassembly_module', 'webassembly_instantiate', 'canvas_to_data_url',
@@ -120,7 +122,7 @@
         'runtime_allocating_script', 'native_wasm_guest', 'network_request', 'request_stack', 'stack_script',
         'compiled_script', 'webassembly_streaming', 'webassembly_embedder_compile',
         'webassembly_imported', 'webassembly_deserialized', 'webassembly_validate',
-        'shields_injected'
+        'shields_injected', 'websocket'
       ]);
       const canvasReplayProperties = new Set([
         'fillStyle', 'strokeStyle', 'font', 'textBaseline', 'textAlign',

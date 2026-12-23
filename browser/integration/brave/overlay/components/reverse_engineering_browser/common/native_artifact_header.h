@@ -62,6 +62,9 @@ enum class NativeArtifactKind : std::uint16_t {
   kStack = 13,
   // The text of V8's error for a Wasm module it refused, beside the bytes.
   kWasmError = 14,
+  // One segment of a WebSocket connection's message log
+  // (protocol/native-websocket-v1.md).
+  kWebSocketMessages = 15,
 };
 
 enum class NativeArtifactCaptureOrigin : std::uint16_t {
@@ -92,6 +95,7 @@ enum class NativeArtifactCaptureOrigin : std::uint16_t {
   kWebAssemblyValidate = 19,
   // A script Brave's Shields injected into the page: not the page's own.
   kShieldsInjected = 20,
+  kWebSocket = 21,
 };
 
 // Transient views: emitters must copy before returning. The script identity is

@@ -156,6 +156,7 @@ def compile_driver(build: Path) -> Path:
         str(sources / "browser/native_artifact_capture_sink.cc"),
         str(sources / "browser/native_artifact_stream.cc"),
         str(sources / "browser/native_response_body_capture.cc"),
+        str(sources / "browser/native_websocket_capture.cc"),
         str(sources / "browser/native_probe_host.cc"),
         str(sources / "browser/native_tab_resolver.cc"),
         str(sources / "common/native_probe_queue.cc"),

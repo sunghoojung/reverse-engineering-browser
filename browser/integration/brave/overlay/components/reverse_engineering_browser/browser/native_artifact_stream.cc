@@ -107,7 +107,8 @@ NativeArtifactStream::~NativeArtifactStream() {
   Abort();
 }
 
-std::size_t NativeArtifactStream::Offer(const std::span<const std::uint8_t> data) {
+std::size_t NativeArtifactStream::Offer(const std::span<const std::uint8_t> data,
+                                        const NativeArtifactPoolUse use) {
   if (state_ != NativeArtifactStreamState::kOpen) {
     observed_ += data.size();
     return data.size();
@@ -115,8 +116,7 @@ std::size_t NativeArtifactStream::Offer(const std::span<const std::uint8_t> data
   std::size_t taken = 0;
   while (taken < data.size()) {
     const auto piece = data.subspan(taken, std::min(kChunk, data.size() - taken));
-    auto reservation =
-        NativeArtifactReservation::Acquire(*pool_, piece.size(), NativeArtifactPoolUse::kStream);
+    auto reservation = NativeArtifactReservation::Acquire(*pool_, piece.size(), use);
     if (!reservation.is_valid()) {
       return taken;
     }

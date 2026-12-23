@@ -24,6 +24,7 @@ from evidence_store_validation.stacks import (valid_async_task_stack, valid_navi
 from evidence_store_validation.wasm import (WASM_GUEST_SAMPLE_INDEX_LIMIT, WASM_MODULE_OFFSET_LIMIT,
                                             valid_wasm_overflow, wasm_context_invalid,
                                             wasm_direct_caller_invalid)
+from evidence_store_validation.websocket import WEBSOCKET_TYPES, valid_websocket
 
 
 def validate_event(event: object, line_number: int) -> None:
@@ -228,6 +229,8 @@ def validate_event(event: object, line_number: int) -> None:
         raise ValueError(f"line {line_number}: request tab link record is invalid")
     if event["type"] == "request_extension_link" and not valid_request_extension_link(event, payload):
         raise ValueError(f"line {line_number}: request extension link record is invalid")
+    if event["type"] in WEBSOCKET_TYPES and not valid_websocket(event, payload):
+        raise ValueError(f"line {line_number}: WebSocket record is invalid")
     if event["type"] == "response_body" and not valid_response_body(event, payload):
         raise ValueError(f"line {line_number}: native response body record is invalid")
     if event["type"] in ("request_headers", "response_headers") and not valid_header_block(

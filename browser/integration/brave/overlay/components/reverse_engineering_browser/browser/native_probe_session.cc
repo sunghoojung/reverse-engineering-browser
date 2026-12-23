@@ -26,6 +26,7 @@
 #include "brave/components/reverse_engineering_browser/browser/native_probe_host.h"
 #include "brave/components/reverse_engineering_browser/browser/native_recording_relay.h"
 #include "brave/components/reverse_engineering_browser/browser/native_tab_resolver.h"
+#include "brave/components/reverse_engineering_browser/browser/native_websocket_capture.h"
 #include "brave/components/reverse_engineering_browser/common/native_emit_admission.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_dispatch_sites.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_invocation_sites.h"
@@ -304,6 +305,11 @@ bool NativeProbeSession::StartSession(const std::uint64_t session_id,
   NativeArtifactCaptureSink::Get().SetEmitter(&NativeProbeSession::EmitBrowserEvent, session_id,
                                               category_mask, expires_at_monotonic_ns,
                                               response_bodies);
+  // After the artifact sink, whose channel the message logs use. That sink
+  // flushes this capture before it stops.
+  NativeWebSocketCapture::Get().Configure(&NativeProbeSession::EmitBrowserEvent, session_id,
+                                          category_mask, expires_at_monotonic_ns,
+                                          capture_request_content_.load());
   // SetEmitter restores the unrestricted policy. Publish this session's copy.
   NativeArtifactCaptureSink::Get().SetWasmSampleBudgetPolicy(wasm_sample_budget_);
   for (NativeProbeHost* const host : hosts_) {
@@ -419,6 +425,7 @@ void NativeProbeSession::StopSession(const NativeStreamEndReason reason,
     host->ReleaseRecordingRings();
   }
   NativeArtifactCaptureSink::Get().SetEmitter(nullptr, 0, 0, 0);
+  NativeWebSocketCapture::Get().Configure(nullptr, 0, 0, 0, false);
   NativeNetworkCaptureSink::Get().SetEmitter(nullptr, 0, 0, 0);
   // Last: the browser's own stream ends after every record this session wrote,
   // including the page processes' end records, which the hosts wrote above.

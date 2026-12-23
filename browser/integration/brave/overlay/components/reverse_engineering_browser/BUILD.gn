@@ -282,6 +282,8 @@ source_set("browser") {
     "browser/native_tab_registry.h",
     "browser/native_tab_resolver.cc",
     "browser/native_tab_resolver.h",
+    "browser/native_websocket_capture.cc",
+    "browser/native_websocket_capture.h",
     "browser/native_worker_authority.cc",
     "browser/native_worker_authority.h",
     "browser/native_worker_transfer_gate.cc",
@@ -318,6 +320,7 @@ source_set("browser") {
     "common/native_wasm_guest_adapter.h",
     "common/native_wasm_guest_wire.h",
     "common/native_wasm_sample_budget.h",
+    "common/native_websocket.h",
   ]
 
   deps = [

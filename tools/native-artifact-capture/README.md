@@ -166,6 +166,18 @@ takes the same sink path as a sensitive `request_headers` artifact;
 lists take the same sink path; the production receiver and core validator
 accept the `cookie_list` kind in `tests/network_request_test.cpp`.
 
+WebSockets (protocol/native-websocket-v1.md): the unchanged
+`native_websocket_capture.cc` records scripted connections through the same two
+sinks. `websocket_test.h` covers the order of the records, who closed, segments
+by age and by size, wire sizes, every refusal and its count, a full pool, a
+capture that ends inside a message, metadata-only sessions, a million small
+messages and one of 100 MB. `websocket_fixture.h` writes the two sessions of
+`tools/fixtures/native-websocket/`, which the runner sends through the
+production receiver and broker, reads back with a reader of its own
+(`websocket_fixture.py`), compares with what each side of every connection did,
+and compares byte for byte with the committed copy. `--write-websocket-fixture`
+writes that copy again.
+
 ## Socket transport stages
 
 With `--receiver`, the runner also exercises the socket boundary the corpus

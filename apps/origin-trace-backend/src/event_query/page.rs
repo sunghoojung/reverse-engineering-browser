@@ -150,20 +150,26 @@ fn cursor_error() -> Error {
     )
 }
 
-pub(super) fn require_boundary(file: &mut File, length: u64, offset: u64) -> Result<()> {
+fn require_boundary(file: &mut File, length: u64, offset: u64) -> Result<()> {
+    if is_boundary(file, length, offset)? {
+        Ok(())
+    } else {
+        Err(cursor_error())
+    }
+}
+
+/// Whether a record can start at `offset`.
+pub(super) fn is_boundary(file: &mut File, length: u64, offset: u64) -> Result<bool> {
     if offset > length {
-        return Err(cursor_error());
+        return Ok(false);
     }
     if offset == 0 {
-        return Ok(());
+        return Ok(true);
     }
     file.seek(SeekFrom::Start(offset - 1))?;
     let mut byte = [0];
     file.read_exact(&mut byte)?;
-    if byte[0] != b'\n' {
-        return Err(cursor_error());
-    }
-    Ok(())
+    Ok(byte[0] == b'\n')
 }
 
 /// The position after the last newline. A trailing record without one is

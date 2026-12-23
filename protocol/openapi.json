@@ -3757,6 +3757,16 @@
               }
             }
           },
+          "409": {
+            "description": "The event store or its index was cleared or replaced while it was read. Ask again for a map of what is there now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Two request exports or backend maps are already running. Retry when one ends.",
             "content": {

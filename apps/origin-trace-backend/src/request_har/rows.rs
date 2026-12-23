@@ -9,26 +9,48 @@ use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
-/// The documents of these rows, a few under one lock of the index.
-pub(crate) fn row_documents(requests: &SharedIndex, rows: &[i64]) -> Result<Vec<Value>> {
-    let mut documents = Vec::with_capacity(rows.len());
-    for batch in rows.chunks(BATCH) {
-        documents.extend(requests.with(|index| index.export_documents(batch))?);
-    }
-    Ok(documents)
+/// What the rows of an export are numbered in: the index as `epoch` names it.
+#[derive(Clone, Copy)]
+pub(crate) struct Rows<'a> {
+    pub requests: &'a SharedIndex,
+    pub epoch: &'a str,
 }
 
-/// Where the records of these rows are. `wanted` ends the walk with an error.
-pub(crate) fn places<'a>(
-    documents: impl IntoIterator<Item = &'a Value>,
-    store: &Path,
-    wanted: impl FnMut() -> Result<()>,
-) -> Result<Places> {
-    let mut requests = Vec::new();
-    for row in documents {
-        requests.extend(bytes_of(row)?);
+impl Rows<'_> {
+    /// The documents of these rows as they are now, a few under one lock of the
+    /// index.
+    pub(crate) fn documents(self, rows: &[i64]) -> Result<Vec<Value>> {
+        let mut documents = Vec::with_capacity(rows.len());
+        for batch in rows.chunks(BATCH) {
+            documents.extend(
+                self.requests
+                    .with(|index| index.export_documents(self.epoch, batch))?,
+            );
+        }
+        Ok(documents)
     }
-    Places::find(store, requests, wanted)
+
+    /// Looks for the records of all these rows, wherever the store is walked.
+    pub(super) fn places(self, rows: &[i64]) -> Result<Places> {
+        let mut found = Vec::with_capacity(rows.len());
+        for batch in rows.chunks(BATCH) {
+            found.extend(
+                self.requests
+                    .with(|index| index.export_requests(self.epoch, batch))?,
+            );
+        }
+        Ok(Places::of(found))
+    }
+}
+
+/// The root requests of these rows and the bytes their records are in.
+pub(crate) fn requests_of<'a>(
+    documents: impl IntoIterator<Item = &'a Value>,
+) -> Result<Vec<RequestBytes>> {
+    let found = documents
+        .into_iter()
+        .filter_map(|row| bytes_of(row).transpose());
+    found.collect()
 }
 
 /// The root request of a row and the bytes its records are in.

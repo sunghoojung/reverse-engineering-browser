@@ -38,14 +38,15 @@ mod tests;
 use address::{Address, http_version};
 use bodies::Gap;
 use rows::{Artifacts, artifacts_ahead, artifacts_of, bytes_of};
-pub(crate) use rows::{places, row_documents};
+pub(crate) use rows::{Rows, requests_of};
 use stored::{Entry, bytes_within};
 
 const FORMAT: &str = "reb-request-har-v1";
 /// Rows read from the index under one lock, so a long export never holds it.
 const BATCH: usize = 64;
-/// Rows whose records are looked for in one walk over the store.
-pub(crate) const WALK: usize = 1024;
+/// A page can end after any row, so it reads a few at first and then twice as
+/// many each time it goes on, up to a batch.
+const FIRST_ROWS: usize = 8;
 /// Bytes buffered before a chunk is handed to the response.
 const CHUNK: usize = 256 * 1024;
 
@@ -733,8 +734,9 @@ const PAGE_BYTES: usize = 116 * 1024;
 
 /// Writes the archive of `rows`, or of one page of them, in their order, with
 /// one row's records and one piece of a body in memory at a time, besides where
-/// the records of the next `WALK` rows are and the manifest records of the next
-/// `BATCH`. The archive
+/// the records of the rows are, as far as the store was walked for them, and
+/// the documents and manifest records of the next `BATCH`. Each row is read as
+/// it is then, with the records it got since the export began. The archive
 /// is valid JSON however it ends: a failure after the first byte closes it with
 /// `_reb.complete` false and the error, since the status line has already been
 /// sent. `_reb.complete` is also false when an entry misses something, counted
@@ -760,18 +762,24 @@ pub fn export(sink: &mut Sink, rows: &[i64], index: Value, export: &Export) {
     let mut missing: BTreeMap<(String, String), u64> = BTreeMap::new();
     let mut incomplete = 0u64;
     let result = (|| -> Result<bool> {
+        let numbered = Rows {
+            requests: export.requests,
+            epoch: index["epoch"].as_str().unwrap_or(""),
+        };
         let mut drops: HashMap<String, Drops> = HashMap::new();
-        // A page ends within a few rows, and must not walk for the rest.
-        let walk = if export.page.is_some() { BATCH } else { WALK };
-        for rows in rows.chunks(walk) {
-            let documents = row_documents(export.requests, rows)?;
-            let places = places(&documents, export.store, || sink.wanted())?;
-            let mut ahead = Artifacts::new();
-            for (at, row) in documents.iter().enumerate() {
-                if at % BATCH == 0 {
-                    let next = &documents[at..documents.len().min(at + BATCH)];
-                    ahead = artifacts_ahead(next, &places, export.artifacts)?;
-                }
+        let mut places = numbered.places(rows)?;
+        let mut left = rows;
+        let mut next = match export.page {
+            Some(_) => FIRST_ROWS,
+            None => BATCH,
+        };
+        while !left.is_empty() {
+            let (batch, rest) = left.split_at(next.min(left.len()));
+            (left, next) = (rest, BATCH.min(2 * next));
+            let documents = numbered.documents(batch)?;
+            places.walk(export.store, requests_of(&documents)?, || sink.wanted())?;
+            let ahead = artifacts_ahead(&documents, &places, export.artifacts)?;
+            for row in &documents {
                 let entries = row_entries(row, &places, &ahead, &mut drops, export)?;
                 if export.page.is_some() {
                     match bytes_within(&entries, PAGE_BYTES - taken_bytes) {

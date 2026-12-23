@@ -2034,15 +2034,18 @@ export in their order (Traffic's selected request); `since` and `locate` are
 refused. With `offset` or `limit` it is an archive of those rows alone: it ends
 before the row that would pass 116 KiB, or after one row, and `log._reb.page`
 has the total and `next_offset`. The rows are fixed when
-the export starts. Requests run beside each other, so the bytes of the event
-store that hold their records overlap: one walk over those bytes finds the
-records of the next 1,024 rows (64 for one page), and the archive is streamed
-while each row's records are read, and each body from its artifact in 96 KiB
-pieces. So memory holds the documents and record offsets of those rows, the
-artifact manifest records of 64, one row's records and one piece of a body,
-however long the session and however large the body is. At most two exports run at once; a third is refused with 429.
-An export whose client takes nothing for two seconds gives its place up, and
-waits for one when its client reads on.
+the export starts, and each is written as it is when its turn comes, with the
+records it got since. Requests run beside each other, so the bytes of the event
+store that hold their records overlap: an export walks them once, as far as the
+next rows need (64, and for a page 8 at first), and keeps where the records of
+all its rows are. The archive is streamed while each row's records are read,
+and each body from its artifact in 96 KiB pieces. So memory holds those record
+offsets, the documents and artifact manifest records of the next rows, one
+row's records and one piece of a body, however large the body is. A store that
+is cleared or replaced meanwhile ends the archive with that as its `error`: no
+entry is written without the records it had. At most two exports run at once; a
+third is refused with 429. An export whose client takes nothing for two seconds
+gives its place up, and waits for one when its client reads on.
 
 - Each hop is one entry. A redirect keeps its own entry with the redirect
   status and `redirectURL`, the next hop's URL. A request that failed, was

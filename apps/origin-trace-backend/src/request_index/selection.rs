@@ -12,6 +12,8 @@ use super::{
 };
 use crate::{
     error::{Error, Result},
+    event_query::{RequestBytes, store_changed},
+    event_window::unsigned_text,
     index_db::{self, SqlResult},
 };
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value as SqlValue};
@@ -401,8 +403,37 @@ impl RequestIndex {
         Ok((ordinals, index))
     }
 
+    /// An error once the rows are no longer those of `epoch`, which `export_rows`
+    /// named: the same number is another row of a store that was cleared.
+    fn still(&self, epoch: &str) -> Result<()> {
+        match &self.position {
+            Some(position) if position.epoch == epoch => Ok(()),
+            _ => Err(store_changed()),
+        }
+    }
+
+    /// The root request of each of these rows that has one, and the bytes its
+    /// records are in.
+    pub fn export_requests(&self, epoch: &str, ordinals: &[i64]) -> Result<Vec<RequestBytes>> {
+        self.still(epoch)?;
+        let mut requests = Vec::with_capacity(ordinals.len());
+        for ordinal in ordinals {
+            let row = load(self.db(), *ordinal)?;
+            requests.extend(root(&row).and_then(|root| {
+                Some(RequestBytes {
+                    session: unsigned_text(&root.session)?,
+                    request: unsigned_text(&root.request)?,
+                    first: row.first_offset,
+                    end: row.end_offset,
+                })
+            }));
+        }
+        Ok(requests)
+    }
+
     /// The `get_requests` documents of these rows, read as they are now.
-    pub fn export_documents(&mut self, ordinals: &[i64]) -> Result<Vec<Value>> {
+    pub fn export_documents(&self, epoch: &str, ordinals: &[i64]) -> Result<Vec<Value>> {
+        self.still(epoch)?;
         ordinals
             .iter()
             .map(|ordinal| {

@@ -31,6 +31,9 @@ use tokio::{
     time::Instant,
 };
 
+/// Rows whose records are looked for together: as many of them as run beside
+/// each other in most sessions.
+const WALK: usize = 1024;
 /// Maps kept, and answers kept for a caller that has not come back.
 const KEPT: usize = 4;
 
@@ -198,7 +201,7 @@ impl Job {
         loop {
             // Requests that run beside each other are looked for together.
             let (mut together, mut count) = (Vec::new(), 0);
-            while count < request_har::WALK
+            while count < WALK
                 && let Some(rows) = parts.next()
             {
                 count += rows.len();
@@ -260,8 +263,12 @@ impl Job {
         progress: &Progress<Part>,
     ) -> Result<()> {
         let mut found = Vec::with_capacity(parts.len());
+        let numbered = request_har::Rows {
+            requests: &self.requests,
+            epoch,
+        };
         for rows in parts {
-            let documents = request_har::row_documents(&self.requests, rows)?;
+            let documents = numbered.documents(rows)?;
             let bytes: Vec<Vec<u8>> = documents
                 .iter()
                 .map(serde_json::to_vec)
@@ -271,11 +278,9 @@ impl Job {
             found.push((key, documents, self.parts.kept(&key)));
         }
         let new = found.iter().filter(|(_, _, kept)| kept.is_none());
-        let places = request_har::places(
-            new.flat_map(|(_, documents, _)| documents),
-            &self.options.store,
-            || progress.wanted(),
-        )?;
+        let new = request_har::requests_of(new.flat_map(|(_, documents, _)| documents))?;
+        let mut places = event_query::Places::of(new.iter().copied());
+        places.walk(&self.options.store, new, || progress.wanted())?;
         // Cookie names need the cookie headers themselves; backend_map drops
         // every credential value before a rule reads the entry and never
         // returns one.

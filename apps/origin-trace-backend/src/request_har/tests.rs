@@ -4,6 +4,8 @@ use sha2::Digest;
 use super::stored::{Entry, PIECE, Stored, bytes_within};
 use super::*;
 
+mod changing_store;
+
 /// Stores `bytes` as an artifact of `root` and returns its manifest record.
 fn artifact(root: &Path, bytes: &[u8]) -> Value {
     let hash = hex::encode(sha2::Sha256::digest(bytes));

@@ -382,7 +382,8 @@ base::DictValue NativeConsoleRuntime::Complete(v8::Isolate* isolate,
 std::string NativeConsoleRuntime::Run(v8::Isolate* isolate,
                                       v8::Local<v8::Context> context,
                                       blink::WebLocalFrame* frame,
-                                      const std::string& command) {
+                                      const std::string& command,
+                                      bool& took_messages) {
   const base::AutoReset<bool> running(&g_running, true);
   const auto parsed = base::JSONReader::ReadDict(command, base::JSON_PARSE_RFC);
   base::DictValue result;
@@ -391,6 +392,7 @@ std::string NativeConsoleRuntime::Run(v8::Isolate* isolate,
   if (!operation)
     result = Failure("Malformed runtime command");
   else if (*operation == "poll") {
+    took_messages = true;
     return messages_.Poll();
   } else if (*operation == "clear") {
     Reset();

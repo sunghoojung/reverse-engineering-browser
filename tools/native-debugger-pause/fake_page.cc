@@ -115,7 +115,8 @@ Frame& Page::Add(const std::uint64_t console_id, Frame* parent) {
   added.render = std::make_shared<content::RenderFrame>(&added.web);
   added.host.document = added.web.document;
   added.host.console_id = console_id;
-  added.host.contents = &contents;
+  added.host.id = {next_routing_id_++};
+  added.host.contents = contents.get();
   added.host.interfaces = blink::AssociatedInterfaceProvider(added.render);
   content::RenderProcessHost::frames.push_back(&added.host);
   frames_.push_back(std::move(frame));
@@ -339,9 +340,39 @@ void Page::Hide(Frame& frame, const content::RenderFrameHost::LifecycleState sta
     }
   }
   const auto old = std::exchange(frame.host.lifecycle, state);
-  for (content::WebContentsObserver* const observer : std::vector(contents.observers)) {
+  for (content::WebContentsObserver* const observer : std::vector(contents->observers)) {
     observer->RenderFrameHostStateChanged(&frame.host, old, state);
   }
+}
+
+void Page::DeleteHosts(Frame& frame) {
+  for (const std::unique_ptr<Frame>& child : frames_) {
+    if (child->web.parent == &frame.web) {
+      // RenderFrameHostImpl::ResetChildren. Only a child is told of as hidden.
+      Hide(*child, content::RenderFrameHost::LifecycleState::kPendingDeletion);
+      DeleteHosts(*child);
+    }
+  }
+  if (!std::exchange(frame.host.live, false)) {
+    return;
+  }
+  for (content::WebContentsObserver* const observer : std::vector(contents->observers)) {
+    observer->RenderFrameDeleted(&frame.host);
+  }
+}
+
+// ~WebContentsImpl with FrameTree::Shutdown.
+void Page::Close() {
+  for (const std::unique_ptr<Frame>& frame : frames_) {
+    if (frame->host.contents != contents.get()) {
+      continue;
+    }
+    if (!frame->web.parent) {
+      DeleteHosts(*frame);
+    }
+    std::erase(content::RenderProcessHost::frames, &frame->host);
+  }
+  contents = std::make_unique<content::WebContents>();
 }
 
 void Page::StoreForBack(Frame& frame) {
@@ -355,6 +386,13 @@ void Page::Kill() {
   World::Get().renderer_dead = true;
   if (std::exchange(stopped, false)) {
     --World::Get().page_paused;
+  }
+  // RenderProcessHostImpl::ProcessDied.
+  content::RenderProcessHost::alive = false;
+  for (const std::unique_ptr<Frame>& frame : frames_) {
+    if (!frame->web.parent) {
+      DeleteHosts(*frame);
+    }
   }
   mojo::internal::PipeEnds::LoseRenderer();
 }

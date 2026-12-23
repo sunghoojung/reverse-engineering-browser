@@ -586,8 +586,9 @@ text. Each section is a collapsible pane:
   Console holds another document by the time the form is submitted, nothing
   is sent, the section says so, and the form is drawn again for the new
   document. Arming replaces the set and keeps the DOM rules the Console armed
-  on the same document. A refused set leaves nothing armed, and nothing is
-  retried. The form says what a rule cannot observe, because a wait for it
+  on the same document. A set the page refuses leaves nothing armed; one that
+  was not confirmed, as while another window runs a Console command, says why,
+  and the armed set above it is read again. Nothing is retried. The form says what a rule cannot observe, because a wait for it
   would then find nothing with nothing missing: only the main thread of armed
   documents records, never their workers or other documents, and this
   document's navigation clears its rules. **Keep for every later** *origin
@@ -1468,7 +1469,13 @@ Until the capture browser answers its first listing, the document list says it
 is waiting. A lost binding names why and needs a capture restart. A connected
 panel notices when another window, an agent or a lost binding ended its session
 instead of staying Connected, and a Disconnect clicked while a background read
-runs is always sent.
+runs is always sent. A refusal is an answer: while the back end still holds the
+session, as when another window runs a command, a page holds a Disconnect up or
+a rule is not valid, the panel stays **Connected**, keeps the document, the
+draft and its polling, and shows the refusal's own words. A session that went
+with the refusal reads as ended. **Connection lost** is left for a request that
+nothing answered, an answer that is malformed, and a refusal beside which the
+Console's state cannot be read.
 
 ### Document-start scripts
 
@@ -1519,13 +1526,17 @@ opening only; the rest is shown as plain text.
 Console keeps a persistent command composer below its independently scrolling
 transcript. Its header identifies the selected document and connection state;
 Find, Clear and Session settings remain available without leaving the dock.
-Each submitted command has a numbered running/completed/error state. A transport
+Each submitted command has a numbered running/completed/error state. One the
+back end refused is marked refused, with the reason as its result. A transport
 failure marks its outcome unavailable, preserves the next draft and delivered
 output, and never automatically retries the command. Use Session settings to
 refresh documents explicitly, or disconnect and start a fresh disposable session.
 The Run button and Enter both submit; the composer also shows its UTF-8 size.
-A command runs until it returns: while it runs, Run becomes **Stop**, which ends
-it in the page and marks it Stopped, keeping the changes it already made. Input
+A command waits for a page that is busy, then runs until it returns. Meanwhile
+Run is **Stop**, which ends it in the page and marks it Stopped, keeping the
+changes it already made; one that still waited never runs, and its result says
+so. The panel's own reads wait for a busy page too, but give way to a command,
+Refresh and Disconnect; the read behind **Await** is then made again. Input
 of any size up to the 4 GiB a Console record names is sent whole, the
 transcript shows it whole, and history keeps every command; inputs over 64 KiB
 are shown uncolored so typing stays fast.

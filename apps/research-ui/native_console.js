@@ -14,8 +14,18 @@
   let partialTargets = false, outputGeneration = 0;
   let queue = Promise.resolve(), generation = 0, pollRunning = false;
   let checking = false, submitting = false, commandNumber = 0, unread = 0;
-  // A command runs in the page until it returns; Stop ends it there.
-  let commandsRunning = 0, stopping = false;
+  // A command waits for a page that is busy, then runs until it returns; Stop
+  // ends either. `backgroundReads` are the running ones nobody typed.
+  let commandsRunning = 0, backgroundReads = 0, stopping = false, stops = 0;
+  // What the panel reads for itself, messages and completion, waits for a busy
+  // page too, and gives way to what is asked for by hand. A free page answers
+  // well within this time.
+  const giveWayAfter = 250;
+  let reading = null, yielded = null, asked = 0;
+  const within = (promise, milliseconds) => {
+    let timer;
+    return Promise.race([promise, new Promise(done => { timer = setTimeout(done, milliseconds); })]).finally(() => clearTimeout(timer));
+  };
   // A Console record names its length in 32 bits, so one command is at most
   // 4 GiB as UTF-8 JSON, its escapes included. Nothing else bounds a source.
   const recordLimit = 4294967295;
@@ -66,7 +76,7 @@
     controls.run.hidden = commandRunning; controls.interrupt.hidden = !commandRunning;
     controls.interrupt.disabled = stopping; controls.interrupt.textContent = stopping ? 'Stopping…' : 'Stop';
     const liveNotice = 'These documents come from the live capture. Select one, explicitly authorize mutation, then connect. Commands can change that captured page. This console cannot set breakpoints, step, or inspect paused frames.';
-    element('composer-status').textContent = commandRunning ? (stopping ? 'Stopping · changes already made stay' : 'Running until it returns · Stop ends it · next draft stays editable') : submitting ? 'Running · next draft stays editable' : disconnected ? 'Connection lost · refresh documents to recover' : !session ? (live ? (controls.target.value ? 'Connect to evaluate in the selected live document' : 'Select a live capture document') : initialized && !available ? 'Not available in this window' : 'Connect a disposable browser to begin') : !controls.target.value ? 'Select the document to execute in' : `Document ${controls.target.value} · ${formatBytes(sourceSize())}`;
+    element('composer-status').textContent = commandRunning ? (stopping ? 'Stopping · changes already made stay' : commandsRunning > backgroundReads ? 'Running until it returns · Stop ends it · next draft stays editable' : 'The page is busy · a background read waits for it · Stop ends it') : submitting ? 'Running · next draft stays editable' : disconnected ? 'Connection lost · refresh documents to recover' : !session ? (live ? (controls.target.value ? 'Connect to evaluate in the selected live document' : 'Select a live capture document') : initialized && !available ? 'Not available in this window' : 'Connect a disposable browser to begin') : !controls.target.value ? 'Select the document to execute in' : `Document ${controls.target.value} · ${formatBytes(sourceSize())}`;
     const emptyTitle = element('empty-title'), emptyText = element('empty-text'), emptyAction = element('empty-action');
     emptyTitle.textContent = checking ? 'Checking native Console' : disconnected ? 'Connection interrupted' : !available && initialized && !live ? 'Native Console unavailable' : !session ? (live ? (controls.target.value ? 'Connect to the live capture' : 'Select a live capture document') : 'Connect a disposable browser') : !controls.target.value ? 'Choose an execution document' : 'Ready for your first command';
     emptyText.textContent = disconnected ? 'Your output and draft are preserved. Refresh the document list before continuing; commands are never retried.' : !available && initialized && !live ? missing || 'Its state could not be read. Captured evidence can be read without it.' : !session ? (live ? liveNotice : 'Enter an authorized page in Session settings. Commands run in a separate disposable profile.') : !controls.target.value ? 'Select a document above. If the page just opened or navigated, refresh the document list.' : 'Enter an expression below. Expand returned objects to inspect bounded native properties; getters remain unevaluated.';
@@ -163,27 +173,74 @@
     renderControls();
   });
   controls['live-consent'].addEventListener('change', renderControls);
+  // The back end answered and refused, which a request that failed did not get.
+  class Refusal extends Error {}
+  const sentence = text => /[.!?]$/.test(text) ? text : `${text}.`;
   async function request(action, fields = {}, identity = session) {
     const response = await fetch('/api/native-console/actions', {
       method: 'POST', headers: {'Content-Type': 'application/json'}, cache: 'no-store',
       body: JSON.stringify({action, ...(['start', 'connect_live'].includes(action) ? {} : {session_id: identity}), ...fields})
     });
     const value = await response.json();
-    if (!response.ok) throw new Error(typeof value.error === 'string' ? value.error : `Console returned ${response.status}`);
+    if (!response.ok) throw new Refusal(typeof value.error === 'string' ? value.error : `Console returned ${response.status}`);
     if (!validState(value, documentStartActions.includes(action) ? 4 : 2) || value.state !== (action === 'stop' ? 'idle' : 'ready') ||
         !['start', 'stop', 'connect_live'].includes(action) && value.session_id !== identity) throw new TypeError('Malformed native console response');
     return value;
+  }
+  // Which session the back end holds. Null when that cannot be read.
+  async function readState() {
+    try {
+      const response = await fetch('/api/native-console', {cache: 'no-store'});
+      const value = await response.json();
+      return response.ok && validState(value) && typeof value.available === 'boolean' ? value : null;
+    } catch { return null; }
+  }
+  function sessionEnded(value, row, message) {
+    ++generation; session = null; disconnected = false; completion.close(); controls['live-consent'].checked = false;
+    if (documentSource !== 'live_capture') { documentSource = 'disposable'; clearTargets(); }
+    available = value.available; captureState(value);
+    boundary(row); notice(message, true); documentStart.reset();
+  }
+  // Most refusals change nothing: another window runs a command, the page is
+  // held, a rule is not valid. Some come with the end of the session. The
+  // status does not tell them apart and the back end's state does, so
+  // `Connection lost` is only said when neither can be read.
+  async function failed(error, identity, action, quiet, current) {
+    const refusal = error instanceof Refusal, text = sentence(error.message);
+    // What waits behind this read learns the same from its own answer.
+    if (refusal && quiet && asked) return {status: 'gave_way', text};
+    const state = refusal && identity ? await readState() : null;
+    if (!current()) return null;
+    if (refusal && (!identity || state?.session_id === identity)) {
+      disconnected = false;
+      if (action === 'runtime') return {status: 'refused', text};
+      notice(text, true); return null;
+    }
+    if (state) {
+      try {
+        sessionEnded(state, 'This Console session ended. Nothing was retried.',
+          `Console session ended. ${text}${state.live_available === false && state.message ? ` ${state.message}` : ''}`);
+        return null;
+      } catch { /* Its document listing is malformed, so nothing is known. */ }
+    }
+    invalidateTargets(); disconnected = true; notice(`${text} Commands are never retried automatically.`, true);
+    return null;
   }
   // Stop belongs to the session it was clicked for, not to a document
   // selection, so a selection change while it waits never discards it. It
   // counts as pending from the click, so the badge reads Working rather than
   // Connected and nothing else queues behind it.
   function enqueue(action, fields, apply, {quiet = false, context = false} = {}) {
-    const identity = session, target = controls.target.value, epoch = generation, stop = action === 'stop';
+    const identity = session, target = controls.target.value, epoch = generation, stop = action === 'stop', stopped = stops;
     if (stop) { ++pending; renderControls(); }
+    if (!quiet) ++asked;
+    const free = quiet ? null : giveWay(identity);
     const execute = async () => {
+      if (quiet && asked) return {status: 'gave_way', text: 'A command went first'};
+      if (!quiet) --asked;
       let counted = stop;
       try {
+        if (action === 'runtime' && !quiet && stopped !== stops) return {status: 'stopped', text: 'Stopped before it was sent; nothing ran'};
         if (stop && identity !== session) { notice('This Console session had already ended. Nothing was sent.'); return null; }
         if (!stop && (epoch !== generation || context && (!identity || identity !== session || target !== controls.target.value))) {
           if (!quiet) notice('Not sent: the document selection or session changed while this waited. Nothing ran.', true);
@@ -194,29 +251,45 @@
         if (!stop && epoch !== generation) return null;
         disconnected = false; return apply ? apply(value) : value;
       } catch (error) {
-        if (stop || epoch === generation) { invalidateTargets(); disconnected = true; notice(`${error.message}. Commands are never retried automatically.`, true); renderControls(); }
-        return null;
+        const current = () => stop ? identity === session : epoch === generation;
+        const answer = current() ? await failed(error, identity, action, quiet, current) : null;
+        renderControls(); return answer;
       } finally { if (counted) { --pending; renderControls(); } }
     };
-    const result = queue.then(execute); queue = result.catch(() => {}); return result;
+    const result = queue.then(() => free).then(execute); queue = result.catch(() => {}); return result;
+  }
+  // Takes back the panel's own read that still waits for the page. The queue
+  // waits for the answer, so this never ends the command that comes next.
+  async function giveWay(identity) {
+    const read = reading;
+    if (!read) return;
+    await within(read, giveWayAfter);
+    if (read === reading) { yielded = read; await request('interrupt', {}, identity).catch(() => {}); }
   }
   // Stop shows at once for an explicit command, and for a background one
   // (completion, polling) only once it is slow, so routine requests never
   // flash it.
   async function running(send, quiet) {
     let shown = false;
-    const show = () => { shown = true; ++commandsRunning; renderControls(); };
+    const show = () => { shown = true; ++commandsRunning; if (quiet) ++backgroundReads; renderControls(); };
     const slow = quiet ? setTimeout(show, 1000) : (show(), null);
-    try { return await send(); }
+    const sent = send(), read = quiet ? sent.catch(() => {}) : null;
+    if (quiet) reading = read;
+    try {
+      const value = await sent;
+      return quiet && read === yielded && value.status === 'stopped' ? {...value, status: 'gave_way'} : value;
+    }
     finally {
       clearTimeout(slow);
-      if (shown) { if (!--commandsRunning) stopping = false; renderControls(); }
+      if (quiet) reading = null;
+      if (shown) { if (quiet) --backgroundReads; if (!--commandsRunning) stopping = false; renderControls(); }
     }
   }
-  // Bypasses the queue, which the running command holds.
+  // Bypasses the queue, which the running command holds. A command that still
+  // waits in the queue is never sent.
   controls.interrupt.addEventListener('click', async () => {
     if (!session || stopping || !commandsRunning) return;
-    stopping = true; renderControls();
+    stopping = true; ++stops; renderControls();
     try {
       const value = await request('interrupt', {}, session);
       if (value.command !== 'stopping') { stopping = false; notice('The command had already returned. Nothing was stopped.'); }
@@ -317,16 +390,10 @@
     const identity = session, epoch = generation; watching = true;
     const execute = async () => {
       try {
-        const response = await fetch('/api/native-console', {cache: 'no-store'});
-        const value = await response.json();
-        if (!response.ok || !validState(value) || typeof value.available !== 'boolean' || value.session_id === identity ||
-            identity !== session || epoch !== generation || pending || submitting) return;
-        ++generation; session = null; completion.close(); controls['live-consent'].checked = false;
-        if (documentSource !== 'live_capture') { documentSource = 'disposable'; clearTargets(); }
-        available = value.available; captureState(value);
-        boundary('This Console session ended outside this window: another window or agent disconnected it, or its browser or binding ended. Nothing was retried.');
-        notice(`Console session ended outside this window.${value.message ? ` ${value.message}` : ''}`, true);
-        documentStart.reset();
+        const value = await readState();
+        if (!value || value.session_id === identity || identity !== session || epoch !== generation || pending || submitting) return;
+        sessionEnded(value, 'This Console session ended outside this window: another window or agent disconnected it, or its browser or binding ended. Nothing was retried.',
+          `Console session ended outside this window.${value.message ? ` ${value.message}` : ''}`);
       } catch { /* A failed read changes nothing; the next command reports its own failure. */ }
       finally { watching = false; renderControls(); }
     };
@@ -439,8 +506,9 @@
     // context. Queued/new explicit commands retain their document ownership.
     ++outputGeneration;
     transcript.clear(); updateOutputState();
-    if (session && controls.target.value && !disconnected) await runtime({operation: 'clear'});
-    if (!disconnected) notice('');
+    const connected = session;
+    const reply = session && controls.target.value && !disconnected ? await runtime({operation: 'clear'}) : null;
+    if (reply?.status === 'refused') notice(reply.text, true); else if (!disconnected && session === connected) notice('');
     renderControls();
   });
   const snippets = [];
@@ -476,7 +544,9 @@
         commandStatus.textContent = `#${scope.command} · ${value.status === 'ok' ? 'Complete' : value.status === 'stopped' ? 'Stopped' : value.status}`;
         commandRow.dataset.requestId = value.request_id || '';
         commandRow.dataset.level = value.status === 'ok' ? 'result' : 'error';
-        await poll();
+        // Its messages come before its result, unless the page is busy again:
+        // then the result does not wait for them.
+        await within(poll(), 500);
         if (helper && value.status === 'ok') {
           const kind = helper[1];
           if (kind === 'copy' && value.value) await copyValue(value.value, scope);

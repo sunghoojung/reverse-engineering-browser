@@ -13865,7 +13865,7 @@
             }
           },
           "409": {
-            "description": "A Console command is running; it runs until it returns or is stopped. A short action holding the session is awaited instead.",
+            "description": "A Console command waits for its page or is running; it ends when it returns or is stopped. A short action holding the session is awaited instead.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13927,7 +13927,7 @@
       "post": {
         "operationId": "native_console_action",
         "summary": "Connect the Console to one document, evaluate there, arm document-start scripts",
-        "description": "Live capture: connect_live selects one get_native_console document, any frame, and returns a session_id that lasts until stop. evaluate runs JavaScript of any size in its main world, returning status, type and the whole text; runtime adds inspect, await, poll (console messages; repeat while more), traffic and watch (non-pausing rules). A command runs until it returns, listed as get_native_console command; interrupt answers it stopped, keeping its changes. Another target_id or a navigated document returns stale_target and runs nothing: stop, then connect_live. arm_document_start replaces the armed set of snippets, which run only in documents created later: reload, then read get_native_console_document_start. add_document_start and remove_document_start (script_ids) change the set and keep its output; clear_document_start or a confirmed stop clears it. start opens a disposable browser. 409: another connection, or a stale session_id or binding_id; 503: document-start not permitted (agents need start_live_session document_start true). Never retried. Output is page data, not evidence.",
+        "description": "Live capture: connect_live selects one get_native_console document, any frame, and returns a session_id that lasts until stop. evaluate runs JavaScript of any size in its main world, returning status, type and the whole text; runtime adds inspect, await, poll (console messages; repeat while more), traffic and watch (non-pausing rules). A command waits for a busy page, then runs until it returns, listed as get_native_console command; interrupt answers it stopped, keeping its changes. Another target_id or a navigated document returns stale_target and runs nothing: stop, then connect_live. arm_document_start replaces the armed set of snippets, which run only in documents created later: reload, then read get_native_console_document_start. add_document_start and remove_document_start (script_ids) change the set and keep its output; clear_document_start or a confirmed stop clears it. start opens a disposable browser. 409: another connection, or a stale session_id or binding_id; 503: document-start not permitted (agents need start_live_session document_start true). Never retried. Output is page data, not evidence.",
         "tags": [
           "native-console"
         ],
@@ -46252,7 +46252,7 @@
               "status",
               "request_id"
             ],
-            "description": "Present while this session runs an evaluate or runtime command, which runs until it returns. The rest of the state is what it was when the command was sent; stopping means interrupt was sent."
+            "description": "Present while this session has sent an evaluate or runtime command, which waits for a busy page and then runs until it returns. The rest of the state is what it was when the command was sent; stopping means interrupt was sent."
           }
         },
         "required": [

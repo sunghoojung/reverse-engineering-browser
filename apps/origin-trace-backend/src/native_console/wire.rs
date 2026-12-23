@@ -43,6 +43,10 @@ pub(super) fn answer_deadline(first: bool, command_bytes: usize) -> Duration {
 // earlier one waited its whole deadline already.
 pub(super) const LATE_WAIT: Option<Duration> = Some(Duration::from_secs(1));
 
+// How long the browser may take to answer a Stop: past the 5 seconds after which
+// it answers for a page that does not (kNativeConsoleStopMillis).
+pub(super) const STOP_WAIT: Option<Duration> = Some(Duration::from_secs(7));
+
 // How long an answer may be owed at all. The capture browser connects its
 // Console once, so giving up ends it for the session: this is far past any
 // answer a browser that still works gives.
@@ -52,6 +56,14 @@ pub(super) const LATE_LIMIT: Duration = Duration::from_secs(300);
 // it, and how long after each refusal.
 pub(super) const BUSY_LIMIT: Duration = Duration::from_secs(6);
 pub(super) const BUSY_PAUSE: Duration = Duration::from_millis(200);
+
+// The whole answer to a command that a Stop reached before its page began with
+// it (kNativeConsoleNeverBegan). A command stopped later has other words, and
+// may have changed the page.
+pub(super) const NEVER_BEGAN: &str = "Stopped before it began; nothing ran";
+pub(super) fn never_began(answer: &Value) -> bool {
+    answer["status"] == "stopped" && answer["text"] == NEVER_BEGAN
+}
 
 // What keeps the browser from answering while the connection is sound.
 const HELD: &str = "A page does not answer while a dialog is open or while one of its scripts keeps running. The Console connection is kept";
@@ -70,6 +82,16 @@ pub(super) fn too_busy() -> Error {
     Error::new(
         408,
         "The capture browser was too busy for the Console, as while a page opens many frames at once. Nothing was done and the Console connection is kept: try again in a few seconds.",
+    )
+    .with_code(Code::Timeout)
+}
+
+// A page's command that nobody waits for any more was taken back from a page
+// that had not begun with it.
+pub(super) fn taken_back() -> Error {
+    Error::new(
+        408,
+        "The page did not take this up, so nothing was done. A page does not answer while a dialog is open or while one of its scripts keeps running: try again once it goes on.",
     )
     .with_code(Code::Timeout)
 }
@@ -236,9 +258,10 @@ impl ResponseHeader {
         }
         Ok(parsed)
     }
-    // The browser did not begin with the request, because its own thread was
-    // busy for the half second it gives one (kNativeConsoleDispatchMillis). A
-    // command that was sent a Stop is answered the same way, but it had begun.
+    // The browser did not begin with a listing or a document-start request,
+    // because its own thread was busy for the half second it gives one
+    // (kNativeConsoleDispatchMillis). A page's command waits instead, and is
+    // answered this way only when it had begun and did not answer its Stop.
     pub(super) fn is_too_busy(&self) -> bool {
         self.status == 5 && self.bytes > 0
     }

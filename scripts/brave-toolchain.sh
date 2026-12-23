@@ -44,6 +44,7 @@ readonly probe_objects=(
   "obj/brave/components/reverse_engineering_browser/renderer/native_debugger_inspector.o"
   "obj/brave/components/reverse_engineering_browser/renderer/native_debugger_values.o"
   "obj/brave/components/reverse_engineering_browser/debugger_pause_protocol/native_debugger_pause_reply.o"
+  "obj/brave/components/reverse_engineering_browser/browser/native_console_exchange.o"
   "obj/brave/components/reverse_engineering_browser/browser/native_console_session.o"
   "obj/brave/components/reverse_engineering_browser/browser/native_console_document_start.o"
   "obj/brave/components/reverse_engineering_browser/browser/native_console_io.o"

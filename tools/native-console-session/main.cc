@@ -25,6 +25,7 @@
 #include "brave/components/reverse_engineering_browser/browser/native_console_session.h"
 #include "brave/components/reverse_engineering_browser/common/native_console_io.h"
 #include "brave/components/reverse_engineering_browser/common/native_console_protocol.h"
+#include "brave/components/reverse_engineering_browser/common/native_console_turn.h"
 #include "brave/components/reverse_engineering_browser/common/native_probe_ipc.h"
 #include "case_runner.h"
 #include "console_stubs.h"
@@ -63,6 +64,9 @@ class PageAgent final : public reb::mojom::NativeConsoleAgent,
   bool keeps_runtime = false;
   std::vector<std::uint64_t> stops;
   int asked = 0;
+  // Commands that ran, and those that found their turn gone.
+  std::vector<std::uint64_t> ran;
+  std::vector<std::uint64_t> refused;
 
  private:
   void Bind(mojo::PendingAssociatedReceiver<reb::mojom::NativeConsoleAgent> receiver) {
@@ -74,21 +78,45 @@ class PageAgent final : public reb::mojom::NativeConsoleAgent,
     control_.reset();
     control_.Bind(std::move(control), nullptr);
   }
+  // What renderer/native_console_agent.cc does before anything of a command
+  // runs.
+  bool Begins(std::uint64_t request_id,
+              const base::UnsafeSharedMemoryRegion& turn,
+              RuntimeCallback& callback) {
+    auto mapping = turn.Map();
+    auto* const word = mapping.GetMemoryAs<reb::NativeConsoleTurnWord>();
+    Check(word != nullptr, "a command that comes with its word");
+    if (reb::BeginNativeConsoleTurn(*word)) {
+      ran.push_back(request_id);
+      return true;
+    }
+    refused.push_back(request_id);
+    std::move(callback).Run(static_cast<std::uint16_t>(Status::kStopped),
+                            static_cast<std::uint16_t>(Type::kUndefined),
+                            reb::kNativeConsoleNeverBegan);
+    return false;
+  }
   void Runtime(const base::UnguessableToken&,
-               std::uint64_t,
-               std::uint64_t,
+               std::uint64_t request_id,
+               base::UnsafeSharedMemoryRegion turn,
                const std::string&,
                RuntimeCallback callback) override {
+    if (!Begins(request_id, turn, callback)) {
+      return;
+    }
     held.push_back(std::move(callback));
     if (!keeps_runtime) {
       Finish(Status::kOk, Type::kRuntime, R"({"status":"ok"})");
     }
   }
   void Evaluate(const base::UnguessableToken&,
-                std::uint64_t,
-                std::uint64_t,
+                std::uint64_t request_id,
+                base::UnsafeSharedMemoryRegion turn,
                 const std::string& source,
                 EvaluateCallback callback) override {
+    if (!Begins(request_id, turn, callback)) {
+      return;
+    }
     held.push_back(std::move(callback));
     if (source != "hold") {
       Finish(Status::kOk, Type::kString, source);
@@ -482,6 +510,221 @@ void LateWatchKeepsNothing(Browser& browser) {
   browser.Do([&] { Check(kept() == first, "the rules that were kept before"); });
 }
 
+// A command waits for a page that is busy, and until it began it can be taken
+// back.
+
+void BusyPage(Browser& browser, const bool busy) {
+  browser.Do([busy] { World::Get().renderer_blocked = busy; });
+}
+
+void CommandWaitsForABusyPage(Browser& browser) {
+  const std::uint64_t target = browser.List().targets.front();
+  // Past every limit there is on the way to a page.
+  constexpr milliseconds kLong{reb::kNativeConsoleStopMillis + 1000};
+  for (const Operation operation : {Operation::kEvaluate, Operation::kRuntime}) {
+    BusyPage(browser, true);
+    const std::uint64_t request =
+        browser.Send(operation, target, R"({"operation":"evaluate","source":"1"})");
+    Check(!browser.Read(kLong).arrived, "no answer while the page is busy");
+    browser.Do([&] { Check(browser.top->agent->ran.empty(), "nothing that ran"); });
+    BusyPage(browser, false);
+    CheckAnswer(browser.Read(Browser::kSoon), Status::kOk, "");
+    browser.Do([&] {
+      Check(std::exchange(browser.top->agent->ran, {}) == std::vector{request},
+            "the command, once");
+    });
+  }
+  CheckGoesOn(browser);
+}
+
+void StopBeforeItBegan(Browser& browser) {
+  const std::uint64_t target = browser.List().targets.front();
+  for (const Operation operation : {Operation::kEvaluate, Operation::kRuntime}) {
+    BusyPage(browser, true);
+    const std::uint64_t request =
+        browser.Send(operation, target, R"({"operation":"evaluate","source":"1"})");
+    Check(!browser.Read(milliseconds(700)).arrived, "no answer while the page is busy");
+    browser.Send(Operation::kStop);
+    const Answer answer = browser.Read(milliseconds(500));
+    CheckAnswer(answer, Status::kStopped, "Stopped before it began");
+    Check(answer.text == reb::kNativeConsoleNeverBegan, "the words of its own");
+    // Everything that needs no page goes on, with the page still busy.
+    Check(browser.List().targets.size() == 2, "a listing while the page is busy");
+    BusyPage(browser, false);
+    CheckGoesOn(browser);
+    browser.Do([&] {
+      auto& agent = *browser.top->agent;
+      Check(std::ranges::find(agent.ran, request) == agent.ran.end(), "a command that never ran");
+      Check(agent.refused == std::vector{request} && agent.stops.empty(),
+            "one that found its turn gone, and no Stop for the page");
+      agent.refused.clear();
+    });
+  }
+}
+
+// The browser's own thread is busy past its limit: a command waits for that as
+// well, and what only the browser does is refused, to be asked for again.
+void BrowserIsBusy(Browser& browser) {
+  const std::uint64_t target = browser.List().targets.front();
+  const auto busy = [] {
+    World::Get().Post(
+        Queue::kUi, base::BindOnce([] {
+          std::this_thread::sleep_for(milliseconds(2 * reb::kNativeConsoleDispatchMillis));
+        }));
+  };
+  busy();
+  const std::uint64_t request = browser.Send(Operation::kEvaluate, target, "1");
+  CheckAnswer(browser.Read(milliseconds(3000)), Status::kOk, "1");
+  browser.Do([&] { Check(browser.top->agent->ran == std::vector{request}, "the command, once"); });
+  for (const Operation operation : {Operation::kTargets, Operation::kDocumentStart}) {
+    busy();
+    browser.Send(operation, 0, operation == Operation::kTargets ? "" : R"({"operation":"clear"})");
+    CheckAnswer(browser.Read(milliseconds(3000)), Status::kTimeout, "nothing was done");
+  }
+  CheckGoesOn(browser);
+}
+
+// The Stop is answered from the socket's own thread, and the browser's thread
+// finds the command withdrawn when it gets to it.
+void StopWhileTheBrowserIsBusy(Browser& browser) {
+  const std::uint64_t target = browser.List().targets.front();
+  std::promise<void> free;
+  World::Get().Post(
+      Queue::kUi,
+      base::BindOnce([](std::promise<void>* until) { until->get_future().wait(); }, &free));
+  browser.Send(Operation::kEvaluate, target, "1");
+  browser.Send(Operation::kStop);
+  CheckAnswer(browser.Read(milliseconds(500)), Status::kStopped, reb::kNativeConsoleNeverBegan);
+  free.set_value();
+  CheckGoesOn(browser);
+  browser.Do([&] {
+    Check(browser.top->agent->ran.size() == 1, "only what came after it");
+    Check(browser.top->agent->refused.empty(), "a page that was not even asked");
+  });
+}
+
+// Whatever a Stop and a page do at the same time, one of them wins: the answer
+// says that nothing ran exactly when nothing did.
+void StopRacesTheBeginning(Browser& browser) {
+  const std::uint64_t target = browser.List().targets.front();
+  int stopped = 0;
+  int answered = 0;
+  for (int round = 0; round < 60; ++round) {
+    BusyPage(browser, true);
+    const std::uint64_t request = browser.Send(Operation::kEvaluate, target, "1");
+    browser.Send(Operation::kStop);
+    // The socket's thread looks for a Stop every 50 ms, so the page is free
+    // about when it does.
+    std::this_thread::sleep_for(std::chrono::microseconds(round * 1200));
+    BusyPage(browser, false);
+    const Answer answer = browser.Read(Browser::kSoon);
+    Check(answer.arrived, "an answer");
+    const bool never = answer.header.status == Status::kStopped;
+    Check(never ? answer.text == reb::kNativeConsoleNeverBegan : answer.text == "1",
+          "the words of one of the two");
+    ++(never ? stopped : answered);
+    // Its own answer has gone through the page's queue after the command.
+    CheckAnswer(browser.Evaluate(target, "after"), Status::kOk, "after");
+    browser.Do([&] {
+      const auto& ran = browser.top->agent->ran;
+      Check((std::ranges::find(ran, request) == ran.end()) == never, "what the answer said");
+    });
+  }
+  Check(stopped > 0 && answered > 0, "rounds that went each way");
+}
+
+void DocumentGoesBeforeItBegan(Browser& browser) {
+  const std::uint64_t target = browser.List().targets.front();
+  BusyPage(browser, true);
+  const std::uint64_t request = browser.Send(Operation::kEvaluate, target, "1");
+  Check(!browser.Read(milliseconds(700)).arrived, "no answer while the page is busy");
+  browser.Do([&] {
+    browser.top->host.lifecycle = content::RenderFrameHost::LifecycleState::kInBackForwardCache;
+  });
+  const Answer answer = browser.Read(milliseconds(4000));
+  CheckAnswer(answer, Status::kStaleTarget, "before the command began; nothing ran");
+  Check(answer.text.find("side effects") == std::string::npos, "no word of effects");
+  // Back again: a command that was answered for does not begin after all.
+  browser.Do([&] {
+    browser.top->host.lifecycle = content::RenderFrameHost::LifecycleState::kActive;
+    World::Get().renderer_blocked = false;
+  });
+  CheckGoesOn(browser);
+  browser.Do([&] {
+    Check(browser.top->agent->refused == std::vector{request}, "a command that never ran");
+  });
+}
+
+void RendererGoesBeforeItBegan(Browser& browser) {
+  const std::uint64_t target = browser.List().targets.front();
+  BusyPage(browser, true);
+  browser.Send(Operation::kEvaluate, target, "1");
+  Check(!browser.Read(milliseconds(700)).arrived, "no answer while the page is busy");
+  // The browser has bound its end, and the process ends before the page looked.
+  browser.Do([&] {
+    mojo::internal::PipeEnds::LoseRenderer();
+    browser.LoseRenderer(*browser.top);
+    World::Get().renderer_blocked = false;
+  });
+  CheckAnswer(browser.Read(Browser::kSoon), Status::kStaleTarget,
+              "before the command began; nothing ran");
+  browser.Do([&] { browser.Commit(*browser.top); });
+  CheckGoesOn(browser);
+}
+
+void OwnerLeavesBeforeItBegan(Browser& browser) {
+  const std::uint64_t target = browser.List().targets.front();
+  BusyPage(browser, true);
+  const std::uint64_t request = browser.Send(Operation::kEvaluate, target, "1");
+  Check(!browser.Read(milliseconds(700)).arrived, "no answer while the page is busy");
+  browser.CloseOwner();
+  browser.Eventually([&] { return browser.retired; }, "a session that ends with its owner");
+  BusyPage(browser, false);
+  browser.Eventually([&] { return browser.top->agent->refused == std::vector{request}; },
+                     "a command that finds its turn gone");
+  browser.Do([&] { Check(browser.top->agent->ran.empty(), "nothing that ran"); });
+}
+
+void NoSharedMemory(Browser& browser) {
+  const std::uint64_t target = browser.List().targets.front();
+  base::UnsafeSharedMemoryRegion::none_left = true;
+  CheckAnswer(browser.Evaluate(target, "1"), Status::kForbidden, "nothing ran");
+  base::UnsafeSharedMemoryRegion::none_left = false;
+  browser.Do([&] { Check(browser.top->agent->ran.empty(), "nothing that ran"); });
+  CheckGoesOn(browser);
+}
+
+// An unwatch that was stopped before it began forgets nothing, and one that ran,
+// or whose document is gone, forgets what is kept.
+void StoppedUnwatchForgetsNothing(Browser& browser) {
+  const std::uint64_t target = browser.List().targets.front();
+  const std::string unwatch = R"({"operation":"unwatch"})";
+  const auto keep = [&] {
+    browser.Send(Operation::kRuntime, target,
+                 R"({"operation":"watch","keep":true,"rules":{"events":["click"]}})");
+    CheckAnswer(browser.Read(Browser::kSoon), Status::kOk, "top-frame");
+  };
+  const auto check = [&](const bool kept, const std::string_view what) {
+    browser.Do([&] { Check((reb::NativeProbeSession::Get().kept != nullptr) == kept, what); });
+  };
+  keep();
+  BusyPage(browser, true);
+  browser.Send(Operation::kRuntime, target, unwatch);
+  Check(!browser.Read(milliseconds(300)).arrived, "no answer while the page is busy");
+  browser.Send(Operation::kStop);
+  CheckAnswer(browser.Read(milliseconds(500)), Status::kStopped, reb::kNativeConsoleNeverBegan);
+  check(true, "rules that are still kept");
+  BusyPage(browser, false);
+  browser.Send(Operation::kRuntime, target, unwatch);
+  CheckAnswer(browser.Read(Browser::kSoon), Status::kOk, "ok");
+  check(false, "rules that are forgotten");
+  keep();
+  browser.Do([&] { browser.Commit(*browser.top); });
+  browser.Send(Operation::kRuntime, target, unwatch);
+  CheckAnswer(browser.Read(Browser::kSoon), Status::kStaleTarget, "navigated");
+  check(false, "rules that are forgotten without their document");
+}
+
 void OwnerLeaves(Browser& browser) {
   browser.Send(Operation::kEvaluate, browser.List().targets.front(), "hold");
   browser.Eventually([&] { return browser.top->agent->held.size() == 1; }, "the command runs");
@@ -510,6 +753,16 @@ int main(int count, char** arguments) {
       {"a page answers under the browser's answer", &stand_in::PageAnswersUnderTheBrowsersAnswer},
       {"a late watch keeps nothing", &stand_in::LateWatchKeepsNothing},
       {"the owner leaves", &stand_in::OwnerLeaves},
+      {"a command waits for a busy page", &stand_in::CommandWaitsForABusyPage},
+      {"the browser itself is busy", &stand_in::BrowserIsBusy},
+      {"a Stop before the command began", &stand_in::StopBeforeItBegan},
+      {"a Stop while the browser is busy", &stand_in::StopWhileTheBrowserIsBusy},
+      {"a Stop races the beginning", &stand_in::StopRacesTheBeginning},
+      {"a document goes before the command began", &stand_in::DocumentGoesBeforeItBegan},
+      {"a renderer goes before the command began", &stand_in::RendererGoesBeforeItBegan},
+      {"the owner leaves before the command began", &stand_in::OwnerLeavesBeforeItBegan},
+      {"no shared memory for a command", &stand_in::NoSharedMemory},
+      {"a stopped unwatch forgets nothing", &stand_in::StoppedUnwatchForgetsNothing},
   };
   std::vector<stand_in::NamedCase> named;
   for (const auto& each : cases) {

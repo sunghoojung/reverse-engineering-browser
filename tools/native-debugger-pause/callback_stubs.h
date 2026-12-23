@@ -146,8 +146,16 @@ struct Traits<R (C::*)(Ps...) const, void> {
   using Ret = R;
   using Params = List<const C*, Ps...>;
 };
+template <typename R, typename... Ps>
+struct Traits<OnceCallback<R(Ps...)>, void> {
+  using Ret = R;
+  using Params = List<Ps...>;
+};
 template <typename F>
-struct Traits<F, std::enable_if_t<std::is_class_v<F>>> {
+    struct Traits < F,
+    std::enable_if_t < std::is_class_v<F>&& requires {
+  &F::operator();
+} >> {
   using Inner = Traits<decltype(&F::operator()), void>;
   using Ret = typename Inner::Ret;
   // The closure object is not an argument a caller binds.
@@ -201,6 +209,8 @@ R Invoke(Functor& functor, Bound& bound, Args&&... args) {
                                                         std::forward<Args>(args)...);
             }
           }(values...);
+        } else if constexpr (requires { typename Functor::Body; }) {
+          return std::move(functor).Run(Unwrap<Once>(values)..., std::forward<Args>(args)...);
         } else {
           return functor(Unwrap<Once>(values)..., std::forward<Args>(args)...);
         }

@@ -16,6 +16,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -45,6 +46,7 @@
 #include "brave/components/reverse_engineering_browser/common/native_debugger_pause_reply.h"
 #include "build/build_config.h"
 #include "content/public/browser/browser_thread.h"
+#include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/web_contents.h"
@@ -189,8 +191,8 @@ class Host : public mojom::NativeDebuggerPauseObserver {
   friend class base::NoDestructor<Host>;
 
   // Tells the host when the selected document stops being the one its frame
-  // shows. A stopped renderer is not told that itself: the message that would
-  // tell it waits on the thread that is stopped.
+  // shows, or goes with its frame. A stopped renderer is not told that itself:
+  // the message that would tell it waits on the thread that is stopped.
   class DocumentWatch final : public content::WebContentsObserver {
    public:
     explicit DocumentWatch(Host& host) : host_(host) {}
@@ -202,7 +204,17 @@ class Host : public mojom::NativeDebuggerPauseObserver {
                                      content::RenderFrameHost::LifecycleState old_state,
                                      content::RenderFrameHost::LifecycleState new_state) override {
       if (!IsShown(new_state)) {
-        host_->OnDocumentHidden(frame->GetDocumentToken().value());
+        host_->OnFrameGone(*frame);
+      }
+    }
+
+    // The page of a closed tab never stops being the shown one: it is deleted
+    // with the tab, while its process can live on for another tab.
+    void RenderFrameDeleted(content::RenderFrameHost* frame) override {
+      // Said of a process that ended as well. The document did not go then, and
+      // the end of the pipes says which of the two it was.
+      if (frame->GetProcess()->IsInitializedAndNotDead()) {
+        host_->OnFrameGone(*frame);
       }
     }
 
@@ -315,17 +327,21 @@ class Host : public mojom::NativeDebuggerPauseObserver {
     broker_ = std::move(broker);
     watch_.Observe(content::WebContents::FromRenderFrameHost(frame));
     document_ = token;
+    frame_ = frame->GetGlobalId();
     selected_target_ = target_id;
     attached_ = true;
     return true;
   }
 
-  void OnDocumentHidden(const base::UnguessableToken& document) {
-    if (!attached_ || document != document_) {
+  // The frame is known by its id: Chromium allows no question about the
+  // document of one that has not committed, and those are deleted too.
+  void OnFrameGone(content::RenderFrameHost& frame) {
+    if (!attached_ || frame.GetGlobalId() != frame_) {
       return;
     }
-    // Navigated away from, kept for the back button or removed. Dropping the
-    // pipes resumes and disarms it whatever its main thread is doing.
+    // Navigated away from, kept for the back button, removed or closed.
+    // Dropping the pipes resumes and disarms it whatever its main thread is
+    // doing.
     last_clear_ = kNativeDebuggerPauseClearNavigated;
     Detach();
   }
@@ -339,8 +355,9 @@ class Host : public mojom::NativeDebuggerPauseObserver {
 
   void OnObserverLost() {
     // A renderer that said why its authorization ended keeps that reason. One
-    // that said nothing went away whole: with its document, which a closed tab
-    // does, or under it, which is a lost connection and nothing else is.
+    // that said nothing went away whole: with its document, which the last tab
+    // of a process does, or under it, which is a lost connection and nothing
+    // else is.
     if (attached_) {
       last_clear_ = Resolve(selected_target_) ? kNativeDebuggerPauseClearPeerLost
                                               : kNativeDebuggerPauseClearNavigated;
@@ -363,6 +380,7 @@ class Host : public mojom::NativeDebuggerPauseObserver {
     attached_ = false;
     selected_target_ = 0;
     document_ = base::UnguessableToken::Null();
+    frame_ = content::GlobalRenderFrameHostId();
     told_state_.reset();
     watch_.Observe(nullptr);
     // Whoever is still waiting on a renderer that dropped its answer.
@@ -374,10 +392,11 @@ class Host : public mojom::NativeDebuggerPauseObserver {
   }
 
   // Leaves last_clear_ alone: the state read that follows says why the
-  // authorization ended.
+  // authorization ended. The renderer hears the same with the end of its pipe,
+  // for the record it writes: a lost peer is one that gives no reason.
   void Detach() {
     Disarm();
-    agent_.reset();
+    agent_.ResetWithReason(last_clear_, std::string_view());
     broker_.reset();
     observer_.reset();
   }
@@ -530,6 +549,7 @@ class Host : public mojom::NativeDebuggerPauseObserver {
   std::uint64_t selected_target_ = 0;
   std::uint8_t last_clear_ = kNativeDebuggerPauseClearNone;
   base::UnguessableToken document_ = base::UnguessableToken::Null();
+  content::GlobalRenderFrameHostId frame_;
   DocumentWatch watch_{*this};
   // The state the renderer last pushed, and when it arrived.
   std::optional<base::DictValue> told_state_;

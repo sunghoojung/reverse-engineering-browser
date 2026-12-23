@@ -23,6 +23,7 @@ NATIVE_WORKER_TRANSFER_GATE_OBJECT := $(BUILD_DIR)/browser/integration/brave/ove
 NATIVE_PROXY_POLICY_OBJECT := $(BUILD_DIR)/browser/integration/brave/overlay/components/reverse_engineering_browser/browser/native_proxy_policy.o
 NATIVE_PROXY_POLICY_TEST := $(BUILD_DIR)/check-native-proxy-policy
 NATIVE_CONSOLE_DOCUMENT_START_TEST := $(BUILD_DIR)/check-native-console-document-start
+NATIVE_CONSOLE_TURN_TEST := $(BUILD_DIR)/check-native-console-turn
 EVENT_TEST_BINARY := $(BUILD_DIR)/tests/event-test
 EVENT_BROKER_TEST_BINARY := $(BUILD_DIR)/tests/event-broker-test
 VM_DISPATCH_TEST_BINARY := $(BUILD_DIR)/tests/vm-dispatch-test
@@ -43,7 +44,7 @@ RECORDING_RING_TEST := $(BUILD_DIR)/tests/recording-ring-test
 RECORDING_TRANSPORT_TEST := $(BUILD_DIR)/tests/recording-transport-test
 RECORDING_VERIFY_TEST := $(BUILD_DIR)/tests/recording-verify-test
 RECORDING_HARDENING_TEST := $(BUILD_DIR)/tests/recording-hardening-test
-NATIVE_TEST_BINARIES := $(RECORDING_RING_TEST) $(RECORDING_TRANSPORT_TEST) $(RECORDING_VERIFY_TEST) $(RECORDING_HARDENING_TEST) $(ARTIFACT_TEST_BINARY) $(EVENT_TEST_BINARY) $(EVENT_BROKER_TEST_BINARY) $(VM_DISPATCH_TEST_BINARY) $(OWNED_REGISTER_SAMPLER_TEST) $(PAGE_GUEST_SAMPLER_TEST) $(NATIVE_GUEST_TEST) $(JS_DISPATCH_TEST) $(NETWORK_REQUEST_TEST) $(NETWORK_SCOPE_TEST) $(TAB_LINK_TEST) $(WEBSOCKET_TEST) $(JS_INVOCATION_TEST) $(REQUEST_STACK_TEST) $(DEBUGGER_OBSERVATION_TEST) $(DEBUGGER_PAUSE_WIRE_TEST) $(NATIVE_CONSOLE_DOCUMENT_START_TEST)
+NATIVE_TEST_BINARIES := $(RECORDING_RING_TEST) $(RECORDING_TRANSPORT_TEST) $(RECORDING_VERIFY_TEST) $(RECORDING_HARDENING_TEST) $(ARTIFACT_TEST_BINARY) $(EVENT_TEST_BINARY) $(EVENT_BROKER_TEST_BINARY) $(VM_DISPATCH_TEST_BINARY) $(OWNED_REGISTER_SAMPLER_TEST) $(PAGE_GUEST_SAMPLER_TEST) $(NATIVE_GUEST_TEST) $(JS_DISPATCH_TEST) $(NETWORK_REQUEST_TEST) $(NETWORK_SCOPE_TEST) $(TAB_LINK_TEST) $(WEBSOCKET_TEST) $(JS_INVOCATION_TEST) $(REQUEST_STACK_TEST) $(DEBUGGER_OBSERVATION_TEST) $(DEBUGGER_PAUSE_WIRE_TEST) $(NATIVE_CONSOLE_DOCUMENT_START_TEST) $(NATIVE_CONSOLE_TURN_TEST)
 ORIGIN_TRACE_BACKEND := apps/origin-trace-backend/target/debug/origin-trace-backend
 VM_ANALYZER := apps/origin-trace-backend/target/debug/origin-trace-vm
 
@@ -167,7 +168,10 @@ $(NATIVE_PROXY_POLICY_TEST): $(BUILD_DIR)/tools/check-native-proxy-policy.o $(NA
 # dependency-free, so the production decision code links without Chromium.
 $(NATIVE_CONSOLE_DOCUMENT_START_TEST): $(BUILD_DIR)/tools/check-native-console-document-start.o
 
-$(BUILD_DIR)/tools/check-native-proxy-policy.o $(BUILD_DIR)/tools/check-native-console-document-start.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
+# So is the word that lets a command begin or takes it back.
+$(NATIVE_CONSOLE_TURN_TEST): $(BUILD_DIR)/tools/check-native-console-turn.o
+
+$(BUILD_DIR)/tools/check-native-proxy-policy.o $(BUILD_DIR)/tools/check-native-console-document-start.o $(BUILD_DIR)/tools/check-native-console-turn.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
 
 $(APP_BINARIES) $(NATIVE_PROXY_POLICY_TEST) $(OWNED_VM_FIXTURE_TEST) $(NATIVE_TEST_BINARIES) $(RECORDING_THROUGHPUT):
 	@mkdir -p $(@D)
@@ -189,7 +193,7 @@ $(BUILD_DIR)/%.o: %.cc
 NATIVE_CPP_SOURCES := $(wildcard src/*/*.cpp apps/*/*.cpp services/*/*.cpp tests/*.cpp)
 NATIVE_OBJECTS := $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(NATIVE_CPP_SOURCES)) \
 	$(NATIVE_CONSOLE_MESSAGES_OBJECT) $(NATIVE_PROBE_QUEUE_OBJECT) $(NATIVE_CONSOLE_IO_OBJECT) $(NATIVE_WORKER_SOURCE_OBJECT) $(NATIVE_WORKER_OBSERVATION_OBJECT) $(NATIVE_WORKER_TRANSFER_OBJECT) $(NATIVE_WORKER_AUTHORITY_OBJECT) $(NATIVE_WORKER_TRANSFER_GATE_OBJECT) \
-	$(NATIVE_PROXY_POLICY_OBJECT) $(BUILD_DIR)/tools/check-native-proxy-policy.o $(BUILD_DIR)/tools/check-native-console-document-start.o $(BUILD_DIR)/tools/decoder-test-driver.o $(BUILD_DIR)/tools/check-owned-vm-fixture.o
+	$(NATIVE_PROXY_POLICY_OBJECT) $(BUILD_DIR)/tools/check-native-proxy-policy.o $(BUILD_DIR)/tools/check-native-console-document-start.o $(BUILD_DIR)/tools/check-native-console-turn.o $(BUILD_DIR)/tools/decoder-test-driver.o $(BUILD_DIR)/tools/check-owned-vm-fixture.o
 
 $(NATIVE_OBJECTS) $(BUILD_DIR)/tools/check-decoder-scale.o: mk/config.mk mk/native.mk $(MACOS_INFO_PLIST)
 $(APP_BINARIES) $(NATIVE_PROXY_POLICY_TEST) $(OWNED_VM_FIXTURE_TEST) $(NATIVE_TEST_BINARIES) $(RECORDING_THROUGHPUT): mk/native.mk

@@ -341,7 +341,10 @@ final class LiveSessionCoordinator {
     let failed: (Failure) -> Void
   }
 
-  private(set) var phase = Phase.idle
+  private(set) var phase = Phase.idle {
+    didSet { if phase != oldValue { phaseChanged?() } }
+  }
+  var phaseChanged: (() -> Void)?
   private var launch: Launch?
 
   var isRunning: Bool {

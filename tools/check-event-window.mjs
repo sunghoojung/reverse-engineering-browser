@@ -43,7 +43,7 @@ const context = {state, TextEncoder, TextDecoder, elements, document, window, na
   showCaptureGapsInEvidence() { evidenceShown += 1; }};
 runInNewContext(chipsSource, context);
 const api = runInNewContext(
-  `${failedNoticeHelpers}\n${models}\n${app.slice(start, end)};({isBrokerResponse,isBrokerEvent,decodePayload,acceptEventWindow,captureWideTotal,countSequenceGaps,countReportedQueueDrops,requestsFromEvents,shownSequenceGaps,shownQueueDrops,shownNamedGaps,namedGapsFromEvents,namedGapsIn,captureGapClasses,captureGapClassChip,captureGapStatusChip,eventCountScopeLabel,eventCountScopeTitle,fingerprintCoverageNotice,renderNetworkNotice,fingerprintSignalCategories,vmGapCategories,networkGapCategories,decodeBrokerRefusal,brokerRefusalsFromEvents,shownBrokerRefusals,fingerprintEventsFromEvents})`,
+  `${failedNoticeHelpers}\n${models}\n${app.slice(start, end)};({isBrokerResponse,isBrokerEvent,decodePayload,acceptEventWindow,captureWideTotal,countSequenceGaps,countReportedQueueDrops,requestsFromEvents,shownSequenceGaps,shownQueueDrops,shownNamedGaps,namedGapReason,namedGapsFromEvents,namedGapsIn,captureGapClasses,captureGapClassChip,captureGapStatusChip,eventCountScopeLabel,eventCountScopeTitle,fingerprintCoverageNotice,renderNetworkNotice,fingerprintSignalCategories,vmGapCategories,networkGapCategories,decodeBrokerRefusal,brokerRefusalsFromEvents,shownBrokerRefusals,fingerprintEventsFromEvents})`,
   context
 );
 const chips = context.RebEvidenceChips;
@@ -85,13 +85,13 @@ assert.equal(api.captureWideTotal(280), null);
   assert.equal(chip.name, '560 gaps in the stored capture');
   assert.equal(chip.tone, 'loss');
   assert.equal(chip.breakdown.scope, 'stored capture');
-  assert.deepEqual(Array.from(chip.breakdown.rows, row => [row.label, row.count]), [['Sequence gaps', 280n], ['Queue drops', 280n]]);
-  assert.equal(chip.breakdown.note, 'Counts can overlap: a queue drop can also leave a sequence gap.');
+  assert.deepEqual(Array.from(chip.breakdown.rows, row => [row.label, row.count]), [['Record numbers missing', 280n], ['Records dropped', 280n]]);
+  assert.equal(chip.breakdown.note, 'Counts can overlap: a dropped record can also leave its number missing.');
 }
 api.renderNetworkNotice();
 assert.deepEqual(notice(), {hidden: false, kind: 'gap', lead: 'Incomplete capture',
-  chips: ['280 sequence gaps', '280 queue drops', `newest ${n(5000)} events`],
-  names: ['280 sequence gaps in the stored capture', '280 queue drops in the stored capture', `Rows come from the newest ${n(5000)} events`],
+  chips: ['280 record numbers missing', '280 records dropped', `newest ${n(5000)} events`],
+  names: ['280 record numbers missing in the stored capture', '280 records dropped in the stored capture', `Rows come from the newest ${n(5000)} events`],
   text: notice().text});
 assert.match(notice().text, /Show in Evidence$/);
 elements.networkNotice.querySelector('.ev-notice-action[data-action="evidence"]').click();
@@ -103,7 +103,7 @@ assert.equal(evidenceShown, 1, 'Show in Evidence opens the coverage panel');
   sequence.click();
   assert.equal(sequence.getAttribute('aria-expanded'), 'true');
   const panel = document.getElementById(sequence.getAttribute('aria-controls'));
-  assert.match(panel.textContent, /^Sequence gapsstored captureSequence IDs absent between the first and last record of a process/);
+  assert.match(panel.textContent, /^Record numbers missingstored captureThe browser numbers its records, and these numbers were never stored\./);
   sequence.click();
   assert.equal(sequence.getAttribute('aria-expanded'), 'false');
 }
@@ -116,20 +116,20 @@ assert.equal(notice().hidden, true, 'A dismissed line stays dismissed across pol
 assert.equal(statusChip().text, '560 gaps');
 state.eventMalformedLines = 2;
 api.renderNetworkNotice();
-assert.deepEqual(notice().chips, ['280 sequence gaps', '280 queue drops', '2 unreadable lines', `newest ${n(5000)} events`], 'A new class brings the line back');
+assert.deepEqual(notice().chips, ['280 record numbers missing', '280 records dropped', '2 unreadable lines', `newest ${n(5000)} events`], 'A new class brings the line back');
 state.eventMalformedLines = 0;
 api.renderNetworkNotice();
 assert.equal(notice().hidden, false);
 // Every count reads in the locale grouping, never as raw digits.
 state.sequenceGaps = 75511n;
 api.renderNetworkNotice();
-assert.equal(notice().chips[0], `${n(75511)} sequence gaps`);
+assert.equal(notice().chips[0], `${n(75511)} record numbers missing`);
 assert.equal(statusChip().text, `${n(75791)} gaps`);
-if (new Intl.NumberFormat().resolvedOptions().locale.startsWith('en')) assert.equal(notice().chips[0], '75,511 sequence gaps');
+if (new Intl.NumberFormat().resolvedOptions().locale.startsWith('en')) assert.equal(notice().chips[0], '75,511 record numbers missing');
 state.sequenceGaps = 280n;
 assert.equal(
   api.fingerprintCoverageNotice(280n, 280n),
-  'Fingerprint activity is visible with partial coverage: 280 sequence-gap IDs were observed in the stored capture; 280 queue drops were reported in the stored capture (may overlap sequence gaps).'
+  'Some fingerprint activity may be missing: 280 record numbers missing, 280 records dropped in the stored capture. The status bar says why.'
 );
 
 state.sequenceGaps = null;
@@ -209,8 +209,8 @@ const bounded = {...response, sequence_gaps: '280', event_window: coverage, netw
 assert.equal(api.isBrokerResponse(bounded), true);
 api.acceptEventWindow(bounded);
 api.renderNetworkNotice();
-assert.deepEqual(notice().chips, ['280 sequence gaps', '280 queue drops', `newest ${n(5000)} events`, 'newest 64 MiB']);
-assert.deepEqual(notice().names.slice(0, 2), ['280 sequence gaps in the scanned tail', '280 queue drops in the scanned tail']);
+assert.deepEqual(notice().chips, ['280 record numbers missing', '280 records dropped', `newest ${n(5000)} events`, 'newest 64 MiB']);
+assert.deepEqual(notice().names.slice(0, 2), ['280 record numbers missing in the scanned tail', '280 records dropped in the scanned tail']);
 {
   const limit = elements.networkNotice.querySelector('.ev-chip[data-key="window"]');
   limit.click();
@@ -299,11 +299,11 @@ Object.assign(state, {sequenceGaps: 18446744073709551615n, queueDrops: 184467440
   sequenceGapsSaturated: true, queueDropsSaturated: true, eventCountScope: 'bounded_tail'});
 api.renderNetworkNotice();
 const most = n(18446744073709551615n);
-assert.deepEqual(notice().chips.slice(0, 2), [`≥${most} sequence gaps`, `≥${most} queue drops`]);
+assert.deepEqual(notice().chips.slice(0, 2), [`≥${most} record numbers missing`, `≥${most} records dropped`]);
 assert.equal(statusChip().text, `≥${n(36893488147419103230n)} gaps`, 'A saturated class makes the total a lower bound');
 const saturated = api.fingerprintCoverageNotice(state.sequenceGaps, state.queueDrops, 'the scanned tail');
-assert.match(saturated, new RegExp(`at least ${most} sequence-gap IDs`));
-assert.match(saturated, new RegExp(`at least ${most} queue drops`));
+assert.match(saturated, new RegExp(`≥${most} record numbers missing`));
+assert.match(saturated, new RegExp(`≥${most} records dropped`));
 console.log('PASS primary Traffic and fingerprint notices disclose saturated totals as lower bounds');
 
 for (const invalid of ['2\n', '2\r', '2 ', ' 2', '+2', '02', '-2', '18446744073709551616']) {
@@ -338,7 +338,7 @@ api.acceptEventWindow(liveResponse);
 assert.equal(api.shownQueueDrops(), 0n, 'named budget markers are not queue drops');
 {
   const chip = statusChip();
-  assert.equal(chip.text, '2 sampling budgets (vm)', 'A single class keeps its own noun');
+  assert.equal(chip.text, 'VM steps skipped 2 times', 'A single class says what it counts');
   assert.equal(chip.tone, 'limit', 'A sampling budget is a limit, not a loss');
   assert.deepEqual(Array.from(chip.breakdown.reasons, entry => [entry.token, entry.count]),
     [['native_wasm_dispatch_budget_incomplete', 1n], ['native_wasm_indirect_budget_incomplete', 1n]]);
@@ -351,9 +351,9 @@ assert.equal(api.namedGapsIn(api.shownNamedGaps(), api.fingerprintSignalCategori
 // The VM notice is one chip per class; each reason chip names its raw token
 // and its one-line meaning from the glossary the models define.
 assert.deepEqual(Array.from(api.captureGapClasses({namedGaps: api.namedGapsIn(api.shownNamedGaps(), api.vmGapCategories)}), entry => api.captureGapClassChip(entry).text),
-  ['2 sampling budgets (vm)']);
-assert.deepEqual({...chips.reason('native_wasm_dispatch_budget_incomplete')}, {label: 'Wasm br_table dispatch budget', kind: 'limit',
-  meaning: 'This second\'s sampling window filled: retained samples are exact, later executions keep only a compact overflow identity (past its ring, a count), and the next second samples again.'});
+  ['VM steps skipped 2 times']);
+assert.deepEqual({...chips.reason('native_wasm_dispatch_budget_incomplete')}, {label: 'Wasm br_table steps skipped: limit per second', kind: 'limit',
+  meaning: 'The page ran more of these in a second than this session samples. Every one up to the limit is exact. After it, only where they ran is kept, up to a limit, then how many. The next second samples again.'});
 const overflowBytes = Buffer.alloc(32);
 overflowBytes.writeUInt16LE(1, 0);
 overflowBytes.writeUInt16LE(32, 2);
@@ -405,8 +405,8 @@ overflowBytes[4] = 1;
   assert.deepEqual(verdict, cases.map(([, valid]) => valid), 'Python overflow offset bounds');
   overflowBytes.writeUInt32LE(47, 12);
 }
-assert.deepEqual({...chips.reason('native_js_dispatch_budget_incomplete')}, {label: 'JavaScript dispatch budget', kind: 'limit',
-  meaning: 'The sampling budget filled: retained observations are exact and later ones were not sampled.'});
+assert.deepEqual({...chips.reason('native_js_dispatch_budget_incomplete')}, {label: 'JavaScript dispatch steps skipped: limit reached', kind: 'limit',
+  meaning: 'This session\'s limit for these was reached. The ones kept are exact, and later ones were skipped.'});
 const controlledBudgets = [
   budgetGap(3, 'native_wasm_dispatch_function_budget_incomplete'),
   budgetGap(4, 'native_wasm_indirect_site_budget_incomplete'),
@@ -415,12 +415,12 @@ const controlledBudgets = [
 {
   const classes = api.captureGapClasses({namedGaps: api.namedGapsFromEvents(controlledBudgets)});
   assert.deepEqual(Array.from(classes, entry => [entry.key, api.captureGapClassChip(entry).text]),
-    [['budget:vm', '2 sampling budgets (vm)'], ['policy:vm', '1 policy exclusion (vm)']]);
+    [['budget:vm', 'VM steps skipped 2 times'], ['policy:vm', 'VM steps filtered out once']]);
   const chip = api.captureGapStatusChip(classes);
-  assert.equal(chip.text, 'Capture limits', 'Limits alone are not gaps');
-  assert.equal(chip.breakdown.title, 'Capture limits');
+  assert.equal(chip.text, 'Some steps skipped', 'Limits alone are not gaps');
+  assert.equal(chip.breakdown.title, 'What was skipped');
   assert.equal(chip.tone, 'limit', 'Budgets and policy exclusions alone are limits');
-  assert.deepEqual(Array.from(chip.breakdown.rows, row => row.label), ['Sampling budgets · vm', 'Sample policy · vm']);
+  assert.deepEqual(Array.from(chip.breakdown.rows, row => [row.label, row.times]), [['VM steps skipped', true], ['VM steps filtered out', true]]);
   assert.equal(chip.breakdown.note, '');
 }
 {
@@ -428,14 +428,27 @@ const controlledBudgets = [
   const classes = api.captureGapClasses({namedGaps: [{category: 'vm', reason: 'native_wasm_table_filtered', count: 7n},
     {category: 'vm', reason: 'native_wasm_dispatch_transport_unavailable', count: 2n}]});
   assert.deepEqual(Array.from(classes, entry => [entry.key, entry.tone, entry.count]), [['lost:vm', 'loss', 2n], ['policy:vm', 'limit', 7n]]);
-  assert.equal(api.captureGapStatusChip(classes).text, '2 gaps · capture limits');
+  assert.equal(api.captureGapStatusChip(classes).text, '2 gaps · some steps skipped');
 }
-assert.deepEqual({...chips.reason('native_wasm_dispatch_filtered')}, {label: 'Wasm br_table excluded', kind: 'policy',
-  meaning: 'The sample policy excluded these executions: none was sampled or took a sample slot.'});
-// A capture from an earlier build names a browser per-function cap. It is
-// still a sampling budget, but no overflow identity follows it.
-assert.deepEqual({...chips.reason('native_wasm_dispatch_browser_function_budget_incomplete')}, {label: 'Wasm br_table per function (browser) budget',
-  kind: 'limit', meaning: 'The sampling budget filled: retained observations are exact and later ones were not sampled.'});
+assert.deepEqual({...chips.reason('native_wasm_dispatch_filtered')}, {label: 'Wasm br_table steps left out by your filter', kind: 'policy',
+  meaning: 'This session\'s own module or function filter left these out. They took no place in the sample.'});
+// A capture from an earlier build names a browser per-function cap. Its records
+// were refused, so nothing says a place or a count is kept of them.
+assert.deepEqual({...chips.reason('native_wasm_dispatch_browser_function_budget_incomplete')}, {label: 'Wasm br_table steps refused: over the browser\'s limit',
+  kind: 'loss', meaning: 'These were over the browser\'s own limit, so it refused them and they were not kept.'});
+// A reason no list here holds reads as a sentence too, by its shape, and keeps
+// its own name beside it.
+for (const [reason, label] of [['native_wasm_dispatch_module_unbound', 'Wasm br_table steps not kept: module unknown'],
+  ['native_wasm_indirect_document_unavailable', 'Wasm call_indirect steps not kept: page already gone'],
+  ['native_wasm_execution_transport_unavailable', 'Wasm run results not kept: could not be sent'],
+  ['native_wasm_dispatch_worker_unsupported', 'Wasm br_table steps not sampled: in a worker'],
+  ['native_js_invocation_site_3_compiled_before_arming', 'Tracked calls not recorded: site 3 compiled too early'],
+  ['native_js_dispatch_new_reason', 'JavaScript dispatch steps not kept']]) {
+  const words = api.namedGapReason({reason, count: 1n});
+  assert.deepEqual([words.token, words.label], [reason, label]);
+  assert.match(words.meaning, /^[A-Z].*\.$/, reason);
+}
+assert.equal('label' in api.namedGapReason({reason: 'native_canvas_example', count: 1n}), false, 'a reason of a stream this page does not name keeps its own words');
 console.log('PASS named vm sampling budgets are scoped capture limits, not queue drops or Traffic/Fingerprinting loss');
 
 // Module backlog markers (#561). Builds through v0.6.0 named each refused
@@ -449,56 +462,44 @@ console.log('PASS named vm sampling budgets are scoped capture limits, not queue
     budgetGap(7, 'native_guest_module_backlog')];
   const classes = api.captureGapClasses({namedGaps: api.namedGapsFromEvents([...legacy, ...windows])});
   assert.deepEqual(Array.from(classes, entry => [entry.key, entry.tone, api.captureGapClassChip(entry).text]),
-    [['lost:vm', 'loss', '2 lost (vm)'], ['backlog:vm', 'loss', '5 module backlogs (vm)']]);
+    [['lost:vm', 'loss', '2 VM records lost'], ['backlog:vm', 'loss', 'VM steps not sent 5 times']]);
   const backlog = api.captureGapClassChip(classes[1]);
-  assert.equal(backlog.breakdown.title, 'Module backlog · vm');
-  assert.match(backlog.breakdown.detail, /sample window, or one guest adapter configuration, not a record/);
+  assert.equal(backlog.breakdown.title, 'VM steps not sent');
+  assert.match(backlog.breakdown.detail, /how often that happened, not how many steps are missing/);
   assert.deepEqual(Array.from(backlog.breakdown.reasons, entry => [entry.token, entry.count]),
     [['native_wasm_dispatch_module_backlog', 2n], ['native_wasm_indirect_module_backlog', 1n],
       ['native_wasm_execution_module_backlog', 1n], ['native_guest_module_backlog', 1n]]);
   const only = api.captureGapStatusChip(api.captureGapClasses({namedGaps: api.namedGapsFromEvents(windows)}));
-  assert.equal(only.text, '5 module backlogs (vm)', 'per-window backlog markers are not called lost records');
-  const shortage = 'The renderer\'s artifact credit had too little room left for these records\' module copies, so they were not sent.';
-  const identities = 'The count is sample windows, not records; the refused executions keep a compact overflow identity (past its ring, a count).';
-  assert.deepEqual({...chips.reason('native_wasm_dispatch_module_backlog')}, {label: 'Wasm br_table module backlog', kind: 'loss',
-    meaning: `${shortage} ${identities}`});
-  assert.deepEqual({...chips.reason('native_wasm_indirect_module_backlog')}, {label: 'Wasm call_indirect module backlog', kind: 'loss',
-    meaning: `${shortage} ${identities}`});
-  assert.deepEqual({...chips.reason('native_wasm_execution_module_backlog')}, {label: 'Wasm execution outcome module backlog', kind: 'loss',
-    meaning: `${shortage} The count is sample windows, not records; this stream keeps no overflow identities, so its refused outcomes are not counted.`});
-  assert.deepEqual({...chips.reason('native_guest_module_backlog')}, {label: 'Wasm guest module backlog', kind: 'loss',
-    meaning: `${shortage} The count is guest adapter configurations, not records.`});
-  assert.deepEqual({...chips.reason('native_wasm_module_backlog')}, {label: 'Wasm module backlog', kind: 'loss',
-    meaning: 'The renderer\'s artifact credit had too little room left for each record\'s module copy, so it was not sent. Builds through v0.6.0 name each refused record: the count is records.'});
+  assert.equal(only.text, 'VM steps not sent 5 times', 'per-window backlog markers are not called lost records');
+  const shortage = 'The browser was still copying out earlier Wasm modules, so these were not sent.';
+  const places = 'Each count is one second of sampling, not one step. Only where they ran is kept, up to a limit, then how many.';
+  for (const [reason, subject, unit] of [['native_wasm_dispatch_module_backlog', 'Wasm br_table steps', places],
+    ['native_wasm_indirect_module_backlog', 'Wasm call_indirect steps', places],
+    ['native_wasm_execution_module_backlog', 'Wasm run results', 'Each count is one second of sampling, not one result, and nothing else is kept of them.'],
+    ['native_guest_module_backlog', 'Wasm guest steps', 'Each count is one guest adapter setup, not one step.'],
+    ['native_wasm_module_backlog', 'Wasm records', 'Each count is one record.']])
+    assert.deepEqual({...chips.reason(reason)}, {label: `${subject} not sent: modules still copying`, kind: 'loss', meaning: `${shortage} ${unit}`});
 }
 console.log('PASS module backlog markers: v0.6.0 records stay a reported loss, per-window and per-configuration reasons are their own class with their unit');
 
-// The Flow timeline reads the same reasons in gap_meaning's order
-// (flow_timeline.js flowGapMeaning) and names an overflow record by the sample
-// window that refused it: a budget, a policy or, from the next paired Brave
-// build, a module the artifact credit could not take.
+// The Flow timeline says the same words in one sentence (namedGapSentence), and
+// what a skipped step's record leaves: its place, or only how many.
 {
   const flowSource = await readFile(new URL('../apps/research-ui/flow_timeline.js', import.meta.url), 'utf8');
-  const flow = runInNewContext(`${flowSource};({flowGapMeaning, flowGapNotes, flowGapMarkText, flowGapSummary})`, context);
-  const credit = 'the renderer artifact credit had too little room left for these records\' module copies, so they were not sent';
-  assert.equal(flow.flowGapMeaning('native_wasm_module_backlog'), `${credit}; the count is records`);
-  for (const reason of ['native_wasm_dispatch_module_backlog', 'native_wasm_indirect_module_backlog', 'native_wasm_execution_module_backlog'])
-    assert.equal(flow.flowGapMeaning(reason), `${credit}; the count is sample windows, not records`, reason);
-  assert.match(flow.flowGapMeaning('native_js_dispatch_ids_exhausted'), /^one V8 isolate, .* or one worker's, used every/);
-  assert.equal(flow.flowGapMeaning('native_guest_module_backlog'), `${credit}; the count is guest adapter configurations, not records`);
-  assert.equal(flow.flowGapMeaning('native_wasm_dispatch_budget_incomplete'),
-    'the Wasm br_table dispatch sampling budget filled; later executions were not sampled');
+  const flow = runInNewContext(`${flowSource};({flowGapNames, flowGapNotes, flowGapMarkText, flowGapSummary})`, context);
   assert.equal(flow.flowGapMarkText({reason: 'native_guest_module_backlog'}),
-    `native_guest_module_backlog (${credit}; the count is guest adapter configurations, not records)`);
-  assert.equal(flow.flowGapMarkText({kind: 'br_table', function_index: 9, offset: 16777216}),
-    'br_table execution its sample window refused at func 9 +0x1000000');
-  assert.equal(flow.flowGapMarkText({kind: 'call_indirect', omitted: 3}), 'at least 3 call_indirect executions the sample window omitted');
+    `${chips.reason('native_guest_module_backlog').meaning} · native_guest_module_backlog`);
+  assert.equal(flow.flowGapMarkText({kind: 'br_table', function_index: 9, offset: 16777216}), 'A skipped br_table step at func 9 +0x1000000');
+  assert.equal(flow.flowGapMarkText({kind: 'call_indirect', omitted: 3}), 'At least 3 call_indirect steps skipped');
   const tally = () => ({identities: 0, omitted: 0, undecoded: 0});
-  assert.deepEqual(Array.from(flow.flowGapNotes({lost: 3, excluded: 0, dropped: 0n, policy: new Set(),
-    named: [{reason: 'native_wasm_dispatch_module_backlog', count: 2}],
-    overflow: {br_table: {...tally(), identities: 1}, call_indirect: tally()}})),
-  [`native_wasm_dispatch_module_backlog ×2 (${credit}; the count is sample windows, not records)`,
-    'br_table executions their sample window refused: 1 named in overflow records']);
+  const named = [{reason: 'native_wasm_dispatch_module_backlog', count: 2}, {reason: 'native_wasm_dispatch_module_unbound', count: 631},
+    {reason: 'native_wasm_indirect_document_unavailable', count: 1}, {reason: 'native_js_invocation_ids_exhausted', count: 1}];
+  const summary = {lost: 3, excluded: 0, dropped: 0n, policy: new Set(), named, overflow: {br_table: {...tally(), identities: 1}, call_indirect: tally()}};
+  assert.deepEqual(Array.from(flow.flowGapNotes(summary)), ['Wasm br_table steps not sent 2 times (modules still copying)',
+    '631 Wasm br_table steps not kept (module unknown)', '1 Wasm call_indirect step not kept (page already gone)',
+    '1 tracked call not recorded (no numbers left)', '1 br_table step skipped (with the place they ran)']);
+  assert.equal(flow.flowGapNames(summary), 'native_wasm_dispatch_module_backlog ×2, native_wasm_dispatch_module_unbound ×631, ' +
+    'native_wasm_indirect_document_unavailable ×1, native_js_invocation_ids_exhausted ×1');
   // What the session's own policy left out is counted apart, with the overflow records it explains.
   const owner = {gaps: [{reason: 'native_wasm_dispatch_filtered', weight: 0n}, {reason: 'native_wasm_indirect_filtered', weight: 0n},
     {reason: 'native_wasm_indirect_budget_incomplete', weight: 0n}],
@@ -507,10 +508,10 @@ console.log('PASS module backlog markers: v0.6.0 records stay a reported loss, p
     {kind: 'call_indirect', omitted: 500, window: '1000'}, {kind: 'call_indirect', omitted: 3, window: '1000'}, {kind: 'call_indirect', omitted: 7, window: '9000'}]};
   const mixed = flow.flowGapSummary(owner);
   assert.deepEqual([mixed.excluded, mixed.lost, {...mixed.streams}], [3, 5, {calls: false, requests: false, br_table: false, call_indirect: true}]);
-  assert.deepEqual(Array.from(flow.flowGapNotes(mixed)).slice(-2), ['br_table executions the sample policy left out: 1 named in overflow records',
-    'call_indirect executions their sample window refused: 1 named in overflow records, at least 507 more omitted']);
+  assert.deepEqual(Array.from(flow.flowGapNotes(mixed)).slice(-2), ['1 br_table step left out by your filter (with the place they ran)',
+    'at least 508 call_indirect steps skipped (1 with the place they ran)']);
 }
-console.log('PASS Flow timeline gap meanings name each module backlog unit and the window that refused an overflow record');
+console.log('PASS Flow timeline gap sentences say what was skipped, lost or filtered, how often or how many, and keep each reason name');
 
 // Named markers are listed beside queue_drops, which holds no part of them.
 api.acceptEventWindow({...liveResponse, queue_drops: '3', named_gaps: [...liveResponse.named_gaps,
@@ -518,21 +519,21 @@ api.acceptEventWindow({...liveResponse, queue_drops: '3', named_gaps: [...liveRe
 assert.equal(api.shownQueueDrops(), 3n);
 {
   const chip = statusChip();
-  assert.equal(chip.text, '5 gaps · capture limits', 'The total is lost evidence; a filled sampling budget is not');
+  assert.equal(chip.text, '5 gaps · some steps skipped', 'The total is lost evidence; a filled sampling budget is not');
   assert.equal(chip.tone, 'loss');
   assert.deepEqual(Array.from(chip.breakdown.rows, row => [row.label, row.count]),
-    [['Queue drops', 3n], ['Reported lost · vm', 2n], ['Sampling budgets · vm', 2n]]);
-  assert.equal(chip.breakdown.note, 'The total counts lost evidence. Capture limits are listed here and not added to it.',
-    'No sequence gap, so nothing overlaps');
-  assert.equal(chip.breakdown.rows[2].detail, 'Retained observations are exact; later ones were not sampled. Each count is one time a limit filled, not a lost record. A session started with Every Wasm record has no Wasm window to fill.');
+    [['Records dropped', 3n], ['VM records lost', 2n], ['VM steps skipped', 2n]]);
+  assert.equal(chip.breakdown.note, 'The total counts what was lost. Skipped steps are listed but not added to it.',
+    'No record number is missing, so nothing overlaps');
+  assert.equal(chip.breakdown.rows[2].detail, 'The page ran more steps than this session samples, so some are missing. Those shown are exact. The count is how often a limit was reached, not how many steps are missing. A session started with Every Wasm record keeps them all.');
   assert.deepEqual(Array.from(chip.breakdown.rows[1].reasons, entry => [entry.token, entry.count]), [['native_wasm_dispatch_transport_unavailable', 2n]]);
 }
 api.renderNetworkNotice();
-assert.deepEqual([notice().lead, notice().chips], ['Incomplete capture', ['3 queue drops']]);
+assert.deepEqual([notice().lead, notice().chips], ['Incomplete capture', ['3 records dropped']]);
 // Saturated totals stay lower bounds.
 api.acceptEventWindow({...liveResponse, queue_drops: '18446744073709551615', queue_drops_saturated: true});
 api.renderNetworkNotice();
-assert.deepEqual(notice().chips, [`≥${n(18446744073709551615n)} queue drops`]);
+assert.deepEqual(notice().chips, [`≥${n(18446744073709551615n)} records dropped`]);
 console.log('PASS numeric queue drops, named losses and saturation stay separate and visible');
 
 // A response without named_gaps still separates the named markers it can see.
@@ -556,7 +557,7 @@ Object.assign(state, {events: [], namedGaps: [{category: 'network', reason: 'nat
   {category: 'canvas', reason: 'native_canvas_example_unavailable', count: 1n},
   {category: 'vm', reason: 'native_js_dispatch_budget_incomplete', count: 1n}], queueDrops: 0n, queueDropsSaturated: false});
 api.renderNetworkNotice();
-assert.deepEqual([notice().lead, notice().chips], ['Incomplete capture', ['1 lost (network)']]);
+assert.deepEqual([notice().lead, notice().chips], ['Incomplete capture', ['1 network record lost']]);
 {
   const lost = elements.networkNotice.querySelector('.ev-chip[data-key="lost:network"]');
   lost.click();
@@ -566,7 +567,7 @@ assert.deepEqual([notice().lead, notice().chips], ['Incomplete capture', ['1 los
 }
 const canvasOnly = api.namedGapsIn(api.shownNamedGaps(), api.fingerprintSignalCategories);
 assert.equal(api.fingerprintCoverageNotice(0n, api.shownQueueDrops(), 'the stored capture', canvasOnly),
-  'Fingerprint activity is visible with partial coverage: capture reported lost evidence in the stored capture: canvas native_canvas_example_unavailable.');
+  'Some fingerprint activity may be missing: 1 canvas record lost in the stored capture. The status bar says why.');
 console.log('PASS named limits mark only Traffic, Fingerprinting or VM coverage for their own category');
 
 for (const named_gaps of [
@@ -657,10 +658,10 @@ assert.equal(api.shownBrokerRefusals().map(entry => `${entry.reason}:${entry.cou
 // its panel lists each reason as a chip with its own meaning.
 {
   const chip = statusChip();
-  assert.equal(chip.text, '3 refused records (canvas)');
-  assert.equal(chip.name, '3 refused records (canvas) in the stored capture');
+  assert.equal(chip.text, '3 canvas records refused');
+  assert.equal(chip.name, '3 canvas records refused in the stored capture');
   assert.equal(chip.tone, 'loss');
-  assert.equal(chip.breakdown.title, 'Refused by the broker · canvas');
+  assert.equal(chip.breakdown.title, 'Canvas records refused');
   assert.equal(chip.breakdown.reasons.map(entry => `${entry.token}:${entry.count}:${entry.label}`).join(),
     'reserved:2:Reserved bytes,protocol_version:1:Protocol version');
   const bar = document.createElement('div');
@@ -682,9 +683,9 @@ assert.equal(api.shownBrokerRefusals().map(entry => `${entry.reason}:${entry.cou
 {
   const mixed = api.captureGapStatusChip(api.captureGapClasses({namedGaps: [{category: 'vm', reason: 'native_guest_sample_limit', count: 9n}],
     brokerRefusals: [{category: 'canvas', reason: 'reserved', count: 1n}]}));
-  assert.equal(mixed.text, '1 gap · capture limits');
+  assert.equal(mixed.text, '1 gap · some steps skipped');
   assert.deepEqual(Array.from(mixed.breakdown.rows, row => `${row.label}:${row.count}:${row.tone}`),
-    ['Refused by the broker · canvas:1:loss', 'Sampling budgets · vm:9:limit']);
+    ['Canvas records refused:1:loss', 'VM steps skipped:9:limit']);
   assert.doesNotMatch(mixed.breakdown.rows[1].detail, /Every Wasm record/, 'the guest adapter sets its own sample limit');
 }
 // The browser names each record it refused past its own limit, so those count
@@ -696,10 +697,10 @@ assert.equal(api.shownBrokerRefusals().map(entry => `${entry.reason}:${entry.cou
   const mixed = api.captureGapStatusChip(api.captureGapClasses({namedGaps: [
     {category: 'vm', reason: 'native_wasm_dispatch_budget_incomplete', count: 40n},
     ...refused.map(reason => ({category: 'vm', reason, count: 2n}))]}));
-  assert.equal(mixed.text, '12 gaps · capture limits');
+  assert.equal(mixed.text, '12 gaps · some steps skipped');
   assert.equal(mixed.tone, 'loss');
   assert.deepEqual(Array.from(mixed.breakdown.rows, row => `${row.label}:${row.count}:${row.tone}`),
-    ['Past a browser limit · vm:12:loss', 'Sampling budgets · vm:40:limit']);
+    ['VM records over the browser\'s limit:12:loss', 'VM steps skipped:40:limit']);
 }
 // With another class the chip totals both, a row each.
 state.sequenceGaps = 1n;
@@ -707,17 +708,17 @@ state.sequenceGaps = 1n;
   const chip = statusChip();
   assert.equal(chip.text, '4 gaps');
   assert.deepEqual(Array.from(chip.breakdown.rows, row => `${row.label}:${row.count}:${row.tone}`),
-    ['Sequence gaps:1:loss', 'Refused by the broker · canvas:3:loss']);
+    ['Record numbers missing:1:loss', 'Canvas records refused:3:loss']);
 }
 state.sequenceGaps = 0n;
 // The Traffic and VM notices show only the refusals of their categories.
 state.brokerRefusals = [{category: 'canvas', reason: 'reserved', count: 2n}, {category: 'network', reason: 'network_class', count: 1n},
   {category: 'wasm', reason: 'typed_payload', count: 4n}];
 assert.equal(Array.from(api.captureGapClasses({brokerRefusals: api.namedGapsIn(api.shownBrokerRefusals(), api.vmGapCategories)}),
-  entry => api.captureGapClassChip(entry).text).join(), '4 refused records (wasm)');
+  entry => api.captureGapClassChip(entry).text).join(), '4 Wasm records refused');
 api.renderNetworkNotice();
-assert(notice().chips.includes('1 refused record (network)'), notice().chips.join());
-assert(!notice().chips.some(text => /canvas|wasm/.test(text)), notice().chips.join());
+assert(notice().chips.includes('1 network record refused'), notice().chips.join());
+assert(!notice().chips.some(text => /canvas|wasm/i.test(text)), notice().chips.join());
 assert.equal(statusChip().text, '7 gaps', 'the status bar counts every category');
 api.acceptEventWindow({...refusedResponse, broker_refusals: undefined});
 assert.equal(api.shownBrokerRefusals().map(entry => `${entry.category}:${entry.reason}:${entry.count}`).join(),

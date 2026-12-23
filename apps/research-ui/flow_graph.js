@@ -27,9 +27,8 @@ const FLOW_GRAPH_TEXT_ZOOM = 0.85;
 const FLOW_GRAPH_SKETCH_ZOOM = 0.2;
 const FLOW_GRAPH_BAND_ZOOM = 0.045;
 /* The first view fits the whole graph when its rows stay legible; a taller
- * or wider one opens at reading size at its top, never as an unreadable
- * overview: the minimap and Fit are the overview. Below this zoom it starts
- * at the busiest entry of the first band instead of the whole width. */
+ * or wider one opens on its densest part at this reading size or a larger
+ * one, never as an unreadable overview: the minimap and Fit are the overview. */
 const FLOW_GRAPH_START_ZOOM = 0.92;
 /* The minimap shows only on a canvas at least this wide: on a narrower one
  * it would cover the cards it maps (M still shows it). */
@@ -415,6 +414,7 @@ function createFlowGraphPanel({host, open = () => {}, available = () => true, on
     miniKey = ''; miniHighlightKey = '';
     syncToolsWidth();
     if (needsStart && layout && cssW > 1) { needsStart = false; start(); return; }
+    if (layout && resettle()) return;
     // A pane opening beside or under the stage never hides the selected card:
     // the view pans, at the same zoom, until the card's right and bottom edges
     // are in view or its left or top edge would leave.
@@ -494,7 +494,7 @@ function createFlowGraphPanel({host, open = () => {}, available = () => true, on
   const sessionKey = () => session ? String(session) : null;
   function load(force = false) {
     if (!available()) {
-      setState('unavailable', 'Flow graph needs the live backend', 'This stored-evidence window has no flow graph route. Open the session in the live workspace or with make ui.');
+      setState('unavailable', 'Flow graph needs a backend', 'This page was opened from a file. Open the session in the app or with make ui.');
       return;
     }
     if (!session) { setState('empty', 'No capture session', 'Capture requests in a live session, then return here to see every recorded stack as one graph.'); return; }
@@ -632,6 +632,7 @@ function createFlowGraphPanel({host, open = () => {}, available = () => true, on
       renderSummary(); renderInspector(); renderLineageButton();
       return;
     }
+    unsettle();
     display = nextDisplay; cards = new Array(display.nodes.length); sessionLayout = nextLayout; lineage = null; layout = sessionLayout;
     keyIndex = null; labelSides = null; invalidateGeometry(); hover = noHover();
     findMark();
@@ -658,7 +659,7 @@ function createFlowGraphPanel({host, open = () => {}, available = () => true, on
     sessionLayout = nextLayout;
     if (!lineageOn) {
       layout = sessionLayout; labelSides = null; invalidateGeometry();
-      if (anchor) keepOnScreen(anchorIndex, anchor); else requestDraw();
+      if (!resettle()) { if (anchor) keepOnScreen(anchorIndex, anchor); else requestDraw(); }
     }
     renderEngine();
     if (detailsOpen && selected < 0) renderInspector();
@@ -813,7 +814,7 @@ function createFlowGraphPanel({host, open = () => {}, available = () => true, on
   };
   const viewport = createFlowGraphViewport(panel);
   Object.assign(panel, viewport);
-  const {fitted, freeArea, start, zoomAt, ensureVisible} = viewport;
+  const {fitted, freeArea, start, resettle, unsettle, zoomAt, ensureVisible} = viewport;
   const drawing = createFlowGraphDrawing(panel);
   Object.assign(panel, drawing);
   const {nodeBox, screenOf, onScreen, keepOnScreen, middleCard, invalidateGeometry, draw, card, releaseDrawing} = drawing;

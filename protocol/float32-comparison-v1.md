@@ -7,8 +7,9 @@ schemas are `Float32Request` and `Float32Result` in [OpenAPI](openapi.json).
 advisory effects. Requests are protocol version 1. Results are version 2, which
 dropped the `limits` object when every size bound below was removed. This is in-process read-only analysis: no helper,
 execution, browser control, capture, target/network request, persistence or upload.
-Tools → Float32 comparison uses this same operation. Stored-evidence native mode
-shows its actual backend prerequisite; it does not silently compute another result.
+Tools → Float32 comparison uses this same operation, also in the app's
+stored-evidence window, which forwards it to the bundled backend. A page without
+a backend says so; it does not silently compute another result.
 
 ## Exact input and coverage
 

@@ -321,8 +321,16 @@ extension OriginTraceRenderedUITests {
         _ = try await ui.value("(document.querySelector('\(chip)').focus(), true)")
         try await ui.key(36, "\r")
         try await ui.waitUntil("document.querySelector('\(chip)').getAttribute('aria-expanded') === 'true'", "\(size.name): Enter did not open the completeness chip")
-        let missing = try await ui.value("[...document.querySelectorAll('#completeness-status .ev-panel-label')].map(label => label.textContent).join(' | ')") as? String ?? ""
-        XCTAssertNotNil(missing.range(of: #"^(Lost|Not shown|Left out): "#, options: .regularExpression), "\(size.name): the panel names what is missing: \(missing)")
+        // Plain words under the certainty they have; the cause's own name is the label's tooltip.
+        let missing = try await ui.json("""
+          ({groups: [...document.querySelectorAll('#completeness-status .ev-panel-group')].map(group => group.textContent),
+            labels: [...document.querySelectorAll('#completeness-status .ev-panel-label')].map(label => label.textContent),
+            raw: [...document.querySelectorAll('#completeness-status .ev-panel-name')].map(name => document.getElementById(name.getAttribute('aria-describedby'))?.textContent ?? '')})
+          """)
+        let groups = missing["groups"] as? [String] ?? [], labels = missing["labels"] as? [String] ?? []
+        XCTAssertTrue(["Missing", "Not proven"].contains(groups.first ?? ""), "\(size.name): the panel names what is missing first: \(missing)")
+        XCTAssertFalse(labels.isEmpty || labels.contains { $0.contains("_") }, "\(size.name): no raw name stands in the words: \(missing)")
+        XCTAssertTrue((missing["raw"] as? [String] ?? []).contains { $0.hasPrefix("broker_stop_missing: ") }, "\(size.name): the cause's name is in the tooltip: \(missing)")
         let lede = try await ui.value("document.querySelector('#completeness-status .ev-panel-lede')?.textContent ?? ''") as? String ?? ""
         XCTAssertFalse(lede.isEmpty, "\(size.name): the panel says in a sentence what the word means")
         try await assertFullyVisible(ui, "#completeness-status .ev-panel", "\(size.name) completeness panel")
@@ -330,13 +338,14 @@ extension OriginTraceRenderedUITests {
         try await ui.park()
         try await ui.waitUntil("document.querySelector('.ev-tip')?.hidden ?? true", "\(size.name): a hover tooltip stayed over the completeness panel")
         try await ui.screenshot("ended-session-completeness-\(size.name)")
-        // The panel holds no controls of its own, so its layout is judged with its chip, which is
-        // one and sits beside it; the panel itself was checked fully visible and inert above.
+        // The panel scrolls past what fits, so its layout is judged with its chip; the panel itself
+        // was checked fully visible and inert above.
         try await lightScreenshot(ui, "ended-session-completeness", size.name, scope: "#completeness-status")
         try await ui.key(53, "\u{1b}")
         let closed = try await ui.json("({expanded: document.querySelector('\(chip)').getAttribute('aria-expanded'), focused: document.activeElement === document.querySelector('\(chip)')})")
         XCTAssertEqual(closed["expanded"] as? String, "false", "\(size.name): Escape closes the completeness panel: \(closed)")
         XCTAssertEqual(closed["focused"] as? Bool, true, "\(size.name): Escape returns focus to the chip: \(closed)")
+        try await assertStoredReads(ui, size.name)
       }
       // New Live Session leaves the review for the configured workspace.
       try await openStartPanel(ui)
@@ -349,5 +358,24 @@ extension OriginTraceRenderedUITests {
       throw error
     }
     try await returnToHarness(ui, harnessURL)
+  }
+
+  // The stored window asks the backend it runs for what a live one reads over
+  // HTTP: an ended session has its cross-references and its Flow graph.
+  @MainActor
+  private func assertStoredReads(_ ui: Harness, _ name: String) async throws {
+    try await ui.click("#screen-traffic .request-row")
+    try await ui.waitUntil("!document.querySelector('#screen-traffic .detail-pane').hidden", "\(name): the request did not open")
+    try await ui.key(7, "x")
+    try await ui.waitUntil("/^\\d.* in/.test(document.querySelector('#xrefs-counts').textContent)", timeout: 30, "\(name): an ended session's cross-references did not load")
+    try await ui.screenshot("ended-session-xrefs-\(name)")
+    try await ui.click("#xrefs-close")
+    try await show(ui, "backtrace")
+    if try await ui.value("document.querySelector('#flow-pane-graph').dataset.shown !== 'true'") as? Bool == true { try await ui.click("#flow-tab-graph") }
+    try await ui.waitUntil("['ready', 'empty', 'error', 'unavailable'].includes(document.querySelector('#flow-graph-host').dataset.state)", timeout: 60, "\(name): the Flow graph did not answer")
+    let graph = try await ui.json("({state: document.querySelector('#flow-graph-host').dataset.state, text: document.querySelector('#flow-graph-host .flow-graph-state').innerText})")
+    XCTAssertTrue(["ready", "empty"].contains(graph["state"] as? String ?? ""), "\(name): an ended session has its Flow graph: \(graph)")
+    try await ui.screenshot("ended-session-flow-\(name)")
+    try await show(ui, "traffic")
   }
 }

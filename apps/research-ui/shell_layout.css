@@ -220,7 +220,13 @@
       .app { grid-template-columns: 192px minmax(0, 1fr); grid-template-rows: 32px minmax(0, 1fr) 24px; background: var(--bg); }
       .titlebar { grid-column: 1 / -1; min-height: 32px; background: var(--bg); border-color: var(--line-soft); }
       .sidebar { grid-column: 1; grid-row: 2; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 12px; padding: 10px 8px 8px; overflow: hidden auto; background: var(--bg); border-right: 1px solid var(--line-soft); }
-      .capture-state { flex: none; display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 10px; border: 1px solid var(--line-soft); border-radius: 8px; background: var(--panel); color: var(--green); font: 500 11px/16px var(--sans); }
+      /* The state is read, not pressed, so it has no frame; Start a session,
+         which takes its place while no session is open, is the button. */
+      .capture-state { flex: none; display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 10px; color: var(--green); font: 500 11px/16px var(--sans); }
+      .capture-state[hidden], .session-start[hidden] { display: none; }
+      .session-start { flex: 1 1 auto; display: flex; align-items: center; gap: 8px; min-width: 0; height: 30px; padding: 0 10px; border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line-soft)); border-radius: 8px; background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--text); font: 500 12px/16px var(--sans); text-align: left; white-space: nowrap; transition: background-color 150ms ease, border-color 150ms ease; }
+      .session-start svg { width: 14px; height: 14px; flex: none; fill: var(--accent); stroke: var(--accent); stroke-width: 1.6; stroke-linejoin: round; }
+      .session-start:hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 20%, transparent); }
       .capture-state > span:last-child { min-width: 0; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
       .pulse { width: 7px; height: 7px; flex: none; border-radius: 50%; background: currentColor; }
       .capture-state.offline { color: var(--red); }
@@ -258,6 +264,7 @@
       .app[data-sidebar="rail"] :is(.nav-label, .nav-heading, .nav-shortcut, .capture-state > span:last-child) { display: none; }
       .app[data-sidebar="rail"] .sidebar-head { flex-direction: column-reverse; gap: 8px; }
       .app[data-sidebar="rail"] .capture-state { flex: none; width: 40px; min-height: 28px; justify-content: center; padding: 0; }
+      .app[data-sidebar="rail"] .session-start { flex: none; width: 40px; height: 28px; justify-content: center; padding: 0; }
       .app[data-sidebar="rail"] .sidebar-toggle { width: 40px; height: 32px; }
       .app[data-sidebar="rail"] .primary-nav { gap: 8px; }
       .app[data-sidebar="rail"] .nav-group { align-items: center; }

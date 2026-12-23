@@ -388,7 +388,7 @@ extension OriginTraceRenderedUITests {
       // tall as without it and nothing in it is cut off, and its breakdown
       // opens with Space and closes with Escape.
       try await ui.waitUntil("document.querySelector('#request-header-gaps')?.hidden === false",
-        "\(size.name): the footer did not show its header gaps")
+        "\(size.name): the footer did not count its missing header sets")
       let footer = try await ui.json("""
         (() => { const bar = document.querySelector('#screen-traffic .request-window');
           const pane = bar.closest('.request-pane');
@@ -401,31 +401,32 @@ extension OriginTraceRenderedUITests {
           return {label: gaps.textContent, status: document.querySelector('#request-window-status').textContent,
             grows: height - without, cut: box.bottom > view.bottom + 1 || box.top < view.top - 1}; })()
         """)
-      XCTAssertEqual(footer["label"] as? String, "2 header gaps", "\(size.name): \(footer)")
+      XCTAssertEqual(footer["label"] as? String, "2 header sets missing", "\(size.name): \(footer)")
       XCTAssertEqual((footer["grows"] as? NSNumber)?.doubleValue ?? -1, 0,
         "\(size.name): the gaps item adds no footer line: \(footer)")
       XCTAssertEqual(footer["cut"] as? Bool, false, "\(size.name): the footer is not cut off: \(footer)")
-      XCTAssertFalse((footer["status"] as? String ?? "").contains("not retained"),
+      XCTAssertFalse((footer["status"] as? String ?? "").contains("not kept:"),
         "\(size.name): the reasons are in the breakdown, not the status: \(footer)")
-      try await assertLayout(ui, "#screen-traffic .request-window", "\(size.name) header gaps item")
+      try await assertLayout(ui, "#screen-traffic .request-window", "\(size.name) missing header sets item")
       _ = try await ui.value("document.querySelector('#request-header-gaps').focus()")
       try await ui.key(49, " ")
       try await ui.waitUntil("document.querySelector('#request-header-gaps-detail')?.hidden === false",
-        "\(size.name): Space did not open the header gaps")
+        "\(size.name): Space did not open the missing header sets")
       let breakdown = try await ui.json("""
         ({expanded: document.querySelector('#request-header-gaps').getAttribute('aria-expanded'),
           items: [...document.querySelectorAll('#request-header-gaps-detail li')].map(item => item.textContent)})
         """)
       XCTAssertEqual(breakdown["expanded"] as? String, "true", "\(size.name): \(breakdown)")
       XCTAssertEqual(breakdown["items"] as? [String] ?? [],
-        ["1 header block not retained (older header budget)", "1 request without final headers (HTTP cache)"],
+        ["1 header set not kept: past the limit of an older browser",
+          "1 request without the headers that were sent: answered by the HTTP cache"],
         "\(size.name): the breakdown names each gap and why: \(breakdown)")
       try await ui.screenshot("traffic-header-gaps-\(size.name)")
       try await ui.key(53, "\u{1b}")
       try await ui.waitUntil("""
         document.querySelector('#request-header-gaps-detail')?.hidden === true &&
           document.activeElement === document.querySelector('#request-header-gaps')
-        """, "\(size.name): Escape did not close the header gaps and return focus")
+        """, "\(size.name): Escape did not close the missing header sets and return focus")
       try await ui.click("#screen-traffic .request-row", containing: expected.cachedHeadersHost)
       try await ui.waitUntil("!document.querySelector('#screen-traffic .detail-pane').hidden", "request detail did not open")
       try await ui.click("#inspector-tab-headers")

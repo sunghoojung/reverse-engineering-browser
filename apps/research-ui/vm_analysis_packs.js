@@ -207,7 +207,7 @@ function mountVmAnalysisPacks(root) {
     selectAction(mode);
     invalidate(); const current = generation;
     try {
-      if (!['http:', 'https:'].includes(location.protocol)) throw new Error('This view needs the local Rust HTTP backend. Use make ui or the offline origin-trace-vm-pack CLI.');
+      if (location.protocol === 'file:') throw new Error('This view needs a backend, and this page was opened from a file. Use the app, make ui or the offline origin-trace-vm-pack CLI.');
       const body = vmPackRequestText(mode, inputs, ids.left.value, ids.right.value);
       pending = true; apply.disabled = true; compare.disabled = true; controller = new AbortController();
       const requestController = controller;

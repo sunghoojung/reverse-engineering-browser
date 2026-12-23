@@ -5,7 +5,7 @@ function float32Keys(value, keys) {return value && typeof value === 'object' && 
 function float32Integer(n,max=Number.MAX_SAFE_INTEGER) {return Number.isSafeInteger(n) && n >= 0 && n <= max;}
 function float32Same(a,b) {return JSON.stringify(a) === JSON.stringify(b);}
 function float32ConstantObject(value, expected) {return float32Keys(value,Object.keys(expected)) && Object.entries(expected).every(([key,v]) => value[key] === v);}
-function float32Unavailable(protocol) {return ['http:','https:'].includes(protocol) ? '' : 'Float32 diagnostics need the local live backend or browser development UI. Stored-evidence native mode is unavailable.';}
+function float32Unavailable(protocol) {return protocol === 'file:' ? 'Float32 diagnostics need a backend, and this page was opened from a file. Open the session in the app or with make ui.' : '';}
 function float32Bytes(input) {
   let bytes;
   if (input.source.kind === 'bits') {

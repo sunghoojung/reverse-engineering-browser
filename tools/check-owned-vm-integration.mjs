@@ -4,10 +4,10 @@ import {createHash} from 'node:crypto';
 import {readResearchUiStylesheets} from './research-ui-stylesheets.mjs';
 const read = path => readFile(new URL('../' + path, import.meta.url), 'utf8');
 const css = await readResearchUiStylesheets();
-const [html, mount, controller, backend, swift, packaging, make, specText, manifest] = await Promise.all([
+const [html, mount, controller, backend, swift, forwarder, packaging, make, specText, manifest] = await Promise.all([
   'apps/research-ui/index.html', 'apps/research-ui/vm_semantics.js',
   'apps/research-ui/vm_debugger.js', 'apps/origin-trace-backend/src/app.rs',
-  'apps/research-ui/macos/OriginTraceApp.swift', 'scripts/build-research-app.sh',
+  'apps/research-ui/macos/OriginTraceApp.swift', 'apps/research-ui/macos/StoredEvidenceBackend.swift', 'scripts/build-research-app.sh',
   'mk/quality.mk', 'protocol/openapi.json', 'protocol/owned-vm-programs-v1.json'
 ].map(read));
 assert(html.includes('id="nav-vm-workspace"') && html.includes('id="vm-show-owned"'));
@@ -21,7 +21,7 @@ const assets = backend.match(/const UI_ASSETS: \[&str; (\d+)\] = \[([\s\S]*?)\];
 assert(assets); assert.equal(Number(assets[1]), [...assets[2].matchAll(/"[^"]+"/g)].length);
 for (const source of [assets[2], swift, packaging]) assert(source.includes('vm_debugger.js'));
 for (const source of [backend, packaging]) assert(source.includes('OriginTraceOwnedVmFixture'));
-assert(swift.includes('"/api/vm-debugger/actions", "/api/vm-debugger/trace"'));
+assert(['actions', 'trace'].every(name => forwarder.includes(`"/api/vm-debugger/${name}": `)));
 // Both real-helper tests run by exact name with an executed-count assertion.
 assert(make.includes('owned_vm_debugger::tests::owned_vm_real_helper_control_and_independent_goldens'));
 assert(make.includes('--test owned_vm_http,owned_vm_real_helper_http_cli_lifecycle'));

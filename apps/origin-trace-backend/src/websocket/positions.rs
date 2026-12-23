@@ -33,6 +33,12 @@ impl Positions {
         self.count
     }
 
+    /// How many of them stand before `place`.
+    pub(crate) fn before(&self, place: u64) -> u64 {
+        let runs = self.runs.iter().take_while(|run| run.0 < place);
+        runs.map(|run| run.1.min(place) - run.0).sum()
+    }
+
     /// The runs from the place that stands `skip` places after the first on.
     pub(crate) fn from(&self, mut skip: u64) -> impl Iterator<Item = (u64, u64)> + '_ {
         self.runs.iter().filter_map(move |&(from, end)| {

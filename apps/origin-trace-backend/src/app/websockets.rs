@@ -245,6 +245,7 @@ impl App {
                     page(&mut answer, offset, limit, &Page::default());
                     return Ok((answer, true));
                 };
+                let goes_on = connection.closed.is_none();
                 let mut log = Log::new(&root, connection, socket.parts, cancelled);
                 let total = log.total();
                 let page_of = if filter.active() {
@@ -260,6 +261,7 @@ impl App {
                         total,
                         matching: found.matches.len(),
                         next: more.then_some(end),
+                        resume: goes_on.then_some(found.settled),
                         search: json!({
                             "complete": found.complete,
                             "searched": found.searched,
@@ -276,6 +278,7 @@ impl App {
                         total,
                         matching: total,
                         next: (end < total).then_some(end),
+                        resume: goes_on.then(|| log.settled()).transpose()?,
                         search: Value::Null,
                         settled: true,
                     }
@@ -441,6 +444,8 @@ struct Page {
     total: u64,
     matching: u64,
     next: Option<u64>,
+    /// Where to read on later, while the connection goes on.
+    resume: Option<u64>,
     search: Value,
     settled: bool,
 }
@@ -453,5 +458,6 @@ fn page(answer: &mut Value, offset: u64, limit: usize, page: &Page) {
     answer["limit"] = json!(limit);
     answer["returned"] = json!(page.items.len());
     answer["next_offset"] = json!(page.next);
+    answer["resume_offset"] = json!(page.resume);
     answer["messages"] = page.items.iter().map(document::item).collect();
 }

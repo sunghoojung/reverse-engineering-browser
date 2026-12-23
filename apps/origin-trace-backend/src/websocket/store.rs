@@ -466,6 +466,11 @@ impl Part {
     pub(crate) fn end(&self) -> u64 {
         self.position().saturating_add(self.started())
     }
+    /// Whether a message of the direction was still going on when it ended.
+    pub(crate) fn goes_on(&self, direction: usize) -> bool {
+        let range = &self.ranges[direction];
+        u64::from(self.continues[direction]).saturating_add(range.started) > range.finished
+    }
 }
 
 /// The log of a connection in order, with a part for every segment whose
@@ -523,7 +528,7 @@ pub(crate) fn parts(
             || failure.is_some_and(|sequence| sequence < connection.closed_sequence);
         let artifact = row.get::<_, i64>(0).sql()? as u64;
         let mark: Option<String> = row.get(3).sql()?;
-        parts.push(Part {
+        let part = Part {
             index,
             ranges,
             continues: open,
@@ -533,12 +538,10 @@ pub(crate) fn parts(
             cut: segment.state == 2,
             lost: refused.or(mark.filter(|_| !stored.contains(&artifact))),
             known,
-        });
-        for (direction, range) in ranges.iter().enumerate() {
-            let running = u64::from(open[direction]) + range.started;
-            open[direction] = running > range.finished;
-            reached[direction] = range.end();
-        }
+        };
+        open = [0, 1].map(|d| part.goes_on(d));
+        reached = ranges.map(|range| range.end());
+        parts.push(part);
         next = index + 1;
     }
     if let Some(closed) = &connection.closed

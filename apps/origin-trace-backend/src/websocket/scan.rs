@@ -105,6 +105,9 @@ pub(crate) struct Found {
     /// Messages and segments the search has passed.
     pub(crate) searched: u64,
     pub(crate) segments: usize,
+    /// How many matches stand before the first message that can still become
+    /// one or change: it has not ended, or its segment is not there yet.
+    pub(crate) settled: u64,
 }
 
 fn identity(parts: &[Part]) -> u64 {
@@ -365,7 +368,21 @@ impl Scan {
                 now.judge(direction, open, filter);
             }
         }
+        let wanted = |direction: &usize| filter.direction.is_none_or(|only| only == *direction);
+        let going_on = |scan: &Self| {
+            let open = [0, 1].into_iter().filter(wanted);
+            open.filter_map(|direction| Some(scan.open[direction].as_ref()?.position))
+                .min()
+        };
+        let waiting = self.waiting.as_ref();
+        let late = waiting.map(|waiting| parts[waiting.parts[0]].position());
+        let into_late = waiting.and_then(|waiting| going_on(&waiting.before));
+        let unsettled = [going_on(self), late, into_late]
+            .into_iter()
+            .flatten()
+            .min();
         Found {
+            settled: unsettled.map_or(now.matches.len(), |place| now.matches.before(place)),
             matches: now.matches,
             unjudged: now.unjudged,
             complete: self.parts == parts.len(),

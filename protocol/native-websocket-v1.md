@@ -485,7 +485,8 @@ different purpose, and nothing here changes it.
    segment is not there; one whose artifact is not in the list of stored ones is
    counted the same way, and an `artifact_capture_failed` that names it says why.
    Never number messages by position: use the number in the entry.
-4. While a connection is open its last seconds are not stored yet. It has no 58.
+4. While a connection is open its last seconds are not stored yet, and the newest
+   message of each direction can be there in part, so read it again. It has no 58.
    A session that ended has a 58 for each connection the recorder followed; one
    whose browser was killed does not, and the last segment may be missing.
 5. Payloads, reasons, failure messages and sub-protocols are captured content:

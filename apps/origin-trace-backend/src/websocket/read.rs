@@ -171,6 +171,49 @@ impl<'a> Log<'a> {
         Ok(!artifact_lookup::find_many(self.root, &named, deadline)?.is_empty())
     }
 
+    /// The first position whose message a later read can give another way while
+    /// the connection goes on: one that has not ended, or one in a segment the
+    /// store does not have yet. The place behind the last when there is none.
+    pub(crate) fn settled(&mut self) -> Result<u64> {
+        let named = |part: &Part| part.lost.is_none().then(|| part.artifact.to_string());
+        let ids: Vec<Option<String>> = self.parts.iter().map(named).collect();
+        let asked: Vec<&str> = ids.iter().flatten().map(String::as_str).collect();
+        let deadline = Instant::now() + artifact_lookup::LOOKUP_DEADLINE;
+        let found = artifact_lookup::find_many(self.root, &asked, deadline)?;
+        let late = ids
+            .iter()
+            .position(|id| id.as_ref().is_some_and(|id| !found.contains_key(id)));
+        let mut settled = late.map_or(self.total(), |at| self.parts[at].position());
+        for direction in [0, 1] {
+            let runs_into_it = late
+                .map(|at| &self.parts[at])
+                .filter(|part| part.continues[direction])
+                .map(|part| part.ranges[direction].first);
+            let goes_on = self
+                .parts
+                .last()
+                .filter(|part| part.goes_on(direction))
+                .map(|part| part.ranges[direction].end());
+            for next in [runs_into_it, goes_on].into_iter().flatten() {
+                if let Some(at) = next.checked_sub(1).and_then(|n| self.part_of(direction, n)) {
+                    settled = settled.min(self.position_of(at, direction, next - 1)?);
+                }
+            }
+        }
+        Ok(settled)
+    }
+
+    /// Where a message that began in part `at` stands, or the first place it can
+    /// have when the part is not stored.
+    fn position_of(&mut self, at: usize, direction: usize, number: u64) -> Result<u64> {
+        let part = self.parts[at].clone();
+        let place = match self.open(at)? {
+            Err(_) => None,
+            Ok(bytes) => place(bytes, &part, direction, number),
+        };
+        Ok(part.position() + place.unwrap_or(0))
+    }
+
     fn read(&self, at: usize) -> Result<std::result::Result<Vec<u8>, String>> {
         let part = &self.parts[at];
         if let Some(reason) = &part.lost {
@@ -499,9 +542,7 @@ impl<'a> Log<'a> {
         let part = self.parts[at].clone();
         let place = match self.open(at)? {
             Err(reason) => return Ok(Err(reason)),
-            Ok(bytes) => log::messages(bytes, part.ranges).find_map(|(entry, place)| {
-                place.filter(|_| entry.direction == direction && entry.message == number)
-            }),
+            Ok(bytes) => place(bytes, &part, direction, number),
         };
         let Some(place) = place else {
             return Ok(Err(damage(&part).into()));
@@ -638,6 +679,14 @@ fn hole(holes: &mut Vec<Hole>, offset: u64, length: Option<u64>, reason: &str) {
         length,
         reason: reason.into(),
     });
+}
+
+/// The place a message has among those that start in the segment `bytes` of
+/// `part`, or None when it is not there.
+fn place(bytes: &[u8], part: &Part, direction: usize, number: u64) -> Option<u64> {
+    log::messages(bytes, part.ranges).find_map(|(entry, place)| {
+        place.filter(|_| entry.direction == direction && entry.message == number)
+    })
 }
 
 /// Why a part of the log that is stored does not hold all its record says.

@@ -33,6 +33,10 @@ const MARKED: &str = "marked";
 /// The session with content, where the one segment the receiver had not answered
 /// for when the capture ended never came to it.
 const GONE: &str = "gone";
+/// The session with content as it was when only the first segment of the
+/// connection "large" was recorded. `REST` holds the records that followed.
+const GROWING: &str = "growing";
+const REST: &str = "rest.jsonl";
 
 fn rows(path: &Path) -> Vec<Value> {
     std::fs::read_to_string(path)
@@ -97,6 +101,26 @@ fn mark_stored(root: &Path) {
     std::fs::write(path, events + &marks).unwrap();
 }
 
+/// Puts what was recorded after the first segment of "large" into `REST`.
+fn hold_back(root: &Path, fixture: &Path) {
+    let truth = std::fs::read(fixture.join("truth.json")).unwrap();
+    let truth: Value = serde_json::from_slice(&truth).unwrap();
+    let connections = truth["connections"].as_array().unwrap();
+    let large = connections.iter().find(|c| c["name"] == "large").unwrap();
+    let path = root.join("events.jsonl");
+    let events = std::fs::read_to_string(&path).unwrap();
+    let mut read = 0;
+    for line in events.split_inclusive('\n') {
+        read += line.len();
+        let event: Value = serde_json::from_str(line).unwrap();
+        if event["type"] == "websocket_messages" && event["request_id"] == large["request_id"] {
+            break;
+        }
+    }
+    std::fs::write(root.join(REST), &events[read..]).unwrap();
+    std::fs::write(path, &events[..read]).unwrap();
+}
+
 struct Session {
     server: Server,
     truth: Value,
@@ -107,7 +131,7 @@ impl Session {
     async fn start(variant: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
         let fixture = fixture(match variant {
-            MARKED | GONE => "content",
+            MARKED | GONE | GROWING => "content",
             _ => variant,
         });
         for (stored, named) in [
@@ -121,6 +145,7 @@ impl Session {
         match variant {
             MARKED => mark_stored(root.path()),
             GONE => lose_unanswered(root.path()),
+            GROWING => hold_back(root.path(), &fixture),
             _ => {}
         }
         let truth = std::fs::read(fixture.join("truth.json")).unwrap();
@@ -308,6 +333,48 @@ async fn a_message_over_several_segments_reads_in_pages() {
         .get(&format!("/api/websocket/message?{none}"))
         .await;
     assert_contract_response(answer, "get", "/api/websocket/message", 404).await;
+}
+
+/// Whoever goes on reading a connection from where the last answer says gets the
+/// message that was half there whole, and is told of its end.
+#[tokio::test]
+async fn a_message_that_is_half_there_is_whole_when_read_on() {
+    let session = Session::start(GROWING).await;
+    let connection = session.connection("large");
+    let place = session.place(connection);
+    let messages = connection["messages"].as_array().unwrap();
+    let route = "/api/websocket/messages";
+    for more in ["", "&min_size=1"] {
+        let page = session.read(route, &format!("{place}{more}")).await;
+        let half = &page["messages"][0];
+        assert_eq!(page["returned"], 1);
+        assert_eq!(
+            (&half["complete"], &half["missing"]),
+            (&json!(false), &Value::Null)
+        );
+        assert!(half["length"].as_u64() < messages[0]["length"].as_u64());
+        assert_eq!(page["next_offset"], Value::Null);
+        assert_eq!(page["resume_offset"], 0, "{more}");
+    }
+    let root = session.server.root.path();
+    let rest = std::fs::read_to_string(root.join(REST)).unwrap();
+    let store = root.join("events.jsonl");
+    let first = std::fs::read_to_string(&store).unwrap();
+    std::fs::write(store, first + &rest).unwrap();
+    session.server.wait_for_index().await;
+    for more in ["", "&min_size=1"] {
+        let page = session
+            .read(route, &format!("{place}&offset=0{more}"))
+            .await;
+        let listed = page["messages"].as_array().unwrap();
+        assert_eq!(listed.len(), messages.len());
+        for (listed, message) in listed.iter().zip(messages) {
+            assert_eq!(listed["complete"], true);
+            assert_eq!(listed["length"], message["length"]);
+        }
+        let ends = (&page["next_offset"], &page["resume_offset"]);
+        assert_eq!(ends, (&Value::Null, &Value::Null), "{more}");
+    }
 }
 
 /// The filters answer what a walk over the truth finds, and the count beside

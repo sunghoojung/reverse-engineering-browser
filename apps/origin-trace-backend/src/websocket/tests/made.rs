@@ -99,7 +99,7 @@ pub(super) fn written(segments: Vec<Writer>) -> (Session, store::Connection, Vec
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .find(|artifact| artifact["artifact_id"] == id)
         .unwrap();
-    let mut parts = Vec::new();
+    let (mut parts, mut open) = (Vec::new(), [false; 2]);
     for (index, writer) in segments.into_iter().enumerate() {
         let digest = Sha256::digest(&writer.bytes);
         let path = format!("blobs/{}.bin", hex::encode(digest));
@@ -113,7 +113,8 @@ pub(super) fn written(segments: Vec<Writer>) -> (Session, store::Connection, Vec
         let mut part = model.clone();
         (part.index, part.artifact) = (index as u64, 9000 + index as u64);
         (part.sha256, part.first_ns) = (digest.into(), Some(writer.time_ns));
-        part.ranges = writer.ranges;
+        (part.ranges, part.continues) = (writer.ranges, open);
+        open = [0, 1].map(|direction| part.goes_on(direction));
         parts.push(part);
     }
     std::fs::write(manifest, lines).unwrap();

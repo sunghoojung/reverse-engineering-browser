@@ -169,20 +169,31 @@ async fn a_service_workers_answer_is_never_taken_for_the_servers() {
         assert_eq!(entry["response"]["content"]["text"], "made", "{entry}");
         assert_eq!(entry["_reb"]["from_service_worker"], true, "{entry}");
         let comment = entry["comment"].as_str().unwrap();
-        assert!(comment.starts_with("A service worker answered"), "{comment}");
+        assert!(
+            comment.starts_with("A service worker answered"),
+            "{comment}"
+        );
     }
-        assert_eq!(won["_reb"]["race_network"], true, "{won}");
+    assert_eq!(won["_reb"]["race_network"], true, "{won}");
     let network = &won["_reb"]["network_answer"];
     assert_eq!(network["status"], 500, "{won}");
     let real = json!([{"name": "Server", "value": "nginx"}]);
     assert_eq!(network["headers"], real, "{won}");
     let refused = network["response_body_artifact_id"].as_str().unwrap();
-    assert!(store.manifest.iter().any(|line| line["artifact_id"] == refused));
+    assert!(
+        store
+            .manifest
+            .iter()
+            .any(|line| line["artifact_id"] == refused)
+    );
 
     // The map has the host's 500 and its server, and nothing of the worker's.
     let map = get(&server, "/api/backend-map", "").await;
     let text = map.to_string();
-    assert!(!text.contains("Vercel") && !text.contains("Next.js"), "{map}");
+    assert!(
+        !text.contains("Vercel") && !text.contains("Next.js"),
+        "{map}"
+    );
     assert!(text.contains("nginx"), "{map}");
     assert_eq!(map["coverage"]["service_worker_entries"], 2, "{map}");
 
@@ -250,7 +261,13 @@ async fn preflights_and_refused_requests_name_only_the_bodies_there_were() {
     for (number, (status, block)) in (1..).zip(answers) {
         let request = PREFLIGHT + number;
         let set = proxy(json!({"resource_type": 13, "loader_kind": 11, "scheme_class": 2}));
-        let start = store.event(request, "request_started", put, b"OPTIONS example.test", set);
+        let start = store.event(
+            request,
+            "request_started",
+            put,
+            b"OPTIONS example.test",
+            set,
+        );
         let set = proxy(json!({"status_code": status}));
         let payload = b"; protocol=h2";
         let head = store.event(request, "response_started", start, payload, set.clone());
@@ -278,11 +295,19 @@ async fn preflights_and_refused_requests_name_only_the_bodies_there_were() {
     let server = Server::start().await;
     store.write(&server);
     let log = archive(&server, "credential_values=1").await;
-    for (number, gaps) in [(1, vec![]), (2, vec![]), (3, vec!["preflight"]), (4, vec!["preflight"])] {
+    for (number, gaps) in [
+        (1, vec![]),
+        (2, vec![]),
+        (3, vec!["preflight"]),
+        (4, vec!["preflight"]),
+    ] {
         let entry = entries(&log, PREFLIGHT + number)[0];
         assert_eq!(reasons(entry, "response_body"), gaps, "{entry}");
     }
-    assert_eq!(reasons(at(&log, "/refused-post"), "request_body"), ["no_record"]);
+    assert_eq!(
+        reasons(at(&log, "/refused-post"), "request_body"),
+        ["no_record"]
+    );
     assert_eq!(at(&log, "/refused-get")["_reb"]["missing"], json!([]));
 
     let map = get(&server, "/api/backend-map", "").await;

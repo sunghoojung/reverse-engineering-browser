@@ -17,7 +17,14 @@ pub(crate) struct Store {
 }
 impl Store {
     /// Appends a record of browser process 7 and returns its sequence number.
-    pub(crate) fn event(&mut self, request: u64, kind: &str, parent: u64, payload: &[u8], set: Value) -> u64 {
+    pub(crate) fn event(
+        &mut self,
+        request: u64,
+        kind: &str,
+        parent: u64,
+        payload: &[u8],
+        set: Value,
+    ) -> u64 {
         let sequence = self.events.len() as u64 + 1;
         let mut event = json!({"protocol_version":3,"session_id":"1","sequence_number":sequence.to_string(),
             "monotonic_time_ns":(1_000_000 * sequence).to_string(),"navigation_id":"0","frame_id":"9","artifact_id":"0",
@@ -32,7 +39,13 @@ impl Store {
         sequence
     }
     /// Retains `bytes` as an artifact the next record, or `creator`, created.
-    pub(crate) fn artifact(&mut self, kind: &str, origin: &str, creator: u64, bytes: &[u8]) -> String {
+    pub(crate) fn artifact(
+        &mut self,
+        kind: &str,
+        origin: &str,
+        creator: u64,
+        bytes: &[u8],
+    ) -> String {
         let id = (self.manifest.len() + 100).to_string();
         let hash = hex::encode(Sha256::digest(bytes));
         self.manifest.push(json!({"protocol_version":1,"artifact_id":id,"session_id":"1","navigation_id":"0",

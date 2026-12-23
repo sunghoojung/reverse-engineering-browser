@@ -17,7 +17,8 @@ use crate::request_index;
 fn member(row: &Value) -> Option<(&str, &str)> {
     row["members"].as_array()?.iter().find_map(|member| {
         let request = member["request_id"].as_str()?;
-        (request.parse::<u64>().ok()? > request_index::FIRST_WORKER_ANSWER).then_some((member["session_id"].as_str()?, request))
+        (request.parse::<u64>().ok()? > request_index::FIRST_WORKER_ANSWER)
+            .then_some((member["session_id"].as_str()?, request))
     })
 }
 

@@ -18,7 +18,8 @@ A case passes only if the page answered in both sessions with the same fixed
 result, the recording is complete and every replay that was asked for matched.
 With --light the second session is a light recording, which holds the page's
 outside inputs and no steps. It passes when nothing failed and every input is
-held. No replay is tried: reb-replay does not play such a stream yet.
+held. Its replay compares the inputs and the place in the page each call was made
+from, and adds the steps. reb-replay plays a light stream from V8 patch 0045 on.
 Exit code 0: every selected case passed. 1: a case failed. 2: none failed, but a
 case could not run. The session folders of failed cases are kept.
 """
@@ -454,7 +455,6 @@ def run_case(browser, server, name, page, expected, folder, options):
     return row
 
 
-LIGHT_NOT_PLAYED = "a light recording is not played yet"
 # A replay that fails is a finding like the others: its session is kept.
 REPLAY_PROBLEMS = {"left": "the replay left the recording", "refused": "the replay refused",
                    "failed": "the replay failed", "matched_incomplete": "the replay matched a recording that is not whole"}
@@ -462,9 +462,6 @@ REPLAY_PROBLEMS = {"left": "the replay left the recording", "refused": "the repl
 
 def replay_case(browser, directory, listing, expected, options, row, problems):
     """Fills row["replay"]; returns why an asked replay could not run."""
-    if options.light:
-        row["replay"]["reason"] = LIGHT_NOT_PLAYED
-        return None
     if not options.replay_program:
         row["replay"]["reason"] = "no --replay-program"
         return None
@@ -529,9 +526,7 @@ def report_text(rows, options):
         lines += ["", f"{', '.join(cases)}: {reason}"]
     passed = sum(row["status"] == "passed" for row in rows)
     lines += ["", f"{passed} of {len(rows)} selected cases passed."]
-    if options.light:
-        lines.append(f"Replay was NOT checked: {LIGHT_NOT_PLAYED}.")
-    elif not options.replay_program:
+    if not options.replay_program:
         lines.append("Replay was NOT checked: give --replay-program.")
     return "\n".join(lines)
 

@@ -19519,7 +19519,7 @@
         "type": "string",
         "pattern": "^(0|[1-9][0-9]*)$",
         "maxLength": 20,
-        "description": "Canonical decimal integer from 0 through 18446744073709551615. Keep as a string; regex alone does not enforce the upper bound."
+        "description": "Decimal integer from 0 through 18446744073709551615, as a string."
       },
       "NonzeroUint64String": {
         "type": "string",
@@ -47028,14 +47028,14 @@
               "scripts": {
                 "type": "array",
                 "minItems": 1,
-                "description": "Replaces the whole armed set atomically. A refusal leaves the previous set and its output exactly as they were. Any number of scripts of any size in one Console record of up to 4 GiB as JSON; add_document_start grows a set past that.",
+                "description": "Replaces the whole armed set at once. A refusal changes nothing. Any number of scripts of any size, up to 4 GiB of JSON; add_document_start grows a set past that.",
                 "items": {
                   "type": "object",
                   "additionalProperties": false,
                   "properties": {
                     "origin": {
                       "type": "string",
-                      "description": "One exact http(s) origin spelled as url::Origin::Serialize writes it: lowercase, with no path, credentials, wildcard, host suffix, trailing slash or default port, an IPv6 host as its canonical bracketed literal, and a numeric host as four decimal octets. Any other spelling is refused, because no document's origin could equal it."
+                      "description": "One exact http(s) origin spelled as url::Origin::Serialize writes it: lowercase, with no path, credentials, wildcard, host suffix, trailing slash or default port, an IPv6 host as its canonical bracketed literal, and a numeric host as four decimal octets. Any other spelling is refused: no document's origin could equal it."
                     },
                     "frame": {
                       "type": "string",
@@ -47157,14 +47157,14 @@
               "scripts": {
                 "type": "array",
                 "minItems": 1,
-                "description": "Arms these scripts beside the ones already armed, which keep their ids, their output and their running injections. A refusal leaves the set and its output exactly as they were. Any number of scripts of any size in one Console record of up to 4 GiB as JSON; send several adds for more.",
+                "description": "Arms these beside the ones already armed, which keep their ids, output and running injections. A refusal changes nothing. Up to 4 GiB of JSON; send several adds for more.",
                 "items": {
                   "type": "object",
                   "additionalProperties": false,
                   "properties": {
                     "origin": {
                       "type": "string",
-                      "description": "One exact http(s) origin spelled as url::Origin::Serialize writes it: lowercase, with no path, credentials, wildcard, host suffix, trailing slash or default port, an IPv6 host as its canonical bracketed literal, and a numeric host as four decimal octets. Any other spelling is refused, because no document's origin could equal it."
+                      "description": "One exact http(s) origin spelled as url::Origin::Serialize writes it: lowercase, with no path, credentials, wildcard, host suffix, trailing slash or default port, an IPv6 host as its canonical bracketed literal, and a numeric host as four decimal octets. Any other spelling is refused: no document's origin could equal it."
                     },
                     "frame": {
                       "type": "string",
@@ -50198,7 +50198,7 @@
           {
             "type": "object",
             "additionalProperties": false,
-            "description": "Arms non-pausing observation rules on the selected document, replacing any earlier set; protocol/native-debugger-observation-v1.md. Records arrive through get_events and wait_for_events. Nothing pauses and no value is read. Rules match only this document's main thread: workers and other documents never match, and the Console arms one document at a time (stop disarms it before another is connected). Navigation, a new capture configuration, unwatch or stop disarms them. With keep true the browser also keeps the rules, without DOM rules, for every later document of this document's exact origin and frame kind, in any tab or renderer: each is armed when its main-world context is created, before its own scripts run, so reload or navigate to observe a page from its first script. Documents that already exist are not armed by it. The reply's kept names the origin and frame kept, or is null when only DOM rules were armed. A later watch replaces the kept scope, or clears it without keep; unwatch and stop clear it even after its document navigated. Without an active capture session nothing is armed.",
+            "description": "Arms non-pausing observation rules on the selected document, replacing any earlier set (protocol/native-debugger-observation-v1.md). Records arrive through get_events and wait_for_events. No value is read. Rules match only this document's main thread, never workers or other documents, and one document is armed at a time (stop disarms it before another is connected). Navigation, a new capture configuration, unwatch or stop disarms them. keep true also arms them, without DOM rules, in every later document of this exact origin and frame kind, in any tab, before its own scripts run: reload or navigate to observe a page from its first script. The reply's kept names that origin and frame, or is null. A later watch replaces the kept scope, or clears it without keep; unwatch and stop clear it even after its document navigated. Without an active capture nothing is armed.",
             "properties": {
               "operation": {
                 "type": "string",
@@ -50285,7 +50285,7 @@
               },
               "keep": {
                 "type": "boolean",
-                "description": "Keeps the rules, without DOM rules, for every later document of this document's exact origin and frame kind."
+                "description": "Arms the rules in later documents of this origin and frame kind too."
               }
             },
             "required": [

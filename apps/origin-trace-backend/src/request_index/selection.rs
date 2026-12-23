@@ -13,7 +13,7 @@ use super::{
 use crate::{
     error::{Error, Result},
     index_db::{self, SqlResult},
-    websocket::{document, store},
+    websocket::{document, records::Recorder, store},
 };
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value as SqlValue};
 use serde_json::{Value, json};
@@ -32,7 +32,7 @@ pub(crate) struct Socket {
     /// None when only the renderer's request is stored.
     pub(crate) connection: Option<store::Connection>,
     pub(crate) parts: Vec<store::Part>,
-    pub(crate) facts: store::Facts,
+    pub(crate) recorder: Option<Recorder>,
     /// Changes with every record the index reads.
     pub(crate) marker: String,
     /// Which store the index read; a cleared one is another.
@@ -254,12 +254,17 @@ impl RequestIndex {
             row,
             connection,
             parts,
-            facts: store::facts(self.db())?,
+            recorder: store::recorder(self.db())?,
             marker: self.progress_marker(),
             epoch: self.position().map_or_else(String::new, |(epoch, _)| epoch),
             index: json!({"indexed_end": indexed_to.to_string(), "store_end": store_end.to_string(),
                 "complete": self.is_caught_up()}),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn connection_facts(&self) -> Result<store::Facts> {
+        store::facts(self.db())
     }
 
     /// Adds to each match a search found in a message log the request of its

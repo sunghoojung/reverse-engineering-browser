@@ -103,7 +103,7 @@ fn incomplete(socket: &Socket) -> Option<&'static str> {
             "Only the page's request is stored. The browser has no record of this connection, so its messages are not known.",
         );
     }
-    (socket.facts.recorder.is_some_and(|recorder| !recorder.logs)
+    (socket.recorder.is_some_and(|recorder| !recorder.logs)
         && socket.connection.as_ref().is_some_and(|c| c.records == 0))
     .then_some("This session kept no message logs. Only the totals of a connection are known.")
 }
@@ -175,7 +175,7 @@ impl App {
         let value = self
             .cancellable(move |cancelled| {
                 let mut answer = head("reb-websocket-v1", &socket);
-                answer["recorder"] = document::recorder(socket.facts.recorder);
+                answer["recorder"] = document::recorder(socket.recorder);
                 if let Some(connection) = socket.connection.take() {
                     // While a connection goes on its newest segment may not be
                     // confirmed yet, which is no loss.

@@ -389,11 +389,12 @@ fn both_indexes_count_one_loss_and_the_same_connections() {
             request: ((1u64 << 48) + 1).to_string(),
             process: None,
         };
-        let facts = index.websocket(&request).unwrap().facts;
+        let facts = index.connection_facts().unwrap();
         assert_eq!((facts.connections, facts.refused_in_page), (13, 1));
         assert_eq!((facts.messages, facts.loss.messages), ([109, 411], [1, 2]));
         assert_eq!((facts.open, facts.loss.segments), (1, 2));
-        let recorder = facts.recorder.unwrap();
+        let recorder = index.websocket(&request).unwrap().recorder.unwrap();
+        assert_eq!(facts.recorder, Some(recorder));
         assert_eq!(recorder.payloads, kind == "content");
         assert!(recorder.logs && recorder.others && recorder.ended);
         // The page's own number names the same connection.

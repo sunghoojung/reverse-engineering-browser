@@ -413,6 +413,7 @@ class Lock {
  public:
   void Acquire() { mutex_.lock(); }
   void Release() { mutex_.unlock(); }
+  [[nodiscard]] bool Try() { return mutex_.try_lock(); }
 
  private:
   std::mutex mutex_;
@@ -424,6 +425,20 @@ class AutoLock {
 
  private:
   Lock& lock_;
+};
+class AutoTryLock {
+ public:
+  explicit AutoTryLock(Lock& lock) : lock_(lock), acquired_(lock.Try()) {}
+  ~AutoTryLock() {
+    if (acquired_) {
+      lock_.Release();
+    }
+  }
+  [[nodiscard]] bool is_acquired() const { return acquired_; }
+
+ private:
+  Lock& lock_;
+  const bool acquired_;
 };
 // The thread pool the relay writes its status file on: the task waits in the
 // posting thread's queue until the test runs it with RunPostedTasks, which is
@@ -544,7 +559,14 @@ struct NativeProbeHost {
   // records' sequence numbers, any other message as an empty entry.
   inline static std::mutex sent_lock;
   inline static std::vector<std::vector<std::uint64_t>> sent;
-  void EventsAvailable() { ++notifications; }
+  // Runs on the thread that sent a wake-up, which may hold a lock of a sink.
+  inline static thread_local void (*events_available_hook)() = nullptr;
+  void EventsAvailable() {
+    ++notifications;
+    if (events_available_hook) {
+      events_available_hook();
+    }
+  }
   // The renderer's open asks for the end of its stream, oldest first. The test
   // answers them as the browser does.
   using AwaitStreamEndCallback = std::function<void(bool)>;

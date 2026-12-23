@@ -3,6 +3,11 @@
 // refused. The page of these cases makes no such later record. The real sink,
 // transport and queue run; the test answers the renderer's ask as the browser
 // does and plays the renderer's IO thread, on a thread of its own.
+// held_record_tests.h has the other records and reads that are held.
+#pragma once
+
+#include "js_dispatch_tests.h"
+#include "js_invocation_tests.h"
 
 namespace {
 constexpr auto kLastCountSettle =
@@ -33,7 +38,8 @@ class StreamEndSession final {
  public:
   explicit StreamEndSession(const std::uint64_t mask,
                             const bool every_record = false,
-                            const std::uint64_t length_ns = 0) {
+                            const std::uint64_t length_ns = 0,
+                            const bool capture_content = false) {
     reb::NativeWasmSampleBudgetPolicy policy;
     policy.every_record = every_record;
     sink.SetNativeWasmSampleBudgetPolicy(policy);
@@ -44,7 +50,8 @@ class StreamEndSession final {
     last_count_frame_lookups = 0;
     transport.Configure(
         80, mask, length_ns ? static_cast<std::uint64_t>(kStart) + length_ns : kForever, false,
-        {queue_.get(), sizeof(NativeProbeQueue)}, 7, {}, {}, InvocationRecords(kInvocationSites));
+        {queue_.get(), sizeof(NativeProbeQueue)}, 7, {}, JsSiteRecords(kJsSites),
+        InvocationRecords(kInvocationSites), false, capture_content);
     epoch_ = sink.NativeJsInvocationEpoch();
     AdvanceIoThread(0);
   }
@@ -83,11 +90,18 @@ class StreamEndSession final {
     HoldGap(
         [](const std::uint64_t epoch) { sink.NoteNativeJsInvocationInputUnavailable(epoch, 0); });
   }
-  // What the ring holds, added to what was taken before.
-  const StoredCounts& Take() {
+  // What the ring holds, as it is.
+  std::vector<NativeProbeEvent> Events() {
+    std::vector<NativeProbeEvent> events;
     NativeProbeEvent event;
     while (queue_->IsClosed() ? queue_->TryPopClosed(event) == NativeProbeQueue::ClosedPop::kPopped
-                              : queue_->TryPop(event)) {
+                              : queue_->TryPop(event))
+      events.push_back(event);
+    return events;
+  }
+  // The same, added to what was taken before.
+  const StoredCounts& Take() {
+    for (const NativeProbeEvent& event : Events()) {
       if (event.header.type == reb::NativeProbeType::kVmDispatchSample) {
         ++stored_.samples;
       } else if (event.header.artifact_id == 3) {
@@ -165,9 +179,13 @@ void HeldCountsReachAStoppedQueue() {
     assert(std::ranges::none_of(base::TestIoTaskRunner::tasks,
                                 [](const auto& task) { return task.delay_ms == 10; }));
   }
-  // Without the VM category nothing can be held, so a stop waits for nothing.
-  const StreamEndSession session(reb::kAllNativeProbeCategoryMask & ~kVmOnly);
-  assert(StreamEndSession::Asks() == 0 && base::TestIoTaskRunner::tasks.empty());
+  // Any category can have a record that a full ring refused, so every session
+  // asks. One that holds nothing keeps a stop only for the settle time.
+  StreamEndSession session(reb::kAllNativeProbeCategoryMask & ~kVmOnly);
+  assert(StreamEndSession::Asks() == 1);
+  StreamEndSession::Answer(true);
+  AdvanceIoThread(kLastCountSettle);
+  assert(session.queue().LastCountsWritten() && session.Events().empty());
   std::puts(
       "PASS the held dispatch count and invocation gaps of a stopped capture are written "
       "before its queue closes, whether or not it paces its Wasm records");

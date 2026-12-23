@@ -416,4 +416,10 @@ for (const [end, said] of [
   list.show(2_999_999); list.paint(); assert.equal(Number([...holder.querySelectorAll('i')].at(-1).textContent), 2_999_999);
   list.show(0); list.paint(); assert.equal(first(), 0);
 }
+// No window is so narrow that it hides how sure a role is or how long the run was.
+{
+  const styles = (await readFile(new URL('../apps/research-ui/vm_states.css', import.meta.url), 'utf8')).replace(/\/\*[\s\S]*?\*\//g, '');
+  const hidden = [...styles.matchAll(/([^{}]+)\{[^{}]*display: none[^{}]*\}/g)].flatMap(([, names]) => names.split(',').map(name => name.trim().split(' ').at(-1)));
+  assert(hidden.length > 3); for (const name of ['.vs-sure', '.vs-facts']) assert(!hidden.includes(name), `${name} is hidden`);
+}
 console.log('VM states UI passed: start, stop, refusals, values, program, steps, long lists and inert text');

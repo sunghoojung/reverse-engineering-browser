@@ -4,8 +4,9 @@ use super::{open, role};
 use crate::vm_state::{
     finder::Chosen,
     known::{
-        ADD, CALL, Code, END, GIVE, Guest, Holder, LESS, LOAD, MULTIPLY, Random, Recorder, Step,
-        Val, XOR, in_turns, json_reader, json_text, no_other, plain, random_program, wasm_guest,
+        ADD, CALL, Code, END, GIVE, Guest, Holder, LEAP, LESS, LOAD, MULTIPLY, Random, Recorder,
+        Step, Val, XOR, in_turns, json_reader, json_text, no_other, plain, random_program,
+        wasm_guest,
     },
     machine,
     view::{Open, Wanted},
@@ -497,6 +498,37 @@ fn a_condition_is_told_and_checked_at_the_step_that_is_shown() {
 }
 
 #[test]
+fn a_jump_for_a_reason_that_is_not_seen_says_so() {
+    let body = [
+        [40, 1, 2, 0],
+        [LEAP, 0, 1, 19],
+        [ADD, 2, 2, 15],
+        [XOR, 3, 2, 1],
+        [40, 4, 3, 0],
+    ];
+    let mut random = Random::new(9);
+    let other = move |op: i64, _: u64, _: &Val, _: &Val| {
+        Val::Whole(random.below(if op == LEAP { 2 } else { 1000 }) as i64)
+    };
+    let code = looped(300, &body, &[]);
+    let (file, steps) = guest(other).run(&[&code]);
+    let open = open(&file);
+    let both = "goes to 72 or 76, it is not known why";
+    for (nth, step) in steps.iter().enumerate().filter(|(_, step)| step.at == 17) {
+        let row = row(&open, nth);
+        let jumped = steps[nth + 1].at == 19;
+        let said = jumped.then_some("goes to 76, it is not known why");
+        assert_eq!(row["does"], json!(said), "{row:#}");
+        assert_eq!(row["jumped"], jumped);
+        assert_eq!(row["understood"], false);
+    }
+    let program = open.program(0, Some(68), 1).unwrap();
+    let does = program["rows"][0]["does"].as_str().unwrap();
+    assert!(does.starts_with("goes to 7") && does.ends_with(", it is not known why"));
+    assert!(does.contains("72") && does.contains("76"), "{does}");
+}
+
+#[test]
 fn two_conditions_that_fit_as_well_are_both_told() {
     // Register 0 is always 0, so nothing says which of the two it compares.
     let mut code: Vec<Code> = (0..16).map(|at| [LOAD, at, at * 37 % 91, 0]).collect();
@@ -715,6 +747,12 @@ fn a_variable_for_the_operation_is_not_what_an_instruction_writes() {
     for op in answer["operations"]["rows"].as_array().unwrap() {
         assert!(!op["does"].as_str().unwrap_or("").contains("op "), "{op:#}");
     }
+    let rows = open.steps(0, 100, &Wanted::All).unwrap()["rows"].take();
+    for row in rows.as_array().unwrap() {
+        let mut wrote = row["wrote"].as_array().unwrap().iter();
+        assert!(wrote.all(|one| one["name"] != "op" && one["name"] != "pc"));
+        assert!(row["interpreter_changes"].as_u64() > Some(0), "{row:#}");
+    }
 }
 
 #[test]
@@ -808,7 +846,7 @@ fn a_step_leaves_no_change_unsaid() {
         record.items(code, Holder::List, &program);
         record.set(pc, Val::Whole(step));
         record.items(heap, Holder::List, &[Val::Object, Val::Whole(1)]);
-        // From step 20 on a variable has the object of the heap, and a list is longer.
+        // From step 20 on a variable has the object of the heap, and a list is shorter.
         record.set(
             one,
             if step < 20 {
@@ -818,16 +856,20 @@ fn a_step_leaves_no_change_unsaid() {
             },
         );
         record.place(Some(heap), 1, 0);
-        record.items(length, Holder::List, &[]);
+        let items = [Val::Whole(4), Val::Whole(4)];
+        record.items(length, Holder::List, &items[usize::from(step >= 20)..]);
     }
     let file = record.end();
     let open = open(&file);
     let wrote = open.steps(19, 1, &Wanted::All).unwrap()["rows"][0].take();
-    let one = json!({"cell": "3", "name": "one", "value": "same as heap[0]"});
-    assert!(
-        wrote["wrote"].as_array().unwrap().contains(&one),
-        "{wrote:#}"
-    );
+    let row =
+        |cell: &str, name: &str, value: &str| json!({"cell": cell, "name": name, "value": value});
+    let all = [
+        row("1", "pc", "20"),
+        row("3", "one", "same as heap[0]"),
+        row("4[1]", "list[1]", "gone"),
+    ];
+    assert_eq!(wrote["wrote"], json!(all), "{wrote:#}");
     // What stands elsewhere is shown, with where that is.
     let look = open.look("3", 20, 0, 10).unwrap();
     assert_eq!(

@@ -833,11 +833,21 @@ It compares those of shared memory, which another agent can write as the page
 runs, when a call begins as well. It writes each block that changed since the
 last look, so the record stands where the stream saw the change, not where it was
 made. The block holds what the embedder wrote and also what the page wrote itself,
-which the page's code writes again in a replay. The embedder can write the rest of
-that memory with no call that was given it, and no crossing says when: where the
-stream starts to watch such a buffer it writes one `host_buffer` record of flag 2,
-reason 10, offset 0 and the length of the buffer, and the rest is not watched. A
+which the page's code writes again in a replay. A
 range given later is added to the ones watched, and joins them when they touch.
+
+Whoever has such a reference can write the rest of that memory with no call that was
+given it, and no crossing says when. So the first time the stream finds one and does
+not watch the whole buffer, it writes one `host_buffer` record of flag 2, reason 10,
+offset 0 and the length of the buffer: with the end of a call that was given the
+buffer, or where it compares when the reference came about elsewhere. The object the
+embedder keeps for the buffer itself (`v8::Object::Wrap`; Blink makes a
+`DOMArrayBuffer` when a page hands over a buffer or a view) is no such holder. It has
+a reference for as long as the buffer lives, but the embedder reaches the memory
+through it by the views the page gives, and their ranges are watched. A page that
+sends `buffer.subarray(0, n)` therefore has no such record. Before V8 patch `0053` it
+stood for every buffer of which a part was given first, also when only that object had
+the memory, and for no reference that came about later.
 
 Before V8 patch `0050` the stream looked where a call begins and where the embedder
 enters, and not where a call ends. In such a stream a `host_buffer` record with no

@@ -129,10 +129,18 @@ index a5e134ef..36638b19 100644
    friend class FutexWaitListNode;
    friend class ResolveAsyncWaiterPromisesTask;
 diff --git a/src/execution/reb-host-inputs.cc b/src/execution/reb-host-inputs.cc
-index caa3daa9..dd76dc9e 100644
+index caa3daa9..4e2d26a4 100644
 --- a/src/execution/reb-host-inputs.cc
 +++ b/src/execution/reb-host-inputs.cc
-@@ -1041,7 +1041,7 @@ void RebHostInputs::DefineEntity(const Item& item) {
+@@ -29,6 +29,7 @@
+ #include "src/objects/backing-store.h"
+ #include "src/objects/bigint.h"
+ #include "src/objects/call-site-info-inl.h"
++#include "src/objects/cpp-heap-object-wrapper-inl.h"
+ #include "src/objects/debug-objects-inl.h"
+ #include "src/objects/js-array-buffer-inl.h"
+ #include "src/objects/js-array-inl.h"
+@@ -1041,7 +1042,7 @@ void RebHostInputs::DefineEntity(const Item& item) {
          default:
            // Ordinary objects and errors: own data properties.
            readable = OwnKeys(receiver, false).ToHandle(&keys);
@@ -141,7 +149,7 @@ index caa3daa9..dd76dc9e 100644
            stream = Stream::kProperties;
            break;
        }
-@@ -1066,7 +1066,8 @@ void RebHostInputs::DefineEntity(const Item& item) {
+@@ -1066,7 +1067,8 @@ void RebHostInputs::DefineEntity(const Item& item) {
          StreamElements(Cast<JSArray>(receiver), &slots);
          break;
        case Stream::kProperties:
@@ -151,7 +159,7 @@ index caa3daa9..dd76dc9e 100644
          break;
        case Stream::kMap:
          StreamMap(Cast<JSMap>(receiver), &slots);
-@@ -1132,6 +1133,13 @@ bool IsErrorStackAccessor(Isolate* isolate, Tagged<Object> accessors) {
+@@ -1132,6 +1134,13 @@ bool IsErrorStackAccessor(Isolate* isolate, Tagged<Object> accessors) {
           (*isolate->factory()->error_stack_getter_fun_template()).ptr();
  }
  
@@ -165,7 +173,7 @@ index caa3daa9..dd76dc9e 100644
  // The flags of a host_write of kind 3 that gives a property all three.
  int64_t DefinedAttributes(PropertyAttributes attributes) {
    int64_t flags = 1 << 6 | 1 << 7 | 1 << 8;
-@@ -1243,19 +1251,26 @@ void RebHostInputs::AddProperty(uint64_t target, Handle<Name> key,
+@@ -1243,19 +1252,26 @@ void RebHostInputs::AddProperty(uint64_t target, Handle<Name> key,
    Words words = {target};
    AddKey(key, &words);
    const PropertyAttributes attributes = it->property_attributes();
@@ -203,7 +211,7 @@ index caa3daa9..dd76dc9e 100644
    }
    if (it->state() == LookupIterator::DATA) {
      AddCell(it->GetDataValue(), Direction::kTowardsPage, &words);
-@@ -1476,7 +1491,9 @@ void RebHostInputs::AddErrorStack(Handle<JSReceiver> error, Words* cells) {
+@@ -1476,7 +1492,9 @@ void RebHostInputs::AddErrorStack(Handle<JSReceiver> error, Words* cells) {
    }
    if (!IsFixedArray(*stack)) {
      if (IsString(*stack)) {
@@ -214,7 +222,7 @@ index caa3daa9..dd76dc9e 100644
        if (text->length() == 0 || text->HasOneBytePrefix(kFrameSeparator)) {
          cells->push_back(NotKept(NotKeptReason::kAccessor, 0));
          return;
-@@ -1505,8 +1522,41 @@ void RebHostInputs::AddErrorStack(Handle<JSReceiver> error, Words* cells) {
+@@ -1505,8 +1523,41 @@ void RebHostInputs::AddErrorStack(Handle<JSReceiver> error, Words* cells) {
    AddString(indirect_handle(text, isolate_), cells);
  }
  
@@ -257,7 +265,7 @@ index caa3daa9..dd76dc9e 100644
                                       RebSlotsWriter* slots_writer) {
    RebSlotsWriter& slots = *slots_writer;
    if (!readable) {
-@@ -1516,10 +1566,17 @@ void RebHostInputs::StreamProperties(Handle<JSReceiver> object,
+@@ -1516,10 +1567,17 @@ void RebHostInputs::StreamProperties(Handle<JSReceiver> object,
      slots.Add(item);
      return;
    }
@@ -275,20 +283,32 @@ index caa3daa9..dd76dc9e 100644
      Words value;
      PropertyAttributes attributes = NONE;
      if (IsSmi(*key) || IsHeapNumber(*key)) {
-@@ -1696,17 +1753,42 @@ bool RebHostInputs::SpanOf(Handle<Object> object, BufferSpan* span) {
+@@ -1696,17 +1754,49 @@ bool RebHostInputs::SpanOf(Handle<Object> object, BufferSpan* span) {
    return false;
  }
  
+-// Another holder owns the backing store: the embedder kept it past the call, or
+-// it is shared with another agent. One reference is the buffer's own and one is
+-// the copy made here; the memory object of a Wasm memory holds one more of its
+-// own (WasmMemoryObject::New), so a memory no one else holds counts three.
+-bool RebHostInputs::HeldElsewhere(Handle<JSArrayBuffer> buffer) {
+-  if (buffer->is_shared().value()) return true;
+-  if (buffer->was_detached()) return false;
+-  const std::shared_ptr<BackingStore> store = buffer->GetBackingStore();
+-  if (store == nullptr) return false;
+-  const long own_references = store->is_wasm_memory() ? 3 : 2;
+-  return store.use_count() > own_references;
 +namespace {
 +
-+// Whether anybody but V8 has |store|, which is or was that of |buffer|. V8's own
++// Who has |store|, which is or was that of |buffer|, besides V8. V8's own
 +// references are the copy made here, the one of the buffer, and for a Wasm memory
 +// the one of its memory object (WasmMemoryObject::New). A buffer the page let go
 +// of gave its own up: a transfer gives it to the next buffer, and a Wasm memory
-+// that grew has no next one until the page reads `buffer`.
-+bool OthersHold(Isolate* isolate, DirectHandle<JSArrayBuffer> buffer,
-+                const std::shared_ptr<BackingStore>& store) {
-+  if (store == nullptr) return false;
++// that grew has no next one until the page reads `buffer`. The object of the
++// embedder for the buffer has one reference, which it gives up with the buffer.
++MemoryHolder HolderOfStore(Isolate* isolate, DirectHandle<JSArrayBuffer> buffer,
++                           const std::shared_ptr<BackingStore>& store) {
++  if (store == nullptr) return MemoryHolder::kNobody;
 +  long own_references = 2;
 +#if V8_ENABLE_WEBASSEMBLY
 +  if (store->is_wasm_memory()) {
@@ -304,36 +324,88 @@ index caa3daa9..dd76dc9e 100644
 +    }
 +  }
 +#endif  // V8_ENABLE_WEBASSEMBLY
-+  return store.use_count() > own_references;
++  const long others = store.use_count() - own_references;
++  if (others <= 0) return MemoryHolder::kNobody;
++  return others == 1 && !buffer->was_detached() &&
++                 CppHeapObjectWrapper(*buffer).GetCppHeapWrappable(
++                     isolate, kAnyCppHeapPointer) != nullptr
++             ? MemoryHolder::kItsObject
++             : MemoryHolder::kOthers;
 +}
 +
 +}  // namespace
 +
- // Another holder owns the backing store: the embedder kept it past the call, or
--// it is shared with another agent. One reference is the buffer's own and one is
--// the copy made here; the memory object of a Wasm memory holds one more of its
--// own (WasmMemoryObject::New), so a memory no one else holds counts three.
-+// it is shared with another agent.
- bool RebHostInputs::HeldElsewhere(Handle<JSArrayBuffer> buffer) {
-   if (buffer->is_shared().value()) return true;
-   if (buffer->was_detached()) return false;
--  const std::shared_ptr<BackingStore> store = buffer->GetBackingStore();
--  if (store == nullptr) return false;
--  const long own_references = store->is_wasm_memory() ? 3 : 2;
--  return store.use_count() > own_references;
-+  return OthersHold(isolate_, buffer, buffer->GetBackingStore());
++// Who has the memory of |buffer|: the embedder kept it past the call, or it is
++// shared with another agent.
++MemoryHolder RebHostInputs::HolderOf(Handle<JSArrayBuffer> buffer) {
++  if (buffer->is_shared().value()) return MemoryHolder::kOthers;
++  if (buffer->was_detached()) return MemoryHolder::kNobody;
++  return HolderOfStore(isolate_, buffer, buffer->GetBackingStore());
  }
  
  RebHostInputs::BufferState* RebHostInputs::HeldState(
-@@ -1746,6 +1828,7 @@ void RebHostInputs::HoldRange(Handle<JSArrayBuffer> buffer, uint64_t number,
+@@ -1739,19 +1829,14 @@ void RebHostInputs::BufferCollected(
+ // The stream compares [offset, offset + length) of |buffer| at every crossing
+ // from now on: the embedder was given those bytes and keeps the memory.
+ void RebHostInputs::HoldRange(Handle<JSArrayBuffer> buffer, uint64_t number,
+-                              size_t offset, size_t length) {
++                              size_t offset, size_t length,
++                              MemoryHolder holder) {
+   size_t total = 0;
+   const uint8_t* now = BufferBytes(*buffer, &total);
+   if (offset >= total || length == 0) return;
    length = std::min(length, total - offset);
-   const bool fresh = buffers_.find(number) == buffers_.end();
+-  const bool fresh = buffers_.find(number) == buffers_.end();
    BufferState* state = HeldState(buffer, number);
+-  if (fresh && (offset != 0 || length < total)) {
+-    // Another holder owns the whole memory and the embedder was given part of
+-    // it: the rest is not watched, and the stream says so once.
+-    QueueRecord(reb_input::kRecordBuffer, (uint64_t{2} << 42) | number,
+-                {0, total, static_cast<uint64_t>(NotKeptReason::kUnwatched)});
+-  }
 +  state->store = buffer->GetBackingStore();
-   if (fresh && (offset != 0 || length < total)) {
-     // Another holder owns the whole memory and the embedder was given part of
-     // it: the rest is not watched, and the stream says so once.
-@@ -1850,14 +1933,8 @@ bool RebHostInputs::CompareRange(uint64_t number, size_t offset,
+   // The new range and every range it touches become one. What the stream
+   // already knew of the touched ranges stays as known: a difference from now is
+   // a write it has not seen. The new range itself is as it is now, because the
+@@ -1786,6 +1871,25 @@ void RebHostInputs::HoldRange(Handle<JSArrayBuffer> buffer, uint64_t number,
+               return a.offset < b.offset;
+             });
+   state->ranges = std::move(kept);
++  if (holder == MemoryHolder::kOthers && HasUnnamedRest(*state, total)) {
++    state->marked = true;
++    QueueRecord(reb_input::kRecordBuffer, (uint64_t{2} << 42) | number,
++                {0, total, static_cast<uint64_t>(NotKeptReason::kUnwatched)});
++  }
++}
++
++// Another holder can write anywhere in the memory, and the stream compares only
++// the bytes the embedder was given: the rest gets a mark, once. The object the
++// embedder has for the buffer is no such holder. Code that has it reaches the
++// bytes it was given, and those are watched. Without this difference a page that
++// hands over a part of a buffer, as in socket.send(bytes.subarray(0, n)), would
++// always have an input that is not held.
++//
++// static
++bool RebHostInputs::HasUnnamedRest(const BufferState& state, size_t total) {
++  return !state.marked &&
++         !(state.ranges.size() == 1 && state.ranges[0].offset == 0 &&
++           state.ranges[0].bytes.size() >= total);
+ }
+ 
+ size_t RebHostInputs::held_range_count() const {
+@@ -1816,7 +1920,10 @@ void RebHostInputs::AddBuffer(Handle<JSArrayBuffer> buffer, uint64_t number) {
+     buffer_bytes_read_ += length;
+     AppendBufferRange(number, 0, length, bytes, /*group=*/true);
+   }
+-  if (HeldElsewhere(buffer)) HoldRange(buffer, number, 0, length);
++  if (const MemoryHolder holder = HolderOf(buffer);
++      holder != MemoryHolder::kNobody) {
++    HoldRange(buffer, number, 0, length, holder);
++  }
+ }
+ 
+ void RebHostInputs::AppendBufferRange(uint64_t number, size_t offset,
+@@ -1850,14 +1957,8 @@ bool RebHostInputs::CompareRange(uint64_t number, size_t offset,
    size_t total = 0;
    const uint8_t* now = BufferBytes(*buffer, &total);
    if (buffer->was_detached()) {
@@ -349,20 +421,20 @@ index caa3daa9..dd76dc9e 100644
    }
    if (offset >= total) return false;
    const size_t length = std::min(known->size(), total - offset);
-@@ -1891,6 +1968,12 @@ void RebHostInputs::CompareHeldBuffers(bool only_shared) {
+@@ -1891,6 +1992,12 @@ void RebHostInputs::CompareHeldBuffers(bool only_shared) {
      std::vector<RebReplayHooks::MemoryChange> changes;
      if (hooks->ChangesHere(&changes)) {
        for (const RebReplayHooks::MemoryChange& change : changes) {
 +        if (change.bytes == nullptr) {
 +          Append(reb_input::kRecordBuffer, (uint64_t{2} << 42) | change.number,
-+                 {change.offset, 0,
-+                  static_cast<uint64_t>(NotKeptReason::kUnreadable)});
++                 {change.offset, change.length,
++                  static_cast<uint64_t>(change.why)});
 +          continue;
 +        }
          AppendBufferRange(change.number, change.offset, change.length,
                            change.bytes, false);
        }
-@@ -1919,11 +2002,24 @@ void RebHostInputs::CompareHeldBuffers(bool only_shared) {
+@@ -1919,11 +2026,34 @@ void RebHostInputs::CompareHeldBuffers(bool only_shared) {
      HandleScope buffer_scope(isolate_);
      Handle<Object> object = Utils::OpenHandle(
          *state->global->Get(reinterpret_cast<v8::Isolate*>(isolate_)));
@@ -373,7 +445,8 @@ index caa3daa9..dd76dc9e 100644
 +      // The page let it go: a transfer, or a Wasm memory that grew. A replay does
 +      // that again, so there is nothing to say, unless the embedder still has the
 +      // memory. It can write to it, and nothing looks there any more.
-+      if (OthersHold(isolate_, buffer, state->store.lock())) {
++      if (HolderOfStore(isolate_, buffer, state->store.lock()) !=
++          MemoryHolder::kNobody) {
 +        for (const KnownRange& range : state->ranges) {
 +          Append(reb_input::kRecordBuffer, (uint64_t{2} << 42) | number,
 +                 {range.offset, 0,
@@ -386,10 +459,19 @@ index caa3daa9..dd76dc9e 100644
      for (KnownRange& range : state->ranges) {
 -      CompareRange(number, range.offset, &range.bytes, Cast<JSArrayBuffer>(object));
 +      CompareRange(number, range.offset, &range.bytes, buffer);
++    }
++    // Somebody may have got the memory in a call that was not given it, and
++    // memory can grow past the bytes that are watched.
++    if (const size_t total = buffer->GetByteLength();
++        HasUnnamedRest(*state, total) &&
++        HolderOf(buffer) == MemoryHolder::kOthers) {
++      state->marked = true;
++      Append(reb_input::kRecordBuffer, (uint64_t{2} << 42) | number,
++             {0, total, static_cast<uint64_t>(NotKeptReason::kUnwatched)});
      }
    }
  }
-@@ -1963,7 +2059,8 @@ void RebHostInputs::NoteBufferDetach(Isolate* isolate, Handle<Object> buffer,
+@@ -1963,7 +2093,8 @@ void RebHostInputs::NoteBufferDetach(Isolate* isolate, Handle<Object> buffer,
    inputs->AddCell(buffer, Direction::kFromPage, &words);
    if (!key.is_null()) inputs->AddCell(key, Direction::kTowardsPage, &words);
    inputs->FlushGroup();
@@ -399,20 +481,23 @@ index caa3daa9..dd76dc9e 100644
        inputs->EntityOf(Cast<HeapObject>(buffer), Direction::kFromPage).number);
    inputs->Append(reb_input::kRecordWrite, 18, words);
    inputs->busy_ = false;
-@@ -2166,7 +2263,11 @@ bool RebHostInputs::CompareWatched(Call* call, Handle<Object> receiver,
+@@ -2166,8 +2297,13 @@ bool RebHostInputs::CompareWatched(Call* call, Handle<Object> receiver,
    // that became held during the call.
    const size_t cap = v8_flags.reb_recording_max_value_bytes;
    for (const SpanEntry& span : spans) {
 -    if (span.length <= cap && HeldElsewhere(span.buffer)) {
-+    bool held = span.length <= cap && HeldElsewhere(span.buffer);
+-      HoldRange(span.buffer, span.number, span.offset, span.length);
++    if (span.length == 0 || span.length > cap) continue;
++    MemoryHolder holder = HolderOf(span.buffer);
 +    if (RebReplayHooks* hooks = RebReplayHooks::Get(); V8_UNLIKELY(hooks)) {
-+      held = hooks->KeepsHere(span.number, held);
++      holder = hooks->HolderHere(span.number, holder);
 +    }
-+    if (held) {
-       HoldRange(span.buffer, span.number, span.offset, span.length);
++    if (holder != MemoryHolder::kNobody) {
++      HoldRange(span.buffer, span.number, span.offset, span.length, holder);
      }
    }
-@@ -2562,11 +2663,14 @@ bool RebHostInputs::RecordOtherApi(bool write, const char* name,
+   if (call->value_slot != nullptr) {
+@@ -2562,11 +2698,14 @@ bool RebHostInputs::RecordOtherApi(bool write, const char* name,
      return false;
    }
    // A write matters when the target crossed, a read when it brings back an
@@ -431,7 +516,7 @@ index caa3daa9..dd76dc9e 100644
      // A DOMException gets its `stack` before the page gets the DOMException.
      if (!target.is_null() && std::strcmp(name, kCaptureStackTrace) == 0) {
        NotePutBeforeCrossing(3, target, isolate_->factory()->stack_string(), 0);
-@@ -2584,7 +2688,10 @@ bool RebHostInputs::RecordOtherApi(bool write, const char* name,
+@@ -2584,7 +2723,10 @@ bool RebHostInputs::RecordOtherApi(bool write, const char* name,
    if (target.is_null()) {
      words.push_back(UndefinedCell());
    } else {
@@ -443,7 +528,7 @@ index caa3daa9..dd76dc9e 100644
    }
    if (write) {
      if (!a.is_null()) AddCell(a, Direction::kTowardsPage, &words);
-@@ -3055,6 +3162,11 @@ RebHostCallbackScope::~RebHostCallbackScope() {
+@@ -3055,6 +3197,11 @@ RebHostCallbackScope::~RebHostCallbackScope() {
  RebApiScope::RebApiScope(Isolate* isolate, const char* name)
      : isolate_(isolate), name_(name) {
    if (!isolate->reb_recorder().recording()) return;
@@ -456,7 +541,7 @@ index caa3daa9..dd76dc9e 100644
    if (inputs == nullptr) return;
    if (inputs->busy()) {
 diff --git a/src/execution/reb-host-inputs.h b/src/execution/reb-host-inputs.h
-index 7c45a2f3..37ba2293 100644
+index 7c45a2f3..64c537f3 100644
 --- a/src/execution/reb-host-inputs.h
 +++ b/src/execution/reb-host-inputs.h
 @@ -36,6 +36,7 @@ namespace v8::internal {
@@ -467,16 +552,26 @@ index 7c45a2f3..37ba2293 100644
  class EphemeronHashTable;
  class FixedArray;
  class Isolate;
-@@ -336,6 +337,8 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+@@ -52,6 +53,7 @@ class RebRecorder;
+ class Script;
+ class SharedFunctionInfo;
+ class RebSlotsWriter;
++enum class MemoryHolder : uint8_t;
+ 
+ // Which side of the boundary the thread is on. Page code that V8 runs for
+ // itself is on the page's side; the embedder's callbacks, and the code that
+@@ -336,6 +338,10 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
      // The buffer was collected.
      bool dead = false;
      std::unique_ptr<v8::Global<v8::Value>> global;
 +    // The memory itself, which can outlive a buffer that was detached.
 +    std::weak_ptr<BackingStore> store;
++    // The stream says that the rest of the memory is not watched.
++    bool marked = false;
    };
    // An entity that crossed and is not defined yet. The object is held by a
    // global handle: the group is written after the scope that named it ended.
-@@ -395,8 +398,11 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+@@ -395,8 +401,11 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
    // The value of the `stack` accessor V8 gives every error, without running it.
    void AddErrorStack(Handle<JSReceiver> error, Words* cells);
    void StreamElements(Handle<JSArray> array, RebSlotsWriter* slots);
@@ -490,7 +585,24 @@ index 7c45a2f3..37ba2293 100644
    void StreamMap(Handle<JSMap> map, RebSlotsWriter* slots);
    void StreamSet(Handle<JSSet> set, RebSlotsWriter* slots);
    void ClearOwnException();
-@@ -493,8 +499,6 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+@@ -421,11 +430,14 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+   // The buffer and the range of it |object| gives the embedder: the whole
+   // buffer for a buffer or a Wasm memory, the view's bytes for a view.
+   bool SpanOf(Handle<Object> object, BufferSpan* span);
+-  bool HeldElsewhere(Handle<JSArrayBuffer> buffer);
++  MemoryHolder HolderOf(Handle<JSArrayBuffer> buffer);
+   BufferState* HeldState(Handle<JSArrayBuffer> buffer, uint64_t number);
+   // |bytes| are the |length| bytes of the buffer from |offset|, now known.
+   void HoldRange(Handle<JSArrayBuffer> buffer, uint64_t number, size_t offset,
+-                 size_t length);
++                 size_t length, MemoryHolder holder);
++  // Whether some of the |total| bytes are not watched and the stream has not said
++  // so.
++  static bool HasUnnamedRest(const BufferState& state, size_t total);
+   static void BufferCollected(const v8::WeakCallbackInfo<BufferState>& data);
+   struct SpanEntry {
+     uint64_t number = 0;
+@@ -493,8 +505,6 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
    std::vector<std::unique_ptr<uint64_t[]>> call_rooms_;
    std::map<std::u16string, uint64_t> registered_symbols_;
    std::unordered_map<uint64_t, std::unique_ptr<BufferState>> buffers_;
@@ -500,22 +612,57 @@ index 7c45a2f3..37ba2293 100644
    uint64_t pending_words_ = 0;
    // The host_write records that follow the group, with their kinds: what an
 diff --git a/src/execution/reb-replay-hooks.h b/src/execution/reb-replay-hooks.h
-index 79d6bab9..40febfff 100644
+index 79d6bab9..c0e7303a 100644
 --- a/src/execution/reb-replay-hooks.h
 +++ b/src/execution/reb-replay-hooks.h
-@@ -63,6 +63,11 @@ class RebReplayHooks {
+@@ -16,6 +16,7 @@
+ 
+ #include "src/base/macros.h"
+ #include "src/common/globals.h"
++#include "src/execution/reb-host-inputs-format.h"
+ #include "src/objects/tagged.h"
+ 
+ namespace v8::internal {
+@@ -23,6 +24,17 @@ namespace v8::internal {
+ class Isolate;
+ class Object;
+ 
++// Who has the memory of a buffer besides V8, once a call that was given it ends.
++enum class MemoryHolder : uint8_t {
++  kNobody,
++  // Only the object the embedder has for the buffer (v8::Object::Wrap), which has
++  // the memory for as long as the buffer lives. The embedder reaches the memory
++  // through that object by the views the page gives it.
++  kItsObject,
++  // Another reference, or another agent. It can write anywhere in the memory.
++  kOthers,
++};
++
+ class RebReplayHooks {
+  public:
+   virtual ~RebReplayHooks() = default;
+@@ -57,12 +69,19 @@ class RebReplayHooks {
+     uint64_t number;  // of the buffer
+     size_t offset;
+     size_t length;
+-    const uint8_t* bytes;
++    const uint8_t* bytes;  // null for a mark, which says |why|
++    reb_input::NotKeptReason why = reb_input::NotKeptReason::kUnreadable;
+   };
+   virtual bool ChangesHere(std::vector<MemoryChange>* changes) {
      return false;
    }
  
-+  // Whether the embedder keeps the memory of the buffer |number| past the call
-+  // that ends here. That too only the embedder knows: |held| is whether another
-+  // holder has it in this process.
-+  virtual bool KeepsHere(uint64_t number, bool held) { return held; }
++  // Who has the memory of the buffer |number| past the call that ends here. That
++  // too only the embedder knows: |holder| is who has it in this process.
++  virtual MemoryHolder HolderHere(uint64_t number, MemoryHolder holder) {
++    return holder;
++  }
 +
    // Whether the page's calls of the asynchronous functions of WebAssembly are
    // numbered, as V8 does while it writes a light recording: the replay of one
    // needs the same numbers, and writes a complete one.
-@@ -75,6 +80,13 @@ class RebReplayHooks {
+@@ -75,6 +94,13 @@ class RebReplayHooks {
      go_on();
    }
  
@@ -3572,7 +3719,7 @@ index 2ad77c32..85bf2efd 100644
      return v8::Local<v8::Value>();
    }
 diff --git a/src/reb-replay/replayer.cc b/src/reb-replay/replayer.cc
-index 693ff68f..ab1be715 100644
+index 693ff68f..e593cf4e 100644
 --- a/src/reb-replay/replayer.cc
 +++ b/src/reb-replay/replayer.cc
 @@ -70,21 +70,28 @@ Replayer::~Replayer() {
@@ -3606,7 +3753,7 @@ index 693ff68f..ab1be715 100644
    if (questions_.count(1) != 0) {
      isolate->SetModifyCodeGenerationFromStringsCallback(AskCodeGeneration);
    }
-@@ -113,6 +120,15 @@ void Replayer::Attach(v8::Isolate* isolate) {
+@@ -113,10 +120,20 @@ void Replayer::Attach(v8::Isolate* isolate) {
    }
  }
  
@@ -3622,7 +3769,12 @@ index 693ff68f..ab1be715 100644
  // What the stream says before anything runs.
  void Replayer::Index() {
    group_buffer_.assign(records().size(), false);
-@@ -125,6 +141,7 @@ void Replayer::Index() {
+   applied_.assign(records().size(), false);
++  marks_of_call_.assign(records().size(), false);
+   exit_of_.assign(records().size(), records().size());
+   std::vector<size_t> open;
+   uint64_t previous_entity = 0;
+@@ -125,6 +142,7 @@ void Replayer::Index() {
    // The first entity of the group before this record, 0 when there is none.
    uint64_t first_of_group = 0;
    double last_clock = 0;
@@ -3630,7 +3782,7 @@ index 693ff68f..ab1be715 100644
    for (size_t at = 0; at < records().size(); ++at) {
      const HostRecord& record = records()[at];
      switch (record.kind) {
-@@ -156,10 +173,24 @@ void Replayer::Index() {
+@@ -156,10 +174,24 @@ void Replayer::Index() {
        case reb::kRecordCall:
          if (record.payload >> 42 >= 5 && record.payload >> 42 <= 17 &&
              !record.words.empty() && Is(record.words[0], Tag::kObject)) {
@@ -3656,7 +3808,7 @@ index 693ff68f..ab1be715 100644
          if ((record.payload & 0xff) == 14 &&
              Unquoted(Cells(stream_, record)[0])
                  .starts_with("WasmStreaming::")) {
-@@ -177,6 +208,9 @@ void Replayer::Index() {
+@@ -177,6 +209,9 @@ void Replayer::Index() {
            continue;
          }
          break;
@@ -3666,7 +3818,7 @@ index 693ff68f..ab1be715 100644
        case reb::kRecordEnter:
          open.push_back(at);
          break;
-@@ -223,6 +257,7 @@ void Replayer::Index() {
+@@ -223,6 +258,7 @@ void Replayer::Index() {
      previous_is_group = false;
      first_of_group = 0;
    }
@@ -3674,7 +3826,7 @@ index 693ff68f..ab1be715 100644
  }
  
  // --- Where it is ---------------------------------------------------------------
-@@ -279,6 +314,7 @@ Address Replayer::NameCallback(Address callback, uint32_t kind) {
+@@ -279,6 +315,7 @@ Address Replayer::NameCallback(Address callback, uint32_t kind) {
      if (records()[at].payload >> 42 != kind) break;
      return static_cast<Address>(records()[at].payload & kLow42);
    }
@@ -3682,7 +3834,7 @@ index 693ff68f..ab1be715 100644
    // No such call: any number the recording cannot have.
    return static_cast<Address>(kLow42);
  }
-@@ -401,6 +437,7 @@ v8::Local<v8::Value> Replayer::Entity(uint64_t number) {
+@@ -401,6 +438,7 @@ v8::Local<v8::Value> Replayer::Entity(uint64_t number) {
  void Replayer::Bind(uint64_t number, v8::Local<v8::Value> value) {
    if (bound_.count(number) != 0) return;
    bound_[number].Reset(isolate_, value);
@@ -3690,7 +3842,7 @@ index 693ff68f..ab1be715 100644
    auto definition = definitions_.find(number);
    if (definition == definitions_.end()) return;
    const HostRecord& record = records()[definition->second.record];
-@@ -430,6 +467,29 @@ void Replayer::BindCell(uint64_t cell, v8::Local<v8::Value> value) {
+@@ -430,6 +468,29 @@ void Replayer::BindCell(uint64_t cell, v8::Local<v8::Value> value) {
    Bind(reb::ObjectNumber(cell), value);
  }
  
@@ -3720,7 +3872,7 @@ index 693ff68f..ab1be715 100644
  v8::Local<v8::Value> Replayer::Materialize(uint64_t number) {
    auto found = definitions_.find(number);
    if (found == definitions_.end()) {
-@@ -447,23 +507,7 @@ v8::Local<v8::Value> Replayer::Materialize(uint64_t number) {
+@@ -447,23 +508,7 @@ v8::Local<v8::Value> Replayer::Materialize(uint64_t number) {
    if (entity.kind == EntityKind::kHostObject &&
        (entity.name.empty() || entity.name.front() != '"') &&
        asked_by_name_.count(number) != 0) {
@@ -3745,7 +3897,7 @@ index 693ff68f..ab1be715 100644
    }
    if (entity.kind == EntityKind::kHostObject &&
        (entity.name.empty() || entity.name.front() != '"') &&
-@@ -576,6 +620,10 @@ v8::Local<v8::Value> Replayer::Materialize(uint64_t number) {
+@@ -576,6 +621,10 @@ v8::Local<v8::Value> Replayer::Materialize(uint64_t number) {
      case EntityKind::kView:
        return bind(MakeView(record, entity));
      case EntityKind::kPromise:
@@ -3756,7 +3908,7 @@ index 693ff68f..ab1be715 100644
        return bind(
            v8::Promise::Resolver::New(context).ToLocalChecked()->GetPromise());
      case EntityKind::kOther: {
-@@ -669,7 +717,7 @@ v8::Local<v8::Value> Replayer::Materialize(uint64_t number) {
+@@ -669,7 +718,7 @@ v8::Local<v8::Value> Replayer::Materialize(uint64_t number) {
      case EntityKind::kBoxed:
        return bind(MakeBoxed(record));
      case EntityKind::kProxy:
@@ -3765,24 +3917,37 @@ index 693ff68f..ab1be715 100644
      default:
        break;
    }
-@@ -898,10 +946,9 @@ void Replayer::ApplyBuffer(const HostRecord& record,
+@@ -896,14 +945,10 @@ void Replayer::ApplyBuffer(const HostRecord& record,
+     Refuse("a change of memory without its three words", RecordAt(record.at));
+   }
    if ((flags & 2) != 0) {
-     if (record.words[2] ==
-         static_cast<uint64_t>(reb::NotKeptReason::kUnwatched)) {
+-    if (record.words[2] ==
+-        static_cast<uint64_t>(reb::NotKeptReason::kUnwatched)) {
 -      // The embedder kept the memory. The recorder looks for that, so the
 -      // replay keeps it too. What the embedder wrote elsewhere in it is not in
 -      // the recording: a page that reads it there takes another way, or not.
 -      kept_.push_back(std::move(store));
-+      // The embedder kept the memory: see KeepsHere. What it wrote elsewhere in
-+      // it is not in the recording: a page that reads it there takes another
-+      // way, or not.
-       return;
-     }
+-      return;
+-    }
++    // The embedder kept the memory: see HolderHere. What it wrote elsewhere in
++    // it is not in the recording: a page that reads it there takes another way,
++    // or not.
++    if (IsMarkOfUnwatched(record)) return;
      Refuse("the recording did not keep the bytes of a buffer the embedder "
-@@ -946,25 +993,46 @@ std::shared_ptr<v8::BackingStore> Replayer::MemoryOf(size_t buffer_record) {
+            "changed",
+            RecordAt(record.at));
+@@ -946,25 +991,63 @@ std::shared_ptr<v8::BackingStore> Replayer::MemoryOf(size_t buffer_record) {
    return StoreOf(buffer);
  }
  
++// Whether |record| says that the embedder can write memory the stream does not
++// watch.
++bool Replayer::IsMarkOfUnwatched(const HostRecord& record) {
++  return (record.payload >> 42) == 2 && record.words.size() >= 3 &&
++         record.words[2] ==
++             static_cast<uint64_t>(reb::NotKeptReason::kUnwatched);
++}
++
 +// Whether |record| says of a buffer the page has let go of here as well that its
 +// bytes were not read.
 +bool Replayer::IsMarkOfDetached(const HostRecord& record) {
@@ -3825,10 +3990,19 @@ index 693ff68f..ab1be715 100644
 +                          static_cast<size_t>(record.words[0]), 0, nullptr});
 +      continue;
 +    }
++    if (IsMarkOfUnwatched(record)) {
++      if (marks_of_call_[at]) break;
++      applied_[at] = true;
++      changes->push_back({record.payload & kLow42,
++                          static_cast<size_t>(record.words[0]),
++                          static_cast<size_t>(record.words[1]), nullptr,
++                          reb::NotKeptReason::kUnwatched});
++      continue;
++    }
      ApplyBufferRecord(at);
      if (((record.payload >> 42) & 2) != 0) break;
      const std::shared_ptr<v8::BackingStore> store = MemoryOf(at);
-@@ -977,10 +1045,30 @@ bool Replayer::ChangesHere(std::vector<MemoryChange>* changes) {
+@@ -977,10 +1060,29 @@ bool Replayer::ChangesHere(std::vector<MemoryChange>* changes) {
      changes->push_back({record.payload & kLow42, offset, length,
                          static_cast<const uint8_t*>(store->Data()) + offset});
    }
@@ -3836,9 +4010,10 @@ index 693ff68f..ab1be715 100644
    return true;
  }
  
-+// The recorder marks memory it does not watch whole as the embedder begins to
-+// keep it. The mark stands before the end of the call.
-+bool Replayer::KeepsHere(uint64_t number, bool held) {
++// The recorder marks memory it does not watch whole when somebody besides V8 can
++// write all of it. The mark for a call that was given the memory stands before
++// the end of that call, after the changes the recorder found by looking.
++MemoryHolder Replayer::HolderHere(uint64_t number, MemoryHolder holder) {
 +  for (size_t at = RecordAt(NextWord()); at < records().size(); ++at) {
 +    const HostRecord& record = records()[at];
 +    if (record.kind != reb::kRecordBuffer) {
@@ -3847,20 +4022,18 @@ index 693ff68f..ab1be715 100644
 +      }
 +      continue;
 +    }
-+    if (record.payload == ((uint64_t{2} << 42) | number) &&
-+        record.words.size() >= 3 &&
-+        record.words[2] ==
-+            static_cast<uint64_t>(reb::NotKeptReason::kUnwatched)) {
-+      return true;
++    if ((record.payload & kLow42) == number && IsMarkOfUnwatched(record)) {
++      marks_of_call_[at] = true;
++      return MemoryHolder::kOthers;
 +    }
 +  }
-+  return false;
++  return MemoryHolder::kNobody;
 +}
 +
  bool Replayer::IsShared(size_t buffer_record) const {
    auto found =
        definitions_.find(records()[buffer_record].payload & kLow42);
-@@ -1030,6 +1118,7 @@ size_t Replayer::BeginAnswer(int function) {
+@@ -1030,6 +1132,7 @@ size_t Replayer::BeginAnswer(int function) {
    const size_t call = next - 1;
    pos_ = next;
    ++answered_;
@@ -3868,7 +4041,7 @@ index 693ff68f..ab1be715 100644
    if (function >= 0) {
      const uint64_t callback = records()[call].payload & kLow42;
      // One entry for each realm: the browser answers a function of an isolated
-@@ -1059,10 +1148,15 @@ size_t Replayer::MatchingReturn(size_t call) const {
+@@ -1059,10 +1162,15 @@ size_t Replayer::MatchingReturn(size_t call) const {
  void Replayer::EndAnswer(size_t call, bool interceptor, bool* declined,
                           v8::Local<v8::Value>* value, bool* threw) {
    const size_t end = MatchingReturn(call);
@@ -3885,7 +4058,7 @@ index 693ff68f..ab1be715 100644
    const HostRecord& result = records()[end];
    const uint64_t flags = result.payload >> 42;
    *declined = false;
-@@ -1079,7 +1173,9 @@ void Replayer::EndAnswer(size_t call, bool interceptor, bool* declined,
+@@ -1079,7 +1187,9 @@ void Replayer::EndAnswer(size_t call, bool interceptor, bool* declined,
    } else {
      pos_ = end;
      size_t at = 0;
@@ -3895,7 +4068,7 @@ index 693ff68f..ab1be715 100644
      *threw = (flags & 1) != 0;
    }
    pos_ = end + 1;
-@@ -1124,6 +1220,14 @@ v8::Intercepted Replayer::AnswerProperty(
+@@ -1124,6 +1234,14 @@ v8::Intercepted Replayer::AnswerProperty(
        reinterpret_cast<const v8::PropertyCallbackInfo<v8::Value>&>(typed);
    if (quiet_) return v8::Intercepted::kNo;
    v8::HandleScope scope(isolate_);
@@ -3910,7 +4083,7 @@ index 693ff68f..ab1be715 100644
    const size_t index = BeginAnswer(-1);
    const HostRecord& call = records()[index];
    size_t at = 0;
-@@ -1287,6 +1391,14 @@ size_t Replayer::Play(size_t stop) {
+@@ -1287,6 +1405,14 @@ size_t Replayer::Play(size_t stop) {
        isolate_->DateTimeConfigurationChangeNotification(
            v8::Isolate::TimeZoneDetection::kSkip);
      }
@@ -3925,7 +4098,7 @@ index 693ff68f..ab1be715 100644
      if (IsWasmCall(record)) {
        EndWasmCall(index);
        continue;
-@@ -1306,9 +1418,11 @@ size_t Replayer::Play(size_t stop) {
+@@ -1306,9 +1432,11 @@ size_t Replayer::Play(size_t stop) {
          Enter(index);
          break;
        }
@@ -3938,7 +4111,7 @@ index 693ff68f..ab1be715 100644
        case reb::kRecordWrite: {
          v8::Context::Scope realm(RealmOf(record));
          Write(index);
-@@ -1323,36 +1437,22 @@ size_t Replayer::Play(size_t stop) {
+@@ -1323,36 +1451,22 @@ size_t Replayer::Play(size_t stop) {
          Label(record);
          break;
        case reb::kRecordCallback: {
@@ -3983,7 +4156,7 @@ index 693ff68f..ab1be715 100644
        default:
          Refuse("a record of kind " + Hex(record.kind, 2) + " out of place",
                 index);
-@@ -1395,32 +1495,8 @@ bool Replayer::IsNamedProperties(uint64_t number) const {
+@@ -1395,32 +1509,8 @@ bool Replayer::IsNamedProperties(uint64_t number) const {
               "WindowProperties";
  }
  
@@ -4017,7 +4190,7 @@ index 693ff68f..ab1be715 100644
    Play(records().size());
  }
  
-@@ -1431,7 +1507,10 @@ void Replayer::Enter(size_t index) {
+@@ -1431,7 +1521,10 @@ void Replayer::Enter(size_t index) {
      RunScript(index);
      return;
    }
@@ -4028,7 +4201,7 @@ index 693ff68f..ab1be715 100644
      if (((record.payload >> 8) & 1) != 0) {
        RunAutomaticMicrotasks(isolate_);
      } else {
-@@ -1442,45 +1521,34 @@ void Replayer::Enter(size_t index) {
+@@ -1442,45 +1535,34 @@ void Replayer::Enter(size_t index) {
    v8::Local<v8::Context> context = Context();
    size_t at = 0;
    const uint64_t callee_cell = record.words[0];
@@ -4091,7 +4264,7 @@ index 693ff68f..ab1be715 100644
      // An interface's constructor, which the embedder calls to make the object
      // that stands for one of its own, is the one the global has by that name.
      if (found.IsEmpty() && script == 0) {
-@@ -1513,10 +1581,15 @@ void Replayer::Enter(size_t index) {
+@@ -1513,10 +1595,15 @@ void Replayer::Enter(size_t index) {
    }
    const uint64_t count = record.words[at++];
    std::vector<v8::Local<v8::Value>> arguments;
@@ -4109,7 +4282,7 @@ index 693ff68f..ab1be715 100644
    v8::Local<v8::Value> result;
    bool finished;
    if (kind == 1) {
-@@ -1565,7 +1638,9 @@ void Replayer::Settle(const HostRecord& record) {
+@@ -1565,7 +1652,9 @@ void Replayer::Settle(const HostRecord& record) {
    if (LetV8Settle(record)) return;
    size_t at = 0;
    v8::Local<v8::Value> promise = Value(record.words, &at);
@@ -4119,7 +4292,7 @@ index 693ff68f..ab1be715 100644
    if (!promise->IsPromise()) {
      Refuse("the embedder settled an object that is no promise",
             RecordAt(record.at));
-@@ -1606,10 +1681,11 @@ void Replayer::Write(size_t index) {
+@@ -1606,10 +1695,11 @@ void Replayer::Write(size_t index) {
    size_t at = 0;
    if (kind == 18 && Is(words[0], Tag::kObject) &&
        bound_.count(reb::ObjectNumber(words[0])) == 0) {
@@ -4135,7 +4308,7 @@ index 693ff68f..ab1be715 100644
    }
    v8::Local<v8::Value> target_value = Value(words, &at);
    if (!target_value->IsObject()) {
-@@ -1681,9 +1757,18 @@ void Replayer::Write(size_t index) {
+@@ -1681,9 +1771,18 @@ void Replayer::Write(size_t index) {
        }
        return;
      }
@@ -4155,7 +4328,7 @@ index 693ff68f..ab1be715 100644
      case 5:
        (void)target->SetPrototype(context, Value(words, &at));
        return;
-@@ -1697,24 +1782,8 @@ void Replayer::Write(size_t index) {
+@@ -1697,24 +1796,8 @@ void Replayer::Write(size_t index) {
        if (!Is(key, Tag::kObject)) {
          Refuse("a private property without its symbol", index);
        }
@@ -4182,7 +4355,7 @@ index 693ff68f..ab1be715 100644
        if (value->IsObject() &&
            Unquoted(ParseEntity(
                         stream_,
-@@ -1802,13 +1871,30 @@ void Replayer::WriteOther(size_t index) {
+@@ -1802,13 +1885,30 @@ void Replayer::WriteOther(size_t index) {
    const std::string name =
        *v8::String::Utf8Value(isolate_, Value(words, &at));
    v8::Local<v8::Value> target = Value(words, &at);
@@ -4214,7 +4387,7 @@ index 693ff68f..ab1be715 100644
      if (Is(words[at], Tag::kObject)) {
        v8::Local<v8::Value> function = Value(words, &at);
        if (function->IsFunction()) {
-@@ -1865,26 +1951,16 @@ void Replayer::WriteOther(size_t index) {
+@@ -1865,26 +1965,16 @@ void Replayer::WriteOther(size_t index) {
      }
    } else if (name == "Promise::Then" && target->IsPromise()) {
      v8::Local<v8::Value> fulfilled = Value(words, &at);
@@ -4246,7 +4419,7 @@ index 693ff68f..ab1be715 100644
        return;
      }
    } else if (name == "Context::SetSecurityToken") {
-@@ -1934,7 +2010,7 @@ void Replayer::Get(size_t index) {
+@@ -1934,7 +2024,7 @@ void Replayer::Get(size_t index) {
        if (Is(global, Tag::kObject)) {
          const uint64_t number = reb::ObjectNumber(global);
          if (globals_.insert(number).second && globals_.size() > 1) {
@@ -4255,7 +4428,7 @@ index 693ff68f..ab1be715 100644
            if (context.IsEmpty()) {
              Refuse("the browser made a second realm in this thread", index);
            }
-@@ -1955,6 +2031,9 @@ void Replayer::Get(size_t index) {
+@@ -1955,6 +2045,9 @@ void Replayer::Get(size_t index) {
        result = holder.As<v8::Proxy>()->GetTarget();
      } else if (name == "Proxy::GetHandler" && holder->IsProxy()) {
        result = holder.As<v8::Proxy>()->GetHandler();
@@ -4265,7 +4438,7 @@ index 693ff68f..ab1be715 100644
      } else if (name == "Module::GetModuleNamespace") {
        result = NamespaceFor(index);
        known = !result.IsEmpty();
-@@ -1968,6 +2047,15 @@ void Replayer::Get(size_t index) {
+@@ -1968,6 +2061,15 @@ void Replayer::Get(size_t index) {
      const uint64_t key_cell = words[at];
      switch (kind) {
        case 1:
@@ -4281,7 +4454,7 @@ index 693ff68f..ab1be715 100644
          (void)object->Get(context, Value(words, &at)).ToLocal(&result);
          break;
        case 2:
-@@ -2011,6 +2099,10 @@ void Replayer::Get(size_t index) {
+@@ -2011,6 +2113,10 @@ void Replayer::Get(size_t index) {
  const ScriptRecord& Replayer::ScriptOfId(uint32_t id, size_t record) {
    auto found = stream_.scripts.find(id);
    if (found == stream_.scripts.end()) {
@@ -4292,7 +4465,7 @@ index 693ff68f..ab1be715 100644
      Refuse("the recording does not hold script " + std::to_string(id), record);
    }
    return found->second;
-@@ -2108,7 +2200,9 @@ void Replayer::RunScript(size_t index) {
+@@ -2108,7 +2214,9 @@ void Replayer::RunScript(size_t index) {
    if (id == 0) Refuse("a script without its number", index);
    // The receiver is the page's global.
    BindCell(record.words[1], GlobalOf(context));
@@ -4302,7 +4475,7 @@ index 693ff68f..ab1be715 100644
    v8::Local<v8::Script> script;
    auto known = bound_scripts_.find(reb::ObjectNumber(callee));
    if (known != bound_scripts_.end()) {
-@@ -2124,13 +2218,13 @@ void Replayer::RunScript(size_t index) {
+@@ -2124,13 +2232,13 @@ void Replayer::RunScript(size_t index) {
                                             : std::numeric_limits<size_t>::max();
    uint32_t first = 0;
    size_t first_at = to;
@@ -4321,7 +4494,7 @@ index 693ff68f..ab1be715 100644
    }
    // In a light recording it is the first that was named, not the first made.
    if (first != 0 && !stream_.light()) CompileNumber(first);
-@@ -2153,32 +2247,48 @@ void Replayer::RunScript(size_t index) {
+@@ -2153,32 +2261,48 @@ void Replayer::RunScript(size_t index) {
  }
  
  v8::Local<v8::Module> Replayer::ModuleOf(uint32_t id, size_t record) {
@@ -4379,7 +4552,7 @@ index 693ff68f..ab1be715 100644
  }
  
  void Replayer::Evaluate(uint32_t root, size_t record) {
-@@ -2186,10 +2296,22 @@ void Replayer::Evaluate(uint32_t root, size_t record) {
+@@ -2186,10 +2310,22 @@ void Replayer::Evaluate(uint32_t root, size_t record) {
    std::erase(imported_, root);
    v8::TryCatch try_catch(isolate_);
    v8::Local<v8::Value> promise;
@@ -4403,7 +4576,7 @@ index 693ff68f..ab1be715 100644
  }
  
  // --- What V8 asks ---------------------------------------------------------------------------
-@@ -2245,11 +2367,13 @@ v8::MaybeLocal<v8::Promise> Replayer::AskImport(v8::Local<v8::Context>,
+@@ -2245,11 +2381,13 @@ v8::MaybeLocal<v8::Promise> Replayer::AskImport(v8::Local<v8::Context>,
                                                  v8::Local<v8::String>,
                                                  v8::Local<v8::FixedArray>) {
    Replayer* self = Current();
@@ -4419,7 +4592,7 @@ index 693ff68f..ab1be715 100644
    size_t at = words.size() - 1;
    if (!Is(words[at], Tag::kObject)) return {};
    if (module != 0) {
-@@ -2309,8 +2433,11 @@ v8::MaybeLocal<v8::Module> Replayer::AskModule(v8::Local<v8::Context>,
+@@ -2309,8 +2447,11 @@ v8::MaybeLocal<v8::Module> Replayer::AskModule(v8::Local<v8::Context>,
    const size_t index = self->NextQuestion(14);
    const Words& words = self->records()[index].words;
    const int64_t answer = reb::IntValue(words.back());
@@ -4432,7 +4605,7 @@ index 693ff68f..ab1be715 100644
    }
    return self->ModuleOf(static_cast<uint32_t>(answer), index);
  }
-@@ -2319,10 +2446,9 @@ v8::MaybeLocal<v8::Module> Replayer::AskModule(v8::Local<v8::Context>,
+@@ -2319,10 +2460,9 @@ v8::MaybeLocal<v8::Module> Replayer::AskModule(v8::Local<v8::Context>,
  // everything up to the end of its task.
  void Replayer::PlayMicrotask() {
    v8::HandleScope scope(isolate_);
@@ -4444,7 +4617,7 @@ index 693ff68f..ab1be715 100644
    pos_ = RecordAt(word);
    std::vector<uint64_t> handed;
    if (!queued_microtasks_.empty()) {
-@@ -2333,7 +2459,11 @@ void Replayer::PlayMicrotask() {
+@@ -2333,7 +2473,11 @@ void Replayer::PlayMicrotask() {
      Play(EndOfLightMicrotask(handed));
      return;
    }
@@ -4458,7 +4631,7 @@ index 693ff68f..ab1be715 100644
  
  void Replayer::Microtask(void*) { Current()->PlayMicrotask(); }
 diff --git a/src/reb-replay/replayer.h b/src/reb-replay/replayer.h
-index 96926d2f..203daa2a 100644
+index 96926d2f..ed937732 100644
 --- a/src/reb-replay/replayer.h
 +++ b/src/reb-replay/replayer.h
 @@ -20,6 +20,7 @@
@@ -4514,7 +4687,7 @@ index 96926d2f..203daa2a 100644
    bool Quiet() const override { return quiet_; }
    void OnPageRuns() override;
    bool ChangesHere(std::vector<MemoryChange>* changes) override;
-+  bool KeepsHere(uint64_t number, bool held) override;
++  MemoryHolder HolderHere(uint64_t number, MemoryHolder holder) override;
    bool NumbersWasmCalls() const override {
      return stream_.light() && stream_.names_wasm();
    }
@@ -4581,7 +4754,7 @@ index 96926d2f..203daa2a 100644
    void FillProperties(v8::Local<v8::Object> object,
                        const Definition& definition);
    void FillElements(v8::Local<v8::Array> array, const Definition& definition);
-@@ -271,8 +322,11 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -271,8 +322,12 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    v8::Local<v8::Value> MakeView(const HostRecord& record,
                                  const EntityRecord& entity);
    v8::Local<v8::Value> MakeBoxed(const HostRecord& record);
@@ -4589,11 +4762,12 @@ index 96926d2f..203daa2a 100644
 +  v8::Local<v8::Private> PrivateOf(uint64_t number);
    void ApplyBuffer(const HostRecord& record,
                     std::shared_ptr<v8::BackingStore> store);
++  static bool IsMarkOfUnwatched(const HostRecord& record);
 +  bool IsMarkOfDetached(const HostRecord& record);
    void ApplyBufferRecord(size_t index);
    bool IsShared(size_t buffer_record) const;
    std::shared_ptr<v8::BackingStore> MemoryOf(size_t buffer_record);
-@@ -293,15 +347,53 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -293,15 +348,53 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    void AskForAccess(const HostRecord& record);
    size_t Play(size_t stop);
    void PlayStrayTasks();
@@ -4650,7 +4824,7 @@ index 96926d2f..203daa2a 100644
    v8::Local<v8::Value> MakeHandler(const EntityRecord& entity,
                                     const Definition& definition);
    v8::Local<v8::Object> DocumentOf(v8::Local<v8::Context> context);
-@@ -311,9 +403,34 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -311,9 +404,34 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    // object it did it to.
    v8::Local<v8::Context> RealmOf(const HostRecord& record);
    v8::Local<v8::Context> RealmOfWrapper(size_t index, const std::string& name);
@@ -4685,7 +4859,7 @@ index 96926d2f..203daa2a 100644
    // True when the record is V8's own to settle, the promise of a compilation,
    // and V8 has now done so.
    bool LetV8Settle(const HostRecord& record);
-@@ -330,6 +447,7 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -330,6 +448,7 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    v8::Local<v8::String> SourceOf(const ScriptRecord& script, size_t record);
    v8::Local<v8::UnboundScript> UnboundOf(uint32_t id, size_t record);
    v8::Local<v8::Module> ModuleOf(uint32_t id, size_t record);
@@ -4693,7 +4867,7 @@ index 96926d2f..203daa2a 100644
    void Instantiate(uint32_t root, size_t record);
    void Evaluate(uint32_t root, size_t record);
    uint32_t ScriptOfFunction(uint64_t number) const;
-@@ -362,10 +480,72 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -362,10 +481,72 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    void PlayMicrotask();
    std::vector<uint64_t> HandedTo(size_t record) const;
    void EndWasmCall(size_t record);
@@ -4766,7 +4940,7 @@ index 96926d2f..203daa2a 100644
    const Stream& stream_;
    ReplayHost* const host_;
    v8::Isolate* isolate_ = nullptr;
-@@ -381,6 +561,11 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -381,6 +562,11 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    // with, and what gives a compiled one its result, by the number of the call.
    size_t past_wasm_call_ = 0;
    std::map<uint64_t, std::function<void()>> held_wasm_calls_;
@@ -4778,9 +4952,12 @@ index 96926d2f..203daa2a 100644
    std::map<uint64_t, Definition> definitions_;
    std::vector<bool> group_buffer_;
    // Whether the recording has changes of memory that no group holds, and of
-@@ -391,21 +576,55 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -390,22 +576,58 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+   // Records that say how an object was when it crossed.
    std::set<const HostRecord*> levels_;
    std::vector<bool> applied_;
++  // Marks of unwatched memory that the recorder writes for the call that ends.
++  std::vector<bool> marks_of_call_;
    std::vector<size_t> exit_of_;
 +  std::vector<size_t> entry_ends_;  // of the entries V8 runs, innermost last
 +  bool in_call_ = false;  // page code called the embedder, which has not returned
@@ -4836,7 +5013,7 @@ index 96926d2f..203daa2a 100644
    std::map<uint64_t, v8::Global<v8::Script>> bound_scripts_;
    std::vector<uint32_t> instantiated_;
    // The compilation the embedder was handed last, and the ones it feeds by the
-@@ -416,6 +635,10 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -416,6 +638,10 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    // What Evaluate() gave the embedder last and it has not used yet, and the
    // modules that import() asked for and it has not evaluated yet.
    v8::Global<v8::Promise> evaluation_;
@@ -5613,6 +5790,139 @@ index 14ad8e7b..8a6fdc83 100644
      "test-reb-replay-values.cc",
      "test-regexp.cc",
      "test-sampler-api.cc",
+diff --git a/test/cctest/test-reb-host-inputs.cc b/test/cctest/test-reb-host-inputs.cc
+index 35267c9e..d00596b6 100644
+--- a/test/cctest/test-reb-host-inputs.cc
++++ b/test/cctest/test-reb-host-inputs.cc
+@@ -31,8 +31,10 @@
+ #include <vector>
+ 
+ #include "include/v8-array-buffer.h"
++#include "include/cppgc/allocation.h"
+ #include "include/v8-container.h"
+ #include "include/v8-context.h"
++#include "include/v8-cppgc.h"
+ #include "include/v8-exception.h"
+ #include "include/v8-external.h"
+ #include "include/v8-function.h"
+@@ -2890,6 +2892,53 @@ void HostPoke(const Info& info) {
+ 
+ void HostRelease(const Info&) { g_kept->store.reset(); }
+ 
++// The object a browser makes for a buffer of the page when the page hands over the
++// buffer or a view of it (Blink's DOMArrayBuffer). It has the memory for as long as
++// the buffer lives.
++class ObjectOfBuffer final : public v8::Object::Wrappable {
++ public:
++  explicit ObjectOfBuffer(std::shared_ptr<v8::BackingStore> store)
++      : store_(std::move(store)) {}
++  const std::shared_ptr<v8::BackingStore>& store() const { return store_; }
++
++  static ObjectOfBuffer* Of(v8::Isolate* isolate,
++                            v8::Local<v8::ArrayBuffer> buffer) {
++    ObjectOfBuffer* object =
++        v8::Object::Unwrap<i::kTagForTesting, ObjectOfBuffer>(isolate, buffer);
++    if (object == nullptr) {
++      object = cppgc::MakeGarbageCollected<ObjectOfBuffer>(
++          isolate->GetCppHeap()->GetAllocationHandle(),
++          buffer->GetBackingStore());
++      v8::Object::Wrap<i::kTagForTesting>(isolate, buffer, object);
++    }
++    return object;
++  }
++
++ private:
++  std::shared_ptr<v8::BackingStore> store_;
++};
++
++// send(view): the browser reads the bytes of the view, as WebSocket.send() does.
++std::weak_ptr<v8::BackingStore> g_sent;
++void HostSend(const Info& info) {
++  v8::Local<v8::ArrayBufferView> view = info[0].As<v8::ArrayBufferView>();
++  g_sent = ObjectOfBuffer::Of(info.GetIsolate(), view->Buffer())->store();
++  const uint8_t* bytes =
++      static_cast<const uint8_t*>(g_sent.lock()->Data()) + view->ByteOffset();
++  int sum = 0;
++  for (size_t at = 0; at < view->ByteLength(); ++at) sum += bytes[at];
++  info.GetReturnValue().Set(sum);
++}
++
++// The browser writes a byte of what it was sent, later.
++void HostWriteSent(const Info& info) {
++  static_cast<uint8_t*>(g_sent.lock()->Data())[IntArg(info, 0)] =
++      static_cast<uint8_t>(IntArg(info, 1));
++}
++
++// The browser gives the memory of what it was sent to another part of it.
++void HostKeepSent(const Info&) { g_kept->store = g_sent.lock(); }
++
+ // Pixels of a picture, as many as asked for: memory the embedder keeps from the
+ // start, which its other functions write without being given it.
+ void HostKeptPixels(const Info& info) {
+@@ -3173,6 +3222,63 @@ UNINITIALIZED_TEST(RebHostBufferWithAnotherHolderIsWatchedWhereTheEmbedderWasGiv
+   host.DumpRecording(__func__);
+ }
+ 
++// The object a browser has for a buffer holds its memory too. That is no other
++// holder of the bytes the browser was not given: it reads and writes through the
++// views it gets.
++UNINITIALIZED_TEST(RebHostObjectOfABufferIsNoOtherHolder) {
++  Kept kept;
++  g_kept = &kept;
++  RebHost host(true, nullptr, 1 << 14);
++  CurrentHost current(&host);
++  std::vector<NamedCallback> functions = CommonFunctions();
++  functions.push_back({"hostSend", HostSend});
++  functions.push_back({"hostWriteSent", HostWriteSent});
++  functions.push_back({"hostKeepSent", HostKeepSent});
++  functions.push_back({"hostKeep", HostKeep});
++  host.Open(functions);
++  CHECK_EQ(std::string("7,7"),
++           host.Run("var b = new Uint8Array(4096); b[2] = 7;\n"
++                    "[hostSend(b.subarray(1)), hostSend(b.subarray(0, 64))].join()"));
++  host.Run("var c = new Uint8Array(4096); hostSend(c.subarray(64, 128));");
++  Stream stream = host.Decode();
++  CHECK_SHOWING(stream, BufferMarks(stream).empty());
++  CHECK_SHOWING(stream, BufferChanges(stream).empty());
++  // What was given is watched all the same.
++  CHECK_EQ(2, host.internal()->reb_host_inputs()->held_range_count());
++  host.Run("hostWriteSent(65, 9);");
++  stream = host.Decode();
++  CHECK_SHOWING(stream, BufferMarks(stream).empty());
++  CHECK_SHOWING(stream, 1 == BufferChanges(stream).size());
++  CHECK_EQ(64, BufferChanges(stream)[0]->words[0]);
++  CHECK_EQ(64, BufferChanges(stream)[0]->words[1]);
++  // Another part of the browser gets the memory, in a call that is given no
++  // buffer. It can write anywhere in it, and the stream says so there, once.
++  host.Run("hostKeepSent(); hostEcho(1);");
++  stream = host.Decode();
++  std::vector<const HostRecord*> marks = BufferMarks(stream);
++  CHECK_SHOWING(stream, 1 == marks.size());
++  CHECK_EQ(0, marks[0]->words[0]);
++  CHECK_EQ(4096, marks[0]->words[1]);
++  CHECK_EQ(10, marks[0]->words[2]);  // not watched
++  CHECK_SHOWING(stream, (marks[0] - 1)->kind == reb::kRecordCall);
++  CHECK_SHOWING(stream, (marks[0] + 1)->kind == reb::kRecordReturn);
++  // In a call that is given a part of the buffer. The whole of another one is
++  // watched.
++  host.Run("hostSend(c.subarray(0, 8));\n"
++           "var d = new Uint8Array(4096); hostSend(d.subarray(0, 8));\n"
++           "hostKeep(d.subarray(0, 8)); hostEcho(1);\n"
++           "var e = new Uint8Array(64); hostSend(e.subarray(1));\n"
++           "hostSend(e); hostKeep(e); hostEcho(1);");
++  stream = host.Decode();
++  marks = BufferMarks(stream);
++  CHECK_SHOWING(stream, 2 == marks.size());
++  CHECK_NE(marks[0]->payload, marks[1]->payload);
++  CHECK_EQ(4096, marks[1]->words[1]);
++  CHECK_EQ(10, marks[1]->words[2]);
++  g_kept = nullptr;
++  host.DumpRecording(__func__);
++}
++
+ namespace {
+ 
+ void HostDetach(const Info& info) {
 diff --git a/test/cctest/test-reb-replay-globals.cc b/test/cctest/test-reb-replay-globals.cc
 index 0d78ba76..833b309d 100644
 --- a/test/cctest/test-reb-replay-globals.cc
@@ -5635,10 +5945,10 @@ index 0d78ba76..833b309d 100644
  #include "src/reb-replay/json.h"
 diff --git a/test/cctest/test-reb-replay-page-memory.cc b/test/cctest/test-reb-replay-page-memory.cc
 new file mode 100644
-index 00000000..40c0533b
+index 00000000..3f820b56
 --- /dev/null
 +++ b/test/cctest/test-reb-replay-page-memory.cc
-@@ -0,0 +1,273 @@
+@@ -0,0 +1,301 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -5677,6 +5987,8 @@ index 00000000..40c0533b
 +  g_memory = info[0].As<v8::ArrayBufferView>()->Buffer()->GetBackingStore();
 +}
 +void LetMemoryGo(const Info& info) { g_memory.reset(); }
++// keepSent(): the memory of what sendBytes() was given.
++void KeepSentMemory(const Info& info) { g_memory = g_sent.lock(); }
 +
 +// mapped(): the browser's own bytes, in a buffer that only the browser can detach.
 +void Mapped(const Info& info) {
@@ -5779,6 +6091,9 @@ index 00000000..40c0533b
 +  code[1] = then;
 +  PageHost::MoreFunctions() = {{"keep", KeepMemory},
 +                               {"letGo", LetMemoryGo},
++                               {"sendBytes", HostSend},
++                               {"writeSent", HostWriteSent},
++                               {"keepSent", KeepSentMemory},
 +                               {"mapped", Mapped},
 +                               {"unmap", Unmap}};
 +  const Played played = CheckPage(
@@ -5810,6 +6125,29 @@ index 00000000..40c0533b
 +                          "var bytes = new Uint8Array([1, 2, 3]); keep(bytes);" +
 +                              gone,
 +                          "report(moved[2])", "0,123"));
++}
++
++// A page sends a part of a buffer, as libraries do that keep one for all they send.
++// Nobody but the page has the rest, so the recording has everything. It says so when
++// it does not: in a call that was given the buffer, and in one that was not.
++UNINITIALIZED_TEST(RebReplayPageSendsAPartOfABuffer) {
++  const std::string start =
++      "var all = new Uint8Array(70001); all[1] = 7; all[9] = 3;"
++      " report(sendBytes(all.subarray(1, 9))); all[2] = 5;"
++      " report(sendBytes(all.subarray(1, 70000))); report(sendBytes(all.subarray(0, 2)));";
++  const std::string then = "report([all[1], all[2], all[300], all.length].join())";
++  CHECK_EQ(0, CheckMemory("SentPart", start, then, "7\n15\n7\n7,5,0,70001"));
++  CHECK_EQ(0, CheckMemory("SentPartWritten",
++                          start + " writeSent(2, 8); report(all[2]);"
++                                  " writeSent(300, 6);",
++                          then, "7\n15\n7\n8\n7,8,6,70001"));
++  CHECK_EQ(1, CheckMemory("SentPartKept",
++                          start + " keepSent(); writeSent(2, 8); report(all[2]);",
++                          then, "7\n15\n7\n8\n7,8,0,70001"));
++  CHECK_EQ(1, CheckMemory("SentPartKeptAgain",
++                          start + " keep(all.subarray(0, 4)); writeSent(300, 6);"
++                                  " report(sendBytes(all.subarray(2, 4)));",
++                          then, "7\n15\n7\n5\n7,5,6,70001"));
 +}
 +
 +// A Wasm memory grows where it is. The page has no buffer of it from there until it

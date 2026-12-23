@@ -1151,12 +1151,16 @@ modules of JSON, and what the console reads of the page's objects. Where the rec
 page code is played to its end, and a match says what of the page's run the recording
 does not hold.
 
-The patch also changes the recorder in five places, and the browser with it:
+The patch also changes the recorder in six places, and the browser with it:
 
 - A plain object that has a getter among its functions, such as `window.CSS`, is written
   whole. Before, the getter was marked as not kept, and no replay could go on.
 - Memory that the page itself lets go of, as a WebAssembly memory does when it grows, is no
   longer marked as unreadable, unless the browser still holds it.
+- A buffer of which the page hands over a part, as `socket.send(bytes.subarray(0, n))`
+  does, is no longer marked as not watched when only the browser's own object for that buffer
+  has the memory. When anything else in the browser gets it, the mark stands, also when that
+  happens in a call that was not given the buffer.
 - What a module of JSON, text or a style sheet exports is recorded, as the contract always
   said.
 - A buffer that the browser gives a detach key before the page has it, as WebGPU does with

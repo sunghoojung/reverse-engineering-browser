@@ -27039,7 +27039,12 @@
                 "type": "string"
               },
               "url": {
-                "type": "string"
+                "type": "string",
+                "description": "Always absolute, as HAR 1.2 asks. It is made of what was recorded, with unknown for a scheme that was not; _reb.missing and comment say what it lacks."
+              },
+              "comment": {
+                "type": "string",
+                "description": "What of the URL is not known. Absent for a whole URL."
               },
               "httpVersion": {
                 "type": "string",
@@ -27338,7 +27343,7 @@
               },
               "url_complete": {
                 "type": "boolean",
-                "description": "false when the URL is a host or a target prefix: the session kept no request content, or no verified full-target artifact."
+                "description": "false when the URL is not the whole one: the session kept no request content, no verified full-target artifact, or no scheme."
               },
               "request_body": {
                 "enum": [

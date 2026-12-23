@@ -1915,7 +1915,11 @@ waits for one when its client reads on.
   of a request Brave Shields refused or answered themselves.
 - A hop's URL is its `request_target` child, read whole from its verified
   artifact past 116 bytes. Without request content the session kept only the
-  host, and `_reb.url_complete` is false.
+  scheme and host, and of a redirect only the host, and `_reb.url_complete` is
+  false. The URL is absolute all the same, since a strict HAR reader refuses the
+  whole archive over one that is not: it is what was recorded and nothing more,
+  such as `https://example.test`, with `unknown:` for a scheme that was not
+  recorded, and `request.comment` says what it lacks.
 - `httpVersion` is the protocol the final response negotiated, in the form
   HAR 1.2 shows and Firefox writes: `HTTP/1.1`, `HTTP/2` for `h2` or `HTTP/3`
   for `h3`. Readers do not know the captured tokens: ZAP drops an `h2` entry and
@@ -1952,13 +1956,14 @@ waits for one when its client reads on.
   what was kept, if any. A reason is a body state or case;
   `artifact_missing`, `artifact_mismatch` (its bytes no longer have their size
   or SHA-256) or `artifact_unreadable`; `source_artifact_missing` or
-  `source_artifact_ambiguous`; `host_only` or `target_cut` for a URL;
+  `source_artifact_ambiguous`; `host_only`, `target_cut` or `scheme_unknown` for
+  a URL;
   `credential_values_withheld`; or, for headers, a block's state or
   `network_block_<reason>` when the network service never reported a block that
   may have been sent, so the browser's provisional one stands. A body that
   stopped early (`partial`, `aborted`, `cancelled`) is written as far as it
-  came and is listed too. `content.comment` and `postData.comment` repeat it
-  for readers that skip `_reb`.
+  came and is listed too. `content.comment`, `postData.comment` and
+  `request.comment` repeat it for readers that skip `_reb`.
 - `log._reb.missing` counts those entries by part and reason, and
   `incomplete_entries` the entries that miss anything. `log._reb.complete` is
   true only when nothing is missing, no error ended the export and the index

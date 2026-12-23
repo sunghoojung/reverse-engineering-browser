@@ -33,7 +33,7 @@ mod tests;
 mod view;
 
 pub use query::RequestQuery;
-pub(crate) use records::{decode_target, network_target, reuse_host};
+pub(crate) use records::{decode_target, network_target, reuse_host, scheme_name};
 pub use shared::SharedIndex;
 pub(crate) use view::{reuse_host_differs, site};
 

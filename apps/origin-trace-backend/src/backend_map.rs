@@ -365,16 +365,25 @@ impl Map {
                 .unwrap_or_default()
                 .to_ascii_lowercase();
             // Browser-internal pages (new tab, theme, resources) are not the
-            // site's traffic: a parsed URL must be the web's, and a host-only
-            // row must name a network host.
-            let web = match &parsed {
-                Some(url) => matches!(url.scheme(), "http" | "https" | "ws" | "wss"),
-                None => network_host(&host),
+            // site's traffic: a URL must be the web's, and one whose scheme was
+            // not recorded must name a network host.
+            let web = match parsed.as_ref().map(url::Url::scheme) {
+                Some("http" | "https" | "ws" | "wss") => true,
+                Some("unknown") | None => network_host(&host),
+                Some(_) => false,
             };
             if row["browser_internal"] == true || !web {
                 self.coverage.internal += 1;
                 continue;
             }
+            // An entry whose path was not recorded has the URL of its host alone.
+            let parsed = parsed.filter(|_| {
+                let missing = reb["missing"].as_array();
+                !missing.into_iter().flatten().any(|gap| {
+                    gap["part"] == "url"
+                        && matches!(gap["reason"].as_str(), Some("host_only" | "malformed"))
+                })
+            });
             let path = parsed
                 .as_ref()
                 .map(|url| url.path().to_owned())

@@ -583,3 +583,99 @@ async fn an_entry_names_an_http_version_a_har_reader_knows() {
     let redirected = [same("", Value::Null), same("HTTP/2", json!("h2"))];
     assert_eq!(named(24), redirected);
 }
+
+/// A request that never reached the network, and every request of a session
+/// without request content, had a bare host as its URL, and a strict HAR reader
+/// refused the whole archive over it. An entry has an absolute URL of what was
+/// recorded, and its comment says what was not.
+#[tokio::test]
+async fn every_entry_has_an_absolute_url_that_claims_no_more_than_was_recorded() {
+    let server = Server::start().await;
+    let mut store = Store::default();
+    // Recorded with its scheme, which every current session does.
+    let http = store.event(
+        1,
+        "request_started",
+        0,
+        b"GET one.test",
+        json!({"scheme_class": 1}),
+    );
+    // A redirect's record has no scheme.
+    let hop = store.event(
+        1,
+        "request_redirected",
+        http,
+        b"GET two.test",
+        json!({"status_code": 302}),
+    );
+    store.finish(1, hop, b"text/plain", 0, b"");
+    // Before scheme classes.
+    let plain = store.start(2, "GET", 0);
+    store.finish(2, plain, b"text/plain", 0, b"");
+    // A renderer's request that never reached the network.
+    let renderer = json!({"process_id": 9, "scheme_class": 2, "loader_kind": 16});
+    store.event(3, "request_initiated", 0, b"POST three.test", renderer);
+    // One without a host, and one whose record names nothing.
+    let data = json!({"scheme_class": 5});
+    store.event(4, "request_started", 0, b"GET ", data);
+    store.event(5, "request_completed", 0, b"", json!({}));
+    // A target with a port and no scheme, and one with both.
+    for (request, scheme, port) in [(6, 0u8, 8080u16), (7, 2, 0)] {
+        let start = store.event(request, "request_started", 0, b"GET four.test", json!({}));
+        let mut target = vec![0u8; 128];
+        (target[0], target[2], target[4], target[8]) = (2, 128, 6, scheme);
+        target[10..12].copy_from_slice(&port.to_le_bytes());
+        target[12..18].copy_from_slice(b"/a?b=1");
+        store.event(request, "request_target", start, &target, json!({}));
+    }
+    store.write(&server);
+    let log = archive(&server, "").await;
+    let shown: Vec<(&str, &str, Vec<&str>)> = log["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            let request = &entry["request"];
+            let comment = request
+                .get("comment")
+                .map_or("", |text| text.as_str().unwrap());
+            let url = request["url"].as_str().unwrap();
+            assert!(url::Url::parse(url).is_ok(), "{url}");
+            assert_eq!(entry["_reb"]["url_complete"], comment.is_empty(), "{url}");
+            (url, comment, reasons(entry, "url"))
+        })
+        .collect();
+    let unknown = "The scheme of this URL is not known: `unknown` stands for it.";
+    let host = "Only the host of this URL is known: `unknown` stands for its scheme.";
+    let both = "Only the scheme and host of this URL are known.";
+    assert_eq!(
+        shown,
+        [
+            ("http://one.test", both, vec!["host_only"]),
+            ("unknown://two.test", host, vec!["host_only"]),
+            ("unknown://example.test", host, vec!["host_only"]),
+            ("https://three.test", both, vec!["host_only"]),
+            (
+                "data:",
+                "Only the scheme of this URL is known.",
+                vec!["host_only"]
+            ),
+            (
+                "unknown:",
+                "Nothing of this URL is known.",
+                vec!["host_only"]
+            ),
+            (
+                "unknown://four.test:8080/a?b=1",
+                unknown,
+                vec!["scheme_unknown"]
+            ),
+            ("https://four.test/a?b=1", "", vec![]),
+        ]
+    );
+    let redirect = &log["entries"][0]["response"];
+    assert_eq!(redirect["redirectURL"], "unknown://two.test");
+    // The backend map does not take the URL of a bare host for the path `/`.
+    let map: Value = server.get("/api/backend-map").await.json().await.unwrap();
+    assert_eq!(map["coverage"]["entries_with_urls"], 2, "{}", map["coverage"]);
+}

@@ -210,6 +210,34 @@ fn cursors_must_name_record_boundaries_and_partial_tails_wait() {
     assert_eq!(current_boundary(&path).unwrap(), ends[2]);
 }
 
+/// The reader looks for the end of a line past the record bound beyond its
+/// budget. The records it finds on the way are for the next page.
+#[test]
+fn a_damaged_line_does_not_carry_a_page_past_its_budget() {
+    let events: Vec<_> = (1..=4).map(|n| event(n, "api_call", 1)).collect();
+    let (_root, path, ends) = store(&events);
+    let bytes = fs::read(&path).unwrap();
+    let at = ends[0] as usize;
+    let damage = [vec![b'x'; EVENT_RECORD_BYTES * 3], b"\n".to_vec()].concat();
+    fs::write(&path, [&bytes[..at], &damage, &bytes[at..]].concat()).unwrap();
+    let ends: Vec<u64> = [0, 1, 2, 3].map(|n| ends[n] + damage.len() as u64).into();
+    let all = EventFilter::default();
+    // In the damage, at its end, in the record behind it, and at that one's end.
+    for (budget, read, end) in [
+        (at as u64 + 9000, vec![1], ends[0]),
+        (ends[0], vec![1], ends[0]),
+        (ends[1] - 1, vec![1], ends[0]),
+        (ends[1], vec![1, 2], ends[1]),
+    ] {
+        let page = query(&path, &all, Cursor::After(0), 100, budget);
+        assert_eq!((sequences(&page), page.scan_end), (read, end), "{budget}");
+        assert!(page.exhausted);
+        let next = query(&path, &all, Cursor::After(end), 100, SCAN_BYTES);
+        assert_eq!(next.scan_end, ends[3]);
+        assert_eq!(sequences(&next).len() + sequences(&page).len(), 4);
+    }
+}
+
 #[test]
 fn a_damaged_line_is_counted_and_read_past() {
     let events: Vec<_> = (1..=3).map(|n| event(n, "api_call", 1)).collect();

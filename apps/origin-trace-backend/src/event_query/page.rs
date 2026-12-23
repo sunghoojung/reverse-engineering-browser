@@ -239,6 +239,11 @@ pub(super) fn forward(
         let mut consumed = 0;
         while let Some(newline) = buffer[consumed..].iter().position(|byte| *byte == b'\n') {
             let end = consumed + newline;
+            // The end of a line too long is looked for past the budget, and the
+            // lines read with it are for a later read.
+            if long_line.is_none() && position + (newline as u64) >= budget_end {
+                return Ok((position, true));
+            }
             let mut here = |line: &[u8]| visit(position, line);
             let more = match long_line.take() {
                 Some(prefix) => visit_line(&prefix, max_record, &mut here)?,

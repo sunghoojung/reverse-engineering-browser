@@ -118,11 +118,6 @@ impl Places {
             to - from,
             EVENT_RECORD_BYTES,
             &mut |first, line| {
-                // Behind a line past the record bound the reader goes on to the
-                // end of its piece. What starts there is for a later walk.
-                if first >= to {
-                    return Ok(false);
-                }
                 if lines % LINES == 0 {
                     wanted()?;
                 }

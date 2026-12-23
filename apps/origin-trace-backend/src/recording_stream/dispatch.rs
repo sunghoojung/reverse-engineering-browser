@@ -28,13 +28,12 @@ use super::{
     dispatch_tree,
     error::{Reason, Result, StreamError},
     js_code::{JClass, JsCode},
-    query::{FnDesc, Scan, describe, describe_with_text},
+    query::{FnDesc, Scan, Stop, describe, describe_with_text},
     reader::{Indexed, Progress, StreamReader},
     registry::Registry,
     script_text::SourceRange,
     walk::{CALLED, Flow, Frame, FuncKey, Leave, Sink, Walker},
     wasm_map::WKind,
-    words::Pos,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -767,7 +766,7 @@ impl StreamReader {
             key,
             plan,
             after_step,
-            stop_at: None,
+            stop: Stop::default(),
             limit: limit.clamp(1, MAX_CHOICES),
             hits: Vec::new(),
             called: None,
@@ -812,7 +811,7 @@ struct ChoiceSink<'p> {
     key: FuncKey,
     plan: &'p Plan,
     after_step: Option<u64>,
-    stop_at: Option<(Pos, u64)>,
+    stop: Stop,
     limit: usize,
     hits: Vec<(u64, u32, Option<Target>)>,
     /// A call of the plan that ran and has entered nothing yet: the step after
@@ -863,8 +862,8 @@ impl ChoiceSink<'_> {
 }
 
 impl Scan for ChoiceSink<'_> {
-    fn stop_at(&mut self, place: Option<(Pos, u64)>) {
-        self.stop_at = place;
+    fn stop_at(&mut self, stop: Stop) {
+        self.stop = stop;
     }
     fn full(&self) -> bool {
         self.full
@@ -876,10 +875,7 @@ impl Scan for ChoiceSink<'_> {
 
 impl Sink for ChoiceSink<'_> {
     fn boundary(&mut self, w: &Walker) -> Flow {
-        match self.stop_at {
-            Some(stop) if (w.pos(), w.step) >= stop => Flow::Stop,
-            _ => Flow::Go,
-        }
+        self.stop.flow(w)
     }
     fn run(&mut self, w: &Walker, f: &Frame, from: u32, to: u32) -> Flow {
         if self.settle(None) == Flow::Stop {

@@ -16,7 +16,7 @@ use super::{
     registry::{Registry, script_flag},
     stats::EventRow,
     verify::Verdict,
-    walk::{Flow, Frame, FrameKind, FuncKey, Sink, Walker, counts_as_wasm},
+    walk::{Flow, Frame, FrameKind, FuncKey, Prog, Sink, Walker, counts_as_wasm},
     wasm_map::WKind,
     words::Pos,
 };
@@ -189,7 +189,7 @@ struct SiteSink {
     key: FuncKey,
     ordinal: u32,
     after_step: Option<u64>,
-    stop_at: Option<(Pos, u64)>,
+    stop: Stop,
     limit: usize,
     hits: Vec<SiteHit>,
     full: bool,
@@ -233,17 +233,35 @@ impl SiteSink {
 /// A sink that looks for the executions of something in one function, and that
 /// `StreamReader::scan` drives over the stretches the function ran in.
 pub(super) trait Scan: Sink {
-    /// Where to stop: a boundary of the walk, as its position and step.
-    fn stop_at(&mut self, place: Option<(Pos, u64)>);
+    /// When to stop, besides at the end.
+    fn stop_at(&mut self, stop: Stop);
     /// It holds as many hits as were asked for, and there is one more.
     fn full(&self) -> bool;
     /// The step of the last hit it holds.
     fn last_step(&self) -> Option<u64>;
 }
 
+/// When a walk stops at a boundary: at a place, as its position and step, or
+/// at a time.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Stop {
+    place: Option<(Pos, u64)>,
+    time: Option<Instant>,
+}
+
+impl Stop {
+    pub(super) fn flow(&self, w: &Walker) -> Flow {
+        let there = self.place.is_some_and(|place| (w.pos(), w.step) >= place);
+        if there || self.time.is_some_and(|time| Instant::now() >= time) {
+            return Flow::Stop;
+        }
+        Flow::Go
+    }
+}
+
 impl Scan for SiteSink {
-    fn stop_at(&mut self, place: Option<(Pos, u64)>) {
-        self.stop_at = place;
+    fn stop_at(&mut self, stop: Stop) {
+        self.stop = stop;
     }
     fn full(&self) -> bool {
         self.full
@@ -255,10 +273,7 @@ impl Scan for SiteSink {
 
 impl Sink for SiteSink {
     fn boundary(&mut self, w: &Walker) -> Flow {
-        match self.stop_at {
-            Some(stop) if (w.pos(), w.step) >= stop => Flow::Stop,
-            _ => Flow::Go,
-        }
+        self.stop.flow(w)
     }
     fn run(&mut self, w: &Walker, f: &Frame, from: u32, to: u32) -> Flow {
         if self.ordinal >= from && self.ordinal < to && self.mine(w, f) {
@@ -433,7 +448,7 @@ impl StreamReader {
             key,
             ordinal,
             after_step,
-            stop_at: None,
+            stop: Stop::default(),
             limit,
             hits: Vec::new(),
             full: false,
@@ -503,7 +518,10 @@ impl StreamReader {
             // The stretch ends where the next begins, which can be in the
             // middle of a word of decisions.
             let end = checkpoint(b)?;
-            sink.stop_at(Some((end.snapshot.pos, end.step())));
+            sink.stop_at(Stop {
+                place: Some((end.snapshot.pos, end.step())),
+                time: None,
+            });
             walker(&checkpoint(a)?)?.run(sink)?;
             if sink.full() {
                 exhausted = false;
@@ -518,11 +536,17 @@ impl StreamReader {
                 _ => None,
             };
             if let Some(word) = tail {
-                sink.stop_at(None);
+                // What is left when the index will not grow is less than one
+                // stretch, and it is read whole. Before that it is all the
+                // builder has not reached, so it has what is left of the
+                // budget; the next read starts where the builder is then.
+                sink.stop_at(Stop {
+                    place: None,
+                    time: (!indexed.progress.complete).then(|| began + budget),
+                });
                 let mut walker = walker(&checkpoint(word)?)?;
                 walker.settled_only = indexed.growing;
-                walker.run(sink)?;
-                if sink.full() {
+                if walker.run(sink)? == Prog::Halt || sink.full() {
                     exhausted = false;
                 }
             } else {

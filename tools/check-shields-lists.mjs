@@ -244,6 +244,8 @@ try {
   await writeFile(join(chosen, 'Local State'), JSON.stringify({brave:{ad_block:{
     custom_filters:'! mine\n||private-custom.test^\nprivate-custom.test##.ad\n\n',
     list_subscriptions:{'https://private-list.test/a':{enabled:true}, 'https://private-list.test/b':{enabled:false}}}}}));
+  const downloaded = createHash('sha256').update('https://private-list.test/a').digest('base64').replaceAll('+', '-').replaceAll('/', '_');
+  await put(join(chosen, 'Default/FilterListSubscriptionCache', downloaded, 'list_text.txt'), '||private-subscribed.test^\n');
   const counted = launch(uses);
   started(counted);
   const record = await recorded();
@@ -444,7 +446,7 @@ ${summary}`, 'sh', profile, at('configuration')], {encoding:'utf8'});
   for (const second of [0, 44, 55]) assert.equal((await answer([compiled, compiledOthers], second))[0], 'loaded', `${second}`);
   assert.match((await answer([compiled, compiledOthers], 0))[1], /^Shields filter lists: on, default list 1\.0\.10;/);
   assert.match((await answer([compiled, compiledOthers], 0, [3, 1]))[1],
-    /^Shields filter lists: on, default list 1\.0\.10 and the profile's own: 3 custom filters, 1 subscribed lists;/);
+    /^Shields filter lists: on, default list 1\.0\.10 and the profile's own \(custom filters: 3, subscribed lists: 1\);/);
   // Brave compiles in two groups. One of them without the other is not the lists of this session.
   for (const engines of [[], [compiled], [compiledOthers]]) {
     const [unconfirmed, doubts] = await answer(engines, 43);

@@ -44588,7 +44588,7 @@
                       "null"
                     ],
                     "minimum": 0,
-                    "description": "Lists this browser profile subscribes to by address, which Shields applies beside the prepared ones. Only how many, never an address. 0, null and absent as in custom_filters."
+                    "description": "Lists this browser profile subscribes to by address and had downloaded before this start, which Shields applies beside the prepared ones. Only how many, never an address. 0, null and absent as in custom_filters."
                   }
                 }
               },

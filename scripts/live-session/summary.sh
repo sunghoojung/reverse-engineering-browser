@@ -37,7 +37,7 @@ case "${profile_kind}" in
 esac
 shields_own_filters=""
 if ((shields_custom_filters > 0 || shields_subscribed_lists > 0)); then
-  shields_own_filters=" and the profile's own: ${shields_custom_filters} custom filters, ${shields_subscribed_lists} subscribed lists"
+  shields_own_filters=" and the profile's own (custom filters: ${shields_custom_filters}, subscribed lists: ${shields_subscribed_lists})"
 fi
 case "${shields_lists_state}" in
   loaded) echo "Shields filter lists: on, default list ${shields_lists_version}${shields_own_filters}; blocked scripts do not run, and Brave changes pages and runs scripts of its own in them (docs/development/brave-filter-lists.md)" ;;

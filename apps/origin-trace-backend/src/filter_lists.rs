@@ -47,7 +47,7 @@ const ALLOW: i64 = 1;
 pub struct OwnFilters {
     /// Rules written in brave://settings/shields/filters.
     pub custom_filters: usize,
-    /// Lists the profile subscribes to by address.
+    /// Lists the profile subscribes to by address and has downloaded.
     pub subscribed_lists: usize,
 }
 
@@ -134,8 +134,8 @@ pub fn check(folder: &Path, profile: &Path) -> Result<OwnFilters, String> {
         custom_filters: own["custom_filters"].as_str().map_or(0, rules),
         subscribed_lists: own["list_subscriptions"].as_object().map_or(0, |lists| {
             lists
-                .values()
-                .filter(|list| list["enabled"] == true)
+                .iter()
+                .filter(|(address, list)| list["enabled"] == true && downloaded(profile, address))
                 .count()
         }),
     })
@@ -250,6 +250,18 @@ fn settings(path: &Path) -> Result<Value, String> {
             path.display()
         )),
     }
+}
+
+/// Whether the profile holds the text of a list it subscribes to. Brave names its
+/// folder by the address, and applies nothing of a list it has not downloaded.
+fn downloaded(profile: &Path, address: &str) -> bool {
+    let name = base64::engine::general_purpose::URL_SAFE.encode(Sha256::digest(address));
+    profile
+        .join("Default/FilterListSubscriptionCache")
+        .join(name)
+        .join("list_text.txt")
+        .metadata()
+        .is_ok_and(|text| text.len() > 0)
 }
 
 /// How many lines hold a rule, by the comment test of Brave's parser
@@ -469,7 +481,18 @@ mod tests {
             "list_subscriptions": {
                 "https://a.test/list": {"enabled": true},
                 "https://b.test/list": {"enabled": false},
-                "https://c.test/list": {"enabled": true}}}}}));
+                "https://c.test/list": {"enabled": true},
+                "https://not-downloaded.test/list": {"enabled": true}}}}}));
+        for folder in [
+            // printf %s https://a.test/list | openssl dgst -sha256 -binary | base64 | tr +/ -_
+            "e7n_3gOlGgHFR_xn-Cli6fk7JcK0ZDLEV0sRG-7oei4=",
+            "g3Tzy9XiLQVbcQ-WBhsqJzRd1kYZ_CynOABjAYt3jx0=",
+            "u5aNMZRRm5SxQFNfnKCX075x8HIH9LtikLR00Gyvv80=",
+        ] {
+            let text =
+                format!("profile/Default/FilterListSubscriptionCache/{folder}/list_text.txt");
+            prepared.write(&text, "||a.test^");
+        }
         assert_eq!(
             prepared.check(),
             Ok(OwnFilters {

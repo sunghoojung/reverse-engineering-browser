@@ -66,7 +66,8 @@ The profile's own filters apply beside the lists: the custom filters written in
 brave://settings/shields/filters and the lists it subscribes to there. `custom_filters`
 and `subscribed_lists` say how many, counted in the profile before Brave started,
 and never which, because their text can name the sites a person visits. A rule
-Brave cannot read counts too: Brave leaves it out without a word. Both are 0
+Brave cannot read counts too: Brave leaves it out without a word. A subscribed list
+that Brave had not downloaded before the start does not count. Both are 0
 without lists, because Brave then applies none, and null in a session from before
 they were counted.
 

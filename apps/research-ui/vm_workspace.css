@@ -65,6 +65,8 @@
 .vm-listing-row[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 24%, var(--panel)); box-shadow: inset 4px 0 var(--accent); font-weight: 600; }
 .vm-listing-row[aria-selected="true"] > :last-child { color: var(--text); }
 .vm-listing-row > :last-child { color: var(--muted); font: 10px/1.6 var(--mono); }
+/* What the listing says about itself starts where its heading does. */
+.vm-listing-body > p { margin: 8px 10px; }
 .vm-listing-gap, .vm-listing-filter-gap { padding: 4px 8px; border-left: 3px solid var(--amber); background: var(--panel-2); font-size: 10px; }
 .vm-listing-filter-gap { border-color: var(--faint); }
 .vm-execution-listing > p { padding: 6px 10px; border-top: 1px solid var(--line); margin: 0; color: var(--muted); }
@@ -122,7 +124,6 @@
 @media (max-width: 900px) {
   #screen-vm > .screen-head { flex-wrap: wrap; height: auto; }
   .vm-workspace-switch { flex-wrap: wrap; }
-  .vm-session-status { flex: 1 1 100%; width: 100%; justify-content: flex-start; margin-left: 40px; }
 }
 @media (max-width: 640px) {
   .vm-workspace-switch { margin: 4px 0; flex-wrap: wrap; }
@@ -430,7 +431,7 @@
   --vm-selected-bg: #ebe4ee; --vm-selected-fg: #575279; --vm-selected-line: #765e92;
   --vm-change-bg: #f8eddb; --vm-change-fg: #945c0f;
   --vm-stop-bg: #f6e4e6; --vm-stop-fg: #a14d65;
-  --vm-focus: #765e92; --vm-disabled-bg: #f2e9e1; --vm-disabled-fg: #66627e;
+  --vm-focus: #765e92; --vm-disabled-bg: #faf4ed; --vm-disabled-fg: #9893a5;
 }
 #screen-vm :where(.vm-workspace-switch button, .vm-step-controls button, .vm-listing-pager button,
   .vm-panel-controls button, .vm-context-header button, .vm-execution-navigation > button,

@@ -124,9 +124,8 @@
 .debugger-pause-more:disabled,
 .debugger-pause-watch-add:disabled,
 .debugger-pause-field:disabled {
-  color: var(--faint);
+  color: var(--disabled);
   cursor: default;
-  opacity: 0.6;
 }
 
 .debugger-pause-control:focus-visible,
@@ -202,7 +201,6 @@
 .debugger-pause-control[aria-pressed="true"]:disabled {
   color: var(--text);
   border-color: var(--accent);
-  opacity: 1;
 }
 
 .debugger-pause-exceptions .debugger-pause-label {

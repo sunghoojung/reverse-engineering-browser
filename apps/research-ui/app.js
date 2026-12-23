@@ -148,6 +148,8 @@
         const live = state.sessionMode === 'live';
         const preview = state.sessionMode === 'preview';
         const idle = state.sessionMode === 'idle';
+        // A session opened from disk has evidence and no live capture.
+        const stored = idle && state.events.length > 0;
         const brokerOffline = live && state.broker === 'unavailable';
         const artifactOffline = live && state.artifactReceiverConfigured &&
           (!state.artifactReceiverConnected || state.artifactReceiverError);
@@ -156,18 +158,18 @@
         const ended = live && state.sessionEnded;
         const modeLabel = ended ? 'Ended session' : live ? (offline ? 'Live offline'
           : artifactOffline ? 'Live degraded' : 'Live session')
-          : idle ? 'Ready' : preview ? 'Preview' : 'Demo evidence';
+          : stored ? 'Stored session' : idle ? 'Ready' : preview ? 'Preview' : 'Demo evidence';
         const captureLabel = ended ? 'Ended' : connecting ? 'Connecting' : offline ? 'Offline' : artifactOffline ? 'Artifacts offline'
-          : live && state.captureStopped ? 'Stopped' : live ? 'Capturing' : idle ? 'No session' : preview ? 'Preview' : 'Demo';
+          : live && state.captureStopped ? 'Stopped' : live ? 'Capturing' : stored ? 'Stored' : idle ? 'No session' : preview ? 'Preview' : 'Demo';
         elements.sessionMode.textContent = modeLabel;
         elements.sessionMode.dataset.kind = ended ? 'ended' : state.sessionMode;
         elements.sessionMode.title = ended
           ? 'An ended live session opened for review. Its evidence stays in its session folder; it captures nothing more.'
           : live
             ? 'Only native broker evidence is shown; sample rows are hidden.'
-            : idle
-              ? 'No evidence is bundled. Start a live capture to populate the workspace.'
-              : preview
+            : stored
+              ? 'A stored session opened for review. Nothing is being captured.'
+              : idle || preview
                 ? 'No evidence is bundled. Start a live capture to populate the workspace.'
                 : 'Deterministic developer evidence is loaded.';
         // Sensitive capture is labeled for the whole session, not only in the

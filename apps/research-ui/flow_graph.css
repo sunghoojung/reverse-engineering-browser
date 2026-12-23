@@ -187,7 +187,7 @@
 .flow-graph-menu-item kbd { color: var(--faint); font: 12px var(--sans); }
 .flow-graph-menu-item:hover:not(:disabled), .flow-graph-menu-item:focus-visible { outline: none; background: var(--accent-soft); }
 .flow-graph-menu-item:focus-visible { box-shadow: inset 0 0 0 1px var(--accent); }
-.flow-graph-menu-item:disabled { cursor: default; color: var(--faint); }
+.flow-graph-menu-item:disabled { cursor: default; color: var(--disabled); }
 .flow-graph-menu-rule { height: 1px; margin: 5px 6px; background: var(--line); }
 
 /* Details: opened from the status bar, the menu or I. */

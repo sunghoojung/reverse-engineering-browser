@@ -293,7 +293,12 @@ function createBackendMapPanel({root, openRow, openArtifact = () => {}}) {
     else {
       const table = element('table', 'backend-map-routes');
       const head = element('tr');
-      for (const label of ['Method', 'Route', 'Server route', 'Style', 'Count', 'Statuses', 'Query names', 'Evidence']) head.append(element('th', null, label));
+      // A host that names no server route or query key has no column for it:
+      // the empty one would push the statuses out of a narrow pane.
+      const serverRoutes = host.routes.some(route => route.matched_paths.length), queryNames = host.routes.some(route => route.query_keys.length);
+      for (const label of ['Method', 'Route', serverRoutes && 'Server route', 'Style', 'Count', 'Statuses', queryNames && 'Query names', 'Evidence']) {
+        if (label) head.append(element('th', null, label));
+      }
       const thead = element('thead');
       thead.append(head);
       table.append(thead);
@@ -306,10 +311,12 @@ function createBackendMapPanel({root, openRow, openArtifact = () => {}}) {
         setData(tr, 'style', route.api_style);
         const evidence = element('td');
         if (route.first) evidence.append(evidenceButton(route.first, null, rowName(route.first.row_id ?? '')));
-        tr.append(element('td', 'backend-map-method', route.method), element('td', 'backend-map-template', route.template),
-          element('td', 'backend-map-template', route.matched_paths.join(', ')),
-          element('td', null, BACKEND_MAP_STYLE[route.api_style] ?? route.api_style), element('td', 'backend-map-number', route.count.toLocaleString()),
-          element('td', null, counts(route.statuses)), element('td', 'backend-map-template', route.query_keys.join(', ')), evidence);
+        tr.append(element('td', 'backend-map-method', route.method), element('td', 'backend-map-template', route.template));
+        if (serverRoutes) tr.append(element('td', 'backend-map-template', route.matched_paths.join(', ')));
+        tr.append(element('td', null, BACKEND_MAP_STYLE[route.api_style] ?? route.api_style), element('td', 'backend-map-number', route.count.toLocaleString()),
+          element('td', null, counts(route.statuses)));
+        if (queryNames) tr.append(element('td', 'backend-map-template', route.query_keys.join(', ')));
+        tr.append(evidence);
         bodyRows.append(tr);
       }
       table.append(bodyRows);

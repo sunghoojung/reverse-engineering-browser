@@ -401,6 +401,28 @@ assert.equal(contentLabel.hidden, false);
 assert.equal(contentLabel.textContent, 'Content capture');
 assert.match(contentLabel.getAttribute('title'), /request paths, queries and bodies, every response body whole with media and fonts, request and response headers, cookies and Canvas images/);
 assert.doesNotMatch(contentLabel.getAttribute('title'), /Budget|16 MiB/, 'a content session names no size limit');
+// A session opened from disk is neither "no session" nor an empty "ready".
+{
+  const labels = () => [document.getElementById('session-mode').textContent, document.querySelector('#capture-state span:last-child').textContent];
+  runInContext('globalThis.keptEvents = state.events; state.events = [{}];', context);
+  shell('idle', false, false);
+  assert.deepEqual(labels(), ['Stored session', 'Stored']);
+  assert.match(document.getElementById('session-mode').title, /stored session opened for review/);
+  runInContext('state.events = [];', context);
+  shell('idle', false, false);
+  assert.deepEqual(labels(), ['Ready', 'No session']);
+  runInContext('state.events = keptEvents;', context);
+}
+// The arrow beside a title goes where the bar's Back goes, and says so.
+{
+  const names = () => { const arrows = [...document.querySelectorAll('.back-button')]; assert(arrows.length >= 5); return [...new Set(arrows.map(arrow => arrow.getAttribute('aria-label')))]; };
+  runInContext("investigationNavigation.clear();", context);
+  assert.deepEqual(names(), ['Back to Traffic'], 'with no step to go back, the arrow opens Traffic');
+  runInContext("showScreen('backtrace'); investigationNavigation.clear(); investigationNavigation.record(); showScreen('tools');", context);
+  assert.equal(document.getElementById('investigation-back').textContent, 'Back to Flow');
+  assert.deepEqual(names(), ['Back to Flow']);
+  runInContext('investigationNavigation.clear();', context);
+}
 // The stacked footer's not-kept sentence closes when focus leaves it, on a press
 // anywhere else and when the request detail closes or changes, so it never
 // stays over the ledger's rows unasked.

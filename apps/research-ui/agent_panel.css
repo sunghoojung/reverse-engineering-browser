@@ -80,7 +80,7 @@
 .agent-menu-meta { padding: 5px 9px 8px; margin-bottom: 4px; border-bottom: 1px solid var(--line-soft); color: var(--faint); font: 11px/1.45 var(--sans); white-space: normal; overflow-wrap: anywhere; }
 .agent-menu-item { width: 100%; min-height: 30px; padding: 0 9px; border: 0; border-radius: 6px; background: transparent; color: var(--text); font: 12.5px/1.3 var(--sans); text-align: left; }
 .agent-menu-item:hover:not(:disabled), .agent-menu-item:focus-visible { background: var(--agent-hover); }
-.agent-menu-item:disabled { color: var(--faint); cursor: default; }
+.agent-menu-item:disabled { color: var(--disabled); cursor: default; }
 .agent-menu-danger:not(:disabled) { color: var(--red); }
 .agent-menu-separator { height: 1px; margin: 4px 2px; background: var(--line-soft); }
 
@@ -102,7 +102,7 @@
 .agent-picker-item { width: 100%; display: flex; align-items: center; gap: 7px; min-height: 30px; padding: 4px 9px 4px 7px; border: 0; border-radius: 7px;
   background: transparent; color: var(--text); font: 12.5px/1.3 var(--sans); text-align: left; }
 .agent-picker-item:hover:not(:disabled), .agent-picker-item:focus-visible { background: var(--agent-hover); }
-.agent-picker-item:disabled { color: var(--faint); cursor: default; }
+.agent-picker-item:disabled { color: var(--disabled); cursor: default; }
 .agent-picker-check { width: 14px; height: 14px; color: var(--accent); visibility: hidden; }
 .agent-picker-item[aria-checked="true"] .agent-picker-check { visibility: visible; }
 .agent-picker-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -194,11 +194,11 @@
 .agent-button { flex: 0 0 auto; height: 28px; padding: 0 12px; border: 1px solid var(--line); border-radius: 7px; background: transparent; color: var(--text);
   font: 500 12px/1 var(--sans); white-space: nowrap; }
 .agent-button:hover:not(:disabled) { background: var(--agent-hover); }
-.agent-button:disabled { color: var(--faint); border-color: var(--line-soft); cursor: default; }
+.agent-button:disabled { color: var(--disabled); border-color: var(--line-soft); cursor: default; }
 .agent-button-small { height: 24px; padding: 0 9px; font-size: 11.5px; }
 .agent-button-primary { border-color: transparent; background: var(--accent); color: var(--bg); font-weight: 600; }
 .agent-button-primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 85%, var(--text)); }
-.agent-button-primary:disabled { border-color: transparent; background: var(--agent-sunken); color: var(--faint); }
+.agent-button-primary:disabled { border-color: transparent; background: var(--agent-sunken); color: var(--disabled); }
 .agent-button-approve { border-color: transparent; background: var(--amber); color: var(--bg); font-weight: 600; }
 .agent-button-approve:hover:not(:disabled) { background: color-mix(in srgb, var(--amber) 85%, var(--text)); }
 .agent-button-danger:not(:disabled) { border-color: transparent; background: var(--red); color: var(--bg); font-weight: 600; }
@@ -300,7 +300,7 @@
 .agent-chip-remove:hover { color: var(--red); background: var(--agent-hover); }
 .agent-pin { height: 22px; padding: 0 8px; border: 1px dashed var(--line); border-radius: 6px; background: transparent; color: var(--muted); font: 500 11.5px var(--sans); }
 .agent-pin:hover:not(:disabled) { color: var(--text); border-style: solid; }
-.agent-pin:disabled { color: var(--faint); cursor: default; }
+.agent-pin:disabled { color: var(--disabled); cursor: default; }
 .agent-input { display: block; width: 100%; min-height: 42px; max-height: 168px; resize: none; padding: 2px 2px 0; border: 0; background: transparent; color: var(--text);
   font: 13px/1.5 var(--sans); }
 .agent-input:focus, .agent-input:focus-visible { outline: none; }
@@ -316,7 +316,7 @@
 .agent-send-button { flex: 0 0 auto; width: 28px; height: 28px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 50%; background: var(--accent); color: var(--bg); }
 .agent-send-button .agent-icon svg { stroke-width: 2; }
 .agent-send-button:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 85%, var(--text)); }
-.agent-send-button:disabled { background: var(--agent-sunken); color: var(--faint); cursor: default; }
+.agent-send-button:disabled { background: var(--agent-sunken); color: var(--disabled); cursor: default; }
 .agent-send-stop, .agent-send-stop:hover:not(:disabled) { background: var(--text); color: var(--bg); }
 
 @media (max-height: 620px) {

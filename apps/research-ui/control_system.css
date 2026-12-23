@@ -38,7 +38,7 @@
   filter: none;
   border-color: var(--line-soft);
   background: transparent;
-  color: var(--faint);
+  color: var(--disabled);
 }
 .icon-button:hover { border-color: var(--line); background: var(--panel-3); color: var(--text); }
 
@@ -221,7 +221,7 @@
 #screen-traffic .selection-target:has(> .selection-name:not([hidden])) > .selection-url { -webkit-line-clamp: 1; color: var(--muted); }
 #screen-traffic .selection-name { line-height: 16px; }
 #screen-traffic .selection-rename { width: 24px; height: 24px; flex: 0 0 auto; border-color: var(--line); background: var(--panel-3); color: var(--text); }
-#screen-traffic .selection-rename:disabled { border-color: var(--line-soft); background: transparent; color: var(--faint); }
+#screen-traffic .selection-rename:disabled { border-color: var(--line-soft); background: transparent; color: var(--disabled); }
 .selection-rename svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
 #screen-traffic .detail-pane:has(> #request-name-host:not(:empty)) { grid-template-rows: auto auto auto minmax(0, 1fr); }
 .source-tree-name { display: flex; align-items: baseline; gap: 6px; }

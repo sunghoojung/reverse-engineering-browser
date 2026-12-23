@@ -427,6 +427,12 @@ function initializeInvestigationNavigation() {
     if (count) document.querySelector('#investigation-navigation').hidden = false;
     previous.disabled = !back; next.disabled = !forward;
     previous.textContent = back ? `Back to ${back.label}` : 'Back'; next.textContent = forward ? `Forward to ${forward.label}` : 'Forward';
+    // The arrow beside a workspace's title runs this same step back, and opens
+    // Traffic when there is none, so its name says which.
+    for (const arrow of document.querySelectorAll('.back-button')) {
+      const name = `Back to ${back?.label ?? 'Traffic'}`;
+      arrow.setAttribute('aria-label', name); arrow.title = name;
+    }
     document.querySelector('#investigation-history-count').textContent = `${count}/${INVESTIGATION_HISTORY_LIMIT} in-memory stops`;
   }});
   document.querySelector('#investigation-back').addEventListener('click', () => investigationNavigation.back());

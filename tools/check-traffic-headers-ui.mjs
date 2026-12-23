@@ -94,6 +94,12 @@ assert.match(general, /Redirect hops1/);
   api.renderTrafficHeaders(cutPanel, cut, () => {}, {status: 'ready', complete: true, url: 'https://echo.test', text: '/final?a=1&b=2'});
   assert.match(generalText(), /Request URLhttps:\/\/echo\.test\/final\?a=1&b=2/);
   assert.doesNotMatch(generalText(), /truncated/);
+  // A URL with no server keeps its start on purpose; past the URL limit one lost its rest.
+  for (const [scheme, why] of [[null, /; of a URL with no server the capture keeps the first 116 bytes\)/],
+    ['https', /; the full target was not retained: the URL is past the 2 MiB URL limit\)/]]) {
+    api.renderTrafficHeaders(cutPanel, {...cut, fullTarget: {scheme, retention: 'not_retained_url'}}, () => {});
+    assert.match(generalText(), why);
+  }
 }
 assert.match(panel.textContent, /1 header record is malformed and not shown/);
 // Hop 1 has only its provisional block; hop 0 shows what the network sent.

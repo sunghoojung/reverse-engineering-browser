@@ -37,6 +37,9 @@ enum class NativeLoaderKind : std::uint8_t {
   kPrefetch = 8,
   kDevTools = 9,
   kEarlyHints = 10,
+  // No factory of the proxy: the network service sends it on its own before
+  // the request its record's parent names.
+  kCorsPreflight = 11,
   // protocol/native-websocket-v1.md
   kWebSocket = 12,
   kDocument = 16,
@@ -108,6 +111,11 @@ struct NativeBrowserRequestOwner final {
   // tab for its version, no page caused the request (class 68).
   bool service_worker_without_caller = false;
   std::optional<NativeExtensionId> extension{};
+  // The extension of a worker's renderer-issued request, whose own link its
+  // renderer record carries. A CORS preflight sent for it has no such record.
+  std::optional<NativeExtensionId> renderer_extension{};
+  // A CORS preflight's: the request_started of the request it was sent for.
+  std::uint64_t asking_start = 0;
   NativeBodyFileAccess body_files = NativeBodyFileAccess::kRefused;
   int body_file_process_id = 0;
 };
@@ -232,7 +240,7 @@ inline void Put(NativeProbeEvent& event,
   return event;
 }
 
-// `loader_kind` is the linked record's: 4 or 6 for a browser record, else 17 to 19.
+// `loader_kind` is the linked record's: 4, 6 or 11 for a browser record, else 17 to 19.
 [[nodiscard]] inline NativeProbeEvent MakeNativeRequestExtensionLink(
     const NativeProbeHeader& linked,
     const NativeProbeHeader& identity,

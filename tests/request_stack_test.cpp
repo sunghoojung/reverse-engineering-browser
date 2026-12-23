@@ -190,7 +190,7 @@ void CheckStackRecords() {
   });
   invalid("unknown flag", [](auto& v) { v.flags |= 0x10; });
   invalid("dirty reserved", [](auto& v) { v.reserved1[3] = 1; });
-  invalid("version", [](auto& v) { v.protocol_version = 4; });
+  invalid("version", [](auto& v) { v.protocol_version = 5; });
   invalid("version 3 without a scope", [](auto& v) {
     v.protocol_version = reb::kNativeRequestStackScopePayloadVersion;
     v.flags = 0;
@@ -294,6 +294,68 @@ void CheckStackRecords() {
     Check(!reb::IsValidEvent(bad), "a version 2 thread-limit record is not a valid event");
   }
   v3.state = static_cast<std::uint8_t>(reb::NativeRequestStackState::kNoScript);
+
+  // Version 4 names what asked for a request that no script started.
+  for (const std::uint8_t starter : std::array<std::uint8_t, 5>{0, 1, 2, 3, 4}) {
+    auto v4 = v3;
+    v4.protocol_version = reb::kNativeRequestStackStarterPayloadVersion;
+    v4.reserved1[reb::kNativeRequestStarterOffset] = starter;
+    Check(valid(v4), "a request no script started says what asked for it");
+  }
+  auto v4 = v3;
+  v4.reserved1[reb::kNativeRequestStarterOffset] = 1;
+  Check(!valid(v4), "version 3 cannot say what asked");
+  v4.protocol_version = reb::kNativeRequestStackStarterPayloadVersion;
+  v4.reserved1[reb::kNativeRequestStarterOffset] = 5;
+  Check(!valid(v4), "an unknown starter");
+  v4.reserved1[reb::kNativeRequestStarterOffset] = 1;
+  v4.reserved1[reb::kNativeRequestStarterOffset + 1] = 1;
+  Check(!valid(v4), "dirty bytes after the starter");
+  v4 = scoped(reb::NativeStackThread::kDocument, 0);
+  v4.protocol_version = reb::kNativeRequestStackStarterPayloadVersion;
+  Check(valid(v4), "a walked stack, version 4");
+  v4.reserved1[reb::kNativeRequestStarterOffset] = 1;
+  Check(!valid(v4), "a walked stack has no other starter");
+
+  // Script that asked earlier: no frame, and its stack leads the task chain.
+  const auto asked = [&] {
+    auto v = scoped(reb::NativeStackThread::kDocument, 0);
+    v.protocol_version = reb::kNativeRequestStackStarterPayloadVersion;
+    v.flags = reb::kNativeRequestStackAskedEarlier | reb::kNativeRequestStackArtifactQueued;
+    v.total_depth = v.recorded = v.omitted = v.wasm_frames = v.scripts = 0;
+    v.async_frames = 0;
+    v.async_segments = v.task_segments;
+    return v;
+  };
+  Check(valid(asked()), "a request script asked for earlier");
+  const auto earlier = [&](const char* name,
+                           const std::function<void(reb::NativeRequestStackPayload&)>& change) {
+    auto copy = asked();
+    change(copy);
+    Check(!valid(copy), std::string("asked earlier rejected: ") + name);
+  };
+  earlier("version 3",
+          [](auto& v) { v.protocol_version = reb::kNativeRequestStackScopePayloadVersion; });
+  earlier("no task segment", [](auto& v) { v.task_segments = v.async_segments = 0; });
+  earlier("a walked frame", [](auto& v) { v.recorded = v.total_depth = 1; });
+  earlier("an await frame", [](auto& v) {
+    v.async_frames = 1;
+    ++v.async_segments;
+  });
+  earlier("no innermost frame", [](auto& v) { v.innermost = {}; });
+  earlier("zero digest", [](auto& v) { v.digest.fill(0); });
+  earlier("the budget state", [](auto& v) {
+    v.state = static_cast<std::uint8_t>(reb::NativeRequestStackState::kNotRetainedBudget);
+    v.flags = reb::kNativeRequestStackAskedEarlier;
+  });
+  earlier("no_script", [](auto& v) {
+    v.state = static_cast<std::uint8_t>(reb::NativeRequestStackState::kNoScript);
+  });
+  earlier("a starter", [](auto& v) { v.reserved1[reb::kNativeRequestStarterOffset] = 1; });
+  earlier("queued while unavailable", [](auto& v) {
+    v.state =
+        static_cast<std::uint8_t>(reb::NativeRequestStackState::kNotRetainedArtifactUnavailable);
+  });
 
   auto event = Event(reb::EventType::kRequestInitiatorStack, reb::EventCategory::kNetwork,
                      reb::EncodeNativeRequestStackRecord(Captured(40, 1)));

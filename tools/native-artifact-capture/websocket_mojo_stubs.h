@@ -65,10 +65,6 @@ inline std::string JoinString(const std::vector<std::string>& parts, std::string
   }
   return joined;
 }
-template <class T, class... Args>
-scoped_refptr<T> MakeRefCounted(Args&&... args) {
-  return std::make_shared<T>(std::forward<Args>(args)...);
-}
 inline bool IsStringUTF8AllowingNoncharacters(std::string_view text) {
   for (std::size_t at = 0; at < text.size();) {
     const auto byte = [&](std::size_t index) {
@@ -455,21 +451,7 @@ class Receiver<T> {
 }  // namespace mojo
 
 namespace net {
-// net/base/net_errors.h and net/websockets/websocket_errors.h, as used.
-enum Error {
-  OK = 0,
-  ERR_ABORTED = -3,
-  ERR_INSUFFICIENT_RESOURCES = -12,
-  ERR_BLOCKED_BY_CLIENT = -20,
-  ERR_BLOCKED_BY_ADMINISTRATOR = -22,
-  ERR_NETWORK_ACCESS_REVOKED = -33,
-  ERR_BLOCKED_BY_FINGERPRINTING_PROTECTION = -34,
-  ERR_LOCAL_NETWORK_PERMISSION_MISSING = -36,
-  ERR_CONNECTION_REFUSED = -102,
-  ERR_INVALID_RESPONSE = -320,
-  ERR_CACHED_IP_ADDRESS_SPACE_BLOCKED_BY_LOCAL_NETWORK_ACCESS_POLICY = -384,
-  ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS = -385,
-};
+// net/websockets/websocket_errors.h, as used.
 enum WebSocketError : std::uint16_t {
   kWebSocketErrorNoStatusReceived = 1005,
   kWebSocketErrorInternalServerError = 1011,

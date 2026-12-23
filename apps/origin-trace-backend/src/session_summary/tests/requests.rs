@@ -356,6 +356,84 @@ fn header_refusals_and_missing_final_blocks_are_counted_with_reasons() {
     assert_eq!(late["lists"], "4");
 }
 
+/// A page's requests its service worker answered: one whose answer the browser
+/// recorded, one without, one the worker refused and one still open.
+#[test]
+fn a_service_workers_answers_are_counted_when_no_record_holds_them() {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("events.jsonl");
+    let artifacts = root.path().join("artifacts");
+    std::fs::create_dir_all(&artifacts).unwrap();
+    let record = |sequence: u64, kind: &str, process: u64, request: u64, status: u64| {
+        let mut event = lifecycle(sequence, kind, request);
+        for (key, value) in [
+            ("process_id", process),
+            ("status_code", status),
+            ("flags", 4),
+        ] {
+            event[key] = json!(value);
+        }
+        for key in ["browser_context_id_high", "browser_context_id_low"] {
+            event[key] = json!("0");
+        }
+        event
+    };
+    let answer = |sequence: u64, asked: u64| {
+        let mut event = record(sequence, "response_started", 1, 9000 + asked, 200);
+        event["initiator_process_id"] = json!(9);
+        event["initiator_request_id"] = json!(asked);
+        event
+    };
+    let write = |events: Vec<Value>| {
+        let lines: Vec<String> = events.iter().map(Value::to_string).collect();
+        std::fs::write(&store, lines.join("\n") + "\n").unwrap();
+        let summary = summarize(&store, &artifacts, &IDLE);
+        ["losses", "unproven"]
+            .iter()
+            .flat_map(|list| summary["completeness"][*list].as_array().unwrap().clone())
+            .filter_map(|code| code.as_str().map(str::to_owned))
+            .filter(|code| code.starts_with("worker_"))
+            .collect::<Vec<_>>()
+    };
+    let none: [&str; 0] = [];
+    let recorded = vec![
+        // The end may enter the store before the answer it belongs to.
+        record(1, "request_completed", 9, 31, 200),
+        answer(2, 31),
+        answer(3, 32),
+        record(4, "request_failed", 9, 33, 0),
+    ];
+    assert_eq!(write(recorded.clone()), none);
+    let mut unrecorded = recorded;
+    unrecorded.push(record(5, "request_completed", 9, 34, 200));
+    assert_eq!(write(unrecorded), ["worker_answers_not_recorded"]);
+
+    // The network answered this one too, so the page may have heard it from
+    // there: no loss, and no more than undecided while nothing says that the
+    // browser records the answers of workers.
+    let mut network = answer(1, 35);
+    network["flags"] = json!(0);
+    network["browser_context_id_high"] = json!("5");
+    let raced = vec![network, record(2, "request_completed", 9, 35, 200)];
+    assert_eq!(write(raced.clone()), ["worker_race_undecided"]);
+    // A browser that does, as its stacks or another answer show, recorded
+    // none, so the network won.
+    for shown in ["stack", "answer"] {
+        let mut events = raced.clone();
+        events.push(match shown {
+            "answer" => answer(3, 36),
+            _ => {
+                let mut stack = record(3, "request_initiator_stack", 9, 0, 0);
+                stack["flags"] = json!(0);
+                stack["payload"] = json!(format!("04{}", "00".repeat(127)));
+                stack["payload_size"] = json!(128);
+                stack
+            }
+        });
+        assert_eq!(write(events), none, "{shown}");
+    }
+}
+
 /// The receiver can refuse a body the browser has already read. Its record then
 /// says `captured`, and only the later failure of its artifact names the reserve.
 #[test]

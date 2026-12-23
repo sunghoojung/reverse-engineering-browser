@@ -128,6 +128,7 @@ function frame(src) {
 })();
 </script>""")
 
+WORKER_BODY = b"a body the service worker built\n"
 SERVICE_WORKER = """self.addEventListener('install', event => event.waitUntil(self.skipWaiting()));
 self.addEventListener('activate', event => event.waitUntil((async () => {
   await self.registration.navigationPreload.enable();
@@ -366,13 +367,11 @@ def verify(run: Run) -> None:
     report.check(ISSUE, "aborted download", problems, f"carries {cases[0] if cases else None}")
 
     problems = []
-    answer = case_of(run, "/bodies/sw/synthetic?r=1")
-    if answer != ["service_worker"]:
-        problems.append(f"the worker-built answer is {answer}, expected service_worker")
+    kept(run, "/bodies/sw/synthetic?r=1", WORKER_BODY, problems, "the worker-built answer")
     ok, value = run.result("bodies:sw-answer")
     if not ok:
         problems.append(f"the controlled frame failed: {value}")
-    report.check(ISSUE, "service worker answer", problems, "carries service_worker")
+    report.check(ISSUE, "service worker answer", problems, "kept with the bytes the worker made")
 
     problems = []
     preloads = [r for r in fx.receipts("/bodies/sw/preload.html") if r.request.header("Service-Worker-Navigation-Preload")]

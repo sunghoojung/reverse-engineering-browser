@@ -78,7 +78,7 @@ function trafficBodyCapture(body) {
     not_captured_body_kind: `Not captured: the ${kind.toLowerCase()} parts were described, not read.`,
     not_captured_artifact_unavailable: 'Not captured: the artifact channel was unavailable.',
     not_captured_transfer_refused: 'Not captured: the bounded in-flight memory or artifact transfer queue refused it.',
-    not_captured_url: 'Not captured: the URL is not HTTP(S), or in older captures longer than 8 KiB.',
+    not_captured_url: 'Not captured: the URL is not valid. Older captures also used this for a URL that is not HTTP(S) or is longer than 8 KiB.',
     not_captured_session_budget: `Not captured: ${TRAFFIC_OLDER_BUDGET}.`,
     not_captured_credential_form: 'Not captured: password form submission. Bytes and digest are withheld.',
     not_captured_read_incomplete: 'Not captured: a file, blob or stream part was not read whole. It changed or failed, the upload was cancelled, or capture ended first.',
@@ -228,7 +228,7 @@ function createTrafficArtifactLookup({fetcher = (input, init) => fetch(input, in
 const TRAFFIC_TARGET_RETENTION = Object.freeze({
   not_retained_artifact_unavailable: 'the artifact channel was unavailable',
   not_retained_transfer_refused: 'the bounded in-flight memory or artifact transfer queue refused it',
-  not_retained_url: 'the URL has no HTTP(S) or WebSocket origin or exceeds the URL limit'
+  not_retained_url: 'the URL is past the 2 MiB URL limit'
 });
 function trafficRequestUrl(request, view) {
   if (request.hostOnly) return `${request.path} (${request.schemeOnly ? 'path' : 'host only; path and query'} not captured)`;
@@ -244,6 +244,10 @@ function trafficRequestUrl(request, view) {
   }
   if (retention === 'not_retained_session_budget') {
     return `${prefix}; the full target was not retained: ${TRAFFIC_OLDER_BUDGET})`;
+  }
+  // A URL with no server, such as data:, keeps its start on purpose.
+  if (retention === 'not_retained_url' && request.fullTarget.scheme === null) {
+    return `${prefix}; of a URL with no server the capture keeps the first 116 bytes)`;
   }
   return TRAFFIC_TARGET_RETENTION[retention] ? `${prefix}; the full target was not retained: ${TRAFFIC_TARGET_RETENTION[retention]})` : `${prefix})`;
 }
@@ -315,11 +319,16 @@ function trafficSizeCell(request) {
     resource: resource === null ? '' : trafficBytesLabel(resource), title: lines.join('\n')};
 }
 
-const TRAFFIC_INITIATOR_LABELS = Object.freeze({script: 'Script', parser: 'Parser', renderer: 'Renderer', worker: 'Service worker',
-  browser: 'Browser', worker_script: 'Worker script', worker_loader: 'Worker loader', worker_unwalked: 'Worker, not walked'});
+const TRAFFIC_INITIATOR_LABELS = Object.freeze({preflight: 'Preflight', script: 'Script', script_not_held: 'Script, stack gone', parser: 'Parser', style: 'CSS', module_import: 'Module import',
+  not_known: 'Not known', renderer: 'Renderer', worker: 'Service worker', browser: 'Browser', worker_script: 'Worker script', worker_loader: 'Worker loader', worker_unwalked: 'Worker, not walked'});
 const TRAFFIC_INITIATOR_TITLES = Object.freeze({
-  script: 'JavaScript or WebAssembly was running when the renderer started this request. The Initiator tab shows its call stack.',
-  parser: 'No script was on the stack when the renderer started this request: the HTML parser, a preload, or a deferred start.',
+  preflight: 'A CORS preflight: the browser asked the server whether the page may send a cross-origin request. The Initiator tab names that request.',
+  script: 'JavaScript or WebAssembly asked for this request. The Initiator tab shows its call stack.',
+  script_not_held: 'A script asked for this request earlier. When the request started, newer calls had taken the place of its call stack.',
+  parser: 'The HTML or XML parser asked for this request while it read the document.',
+  style: 'A style sheet or a style attribute asked for this request.',
+  module_import: 'An import statement of a module script asked for this request.',
+  not_known: 'No script was running when this request started, and the recording does not say what asked for it.',
   renderer: 'A renderer started this request. Parser and script starts are not told apart without an initiator stack.',
   worker: 'A service worker started this request.',
   worker_script: 'JavaScript or WebAssembly was running in a dedicated, shared or service worker when it started this request. The Initiator tab shows its call stack.',
@@ -364,8 +373,24 @@ function trafficNetError(code) {
   const words = Object.hasOwn(TRAFFIC_NET_ERROR_WORDS, key) ? TRAFFIC_NET_ERROR_WORDS[key] : name.toLowerCase().replaceAll('_', ' ');
   return `${words} · net::ERR_${name} (${key})`;
 }
+// Why Blink refused a request before it was sent (protocol/native-network-v3.md).
+const TRAFFIC_BLOCKED_REASONS = Object.freeze({csp: 'the page\'s Content Security Policy does not allow it',
+  mixed_content: 'a secure page may not load it over an insecure connection',
+  same_origin_mode: 'it asked another origin with the mode same-origin',
+  no_cors_redirect_mode: 'the mode no-cors allows only the redirect mode follow',
+  unsupported_scheme: 'fetch does not load URLs of this scheme',
+  integrity_policy: 'the page requires integrity metadata that it does not have',
+  subresource_filter: 'Chromium\'s ad filter matched it', inspector: 'DevTools was told to block it',
+  url_credentials: 'its address holds a user name or a password',
+  svg_image: 'an SVG image may load only data: addresses',
+  svg_use_data_url: 'an SVG use element may not load a data: address',
+  too_many_sockets: 'the page or its site had too many WebSockets open',
+  other: 'a check of the browser did not allow it'});
 function trafficFailureText(request) {
   if (request.shields === 'blocked') return 'Blocked by Shields';
+  if (request.blockedReason) {
+    return `Blocked before it was sent: ${TRAFFIC_BLOCKED_REASONS[request.blockedReason] ?? TRAFFIC_BLOCKED_REASONS.other}`;
+  }
   return request.errorCode ? `Failed: ${trafficNetError(request.errorCode)}` : 'Failed · no error code was recorded';
 }
 
@@ -384,6 +409,9 @@ function trafficStatusCell(request) {
   if (request.shields === 'replaced') {
     return {text: 'Replaced', className: 'status-redirect',
       title: `Shields answered this request with a stand-in${Number.isInteger(code) ? ` (HTTP ${code})` : ''}. The server did not send it.`};
+  }
+  if (request.blockedReason) {
+    return {text: 'Blocked', className: 'status-error', title: `${trafficFailureText(request)}. It never reached the network.`};
   }
   if (request.failed) {
     return {text: 'Failed', className: 'status-error', title: trafficFailureText(request)};
@@ -528,7 +556,7 @@ function renderTrafficDetails(container, request, notice = '', targetView = null
       : 'Native capture recorded method, URL, status and timing. The Headers tab shows the handshake, the Messages tab what was sent and received.'
       : `${request.hostOnly
       ? 'Native capture recorded method, host, status and lifecycle timing. URL path, query, headers and body bytes are recorded only in content capture sessions.'
-      : 'Native capture recorded method, URL path and query, status and lifecycle timing; the Headers tab shows retained headers.'} The request body is on the Payload tab. Response bodies are on the Response tab.`}${request.targetMalformed ? ' The URL target record is malformed and was not interpreted.' : ''}${request.urlTruncated && !fullTarget ? ' Request URL truncated.' : ''}${request.documentUrlTruncated ? ' Document URL truncated.' : ''}${request.methodTruncated ? ' Method truncated.' : ''}`];
+      : 'Native capture recorded method, URL path and query, status and lifecycle timing; the Headers tab shows retained headers.'} The request body is on the Payload tab. Response bodies are on the Response tab.`}${trafficHeadersLostText(request) ? ` ${trafficHeadersLostText(request)}` : ''}${request.targetMalformed ? ' The URL target record is malformed and was not interpreted.' : ''}${request.urlTruncated && !fullTarget ? ' Request URL truncated.' : ''}${request.documentUrlTruncated ? ' Document URL truncated.' : ''}${request.methodTruncated ? ' Method truncated.' : ''}`];
   // Captured values stay mono; coverage notes read as prose; Source is provenance.
   const kinds = ['value', request.documentUrl ? 'value' : 'prose', 'value', /^\d+$/.test(String(values[3])) ? 'value' : 'prose',
     'provenance', 'value', trafficTabs(request).length ? 'value' : 'prose', 'prose'];

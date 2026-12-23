@@ -47,7 +47,7 @@ The fold reads every record of that session of these types
 | 35 `script_identity` | Script ID to realm, eval flag, start position and source digest |
 | `request_initiated` | The `METHOD host` label of a request stack's sink |
 
-The event index marks these types (`reb-event-index-v1/22`, kind `flow`), so a
+The event index marks these types (`reb-event-index-v1/23`, kind `flow`), so a
 fold reads the session's records of them and nothing else, in store order.
 A record of the session that its decoder refuses counts in
 `coverage.malformed_records`; a `script_cookie` record is checked by the rules
@@ -143,7 +143,9 @@ The node where the chain stops carries `chain_cut`. A segment in state 7
 `no_script` (the browser, the parser or a native callback queued the task) or
 state 8 `origin_rejected` ends the chain without a cut: its task's first frame
 is a known entry, and the node lists the reason and task kind in
-`chain_ends`. After a frameless microtask hop the frames that registered the
+`chain_ends`. A request whose record says that script asked for it earlier (flag
+bit 5) has no frames of its own: its sink hangs from the innermost frame of the
+first segment, the stack that asked, and the rest of the chain leads there. After a frameless microtask hop the frames that registered the
 reaction are unknown, so that end is a cut. `entries` counts a node only when
 it is a known first frame.
 
@@ -194,6 +196,8 @@ carried segment draws. Records from earlier builds: worker and worklet stacks
 calls that never reached a recorded request, navigation, task or cookie
 write, and out-of-process frames (only their own stacks appear). A store
 holding both lists the earlier records' worker and message gaps as theirs.
+Request stacks from before version 4 add the scripts that asked for loads the
+browser started in a later task.
 
 Contexts list every script origin by function count, every frame ID with the
 records whose innermost frame was in the realm (`records`), and every tab ID.

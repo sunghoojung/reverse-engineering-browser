@@ -104,7 +104,7 @@ recorded. Other bits are zero.
 | 6 `not_captured_body_kind` | An unknown part, or a file, blob or stream part not read; nothing was read |
 | 7 `not_captured_artifact_unavailable` | Artifact category off, receiver disconnected or session inactive |
 | 8 `not_captured_transfer_refused` | The artifact queue or the background copy refused it |
-| 9 `not_captured_url` | Not HTTP(S). Captures before payload version 2 targets also used it for URLs over 8 KiB |
+| 9 `not_captured_url` | The URL is not valid. Older browsers used it for every URL that is not HTTP(S), and captures before payload version 2 targets for URLs over 8 KiB |
 | 10 `not_captured_session_budget` | Version 1 only: the session's request-content byte budget was used |
 | 11 `not_captured_credential_form` | Chromium marked a password form post; no bytes and no digest. Version 2 uses it only in Metadata only sessions |
 
@@ -165,7 +165,7 @@ Retention says where the bytes past the prefix went:
 | 2 `not_retained_artifact_unavailable` | Artifact category off, receiver disconnected, session inactive, or a renderer record ([v3](native-network-v3.md#requests-answered-in-the-renderer)) |
 | 3 `not_retained_transfer_refused` | The in-flight pool or the background copy refused it |
 | 4 `not_retained_session_budget` | Older sessions only: the session's request-content byte budget was used |
-| 5 `not_retained_url` | No HTTP(S) or WebSocket origin, or longer than Chromium's 2 MiB URL limit |
+| 5 `not_retained_url` | Scheme 0, a URL with no server such as `data:`, whose row keeps this prefix on purpose; with another scheme, longer than Chromium's 2 MiB URL limit |
 
 Value 0 if and only if the length is at most 116; value 1 if and only if
 `artifact_id` is nonzero. A version 1 record has byte 9 and `artifact_id` zero

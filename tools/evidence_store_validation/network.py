@@ -174,11 +174,12 @@ def valid_request_body(event: dict, payload: bytes) -> bool:
 
 def valid_response_body(event: dict, payload: bytes) -> bool:
     """Every rule of the native-network-v3.md response_body record, mirrored from the C++ core."""
-    if not valid_request_child(event, payload, (1, 2, 3)):
+    if not valid_request_child(event, payload, (1, 2, 3, 4)):
         return False
     state, flags, type_length, coding_count = payload[4], payload[5], payload[6], payload[7]
     # Version 2 adds bit 7, snapshots withheld by a byte bound. Version 3 keeps
     # every body whole and every media type: states 2, 9 and 12 are older only.
+    # Version 4 adds state 14, a body Chromium's ORB kept from the page.
     known = 0x7F if payload[0] == 1 else 0xFF
     limited = payload[0] < 3
     body_length = int.from_bytes(payload[8:16], "little")
@@ -187,7 +188,7 @@ def valid_response_body(event: dict, payload: bytes) -> bool:
     digest, content_type = payload[32:64], payload[64:128]
     media = content_type[:type_length]
     type_present = bool(flags & 0x40)
-    if (not 1 <= state <= 13 or flags & ~known or any(payload[30:32]) or type_length > 64
+    if (not 1 <= state <= 14 or flags & ~known or any(payload[30:32]) or type_length > 64
             or type_present != (type_length != 0) or any(content_type[type_length:])
             or (type_present and (media.count(b"/") != 1 or media.startswith(b"/")
                                   or media.endswith(b"/")
@@ -218,6 +219,7 @@ def valid_response_body(event: dict, payload: bytes) -> bool:
         11: not retained,
         12: limited and not retained,
         13: not limited and not retained,
+        14: payload[0] >= 4 and not retained,
     }[state]
 
 

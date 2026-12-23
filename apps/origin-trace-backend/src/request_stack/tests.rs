@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 mod kept_sites;
 mod observation_sites;
 mod resolution;
+mod starters;
 mod stored;
 
 /// One 16-byte frame of a stack artifact or record.

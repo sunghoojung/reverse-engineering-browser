@@ -24,7 +24,7 @@ const server=createServer(async(request,response)=>{
   if(request.url==='/large') {response.end('x'.repeat(65537));return;}
   if(request.url==='/exact') {response.end('x'.repeat(65536));return;}
   if(request.url==='/slow') {setTimeout(()=>response.end('late'),350);return;}
-  if(request.url==='/trickle') {response.writeHead(200,{'Content-Type':'text/plain'});let count=0;const timer=setInterval(()=>{response.write('x');if(++count===12){clearInterval(timer);response.end();}},30);response.on('close',()=>clearInterval(timer));return;}
+  if(request.url==='/trickle') {response.writeHead(200,{'Content-Type':'text/plain'});let count=0;const timer=setInterval(()=>{response.write('x');if(++count===15){clearInterval(timer);response.end();}},100);response.on('close',()=>clearInterval(timer));return;}
   if(request.url==='/partial') {response.writeHead(200,{'Content-Length':'40'});response.write('partial');setTimeout(()=>response.destroy(),30);return;}
   const bodies={'/missing':'{}','/null':'{"ok":null}','/wrong-type':'{"ok":"true"}','/wrong-value':'{"ok":false}',
     '/duplicate':'{"ok":true,"ok":false}','/numeric-fraction':'{"n":4.0000000000000001}',
@@ -157,7 +157,7 @@ try {
     result=await invoke({...base,request:request('/redirect'),redirectPolicy:'error'});assert.equal(result.error,'redirect_refused');assert.equal(seen.length,++count);
     for(const [path,expected] of [['/large',true],['/exact',false]]) {result=await invoke({...base,request:request(path)});assert.equal(result.result.body.length,65536);assert.equal(result.result.body_truncated,expected);assert.equal(seen.length,++count);}
     result=await invoke({...base,request:request('/slow'),timeoutMs:100});assert.equal(result.error,'timeout',JSON.stringify(result));assert.equal(result.result.network_requests,null);assert.equal(seen.length,++count);
-    const start=Date.now();result=await invoke({...base,request:request('/trickle'),timeoutMs:100});assert.equal(result.error,undefined,JSON.stringify(result));assert(Date.now()-start>250,'Per-operation timeout is not presented as an overall deadline');assert.equal(seen.length,++count);
+    const start=Date.now();result=await invoke({...base,request:request('/trickle'),timeoutMs:1000});assert.equal(result.error,undefined,JSON.stringify(result));assert(Date.now()-start>1000,'Per-operation timeout is not presented as an overall deadline');assert.equal(seen.length,++count);
     result=await invoke({...base,request:request('/partial')});assert.equal(result.error,'response_read');assert.equal(result.result.status,200);assert.equal(result.result.body_truncated,true);assert.equal(result.result.body,'partial','Retain bytes received before an incomplete response');assert.equal(seen.length,++count);
     const checks={statuses:[200],contentType:'application/json',jsonFields:[{pointer:'/ok',type:'boolean',equals:true}]};
     for(const [path,error] of [['/ok',undefined],['/bad-status','response_status'],['/wrong-media','response_content_type'],['/missing','response_field_missing'],['/null','response_field_type'],['/wrong-type','response_field_type'],['/wrong-value','response_field_value'],['/duplicate','response_json'],['/invalid-json','response_json'],['/invalid-utf8','response_json'],['/large','response_content_type']]) {

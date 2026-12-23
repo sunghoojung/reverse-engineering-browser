@@ -449,7 +449,7 @@
         const unknown = trafficUnknownSizes(totals?.sizes);
         if (totalCount !== null && unknown) items.push([unknown, false, 'Left out of the totals: still open, or ended before the browser recorded a size.']);
         // An item's leading number stays on the line of the word it counts.
-        for (const item of globalThis.RebNetworkScope?.captureExclusionItems(state.captureExclusions) ?? []) items.push([item.replace(' ', '\u00a0'), false]);
+        for (const [text, why] of globalThis.RebNetworkScope?.captureExclusionItems(state.captureExclusions) ?? []) items.push([text.replace(' ', '\u00a0'), false, why]);
         if (outside) items.push(['Selection outside filter', false]);
         if (note) items.push([note, false]);
         if (totalCount === null && items.length) items[0][0] = items[0][0].replace(/^./, letter => letter.toUpperCase());

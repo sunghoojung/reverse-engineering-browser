@@ -77,35 +77,23 @@
     return totals;
   }
 
-  // One Traffic footer item per kind of traffic the capture did not record.
+  // One Traffic footer item, [text, tooltip], per kind of traffic the capture
+  // did not record. The footer is one line at the default window size, so the
+  // text says what was counted and the tooltip why.
+  const NO_PAGE = 'No page caused them, so they are counted and not recorded. The ones a page caused are in the list.';
+  const EXCLUSION_ITEMS = [
+    ['requests', 'browser-internal request', 'browser-internal requests', 'not recorded'],
+    ['renderers', 'WebUI renderer', 'WebUI renderers', 'not admitted'],
+    ['extension', 'extension worker request', 'extension worker requests', 'not recorded'],
+    ['devtools', 'DevTools load', 'DevTools loads', 'not recorded'],
+    ['serviceWorker', 'service worker request', 'service worker requests', 'not recorded', NO_PAGE],
+    ['prefetch', 'browser prefetch', 'browser prefetches', 'not recorded', NO_PAGE],
+    ['memoryCache', 'memory-cache reuse', 'memory-cache reuses', 'not recorded'],
+    ['nonOrdinaryPage', 'memory-cache reuse', 'memory-cache reuses', 'in SVG images or popups not recorded'],
+  ];
   function captureExclusionItems(totals) {
-    const parts = [];
-    if (totals?.requests > 0n) {
-      parts.push(`${totals.requests} browser-internal ${totals.requests === 1n ? 'request' : 'requests'} not recorded`);
-    }
-    if (totals?.renderers > 0n) {
-      parts.push(`${totals.renderers} WebUI ${totals.renderers === 1n ? 'renderer' : 'renderers'} not admitted`);
-    }
-    if (totals?.extension > 0n) {
-      parts.push(`${totals.extension} extension worker ${totals.extension === 1n ? 'request' : 'requests'} not recorded`);
-    }
-    if (totals?.devtools > 0n) {
-      parts.push(`${totals.devtools} DevTools ${totals.devtools === 1n ? 'load' : 'loads'} not recorded`);
-    }
-    if (totals?.serviceWorker > 0n) {
-      parts.push(`${totals.serviceWorker} service worker ${totals.serviceWorker === 1n ? 'request' : 'requests'} ` +
-        'no page caused not recorded');
-    }
-    if (totals?.prefetch > 0n) {
-      parts.push(`${totals.prefetch} browser ${totals.prefetch === 1n ? 'prefetch' : 'prefetches'} with no page not recorded`);
-    }
-    if (totals?.memoryCache > 0n) {
-      parts.push(`${totals.memoryCache} memory-cache ${totals.memoryCache === 1n ? 'reuse' : 'reuses'} not recorded`);
-    }
-    if (totals?.nonOrdinaryPage > 0n) {
-      parts.push(`${totals.nonOrdinaryPage} memory-cache ${totals.nonOrdinaryPage === 1n ? 'reuse' : 'reuses'} in SVG images or popups not recorded`);
-    }
-    return parts;
+    return EXCLUSION_ITEMS.filter(([total]) => totals?.[total] > 0n)
+      .map(([total, one, many, end, why = '']) => [`${totals[total]} ${totals[total] === 1n ? one : many} ${end}`, why]);
   }
 
   // A row recorded before scheme classes is browser-internal when only the

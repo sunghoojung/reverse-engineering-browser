@@ -335,10 +335,10 @@ runInContext(`state.captureExclusions = {serviceWorker: 2n};
 const footerStatus = document.getElementById('request-window-status');
 assert.deepEqual([...footerStatus.children].map(item => [item.className, item.textContent]), [['request-window-count', '98 / 98 requests · '],
   ['request-window-count', '98.0\u00a0kB transferred · '], ['request-window-count', '764\u00a0kB resources · '],
-  ['request-window-count', '3\u00a0browser-internal hidden · '], ['', '2\u00a0service worker requests no page caused not recorded · '],
+  ['request-window-count', '3\u00a0browser-internal hidden · '], ['', '2\u00a0service worker requests not recorded · '],
   ['', 'Selection outside filter']]);
 assert.equal(footerStatus.textContent, '98 / 98 requests · 98.0\u00a0kB transferred · 764\u00a0kB resources · 3\u00a0browser-internal hidden · ' +
-  '2\u00a0service worker requests no page caused not recorded · Selection outside filter');
+  '2\u00a0service worker requests not recorded · Selection outside filter');
 // The totals say how many sizes they leave out, after the counts.
 for (const [transferred, resources, text] of [[0, 0, null], [1, 1, '1\u00a0size unknown'], [1200, 1200, '1,200\u00a0sizes unknown'],
   [3, 2, '3\u00a0transfer and 2\u00a0resource sizes unknown'], [0, 1, '1\u00a0resource size unknown']]) {

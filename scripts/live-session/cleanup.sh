@@ -49,8 +49,8 @@ if [[ "${REB_BROWSER_STOP_GRACE_SECONDS:-}" =~ ^[1-9][0-9]?$ ]] &&
 fi
 
 # An open native UI can keep HTTP event streams alive during graceful shutdown.
-# Signal every owned child before waiting so one blocked helper cannot postpone
-# shutdown of the others. All children share one bounded grace period.
+# Signal every child of one call before waiting so one blocked helper cannot
+# postpone shutdown of the others. They share one bounded grace period.
 stop_processes() {
   local deadline
   deadline="$(grace_deadline "$1")"
@@ -201,9 +201,13 @@ cleanup() {
   if declare -F release_profile >/dev/null; then
     release_profile
   fi
-  stop_processes 5 "${analyzer_pid}" "${broker_pid}" \
-    "${artifact_receiver_pid}" "${ui_pid}" ${unrecorded[@]+"${unrecorded[@]}"}
+  stop_processes 5 "${broker_pid}" "${artifact_receiver_pid}" \
+    ${unrecorded[@]+"${unrecorded[@]}"}
   artifact_receiver_pid=""
+  # The analyzer hears of the stop once nothing writes the stores any more: it
+  # analyzes what came since its last look, and then ends. A backend that an
+  # open UI keeps from ending shares its grace.
+  stop_processes 5 "${analyzer_pid}" "${ui_pid}"
   # The recorder outlives the browser on purpose: the page threads store into
   # its rings until they are gone, and it seals what is left.
   finish_recording

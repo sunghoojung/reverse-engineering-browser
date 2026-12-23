@@ -159,3 +159,49 @@ fn cli_rejects_duplicate_fields_and_symlinks_without_output() {
 }
 
 origin_trace_backend::javascript_worker_test_entry!();
+
+/// The launcher stops the follower once the browser, the broker and the
+/// receiver are gone. What they stored last may be events only, which change
+/// no artifact, and nothing analyzes the session again after this.
+#[cfg(unix)]
+#[test]
+fn a_follower_that_is_told_to_stop_analyzes_the_last_events() {
+    let root = tempfile::tempdir().unwrap();
+    fixture(root.path());
+    let store = root.path().join("events.jsonl");
+    fs::write(&store, "").unwrap();
+    let written = root.path().join("analysis/vm-opcode-workspace-v2.json");
+    let analyzed = || -> Option<u64> {
+        let document: Value = serde_json::from_slice(&fs::read(&written).ok()?).unwrap();
+        document["workspaces"][0]["native_wasm_observation_count"].as_u64()
+    };
+    let mut follower = Command::new(env!("CARGO_BIN_EXE_origin-trace-vm"))
+        .arg("--artifacts")
+        .arg(root.path())
+        .arg("--events")
+        .arg(&store)
+        .args(["--follow", &std::process::id().to_string()])
+        .spawn()
+        .unwrap();
+    while analyzed().is_none() {
+        assert!(follower.try_wait().unwrap().is_none());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(analyzed(), Some(0));
+    let mut payload = [0u8; 128];
+    payload[..4].copy_from_slice(&[1, 0, 128, 0]);
+    payload[8..12].copy_from_slice(&47u32.to_le_bytes());
+    payload[16..20].copy_from_slice(&2u32.to_le_bytes());
+    let event = json!({"protocol_version":3,"session_id":"2","sequence_number":"1","process_id":1,"thread_id":1,
+        "monotonic_time_ns":"1","navigation_id":"3","frame_id":"4","artifact_id":"1","parent_event_id":"0",
+        "request_id":"0","flags":0,"payload_size":128,"payload_encoding":"hex","payload_truncated":false,
+        "category":"vm","type":"wasm_dispatch_observation","payload":hex::encode(payload)});
+    fs::write(&store, format!("{event}\n")).unwrap();
+    // SAFETY: the child was not waited for, so its number is still its own.
+    assert_eq!(
+        unsafe { libc::kill(follower.id() as i32, libc::SIGTERM) },
+        0
+    );
+    let ended = follower.wait().unwrap();
+    assert_eq!((analyzed(), ended.code()), (Some(1), Some(0)));
+}

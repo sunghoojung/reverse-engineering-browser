@@ -123,7 +123,8 @@ start_took "waiting for the recorder"
 
 analyzer_log="${session_directory}/vm-analyzer.log"
 # One process for the whole session: it analyzes again each time the artifacts
-# change, reads and analyzes each content once, and ends with this launcher.
+# change, reads and analyzes each content once, and looks a last time when the
+# cleanup stops it.
 "${vm_analyzer}" --artifacts "${artifact_store_path}" --events "${store_path}" \
   --follow "$$" >>"${analyzer_log}" 2>&1 &
 analyzer_pid=$!

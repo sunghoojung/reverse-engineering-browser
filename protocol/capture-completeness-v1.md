@@ -441,9 +441,10 @@ waits, and uses `F_FULLFSYNC` once at the end where the platform has it
 The launcher stops the browser before it signals the broker on every path:
 `scripts/live-session/cleanup.sh` signals the browser, waits for it to exit
 for up to 20 seconds (`REB_BROWSER_STOP_GRACE_SECONDS` can only shorten it),
-kills it if it is still running, and only then stops the analyzer, the broker
-and the receiver. The broker's 30 second bound is longer
-than that grace, so a browser the launcher is still waiting for is still being
+kills it if it is still running, and only then stops the broker and the
+receiver. The analyzer comes after them, because it looks at the complete stores
+once more before it ends. The broker's 30 second bound is longer than that
+grace, so a browser the launcher is still waiting for is still being
 read. The receiver is signalled last and the launcher waits 5 seconds for it,
 which is shorter than the broker's bound on purpose: the browser is already gone
 by then, so what is left to read is what its connections already sent. On

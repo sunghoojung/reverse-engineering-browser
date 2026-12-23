@@ -2,30 +2,37 @@
 //! (protocol/http-api.md#which-stores-a-session-uses), through the real
 //! launcher and backend in an app bundle of their own and under a HOME of
 //! their own, with stand-ins for the other helpers.
-use crate::real_launcher::{older_brave, stand_ins};
+use crate::real_launcher::{executable, older_brave, stand_ins};
 use crate::support::{Mcp, repo_path, tool_text};
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    time::{Duration, Instant},
 };
+
+/// The launcher with its parts, copied into `folder`.
+fn launcher_in(folder: &Path) -> PathBuf {
+    std::fs::create_dir_all(folder.join("live-session")).unwrap();
+    let scripts = repo_path("scripts");
+    let launcher = folder.join("run-live-session.sh");
+    std::fs::copy(scripts.join("run-live-session.sh"), &launcher).unwrap();
+    for part in std::fs::read_dir(scripts.join("live-session")).unwrap() {
+        let part = part.unwrap();
+        let copy = folder.join("live-session").join(part.file_name());
+        std::fs::copy(part.path(), copy).unwrap();
+    }
+    launcher
+}
 
 /// `Origin Trace.app` with this build's reb-api and backend. The binaries are
 /// linked, as macOS checks each new copy of one for many seconds.
 #[cfg(unix)]
 fn bundle(root: &Path) -> PathBuf {
     let contents = root.join("Origin Trace.app/Contents");
-    let (macos, resources) = (contents.join("MacOS"), contents.join("Resources"));
+    let macos = contents.join("MacOS");
     std::fs::create_dir_all(&macos).unwrap();
-    std::fs::create_dir_all(resources.join("live-session")).unwrap();
-    let scripts = repo_path("scripts");
-    let launcher = "run-live-session.sh";
-    std::fs::copy(scripts.join(launcher), resources.join(launcher)).unwrap();
-    for part in std::fs::read_dir(scripts.join("live-session")).unwrap() {
-        let part = part.unwrap();
-        let copy = resources.join("live-session").join(part.file_name());
-        std::fs::copy(part.path(), copy).unwrap();
-    }
+    launcher_in(&contents.join("Resources"));
     stand_ins(root);
     for (helper, program) in [
         ("OriginTraceEventBroker", root.join("socket-helper")),
@@ -130,7 +137,11 @@ impl Bundle {
     /// The packaged reb-api under the HOME of this bundle, with none of the
     /// settings of the shell that runs the test.
     fn reb_api(&self) -> Command {
-        let mut command = Command::new(&self.api);
+        self.run(&self.api)
+    }
+
+    fn run(&self, program: &Path) -> Command {
+        let mut command = Command::new(program);
         for (name, _) in std::env::vars_os() {
             if name.to_str().is_some_and(|name| name.starts_with("REB_")) {
                 command.env_remove(name);
@@ -210,4 +221,125 @@ fn a_named_store_wins_and_the_apps_root_keeps_the_apps_stores() {
         after.iter().filter(|path| in_app(path)).collect::<Vec<_>>(),
         "the app's stores are untouched"
     );
+}
+
+/// A checkout beside the bundle, whose launcher opens a window that only
+/// writes down the settings it was given.
+#[cfg(unix)]
+struct Checkout {
+    bundle: Bundle,
+    /// The folder of the bundle, without a link in its path.
+    here: PathBuf,
+    launcher: PathBuf,
+    seen: PathBuf,
+}
+
+#[cfg(unix)]
+impl Checkout {
+    fn new() -> Self {
+        let bundle = Bundle::new();
+        let here = bundle.root.path().canonicalize().unwrap();
+        let launcher = launcher_in(&here.join("checkout/scripts"));
+        let (window, seen) = (bundle.path("window"), bundle.path("window.seen"));
+        let whole = seen.with_extension("part");
+        executable(
+            &window,
+            &format!(
+                "#!/bin/sh\nenv > '{0}'\nmv '{0}' '{1}'\n",
+                whole.display(),
+                seen.display()
+            ),
+        );
+        Self {
+            bundle,
+            here,
+            launcher,
+            seen,
+        }
+    }
+
+    /// The session root and the stores the window gets from a launcher that is
+    /// started in the folder of the bundle with `settings`.
+    fn window(&self, settings: &[(&str, &str)]) -> [String; 4] {
+        let macos = self.bundle.path("Origin Trace.app/Contents/MacOS");
+        let mut launcher = self
+            .bundle
+            .run(Path::new("/bin/bash"))
+            .arg(&self.launcher)
+            .current_dir(&self.here)
+            .env("HOME", self.here.join("home"))
+            .env("REB_OPEN_COMMAND", self.bundle.path("window"))
+            .env("REB_ORIGIN_TRACE_APP", self.bundle.path("Origin Trace.app"))
+            .env("REB_BROKER_BINARY", macos.join("OriginTraceEventBroker"))
+            .env(
+                "REB_ARTIFACT_RECEIVER_BINARY",
+                macos.join("OriginTraceArtifactReceiver"),
+            )
+            .env("REB_DECODER_BINARY", macos.join("OriginTraceDecoder"))
+            .env("REB_ORIGIN_TRACE_BACKEND", macos.join("OriginTraceBackend"))
+            .env("REB_VM_ANALYZER", macos.join("OriginTraceVMAnalyzer"))
+            .envs(settings.iter().copied())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !self.seen.exists() {
+            assert!(launcher.try_wait().unwrap().is_none(), "{settings:?}");
+            assert!(Instant::now() < deadline, "no window for {settings:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let given = std::fs::read_to_string(&self.seen).unwrap();
+        std::fs::remove_file(&self.seen).unwrap();
+        let stopped = Command::new("/bin/kill")
+            .args(["-TERM", &launcher.id().to_string()])
+            .status();
+        assert!(stopped.unwrap().success());
+        launcher.wait().unwrap();
+        [
+            "REB_LIVE_SESSION_ROOT",
+            "REB_LOCAL_ANALYST_STORE",
+            "REB_API_COLLECTION_STORE",
+            "REB_JS_INVOCATION_SITE_STORE",
+        ]
+        .map(|name| {
+            let setting = format!("{name}=");
+            let line = given.lines().find_map(|line| line.strip_prefix(&setting));
+            line.unwrap_or("not given").to_owned()
+        })
+    }
+}
+
+/// A root, and the three stores in `folder`, as the window is given them.
+fn stores_in(folder: &Path, root: &Path) -> [String; 4] {
+    [
+        root.to_path_buf(),
+        folder.join("local-analyst-workspace-v1.json"),
+        folder.join("api-collection-v1.json"),
+        folder.join("js-invocation-sites-v1.json"),
+    ]
+    .map(|path| path.display().to_string())
+}
+
+/// The window works out nothing itself: it has another working directory than
+/// the launcher and does not know the checkout.
+#[cfg(unix)]
+#[test]
+fn the_window_of_a_session_gets_the_stores_of_the_session() {
+    let checkout = Checkout::new();
+    let sessions = checkout.here.join("checkout/build/sessions");
+    let own = stores_in(&sessions, &sessions.join("live"));
+    // make live, and an agent start, which names the same root.
+    assert_eq!(checkout.window(&[]), own);
+    let named = "checkout/build/sessions/live/";
+    assert_eq!(checkout.window(&[("REB_LIVE_SESSION_ROOT", named)]), own);
+    // A root of its own, in the home folder, and a store named beside it.
+    let mine = checkout.here.join("home/mine");
+    let mut other = stores_in(&mine, &mine);
+    let root = ("REB_LIVE_SESSION_ROOT", "~/mine");
+    assert_eq!(checkout.window(&[root]), other);
+    other[1] = "/owned/names.json".into();
+    let store = ("REB_LOCAL_ANALYST_STORE", "/owned/names.json");
+    assert_eq!(checkout.window(&[root, store]), other);
 }

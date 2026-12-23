@@ -21,7 +21,17 @@ if [[ -z "${session_id}" || "${session_id}" == 0 ]]; then
   session_id=1
 fi
 readonly session_id
-live_session_root="${REB_LIVE_SESSION_ROOT:-${repository_root}/build/sessions/live}"
+# A path the environment names, whole: a settings file has no shell to expand
+# ~, and the window this session opens has another working directory.
+named_path() {
+  local path="$1"
+  case "${path}" in
+    \~ | \~/*) path="${HOME:?HOME is required}${path#\~}" ;;
+  esac
+  [[ "${path}" == /* ]] || path="${PWD}/${path}"
+  printf '%s' "${path}"
+}
+live_session_root="$(named_path "${REB_LIVE_SESSION_ROOT:-${repository_root}/build/sessions/live}")"
 while [[ "${live_session_root}" == ?*/ ]]; do live_session_root="${live_session_root%/}"; done
 readonly live_session_root
 # What outlives a session belongs to its session root: names, comments and
@@ -151,11 +161,12 @@ readonly localhost_only="${REB_LOCALHOST_ONLY:-0}"
 readonly embedded_session="${REB_EMBEDDED_SESSION:-0}"
 readonly session_handshake="${REB_SESSION_HANDSHAKE:-}"
 readonly session_owner_pid="${REB_SESSION_OWNER_PID:-}"
-readonly api_collection_store="${REB_API_COLLECTION_STORE:-${root_store_folder}/api-collection-v1.json}"
-readonly local_analyst_store="${REB_LOCAL_ANALYST_STORE:-${root_store_folder}/local-analyst-workspace-v1.json}"
+api_collection_store="$(named_path "${REB_API_COLLECTION_STORE:-${root_store_folder}/api-collection-v1.json}")"
+local_analyst_store="$(named_path "${REB_LOCAL_ANALYST_STORE:-${root_store_folder}/local-analyst-workspace-v1.json}")"
 # The saved invocation sites the backend lists and edits. Saving one arms
 # nothing in this session; the app passes the set to its next capture.
-readonly js_invocation_site_store="${REB_JS_INVOCATION_SITE_STORE:-${root_store_folder}/js-invocation-sites-v1.json}"
+js_invocation_site_store="$(named_path "${REB_JS_INVOCATION_SITE_STORE:-${root_store_folder}/js-invocation-sites-v1.json}")"
+readonly api_collection_store local_analyst_store js_invocation_site_store
 readonly active_endpoint_file="${REB_ACTIVE_ENDPOINT_FILE:-${HOME:?HOME is required}/.config/origin-trace/reb-api.endpoint}"
 
 # One category mask grammar, shared with LiveSessionCoordinator.categoryMask in

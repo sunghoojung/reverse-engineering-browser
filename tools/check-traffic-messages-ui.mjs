@@ -124,7 +124,7 @@ function backend({total, at, facts, ending = [], incomplete = null}) {
         for (let position = 0; position < held.searched; position += 1) if (matches(query, position)) found.push(position);
         matching = found.length;
         messages.push(...found.slice(offset, offset + limit).map(item));
-        search = {complete: held.searched === held.total, searched: held.searched, not_judged: query.q ? held.notJudged ?? 0 : 0};
+        search = {complete: held.searched === held.total, searched: held.searched, searched_segments: Math.ceil(held.searched / 100), not_judged: query.q ? held.notJudged ?? 0 : 0};
         next = offset + messages.length < matching || !search.complete ? offset + messages.length : null;
       }
       return answer({incomplete, index: {complete: true}, total: held.total, matching, search, offset, returned: messages.length, next_offset: next, socket: held.facts, messages});
@@ -260,6 +260,19 @@ filter.value = 'nothing like this';
 store.searched = 0;
 filter.dispatchEvent(new window.Event('input', {bubbles: true}));
 await until(() => text('.traffic-message-empty') === 'No message matches the filter.', 'no match');
+// A search that stands still ends and says so, and Try again asks once more.
+store.searched = 1500; store.searchStep = 0;
+filter.value = 'nor this';
+filter.dispatchEvent(new window.Event('input', {bubbles: true}));
+await until(() => text('.traffic-message-error').includes('The messages were not read: the search does not get any further.'), 'a search that stands still');
+assert.equal(text('.traffic-message-count'), '0 of 4,000 messages · searched 37% · 3 messages not searched: not stored');
+assert(panel.querySelector('.traffic-message-empty').hidden, 'it no longer says it is searching');
+const stood = store.reads.length;
+await new Promise(resolve => setTimeout(resolve, 50));
+assert.equal(store.reads.length, stood, 'nothing asks again by itself');
+store.searchStep = 1500;
+panel.querySelector('.traffic-message-error button').click();
+await until(() => text('.traffic-message-empty') === 'No message matches the filter.', 'the rest of the search');
 
 // An open connection goes on: its totals move and the list grows in place.
 const live = socket('open', {sent: side(20, 400), received: side(20, 400)});

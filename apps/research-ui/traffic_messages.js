@@ -203,7 +203,7 @@ function createTrafficMessages({fetcher = (input, init) => fetch(input, init), r
     searching?.abort();
     const controller = searching = new AbortController(), identity = shown.identity, at = ++revision;
     nodes.error.hidden = true;
-    let offset = 0, first = !again;
+    let offset = 0, first = !again, before = null;
     try {
       for (;;) {
         const {value} = await json(api('/messages', identity, {...parameters(), offset: String(offset), limit: '1', preview_bytes: '0'}), controller.signal);
@@ -213,6 +213,9 @@ function createTrafficMessages({fetcher = (input, init) => fetch(input, init), r
         first = false;
         showEmpty();
         if (!value.search || value.search.complete) break;
+        const reached = [value.search.searched_segments, value.search.searched, value.matching].join();
+        if (reached === before) throw new Error('the search does not get any further');
+        before = reached;
         offset = value.matching;
       }
     } catch (error) {
@@ -243,7 +246,7 @@ function createTrafficMessages({fetcher = (input, init) => fetch(input, init), r
     const socket = answer?.socket ?? socketOf(shown.request);
     const none = answer && answer.matching === 0 && !searching?.signal.aborted;
     let text = '';
-    if (none && filtering() && answer.total) text = answer.search && !answer.search.complete ? 'Searching…' : 'No message matches the filter.';
+    if (none && filtering() && answer.total) text = !answer.search || answer.search.complete ? 'No message matches the filter.' : nodes.error.hidden ? 'Searching…' : '';
     else if (none) text = answer.incomplete ?? (!socket ? 'The browser has no record of this connection.'
       : ['failed', 'refused'].includes(socket.state) || socket.state === 'connecting' && socket.closer ? 'It never opened, so no message was sent or received.'
       : ['open', 'connecting'].includes(socket.state) ? 'No message is stored yet.'

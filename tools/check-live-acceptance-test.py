@@ -27,6 +27,7 @@ from live_acceptance_tests.kinds import TablesKind, WasmEveryRecordStore  # noqa
 from live_acceptance_tests.own_sessions import SamplingAccounts, StreamEnds, WorkerSites  # noqa: F401
 from live_acceptance_tests.page_scripts import PageScripts  # noqa: F401
 from live_acceptance_tests.pausing import PausingCases  # noqa: F401
+from live_acceptance_tests.shared_thread import SharedThread  # noqa: F401
 from live_acceptance_tests.sockets import SocketServer, StoredSockets  # noqa: F401
 from live_acceptance_tests.withheld import Withheld  # noqa: F401
 

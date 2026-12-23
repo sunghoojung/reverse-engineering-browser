@@ -113,6 +113,8 @@ const cases = {
 };
 const [name] = location.search.slice(1).split('&');
 let rounds = 0;
+// How a tab is told from the others in the browser's list.
+document.title = 'pausing ' + location.search.slice(1);
 REB.beacon('pausing:open:' + location.search.slice(1));
 // A quiet page runs nothing until it is released, so a pause of it has to wait.
 if (!location.search.endsWith('quiet')) setInterval(() => {

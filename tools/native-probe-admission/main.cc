@@ -2880,6 +2880,7 @@ int main(int argc, char** argv) {
   Run<&NativeWasmSkipsLeaveTheSameRecords>();
   Run<&NativeWasmSkipsEndFromAnotherThread>();
   Run<&NativeWasmFinalWindowIsCounted>();
+  Run<&NativeWasmStoppedWindowIsCounted>();
   Run<&NativeWasmSkipNeedsARecordedGap>();
   Run<&NativeWasmLateSkipsJoinNoWindow>();
   Run<&NativeWasmUnobservedStepsNeverCall>();
@@ -2888,6 +2889,7 @@ int main(int argc, char** argv) {
   Run<&NativeGuestCreditReturnsOnEveryRefusal>();
   Run<&NativeGuestSampleLimitIsNamedBeforeBacklog>();
   Run<&NativeJsDispatchWire>();
+  Run<&NativeJsSitesAreAnnounced>();
   Run<&NativeJsDispatchAdmission>();
   Run<&NativeJsDispatchThreads>();
   Run<&NativeJsInvocationRevisions>();

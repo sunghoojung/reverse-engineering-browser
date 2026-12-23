@@ -432,6 +432,153 @@ void NativeWasmFinalWindowIsCounted() {
   std::puts("PASS the last Wasm window of a timed session is counted before its limit");
 }
 
+// The window that is open when a capture is stopped by hand is counted too: the
+// browser says so on the renderer's IO thread, waits for the counts, and only
+// then closes the queue. The page's thread is in its loop all the time, through
+// the production transport and queue.
+void NativeWasmStoppedWindowIsCounted() {
+  using Host = reb::mojom::NativeProbeHost;
+  constexpr auto kSettle =
+      static_cast<std::int64_t>(reb::NativeProbeSink::kNativeWasmFinalCountSettleNs);
+  const auto saved_now = base::test_now_ns.load();
+  base::test_now_ns = 100'000'000'000;
+  // A configuration has its own queue. A renderer keeps every mapping; here the
+  // one before is kept, for an answer that comes late.
+  std::unique_ptr<NativeProbeQueue> queue;
+  std::unique_ptr<NativeProbeQueue> previous;
+  const auto configure = [&](const bool every_record) {
+    reb::NativeWasmSampleBudgetPolicy policy;
+    policy.every_record = every_record;
+    policy.samples_per_function = every_record ? 0 : kKept;
+    sink.SetNativeWasmSampleBudgetPolicy(policy);
+    base::RunIoTasks();
+    Host::stream_end_waiters.clear();
+    transport.Disable();
+    previous = std::exchange(queue, std::make_unique<NativeProbeQueue>());
+    transport.Configure(70, reb::kAllNativeProbeCategoryMask, kForever, false,
+                        {queue.get(), sizeof(*queue)}, 7);
+    base::RunIoTasks(/*only_due=*/true);
+  };
+  // Everything of the queue, as the browser's last drain takes it: how many
+  // omitted executions its records of each stream count, and how many name one.
+  struct Counted final {
+    std::uint64_t omitted[2]{};
+    std::uint64_t identities[2]{};
+  };
+  const auto close_queue = [&] {
+    Counted counted;
+    queue->Close();
+    NativeProbeEvent event;
+    while (queue->TryPopClosed(event) == NativeProbeQueue::ClosedPop::kPopped) {
+      const bool indirect = event.header.type == reb::NativeProbeType::kWasmIndirectOverflow;
+      if (!indirect && event.header.type != reb::NativeProbeType::kWasmDispatchOverflow)
+        continue;
+      const std::uint64_t omitted = indirect ? ReadIndirectOverflow(event).omitted_count
+                                             : ReadDispatchOverflow(event).omitted_count;
+      counted.omitted[indirect] += omitted;
+      counted.identities[indirect] += omitted == 0;
+    }
+    transport.Disable();
+    return counted;
+  };
+  constexpr std::uint32_t kSteps = 5'000;
+  constexpr std::uint64_t kEach = kSteps - kKept - kRingLimit;
+  for (const bool skips : {false, true}) {
+    const SkipSite sites[] = {{false, 0, 8, skips ? SkipCell() : nullptr},
+                              {true, 0, 16, skips ? SkipCell() : nullptr}};
+    const auto steps = [&](const std::uint32_t count) {
+      for (std::uint32_t step = 0; step < count; ++step) {
+        for (const auto& site : sites)
+          SkipStep(site, 1);
+      }
+    };
+    // Any other end of the configuration changes nothing in the renderer, and a
+    // queue that is closed first loses the open window: what a stop did before.
+    configure(/*every_record=*/false);
+    assert(Host::stream_end_waiters.size() == 1);
+    steps(kSteps);
+    SkipClock::Advance(1'000'000'000);
+    steps(kSteps);
+    Host::stream_end_waiters[0](false);
+    base::RunIoTasks(/*only_due=*/true);
+    SkipClock::Advance(kSettle);
+    assert(sink.IsNativeWasmDispatchEnabled() && !queue->LastCountsWritten());
+    Counted counted = close_queue();
+    assert(counted.omitted[0] == kEach && counted.omitted[1] == kEach);
+
+    // Stopped by hand: the open window is counted before the queue closes, and
+    // an execution after the stop is neither kept nor counted.
+    configure(/*every_record=*/false);
+    steps(kSteps);
+    SkipClock::Advance(1'000'000'000);
+    steps(kSteps);
+    Host::stream_end_waiters[0](true);
+    assert(!sink.IsNativeWasmDispatchEnabled() && !sink.IsNativeWasmIndirectEnabled());
+    steps(kSteps);
+    assert(!queue->LastCountsWritten());
+    SkipClock::Advance(kSettle);
+    assert(queue->LastCountsWritten());
+    counted = close_queue();
+    for (const std::size_t stream : {0U, 1U}) {
+      assert(counted.omitted[stream] == 2 * kEach && counted.identities[stream] == 2 * kRingLimit);
+    }
+  }
+
+  // The answer of a configuration that was replaced ends nothing.
+  configure(/*every_record=*/false);
+  const auto old = Host::stream_end_waiters[0];
+  configure(/*every_record=*/false);
+  old(true);
+  assert(sink.IsNativeWasmDispatchEnabled());
+  static_cast<void>(close_queue());
+  // A session that keeps every record omits none, and has nothing to be asked.
+  configure(/*every_record=*/true);
+  assert(Host::stream_end_waiters.empty());
+  static_cast<void>(close_queue());
+
+  // While the page's thread runs its loop: every step before the stop is a
+  // record, an identity or in the count, and none that came after the counts.
+  std::uint64_t total = 0;
+  for (unsigned round = 0; round < 40; ++round) {
+    configure(/*every_record=*/false);
+    std::atomic<std::uint64_t> made{0};
+    std::atomic<bool> stop{false};
+    std::thread page([&] {
+      const SkipSite site{false, 0, 8, SkipCell()};
+      while (!stop.load(std::memory_order_relaxed)) {
+        SkipStep(site, 1);
+        made.fetch_add(1, std::memory_order_release);
+      }
+    });
+    while (made.load(std::memory_order_acquire) < 2'000 + round * 100) {
+    }
+    const std::uint64_t before = made.load(std::memory_order_acquire);
+    Host::stream_end_waiters[0](true);
+    // The settle time, on a clock that both threads read.
+    const std::uint64_t seen = made.load(std::memory_order_acquire);
+    while (made.load(std::memory_order_acquire) < seen + 2) {
+    }
+    SkipClock::Advance(kSettle);
+    assert(queue->LastCountsWritten());
+    const std::uint64_t after = made.load(std::memory_order_acquire) + 1;
+    const Counted counted = close_queue();
+    stop = true;
+    page.join();
+    const std::uint64_t accounted = kKept + counted.identities[0] + counted.omitted[0];
+    assert(accounted >= before && accounted <= after);
+    total += accounted;
+  }
+  sink.SetNativeWasmSampleBudgetPolicy({});
+  sink.ReleaseArtifactCredit(std::numeric_limits<std::uint64_t>::max());
+  base::RunIoTasks();
+  base::test_posted_tasks.clear();
+  Host::stream_end_waiters.clear();
+  base::test_now_ns = saved_now;
+  std::cout << "PASS the open Wasm window of a capture stopped by hand is counted before the "
+               "queue closes: "
+            << total << " steps of a running loop accounted for\n";
+}
+
 // A step is skipped only when the gap that names its reason is stored. Here
 // the first refusal for a new reason meets a full ring; while the browser
 // still holds that gap, another instruction is refused for the same reason,

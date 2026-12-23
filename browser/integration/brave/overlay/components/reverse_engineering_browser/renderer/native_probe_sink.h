@@ -442,6 +442,11 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   static constexpr std::uint64_t kNativeWasmFinalCountLeadNs = 250'000'000;
   static constexpr std::uint64_t kNativeWasmFinalCountSettleNs = 10'000'000;
   void FinishNativeWasmSampling(std::uint64_t generation) noexcept;
+  // Ends the sampling of `generation` now, for a capture that is stopped before
+  // its limit: no later execution is kept or counted. Any thread. The caller
+  // runs FinishNativeWasmSampling kNativeWasmFinalCountSettleNs later, when no
+  // thread still adds to the last counts.
+  void EndNativeWasmSampling(std::uint64_t generation) noexcept;
   // Published by the next SetEmitters. Empty lists and zero caps pace only
   // by the window budgets. Invalid policies are ignored.
   void SetNativeWasmSampleBudgetPolicy(const NativeWasmSampleBudgetPolicy& policy) noexcept;

@@ -109,9 +109,10 @@ checks:
   your site file. The site may simply not have run: make the page do the work
   that needs it, then read the summary again.
 - `js_dispatch_sites_compile_not_recorded`: the session stores the script of
-  `count` armed sites and recorded no compile of it. Nothing compiled it, or a
-  worker compiled it before capture reached its process, and then its silence
-  says nothing. Load the page again to tell.
+  `count` armed sites and has no compile, record or gap for them. Nothing
+  compiled it, or it compiled before capture reached its process, which a Brave
+  without V8 patch `0047` does not say, and then its silence says nothing. Load
+  the page again to tell.
 - `browser_internal_excluded`: `chrome:`, `devtools:` and WebUI pages were
   counted, not recorded. Not a loss; see `exclusions`.
 - `final_headers_missing`: requests that ended with provisional headers only.

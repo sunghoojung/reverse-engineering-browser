@@ -31689,11 +31689,12 @@
           "marks_by_reason",
           "first_mark",
           "entities_not_described",
+          "own_properties_not_kept",
           "shared_buffers",
           "crossings_dropped",
           "reasons"
         ],
-        "description": "Whether every outside input of one stream is held, told apart from `whole`, which is the control flow. All inputs are held when stream_begin's coverage has bit 2, the stream has none of the contract's five marks (a `not kept` cell of any reason, an entity with flag bit 6 for content of a kind the contract does not describe, a `host_buffer` record of flag 2, a `host_read` of kind 7 where shared memory became visible to a second agent, a `host_read` of kind 11 for crossings dropped while the recorder was writing), and the stream is read to its end. Control flow can be whole while inputs are not. No value is in here.",
+        "description": "Whether every outside input of one stream is held, told apart from `whole`, which is the control flow. All inputs are held when stream_begin's coverage has bit 2, the stream has none of the contract's six marks (a `not kept` cell of any reason, an entity with flag bit 6 for content of a kind the contract does not describe, an entity with flag bit 5 for own properties the stream does not have, a `host_buffer` record of flag 2, a `host_read` of kind 7 where shared memory became visible to a second agent, a `host_read` of kind 11 for crossings dropped while the recorder was writing), and the stream is read to its end. Control flow can be whole while inputs are not. No value is in here.",
         "properties": {
           "state": {
             "enum": [
@@ -31747,6 +31748,11 @@
           "entities_not_described": {
             "type": "integer",
             "minimum": 0
+          },
+          "own_properties_not_kept": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Entities of flag bit 5: an array, a `Map`, a `Set`, a regular expression or a boxed primitive with own properties of which the stream says only that they were there. A browser with V8 patch 0051 records them."
           },
           "shared_buffers": {
             "type": "integer",
@@ -54687,7 +54693,7 @@
                   "items": {
                     "type": "integer"
                   },
-                  "description": "Those of without_compiled_script whose text the session stores as a source or response body, by index in the armed site file: nothing compiled it, or it compiled before capture was configured in its process."
+                  "description": "Those of without_compiled_script that no compiled_before_arming gap names and whose text the session stores as a source or response body, by index in the armed site file: nothing compiled it, or it compiled before capture was configured in its process, in a browser without V8 patch 0047."
                 },
                 "quiet_contexts": {
                   "$ref": "#/components/schemas/Uint64String"

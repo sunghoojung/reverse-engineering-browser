@@ -361,13 +361,16 @@ run loop stops and before the browser's threads are shut down. SIGTERM, which
 is how a live session ends its browser, never gets there: Chromium answers it
 with `chrome::SessionEnding()`, which ends the process inside that function.
 `0028-flush-native-capture-at-session-end` therefore calls the same flush after
-`EndSession()` in `BraveBrowserProcessImpl`. The flush stops the
-session, which closes and drains every page process's queue and writes each
-stream's end record, then sends the ring and the spill, writes the browser
-stream's end record and closes the connection. It waits at most three seconds, by
-polling, because the main thread must not block on a lock or an event there; no
-page thread ever waits for it. A session that reaches its deadline while the
-browser keeps running ends the same way: `NativeProbeSession::StartSession` arms
+`EndSession()` in `BraveBrowserProcessImpl`. The flush first asks each page
+process that paces its Wasm records for the omitted counts of its open window
+and waits up to 250 ms for them
+([the last window](../../../protocol/native-wasm-dispatch-v1.md#the-last-window)),
+then stops the session, which closes and drains every page process's queue and
+writes each stream's end record, then sends the ring and the spill, writes the
+browser stream's end record and closes the connection. It waits at most three
+seconds in all, by polling, because the main thread must not block on a lock or
+an event there; no page thread ever waits for it. A session that reaches its
+deadline while the browser keeps running ends the same way: `NativeProbeSession::StartSession` arms
 a delayed task on the browser sequence (`common/native_session_expiry.h`) that
 stops the session with reason `session_expired`, so every stream's end record is
 written before the broker stops waiting for them. The end records and the numbers
@@ -819,7 +822,9 @@ has been built with patch `0073` yet and no worker kind has been observed, so
 this is what the code is written to do
 ([contract](../../../protocol/native-js-dispatch-v1.md#workers)). Every dispatch
 is recorded through the ordinary renderer ring with its site's ordinal on its
-thread, and every refusal is a coalesced `gap`. V8 patch
+thread, and every refusal is a coalesced `gap`. A site that was compiled before
+the configuration arrived leaves its gap when it arrives, also in an isolate
+that compiles nothing more (V8 patch `0047`). V8 patch
 `0023` and Chromium patch `0066` removed the earlier 8-site limit and the 256
 and 64 sample budgets. V8 patch `0034` added the read and the if ladder; the
 `test-reb-js-dispatch-reads` cctests check both against small guest programs in
@@ -1049,7 +1054,17 @@ begins to where it ends, before the page gets control back
 a change the browser made was recorded only after the page could have read it, and a
 page that painted its own pixels between two calls left the recording in a replay.
 `reb-replay` plays streams of both kinds. The patch needs no Chromium change and
-applies on top of `0046`.
+applies on top of `0049`.
+
+V8 patch `0051` closes three more gaps of that recorder, in complete and light
+recordings. What an array, a `Map`, a `Set`, a regular expression, a boxed primitive
+or a `Date` has besides its content is recorded, such as `index` and `input` on the
+answer of `RegExp.exec` that a page posted to a worker. So are the prototype that
+the browser chose for an object it made, and the `stack` of a `DOMException`, which
+the browser captures before the page has the exception. `reb-replay` plays all three
+and refuses a recording of an older browser that names such properties and does not
+hold them. `test-reb-host-inputs` holds the rules, and `test-reb-replay-globals`
+replays a page that reads such a `stack`. The patch needs no Chromium change.
 
 V8 patch `0039` moves the replaying code of those tests into a library,
 `src/reb-replay/`, and adds the program `reb-replay`, which replays a recording

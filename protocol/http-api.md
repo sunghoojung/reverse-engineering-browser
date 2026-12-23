@@ -1173,15 +1173,15 @@ plain message:
 | `js_dispatch_workers_unsupported` | Severity `warning`: this Brave was built before Chromium patch `0073`, so JavaScript dispatch sites are armed in documents only. A worker or worklet that runs one leaves no record and no gap. The launcher passes `--session-js-dispatch-workers browser-unsupported`; a stored session opened later does not have it. |
 | `js_dispatch_workers_unknown` | Severity `warning`: the launcher could not read this Brave to tell which of the two it is (`--session-js-dispatch-workers unknown`). |
 | `js_dispatch_sites_quiet` | Severity `info`: `count` execution contexts compiled a script that holds an armed JavaScript dispatch site and have neither a record nor a `compiled_before_arming` gap for it; `js_dispatch_sites.contexts` names them. Not a known loss: the site may not have run ([contract](native-js-dispatch-v1.md#quiet-sites)). |
-| `js_dispatch_sites_compile_not_recorded` | Severity `info`: `count` armed sites are in a script whose text the session stores, and no compile of it was recorded; `js_dispatch_sites.stored_without_compile` lists them. Nothing compiled it, or it compiled before capture was configured in its process, where a site it ran leaves no record and may leave no gap. |
+| `js_dispatch_sites_compile_not_recorded` | Severity `info`: `count` armed sites are in a script whose text the session stores, with no recorded compile, no record and no `compiled_before_arming` gap; `js_dispatch_sites.stored_without_compile` lists them. Nothing compiled it, or it compiled before capture was configured in its process, which only a Brave with V8 patch `0047` marks with a gap. |
 | `js_dispatch_sites_unreadable` | Severity `warning`: the session folder's armed site file cannot be read, so quiet contexts are not checked. |
 | `summary_indexing` | The backend is still indexing a long session, so the counts cover the bytes `events.scan_end` and `artifacts.scan_end` name of `store_end`; read again shortly. |
 
 `js_dispatch_sites` is present when the session folder holds the launcher's
 copy of the armed site file. `armed` counts its sites,
 `without_compiled_script` the sites whose text no `script_compiled` record
-matches, `stored_without_compile` lists those of them whose text the session
-stores all the same, and `quiet_contexts` counts the contexts of the
+matches, `stored_without_compile` lists those of them that no gap names and
+whose text the session stores all the same, and `quiet_contexts` counts the contexts of the
 `js_dispatch_sites_quiet` check. `contexts` names up to 256 of them
 (`contexts_omitted` counts the rest), each with its `session_id`,
 `execution_context_id`, `realm` (`document` or `worker_or_worklet`),
@@ -2218,9 +2218,10 @@ or is `unfinished` answers 404, and nothing starts a replay from here.
   can be whole while some input values are marked as not held. `whole` and
   `complete` are the control flow. A stream's `inputs` has `state` `held`,
   `not_held` or `pending`: all its inputs are held when the coverage has bit 2
-  and the stream has none of the five marks the contract lists (a `not kept`
+  and the stream has none of the six marks the contract lists (a `not kept`
   cell of any reason, an entity with flag bit 6 for content of a kind the
-  contract does not describe, a `host_buffer` record of flag 2, a `host_read` of
+  contract does not describe, one with flag bit 5 for own properties the stream
+  does not have, a `host_buffer` record of flag 2, a `host_read` of
   kind 7 where shared memory became visible to a second agent, and a
   `host_read` of kind 11 for crossings dropped while the recorder was writing),
   and the stream is read to its end without a failure; `pending` while nothing
@@ -2229,7 +2230,8 @@ or is `unfinished` answers 404, and nothing starts a replay from here.
   proxy, unsupported, internal, budget, unreadable, the reasons 1 to 9 of the
   contract's `not kept` cell, and not_watched, the reason 10 only a
   `host_buffer` record names), names the word and reason of the first mark, and
-  counts the entities not described, the shared buffers (`host_read` kind 7) and
+  counts the entities not described (`entities_not_described`) and those with own
+  properties not kept (`own_properties_not_kept`), the shared buffers (`host_read` kind 7) and
   the crossings dropped (`crossings_dropped`, the counts of the `host_read`
   records of kind 11 added up). A `SharedArrayBuffer` that no second agent sees
   is no mark. A record of more than 255 words is read in pieces, one `host_more`

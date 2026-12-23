@@ -28,6 +28,7 @@ enum class NotHeld : std::uint8_t {
   kContentNotDescribed,
   kSharedMemory,
   kCrossingsDropped,
+  kOwnPropertiesNotKept,
 };
 
 [[nodiscard]] const char* NotHeldName(NotHeld what) noexcept;

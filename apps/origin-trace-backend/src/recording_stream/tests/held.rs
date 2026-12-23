@@ -9,7 +9,7 @@
 use super::{
     files::{Disk, StreamSpec},
     inputs::{UNDEF, int, not_kept, obj, stream_with_marks},
-    inputs_rules::other_write,
+    inputs_rules::{entity_stream, other_write},
     light::light_words,
     reader::open,
 };
@@ -80,6 +80,7 @@ fn read_by_reader(disk: &Disk) -> BTreeMap<String, u64> {
         .collect();
     for (name, field) in [
         ("content_not_described", "entities_not_described"),
+        ("own_properties_not_kept", "own_properties_not_kept"),
         ("shared_memory", "shared_buffers"),
         ("crossings_dropped", "crossings_dropped"),
     ] {
@@ -125,6 +126,7 @@ fn the_verifier_and_the_reader_count_the_same_marks() {
     }
     let mut streams = vec![light_words(&[]), light_words(&[1, 4, 5, 6, 7, 8, 9])];
     streams.push(stream_with_marks(7, &[2, 3, 4, 4]));
+    streams.push(entity_stream(4, 0x20, &[]));
     for reason in [4, 6] {
         let data = not_kept(reason, 1);
         streams.push(other_write(&[UNDEF, int(2), data]));

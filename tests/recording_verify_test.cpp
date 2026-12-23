@@ -401,6 +401,9 @@ void TestLightInputs() {
   Check(marks({Header(0x30, 1, 2), std::uint64_t{10} << 56 | std::uint64_t{0x40} << 48, 0})
             .contains({NotHeld::kContentNotDescribed, 0x30}),
         "content the contract does not describe");
+  held = marks({Header(0x30, 1, 2), std::uint64_t{4} << 56 | std::uint64_t{0x20} << 48, 0});
+  Check(held.size() == 1 && held.contains({NotHeld::kOwnPropertiesNotKept, 0x30}),
+        "own properties the stream does not have");
   Check(marks({Header(0x36, std::uint64_t{2} << 42 | 1, 3), 0, 8, 10})
             .contains({NotHeld::kNotWatched, 0x36}),
         "a range of a buffer that is not watched");

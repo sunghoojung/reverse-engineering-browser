@@ -22,8 +22,9 @@ constexpr std::uint64_t kTagNotKept = 0x0d;
 constexpr std::uint64_t kEntityFunction = 2;
 // A host_write of another V8 function: its name, the target, then its cells.
 constexpr std::uint64_t kOtherWrite = 14;
-// Descriptor flag bit 6.
+// Descriptor flag bits 6 and 5.
 constexpr std::uint64_t kNotDescribed = std::uint64_t{0x40} << 48;
+constexpr std::uint64_t kUnreadOwnProperties = std::uint64_t{0x20} << 48;
 
 // The records that decide control, by the kinds of the contract, and the two
 // that no record goes on past. Every other record (a blob's words, a realm, an
@@ -63,6 +64,8 @@ const char* NotHeldName(const NotHeld what) noexcept {
       return "shared_memory";
     case NotHeld::kCrossingsDropped:
       return "crossings_dropped";
+    case NotHeld::kOwnPropertiesNotKept:
+      return "own_properties_not_kept";
   }
   return "unknown";
 }
@@ -181,6 +184,9 @@ const char* InputScan::Word(const std::uint64_t word, const std::uint64_t index)
     if (kind_ == kEntity && position == 0) {
       if ((word & kNotDescribed) != 0) {
         Note(NotHeld::kContentNotDescribed, index);
+      }
+      if ((word & kUnreadOwnProperties) != 0) {
+        Note(NotHeld::kOwnPropertiesNotKept, index);
       }
       // A function's word after its name is raw: its script and position.
       if ((word >> 56) == kEntityFunction) {

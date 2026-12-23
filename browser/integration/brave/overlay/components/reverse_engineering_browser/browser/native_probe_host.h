@@ -65,6 +65,7 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
 
   // mojom::NativeProbeHost:
   void EventsAvailable() override;
+  void AwaitStreamEnd(AwaitStreamEndCallback callback) override;
   // Each record in order, through the one-record entry below that matches it.
   void CaptureWasmRecords(std::uint64_t capture_epoch,
                           std::vector<mojom::NativeWasmRecordPtr> records) override;
@@ -183,6 +184,12 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
   // (protocol/native-stream-end-v1.md) naming `reason`, or a process exit when
   // the renderer already exited. Does nothing for a host that has no queue.
   void Disable(NativeStreamEndReason reason = NativeStreamEndReason::kCleanStop);
+  // Before a stream that is stopped by hand is closed: tells the renderer, which
+  // then writes the counts it still holds into its queue. AwaitsLastCounts
+  // keeps the queue drained and is true until they are there. Nothing here
+  // waits, and a renderer that paces no Wasm records, or has ended, has none.
+  void RequestLastCounts();
+  [[nodiscard]] bool AwaitsLastCounts();
   // Zeros this renderer's window counts and asks the renderer to start a new
   // sample window. The queue, capture epoch and module bindings stay.
   void ResetWasmSampleBudgets();
@@ -193,6 +200,8 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
   void SendDebuggerWatchScope();
 
  private:
+  // Answers the renderer's open AwaitStreamEnd, if it has one.
+  void AnswerStreamEnd(bool write_counts);
   void Drain();
   // The next published record, or false once the queue is empty. While the
   // stream is closing it also steps over a slot whose producer never
@@ -309,6 +318,11 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
   const raw_ref<NativeProbeSession> session_;
   const int renderer_process_id_;
   mojo::AssociatedRemote<mojom::NativeProbeClient> client_;
+  // The renderer's open AwaitStreamEnd, and whether it was answered for the
+  // last counts. Mojo wants an answer or a closed pipe before a callback goes,
+  // so this outlives the receiver below.
+  AwaitStreamEndCallback stream_end_waiter_;
+  bool last_counts_requested_ = false;
   mojo::Receiver<mojom::NativeProbeHost> receiver_{this};
   base::UnsafeSharedMemoryRegion queue_region_;
   base::WritableSharedMemoryMapping queue_mapping_;

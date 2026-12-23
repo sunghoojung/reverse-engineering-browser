@@ -672,7 +672,7 @@ later in the group, for a cycle.
 | --- | --- |
 | 1 | host object: made from an embedder template with or without embedder fields (V8's instance type says which; a DOM wrapper has none), a realm's global object, a `v8::External` (a pointer of the embedder's, of which the page can read nothing), an object with embedder fields, or one with an access check (reading it would run the embedder's check, so the recording does not read it) |
 | 2 | function: any callable, including functions made by the embedder |
-| 3 | ordinary object whose prototype is `Object.prototype` or null |
+| 3 | ordinary object. One that crosses first from the page is of this kind only when its prototype is `Object.prototype` or null, else of kind 10; before V8 patch `0051` that held for both ways |
 | 4 | array with the realm's `Array.prototype` |
 | 5 | error whose prototype is that of `Error` or one of its seven native subclasses |
 | 6 | `ArrayBuffer` or `SharedArrayBuffer` |
@@ -715,7 +715,9 @@ shared, bit 1 the object has embedder fields, bit 2 detached, bit 3 content not
 recorded, bit 4 resizable, bit 5 the object has own properties besides what the
 entity records of it (an array's elements, a `Map`'s entries, a `Set`'s items,
 a regular expression's `lastIndex`, a boxed primitive's value and a `String`
-object's characters and `length`), and they are not recorded, bit 6 the content
+object's characters and `length`), and they are not recorded (from V8 patch
+`0051` on they are, as [`host_write`](#crossings) records after the group, and the
+bit says that V8 could not list them), bit 6 the content
 is of a kind this contract does not describe (a weak collection, a generator, a
 Wasm object and the like; the size is then V8's instance type, and the entries
 the embedder reads or changes later are reached through `host_write` kinds 8 to
@@ -1013,14 +1015,34 @@ crossing towards the page add what an entity record does not say:
   object, array, error, `Map`, `Set`, regular expression or boxed primitive.
   `navigator.languages` is such an array.
 
-A stream of v0.6.1 has neither: the page read something there that the stream does
-not hold, and no mark says so.
+From V8 patch `0051` on, they also say:
+
+- **what an array, a `Map`, a `Set`, a regular expression, a boxed primitive or a
+  `Date` has besides its content**: one record for each own property the entity
+  does not say, kind 3 or 15 as above. The answer of `RegExp.prototype.exec` that a
+  page posts to a worker is an array with `index`, `input` and `groups`. A property the
+  entity does say (an element, `length`, `lastIndex`) has a record only when its
+  attributes are not the usual ones. That one is kind 3 with `undefined` for the
+  value and bit 0 of the flags clear, as an embedder writes that changes attributes alone;
+- **a prototype the embedder chose** for one of these, for an ordinary object or for
+  an error, as kind 5, with `null` for an object that has none;
+- **the `stack` of a host object**. The browser captures it for each `DOMException`
+  it throws, before the page has the object. It is a kind 14 record named
+  `Exception::CaptureStackTrace` with the target and then one cell, the text as the
+  `stack` of an [error](#entities) has it.
+
+For one object the order is properties, prototype, seal or freeze.
+
+A stream of v0.6.1 has none of these: the page read something there that the stream
+does not hold. Only flag bit 5 and, for an object with a prototype of its own, bit 6 say so.
 
 An array's elements written by index are kind 1 with an `int` key. Objects an
 embedder template instantiates onto a global that crossed (`Context::New` and
 `FromSnapshot` over that global) are kind 14 with the global as target.
 
-Kind 14 names, with the cells after the target: `Function::SetName` (the name),
+Kind 14 names, with the cells after the target: `Exception::CaptureStackTrace`
+(none, or the text for an object that had its stack before it crossed),
+`Function::SetName` (the name),
 `Promise::Then` and `Promise::Catch` (the reaction functions), `Proxy::Revoke`,
 `Module::SetSyntheticModuleExport` (the target is the module's name as a string
 cell; the export name; the value), `ArrayBuffer::SetDetachKey` (the key), and
@@ -1127,6 +1149,7 @@ one is still whole everywhere else:
   That object goes back to the embedder and never to the page;
 - an `entity` record with flag bit 6 (content of a kind this contract does not
   describe);
+- an `entity` record with flag bit 5 (own properties that are not in the stream);
 - a `host_buffer` record with flag 2 (a range or buffer not held, reasons 1, 9
   and 10);
 - a `host_read` of kind 7 (shared memory became visible to a second agent: the
@@ -1135,7 +1158,7 @@ one is still whole everywhere else:
   writing, with the count).
 
 A reader that wants one answer says "every input held" only when the coverage
-value is 4 and none of the five exists, the stream is not cut (a `host_more`
+value is 4 and none of the six exists, the stream is not cut (a `host_more`
 record with no predecessor, or after a record whose length is not a multiple of
 255, is one), and it has no gap in its sequence.
 
@@ -1192,8 +1215,8 @@ can still be told without a record of its own is limited to the following.
    made, at its first crossing.** Flag bit 3 says no content was recorded. The
    accessors and interceptors of a host object are the embedder's and answer as
    `host_call`. What the embedder put on a host object before it crossed is in the
-   stream from V8 patch `0046` on (see `host_write`), and not before; for a function
-   it is not. Nor is what the embedder puts later on an object that the page reached
+   stream from V8 patch `0046` on (see `host_write`), and its `stack` from `0051` on, and
+   not before; for a function it is not. Nor is what the embedder puts later on an object that the page reached
    without a crossing, through a data property of the global.
 4. **The bytes of a `WasmModuleCompilation` before `Finish`**, which has no
    isolate until then. They are in the record of the module.
@@ -1412,9 +1435,9 @@ which words of an outside input record are raw, so every other word is a cell.
 With no mark in any light stream it says `INPUTS ONLY, STEPS NOT RECORDED`,
 writes `"inputs_only": true` beside `"complete": false`, and exits with 3. With
 one, it lists for that stream under `not_held` what is missing (the reason's
-name, `content_not_described`, `shared_memory` or `crossings_dropped`), the
-kind of record, the count and the first word, says `NOT COMPLETE` and exits with
-1. The report has `"inputs_checked": true`.
+name, `content_not_described`, `own_properties_not_kept`, `shared_memory` or
+`crossings_dropped`), the kind of record, the count and the first word, says
+`NOT COMPLETE` and exits with 1. The report has `"inputs_checked": true`.
 For every stream, light or not, it writes `"ended_in_page_code"`: true when the
 process went away (`producer_gone`) and the last `host_enter` has no `host_exit`,
 so that the page's code was running. That is a fact about the end and changes no

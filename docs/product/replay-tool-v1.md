@@ -266,6 +266,11 @@ it was recorded. And a page that paints over the pixels of an `ImageData` betwee
 calls left the recording, because the replay made that change too early. With a
 `reb-replay` that has `0050`, recordings made before it match as well.
 
+Three more things that no page above does are recorded from V8 patch `0051` on: the
+`stack` of a `DOMException`, what an array or a collection has besides its content (the
+answer of `RegExp.exec` that a page posted to a worker), and an object with a prototype
+the browser chose. V8's own tests alone have shown that.
+
 ### What is still refused or left
 
 In the order in which a page is likely to meet it:

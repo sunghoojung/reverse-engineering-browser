@@ -759,11 +759,15 @@ these tests:
 - `widths`: every box after the dock changed a screen's width stands where a
   fresh layout at that width puts it. WebKit can keep the old height of a grid
   row whose content wraps again;
+- `traffic-end`: a row chosen at the end of the Traffic list is whole after the
+  inspector and the status line took their height;
+- `vm-live`: the state panel of the VM tab's Live fixture is as high as its
+  tables and their scrollbars after every width change;
 - `vm-fold`: one, two and all strong VM findings at many heights: the list ends
   on whole rows, and the selected row is in view after every selection and
   after the weak findings are opened and folded.
 
-`screens` and `vm-fold` run twice, with scrollbars that take width, as in CI,
+All but `widths` run twice, with scrollbars that take width, as in CI,
 and with overlay ones. The first faults are printed and all of them are in
 `build/webkit-layout/<case>-<scrollbars>.txt`. To look at one, let the case
 write a PNG there with `await layoutHost.postMessage({shot: 'name'})`. After one

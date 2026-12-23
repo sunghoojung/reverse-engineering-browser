@@ -38,6 +38,14 @@ const press = (node, key, shiftKey = false) => node.dispatchEvent(new KeyboardEv
 // The tools and the notice of the Flow graph lie over its canvas by design.
 const flaws = root => [...probe.layoutIssues(root).issues, ...probe.clippedText(root)].filter(flaw => !flaw.includes('canvas "Flow graph of every recorded stack"'));
 
+// What changes the width of a screen without changing the window.
+const dockSteps = () => {
+  const divider = one('#pane-divider-xrefs'), toggle = one('#xrefs-toggle');
+  return [['with the Cross-references dock', () => toggle.click()],
+    ['beside the widest dock', () => { for (let step = 0; step < 12; step += 1) press(divider, 'ArrowLeft', true); }],
+    ['beside the dock at its own width', () => press(divider, 'Home')], ['with the dock closed', () => toggle.click()]];
+};
+
 const SIZES = [[760, 560], [1180, 679], [1600, 1000]];
 
 const layoutCases = {
@@ -82,10 +90,7 @@ const layoutCases = {
       const box = node.getBoundingClientRect();
       return [node, box.top, box.height];
     });
-    const divider = one('#pane-divider-xrefs'), toggle = one('#xrefs-toggle');
-    const steps = [['with the Cross-references dock', () => toggle.click()],
-      ['beside the widest dock', () => { for (let step = 0; step < 12; step += 1) press(divider, 'ArrowLeft', true); }],
-      ['beside the dock at its own width', () => press(divider, 'Home')], ['with the dock closed', () => toggle.click()]];
+    const steps = dockSteps();
     const judge = async (where, root) => {
       const found = new Set();
       for (let turn = 0; turn < 3; turn += 1) for (const [change, act] of steps) {
@@ -115,6 +120,36 @@ const layoutCases = {
       }
     }
     return {faults, looked: `${changes} width changes`};
+  },
+
+  // The state panel of VM Live fixture is as high as its tables, with the
+  // scrollbar each of them has in a column narrower than it, at once after the
+  // width changed and as the view is shown.
+  async 'vm-live'() {
+    const faults = new Set();
+    let looks = 0;
+    const root = one('#screen-vm');
+    const judge = where => {
+      looks += 1;
+      const panel = all('.owned-vm-debugger-state-panel').find(node => node.getClientRects().length);
+      const foot = panel.getBoundingClientRect().bottom, end = Math.max(...[...panel.children].map(node => node.getBoundingClientRect().bottom));
+      if (Math.abs(foot - end) > 1.5) faults.add(`${where}: the state panel ends ${Math.round(Math.abs(foot - end))} px ${foot < end ? 'above' : 'below'} the end of its tables`);
+    };
+    for (const [width, height] of SIZES) {
+      await resize(width, height);
+      await show('vm'); one('#vm-show-owned').click(); await frame();
+      judge(`${width}x${height} as it is shown`);
+      await settle();
+      for (let turn = 0; turn < 2; turn += 1) for (const [change, act] of dockSteps()) {
+        act(); await frame(); await frame();
+        judge(`${width}x${height} ${change}`);
+        const display = root.style.display;
+        root.style.display = 'none'; root.getBoundingClientRect(); root.style.display = display;
+        judge(`${width}x${height} ${change}, laid out afresh`);
+        await frame();
+      }
+    }
+    return {faults: [...faults], looked: `${looks} layouts`};
   },
 
   // The last Traffic rows, chosen in a list scrolled to its end: the inspector

@@ -2,7 +2,11 @@
 //! did, whether the interpreter was written in JavaScript or compiled to
 //! WebAssembly.
 use super::{
-    finder::{self, Chosen, Found, Sure, Verdict, What, codes::Codes, window::Window},
+    finder::{
+        self, Chosen, Found, Sure, Verdict, What,
+        codes::{Codes, is_near},
+        window::Window,
+    },
     finder_wasm::{self, Region, WasmFound},
     machine::{Cell, Key, Machine, Part, Write},
     meaning::{Meanings, Told, wasm::WasmMeanings},
@@ -17,6 +21,8 @@ pub const SHOWN: u64 = 120;
 const WINDOWS: u32 = 3;
 /// One of so many steps has to be understood for a reading to be likely.
 const FEW: u32 = 10;
+/// Items of a program that are looked at to see which of them a step changed.
+const OPENED: u64 = 4096;
 
 pub enum Kind {
     JavaScript {
@@ -185,6 +191,35 @@ impl Model {
         self.code(step) != self.code(step + 1)
             && matches!(&self.kind, Kind::JavaScript { found, .. }
                 if found.reading.as_ref().is_some_and(|one| one.code.has(machine, place)))
+    }
+
+    /// Whether what a step changed there is the next instruction, which is decrypted where
+    /// it stands, or the last one, which is put back.
+    pub fn is_opened(
+        &self,
+        machine: &Machine,
+        (place, from, count): (u32, u64, u64),
+        step: u32,
+    ) -> bool {
+        let Kind::JavaScript { found, .. } = &self.kind else {
+            return false;
+        };
+        let Some(one) = (found.reading.as_ref()).filter(|one| one.codes.opened > 0) else {
+            return false;
+        };
+        let Some(items) = one.code.items(machine, place, from..from + count) else {
+            return false;
+        };
+        let at = |step| machine.at(one.position, step).as_whole();
+        let ways = [at(step + 1), at(step)];
+        let stayed = |item: u64| {
+            let value = |step| machine.at((place, Part::Item(item)), step);
+            count > 1 && value(step) == value(step + 1)
+        };
+        items.end - items.start <= OPENED
+            && items
+                .into_iter()
+                .all(|item| is_near(item, ways) || stayed(item))
     }
 
     /// Which of them ran at a step, by its number.

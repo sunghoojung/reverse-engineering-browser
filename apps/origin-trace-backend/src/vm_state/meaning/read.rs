@@ -7,7 +7,11 @@ impl Reader<'_> {
     }
 
     pub(super) fn register(&self, which: Operand, step: u32) -> Option<Cell> {
-        let slot = u64::try_from(self.parts.turn().of(self.operand(which, step)?)).ok()?;
+        let number = self.operand(which, step)?;
+        if let Some(names) = &self.parts.names {
+            return names.places.get(&number).map(|place| whole(*place));
+        }
+        let slot = u64::try_from(self.parts.turn().of(number)).ok()?;
         Some((self.parts.registers?, Part::Item(slot)))
     }
 

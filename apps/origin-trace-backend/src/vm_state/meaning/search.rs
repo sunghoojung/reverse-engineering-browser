@@ -160,14 +160,22 @@ impl Reader<'_> {
     /// Where an instruction puts its value: a register it names, a place of the
     /// memory, the top of the stack, or a single variable.
     pub(super) fn find_target(&self, op: Value, runs: &[u32], leaps: bool) -> Option<Target> {
-        if let (Some(registers), Some(link)) = (self.parts.registers, &self.parts.link)
+        if let Some(link) = &self.parts.link
             && let Some(nth) = link.by_op.get(&op)
-            && runs.iter().any(|step| {
-                self.changed(registers, *step).next().is_some()
-                    || self.length(registers, *step + 1) > self.length(registers, *step)
-            })
         {
-            return Some(Target::Register(self.reading.operands[*nth]));
+            let which = self.reading.operands[*nth];
+            let writes = |step: &u32| match self.parts.registers {
+                Some(registers) => {
+                    self.changed(registers, *step).next().is_some()
+                        || self.length(registers, *step + 1) > self.length(registers, *step)
+                }
+                None => self.register(which, *step).is_some_and(|cell| {
+                    self.machine.at(cell, *step) != self.machine.at(cell, *step + 1)
+                }),
+            };
+            if runs.iter().any(writes) {
+                return Some(Target::Register(which));
+            }
         }
         if let Some(memory) = self.parts.memory
             && runs
@@ -187,7 +195,7 @@ impl Reader<'_> {
                 return Some(Target::Stack);
             }
         }
-        let alone = self.parts.registers.is_none() && self.parts.stack.is_none();
+        let alone = !self.parts.has_registers() && self.parts.stack.is_none();
         let single = self.parts.singles.iter().find(|(place, loose)| {
             (!leaps || !loose || alone)
                 && runs.iter().any(|step| {
@@ -221,7 +229,7 @@ impl Reader<'_> {
                 && (which.part || i64::from(which.ahead) < long)
         });
         for which in used.copied().filter(|which| Some(*which) != own) {
-            if self.parts.registers.is_some() {
+            if self.parts.has_registers() {
                 out.push(Source::Register(which));
             }
             out.push(Source::Number(which));
@@ -234,7 +242,7 @@ impl Reader<'_> {
                     .iter()
                     .map(|list| Source::Table(*list, which)),
             );
-            if self.parts.memory.is_some() && self.parts.registers.is_some() {
+            if self.parts.memory.is_some() && self.parts.has_registers() {
                 out.push(Source::Memory(which));
             }
         }

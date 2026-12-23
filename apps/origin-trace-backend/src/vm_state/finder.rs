@@ -10,6 +10,7 @@
 //! Every answer has what was counted for it, and how sure that makes it.
 pub mod code;
 pub mod codes;
+mod names;
 mod pairs;
 mod pieces;
 mod rivals;
@@ -26,6 +27,8 @@ use super::{
 use code::{Candidate, Code, Cut, Operand};
 use codes::Codes;
 use foldhash::fast::FixedState;
+use names::Family;
+pub use names::Names;
 use pairs::LeftOut;
 pub use pieces::Piece;
 pub use roles::{Role, Sure, Top, What};
@@ -76,6 +79,8 @@ pub struct Reading {
     pub pieces: Vec<Piece>,
     /// By the place of the list.
     pub links: Map<u32, Link>,
+    /// Registers that are variables of their own.
+    pub names: Option<Names>,
     /// The programs that stood there, one after the other.
     pub codes: Codes,
     own: bool,
@@ -243,6 +248,8 @@ struct Finder<'a> {
     kinds: Vec<usize>,
     /// The lists that are written to most, by their numbers in the window.
     busy: BTreeSet<usize>,
+    /// Variables of which an instruction can name one.
+    families: Vec<Family>,
 }
 
 impl<'a> Finder<'a> {
@@ -276,6 +283,7 @@ impl<'a> Finder<'a> {
             pointers: OnceCell::new(),
             kinds: window.scalars.iter().map(|one| kinds(&one.at)).collect(),
             busy: busiest(window, BUSY),
+            families: names::families(window),
         };
         finder.note_effects();
         finder
@@ -388,18 +396,7 @@ impl<'a> Finder<'a> {
                 Some(_) => {}
             }
         }
-        // One place of the program, however often it runs. Two programs made from one
-        // pattern have most of their places in common.
-        let hash = FixedState::default();
-        let spots: Vec<i64> = (0..self.moves())
-            .map(|t| match codes.is_one() {
-                true => position.at[t],
-                false => {
-                    let near = [0, 1, 2, 3].map(|ahead| read(t, ahead));
-                    hash.hash_one((position.at[t], near)) as i64
-                }
-            })
-            .collect();
+        let spots = self.spots(code, codes, (mover, off));
         let mut all: Vec<Reading> = Vec::new();
         for view in code.cuts() {
             let ops: Vec<Option<Value>> = raw
@@ -425,9 +422,10 @@ impl<'a> Finder<'a> {
                 weight: 0.0,
                 pieces: Vec::new(),
                 links: Map::default(),
+                names: None,
                 own: false,
                 list: candidate.list,
-                writes: candidate.writes(codes),
+                writes: codes.writes,
                 mover,
                 ops,
                 numbers: numbers.clone(),
@@ -439,7 +437,7 @@ impl<'a> Finder<'a> {
                     .pieces
                     .iter()
                     .any(|piece| piece.operand.is_some_and(|which| which.cut == view));
-            self.judge(&mut one, &spots);
+            one.got = self.told(&one, self.effects.clone(), &spots);
             all.push(one);
         }
         if all.is_empty() {
@@ -481,8 +479,26 @@ impl<'a> Finder<'a> {
         out.push(all.swap_remove(pick));
     }
 
-    /// Judges a reading by what each step did.
-    fn judge(&self, one: &mut Reading, spots: &[i64]) {
+    /// One place of the program for each step, however often it runs. Two programs made
+    /// from one pattern have most of their places in common.
+    fn spots(&self, code: &Code, codes: &Codes, (mover, off): (usize, i64)) -> Vec<i64> {
+        let (at, hash) = (&self.movers[mover].at, FixedState::default());
+        if codes.is_one() {
+            return at.clone();
+        }
+        let near = |t: usize| {
+            let step = self.window.from + t as u32;
+            let read = |ahead| {
+                let at = at[t] + off + ahead;
+                code.read(self.window.machine, step, at)
+            };
+            hash.hash_one((at[t], [0, 1, 2, 3].map(read))) as i64
+        };
+        (0..self.moves()).map(near).collect()
+    }
+
+    /// Judges a reading by what each step did, `effects`.
+    fn told(&self, one: &Reading, mut effects: Vec<u64>, spots: &[i64]) -> Told {
         let mut skip: BTreeSet<u32> = one.pieces.iter().map(|piece| piece.place).collect();
         if one.position.1 == Part::Itself {
             skip.insert(one.position.0);
@@ -493,18 +509,17 @@ impl<'a> Finder<'a> {
             skip.extend(self.window.machine.children(body));
         }
         skip.insert(one.code.place);
-        let mut effects = self.effects.clone();
         for place in &skip {
             for (t, part) in self.parts.get(place).into_iter().flatten() {
                 effects[*t] = effects[*t].wrapping_sub(*part);
             }
         }
         let at = &self.movers[one.mover].at;
-        one.got = told_elsewhere((0..self.moves()).map(|t| {
+        told_elsewhere((0..self.moves()).map(|t| {
             let went = at[t + 1] - at[t];
             let went = if (1..=12).contains(&went) { went } else { 0 };
             (spots[t], one.ops[t], (went, effects[t]))
-        }));
+        }))
     }
 
     /// An operand at a step of the window.
@@ -519,6 +534,7 @@ impl<'a> Finder<'a> {
     fn weigh(&self, one: &mut Reading) {
         let mut missed = 0.0f64;
         one.weight = one.got.weight;
+        self.name_registers(one);
         for (nth, list) in self.busy.iter().map(|nth| (*nth, &self.window.lists[*nth])) {
             if nth == one.list {
                 continue;

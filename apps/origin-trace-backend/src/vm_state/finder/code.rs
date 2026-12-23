@@ -114,16 +114,6 @@ pub struct Candidate {
     pub length: u64,
 }
 
-impl Candidate {
-    /// Steps on which something in it was written, without those that put another
-    /// program there.
-    pub fn writes(&self, codes: &Codes) -> usize {
-        let stays = |step| codes.at(step) == codes.at(step - 1);
-        let written = |one: &&Change| !one.whole && stays(one.step);
-        self.changes.iter().filter(written).count()
-    }
-}
-
 impl Code {
     /// The list as a program, when it can be one. `longest` is a step at which it was
     /// the longest, and `max` the largest number that was put there.
@@ -292,17 +282,33 @@ impl Code {
         self.bodies.get(nth as usize)
     }
 
-    /// The lists it was, when the place only says which one it is the same as.
-    /// Whether a place is the program, or stands in it.
-    pub fn has(&self, machine: &Machine, place: u32) -> bool {
-        let of = |place: u32| machine.place(place).parent;
-        let is = |one: &u32| *one == self.place || self.bodies().any(|body| body == *one);
-        std::iter::successors(Some(place), |one| (*one != NONE).then(|| of(*one)))
-            .take(3)
-            .take_while(|one| *one != NONE)
-            .any(|one| is(&one))
+    /// Which items of the program these of a place are, or the one that they stand in.
+    pub fn items(&self, machine: &Machine, place: u32, items: Range<u64>) -> Option<Range<u64>> {
+        let (mut place, mut items) = (place, items);
+        for _ in 0..3 {
+            if place == self.place || self.bodies().any(|body| body == place) {
+                return Some(items);
+            }
+            let one = machine.place(place);
+            if one.parent == NONE {
+                break;
+            }
+            // What stands in a property of it is in no item.
+            items = match one.kind {
+                Key::Item => one.key..one.key + 1,
+                _ => 0..0,
+            };
+            place = one.parent;
+        }
+        None
     }
 
+    /// Whether a place is the program, or stands in it.
+    pub fn has(&self, machine: &Machine, place: u32) -> bool {
+        self.items(machine, place, 0..0).is_some()
+    }
+
+    /// The lists it was, when the place only says which one it is the same as.
     pub fn bodies(&self) -> impl Iterator<Item = u32> + '_ {
         self.bodies.iter().map(|body| body.place)
     }
@@ -455,19 +461,26 @@ impl Code {
 }
 
 /// The lists of a window that can be programs of so many items at least, and how many of
-/// them were not looked into.
-pub fn programs(window: &Window, shortest: u64, chosen: Option<u32>) -> (Vec<Candidate>, usize) {
+/// them were not looked into. One that changes at most steps is none, unless `is_opened`
+/// says that its next instruction is put there each time.
+pub fn programs(
+    window: &Window,
+    shortest: u64,
+    chosen: Option<u32>,
+    is_opened: impl Fn(&List) -> bool,
+) -> (Vec<Candidate>, usize) {
     let few = window.moves() * 2 / 5;
     let machine = window.machine;
     let steps = (window.from, window.from + window.steps as u32);
-    let lists = window.lists.iter().enumerate();
-    let quiet: Vec<(usize, &List)> = lists
-        .filter(|(_, list)| list.touched() <= few && chosen.is_none_or(|one| one == list.place))
+    let quiet: Vec<(usize, &List, bool)> = (window.lists.iter().enumerate())
+        .filter(|(_, list)| chosen.is_none_or(|one| one == list.place))
+        .map(|(nth, list)| (nth, list, list.touched() > few))
+        .filter(|(_, list, often)| !often || is_opened(list))
         .collect();
-    let own: Vec<u32> = quiet.iter().map(|(_, list)| list.place).collect();
+    let own: Vec<u32> = quiet.iter().map(|one| one.1.place).collect();
     let all = codes::changes(machine, &own, steps);
     let mut found = Vec::new();
-    for ((nth, list), put) in quiet.into_iter().zip(all) {
+    for ((nth, list, often), put) in quiet.into_iter().zip(all) {
         let (mut changes, mut length) = (put.all, list.length);
         if list.text || list.turns {
             let long = |value: Value, step: u32| match value.tag() {
@@ -483,7 +496,7 @@ pub fn programs(window: &Window, shortest: u64, chosen: Option<u32>) -> (Vec<Can
             .iter()
             .map(|one| (one.step, one.length))
             .fold((window.from, length), |a, b| if b.1 > a.1 { b } else { a });
-        if changes.len() <= few && longest.1 >= shortest {
+        if (often || changes.len() <= few) && longest.1 >= shortest {
             found.push((nth, changes, length, longest, put.max));
         }
     }

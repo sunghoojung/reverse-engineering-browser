@@ -19,7 +19,7 @@ mod words;
 
 use super::{
     finder::{
-        Found, Link, Reading, Top, Turn, What,
+        Found, Link, Names, Reading, Top, Turn, What,
         code::{Kind, Operand},
         window::{Map, behind, is_swap, standing},
     },
@@ -136,6 +136,8 @@ struct Pile {
 #[derive(Default)]
 struct Parts {
     registers: Option<u32>,
+    /// Or those that are variables of their own.
+    names: Option<Names>,
     link: Option<Link>,
     stack: Option<Pile>,
     memory: Option<u32>,
@@ -382,15 +384,21 @@ impl Parts {
             top: role.top,
         });
         let pointer = stack.and_then(|stack| Some(stack.top?.pointer));
-        let singles = found
-            .roles
-            .iter()
-            .filter(|role| singles.contains(&role.what) && Some(role.cell) != pointer);
+        let names = reading.names.clone().filter(|_| registers.is_none());
+        let is_named = |place: u32| {
+            let mut places = names.iter().flat_map(|names| names.places.values());
+            places.any(|one| *one == place)
+        };
+        let singles = found.roles.iter().filter(|role| {
+            singles.contains(&role.what) && Some(role.cell) != pointer && !is_named(role.cell.0)
+        });
+        let link = match registers {
+            Some(place) => reading.links.get(&place),
+            None => names.as_ref().map(|names| &names.link),
+        };
         Self {
             registers,
-            link: registers
-                .and_then(|place| reading.links.get(&place))
-                .cloned(),
+            link: link.cloned(),
             stack,
             memory,
             tables,
@@ -398,6 +406,7 @@ impl Parts {
                 .filter(|role| role.cell.1 == Part::Itself)
                 .map(|role| (role.cell.0, role.what == What::Scratch))
                 .collect(),
+            names,
         }
     }
 
@@ -422,6 +431,10 @@ impl Parts {
         if own.len() * 2 > steps.len() {
             *steps = own;
         }
+    }
+
+    fn has_registers(&self) -> bool {
+        self.registers.is_some() || self.names.is_some()
     }
 
     fn turn(&self) -> Turn {

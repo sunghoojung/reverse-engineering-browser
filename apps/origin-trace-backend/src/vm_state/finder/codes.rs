@@ -13,7 +13,7 @@ use super::{
     window::Map,
 };
 use foldhash::fast::FixedState;
-use std::hash::BuildHasher;
+use std::{collections::HashSet, hash::BuildHasher};
 
 /// Items up to which a list is hashed whole when many of them change at once. In a
 /// longer one each such change is a program of its own.
@@ -23,9 +23,16 @@ const WHOLE: u64 = 1 << 24;
 const LOOKED: u64 = 1 << 25;
 /// Items that one instruction may write. More of them are another list.
 const FEW: u64 = 3;
+/// Or they are the instruction that runs next, decrypted where it stands. With the one
+/// before it, which can be put back, that is the most that changes at once.
+const NEAR: usize = 24;
+/// How far those items stand from the position.
+pub const REACH: i64 = 12;
+/// Different places at which that is seen before it is believed.
+pub const PLACES: usize = 3;
 
 /// What one step did to a list that can be a program.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Change {
     /// The step that shows it.
     pub step: u32,
@@ -34,6 +41,23 @@ pub struct Change {
     pub length: u64,
     /// Another list was put there.
     pub whole: bool,
+    /// The items that changed, when they can be one or two instructions of the same one.
+    items: Box<[u64]>,
+}
+
+impl Change {
+    /// Whether all that changed stands where the position is at this step, or where it
+    /// was at the one before.
+    fn is_near(&self, at: impl Fn(u32) -> Option<i64>) -> bool {
+        let ways = [at(self.step), at(self.step - 1)];
+        !self.items.is_empty() && self.items.iter().all(|item| is_near(*item, ways))
+    }
+}
+
+/// Whether an item of a program stands where the position is, or where it was.
+pub fn is_near(item: u64, ways: [Option<i64>; 2]) -> bool {
+    let mut ways = ways.iter().flatten();
+    ways.any(|at| (item as i64).abs_diff(*at) <= REACH as u64)
 }
 
 /// What a list did between two steps.
@@ -58,6 +82,37 @@ pub struct Codes {
     /// The first step of each stretch, and the number of its program.
     starts: Vec<(u32, u32)>,
     pub all: Vec<One>,
+    /// Steps on which the next instruction was put into its place just before it ran.
+    pub opened: usize,
+    /// Steps on which something else in a program was written, without those that put
+    /// another one there.
+    pub writes: usize,
+}
+
+/// Whether instructions are decrypted where they stand, just before they run: again and
+/// again the item so far from the position is a new one, at one place after the other. A
+/// short program that is put there is new only where it starts, and data that stands in a
+/// program does not go along with the position.
+fn is_opened(changes: &[Change], at: &impl Fn(u32) -> Option<i64>) -> bool {
+    let mut known: HashSet<u64, FixedState> = HashSet::default();
+    let new = changes.iter().filter(|one| known.insert(one.content));
+    let (mut all, mut places) = (0, HashSet::<i64, FixedState>::default());
+    let mut there = [0; 2 * REACH as usize + 1];
+    for one in new {
+        all += 1;
+        let Some(position) = at(one.step).filter(|_| one.is_near(at)) else {
+            continue;
+        };
+        places.insert(position);
+        for item in &one.items {
+            let nth = usize::try_from(*item as i64 - position + REACH);
+            if let Some(count) = nth.ok().and_then(|nth| there.get_mut(nth)) {
+                *count += 1;
+            }
+        }
+    }
+    let most = there.into_iter().max().unwrap_or(0);
+    places.len() >= PLACES && most * 10 >= all * 9
 }
 
 impl Codes {
@@ -72,7 +127,14 @@ impl Codes {
         let mut out = Self::default();
         let mut known: Map<u64, u32> = Map::default();
         let mut open = (from, 0, 0, length);
+        let is_opened = is_opened(changes, &at);
+        let mut writes = Vec::new();
         for one in changes {
+            if is_opened && one.is_near(&at) {
+                out.opened += 1;
+                open.2 = one.content;
+                continue;
+            }
             let start = || at(open.0).is_some_and(|start| at(one.step) == Some(start));
             let back = || at(one.step - 1) != at(one.step);
             // A program that is much like the last, and that takes turns with it.
@@ -84,11 +146,14 @@ impl Codes {
                 out.close(&mut known, open, one.step);
                 open = (one.step, one.content, one.content, one.length);
             } else {
+                writes.push(one.step);
                 open.2 = one.content;
                 open.3 = one.length;
             }
         }
         out.close(&mut known, open, to);
+        let stays = |step: &&u32| out.at(**step) == out.at(**step - 1);
+        out.writes = writes.iter().filter(stays).count();
         out
     }
 
@@ -167,6 +232,8 @@ struct Now {
     step: u32,
     count: u64,
     last: u64,
+    /// The first of them.
+    near: Vec<u64>,
     changes: Changes,
 }
 
@@ -204,6 +271,7 @@ pub fn changes(machine: &Machine, lists: &[u32], (from, to): (u32, u32)) -> Vec<
         step: from,
         count: 0,
         last: u64::MAX,
+        near: Vec::new(),
         changes: Changes::default(),
     };
     let mut all: Vec<Now> = lists.iter().map(new).collect();
@@ -224,6 +292,7 @@ pub fn changes(machine: &Machine, lists: &[u32], (from, to): (u32, u32)) -> Vec<
                     let one = &mut all[nth as usize];
                     if one.step != step {
                         (one.step, one.count, one.last) = (step, 0, u64::MAX);
+                        one.near.clear();
                         touched.push(nth);
                     }
                     let item = item.map(|item| (item, way));
@@ -286,6 +355,7 @@ impl Now {
                 *looked = looked.saturating_add(bulk.count);
                 if bulk.from + bulk.count > WHOLE || *looked > LOOKED {
                     self.content = hash.hash_one((self.content, event));
+                    self.near.resize(NEAR + 1, u64::MAX);
                     return;
                 }
                 if self.items.is_none() {
@@ -308,6 +378,9 @@ impl Now {
                     let new = mark(hash, (at, 0), value);
                     let old = items.put(at, new);
                     self.content = self.content.wrapping_add(new).wrapping_sub(old);
+                    if old != new && self.near.len() <= NEAR {
+                        self.near.push(at);
+                    }
                 }
             }
         }
@@ -326,6 +399,9 @@ impl Now {
         if self.last != item {
             self.last = item;
             self.count += 1;
+            if self.near.len() <= NEAR {
+                self.near.push(item);
+            }
         }
     }
 
@@ -336,15 +412,17 @@ impl Now {
         if self.count == 0 && before == after {
             return;
         }
-        let called = || machine.depth(step) != machine.depth(step - 1);
+        let called = machine.depth(step) != machine.depth(step - 1);
         let whole = self.count > FEW
             || before.abs_diff(after) > FEW
-            || self.count > 0 && (before != after || called());
+            || self.count > 0 && (before != after || called);
+        let can_be_near = before == after && !called && self.near.len() <= NEAR;
         self.changes.all.push(Change {
             step,
             content: self.content,
             length: after,
             whole,
+            items: self.near.iter().copied().filter(|_| can_be_near).collect(),
         });
     }
 }
@@ -359,6 +437,7 @@ pub fn turned(turns: &[(u32, u64, u64)], (from, to): (u32, u32)) -> Vec<Change> 
         content: hash.hash_one(number),
         length: *length,
         whole: true,
+        items: Box::default(),
     };
     inside.map(one).collect()
 }

@@ -4,13 +4,15 @@
 use super::{
     Chosen, Finder,
     code::{self, Candidate, Cut},
+    codes::{PLACES as PLACES_OF_ONE, REACH},
     grouped,
     pieces::FAR,
     slots::link,
     tally::told_elsewhere,
-    window::{Slot, depth},
+    window::{List, Move, Slot, depth},
 };
 use crate::vm_state::{spread::some_of, value::Value};
+use std::collections::BTreeSet;
 
 /// Pairs that are weighed on every step.
 const WEIGHED: usize = 16;
@@ -28,6 +30,8 @@ const PLACES: usize = 384;
 /// many writes of each.
 const LISTS: usize = 6;
 const SLOTS: usize = 96;
+/// Changes of a list that are held against a number to see whether they go along.
+const GLANCES: usize = 32;
 
 /// A list of the window and a number that can walk through it.
 pub(super) struct Pair {
@@ -133,8 +137,13 @@ impl Finder<'_> {
         let reach = |one: &usize| Reach::new(&self.movers[*one].at[..self.moves()]);
         let reaches: Vec<Reach> = movers.iter().map(reach).collect();
         let shortest = reaches.iter().map(|one| one.needs).min();
-        let (lists, more) =
-            code::programs(self.window, shortest.unwrap_or(u64::MAX), chosen.program);
+        let is_opened = |list: &List| movers.iter().any(|one| self.is_opened(list, *one));
+        let (lists, more) = code::programs(
+            self.window,
+            shortest.unwrap_or(u64::MAX),
+            chosen.program,
+            is_opened,
+        );
         left_out.lists = more;
         let longest = |one: &Candidate| {
             let changed = one.changes.iter().map(|change| change.length);
@@ -208,6 +217,26 @@ impl Finder<'_> {
             pair.mover = movers[pair.mover];
         }
         (lists, pairs, left_out)
+    }
+
+    /// Whether what changes in a list goes along with a number, at some of its steps. That
+    /// is so where each instruction is decrypted in its place before it runs, and put
+    /// back behind that. `Codes` looks at all of them.
+    fn is_opened(&self, list: &List, mover: usize) -> bool {
+        let mover = &self.movers[mover];
+        if mover.points || list.up + list.down + list.swaps > 0 || list.text || list.turns {
+            return false;
+        }
+        let moves: Vec<(usize, &Move)> = list.moves.iter().map(|one| (*one.0, one.1)).collect();
+        let near = |(t, one): &(usize, &Move)| {
+            let near = |at: i64, item: &u64| (*item as i64 - at).abs() <= REACH;
+            let (before, after) = (mover.at[*t], mover.at[*t + 1]);
+            let mut cells = one.cells.iter();
+            cells.all(|item| near(before, item) || near(after, item))
+        };
+        let some = some_of(&moves, GLANCES);
+        let places: BTreeSet<i64> = some.iter().map(|one| mover.at[one.0 + 1]).collect();
+        places.len() >= PLACES_OF_ONE && some.iter().all(near)
     }
 
     /// Some writes of the lists that are written to most.

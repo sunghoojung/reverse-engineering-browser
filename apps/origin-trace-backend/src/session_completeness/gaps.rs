@@ -44,6 +44,14 @@ pub(super) fn cause(gap: &NamedGap, refused: &[RefusedExecutions; 2]) -> Cause {
                 )
             ),
         )
+    } else if let Some(held) = lost_last_counts(reason) {
+        (
+            "renderer_processes",
+            format!(
+                "{} ended with {held} ({reason}). The count is the processes, not what they held.",
+                plural(count, "renderer process", "renderer processes")
+            ),
+        )
     } else if reason == "service_worker_page_decision_unshared" {
         (
             "evicted_answers",
@@ -69,6 +77,21 @@ pub(super) fn cause(gap: &NamedGap, refused: &[RefusedExecutions; 2]) -> Cause {
         of(gap, "named_gap", Certainty::Loss, message, unit),
         executions,
     )
+}
+
+/// What a renderer process kept for a later record of its own and took with it
+/// (protocol/native-stream-end-v1.md, The last counts).
+fn lost_last_counts(reason: &str) -> Option<&'static str> {
+    match reason {
+        "native_script_cookie_reads_unwritten" => Some("cookie reads that no record counts"),
+        "native_vm_step_counts_unwritten" => {
+            Some("VM steps it had left out and that no record counts")
+        }
+        "native_gap_reasons_unwritten" => {
+            Some("reasons for gaps that a full queue had refused and no record names")
+        }
+        _ => None,
+    }
 }
 
 fn with_executions(cause: Cause, executions: Option<u64>) -> Cause {

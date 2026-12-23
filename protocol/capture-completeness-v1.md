@@ -55,8 +55,9 @@ counts, identifiers and reasons only.
 A `count` is what the message says it is. Where that is not lost records the
 cause has a `unit`: a `named_gap` or `sample_policy_excluded` counts `records`,
 `sampling_windows` (the renderer names a Wasm sampling reason once per window,
-however many executions the window left out), `guest_adapter_configurations` or
-`evicted_answers`. For windows of `br_table` or `call_indirect` the cause also
+however many executions the window left out), `guest_adapter_configurations`,
+`evicted_answers` or `renderer_processes` (one that ended with
+[counts it still held](native-stream-end-v1.md#the-last-counts)). For windows of `br_table` or `call_indirect` the cause also
 has `stream_executions_left_out`: how many executions all windows of that stream
 refused, from its [overflow records](native-wasm-dispatch-v1.md#overflow-identities).
 Those name neither a reason nor, past a window's first 32, a site, so the number

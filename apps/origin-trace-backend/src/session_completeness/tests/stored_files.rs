@@ -484,6 +484,19 @@ fn a_named_gap_says_what_its_count_counts() {
         told("native_guest_module_backlog", 2).0,
         "guest_adapter_configurations"
     );
+    for (reason, held) in [
+        ("native_script_cookie_reads_unwritten", "with cookie reads"),
+        ("native_vm_step_counts_unwritten", "with VM steps"),
+        ("native_gap_reasons_unwritten", "with reasons for gaps"),
+    ] {
+        let (unit, message) = told(reason, 2);
+        assert_eq!(unit, "renderer_processes");
+        assert!(
+            message.starts_with(&format!("2 renderer processes ended {held}")),
+            "{message}"
+        );
+        assert!(!message.contains("not kept"), "{message}");
+    }
 }
 
 #[test]

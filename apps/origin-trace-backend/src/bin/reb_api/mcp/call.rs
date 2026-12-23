@@ -8,7 +8,8 @@ use super::content::{
 use super::listing::binary_response;
 use super::paging::{MAX_PAGE_ROUNDS, Pages, narrowing};
 use super::results::{
-    image_policy, inline, project_completed, project_document, project_image, tool_message,
+    image_policy, inline, project_completed, project_document, project_image, project_part,
+    tool_message,
 };
 use super::schema::{PART, defaults, input_schema, reads_parts, schema_violation};
 use super::summary::{CutCall, compact_len, read_part};
@@ -264,7 +265,7 @@ pub(super) async fn call_tool(
     }
     if let Some(part) = part {
         return match read_part(&document, limit, &part) {
-            Ok(part) => inline(part, limit),
+            Ok(part) => project_part(part, &document, limit),
             Err(error) => tool_message(error, true),
         };
     }

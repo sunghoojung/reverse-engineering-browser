@@ -150,9 +150,14 @@ pub(super) fn inline(value: Value, limit: usize) -> Value {
 pub(super) fn project_document(document: Value, limit: usize, call: &CutCall<'_>) -> Value {
     let sentence = document["incomplete"].as_str().map(str::to_owned);
     let mut result = whole_or_cut(document, limit, call);
-    if let Some(sentence) = sentence {
-        add_incomplete(&mut result, &sentence);
-    }
+    add_incomplete(&mut result, sentence.as_deref());
+    result
+}
+
+/// One part of a document, which is as incomplete as the document it is of.
+pub(super) fn project_part(part: Value, document: &Value, limit: usize) -> Value {
+    let mut result = inline(part, limit);
+    add_incomplete(&mut result, document["incomplete"].as_str());
     result
 }
 
@@ -177,8 +182,8 @@ fn whole_or_cut(mut document: Value, limit: usize, call: &CutCall<'_>) -> Value 
 /// An answer the backend marks `incomplete`, such as a request index that was
 /// behind its store, says so again as its own text block after the document,
 /// where it is not one key among the rows.
-fn add_incomplete(result: &mut Value, sentence: &str) {
-    if let Some(content) = result["content"].as_array_mut() {
+fn add_incomplete(result: &mut Value, sentence: Option<&str>) {
+    if let (Some(sentence), Some(content)) = (sentence, result["content"].as_array_mut()) {
         content.push(json!({"type": "text", "text": format!("Incomplete answer. {sentence}")}));
     }
 }

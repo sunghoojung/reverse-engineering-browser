@@ -1970,20 +1970,10 @@
           }
         ],
         "x-reb-mcp-page": {
-          "parameters": [
-            "limit"
-          ],
-          "next": [
-            {
-              "cursor": {
-                "offset": "/page/next_offset"
-              }
-            }
-          ]
+          "parameters": ["limit"],
+          "next": [{"cursor": {"offset": "/page/next_offset"}}]
         },
-        "x-reb-mcp-defaults": {
-          "limit": 200
-        },
+        "x-reb-mcp-defaults": {"limit": 200},
         "x-reb-execution": {
           "kind": "operation",
           "effects": [],
@@ -2245,23 +2235,11 @@
           }
         ],
         "x-reb-mcp-page": {
-          "parameters": [
-            "limit"
-          ],
-          "pin": {
-            "generation": "generation"
-          },
-          "next": [
-            {
-              "cursor": {
-                "cursor": "/next_cursor"
-              }
-            }
-          ]
+          "parameters": ["limit"],
+          "pin": {"generation": "generation"},
+          "next": [{"cursor": {"cursor": "/next_cursor"}}]
         },
-        "x-reb-mcp-defaults": {
-          "limit": 1000
-        },
+        "x-reb-mcp-defaults": {"limit": 1000},
         "x-reb-execution": {
           "kind": "operation",
           "effects": [],
@@ -2448,19 +2426,9 @@
           }
         ],
         "x-reb-mcp-page": {
-          "parameters": [
-            "limit"
-          ],
-          "pin": {
-            "generation": "generation"
-          },
-          "next": [
-            {
-              "cursor": {
-                "cursor": "/next_cursor"
-              }
-            }
-          ]
+          "parameters": ["limit"],
+          "pin": {"generation": "generation"},
+          "next": [{"cursor": {"cursor": "/next_cursor"}}]
         },
         "x-reb-execution": {
           "kind": "operation",
@@ -2924,35 +2892,11 @@
           }
         ],
         "x-reb-mcp-page": {
-          "parameters": [
-            "limit"
-          ],
+          "parameters": ["limit"],
           "next": [
-            {
-              "when": {
-                "/query/direction": "forward"
-              },
-              "more": [
-                "/query/limited",
-                "/query/budget_exhausted"
-              ],
-              "cursor": {
-                "after": "/query/next_after"
-              }
-            },
-            {
-              "when": {
-                "/query/direction": "backward"
-              },
-              "cursor": {
-                "before": "/query/next_before"
-              }
-            },
-            {
-              "cursor": {
-                "before": "/event_window/next_before"
-              }
-            }
+            {"when": {"/query/direction": "forward"}, "more": ["/query/limited", "/query/budget_exhausted"], "cursor": {"after": "/query/next_after"}},
+            {"when": {"/query/direction": "backward"}, "cursor": {"before": "/query/next_before"}},
+            {"cursor": {"before": "/event_window/next_before"}}
           ]
         },
         "x-reb-execution": {
@@ -3319,22 +3263,10 @@
           }
         },
         "x-reb-mcp-page": {
-          "parameters": [
-            "limit"
-          ],
-          "pin": {
-            "through": "through"
-          },
-          "drop": [
-            "wait_ms"
-          ],
-          "next": [
-            {
-              "cursor": {
-                "offset": "/next_offset"
-              }
-            }
-          ]
+          "parameters": ["limit"],
+          "pin": {"through": "through"},
+          "drop": ["wait_ms"],
+          "next": [{"cursor": {"offset": "/next_offset"}}]
         },
         "x-reb-execution": {
           "kind": "operation",
@@ -3948,16 +3880,8 @@
           }
         },
         "x-reb-mcp-page": {
-          "parameters": [
-            "limit"
-          ],
-          "next": [
-            {
-              "cursor": {
-                "cursor": "/next_cursor"
-              }
-            }
-          ]
+          "parameters": ["limit"],
+          "next": [{"cursor": {"cursor": "/next_cursor"}}]
         },
         "x-reb-execution": {
           "kind": "operation",
@@ -4157,31 +4081,10 @@
           }
         },
         "x-reb-mcp-page": {
-          "parameters": [
-            "limit"
-          ],
+          "parameters": ["limit"],
           "next": [
-            {
-              "given": {
-                "before_step": true
-              },
-              "cursor": {
-                "before_step": "/previous/step",
-                "before_skip": "/previous/skip"
-              }
-            },
-            {
-              "given": {
-                "before_step": false
-              },
-              "cursor": {
-                "from_step": "/next/step",
-                "skip": "/next/skip"
-              },
-              "set": {
-                "from_word": null
-              }
-            }
+            {"given": {"before_step": true}, "cursor": {"before_step": "/previous/step", "before_skip": "/previous/skip"}},
+            {"given": {"before_step": false}, "cursor": {"from_step": "/next/step", "skip": "/next/skip"}, "set": {"from_word": null}}
           ]
         },
         "x-reb-execution": {
@@ -4372,16 +4275,8 @@
           }
         },
         "x-reb-mcp-page": {
-          "parameters": [
-            "limit"
-          ],
-          "next": [
-            {
-              "cursor": {
-                "after_step": "/site/next_after_step"
-              }
-            }
-          ]
+          "parameters": ["limit"],
+          "next": [{"cursor": {"after_step": "/site/next_after_step"}}]
         },
         "x-reb-execution": {
           "kind": "operation",
@@ -4641,19 +4536,8 @@
         },
         "x-reb-wait-parameter": "wait_ms",
         "x-reb-mcp-page": {
-          "parameters": [
-            "limit"
-          ],
-          "next": [
-            {
-              "cursor": {
-                "cursor": "/sequence/next_cursor"
-              },
-              "set": {
-                "after_step": null
-              }
-            }
-          ]
+          "parameters": ["limit"],
+          "next": [{"cursor": {"cursor": "/sequence/next_cursor"}, "set": {"after_step": null}}]
         }
       }
     },
@@ -4800,13 +4684,7 @@
         },
         "x-reb-mcp-page": {
           "parameters": [],
-          "next": [
-            {
-              "cursor": {
-                "cursor": "/next_cursor"
-              }
-            }
-          ]
+          "next": [{"cursor": {"cursor": "/next_cursor"}}]
         },
         "x-reb-execution": {
           "kind": "operation",
@@ -5286,23 +5164,11 @@
           }
         },
         "x-reb-mcp-page": {
-          "parameters": [
-            "limit"
-          ],
-          "next": [
-            {
-              "cursor": {
-                "offset": "/log/_reb/page/next_offset"
-              }
-            }
-          ],
-          "pin": {
-            "through": "/log/_reb/index/through"
-          }
+          "parameters": ["limit"],
+          "next": [{"cursor": {"offset": "/log/_reb/page/next_offset"}}],
+          "pin": {"through": "/log/_reb/index/through"}
         },
-        "x-reb-mcp-defaults": {
-          "limit": 50
-        },
+        "x-reb-mcp-defaults": {"limit": 50},
         "x-reb-execution": {
           "kind": "operation",
           "effects": [
@@ -5553,23 +5419,8 @@
           }
         },
         "x-reb-mcp-page": {
-          "parameters": [
-            "limit"
-          ],
-          "next": [
-            {
-              "when": {
-                "/query/direction": "forward"
-              },
-              "more": [
-                "/query/limited",
-                "/query/budget_exhausted"
-              ],
-              "cursor": {
-                "after": "/query/next_after"
-              }
-            }
-          ]
+          "parameters": ["limit"],
+          "next": [{"when": {"/query/direction": "forward"}, "more": ["/query/limited", "/query/budget_exhausted"], "cursor": {"after": "/query/next_after"}}]
         },
         "x-reb-execution": {
           "kind": "operation",
@@ -5792,30 +5643,10 @@
           }
         ],
         "x-reb-mcp-page": {
-          "parameters": [
-            "limit"
-          ],
+          "parameters": ["limit"],
           "next": [
-            {
-              "when": {
-                "/query/direction": "forward"
-              },
-              "more": [
-                "/query/limited",
-                "/query/budget_exhausted"
-              ],
-              "cursor": {
-                "after": "/query/next_after"
-              }
-            },
-            {
-              "when": {
-                "/query/direction": "backward"
-              },
-              "cursor": {
-                "before": "/query/next_before"
-              }
-            }
+            {"when": {"/query/direction": "forward"}, "more": ["/query/limited", "/query/budget_exhausted"], "cursor": {"after": "/query/next_after"}},
+            {"when": {"/query/direction": "backward"}, "cursor": {"before": "/query/next_before"}}
           ]
         },
         "x-reb-execution": {
@@ -6040,21 +5871,10 @@
           }
         ],
         "x-reb-mcp-page": {
-          "parameters": [
-            "limit"
-          ],
-          "next": [
-            {
-              "cursor": {
-                "offset": "/page/next_offset"
-              }
-            }
-          ]
+          "parameters": ["limit"],
+          "next": [{"cursor": {"offset": "/page/next_offset"}}]
         },
-        "x-reb-mcp-defaults": {
-          "limit": 100,
-          "wait_ms": 10000
-        },
+        "x-reb-mcp-defaults": {"limit": 100, "wait_ms": 10000},
         "x-reb-wait-parameter": "wait_ms",
         "x-reb-execution": {
           "kind": "operation",
@@ -6216,9 +6036,7 @@
           }
         ],
         "x-reb-wait-parameter": "wait_ms",
-        "x-reb-mcp-defaults": {
-          "wait_ms": 10000
-        },
+        "x-reb-mcp-defaults": {"wait_ms": 10000},
         "x-reb-execution": {
           "kind": "operation",
           "effects": [
@@ -6487,16 +6305,8 @@
         },
         "x-source": "apps/origin-trace-backend/src/app.rs",
         "x-reb-mcp-page": {
-          "parameters": [
-            "limit"
-          ],
-          "next": [
-            {
-              "cursor": {
-                "offset": "/next_offset"
-              }
-            }
-          ]
+          "parameters": ["limit"],
+          "next": [{"cursor": {"offset": "/next_offset"}}]
         },
         "x-reb-execution": {
           "kind": "operation",
@@ -6665,20 +6475,10 @@
         },
         "x-source": "apps/origin-trace-backend/src/app.rs",
         "x-reb-mcp-page": {
-          "parameters": [
-            "length"
-          ],
-          "next": [
-            {
-              "cursor": {
-                "offset": "/next_offset"
-              }
-            }
-          ]
+          "parameters": ["length"],
+          "next": [{"cursor": {"offset": "/next_offset"}}]
         },
-        "x-reb-mcp-defaults": {
-          "length": 65536
-        },
+        "x-reb-mcp-defaults": {"length": 65536},
         "x-reb-execution": {
           "kind": "operation",
           "effects": [],
@@ -7598,16 +7398,8 @@
           }
         },
         "x-reb-mcp-page": {
-          "parameters": [
-            "limit"
-          ],
-          "next": [
-            {
-              "cursor": {
-                "after": "/next_after"
-              }
-            }
-          ]
+          "parameters": ["limit"],
+          "next": [{"cursor": {"after": "/next_after"}}]
         },
         "x-source": "apps/origin-trace-backend/src/wasm_annotations/listing.rs",
         "x-reb-execution-schema": {
@@ -7933,20 +7725,10 @@
           }
         },
         "x-reb-mcp-page": {
-          "parameters": [
-            "limit"
-          ],
-          "next": [
-            {
-              "cursor": {
-                "offset": "/page/next_offset"
-              }
-            }
-          ]
+          "parameters": ["limit"],
+          "next": [{"cursor": {"offset": "/page/next_offset"}}]
         },
-        "x-reb-mcp-defaults": {
-          "limit": 2000
-        },
+        "x-reb-mcp-defaults": {"limit": 2000},
         "x-reb-execution": {
           "kind": "operation",
           "effects": [
@@ -8114,20 +7896,10 @@
           }
         },
         "x-reb-mcp-page": {
-          "parameters": [
-            "limit"
-          ],
-          "next": [
-            {
-              "cursor": {
-                "offset": "/page/next_offset"
-              }
-            }
-          ]
+          "parameters": ["limit"],
+          "next": [{"cursor": {"offset": "/page/next_offset"}}]
         },
-        "x-reb-mcp-defaults": {
-          "limit": 1000
-        },
+        "x-reb-mcp-defaults": {"limit": 1000},
         "x-reb-execution": {
           "kind": "operation",
           "effects": [
@@ -8495,33 +8267,10 @@
           }
         },
         "x-reb-mcp-page": {
-          "parameters": [
-            "node_limit",
-            "source_limit",
-            "sink_limit",
-            "join_limit"
-          ],
+          "parameters": ["node_limit", "source_limit", "sink_limit", "join_limit"],
           "next": [
-            {
-              "cursor": {
-                "join_offset": "/joins/*/next_incoming_offset"
-              }
-            },
-            {
-              "cursor": {
-                "node_offset": "/next_node_offset",
-                "source_offset": "/sources/next_offset",
-                "sink_offset": "/sinks/next_offset"
-              },
-              "end": {
-                "node_offset": "/node_count",
-                "source_offset": "/sources/filtered_count",
-                "sink_offset": "/sinks/filtered_count"
-              },
-              "set": {
-                "join_offset": 0
-              }
-            }
+            {"cursor": {"join_offset": "/joins/*/next_incoming_offset"}},
+            {"cursor": {"node_offset": "/next_node_offset", "source_offset": "/sources/next_offset", "sink_offset": "/sinks/next_offset"}, "end": {"node_offset": "/node_count", "source_offset": "/sources/filtered_count", "sink_offset": "/sinks/filtered_count"}, "set": {"join_offset": 0}}
           ]
         },
         "x-reb-execution": {
@@ -8697,16 +8446,8 @@
           }
         },
         "x-reb-mcp-page": {
-          "parameters": [
-            "limit"
-          ],
-          "next": [
-            {
-              "cursor": {
-                "offset": "/next_offset"
-              }
-            }
-          ]
+          "parameters": ["limit"],
+          "next": [{"cursor": {"offset": "/next_offset"}}]
         },
         "x-reb-execution": {
           "kind": "operation",
@@ -8892,16 +8633,8 @@
           }
         },
         "x-reb-mcp-page": {
-          "parameters": [
-            "row_limit"
-          ],
-          "next": [
-            {
-              "cursor": {
-                "row_offset": "/row_window/next_offset"
-              }
-            }
-          ]
+          "parameters": ["row_limit"],
+          "next": [{"cursor": {"row_offset": "/row_window/next_offset"}}]
         },
         "x-reb-execution": {
           "kind": "operation",
@@ -9021,16 +8754,8 @@
           }
         },
         "x-reb-mcp-page": {
-          "parameters": [
-            "limit"
-          ],
-          "next": [
-            {
-              "cursor": {
-                "offset": "/next_offset"
-              }
-            }
-          ]
+          "parameters": ["limit"],
+          "next": [{"cursor": {"offset": "/next_offset"}}]
         },
         "x-source": "apps/origin-trace-backend/src/wasm_run.rs",
         "x-reb-execution-schema": {
@@ -9312,16 +9037,8 @@
           }
         },
         "x-reb-mcp-page": {
-          "parameters": [
-            "length"
-          ],
-          "next": [
-            {
-              "cursor": {
-                "start": "/next_start"
-              }
-            }
-          ]
+          "parameters": ["length"],
+          "next": [{"cursor": {"start": "/next_start"}}]
         },
         "x-source": "apps/origin-trace-backend/src/wasm_run.rs",
         "x-reb-execution-schema": {
@@ -9465,16 +9182,8 @@
           }
         },
         "x-reb-mcp-page": {
-          "parameters": [
-            "row_limit"
-          ],
-          "next": [
-            {
-              "cursor": {
-                "row_offset": "/functions/suggestion_window/next_offset"
-              }
-            }
-          ]
+          "parameters": ["row_limit"],
+          "next": [{"cursor": {"row_offset": "/functions/suggestion_window/next_offset"}}]
         },
         "x-reb-execution": {
           "kind": "operation",
@@ -9668,23 +9377,10 @@
           }
         },
         "x-reb-mcp-page": {
-          "parameters": [
-            "line_limit"
-          ],
-          "pin": {
-            "function": "function_index",
-            "line_offset": "/window/line_offset"
-          },
-          "drop": [
-            "byte_offset"
-          ],
-          "next": [
-            {
-              "cursor": {
-                "line_offset": "/window/next_line_offset"
-              }
-            }
-          ]
+          "parameters": ["line_limit"],
+          "pin": {"function": "function_index", "line_offset": "/window/line_offset"},
+          "drop": ["byte_offset"],
+          "next": [{"cursor": {"line_offset": "/window/next_line_offset"}}]
         },
         "x-reb-execution": {
           "kind": "operation",
@@ -9872,22 +9568,10 @@
           }
         },
         "x-reb-mcp-page": {
-          "parameters": [
-            "row_limit"
-          ],
-          "pin": {
-            "row_offset": "/row_window/offset"
-          },
-          "drop": [
-            "byte_offset"
-          ],
-          "next": [
-            {
-              "cursor": {
-                "row_offset": "/row_window/next_offset"
-              }
-            }
-          ]
+          "parameters": ["row_limit"],
+          "pin": {"row_offset": "/row_window/offset"},
+          "drop": ["byte_offset"],
+          "next": [{"cursor": {"row_offset": "/row_window/next_offset"}}]
         },
         "x-reb-execution": {
           "kind": "operation",
@@ -10066,16 +9750,8 @@
         },
         "x-source": "apps/origin-trace-backend/src/app.rs",
         "x-reb-mcp-page": {
-          "parameters": [
-            "match_limit"
-          ],
-          "next": [
-            {
-              "cursor": {
-                "match_offset": "/match_window/next_offset"
-              }
-            }
-          ]
+          "parameters": ["match_limit"],
+          "next": [{"cursor": {"match_offset": "/match_window/next_offset"}}]
         },
         "x-reb-execution": {
           "kind": "operation",
@@ -10489,16 +10165,8 @@
         },
         "x-source": "apps/origin-trace-backend/src/native_debugger.rs",
         "x-reb-mcp-page": {
-          "parameters": [
-            "limit"
-          ],
-          "next": [
-            {
-              "cursor": {
-                "before": "/observations_query/next_before"
-              }
-            }
-          ]
+          "parameters": ["limit"],
+          "next": [{"cursor": {"before": "/observations_query/next_before"}}]
         },
         "x-reb-execution": {
           "kind": "operation",
@@ -11313,19 +10981,9 @@
         },
         "x-source": "apps/origin-trace-backend/src/live_browser.rs",
         "x-reb-mcp-page": {
-          "parameters": [
-            "limit"
-          ],
-          "pin": {
-            "snapshot_id": "snapshot_id"
-          },
-          "next": [
-            {
-              "cursor": {
-                "offset": "/next_offset"
-              }
-            }
-          ]
+          "parameters": ["limit"],
+          "pin": {"snapshot_id": "snapshot_id"},
+          "next": [{"cursor": {"offset": "/next_offset"}}]
         },
         "x-reb-execution": {
           "kind": "operation",
@@ -12677,20 +12335,10 @@
           }
         ],
         "x-reb-mcp-page": {
-          "parameters": [
-            "limit"
-          ],
-          "next": [
-            {
-              "cursor": {
-                "offset": "/next_offset"
-              }
-            }
-          ]
+          "parameters": ["limit"],
+          "next": [{"cursor": {"offset": "/next_offset"}}]
         },
-        "x-reb-mcp-defaults": {
-          "limit": "100"
-        },
+        "x-reb-mcp-defaults": {"limit": "100"},
         "x-reb-execution": {
           "kind": "operation",
           "effects": [
@@ -12898,21 +12546,10 @@
           }
         },
         "x-reb-mcp-page": {
-          "parameters": [
-            "line_count"
-          ],
-          "next": [
-            {
-              "cursor": {
-                "start_line": "/window/next_start_line"
-              }
-            }
-          ]
+          "parameters": ["line_count"],
+          "next": [{"cursor": {"start_line": "/window/next_start_line"}}]
         },
-        "x-reb-mcp-defaults": {
-          "start_line": "1",
-          "line_count": "2000"
-        },
+        "x-reb-mcp-defaults": {"start_line": "1", "line_count": "2000"},
         "x-reb-execution": {
           "kind": "operation",
           "effects": [
@@ -14418,22 +14055,9 @@
         },
         "x-source": "apps/origin-trace-backend/src/app.rs",
         "x-reb-mcp-page": {
-          "parameters": [
-            "limit"
-          ],
-          "pin": {
-            "snapshot": "snapshot"
-          },
-          "next": [
-            {
-              "cursor": {
-                "offset": [
-                  "/pages/in/next_offset",
-                  "/pages/out/next_offset"
-                ]
-              }
-            }
-          ]
+          "parameters": ["limit"],
+          "pin": {"snapshot": "snapshot"},
+          "next": [{"cursor": {"offset": ["/pages/in/next_offset", "/pages/out/next_offset"]}}]
         },
         "x-reb-execution": {
           "kind": "operation",
@@ -14572,9 +14196,7 @@
           }
         ],
         "x-reb-wait-parameter": "wait_ms",
-        "x-reb-mcp-defaults": {
-          "wait_ms": 10000
-        },
+        "x-reb-mcp-defaults": {"wait_ms": 10000},
         "x-reb-execution": {
           "kind": "operation",
           "effects": [

@@ -7,7 +7,9 @@ use super::fields::Field;
 use super::guide::instructions;
 use super::listing::tools;
 use super::paging::{Pages, narrowing};
-use super::results::{image_policy, project_completed, project_document, project_image};
+use super::results::{
+    image_policy, project_completed, project_document, project_image, project_part,
+};
 use super::session::START_TOOL;
 use super::summary::{CutCall, compact_len, read_part};
 use super::transport::{Frame, decode_request, read_frame};

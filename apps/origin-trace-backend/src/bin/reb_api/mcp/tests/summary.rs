@@ -312,7 +312,7 @@ async fn a_running_answer_is_returned_without_a_page() {
 }
 
 #[test]
-fn an_incomplete_answer_says_so_in_its_own_block_inline_and_summarized() {
+fn an_incomplete_answer_says_so_in_its_own_block_whole_cut_and_in_parts() {
     let sentence = "Index behind the store: requests and counts miss records.";
     let rows: Vec<_> = (0..200)
         .map(|row| json!({"path": format!("/{row}")}))
@@ -336,6 +336,13 @@ fn an_incomplete_answer_says_so_in_its_own_block_inline_and_summarized() {
                 .contains(sentence)
         );
     }
+    let part = read_part(&document, 2048, "/requests@0").unwrap();
+    let part = project_part(part, &document, 2048);
+    assert_eq!(part["structuredContent"]["mcp_projection"], "part");
+    assert_eq!(
+        part["content"][1]["text"],
+        format!("Incomplete answer. {sentence}")
+    );
     let complete = cut(json!({"requests": []}), 2048);
     assert_eq!(complete["content"].as_array().unwrap().len(), 1);
 }

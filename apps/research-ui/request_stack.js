@@ -57,11 +57,12 @@ function requestStackFrameValid(bytes, at, isAsync) {
 }
 
 // What asked for a request that no script started: byte 96 of version 4.
-const REQUEST_STACK_STARTERS = Object.freeze(['not_known', 'parser', 'style', 'module_import']);
+const REQUEST_STACK_STARTERS = Object.freeze(['not_known', 'parser', 'style', 'module_import', 'script_not_held']);
 const REQUEST_STACK_STARTER_ROWS = Object.freeze({
   parser: ['Parser', 'The HTML or XML parser asked for this request while it read the document. No JavaScript was running.'],
   style: ['CSS', 'A style sheet or a style attribute asked for this request. No JavaScript was running.'],
   module_import: ['Module import', 'An import statement of a module script asked for this request. No JavaScript was running.'],
+  script_not_held: ['Script, stack gone', 'A script asked for this request earlier. When the request started, newer calls had taken the place of that script’s call stack.'],
   not_known: ['Not known', 'No JavaScript was running when this request started, and the browser could not tell what asked for it.']
 });
 const REQUEST_STACK_STARTER_UNRECORDED = 'No JavaScript was running when this request started. The browser that recorded this capture did not say what asked for it: the parser, a style sheet, or a script whose request started later.';
@@ -95,7 +96,7 @@ function decodeRequestStackRecord(event) {
   const [asyncFrames, segments] = [view.getUint16(20, true), view.getUint16(22, true)];
   const [wasm, scripts] = [view.getUint32(24, true), view.getUint32(28, true)];
   if (!state || (flags & ~(starters ? 0x3f : tasks ? 0x1f : 0x0f)) !== 0) return null;
-  const starter = starters && bytes[96] <= (state === 'no_script' ? 3 : 0) ? REQUEST_STACK_STARTERS[bytes[96]] : null;
+  const starter = starters && bytes[96] <= (state === 'no_script' ? 4 : 0) ? REQUEST_STACK_STARTERS[bytes[96]] : null;
   if (starters && !starter) return null;
   const askedEarlier = Boolean(flags & 32);
   const record = {state, thread, total, recorded, omitted, asyncFrames, segments, wasm, taskSegments, askedEarlier,
@@ -408,7 +409,7 @@ function createRequestStackPanel({open, refresh, load = null, openRequest = null
     }
     if (record.state === 'no_script') {
       const worker = record.thread && record.thread !== 'document';
-      const [label, text] = worker
+      const [label, text] = worker && record.starter !== 'script_not_held'
         ? ['Worker loader', `No JavaScript was running when ${REQUEST_STACK_THREAD_NAMES[record.thread]} started this request: its script or module loader, or a start the loader deferred.`]
         : record.starter ? REQUEST_STACK_STARTER_ROWS[record.starter] : [REQUEST_STACK_STARTER_ROWS.not_known[0], REQUEST_STACK_STARTER_UNRECORDED];
       nodes.push(row(label, 'request-stack-parser'), note(text));

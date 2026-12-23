@@ -791,11 +791,15 @@ void NativeRequestStackWalk::StartedWithNoScript() noexcept {
       FindSegment(state, g_current_segment, generation_);
   if (!asked || !IsValidNativeStackFrame(asked->innermost, false)) {
     payload.state = static_cast<std::uint8_t>(NativeRequestStackState::kNoScript);
-    const bool parsed = (g_current_segment & (kSyntheticSegment | kParserScheduled)) ==
-                        (kSyntheticSegment | kParserScheduled);
-    payload.reserved1[kNativeRequestStarterOffset] = static_cast<std::uint8_t>(
-        t_starter == NativeRequestStarter::kNotKnown && parsed ? NativeRequestStarter::kParser
-                                                               : t_starter);
+    NativeRequestStarter starter = t_starter;
+    if (g_current_segment != 0 && (g_current_segment & kSyntheticSegment) == 0) {
+      // Only script's stack gets a segment, and newer ones took this one's place.
+      starter = NativeRequestStarter::kScriptNotHeld;
+    } else if (starter == NativeRequestStarter::kNotKnown &&
+               (g_current_segment & kParserScheduled) != 0) {
+      starter = NativeRequestStarter::kParser;
+    }
+    payload.reserved1[kNativeRequestStarterOffset] = static_cast<std::uint8_t>(starter);
     Emit(payload);
     return;
   }

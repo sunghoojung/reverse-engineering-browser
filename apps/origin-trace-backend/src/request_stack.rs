@@ -281,7 +281,7 @@ pub struct Record {
     pub(crate) digest: [u8; 32],
     /// The walk's innermost frame, or the asking script's (`asked_earlier`).
     pub(crate) innermost: Frame,
-    /// Version 4, no_script: what asked, 1 to 3, or 0 for not known.
+    /// Version 4, no_script: what asked, 1 to 4, or 0 for not known.
     starter: u8,
 }
 

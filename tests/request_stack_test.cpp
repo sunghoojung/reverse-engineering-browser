@@ -296,7 +296,7 @@ void CheckStackRecords() {
   v3.state = static_cast<std::uint8_t>(reb::NativeRequestStackState::kNoScript);
 
   // Version 4 names what asked for a request that no script started.
-  for (const std::uint8_t starter : std::array<std::uint8_t, 4>{0, 1, 2, 3}) {
+  for (const std::uint8_t starter : std::array<std::uint8_t, 5>{0, 1, 2, 3, 4}) {
     auto v4 = v3;
     v4.protocol_version = reb::kNativeRequestStackStarterPayloadVersion;
     v4.reserved1[reb::kNativeRequestStarterOffset] = starter;
@@ -306,7 +306,7 @@ void CheckStackRecords() {
   v4.reserved1[reb::kNativeRequestStarterOffset] = 1;
   Check(!valid(v4), "version 3 cannot say what asked");
   v4.protocol_version = reb::kNativeRequestStackStarterPayloadVersion;
-  v4.reserved1[reb::kNativeRequestStarterOffset] = 4;
+  v4.reserved1[reb::kNativeRequestStarterOffset] = 5;
   Check(!valid(v4), "an unknown starter");
   v4.reserved1[reb::kNativeRequestStarterOffset] = 1;
   v4.reserved1[reb::kNativeRequestStarterOffset + 1] = 1;

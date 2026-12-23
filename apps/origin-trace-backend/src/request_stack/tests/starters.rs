@@ -34,7 +34,13 @@ fn no_blobs(_: &Value, _: usize) -> Result<Vec<u8>> {
 
 #[test]
 fn a_request_no_script_started_names_what_asked_for_it() {
-    let names = ["not_known", "parser", "style", "module_import"];
+    let names = [
+        "not_known",
+        "parser",
+        "style",
+        "module_import",
+        "script_not_held",
+    ];
     for (starter, name) in names.into_iter().enumerate() {
         let record = decode_record(&version_4(2, starter as u8)).expect("version 4 no_script");
         let doc = resolve(&stack_event("12"), &record, &HashMap::new(), &[], &no_blobs);
@@ -43,7 +49,7 @@ fn a_request_no_script_started_names_what_asked_for_it() {
             (&json!("no_script"), &json!(name), &json!(false))
         );
     }
-    assert!(decode_record(&version_4(2, 4)).is_none(), "no such starter");
+    assert!(decode_record(&version_4(2, 5)).is_none(), "no such starter");
     // Only a request that no script started has one, and only from version 4 on.
     assert!(decode_record(&version_4(3, 1)).is_none());
     let mut version_3 = version_4(2, 1);

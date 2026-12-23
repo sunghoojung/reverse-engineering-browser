@@ -218,7 +218,7 @@ pub(super) fn shields_outcome(
 /// blocked before the network" in protocol/native-network-v3.md). A reason
 /// this version does not know is `other`.
 pub(super) fn blocked_reason(kind: &str, version: u64, payload: &str) -> Option<&'static str> {
-    const REASONS: [&str; 9] = [
+    const REASONS: [&str; 12] = [
         "csp",
         "mixed_content",
         "same_origin_mode",
@@ -227,6 +227,9 @@ pub(super) fn blocked_reason(kind: &str, version: u64, payload: &str) -> Option<
         "integrity_policy",
         "subresource_filter",
         "inspector",
+        "url_credentials",
+        "svg_image",
+        "svg_use_data_url",
         "other",
     ];
     let reason = payload
@@ -238,7 +241,7 @@ pub(super) fn blocked_reason(kind: &str, version: u64, payload: &str) -> Option<
         .or(Some("other"))
 }
 /// `response_started` payload: `mime; protocol=alpn`, or `synthetic_shields; mime`.
-pub(super) fn response_metadata(payload: &str) -> (Option<String>, Option<String>) {
+pub(crate) fn response_metadata(payload: &str) -> (Option<String>, Option<String>) {
     let (text, synthetic) = match payload.strip_prefix("synthetic_shields; ") {
         Some(rest) => (rest, true),
         None => (payload, false),

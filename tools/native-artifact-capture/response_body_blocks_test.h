@@ -5,13 +5,21 @@
 #pragma once
 
 struct BlockedBody {
-  // What the completion says; Chromium reports no block for an error status.
-  bool reported = true;
+  // Whether ORB blocked it. It strips the head either way, and the analyzer
+  // reports only what withheld something from the page, by its own measure.
+  bool blocked = true;
   // The Content-Length of the server's own response, if it sent one.
   std::optional<std::string> announced = "44";
   // The raw response arrives after the loader's completion.
   bool late = false;
   int status = 200;
+  std::string method = "GET";
+
+  // OpaqueResponseBlockingAnalyzer::ShouldReportBlockedResponse at the pin: an
+  // empty answer is one with Content-Length 0 or status 204, and no other.
+  [[nodiscard]] bool Reported() const {
+    return blocked && announced != "0" && status != 204 && status >= 200 && status < 300;
+  }
 };
 
 void BlockedBodies() {
@@ -22,7 +30,8 @@ void BlockedBodies() {
   // blink::mojom::ResourceType::kXhr, which fetch has too.
   constexpr int kFetched = 13;
   std::uint64_t next = 8200;
-  const auto fetch = [&](const BlockedBody& spec, const std::size_t sent = 0) {
+  const auto fetch = [&](const BlockedBody& spec, const std::size_t sent = 0,
+                         const bool waits = true) {
     const std::uint64_t id = ++next;
     std::array<char, 24> header_id{};
     std::snprintf(header_id.data(), header_id.size(), "reb-%016llx",
@@ -38,6 +47,7 @@ void BlockedBodies() {
     };
     network::ResourceRequest request;
     request.resource_type = kFetched;
+    request.method = spec.method;
     request.url = GURL("https://other.fixture.test/blocked/" + std::to_string(id));
     network.RecordRequestStarted(id, 0, 0, 1, kFrame, 11, 12, request);
     raw(reb::NativeNetworkHeadersKind::kRawRequest);
@@ -58,7 +68,7 @@ void BlockedBodies() {
     }
     NativeArtifactBodyTee::End(pipe, reb::NativeArtifactBodyEnd::kSourceClosed);
     network::URLLoaderCompletionStatus status;
-    status.should_report_orb_blocking = spec.reported;
+    status.should_report_orb_blocking = spec.Reported();
     status.encoded_data_length = base::ByteSize(sent);
     network.RecordRequestCompleted(id, 0, 0, 1, kFrame, 11, 12, status);
     const auto bodies = [&] {
@@ -68,7 +78,7 @@ void BlockedBodies() {
                                    });
     };
     if (spec.late) {
-      Check(bodies() == 0, "The record waits for the size on the other pipe");
+      Check(bodies() == (waits ? 0 : 1), "The record waits only for a size that can matter");
       raw(reb::NativeNetworkHeadersKind::kRawResponse);
     }
     Check(bodies() == 1, "One body record for one response");
@@ -89,11 +99,20 @@ void BlockedBodies() {
         "A chunked answer announced no size");
   Check(is(fetch({.announced = "4x"}), State::kBlockedByOrb, 0),
         "A size that is no number is none");
-  Check(is(fetch({.reported = false, .status = 404}), State::kBlockedByOrb, 44),
+  Check(is(fetch({.status = 404}), State::kBlockedByOrb, 44),
         "Chromium does not report the block of an error answer; its stripped head tells it");
-  Check(is(fetch({.reported = false, .announced = "0", .status = 404}), State::kEmpty, 0),
+  Check(is(fetch({.announced = "0", .status = 404}), State::kEmpty, 0),
         "A server that sent no byte sent an empty body");
-  Check(is(fetch({.reported = false}, 12), State::kCaptured, 12),
+  // An answer that can have no body, whatever length it names.
+  for (const int status : {204, 205}) {
+    Check(is(fetch({.announced = std::nullopt, .status = status}), State::kEmpty, 0) &&
+              is(fetch({.announced = std::nullopt, .late = true, .status = status}, 0, false),
+                 State::kEmpty, 0),
+          "A status without a body has none to keep from the page");
+  }
+  Check(is(fetch({.method = "HEAD"}), State::kEmpty, 0),
+        "The length a HEAD answer names is that of no body it sent");
+  Check(is(fetch({.blocked = false}, 12), State::kCaptured, 12),
         "A server that sent a body and no header of its own is not blocked");
   // The raw response never comes: the wait of every body ends it.
   runner.tasks.clear();

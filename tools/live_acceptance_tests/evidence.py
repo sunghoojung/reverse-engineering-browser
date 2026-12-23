@@ -424,14 +424,19 @@ class Evidence(EvidenceCase):
             row = self.build.row(None, domain="localhost", path="localhost", **host_only)
             self.build.stack(row, [{"index": 0, "kind": "javascript", "eval": True,
                                     "resolution": {"status": "unresolved", "reason": "source_not_retained"}}])
+            self.get("/meta/asked", method="OPTIONS")
+            self.backend.summary = {"exclusions": [{"class": "cors_preflight", "unit": "requests", "count": "1"}]}
             metadata.verify(self.run_)
             self.assertEqual(self.statuses(), {"no header, cookie or body value recorded": "PASS",
-                                               "eval frame in a metadata session": "PASS"}, self.report.lines)
+                                               "eval frame in a metadata session": "PASS",
+                                               "a CORS preflight in a metadata session": "PASS"}, self.report.lines)
             self.report.lines.clear()
             (root / "artifacts").mkdir()
             (root / "artifacts" / "1.bin").write_bytes(b"x reb-secret-body-value x")
+            self.backend.summary = {}
             metadata.verify(self.run_)
             self.assertEqual(self.statuses()["no header, cookie or body value recorded"], "FAIL")
+            self.assertEqual(self.statuses()["a CORS preflight in a metadata session"], "FAIL")
 
     def test_no_stacks_session(self):
         for target in nostacks.TARGETS:

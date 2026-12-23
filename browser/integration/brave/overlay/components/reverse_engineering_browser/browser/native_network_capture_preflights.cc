@@ -46,13 +46,11 @@ constexpr std::size_t kUnclaimedBlocks = 64;
 // for: the two arrive on pipes that are not ordered with each other.
 constexpr std::int64_t kPreflightReportWaitNs = 2'000'000'000;
 
-// The rule of the network service's NeedsPreflight, whose own functions are not
-// open to the browser process.
-bool AsksForPreflight(const network::ResourceRequest& request) {
-  if (request.mode == network::mojom::RequestMode::kCorsWithForcedPreflight ||
-      !network::cors::IsCorsSafelistedMethod(request.method)) {
-    return true;
-  }
+// The rule of the network service's NeedsPreflight for a request's headers,
+// whose own functions are not open to the browser process. A redirect that
+// changes the method drops the body and the headers that describe it
+// (net::RedirectUtil::UpdateHttpRequest), so those are judged apart.
+bool HeadersAskForPreflight(const network::ResourceRequest& request, const bool with_body) {
   constexpr std::size_t kSafelistedValueBytes = 1024;
   std::size_t safelisted_bytes = 0;
   for (const auto& header : request.headers.GetHeaderVector()) {
@@ -60,6 +58,10 @@ bool AsksForPreflight(const network::ResourceRequest& request) {
       continue;
     }
     const std::string name = base::ToLowerASCII(header.key);
+    if (!with_body && (name == "content-type" || name == "content-encoding" ||
+                       name == "content-language" || name == "content-location")) {
+      continue;
+    }
     if (request.is_revalidating &&
         (name == "if-modified-since" || name == "if-none-match" || name == "cache-control")) {
       continue;
@@ -236,10 +238,45 @@ void NativeNetworkCaptureSink::ExpirePreflightsOf(const std::uint64_t asking_req
       base::Nanoseconds(kPreflightReportWaitNs));
 }
 
-void NativeNetworkCaptureSink::CountUnreportedPreflight(
+void NativeNetworkCaptureSink::StartUnreportedCors(
+    const std::uint64_t request_id,
     const network::ResourceRequest& request) noexcept {
-  if (network::cors::ShouldCheckCors(request.url, request.request_initiator, request.mode) &&
-      AsksForPreflight(request)) {
+  // A renderer writes both, and network::cors reads the origin unchecked.
+  if (!network::cors::IsCorsEnabledRequestMode(request.mode) || !request.request_initiator) {
+    return;
+  }
+  UnreportedCors cors{.initiator = *request.request_initiator, .method = request.method};
+  cors.asks = request.mode == network::mojom::RequestMode::kCorsWithForcedPreflight ||
+              HeadersAskForPreflight(request, false);
+  cors.body_asks = HeadersAskForPreflight(request, true);
+  if (!cors.asks && !cors.body_asks && network::cors::IsCorsSafelistedMethod(cors.method)) {
+    // No redirect adds a header or turns a method into an unsafe one.
+    return;
+  }
+  CountUnreportedPreflight(cors, request.url);
+  unreported_cors_.insert_or_assign(request_id, std::move(cors));
+}
+
+void NativeNetworkCaptureSink::RedirectUnreportedCors(
+    const std::uint64_t request_id,
+    const net::RedirectInfo& redirect_info) noexcept {
+  const auto found = unreported_cors_.find(request_id);
+  if (found == unreported_cors_.end()) {
+    return;
+  }
+  UnreportedCors& cors = found->second;
+  if (redirect_info.new_method != cors.method) {
+    cors.method = redirect_info.new_method;
+    cors.body_asks = false;
+  }
+  CountUnreportedPreflight(cors, redirect_info.new_url);
+}
+
+void NativeNetworkCaptureSink::CountUnreportedPreflight(UnreportedCors& cors, const GURL& url) {
+  cors.crossed = cors.crossed || network::cors::ShouldCheckCors(url, cors.initiator,
+                                                                network::mojom::RequestMode::kCors);
+  if (cors.crossed &&
+      (cors.asks || cors.body_asks || !network::cors::IsCorsSafelistedMethod(cors.method))) {
     NativeProbeSession::Get().NoteBrowserRequestExcluded(kNativeCorsPreflightExclusion);
   }
 }

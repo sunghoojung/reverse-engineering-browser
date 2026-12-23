@@ -127,6 +127,13 @@ class NativeArtifactCaptureSink final {
       const network::ResourceRequest& request,
       const network::mojom::URLResponseHead& response_head,
       mojo::ScopedDataPipeConsumerHandle body);
+  // UI sequence, as every call of a service worker's answer is. The end of the
+  // request it answered: its script or module is whole only if that is.
+  void EndWorkerAnswer(std::uint64_t request_id, std::int32_t error_code) noexcept;
+  // Names the script or module of an answer whose bytes the sink cannot get.
+  void RecordSourceNotKept(std::uint64_t request_id,
+                           std::uint64_t frame_id,
+                           const char* reason) noexcept;
 
   // Each renderer paces these records and its probe host bounds them, so the
   // sink keeps no count of its own: one shared count would let one renderer's
@@ -267,6 +274,11 @@ class NativeArtifactCaptureSink final {
     std::uint64_t request_id = 0;
     std::uint64_t frame_id = 0;
     NativeArtifactStream stream;
+    // What a service worker answered: its copy ends alike when the page has
+    // read it whole and when the page stopped reading, so it waits for the end
+    // of the request, which says which of the two it was.
+    bool awaits_end = false;
+    bool source_closed = false;
   };
 
   struct PendingContext final {

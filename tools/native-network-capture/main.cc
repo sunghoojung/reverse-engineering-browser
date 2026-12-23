@@ -452,6 +452,7 @@ int main() {
   LateHeaderBlocks();
   CookieLists();
   CorsPreflights();
+  UnreportedCorsPreflights();
   NavigationLinks();
   FactoryOwners();
   // No path of the network sink, the response body capture or the tab links

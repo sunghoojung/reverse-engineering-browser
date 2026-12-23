@@ -297,13 +297,18 @@ namespace net {
 class HttpResponseHeaders {
  public:
   HttpResponseHeaders() = default;
-  // net::HttpResponseHeaders::raw_headers(): each line ends in a zero byte. The
-  // sink reads the status and the codings of a service worker's answer from it.
-  explicit HttpResponseHeaders(std::string raw) : raw_(std::move(raw)) {
-    std::from_chars(raw_.data() + 9, raw_.data() + 12, code);
-    constexpr std::string_view kCoding = "Content-Encoding: ";
-    if (const auto at = raw_.find(kCoding); at != std::string::npos) {
-      content_encoding = raw_.substr(at + kCoding.size()).c_str();
+  // net::HttpResponseHeaders::raw_headers(): the status line, then a line for
+  // each header, each ending in a zero byte, and one more at the end.
+  explicit HttpResponseHeaders(const std::string& raw) {
+    std::from_chars(raw.data() + 9, raw.data() + 12, code);
+    for (std::size_t at = raw.find('\0') + 1; at < raw.size() && raw[at] != '\0';) {
+      const std::string line(raw.c_str() + at);
+      const std::size_t colon = line.find(": ");
+      lines.emplace_back(line.substr(0, colon), line.substr(colon + 2));
+      if (lines.back().first == "Content-Encoding") {
+        content_encoding = lines.back().second;
+      }
+      at += line.size() + 1;
     }
   }
   int code = 200;
@@ -322,9 +327,6 @@ class HttpResponseHeaders {
     ++*iterator;
     return true;
   }
-
- private:
-  std::string raw_;
 };
 struct RedirectInfo {
   std::string new_method = "GET";

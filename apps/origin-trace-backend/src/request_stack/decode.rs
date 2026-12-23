@@ -20,7 +20,7 @@ pub fn decode_record(payload: &[u8]) -> Option<Record> {
         _ => 0x3f,
     };
     let starter = payload[96];
-    if starter > if starters && payload[4] == 2 { 3 } else { 0 }
+    if starter > if starters && payload[4] == 2 { 4 } else { 0 }
         || payload[97..].iter().any(|b| *b != 0)
         || (!scoped && payload[80..96].iter().any(|b| *b != 0))
         || payload[5] & !known != 0

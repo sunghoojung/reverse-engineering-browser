@@ -53,7 +53,8 @@ class Withheld(EvidenceCase):
             row.update(transfer_size=None, resource_size=None)
             self.backend.answers[("/api/request-headers", row["root"]["request_id"])] = {"hops": [{
                 "response": [self.build.block("network", receipt.response_headers, receipt.status)]}]}
-        self.beacon("withheld:orb", [["opaque", 0]] * 3 + ["failed"])
+        self.build.row(f"{withheld.BODYLESS}?r=1", "HEAD", response_body={"case": "empty", "body_length": "0"})
+        self.beacon("withheld:orb", [["opaque", 0]] * 4 + ["failed"])
         return rows
 
     def test_blocked_bodies_pass_when_each_says_so(self):
@@ -65,9 +66,9 @@ class Withheld(EvidenceCase):
         rows = {}
         for path, (reason, error, initiator) in withheld.REFUSED.items():
             row = rows[path] = self.build.row(f"{path}?r=1", status="failed", blocked_reason=reason, error_code=error,
-                                              initiator=initiator, headers_lost=[])
+                                              initiator=initiator or "unknown", headers_lost=[])
             self.backend.answers[("/api/request-stack", row["root"]["request_id"])] = {"status": "recorded"}
-        self.beacon("withheld:refused", ["refused"] * 3)
+        self.beacon("withheld:refused", ["refused"] * withheld.REFUSALS)
         return rows
 
     def test_requests_never_sent_pass_with_a_row_and_a_reason(self):

@@ -52,7 +52,9 @@ void NativeNetworkCaptureSink::NoteBlockedBody(const std::uint64_t request_id,
     if (const auto found = tracked_headers_.find(request_id); found != tracked_headers_.end()) {
       TrackedHeaders& entry = found->second;
       blocked = blocked || (entry.stripped_head && status.encoded_data_length.InBytes() == 0);
-      if (blocked && entry.raw_answer && entry.raw_answer->hop == entry.open.hop) {
+      if (blocked && entry.no_body) {
+        announced = 0;
+      } else if (blocked && entry.raw_answer && entry.raw_answer->hop == entry.open.hop) {
         announced = entry.raw_answer->length;
       } else if (blocked && (entry.raw_response_due || !entry.awaiting.empty())) {
         due = true;

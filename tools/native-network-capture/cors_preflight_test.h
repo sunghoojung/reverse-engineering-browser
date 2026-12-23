@@ -54,6 +54,176 @@ struct PreflightCalls final {
   std::vector<net::CookieAndLineWithAccessResult> received;
 };
 
+// The network service's side of one request, as Chromium 157 has it.
+// CorsURLLoaderFactory::CreateLoaderAndStart gives a loader the DevTools
+// observer of its factory only when the request has a DevTools ID
+// (kCloneDevToolsConnectionOnlyIfRequested), a shared worker's factory has none,
+// and PreflightController reports a preflight to that observer alone.
+struct NetworkService {
+  NetworkService(network::ResourceRequest asked, const bool factory_observer)
+      : request(std::move(asked)), observer(factory_observer && request.devtools_request_id) {
+    Hop();
+  }
+  void Redirect(const GURL& url, const std::string& method) {
+    request.url = url;
+    request.method = method;
+    Hop();
+  }
+
+  network::ResourceRequest request;
+  bool observer;
+  // CorsURLLoader::fetch_cors_flag_, which stays set across redirects.
+  bool cors_flag = false;
+  int sent = 0;
+  static inline int preflights = 0;
+
+ private:
+  void Hop() {
+    if (!network::cors::IsCorsEnabledRequestMode(request.mode)) {
+      return;
+    }
+    cors_flag = cors_flag || network::cors::ShouldCheckCors(request.url, request.request_initiator,
+                                                            request.mode);
+    const auto& headers = request.headers.GetHeaderVector();
+    const bool asks = !network::cors::IsCorsSafelistedMethod(request.method) ||
+                      std::ranges::any_of(headers, [](const auto& header) {
+                        return !network::cors::IsCorsSafelistedHeader(
+                            base::ToLowerASCII(header.key), header.value);
+                      });
+    if (!cors_flag || !asks) {
+      return;
+    }
+    ++sent;
+    if (observer) {
+      const PreflightCalls preflight("PREFLIGHT-" + std::to_string(++preflights));
+      preflight.Request(*request.devtools_request_id);
+      preflight.Response(204);
+      preflight.End(0);
+    }
+  }
+};
+
+// protocol/native-network-v3.md "Preflights that are counted": every preflight
+// the network service sends is a row or a count, never neither and never both.
+void UnreportedCorsPreflights() {
+  auto& sink = reb::NativeNetworkCaptureSink::Get();
+  auto& excluded = reb::NativeProbeSession::Get().excluded;
+  const auto mask = reb::NativeProbeCategoryMask(reb::NativeProbeCategory::kNetwork);
+  using Loader = reb::NativeLoaderKind;
+  std::uint64_t next = 20'000;
+  const auto ask = [&](network::ResourceRequest request,
+                       const Loader kind = Loader::kDocumentSubresource,
+                       const std::uint64_t frame = 5) {
+    const std::uint64_t id = ++next;
+    sink.RecordRequestStarted(id, 6, 42, 0, frame, 11, 12, request, kind);
+    sink.AssignNetworkHeadersId(id, request);
+    return std::pair{id, NetworkService(request, kind != Loader::kWorkerSubresource || frame != 0)};
+  };
+  const auto redirect = [&](std::pair<std::uint64_t, NetworkService>& loader,
+                            const std::string& host, const std::string& method) {
+    net::RedirectInfo to;
+    to.new_url = GURL("https", host, "/moved");
+    to.new_method = method;
+    network::mojom::URLResponseHead head;
+    head.headers = std::make_shared<net::HttpResponseHeaders>();
+    head.headers->code = 307;
+    sink.RecordRequestRedirected(loader.first, 6, 42, 0, 5, 11, 12, to, head);
+    loader.second.Redirect(to.new_url, to.new_method);
+  };
+  const auto put = [](const std::string& host) {
+    network::ResourceRequest request;
+    request.method = "PUT";
+    request.url = GURL("https", host, "/items");
+    request.mode = network::mojom::RequestMode::kCors;
+    request.request_initiator = url::Origin("shop.test");
+    return request;
+  };
+  const auto rows = [] {
+    return std::ranges::count_if(events, [](const reb::NativeProbeEvent& event) {
+      return event.header.type == reb::NativeProbeType::kRequestStarted &&
+             reb::IsNativePreflightRequest(event.header.request_id);
+    });
+  };
+  // Rows and counts since the last look.
+  const auto seen = [&] {
+    const auto counted = std::exchange(excluded, {}).size();
+    const auto made = rows();
+    events.clear();
+    return std::pair{static_cast<int>(made), static_cast<int>(counted)};
+  };
+  using Seen = std::pair<int, int>;
+
+  for (const bool content : {false, true}) {
+    base::test_now_ns = 100;
+    sink.SetEmitter(Emit, 40, mask, 200, content);
+    static_cast<void>(seen());
+    // Without request content no request has an ID, so none is reported.
+    auto page = ask(put("api.test"));
+    assert(page.second.sent == 1 && seen() == (content ? Seen{1, 0} : Seen{0, 1}));
+    // One preflight for each hop that needs one, back to the page's own origin too.
+    redirect(page, "third.test", "PUT");
+    redirect(page, "shop.test", "PUT");
+    assert(page.second.sent == 3 && seen() == (content ? Seen{2, 0} : Seen{0, 2}));
+    // A redirect that turns the method into GET needs none.
+    redirect(page, "third.test", "GET");
+    assert(page.second.sent == 3 && seen() == (Seen{0, 0}));
+    sink.RecordRequestCompleted(page.first, 6, 42, 0, 5, 11, 12,
+                                network::URLLoaderCompletionStatus());
+    // Its own origin asks nothing, until a redirect leaves it.
+    for (const auto kind : {Loader::kDocumentSubresource, Loader::kWorkerSubresource}) {
+      const bool shared = kind == Loader::kWorkerSubresource;
+      auto own = ask(put("shop.test"), kind, shared ? 0 : 5);
+      assert(own.second.sent == 0 && seen() == (Seen{0, 0}));
+      redirect(own, "api.test", "PUT");
+      assert(own.second.sent == 1 && seen() == (content && !shared ? Seen{1, 0} : Seen{0, 1}));
+    }
+    // DevTools gives a request an ID in any session: the report of the one is
+    // the count, or the row, and the start adds nothing to it.
+    auto inspected = put("api.test");
+    inspected.devtools_request_id = "ABC.1";
+    assert(ask(inspected).second.sent == 1 && seen() == (content ? Seen{1, 0} : Seen{0, 1}));
+    // A shared worker's factory reports none, whatever the ID.
+    assert(ask(inspected, Loader::kWorkerSubresource, 0).second.sent == 1 &&
+           seen() == (Seen{0, 1}));
+    // What the network service refuses before any preflight, and what never needs one.
+    auto same_origin = put("api.test");
+    same_origin.mode = network::mojom::RequestMode::kSameOrigin;
+    auto socket = put("api.test");
+    socket.mode = network::mojom::RequestMode::kWebSocket;
+    auto simple = put("api.test");
+    simple.method = "POST";
+    for (const auto& request : {same_origin, socket, simple}) {
+      assert(ask(request).second.sent == 0 && seen() == (Seen{0, 0}));
+    }
+    auto forced = simple;
+    forced.mode = network::mojom::RequestMode::kCorsWithForcedPreflight;
+    static_cast<void>(
+        sink.RecordRequestStarted(++next, 6, 42, 0, 0, 11, 12, forced, Loader::kWorkerSubresource));
+    assert(seen() == (Seen{0, 1}));
+    // A renderer that lies: a CORS request without the origin Chromium reads.
+    for (const auto kind : {Loader::kDocumentSubresource, Loader::kWorkerSubresource}) {
+      auto nameless = put("api.test");
+      nameless.request_initiator.reset();
+      sink.RecordRequestStarted(++next, 6, 42, 0, 0, 11, 12, nameless, kind);
+      sink.AssignNetworkHeadersId(next, nameless);
+      assert(seen() == (Seen{0, 0}));
+    }
+  }
+  // Content capture gives no ID to a request past the ones it tracks.
+  sink.SetEmitter(Emit, 40, mask, 200, true);
+  network::ResourceRequest plain;
+  plain.url = GURL("https", "shop.test", "/");
+  for (std::size_t i = 0; i < reb::kNativeHeaderTrackedRequests; ++i) {
+    static_cast<void>(sink.RecordRequestStarted(++next, 6, 42, 0, 5, 11, 12, plain));
+  }
+  static_cast<void>(seen());
+  assert(ask(put("api.test")).second.sent == 1 && seen() == (Seen{0, 1}));
+  sink.SetEmitter(nullptr, 0, 0, 0, true);
+  std::cout << "PASS CORS preflights without a report: each is counted once, at the start and at "
+               "every redirect, in a session without request content, for a shared worker and past "
+               "the tracked requests\n";
+}
+
 // protocol/native-network-v3.md "CORS preflights".
 void CorsPreflights() {
   auto& sink = reb::NativeNetworkCaptureSink::Get();
@@ -93,13 +263,6 @@ void CorsPreflights() {
   const auto reads = base::test_clock_reads;
   PreflightCalls("OFF").Request("reb-0000000000000001");
   assert(events.empty() && excluded.empty() && base::test_clock_reads == reads);
-
-  // Without content capture a request has no ID that could name it.
-  sink.SetEmitter(Emit, 40, mask, 200);
-  static_cast<void>(ask(700));
-  PreflightCalls("METADATA").Request("");
-  assert(excluded == std::vector<std::uint8_t>{72} && CountType(Type::kRequestStarted) == 1);
-  excluded.clear();
 
   // A row of its own: the asking request's tab and frame, no renderer, and the
   // number of the start it was sent for.

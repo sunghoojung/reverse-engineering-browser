@@ -352,7 +352,7 @@ def _handler_class(fixture: Fixture) -> type[http.server.BaseHTTPRequestHandler]
                 play(offer, self.rfile, self.wfile, said)
             receipt.completed = True
 
-        do_GET = do_POST = do_PUT = do_OPTIONS = do_DELETE = _serve
+        do_GET = do_HEAD = do_POST = do_PUT = do_OPTIONS = do_DELETE = _serve
 
         def _read_body(self) -> tuple[bytes, bool]:
             if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():

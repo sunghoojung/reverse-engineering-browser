@@ -248,7 +248,8 @@ void RequestsBlockedBeforeTheNetwork() {
   // Every reason has a name of its own, and none is cut by the payload.
   std::set<std::string> names;
   for (const auto reason : {kOther, kCsp, kMixedContent, kSameOriginMode, kNoCorsRedirectMode,
-                            kUnsupportedScheme, kIntegrityPolicy, kSubresourceFilter, kInspector}) {
+                            kUnsupportedScheme, kIntegrityPolicy, kSubresourceFilter, kInspector,
+                            kUrlCredentials, kSvgImage, kSvgUseDataUrl}) {
     const auto each = sink.RecordRequestInitiated(22, "GET", "https", "example.test");
     One(queue);
     sink.RecordRequestBlocked(each, reason, "/", 1, "example.test", -1);
@@ -260,7 +261,15 @@ void RequestsBlockedBeforeTheNetwork() {
                0);
     names.emplace(PayloadText(record));
   }
-  assert(names.size() == 9);
+  assert(names.size() == 12);
+  // Blink's one reason "origin" is four refusals: only a request whose mode was
+  // same-origin says so.
+  static_assert(reb::NativeOriginBlockedReason(true, false, false) == kSameOriginMode &&
+                reb::NativeOriginBlockedReason(true, false, true) == kSameOriginMode &&
+                reb::NativeOriginBlockedReason(false, false, true) == kUrlCredentials &&
+                reb::NativeOriginBlockedReason(false, false, false) == kSvgImage &&
+                reb::NativeOriginBlockedReason(false, true, false) == kSvgUseDataUrl &&
+                reb::NativeOriginBlockedReason(true, true, false) == kSvgUseDataUrl);
 
   // The start's configuration is the only one that ends it, and a start that
   // was not recorded has no end.

@@ -30,6 +30,7 @@
 #include "net/cookies/canonical_cookie.h"
 #include "net/cookies/cookie_access_result.h"
 #include "url/gurl.h"
+#include "url/origin.h"
 
 #include "brave/components/reverse_engineering_browser/common/native_artifact_header.h"
 #include "brave/components/reverse_engineering_browser/common/native_navigation_initiator_hook.h"
@@ -160,6 +161,8 @@ class NativeNetworkCaptureSink final {
                                std::uint64_t browser_context_id_low,
                                const net::RedirectInfo& redirect_info,
                                const network::mojom::URLResponseHead& response_head) noexcept;
+  // `answer_url` names the headers of an answer that has no request of this
+  // sink's, as NativeArtifactUrl names it.
   [[nodiscard]] std::uint64_t RecordResponseStarted(
       std::uint64_t request_id,
       std::int32_t initiator_request_id,
@@ -171,7 +174,8 @@ class NativeNetworkCaptureSink final {
       const network::mojom::URLResponseHead& response_head,
       bool synthetic = false,
       const net::HttpResponseHeaders* network_headers = nullptr,
-      bool has_body = true) noexcept;
+      bool has_body = true,
+      std::string_view answer_url = {}) noexcept;
   void RecordRequestCompleted(std::uint64_t request_id,
                               std::int32_t initiator_request_id,
                               std::uint32_t initiator_process_id,
@@ -203,7 +207,8 @@ class NativeNetworkCaptureSink final {
   void EndServiceWorkerAnswer(std::uint32_t process_id,
                               std::uint32_t request_id,
                               std::int32_t error_code) noexcept;
-  // The process ended, so no such end follows.
+  // The process ended, so no such end follows: a script or module still waiting
+  // for one is not known to be whole.
   void ForgetServiceWorkerAnswers(std::uint32_t process_id) noexcept;
   // What an artifact of an HTTP(S) or WS(S) `url` is named: NativeArtifactUrl,
   // or its origin alone when `whole` is false.
@@ -276,6 +281,8 @@ class NativeNetworkCaptureSink final {
     NativeProbeHeader parent;
     std::uint32_t hop = 0;
     std::string url;
+    // A HEAD request, whose answer names the length of a body it never has.
+    bool head = false;
   };
   // What the server's own response to one hop says of its body.
   struct RawAnswer final {
@@ -295,6 +302,8 @@ class NativeNetworkCaptureSink final {
     std::optional<RawAnswer> raw_answer;
     // The response head came with no header line, as ORB leaves one.
     bool stripped_head = false;
+    // Nor did the server send a body: the status or the method allows none.
+    bool no_body = false;
     // The frame of a body ORB blocked, while its raw response is still due.
     std::optional<std::uint64_t> blocked_frame_id;
     // The loader pipe ended the request, whose blocks can still be on the other.
@@ -328,9 +337,32 @@ class NativeNetworkCaptureSink final {
   // was sent for has ended, so an open one is ended after a wait for a report
   // still on its way.
   void ExpirePreflightsOf(std::uint64_t asking_request_id);
-  // A shared worker's factory has no DevTools observer, so nothing reports the
-  // preflights of its requests: each request that needs one is counted.
-  static void CountUnreportedPreflight(const network::ResourceRequest& request) noexcept;
+  // A request whose preflights nothing reports to the hook: a shared worker's,
+  // whose factory has no DevTools observer, and one that has no DevTools ID, for
+  // which the network service attaches none. Each hop that needs a preflight is
+  // counted from what the request says.
+  struct UnreportedCors final {
+    url::Origin initiator;
+    std::string method;
+    // A header, or the mode, that asks for a preflight whatever the method is.
+    bool asks = false;
+    // The same of a header that goes with the body when a redirect drops it.
+    bool body_asks = false;
+    // CorsURLLoader::fetch_cors_flag_: once set, it stays over redirects.
+    bool crossed = false;
+  };
+  void StartUnreportedCors(std::uint64_t request_id,
+                           const network::ResourceRequest& request) noexcept;
+  void RedirectUnreportedCors(std::uint64_t request_id,
+                              const net::RedirectInfo& redirect_info) noexcept;
+  // Counts the preflight of the hop to `url`, if it needs one.
+  static void CountUnreportedPreflight(UnreportedCors& cors, const GURL& url);
+  // Records the provisional headers of a started request. Returns whether the
+  // request is tracked, so that AssignNetworkHeadersId gives it a DevTools ID.
+  bool TrackRequestHeaders(NativeProbeEmitter emitter,
+                           const NativeProbeHeader& start,
+                           const network::ResourceRequest& request,
+                           const NativeBrowserRequestOwner& owner);
   // Requires header_lock_.
   void KeepUnclaimedBlock(NativeNetworkHeadersKind kind,
                           std::string_view devtools_request_id,
@@ -402,9 +434,12 @@ class NativeNetworkCaptureSink final {
   // Newest kept, oldest first; header_lock_.
   std::deque<UnclaimedBlock> unclaimed_blocks_;
   std::uint64_t preflights_ = 0;
-  // Answers whose request has not ended, by its process and renderer request
-  // ID: the ID and frame of their records.
-  std::map<std::pair<std::uint32_t, std::uint32_t>, std::pair<std::uint64_t, std::uint64_t>>
+  // Open requests that can still send a preflight nothing reports.
+  std::map<std::uint64_t, UnreportedCors> unreported_cors_;
+  // Answers with a body whose request has not ended, by its process and renderer
+  // request ID: the ID and frame of their records. A process has at most
+  // kNativeHeaderTrackedRequests; the body of one past them is named not kept.
+  std::map<std::uint32_t, std::map<std::uint32_t, std::pair<std::uint64_t, std::uint64_t>>>
       open_answers_;
   std::uint64_t worker_answers_ = 0;
   // Pending navigation links, newest kept.

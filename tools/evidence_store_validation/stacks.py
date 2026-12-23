@@ -51,7 +51,7 @@ def valid_request_stack(event: dict, payload: bytes) -> bool:
     if payload[0] in (3, 4):
         scope_ok = (not any(payload[80:96]) if payload[4] == 3
                     else valid_stack_scope(payload[80:96]))
-        starter_ok = payload[96] <= (3 if payload[0] == 4 and payload[4] == 2 else 0)
+        starter_ok = payload[96] <= (4 if payload[0] == 4 and payload[4] == 2 else 0)
         if not scope_ok or not starter_ok or any(payload[97:]):
             return False
     elif any(payload[80:]):

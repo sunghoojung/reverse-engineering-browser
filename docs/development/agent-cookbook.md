@@ -125,9 +125,10 @@ checks:
   recorded. Current renderers record every reuse. Reuses in a
   page that is not ordinary (an SVG image's own document), which no tab owns,
   are the separate `non_ordinary_page_reuse` exclusion.
-- `cors_preflight_not_recorded`: `count` CORS preflights no recorded request
-  names, counted instead: all of them in a session without request content, and
-  a shared worker's. Every other one is a `get_requests` row with `initiator`
+- `cors_preflight_not_recorded`: `count` CORS preflights that have no row: all
+  of them in a session without request content, and a shared worker's. The
+  count is of requests that needed one, so it can be higher than what was sent.
+  Every other one is a `get_requests` row with `initiator`
   `preflight`, and `preflight_for` names the request the browser sent it for.
 - `response_bodies_not_observed`: some responses never reached the browser
   proxy (served by a service worker whose answer has no record, reused from

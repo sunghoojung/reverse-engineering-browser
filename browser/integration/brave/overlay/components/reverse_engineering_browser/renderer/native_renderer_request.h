@@ -78,7 +78,23 @@ enum class NativeBlockedReason : std::uint8_t {
   kIntegrityPolicy,
   kSubresourceFilter,
   kInspector,
+  kUrlCredentials,
+  kSvgImage,
+  kSvgUseDataUrl,
 };
+
+// Blink gives four refusals the one reason "origin": a mode of same-origin on
+// another origin's address, a `data:` address in an SVG <use>, an address with a
+// user name or a password in it, and any other load of an SVG image.
+[[nodiscard]] constexpr NativeBlockedReason NativeOriginBlockedReason(
+    const bool same_origin_mode_crossed,
+    const bool data_url,
+    const bool credentials) noexcept {
+  return data_url                   ? NativeBlockedReason::kSvgUseDataUrl
+         : same_origin_mode_crossed ? NativeBlockedReason::kSameOriginMode
+         : credentials              ? NativeBlockedReason::kUrlCredentials
+                                    : NativeBlockedReason::kSvgImage;
+}
 
 // The request_failed payload that names the reason
 // (protocol/native-network-v3.md); a switch, so a new reason needs a name.
@@ -103,6 +119,12 @@ enum class NativeBlockedReason : std::uint8_t {
       return "blocked_before_network; subresource_filter";
     case NativeBlockedReason::kInspector:
       return "blocked_before_network; inspector";
+    case NativeBlockedReason::kUrlCredentials:
+      return "blocked_before_network; url_credentials";
+    case NativeBlockedReason::kSvgImage:
+      return "blocked_before_network; svg_image";
+    case NativeBlockedReason::kSvgUseDataUrl:
+      return "blocked_before_network; svg_use_data_url";
   }
   return "blocked_before_network; other";
 }

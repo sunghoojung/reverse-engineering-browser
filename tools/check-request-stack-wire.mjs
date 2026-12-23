@@ -207,7 +207,8 @@ assert.match(tree.textContent, /Request call stack\s*Not known/);
 assert.match(tree.textContent, /The browser that recorded this capture did not say what asked for it/);
 // A version 4 record says what asked for a request that no script started.
 [['00', 'Not known', /could not tell what asked/], ['01', 'Parser', /HTML or XML parser asked/],
-  ['02', 'CSS', /style sheet or a style attribute asked/], ['03', 'Module import', /import statement of a module script asked/]]
+  ['02', 'CSS', /style sheet or a style attribute asked/], ['03', 'Module import', /import statement of a module script asked/],
+  ['04', 'Script, stack gone', /A script asked for this request earlier/]]
   .forEach(([starter, label, text]) => {
     const started = structuredClone(stackEvent);
     started.payload = `0400800002000000${'00'.repeat(72)}01${'00'.repeat(15)}${starter}${'00'.repeat(31)}`;

@@ -12,6 +12,8 @@
 #define REB_TOOLS_NATIVE_TEST_SUPPORT_CORS_PREFLIGHT_STUB_H_
 
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <string>
@@ -53,6 +55,7 @@ enum class RequestMode {
   kCors = 2,
   kCorsWithForcedPreflight = 3,
   kNavigate = 4,
+  kWebSocket = 5,
 };
 class URLRequestDevToolsInfo {
  public:
@@ -72,12 +75,23 @@ class URLResponseHeadDevToolsInfo {
 };
 }  // namespace mojom
 namespace cors {
-// `request_mode` is neither navigate nor no-cors, and the origins differ.
+// As at the pin: past the first test the initiator is read in every build, and
+// only a DCHECK says that it must be there. The stand-in stops where Chromium
+// would read an empty optional.
 inline bool ShouldCheckCors(const GURL& url,
                             const std::optional<url::Origin>& initiator,
                             mojom::RequestMode mode) {
-  return mode != mojom::RequestMode::kNavigate && mode != mojom::RequestMode::kNoCors &&
-         initiator && initiator->host != url.host();
+  if (mode == mojom::RequestMode::kNavigate || mode == mojom::RequestMode::kNoCors) {
+    return false;
+  }
+  if (!initiator) {
+    std::fputs("network::cors::ShouldCheckCors read an empty request_initiator\n", stderr);
+    std::abort();
+  }
+  return initiator->host != url.host();
+}
+inline bool IsCorsEnabledRequestMode(mojom::RequestMode mode) {
+  return mode == mojom::RequestMode::kCors || mode == mojom::RequestMode::kCorsWithForcedPreflight;
 }
 inline bool IsCorsSafelistedMethod(const std::string& method) {
   return method == "GET" || method == "HEAD" || method == "POST";

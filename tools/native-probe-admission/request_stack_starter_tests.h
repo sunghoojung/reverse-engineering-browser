@@ -120,7 +120,8 @@
   scenario.depth = 0;
   assert(starter(StackPayload(Start(queue, 9020).second)) == NativeRequestStarter::kNotKnown);
 
-  // The caller's task was pushed out of the ring: not known, never guessed.
+  // Newer tasks pushed the caller's out of the ring: script asked, and the
+  // record says that its stack is gone, inside the parser's scope too.
   scenario.task_depth = 2;
   for (std::uint32_t i = 0; i <= reb::kNativeAsyncTaskRing; ++i) {
     static_cast<void>(NativeRequestStackWalk::RecordAsyncTask(NativeAsyncTaskKind::kSetTimeout));
@@ -129,12 +130,21 @@
   scenario.result = no_script;
   {
     const reb::NativeLaterRequestScope later(queued);
-    assert(starter(StackPayload(Start(queue, 9021).second)) == NativeRequestStarter::kNotKnown);
+    assert(starter(StackPayload(Start(queue, 9021).second)) ==
+           NativeRequestStarter::kScriptNotHeld);
   }
+  saved = NativeRequestStackWalk::EnterAsyncTask(image);
+  {
+    const reb::NativeRequestStarterScope parser(NativeRequestStarter::kParser);
+    assert(starter(StackPayload(Start(queue, 9022).second)) ==
+           NativeRequestStarter::kScriptNotHeld);
+  }
+  NativeRequestStackWalk::ExitAsyncTask(saved);
   assert(Drain(queue) == 0);
   scenario = {};
   transport.Disable();
   std::cout
       << "PASS request starters: script that asked earlier through a task, the loader's queue "
-         "and a second wait, the parser, a style rule, a module import, and not known\n";
+         "and a second wait, the parser, a style rule, a module import, a script whose stack the "
+         "ring no longer holds, and not known\n";
 }

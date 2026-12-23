@@ -10,7 +10,7 @@
   // Traffic no tab caused (#425): extension workers, DevTools loads, service
   // workers no page used and browser prefetches with no page.
   const NO_TAB_CLASSES = Object.freeze({65: 'extension', 66: 'devtools', 68: 'serviceWorker', 69: 'prefetch'});
-  // CORS preflights the browser could put on no recorded request.
+  // CORS preflights that have no row, counted from the requests that needed one.
   const CORS_PREFLIGHT_CLASS = 72;
   // Counted only browser-wide, so their producer is always 0.
   const BROWSER_WIDE_CLASSES = Object.freeze([WEBUI_RENDERER_CLASS, 66, WEBUI_REQUEST_CLASS, 69,
@@ -104,7 +104,7 @@
     ['memoryCache', 'memory-cache reuse', 'memory-cache reuses', 'not recorded'],
     ['nonOrdinaryPage', 'memory-cache reuse', 'memory-cache reuses', 'in SVG images or popups not recorded'],
     ['preflight', 'CORS preflight', 'CORS preflights', 'not recorded',
-      'No recorded request names them: the session kept no content, a shared worker asked, or the request itself is not recorded. The others are in the list.'],
+      'The browser tells them only for requests whose content is recorded, and never for a shared worker. This counts the requests that needed one, so fewer may have been sent. The others are in the list.'],
     ['webTransport', 'WebTransport session', 'WebTransport sessions', 'not recorded'],
     ['webRtc', 'WebRTC connection', 'WebRTC connections', 'not recorded'],
   ];

@@ -32,6 +32,7 @@
 #include "brave/components/reverse_engineering_browser/browser/native_websocket_capture.h"
 #include "brave/components/reverse_engineering_browser/common/native_artifact_body_tee.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_invocation.h"
+#include "brave/components/reverse_engineering_browser/common/native_request_namespace.h"
 #include "crypto/hash.h"
 #include "services/network/public/cpp/data_element.h"
 #include "services/network/public/cpp/resource_request.h"
@@ -264,9 +265,11 @@ mojo::ScopedDataPipeConsumerHandle NativeArtifactCaptureSink::MaybeCaptureRespon
                                   .session_id = header.session_id,
                                   .generation = generation_.load(std::memory_order_acquire),
                                   .parent_event_id = creator_event_id});
-  response_streams_.emplace(
-      artifact_id,
-      ResponseStream{.request_id = request_id, .frame_id = frame_id, .stream = std::move(stream)});
+  response_streams_.emplace(artifact_id,
+                            ResponseStream{.request_id = request_id,
+                                           .frame_id = frame_id,
+                                           .stream = std::move(stream),
+                                           .awaits_end = IsNativeWorkerAnswerRequest(request_id)});
   bool started = false;
   body = NativeArtifactBodyTee::Create(std::move(body),
                                        base::BindOnce(&NativeArtifactCaptureSink::OnBodyComplete,
@@ -311,6 +314,10 @@ void NativeArtifactCaptureSink::OnBodyComplete(const std::uint64_t artifact_id,
     FailResponseStream(artifact_id, "body_incomplete");
     return;
   }
+  if (found->second.awaits_end) {
+    found->second.source_closed = true;
+    return;
+  }
   if (!IsEnabled()) {
     FailResponseStream(artifact_id, "session_inactive");
     return;
@@ -321,6 +328,34 @@ void NativeArtifactCaptureSink::OnBodyComplete(const std::uint64_t artifact_id,
   }
   // The end ACK reports it through pending_.
   response_streams_.erase(found);
+}
+
+void NativeArtifactCaptureSink::EndWorkerAnswer(const std::uint64_t request_id,
+                                                const std::int32_t error_code) noexcept {
+  const auto found = std::ranges::find(response_streams_, request_id, [](const auto& response) {
+    return response.second.request_id;
+  });
+  if (found == response_streams_.end()) {
+    return;
+  }
+  const std::uint64_t artifact_id = found->first;
+  if (error_code != 0) {
+    FailResponseStream(artifact_id, "body_incomplete");
+    return;
+  }
+  found->second.awaits_end = false;
+  if (found->second.source_closed) {
+    OnBodyComplete(artifact_id, NativeArtifactBodyEnd::kSourceClosed);
+  }
+}
+
+void NativeArtifactCaptureSink::RecordSourceNotKept(const std::uint64_t request_id,
+                                                    const std::uint64_t frame_id,
+                                                    const char* const reason) noexcept {
+  if (IsEnabled()) {
+    EmitResult(NativeProbeType::kArtifactCaptureFailed, NextArtifactId(), request_id, frame_id,
+               reason);
+  }
 }
 
 void NativeArtifactCaptureSink::FailResponseStream(const std::uint64_t artifact_id,

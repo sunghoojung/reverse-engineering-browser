@@ -4,13 +4,14 @@ use super::*;
 
 /// The version, state, flags and starter byte of each row's stack record, with
 /// the initiator it reads as. All of them started on a document's main thread.
-const ROWS: [(u8, u8, u8, u8, &str); 7] = [
+const ROWS: [(u8, u8, u8, u8, &str); 8] = [
     // Earlier versions record that no script ran, not what asked.
     (3, 2, 0, 0, "not_known"),
     (4, 2, 0, 0, "not_known"),
     (4, 2, 0, 1, "parser"),
     (4, 2, 0, 2, "style"),
     (4, 2, 0, 3, "module_import"),
+    (4, 2, 0, 4, "script_not_held"),
     (4, 1, 0, 0, "script"),
     // Script asked for it, and the browser started it in a later task.
     (4, 1, 0x20, 0, "script"),

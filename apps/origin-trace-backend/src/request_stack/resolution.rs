@@ -99,13 +99,14 @@ fn state_name(state: u8) -> &'static str {
     }
 }
 
-/// What started a request that no script asked for. Null in every other state,
+/// What asked for a request that started with no script. Null in every other state,
 /// and for a record of an earlier browser, which did not say.
 fn starter_name(record: &Record) -> Option<&'static str> {
     (record.version == 4 && record.state == 2).then_some(match record.starter {
         1 => "parser",
         2 => "style",
         3 => "module_import",
+        4 => "script_not_held",
         _ => "not_known",
     })
 }

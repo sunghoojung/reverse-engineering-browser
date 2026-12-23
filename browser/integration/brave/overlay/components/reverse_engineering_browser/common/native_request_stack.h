@@ -89,7 +89,7 @@ inline constexpr std::uint8_t kNativeRequestStackTaskChainTruncated = 1U << 4U;
 // The nearest task segment is that script's stack; no frame was walked.
 inline constexpr std::uint8_t kNativeRequestStackAskedEarlier = 1U << 5U;
 
-// Byte 96 of a version 4 no_script record: what asked, when it was not script.
+// Byte 96 of a version 4 no_script record: what asked.
 enum class NativeRequestStarter : std::uint8_t {
   kNotKnown = 0,
   // The HTML or XML parser, its preload scanner included.
@@ -98,8 +98,10 @@ enum class NativeRequestStarter : std::uint8_t {
   kStyle = 2,
   // An import statement of a module.
   kModuleImport = 3,
+  // Script asked in an earlier task, whose stack this thread no longer holds.
+  kScriptNotHeld = 4,
 };
-inline constexpr std::uint8_t kNativeRequestStarterLimit = 3;
+inline constexpr std::uint8_t kNativeRequestStarterLimit = 4;
 
 enum class NativeAsyncTaskKind : std::uint8_t {
   kSetTimeout = 1,

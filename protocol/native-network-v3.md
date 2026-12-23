@@ -181,8 +181,8 @@ Exclusion classes 16 to 20 count requests of that scheme class. Class 64
 renderer did not record past its budget, which would have been tab rows, and
 class 71 `non_ordinary_page_reuse` those in a page that is not ordinary, which
 no tab owns; both always have its `initiator_process_id`. Class 72
-`cors_preflight` counts the [preflights](#preflights-that-are-counted) no
-recorded request names, browser-wide. Classes 73 `web_transport` and 74
+`cors_preflight` counts the [preflights](#preflights-that-are-counted) that
+have no row, browser-wide. Classes 73 `web_transport` and 74
 `web_rtc_connection` count the connections of those kinds that were opened,
 whose traffic no record holds
 ([WebSocket records](native-websocket-v1.md#what-a-session-says-it-left-out));
@@ -1069,6 +1069,18 @@ the browser reads from the renderer's ring; without one for ten seconds it is
 kept with `completion_unobserved`. A body the renderer could make no pipe for is
 `not_captured_transfer_refused`.
 
+A script or a Wasm module waits for that same end, for a renderer closes the
+pipe of an answer that was cut short as it closes that of a whole one. One that
+failed, or whose process ended first, is no source artifact but an
+`artifact_capture_failed` with `body_incomplete`, and one whose end never came
+is marked when the capture ends (`capture_ended_before_acknowledgment`).
+
+The browser holds at most 4,096 open answers of one process, so that a renderer
+cannot make it hold more. A body past them is `not_captured_transfer_refused`,
+a script or a module `worker_answer_limit`, and one the renderer could make no
+pipe for `tee_unavailable`; the last two are reasons of
+`artifact_capture_failed`, in every session.
+
 On a `race_network` row the worker's answer decides the response, its MIME type
 and its body, whatever the network attempt got and whichever came last: the
 renderer hands over only an answer the page received.
@@ -1078,7 +1090,12 @@ older browser records none, and a message can be lost with its process. The
 verdict counts the renderer completions with `from_service_worker` that have no
 such `response_started` as `worker_answers_not_recorded`: a loss in a session
 with request content, unproven in another, where only a script's text would be
-missing ([completeness](capture-completeness-v1.md)). Not covered are a
+missing ([completeness](capture-completeness-v1.md)). A race the network won
+ends the same way and has no worker's answer to record, so a completion whose
+request the network answered too is never that loss. It is left out when the
+session shows that its browser records workers' answers (one is there, or a
+request stack of payload version 4), and otherwise counted as
+`worker_race_undecided`, unproven. Not covered are a
 navigation a worker answers
 ([why](#service-worker-answers-the-browser-proxy-never-sees)) and a redirect a
 worker answers with, whose target's answer is recorded.
@@ -1128,16 +1145,24 @@ missing.
 
 #### Preflights that are counted
 
-A preflight with no recorded request to name is counted in `capture_exclusion`
-class 72, never dropped in silence:
+A preflight with no row of its own is counted in `capture_exclusion` class 72,
+never dropped in silence. The network service reports a preflight only for a
+request that has a DevTools ID, which the sink gives in a session with request
+content, and only to a factory that has an observer. So there are two counts:
 
-- In a session without request content no request has the ID that would name it.
-- The request it was sent for is not recorded, for a reason that has its own
-  count (browser-internal traffic, an extension worker, a queue that was full).
-- A shared worker's factory has no observer at the pin, so the service reports
-  none of its preflights. The sink counts each request of a shared worker that
-  needs one by the rule of the network service's `NeedsPreflight`; one that an
-  earlier answer covered is counted too, so the count is an upper bound.
+- Reported, but the request it was sent for has no record, for a reason that
+  has its own count (a queue that was full, for one).
+- Never reported: every request of a session without request content, and those
+  of a shared worker in any session, whose factory has no observer at the pin.
+  The sink counts these from the request itself: one for the request and one
+  for each redirect that needs a preflight by the rule of the network service's
+  `NeedsPreflight`, that is for a CORS request to another origin with a method
+  or a header that has to be asked for. This is an upper bound: the browser may
+  still hold an earlier answer (`Access-Control-Max-Age`), which only the
+  network service knows, and sends nothing then.
+
+A request the session leaves out itself (browser-internal traffic, an extension
+worker) is counted once, by its own class, and its preflights are not.
 
 `make native-network-capture-check` compiles the overlay's own sources over
 stubs and drives rows, order on the unordered pipes, redirects, failures and
@@ -1187,18 +1212,36 @@ trace. It is now a row like that of any other request:
 | `integrity_policy` | The page's Integrity-Policy requires integrity metadata it does not have |
 | `subresource_filter` | Chromium's own ad filter matched it (Shields acts later, in the [proxy](#what-shields-did)) |
 | `inspector` | DevTools was told to block its URL |
+| `url_credentials` | Its URL holds a user name or a password, which a page's subresource may not |
+| `svg_image` | An SVG image asked for it, which may load only `data:` URLs |
+| `svg_use_data_url` | It is a `data:` URL in an SVG `<use>` |
 | `other` | Another check, such as a local file asked for by a web page |
 
 Blink gives such a load no net error. The record has the code that Chromium
 names a refusal with: -30 (`ERR_BLOCKED_BY_CSP`) for `csp` and -20
 (`ERR_BLOCKED_BY_CLIENT`) for the rest. The request index field
 `blocked_reason` is the reason, and null for every other row, so a -20 from an
-extension or the network service does not read as Blink's.
+extension or the network service does not read as Blink's. Blink itself gives
+the last three and `same_origin_mode` one reason, "origin"; the record tells
+them apart by the test each of them failed. A request of an SVG image whose URL
+holds a password reads `url_credentials`.
 
-The records are made where Blink refuses: `ResourceFetcher::RequestResource`
-for every element, style, script, XHR, `EventSource` and preload, and the early
-returns of `fetch`, `fetchLater` and `navigator.sendBeacon` that never reach
-it. What the preload scanner is refused is not recorded, because the parser
+The records are made where Blink refuses. `ResourceFetcher::RequestResource`
+covers images, styles, scripts, fonts, XHR, `EventSource` and preloads. These
+check the page's policy themselves and never reach it, so each has a record of
+its own:
+
+- `fetch`, `fetchLater` and `navigator.sendBeacon`
+- `new Worker` and `new SharedWorker`: `csp`, and `same_origin_mode` for a
+  script of another origin, which a worker's script is always asked for with
+- `importScripts` and `navigator.serviceWorker.register`: `csp`
+- `<video>` and `<audio>`: `csp`, and `other` for a local file. Of several
+  `<source>` elements, each that is tried and refused has a row
+- `<track>`: `csp`
+- `<object>` and `<embed>`: `csp` and `mixed_content`, whatever they would have
+  loaded
+
+What the preload scanner is refused is not recorded, because the parser
 asks for it again. A request Blink refuses at a redirect keeps the row of the
 request that was redirected, which fails with `ERR_ABORTED`.
 
@@ -1208,6 +1251,14 @@ Not recorded, since another process or object refuses it:
   policy of the browser refuses. `NavigationRequest` in the browser process
   ends it before it asks for a loader; it would need a hook there.
 - A WebTransport connection that CSP refuses in its constructor.
+- A favicon that `img-src` refuses, which no part of the page asks for.
+- What an API hands to the browser process with a URL that CSP refuses: the
+  requests of Background Fetch, a federated login's configuration and a payment
+  method's manifest.
+
+A service worker script or scope of another origin is not among them: `register`
+rejects it as a wrong argument, as it does a URL it cannot read, and asks for
+nothing.
 
 A WebSocket the page's security refused has a row whose payload is the reason
 alone ([WebSocket records](native-websocket-v1.md#the-records-of-one-connection)).
@@ -1461,7 +1512,8 @@ the server announced:
   That arrives on another pipe, so the record waits for it as long as a body
   waits for its completion. 0 says that the size is not known: a chunked
   answer, or no raw response. An announced size of 0 is an `empty` body, for
-  nothing was withheld.
+  nothing was withheld, and so is the answer to a `HEAD` request and one with
+  status 204 or 205, which have none whatever they announce.
 - Any other load, such as an image, fails with `net::ERR_BLOCKED_BY_ORB` (-32)
   and no `response_started`. Its row's body case is `blocked_by_orb` too, from
   the error code, also in sessions of older browsers.
@@ -2312,12 +2364,15 @@ browser context), decided in this order:
 | `record_dropped` | In place of `redirect_not_sent`, `not_reported` or `no_raw_response`, when a drop (as for `read_coverage` above) of the session falls between the request's first record and one second after its last, or after its first while it is open | A full queue dropped records while it ran, so the block may have been sent and lost. The second covers the browser writer, which reports drops on its next wake, at most 250 ms later, and then sends its batch. A reason drawn from a record that is there (cache, service worker, download, failure, still open) stands |
 
 `get_request_headers` gives each hop `network_block_missing` and
-`get_request_cookies` gives each hop `sent_missing` (the same reasons, a later
-hop's sent list standing for its network block) and, for a hop with a sent
-list but no received one, `received_missing`: `in_progress`, `failed` (before
-a response), `no_raw_response`, since the received list comes with the
-response headers and what was sent was reported, or `record_dropped` in its
-place under the rule above. The backend reads the session's gap records of
+`get_request_cookies` gives each hop `sent_missing`, by the same rule. The
+network service reports the block and the sent list together, so either one
+says that a hop was sent: beside it the other's absence reads `not_reported`
+(or `in_progress`), and a later hop's makes an earlier hop without both
+`redirect_not_sent`. For a hop with a sent list but no received one,
+`received_missing` is `in_progress`, `failed` (before a response),
+`no_raw_response`, since the received list comes with the response headers and
+what was sent was reported, or `record_dropped` in its place under the rule
+above. The backend reads the session's gap records of
 every category beside the request's own, from a tally it keeps per store: the
 first read scans the whole store for gaps, so a drop early in a long session
 still counts, a later one only the bytes appended since and none while the
@@ -2345,8 +2400,10 @@ and the Cookies tab lists each such hop with it.
   and is never counted there.
 
 The row of a request says itself what of it was lost, so no reader has to
-compare two lists to find out. The request index field `headers_lost` lists
-each part (`request_headers`, `response_headers`, `sent_cookies`,
+compare two lists to find out. It decides per hop by the same rule as
+`get_request_headers` and `get_request_cookies`, so a list that a redirect lost
+is named although the last hop has its own. The request index field
+`headers_lost` lists each part (`request_headers`, `response_headers`, `sent_cookies`,
 `received_cookies`) with its reason: the state of a block or list that was not
 kept (4 to 8), or, for a part with no record, `no_record` when the request
 reached the network (`not_reported` and `no_raw_response` above) or
@@ -2357,8 +2414,10 @@ answer sent none, and a preflight has no cookies. Traffic marks such a row
 `get_cookie_provenance` counts what may hold the cookie it was asked about in
 `list_coverage`: `requests_without_lists` (rows whose `sent_cookies` or
 `received_cookies` have no record, and in a session without request content
-every request that was sent), `lists_not_captured` (lists in state 4 to 8),
-`lists_without_request` (the unattributed count of each producer) and
+every request that was sent), `requests_in_progress` (rows whose last hop's
+lists read `in_progress`, so they may still come), `lists_not_captured` (lists
+in state 4 to 8), `lists_without_request` (the unattributed count of each
+producer), `lists_malformed` (list records that are not valid) and
 `lists_unreadable` (kept lists whose bytes are missing or damaged). `complete`
 is true only when all are zero, no list is unread and no queue dropped a
 record. Before it, an answer over lost lists read as proof that no other
@@ -2487,13 +2546,13 @@ frame and renderer `request_id`. Payload 128 bytes, little endian:
 | 32 | 32 | stack digest: SHA-256 of the stack artifact content |
 | 64 | 16 | innermost frame, in the frame layout below; with flag bit 5 that of the script that asked |
 | 80 | 16 | from version 3: [stack scope](#stack-scope), zero for state 3; earlier versions: zero |
-| 96 | 1 | version 4, state 2: [what asked](#requests-that-start-with-no-script-running), 0 to 3; else zero |
+| 96 | 1 | version 4, state 2: [what asked](#requests-that-start-with-no-script-running), 0 to 4; else zero |
 | 97 | 31 | reserved, zero |
 
 | State | Meaning |
 | ---: | --- |
 | 1 `captured` | Frames walked; the digest names the stack artifact queued with this record, or sent earlier in this configuration and not refused |
-| 2 `no_script` | No JavaScript or Wasm was on the stack, and from version 4 no script is known to have asked for the request earlier; byte 96 says what did. Before version 4 this was also the state of every request that script asked for and the browser started later |
+| 2 `no_script` | No JavaScript or Wasm was on the stack, and from version 4 the thread holds no stack of a script that asked for the request earlier; byte 96 says what asked. Before version 4 this was also the state of every request that script asked for and the browser started later |
 | 3 `unsupported_thread` | A thread with no tables: a worklet or the background loader thread. Version 1 and 2 producers also used it for workers. A synchronous request is walked on its calling thread ([synchronous requests](#synchronous-requests)) |
 | 4 `not_retained_artifact_unavailable` | Frames walked; Artifact category off or no artifact path |
 | 5 `not_retained_budget` | Frames walked; this thread already sent 1,024 stack artifacts in this configuration. Written only by earlier producers, which capped each thread; current ones send every stack |
@@ -2549,9 +2608,13 @@ called them the parser's. A version 4 record answers in this order:
 | 1 | the HTML or XML parser, its preload scanner included |
 | 2 | a style rule or a `style` attribute |
 | 3 | an `import` of a module script |
+| 4 | script, in an earlier task whose stack the thread no longer holds |
 
 Blink names the parser while it runs or a task it scheduled does, and reads the
-other two from the request's own initiator information. Nothing is inferred
+other two from the request's own initiator information. A thread holds the
+stacks of its latest 2,048 scheduled tasks. An `EventSource` connects again long
+after script made it, and by then a page with timers has reused that place: the
+record names script and says its stack is gone. Nothing is inferred
 from a request that none of these covers: it is "not known". That holds for a
 lazy image that comes near the viewport, a media element that tries its next
 `source` after one failed, and a media element's later range requests.
@@ -2807,7 +2870,7 @@ not reach them all; `coverage` says what was read:
 The document adds `scope` (`thread`: `document`, `dedicated_worker`,
 `shared_worker` or `service_worker`, and `isolate_key` as 16 hex digits or
 null), null for `unsupported_thread`. `starter` is `not_known`, `parser`,
-`style` or `module_import` for a version 4 `no_script` record, and null
+`style`, `module_import` or `script_not_held` for a version 4 `no_script` record, and null
 otherwise: a record of an earlier version does not say. `asked_earlier` is
 flag bit 5; then `frames` is empty and `task_segments[0]` is the stack that
 asked. `not_walked_thread_limit` keeps its
@@ -2827,7 +2890,7 @@ records.
 - Origin Trace's Initiator tab shows "Request call stack" with `await`
   separators and an "N frames omitted" marker, opening Sources at a resolved
   frame, and "Request initiator chain" from the request's initiator edges.
-  `no_script` reads "Parser", "CSS", "Module import" or "Not known", which an
+  `no_script` reads "Parser", "CSS", "Module import", "Script, stack gone" or "Not known", which an
   earlier version's record always reads, or "Worker loader" for a worker. A
   request with flag bit 5 is script's, in the tab, in the Traffic table and in
   the flow graph, where it hangs from the frames that asked. A worker stack

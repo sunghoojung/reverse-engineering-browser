@@ -5,7 +5,7 @@ from __future__ import annotations
 from urllib.parse import quote
 
 from live_acceptance.evidence import find_rows, per_request, request_stack
-from live_acceptance.fixture import Fixture, Request, Response, html_response
+from live_acceptance.fixture import Fixture, Request, Response, html_response, text_response
 from live_acceptance.headers import block_headers
 from live_acceptance.pages import document
 from live_acceptance.run import Options, Run
@@ -32,6 +32,8 @@ REB.run('withheld:data', async () => {{
 SECRET = b'{"answer": "for its own site only", "of": "44"}'
 BLOCKED = {"sized": (200, len(SECRET)), "chunked": (200, 0), "missing": (404, len(SECRET))}
 BLOCKED_IMAGE = "/withheld/orb/image"
+# The answer to a HEAD request has no body to keep from the page.
+BODYLESS = "/withheld/orb/head"
 
 
 def blocked_page(other: str) -> str:
@@ -42,6 +44,8 @@ REB.run('withheld:orb', async () => {{
     const response = await fetch('{other}/withheld/orb/' + name + '?r=1', {{mode: 'no-cors'}});
     answers.push([response.type, (await response.text()).length]);
   }}
+  const head = await fetch('{other}{BODYLESS}?r=1', {{method: 'HEAD', mode: 'no-cors'}});
+  answers.push([head.type, (await head.text()).length]);
   const image = new Image();
   image.src = '{other}{BLOCKED_IMAGE}?r=1';
   answers.push(await new Promise(resolve => {{ image.onload = () => resolve('drawn'); image.onerror = () => resolve('failed'); }}));
@@ -51,26 +55,66 @@ REB.run('withheld:orb', async () => {{
 
 
 # Requests the renderer refuses, by path: the reason, the net error that names
-# it, and what asked. The policy allows the last one, which its mode forbids.
-REFUSED = {"/withheld/refused/image": ("csp", -30, "parser"), "/withheld/refused/script": ("csp", -30, "script"),
-           "/withheld/refused/fetch": ("csp", -30, "script"), "/withheld/refused/beacon": ("csp", -30, "script"),
-           "/withheld/allowed/mode": ("same_origin_mode", -20, "script")}
+# it, and what asked, None where layout asks later. The policy allows the paths
+# under allowed/: the mode of the first two and the password in the last one's
+# URL forbid them.
+REFUSED = {"/withheld/refused/image": ("csp", -30, "parser"),
+           **{f"/withheld/refused/{name}": ("csp", -30, "script")
+              for name in ("script", "fetch", "beacon", "worker", "shared", "import", "registered", "video", "track")},
+           "/withheld/refused/object": ("csp", -30, None),
+           "/withheld/allowed/mode": ("same_origin_mode", -20, "script"),
+           "/withheld/allowed/other-worker": ("same_origin_mode", -20, "script"),
+           "/withheld/allowed/password": ("url_credentials", -20, "script")}
+IMPORTER = "/withheld/allowed/importer.js"
+# What the page and its worker see refused, one by one. A beacon and an
+# <object> tell the page nothing.
+REFUSALS = len(REFUSED) - 3
 
 
-def refused_page(other: str) -> Response:
-    policy = (f"img-src 'self'; script-src 'self' 'unsafe-inline'; connect-src 'self' {other}/withheld/allowed/")
+def importer_script(other: str) -> str:
+    return (f"try {{ importScripts('{other}/withheld/refused/import?r=1'); postMessage('ran'); }} "
+            "catch { postMessage('refused'); }\n")
+
+
+def refused_page(own: str, other: str) -> Response:
+    policy = (f"img-src 'self'; script-src 'self' 'unsafe-inline'; media-src 'self'; object-src 'self'; "
+              f"connect-src 'self' {other}/withheld/allowed/; "
+              f"worker-src {own}/withheld/allowed/ {other}/withheld/allowed/")
+    secret = own.replace("://", "://reader:password@")
     return html_response(document("requests that are never sent", f"""<img src="{other}/withheld/refused/image?r=1" alt="">
 <script>
 REB.run('withheld:refused', async () => {{
-  const script = document.createElement('script');
-  script.src = '{other}/withheld/refused/script?r=1';
-  const answers = [await new Promise(resolve => {{
-    script.onload = () => resolve('ran'); script.onerror = () => resolve('refused'); document.body.append(script);
-  }})];
+  const answers = [];
+  const settled = target => new Promise(resolve => {{
+    target.onload = () => resolve('answered');
+    target.onmessage = event => resolve(event.data);
+    target.onerror = event => {{ event.preventDefault?.(); resolve('refused'); }};
+  }});
+  const load = (name, set, parent = document.body) => {{
+    const element = Object.assign(document.createElement(name), set);
+    parent.append(element);
+    return [element, settled(element)];
+  }};
+  const worker = async make => {{ try {{ return await settled(make()); }} catch {{ return 'refused'; }} }};
   const ask = (path, init) => fetch('{other}' + path, init).then(() => 'answered', () => 'refused');
+  answers.push(await load('script', {{src: '{other}/withheld/refused/script?r=1'}})[1]);
   answers.push(await ask('/withheld/refused/fetch?r=1', {{method: 'POST', body: 'x'}}));
   navigator.sendBeacon('{other}/withheld/refused/beacon?r=1', 'x');
   answers.push(await ask('/withheld/allowed/mode?r=1', {{mode: 'same-origin'}}));
+  answers.push(await worker(() => new Worker('/withheld/refused/worker?r=1')));
+  answers.push(await worker(() => new Worker('{other}/withheld/allowed/other-worker?r=1')));
+  answers.push(await worker(() => new SharedWorker('/withheld/refused/shared?r=1')));
+  answers.push(await worker(() => new Worker('{IMPORTER}')));
+  answers.push(await navigator.serviceWorker.register('/withheld/refused/registered?r=1')
+    .then(() => 'answered', () => 'refused'));
+  const [video, videoSettled] = load('video', {{src: '{other}/withheld/refused/video?r=1'}});
+  answers.push(await videoSettled);
+  const [track, trackSettled] = load('track', {{src: '{other}/withheld/refused/track?r=1'}}, video);
+  track.track.mode = 'showing';
+  answers.push(await trackSettled);
+  answers.push(await load('img', {{src: '{secret}/withheld/allowed/password?r=1'}})[1]);
+  load('object', {{type: 'application/pdf', data: '{other}/withheld/refused/object?r=1'}});
+  await REB.sleep(500);
   return answers;
 }});
 </script>"""), [("Content-Security-Policy", policy)])
@@ -86,9 +130,12 @@ def _secret(request: Request) -> Response:
 def install(fx: Fixture, _options: Options) -> None:
     fx.page("/withheld/data.html", DATA_PAGE)
     fx.route("/withheld/orb.html", lambda _r: html_response(blocked_page(fx.cross_site_origin)))
-    for path in [*(f"/withheld/orb/{name}" for name in BLOCKED), BLOCKED_IMAGE]:
+    for path in [*(f"/withheld/orb/{name}" for name in BLOCKED), BODYLESS, BLOCKED_IMAGE]:
         fx.route(path, _secret)
-    fx.route("/withheld/refused.html", lambda _r: refused_page(fx.cross_site_origin))
+    fx.route("/withheld/refused.html", lambda _r: refused_page(fx.origin, fx.cross_site_origin))
+    # A worker has the policy its own script came with.
+    fx.route(IMPORTER, lambda _r: text_response(importer_script(fx.cross_site_origin), "text/javascript",
+                                                [("Content-Security-Policy", "script-src 'self'")]))
     for path in REFUSED:
         fx.route(path, _secret)
 
@@ -123,9 +170,12 @@ def verify_data_urls(run: Run) -> None:
 
 def verify_blocked_bodies(run: Run) -> None:
     ok, answers = run.result("withheld:orb")
-    want = [["opaque", 0]] * len(BLOCKED) + ["failed"]
+    want = [["opaque", 0]] * (len(BLOCKED) + 1) + ["failed"]
     problems = [] if ok and answers == want else [f"the page got {answers}, expected {want}"]
     rows = run.rows()
+    head = find_rows(rows, target=f"{BODYLESS}?r=1")
+    if [(row.get("response_body") or {}).get("case") for row in head] != ["empty"]:
+        problems.append(f"{BODYLESS}: {[row.get('response_body') for row in head]}, expected one empty body")
     for path, status, announced in [*((f"/withheld/orb/{name}", status, str(length))
                                       for name, (status, length) in BLOCKED.items()), (BLOCKED_IMAGE, "failed", None)]:
         found = find_rows(rows, target=f"{path}?r=1")
@@ -145,13 +195,15 @@ def verify_blocked_bodies(run: Run) -> None:
         if ("x-reb-kept", "from the page") not in [(name.lower(), value) for name, value in headers]:
             problems.append(f"{path}: the headers the server sent are not kept: {headers}")
     run.report.check(ISSUE, "bodies ORB blocked", problems,
-                     "each says that the browser blocked it, with the size and the headers the server sent, and none "
-                     "reads as empty")
+                     "each says that the browser blocked it, with the size and the headers the server sent, and only "
+                     "the answer to a HEAD reads as empty")
 
 
 def verify_refused_requests(run: Run) -> None:
     ok, answers = run.result("withheld:refused")
-    problems = [] if ok and answers == ["refused"] * 3 else [f"the page got {answers}, expected three refusals"]
+    problems = []
+    if not ok or answers != ["refused"] * REFUSALS:
+        problems.append(f"the page got {answers}, expected {REFUSALS} refusals")
     rows = run.rows()
     for path, (reason, error, initiator) in REFUSED.items():
         found = find_rows(rows, target=f"{path}?r=1")
@@ -160,14 +212,15 @@ def verify_refused_requests(run: Run) -> None:
                             "expected one row and nothing sent")
             continue
         row = found[0]
+        want = ("failed", reason, error, initiator or row["initiator"], [])
         got = (row["status"], row.get("blocked_reason"), row.get("error_code"), row["initiator"], row.get("headers_lost"))
-        if got != ("failed", reason, error, initiator, []):
-            problems.append(f"{path}: {got}, expected {('failed', reason, error, initiator, [])}")
+        if got != want:
+            problems.append(f"{path}: {got}, expected {want}")
         if initiator == "script" and request_stack(run.api, row).get("status") != "recorded":
             problems.append(f"{path}: the script that asked is not named")
     run.report.check(ISSUE, "requests never sent", problems,
-                     "each request the page's policy or its mode forbids has a row with the reason and the code that "
-                     "asked, and the server saw none")
+                     "each request the page's policy, its mode or its URL forbids has a row with the reason and the "
+                     "code that asked, and the server saw none")
 
 
 def verify(run: Run) -> None:

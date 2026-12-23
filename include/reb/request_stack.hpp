@@ -71,8 +71,8 @@ inline constexpr std::uint8_t kRequestStackTaskChainTruncated = 1U << 4U;
 // The nearest task segment is that script's stack; no frame was walked.
 inline constexpr std::uint8_t kRequestStackAskedEarlier = 1U << 5U;
 // Byte 96 of a version 4 no_script record: 0 not known, 1 the parser, 2 a
-// style rule, 3 a module's import.
-inline constexpr std::uint8_t kRequestStarterLimit = 3;
+// style rule, 3 a module's import, 4 a script whose stack is no longer held.
+inline constexpr std::uint8_t kRequestStarterLimit = 4;
 inline constexpr std::uint8_t kTaskKindMicrotask = 9;
 // Version 3 segments and version 2 async_task_stack records: kinds 10 to 12.
 inline constexpr std::uint8_t kTaskKindMessagePort = 10;

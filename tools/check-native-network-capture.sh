@@ -22,7 +22,7 @@ headers=(
   brave/components/reverse_engineering_browser/browser/native_artifact_capture_sink.h
   brave/components/reverse_engineering_browser/browser/native_response_body_capture.h
   net/http/http_request_headers.h services/network/public/cpp/data_element.h
-  services/network/public/cpp/resource_request_body.h url/gurl.h
+  services/network/public/cpp/resource_request_body.h url/gurl.h url/origin.h
   base/component_export.h base/synchronization/lock.h base/functional/bind.h
   base/memory/scoped_refptr.h base/task/thread_pool.h base/functional/callback.h
   base/functional/callback_helpers.h base/task/bind_post_task.h base/task/sequenced_task_runner.h

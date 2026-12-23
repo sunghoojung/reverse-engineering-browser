@@ -37,6 +37,7 @@ HEADERS = (
     "mojo/public/cpp/system/data_pipe.h",
     "mojo/public/cpp/system/data_pipe_drainer.h",
     "url/gurl.h",
+    "url/origin.h",
     "net/http/http_request_headers.h",
     "services/network/public/cpp/data_element.h",
     "services/network/public/cpp/resource_request_body.h",

@@ -94,9 +94,10 @@ struct NativeCorsPreflight final {
 };
 using NativeCorsPreflightObserver = void (*)(const NativeCorsPreflight& preflight);
 
-// Any session with the Network category registers one, content capture or not:
-// without content capture no request has the ID that would name it, so the sink
-// counts the preflight instead of recording it.
+// Any session with the Network category registers one, content capture or not.
+// The network service reports a preflight only for a request that has a DevTools
+// ID, which the sink gives with content capture, and to a factory that has an
+// observer. The sink counts the rest from the request itself.
 COMPONENT_EXPORT(REB_NETWORK_HEADERS_HOOK)
 void SetNativeCorsPreflightObserver(NativeCorsPreflightObserver observer) noexcept;
 

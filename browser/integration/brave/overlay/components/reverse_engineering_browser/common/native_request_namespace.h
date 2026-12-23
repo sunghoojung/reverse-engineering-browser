@@ -41,6 +41,10 @@ inline constexpr std::uint64_t kNativeWorkerAnswerRequestBase =
   return request_id > kNativePreflightRequestBase && request_id <= kNativeWorkerAnswerRequestBase;
 }
 
+[[nodiscard]] constexpr bool IsNativeWorkerAnswerRequest(const std::uint64_t request_id) noexcept {
+  return request_id > kNativeWorkerAnswerRequestBase && request_id < (std::uint64_t{1} << 53U);
+}
+
 inline bool NativeRendererIssuedRequestId(int factory_type) noexcept {
   return factory_type == static_cast<int>(NativeUrlLoaderFactoryKind::kDocumentSubResource) ||
          factory_type == static_cast<int>(NativeUrlLoaderFactoryKind::kWorkerSubResource) ||

@@ -13,13 +13,12 @@ namespace {
 
 constexpr std::size_t kChunkBytes = 64U * 1024U;
 // The UI thread's other work waits no longer than this many bytes take, and an
-// item without bytes counts as some.
+// item counts as some besides its own.
 constexpr std::size_t kTurnBytes = 1024U * 1024U;
 constexpr std::size_t kItemBytes = 256;
 // network::mojom::WebSocketMessageType, which this class does not know.
 constexpr std::uint8_t kText = 1;
 constexpr std::uint8_t kBinary = 2;
-constexpr std::uint8_t kMostEmpty = 64;
 
 bool IsWholeAndEmpty(const NativeWebSocketPump::Item& item) noexcept {
   return item.kind == NativeWebSocketPump::Kind::kData && item.last && item.left == 0 &&
@@ -28,83 +27,79 @@ bool IsWholeAndEmpty(const NativeWebSocketPump::Item& item) noexcept {
 
 }  // namespace
 
+NativeWebSocketPump::NativeWebSocketPump(Ends& ends) : ends_(ends) {}
+NativeWebSocketPump::~NativeWebSocketPump() = default;
+
 void NativeWebSocketPump::Push(Item item) {
-  ending_ = ending_ || item.kind == Kind::kDropped || item.kind == Kind::kEnded;
-  if (!IsWholeAndEmpty(item)) {
-    const std::uint64_t missing = item.kind == Kind::kData ? item.left : 0;
-    queue_.push_back({.item = std::move(item), .missing = missing});
+  if (!rest_ && (item.kind == Kind::kDropped || item.kind == Kind::kEnded)) {
+    rest_.emplace();
+    rest_->taken = front_.done;
+    rest_->recorded = front_;
+    rest_->passed = front_;
+  }
+  if (item.kind != Kind::kData) {
+    queue_.push_back({.size = events_.size(), .kind = item.kind});
+    events_.push_back(std::move(item));
     return;
   }
-  if (queue_.empty() || queue_.back().empty == 0 || queue_.back().empty == kMostEmpty) {
-    queue_.emplace_back();
+  const bool run = IsWholeAndEmpty(item);
+  if (run && !rest_ && !queue_.empty() && queue_.back().run && queue_.back().type == item.type) {
+    ++queue_.back().size;
+    return;
   }
-  Entry& entry = queue_.back();
-  if (item.type == kBinary) {
-    entry.binary |= std::uint64_t{1} << entry.empty;
-  }
-  ++entry.empty;
+  queue_.push_back({.size = run ? 1 : item.left, .type = item.type, .last = item.last, .run = run});
 }
 
-NativeWebSocketPump::Item NativeWebSocketPump::EmptyOf(const Entry& entry,
-                                                       const std::uint8_t at) noexcept {
-  return {.type = ((entry.binary >> at) & 1U) != 0 ? kBinary : kText};
+NativeWebSocketPump::Item NativeWebSocketPump::FrameOf(const Entry& entry) {
+  return {.type = entry.type, .last = entry.last, .left = entry.run ? 0 : entry.size};
 }
 
-void NativeWebSocketPump::PassEvents() {
-  discard_ = true;
-  for (std::size_t index = passed_; index < queue_.size(); ++index) {
-    Entry& entry = queue_[index];
-    if (entry.item.kind != Kind::kData && !entry.announced) {
-      entry.announced = true;
-      ends_->Pass(entry.item);
-    }
-  }
+void NativeWebSocketPump::Clear() {
+  queue_.clear();
+  events_.clear();
+  front_ = {};
 }
 
 NativeWebSocketPump::Step NativeWebSocketPump::Run() {
   std::size_t moved = 0;
-  while (!ending_ && !queue_.empty()) {
+  while (!rest_ && !queue_.empty()) {
     if (moved >= kTurnBytes) {
       return Step::kYield;
     }
-    Entry& entry = queue_.front();
     moved += kItemBytes;
-    if (entry.item.kind == Kind::kData) {
-      const std::uint64_t before = entry.missing;
+    const Entry entry = queue_.front();
+    if (entry.kind == Kind::kData) {
+      const std::uint64_t before = front_.done;
       const Step step = Move(entry);
       if (step != Step::kIdle) {
         return step;
       }
-      moved += static_cast<std::size_t>(before - entry.missing);
-      const bool whole =
-          entry.empty != 0 ? entry.empty_recorded == entry.empty : entry.missing == 0;
-      if (whole) {
-        queue_.pop_front();
+      moved += static_cast<std::size_t>(front_.done - before);
+      if (front_.done < entry.size) {
+        continue;
       }
-      continue;
+    } else {
+      const Item& event = events_[static_cast<std::size_t>(entry.size)];
+      ends_->Note(event);
+      ends_->Pass(event);
     }
-    const Entry event = std::move(entry);
     queue_.pop_front();
-    ends_->Note(event.item);
-    if (!event.announced) {
-      ends_->Pass(event.item);
-    }
+    front_ = {};
   }
-  return ending_ ? RunToEnd() : Step::kIdle;
+  return rest_ ? RunToEnd() : Step::kIdle;
 }
 
-NativeWebSocketPump::Step NativeWebSocketPump::Move(Entry& entry) {
-  const bool empty = entry.empty != 0;
-  const Item one = empty ? EmptyOf(entry, entry.empty_recorded) : Item();
-  const Item& frame = empty ? one : entry.item;
-  if (!entry.announced) {
-    entry.announced = true;
+NativeWebSocketPump::Step NativeWebSocketPump::Move(const Entry& entry) {
+  const Item frame = FrameOf(entry);
+  if (!front_.announced) {
+    front_.announced = true;
     if (!discard_) {
       ends_->Pass(frame);
     }
   }
+  const std::uint64_t left = entry.run ? 0 : entry.size - front_.done;
   std::size_t size = 0;
-  if (entry.missing != 0) {
+  if (left != 0) {
     std::size_t room = kChunkBytes;
     if (!discard_) {
       const State target = ends_->Room(room);
@@ -117,8 +112,8 @@ NativeWebSocketPump::Step NativeWebSocketPump::Move(Entry& entry) {
       }
     }
     chunk_.resize(kChunkBytes);
-    const auto wanted = static_cast<std::size_t>(
-        std::min<std::uint64_t>(entry.missing, std::min(room, kChunkBytes)));
+    const auto wanted =
+        static_cast<std::size_t>(std::min<std::uint64_t>(left, std::min(room, kChunkBytes)));
     const State source = ends_->Peek(std::span(chunk_).first(wanted), size);
     if (source == State::kWait) {
       return Step::kWaitSource;
@@ -126,12 +121,12 @@ NativeWebSocketPump::Step NativeWebSocketPump::Move(Entry& entry) {
     if (source == State::kClosed) {
       ends_->CloseTarget();
       discard_ = true;
-      entry.missing = 0;
+      front_.done = entry.size;
       return Step::kIdle;
     }
   }
   const std::span<const std::uint8_t> bytes = std::span(chunk_).first(size);
-  if (!ends_->Record(frame, frame.last && size == entry.missing, bytes)) {
+  if (!ends_->Record(frame, frame.last && size == left, bytes)) {
     return Step::kWaitRecord;
   }
   if (size != 0) {
@@ -139,24 +134,24 @@ NativeWebSocketPump::Step NativeWebSocketPump::Move(Entry& entry) {
     if (!discard_) {
       ends_->Put(bytes);
     }
-    entry.missing -= size;
+    front_.done += size;
   }
-  if (empty) {
-    ++entry.empty_recorded;
-    ++entry.empty_passed;
-    entry.announced = false;
+  if (entry.run) {
+    ++front_.done;
+    front_.announced = false;
   }
   return Step::kIdle;
 }
 
 NativeWebSocketPump::Step NativeWebSocketPump::RunToEnd() {
   const bool taken = TakeRest();
-  const Step record = RecordRest();
-  const Step pass = PassRest();
-  const std::size_t done = std::min(recorded_, passed_);
-  queue_.erase(queue_.begin(), queue_.begin() + static_cast<std::ptrdiff_t>(done));
-  recorded_ -= done;
-  passed_ -= done;
+  const Step record = RecordRest(/*all=*/false);
+  Step pass = PassRest();
+  if ((at_once_ || rest_->cut) && (pass == Step::kWaitTarget || pass == Step::kWaitSource)) {
+    // The events are left, and nothing they would wait for.
+    discard_ = true;
+    pass = PassRest();
+  }
   if (record == Step::kYield || pass == Step::kYield) {
     return Step::kYield;
   }
@@ -168,113 +163,133 @@ NativeWebSocketPump::Step NativeWebSocketPump::RunToEnd() {
   return pass == Step::kIdle ? record : pass;
 }
 
+void NativeWebSocketPump::HandOver() {
+  if (rest_) {
+    // Whether the source still has some makes no difference any more.
+    static_cast<void>(TakeRest());
+    static_cast<void>(RecordRest(/*all=*/true));
+  }
+}
+
 bool NativeWebSocketPump::TakeRest() {
-  for (Entry& entry : queue_) {
-    while (entry.missing != 0) {
+  for (; rest_->entry < queue_.size(); ++rest_->entry, rest_->taken = 0) {
+    const Entry& entry = queue_[rest_->entry];
+    if (entry.kind != Kind::kData || entry.run) {
+      continue;
+    }
+    while (!rest_->cut && rest_->taken < entry.size) {
       chunk_.resize(kChunkBytes);
       const auto wanted =
-          static_cast<std::size_t>(std::min<std::uint64_t>(entry.missing, kChunkBytes));
+          static_cast<std::size_t>(std::min<std::uint64_t>(entry.size - rest_->taken, kChunkBytes));
       std::size_t size = 0;
       const State source = ends_->Peek(std::span(chunk_).first(wanted), size);
       if (source == State::kWait) {
         return false;
       }
       if (source == State::kClosed) {
-        entry.cut = true;
-        entry.missing = 0;
+        rest_->cut = true;
         break;
       }
       const auto bytes = std::span<const std::uint8_t>(chunk_).first(size);
-      entry.bytes.insert(entry.bytes.end(), bytes.begin(), bytes.end());
-      entry.missing -= size;
+      rest_->bytes.insert(rest_->bytes.end(), bytes.begin(), bytes.end());
+      rest_->taken += size;
       ends_->Take(size);
     }
   }
   return true;
 }
 
-NativeWebSocketPump::Step NativeWebSocketPump::RecordRest() {
+std::span<const std::uint8_t> NativeWebSocketPump::Held(const Place& place) const {
+  const Entry& entry = queue_[place.entry];
+  const auto held = std::span<const std::uint8_t>(rest_->bytes).subspan(place.at);
+  return entry.run ? held.first(0)
+                   : held.first(static_cast<std::size_t>(
+                         std::min<std::uint64_t>(held.size(), entry.size - place.done)));
+}
+
+NativeWebSocketPump::Step NativeWebSocketPump::RecordRest(const bool all) {
+  Place& place = rest_->recorded;
   std::size_t moved = 0;
-  for (; recorded_ < queue_.size(); ++recorded_) {
-    Entry& entry = queue_[recorded_];
-    if (entry.item.kind != Kind::kData) {
-      ends_->Note(entry.item);
+  for (; place.entry < queue_.size(); ++place.entry, place.done = 0) {
+    const Entry& entry = queue_[place.entry];
+    if (entry.kind != Kind::kData) {
+      ends_->Note(events_[static_cast<std::size_t>(entry.size)]);
       continue;
     }
-    for (; entry.empty_recorded < entry.empty; ++entry.empty_recorded) {
-      if (moved >= kTurnBytes) {
+    const Item frame = FrameOf(entry);
+    do {
+      if (moved >= kTurnBytes && !all) {
         return Step::kYield;
       }
-      if (!ends_->Record(EmptyOf(entry, entry.empty_recorded), true, {})) {
+      const std::span<const std::uint8_t> bytes = Held(place);
+      const std::uint64_t left = entry.run ? 0 : entry.size - place.done;
+      if (bytes.empty() && left != 0) {
+        if (rest_->cut || all) {
+          break;
+        }
+        return Step::kIdle;
+      }
+      if (!ends_->Record(frame, frame.last && bytes.size() == left, bytes)) {
         return Step::kWaitRecord;
       }
-      moved += kItemBytes;
-    }
-    if (entry.empty != 0) {
-      continue;
-    }
-    const auto rest = std::span<const std::uint8_t>(entry.bytes).subspan(entry.bytes_recorded);
-    const bool whole = entry.missing == 0 && !entry.cut;
-    // An empty frame can still be the last of its message.
-    if (!rest.empty() || (whole && entry.bytes.empty())) {
-      if (!ends_->Record(entry.item, entry.item.last && whole, rest)) {
-        return Step::kWaitRecord;
-      }
-      entry.bytes_recorded = entry.bytes.size();
-    }
-    if (entry.missing != 0) {
-      return Step::kIdle;
-    }
+      moved += kItemBytes + bytes.size();
+      place.at += bytes.size();
+      place.done += entry.run ? 1 : bytes.size();
+    } while (place.done < entry.size);
   }
   return Step::kIdle;
 }
 
 NativeWebSocketPump::Step NativeWebSocketPump::PassRest() {
+  Place& place = rest_->passed;
   std::size_t moved = 0;
-  for (; passed_ < queue_.size(); ++passed_) {
-    Entry& entry = queue_[passed_];
-    if (entry.item.kind != Kind::kData) {
-      if (!entry.announced) {
-        entry.announced = true;
-        ends_->Pass(entry.item);
-      }
+  for (; place.entry < queue_.size(); ++place.entry, place.done = 0, place.announced = false) {
+    const Entry& entry = queue_[place.entry];
+    if (entry.kind != Kind::kData) {
+      ends_->Pass(events_[static_cast<std::size_t>(entry.size)]);
       continue;
     }
-    for (; entry.empty_passed < entry.empty && !discard_; ++entry.empty_passed) {
+    const Item frame = FrameOf(entry);
+    while (!discard_) {
       if (moved >= kTurnBytes) {
         return Step::kYield;
       }
-      if (!std::exchange(entry.announced, false)) {
-        ends_->Pass(EmptyOf(entry, entry.empty_passed));
-      }
       moved += kItemBytes;
-    }
-    if (entry.empty != 0 || discard_) {
-      continue;
-    }
-    if (!std::exchange(entry.announced, true)) {
-      ends_->Pass(entry.item);
-    }
-    while (entry.bytes_passed < entry.bytes.size() && !discard_) {
+      if (!place.announced) {
+        place.announced = true;
+        ends_->Pass(frame);
+      }
+      if (entry.run) {
+        place.announced = false;
+        if (++place.done == entry.size) {
+          break;
+        }
+        continue;
+      }
+      if (place.done == entry.size) {
+        break;
+      }
+      const std::span<const std::uint8_t> bytes = Held(place);
+      if (bytes.empty() && !rest_->cut) {
+        return Step::kWaitSource;
+      }
       std::size_t room = 0;
-      const State target = ends_->Room(room);
+      const State target = bytes.empty() ? State::kClosed : ends_->Room(room);
       if (target == State::kWait) {
         return Step::kWaitTarget;
       }
-      discard_ = target == State::kClosed;
-      if (!discard_) {
-        const auto rest = std::span<const std::uint8_t>(entry.bytes).subspan(entry.bytes_passed);
-        const std::size_t size = std::min(room, rest.size());
-        ends_->Put(rest.first(size));
-        entry.bytes_passed += size;
+      if (target == State::kClosed) {
+        if (bytes.empty()) {
+          ends_->CloseTarget();
+        }
+        discard_ = true;
+        break;
       }
-    }
-    if (entry.missing != 0 && !discard_) {
-      return Step::kIdle;
-    }
-    if (entry.cut && !discard_) {
-      ends_->CloseTarget();
-      discard_ = true;
+      const std::size_t size = std::min(room, bytes.size());
+      ends_->Put(bytes.first(size));
+      place.at += size;
+      place.done += size;
+      moved += size;
     }
   }
   return Step::kIdle;

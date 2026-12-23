@@ -79,6 +79,10 @@ class NativeWebSocketCapture final {
                              std::uint16_t requested_protocols) noexcept;
   // The handshake's answer, whether it opened the connection or refused it.
   void OnResponse(std::uint64_t request_id, const network::mojom::URLResponseHead& head) noexcept;
+  // `hand_over` runs once, as capture ends: whoever holds messages of the
+  // connection that had to wait reports them now, and its end when it had one.
+  // Nothing is refused then.
+  void OnRelayed(std::uint64_t request_id, base::OnceClosure hand_over) noexcept;
   // `wire_observed` is whether the network service reports wire sizes.
   void OnOpened(std::uint64_t request_id,
                 std::string_view protocol,
@@ -98,7 +102,14 @@ class NativeWebSocketCapture final {
                    NativeWebSocketDirection direction,
                    std::span<const std::uint64_t> sizes) noexcept;
   void OnControlFrames(std::uint64_t request_id, std::uint64_t count) noexcept;
+  // The page's messages reach the network service no more: none that comes from
+  // here on was on the wire.
+  void OnNetworkGone(std::uint64_t request_id) noexcept;
   void OnPageClose(std::uint64_t request_id, std::uint16_t code, std::string_view reason) noexcept;
+  // The server's close frame arrived, perhaps behind messages that are not
+  // recorded yet: it is the closer unless the page's close went out before.
+  void OnServerCloses(std::uint64_t request_id) noexcept;
+  // Its place among the messages.
   void OnServerClose(std::uint64_t request_id) noexcept;
   void OnDropped(std::uint64_t request_id,
                  bool clean,
@@ -116,8 +127,10 @@ class NativeWebSocketCapture final {
   // Nothing more will be reported: writes the rest of the log and the end.
   void Finish(std::uint64_t request_id) noexcept;
 
-  // Capture end, while the session can still record: every connection that has
-  // not ended is written as still open, then the recorder's own totals.
+  // Capture end, while the session can still record: takes what had to wait,
+  // writes every connection that has not ended as still open, then the
+  // recorder's own totals. What the artifact memory has no room for is counted
+  // as lost.
   void Flush() noexcept;
   // As NativeResponseBodyCapture's.
   bool OnStreamRefused(std::uint64_t artifact_id, NativeArtifactReceiveStatus status) noexcept;
@@ -151,6 +164,8 @@ class NativeWebSocketCapture final {
     NativeWebSocketOpcode opcode = NativeWebSocketOpcode::kText;
     // The last message still misses its end.
     bool open = false;
+    // Some of it never was on the wire.
+    bool off_wire = false;
   };
   struct Segment final {
     NativeWebSocketSegmentSummary summary;
@@ -162,6 +177,10 @@ class NativeWebSocketCapture final {
     std::vector<std::uint8_t> pending;
     std::size_t offered = 0;
     Spans spans;
+    // Capture ends and there is no room: entries are counted and not kept, from
+    // these messages of each direction on.
+    bool full = false;
+    std::array<std::optional<std::uint64_t>, 2> unkept;
     // Full or old enough; it only waits for the pool to take the rest.
     bool ending = false;
     bool waiting = false;
@@ -178,6 +197,8 @@ class NativeWebSocketCapture final {
     std::array<Direction, 2> directions;
     std::shared_ptr<Loss> loss;
     bool deflate = false;
+    base::OnceClosure hand_over;
+    bool network_gone = false;
     // What the end record says so far.
     NativeWebSocketClosedSummary closed;
     std::optional<NativeWebSocketCloser> closer;
@@ -218,7 +239,7 @@ class NativeWebSocketCapture final {
   bool EndSegment(Connection& connection);
   // Writes the record of a segment whose bytes are with the stream or lost.
   void WriteSegment(Connection& connection);
-  // The messages the end of capture cuts off, whose bytes are still pending.
+  // The messages the end of capture cuts off.
   [[nodiscard]] static Spans CutSpans(const Segment& segment);
   void LoseSegment(Loss& loss, const Spans& spans);
   void CountLost(Loss& loss, const Spans& spans);
@@ -235,6 +256,8 @@ class NativeWebSocketCapture final {
   std::uint64_t expires_at_monotonic_ns_ = 0;
   bool content_ = false;
   bool logs_ = false;
+  // Flush() is at work: a message part waits for no room.
+  bool flushing_ = false;
   bool flushed_ = false;
   // Tasks of an earlier configuration find another value and do nothing.
   std::uint64_t generation_ = 0;

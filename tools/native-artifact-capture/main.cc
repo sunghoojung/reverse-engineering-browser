@@ -14,6 +14,7 @@
 #include <iterator>
 #include <limits>
 #include <mutex>
+#include <numeric>
 #include <ranges>
 #include <set>
 #include <span>
@@ -516,6 +517,8 @@ void Lifecycle(reb::ArtifactReceiver& receiver) {
 #include "websocket_fixture.h"
 #include "websocket_pump_test.h"
 #include "websocket_relay_test.h"
+
+#include "websocket_relay_random_test.h"
 }  // namespace
 
 void NativeWasmExecutionOutcomes(reb::ArtifactReceiver& receiver) {
@@ -695,6 +698,7 @@ int main(int argc, char** argv) {
     WebSockets(output);
     WebSocketPump();
     WebSocketRelay();
+    WebSocketRelayRandom();
     event_wire.flush();
     artifact_wire.flush();
     ack_wire.flush();

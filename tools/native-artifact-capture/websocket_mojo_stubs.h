@@ -2,7 +2,8 @@
 // of Mojo and //services/network, in one process and in memory. As in Chromium,
 // a message arrives in a task of its own after those sent on its pipe before
 // it, a closed pipe is noticed after the last of them, and a watcher is told of
-// a data pipe in a task. Tasks wait for SequencedTaskRunner::RunPosted().
+// a data pipe in a task. Tasks wait for SequencedTaskRunner::RunPosted(). They
+// run in the order of what caused them, unless a test sets TestPipeOrder::random.
 #pragma once
 
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <random>
 #include <span>
 #include <string>
 #include <string_view>
@@ -117,15 +119,83 @@ struct MojoCreateDataPipeOptions {
 namespace mojo {
 struct HandleSignalsState {};
 
+// A pipe keeps its own order, and between two of them there is none. With
+// `random` a test gets that too: tasks of different pipes run in any order, what
+// a producer writes and its closing reach the consumer later and in parts, and
+// free room is offered in parts.
+struct TestPipeOrder {
+  using Lane = std::pair<const void*, std::deque<base::OnceClosure>>;
+  static inline std::mt19937* random = nullptr;
+  // In the order the pipes came up, since their addresses differ between runs.
+  static inline std::vector<Lane> lanes;
+
+  static std::size_t Below(const std::size_t limit) { return random ? (*random)() % limit : 0; }
+  static void Post(const void* pipe, base::OnceClosure task) {
+    auto& runner = *base::SequencedTaskRunner::GetCurrentDefault();
+    if (!random) {
+      runner.PostTask(base::Location(), std::move(task));
+      return;
+    }
+    auto lane = std::find_if(lanes.begin(), lanes.end(),
+                             [pipe](const Lane& other) { return other.first == pipe; });
+    if (lane == lanes.end()) {
+      lane = lanes.insert(lanes.end(), {pipe, std::deque<base::OnceClosure>()});
+    }
+    lane->second.push_back(std::move(task));
+    runner.PostTask(base::Location(), &RunOne);
+  }
+  static void RunOne() {
+    const auto lane = lanes.begin() + static_cast<std::ptrdiff_t>(Below(lanes.size()));
+    base::OnceClosure task = std::move(lane->second.front());
+    lane->second.pop_front();
+    if (lane->second.empty()) {
+      lanes.erase(lane);
+    }
+    std::move(task).Run();
+  }
+};
+
 // Both ends of a data pipe. A watcher is a closure its pipe runs at a change.
-struct TestDataPipe {
+struct TestDataPipe : std::enable_shared_from_this<TestDataPipe> {
   explicit TestDataPipe(std::size_t size) : capacity(size) {}
+  [[nodiscard]] std::size_t Room() const { return capacity - bytes.size() - on_way; }
+  void Write(std::span<const std::uint8_t> more) {
+    while (TestPipeOrder::random && !more.empty()) {
+      const auto part = more.first(1 + TestPipeOrder::Below(more.size()));
+      more = more.subspan(part.size());
+      on_way += part.size();
+      TestPipeOrder::Post(this, [pipe = shared_from_this(),
+                                 part = std::vector<std::uint8_t>(part.begin(), part.end())] {
+        pipe->on_way -= part.size();
+        pipe->Arrive(part);
+      });
+    }
+    if (!more.empty()) {
+      Arrive(more);
+    }
+  }
+  void Arrive(const std::span<const std::uint8_t> more) {
+    bytes.insert(bytes.end(), more.begin(), more.end());
+    Changed();
+  }
+  void CloseProducer() {
+    if (TestPipeOrder::random) {
+      TestPipeOrder::Post(this, [pipe = shared_from_this()] {
+        pipe->producer_open = false;
+        pipe->Changed();
+      });
+      return;
+    }
+    producer_open = false;
+    Changed();
+  }
   void Changed() {
     for (const auto& watcher : std::vector(watchers)) {
       watcher.second();
     }
   }
   std::vector<std::uint8_t> bytes;
+  std::size_t on_way = 0;
   std::size_t capacity;
   bool producer_open = true;
   bool consumer_open = true;
@@ -168,15 +238,15 @@ class DataPipeProducerHandle {
  public:
   static constexpr std::size_t kNoSizeHint = 0;
   explicit DataPipeProducerHandle(std::shared_ptr<TestDataPipe> pipe) : pipe_(std::move(pipe)) {}
-  ~DataPipeProducerHandle() {
-    pipe_->producer_open = false;
-    pipe_->Changed();
-  }
+  ~DataPipeProducerHandle() { pipe_->CloseProducer(); }
   MojoResult BeginWriteData(std::size_t, std::uint32_t, std::span<std::uint8_t>& buffer) {
     if (!pipe_->consumer_open) {
       return MOJO_RESULT_FAILED_PRECONDITION;
     }
-    room_.resize(pipe_->capacity - pipe_->bytes.size());
+    room_.resize(pipe_->Room());
+    if (TestPipeOrder::random && !room_.empty()) {
+      room_.resize(1 + TestPipeOrder::Below(room_.size()));
+    }
     buffer = room_;
     return room_.empty() ? MOJO_RESULT_SHOULD_WAIT : MOJO_RESULT_OK;
   }
@@ -187,17 +257,14 @@ class DataPipeProducerHandle {
     if (!pipe_->consumer_open) {
       return MOJO_RESULT_FAILED_PRECONDITION;
     }
-    if (bytes.size() > pipe_->capacity - pipe_->bytes.size()) {
+    if (bytes.size() > pipe_->Room()) {
       return MOJO_RESULT_SHOULD_WAIT;
     }
-    pipe_->bytes.insert(pipe_->bytes.end(), bytes.begin(), bytes.end());
-    if (!bytes.empty()) {
-      pipe_->Changed();
-    }
+    pipe_->Write(bytes);
     return MOJO_RESULT_OK;
   }
   MojoHandleSignals Signals() const {
-    return (pipe_->bytes.size() < pipe_->capacity ? MOJO_HANDLE_SIGNAL_WRITABLE : 0U) |
+    return (pipe_->Room() != 0 ? MOJO_HANDLE_SIGNAL_WRITABLE : 0U) |
            (pipe_->consumer_open ? 0U : MOJO_HANDLE_SIGNAL_PEER_CLOSED);
   }
   const std::shared_ptr<TestDataPipe>& pipe() const { return pipe_; }
@@ -254,12 +321,11 @@ class SimpleWatcher {
       return;
     }
     armed_ = false;
-    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-        base::Location(), [weak = std::weak_ptr<ReadyCallback>(ready_)] {
-          if (const auto ready = weak.lock()) {
-            (*ready)(MOJO_RESULT_OK, {});
-          }
-        });
+    TestPipeOrder::Post(this, [weak = std::weak_ptr<ReadyCallback>(ready_)] {
+      if (const auto ready = weak.lock()) {
+        (*ready)(MOJO_RESULT_OK, {});
+      }
+    });
   }
   std::shared_ptr<ReadyCallback> ready_;
   std::function<bool()> satisfied_;
@@ -295,15 +361,20 @@ struct TestInterfacePipe : std::enable_shared_from_this<TestInterfacePipe<T>> {
   }
   void Bind(T* target) {
     implementation = target;
+    PostAll();
+  }
+  void PostAll() {
     for (std::size_t index = 0; index <= messages.size(); ++index) {
       Post();
     }
   }
   void Post() {
-    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-        base::Location(), [pipe = this->shared_from_this()] { pipe->Step(); });
+    TestPipeOrder::Post(this, [pipe = this->shared_from_this()] { pipe->Step(); });
   }
   void Step() {
+    if (receiver_paused) {
+      return;
+    }
     if (implementation && !messages.empty()) {
       auto message = std::move(messages.front());
       messages.pop_front();
@@ -318,6 +389,8 @@ struct TestInterfacePipe : std::enable_shared_from_this<TestInterfacePipe<T>> {
   }
   std::deque<base::OnceCallback<void(T&)>> messages;
   T* implementation = nullptr;
+  // Messages and the end wait.
+  bool receiver_paused = false;
   End remote, receiver;
 };
 // The calls of an interface as messages on a pipe; one for each interface below.
@@ -428,9 +501,15 @@ class Receiver<T> {
     return PendingRemote<T>(pipe);
   }
   bool is_bound() const { return pipe_ != nullptr; }
+  void Pause() { pipe_->receiver_paused = true; }
+  void Resume() {
+    pipe_->receiver_paused = false;
+    pipe_->PostAll();
+  }
   void reset() { ResetWithReason(0, {}); }
   void ResetWithReason(std::uint32_t reason, const std::string& description) {
     if (const auto pipe = std::exchange(pipe_, nullptr)) {
+      pipe->receiver_paused = false;
       pipe->Close(pipe->receiver, reason, description);
     }
   }

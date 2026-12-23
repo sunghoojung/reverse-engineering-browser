@@ -209,10 +209,10 @@ struct SequencedTaskRunner {
   void DeleteSoon(const Location& from, T* object) {
     PostTask(from, [object] { delete object; });
   }
-  static std::size_t RunPosted() {
+  static std::size_t RunPosted(const std::size_t most = SIZE_MAX) {
     auto& queue = GetCurrentDefault()->posted;
     std::size_t count = 0;
-    while (!queue.empty()) {
+    while (!queue.empty() && count < most) {
       OnceClosure task = std::move(queue.front());
       queue.erase(queue.begin());
       std::move(task).Run();

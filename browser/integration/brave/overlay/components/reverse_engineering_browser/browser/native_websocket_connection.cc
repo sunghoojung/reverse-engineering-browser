@@ -59,9 +59,6 @@ constexpr std::uint32_t kPipeBytes = 131000;
 // After an end the page closes its pipes and the network service its report.
 // One that does neither ends the row without it.
 constexpr base::TimeDelta kLastReports = base::Seconds(5);
-// How long a page that takes nothing is not told that its connection was lost
-// (Relay::AwaitReader).
-constexpr base::TimeDelta kUnreadEnd = base::Seconds(5);
 // What a page's process says of its own errors is its word, so its length is
 // bounded here. Blink's messages are far shorter.
 constexpr std::size_t kPageErrorBytes = 512;
@@ -125,6 +122,8 @@ class Relay final : public network::mojom::WebSocketHandshakeClient,
     page_handshake_.Bind(std::move(client));
     page_handshake_.set_disconnect_with_reason_handler(
         base::BindOnce(&Relay::OnPageHandshakeGone, base::Unretained(this)));
+    NativeWebSocketCapture::Get().OnRelayed(
+        request_id_, base::BindOnce(&Relay::HandOver, weak_factory_.GetWeakPtr()));
     client = network_handshake_.BindNewPipeAndPassRemote();
     network_handshake_.set_disconnect_with_reason_handler(
         base::BindOnce(&Relay::OnNetworkHandshakeGone, base::Unretained(this)));
@@ -194,12 +193,16 @@ class Relay final : public network::mojom::WebSocketHandshakeClient,
   void OnDropChannel(const bool was_clean,
                      const std::uint16_t code,
                      const std::string& reason) override {
-    dropped_clean_ = was_clean;
+    OnNetworkGone();
     received_.Push(
         {.kind = Pump::Kind::kDropped, .code = code, .clean = was_clean, .reason = reason});
   }
 
-  void OnClosingHandshake() override { received_.Push({.kind = Pump::Kind::kServerClose}); }
+  void OnClosingHandshake() override {
+    // The queue may get to it long after, behind data the page has not read.
+    NativeWebSocketCapture::Get().OnServerCloses(request_id_);
+    received_.Push({.kind = Pump::Kind::kServerClose});
+  }
 
   // network::mojom::WebSocket, from the page:
   void SendMessage(const network::mojom::WebSocketMessageType type,
@@ -361,34 +364,21 @@ class Relay final : public network::mojom::WebSocketHandshakeClient,
         return;
       }
       running_ = true;
-      Pump::Step step = pump_.Run();
-      if (pump_.ending() && relay_->page_closes_ &&
-          (step == Pump::Step::kWaitSource || step == Pump::Step::kWaitTarget)) {
-        // The page asked to close, so it learns of the end as it does without a
-        // relay: whatever it left unread.
-        pump_.PassEvents();
-        step = pump_.Run();
-      }
+      const Pump::Step step = pump_.Run();
       running_ = false;
       waiting_ = step != Pump::Step::kIdle;
       for_record_ = step == Pump::Step::kWaitRecord;
       switch (step) {
         case Pump::Step::kIdle:
-          if (pump_.ending()) {
-            relay_->unread_end_.Stop();
-          }
           break;
         case Pump::Step::kWaitSource:
           source_watcher_.ArmOrNotify();
           break;
         case Pump::Step::kWaitTarget:
-          if (pump_.ending()) {
-            relay_->AwaitReader(std::exchange(put_, false));
-          }
           target_watcher_.ArmOrNotify();
           break;
         case Pump::Step::kWaitRecord:
-          // The recorder runs the closure Record() gave it.
+          // OnRecorderReady() follows.
           break;
         case Pump::Step::kYield:
           base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
@@ -400,15 +390,19 @@ class Relay final : public network::mojom::WebSocketHandshakeClient,
       }
     }
 
-    // The page asked to close: an end that waits for it waits no longer.
+    // The page asked to close, so it learns of the end as it does without a
+    // relay: whatever it left unread.
     void OnPageCloses() {
+      pump_.EndAtOnce();
       if (pump_.ending()) {
         Run();
       }
     }
-    // The end is passed on, and what is in front of it is not.
-    void PassEnd() {
-      pump_.PassEvents();
+
+    // The capture ends and takes what is here now.
+    void HandOver() {
+      asked_for_room_ = false;
+      pump_.HandOver();
       Run();
     }
 
@@ -455,13 +449,16 @@ class Relay final : public network::mojom::WebSocketHandshakeClient,
         target_->EndWriteData(0);
       }
       size = buffer.size();
-      return StateOf(result, size);
+      const Pump::State state = StateOf(result, size);
+      if (state == Pump::State::kClosed && direction_ == NativeWebSocketDirection::kSent) {
+        relay_->OnNetworkGone();
+      }
+      return state;
     }
     void Put(const std::span<const std::uint8_t> bytes) override {
       // Room() said so and nobody else writes here, unless the reader closed its
       // end since, which the next Room() says.
       std::ignore = target_->WriteAllData(bytes);
-      put_ = true;
     }
     void CloseTarget() override {
       target_watcher_.Cancel();
@@ -477,15 +474,19 @@ class Relay final : public network::mojom::WebSocketHandshakeClient,
               static_cast<std::uint8_t>(network::mojom::WebSocketMessageType::CONTINUATION)) {
         return true;
       }
+      if (asked_for_room_) {
+        return false;
+      }
       // A continuation has the opcode of the message it goes on with, which the
       // recorder keeps.
       const auto opcode =
           item.type == static_cast<std::uint8_t>(network::mojom::WebSocketMessageType::BINARY)
               ? NativeWebSocketOpcode::kBinary
               : NativeWebSocketOpcode::kText;
-      return NativeWebSocketCapture::Get().OnMessage(
+      asked_for_room_ = !NativeWebSocketCapture::Get().OnMessage(
           relay_->request_id_, direction_, opcode, last, bytes,
-          base::BindOnce(&Side::Run, weak_factory_.GetWeakPtr()));
+          base::BindOnce(&Side::OnRecorderReady, weak_factory_.GetWeakPtr()));
+      return !asked_for_room_;
     }
 
    private:
@@ -521,6 +522,11 @@ class Relay final : public network::mojom::WebSocketHandshakeClient,
                  base::BindRepeating(&Side::OnSignal, base::Unretained(this))) == MOJO_RESULT_OK;
     }
 
+    void OnRecorderReady() {
+      asked_for_room_ = false;
+      Run();
+    }
+
     void OnSignal(MojoResult, const mojo::HandleSignalsState&) {
       // One the recorder holds up goes on when the recorder says so.
       if (!for_record_) {
@@ -539,8 +545,8 @@ class Relay final : public network::mojom::WebSocketHandshakeClient,
     bool running_ = false;
     bool waiting_ = false;
     bool for_record_ = false;
-    // The reader took something since AwaitReader() was last told.
-    bool put_ = false;
+    // The recorder has a closure for when it has room, and is not asked before.
+    bool asked_for_room_ = false;
     base::WeakPtrFactory<Side> weak_factory_{this};
   };
 
@@ -607,18 +613,16 @@ class Relay final : public network::mojom::WebSocketHandshakeClient,
     }
   }
 
-  // The end waits behind bytes the page has no room for. A page that asked to
-  // close does not get here. A close the server began waits for the page to read
-  // what came before it without a relay too: net::WebSocketChannel answers it
-  // only then. A lost connection does not have to, since a write finds it at
-  // once, so a page that took nothing for a while is told of that one. As
-  // `reads` says that it did take something, it has that while again.
-  void AwaitReader(const bool reads) {
-    if (!dropped_clean_ && (reads || !unread_end_.IsRunning())) {
-      unread_end_.Start(FROM_HERE, kUnreadEnd,
-                        base::BindOnce(&Side::PassEnd, base::Unretained(&received_)));
-    }
+  // The capture ends. What came here before now is part of it, the end of the
+  // connection too, and the other side's last words come too late.
+  void HandOver() {
+    sent_.HandOver();
+    received_.HandOver();
+    RecordEnd(/*now=*/true);
   }
+
+  // What the page sends from here on reaches nobody.
+  void OnNetworkGone() { NativeWebSocketCapture::Get().OnNetworkGone(request_id_); }
 
   void OnNetworkHandshakeGone(const std::uint32_t reason, const std::string& description) {
     network_handshake_.reset();
@@ -638,6 +642,7 @@ class Relay final : public network::mojom::WebSocketHandshakeClient,
 
   void OnNetworkClientGone(const std::uint32_t reason, const std::string& description) {
     network_client_.reset();
+    OnNetworkGone();
     received_.Push({.kind = Pump::Kind::kEnded, .code = reason, .reason = description});
   }
 
@@ -666,7 +671,9 @@ class Relay final : public network::mojom::WebSocketHandshakeClient,
       // The network ended the connection before the page did.
       received_.StopPassing();
     } else if (end_ == End::kNone) {
+      OnNetworkGone();
       sent_.StopPassing();
+      // The page never got these.
       received_.Clear();
       network_client_.reset();
       network_socket_.reset();
@@ -715,7 +722,7 @@ class Relay final : public network::mojom::WebSocketHandshakeClient,
       if (!sent_.recorded() || !received_.recorded()) {
         return;
       }
-      RecordEnd();
+      RecordEnd(/*now=*/overdue_);
       if (!overdue_ && (!PageIsDone() || !reports_.gone())) {
         return;
       }
@@ -728,16 +735,15 @@ class Relay final : public network::mojom::WebSocketHandshakeClient,
     }
   }
 
-  // As soon as the side that ended it has said why, so that a capture that stops
-  // while the other side's last words are awaited still has the end.
-  void RecordEnd() {
+  // As soon as the side that ended it has said why, or `now` with what is known.
+  void RecordEnd(const bool now) {
     if (end_recorded_) {
       return;
     }
-    if (end_ == End::kFailed && (overdue_ || reports_.gone())) {
+    if (end_ == End::kFailed && (now || reports_.gone())) {
       end_recorded_ = true;
       RecordFailure();
-    } else if (end_ == End::kPageGone && (overdue_ || PageIsDone())) {
+    } else if (end_ == End::kPageGone && (now || PageIsDone())) {
       end_recorded_ = true;
       RecordPageGone();
     }
@@ -753,8 +759,9 @@ class Relay final : public network::mojom::WebSocketHandshakeClient,
       return;
     }
     Failure failure = reports_.failure().value_or(failure_.value_or(Failure{}));
-    // One the network service was never asked for was refused in front of it.
-    const bool refused = !reports_.heard();
+    // One the network service was never asked for was refused in front of it. It
+    // may still say that it was.
+    const bool refused = !reports_.heard() && (overdue_ || reports_.gone());
     if (refused && failure.net_error == net::OK) {
       failure.net_error = net::ERR_BLOCKED_BY_CLIENT;
     }
@@ -814,8 +821,6 @@ class Relay final : public network::mojom::WebSocketHandshakeClient,
   // last thing it says.
   bool page_closes_ = false;
   bool page_broke_protocol_ = false;
-  // The server and the browser closed the connection with a closing handshake.
-  bool dropped_clean_ = false;
   End end_ = End::kNone;
   // The page sends nothing any more.
   bool page_done_ = false;
@@ -825,7 +830,7 @@ class Relay final : public network::mojom::WebSocketHandshakeClient,
   bool finished_ = false;
   bool deleting_ = false;
   base::OneShotTimer last_reports_;
-  base::OneShotTimer unread_end_;
+  base::WeakPtrFactory<Relay> weak_factory_{this};
 };
 
 }  // namespace

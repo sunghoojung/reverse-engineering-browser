@@ -187,10 +187,15 @@ scripted pipes, and `websocket_relay_test.h` the unchanged
 `native_websocket_relay.cc` and `native_websocket_connection.cc` between a page
 and a network service of its own. `websocket_mojo_stubs.h` is Mojo in memory for
 them: remotes, receivers, close reasons, data pipes with their real capacity,
-watchers and timers, all on one thread and in the order of the calls. They cover
-an end behind data the page has not read, every reason a page gives for its end, a
-page's process that breaks the protocol, a network service that stops, and the
-end of the capture.
+watchers and timers, all on one thread. They cover an end behind data the page has
+not read, a page that takes nothing for a while and then goes on, every reason a
+page gives for its end, a close from each side, a page's process that breaks the
+protocol, a network service that stops, and the end of the capture with a full
+recorder. There tasks run in the order of the calls.
+`websocket_relay_random_test.h` runs thousands of connections in which the pipes
+have no order between them, as in Mojo: bytes and closings arrive late or in
+parts. Every one is checked against what each side sent, and a failure names its
+seed.
 
 ## Socket transport stages
 

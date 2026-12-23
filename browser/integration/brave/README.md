@@ -662,7 +662,9 @@ network service with a pipe on each side.
 `browser/native_websocket_pump.cc` moves one direction: it records each part
 before it passes it on, in order, and reads no further while the other side or
 the recorder has no room. Once the connection has ended neither waits for the
-other ([the end](../../../protocol/native-websocket-v1.md#where-it-is-watched)).
+other: the record is complete at once, and the page reads the rest without a time
+limit ([the end](../../../protocol/native-websocket-v1.md#where-it-is-watched)).
+When the capture stops, each connection first hands over what it still holds.
 `browser/native_websocket_capture.cc` writes the records and the
 message log. With no capture the hook is one atomic load, and connections never
 pass through any of this. All four run in `make native-artifact-capture-check`,

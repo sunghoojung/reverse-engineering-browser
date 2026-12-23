@@ -99,20 +99,53 @@ pub(crate) fn write_stream(folder: &std::path::Path, stream: u64, body: &[u8]) -
         "chunks": [{"words": words, "sha256": hex::encode(Sha256::digest(body))}]})
 }
 
-/// Writes both streams and their manifest.
-pub(super) fn write(folder: &std::path::Path, module: &[u8]) {
-    let streams = [written(module), from_v8()]
+fn manifest(streams: &[Value]) -> String {
+    json!({"schema": "reb-recording-manifest-v1", "session_id": "1",
+        "closed": true, "incomplete": [], "streams": streams})
+    .to_string()
+}
+
+fn bytes(words: &[u64]) -> Vec<u8> {
+    words.iter().flat_map(|word| word.to_le_bytes()).collect()
+}
+
+/// Writes both streams and their manifest, and a replay of the first.
+pub(super) fn write(session: &std::path::Path, module: &[u8]) {
+    let first = bytes(&written(module));
+    let streams = [first.clone(), bytes(&from_v8())]
         .iter()
         .zip(1u64..)
-        .map(|(words, stream)| {
-            let body = words
-                .iter()
-                .flat_map(|word| word.to_le_bytes())
-                .collect::<Vec<_>>();
-            write_stream(folder, stream, &body)
-        })
+        .map(|(body, stream)| write_stream(&session.join("recording"), stream, body))
         .collect::<Vec<Value>>();
-    let manifest = json!({"schema": "reb-recording-manifest-v1", "session_id": "1",
-        "closed": true, "incomplete": [], "streams": streams});
-    std::fs::write(folder.join("manifest.json"), manifest.to_string()).unwrap();
+    std::fs::write(session.join("recording/manifest.json"), manifest(&streams)).unwrap();
+    write_replay(&session.join("recording-replays/1"), module, &first);
+}
+
+/// A replay that ran the stream again and read two values of the page in a
+/// script, one of them the secret, and a local of the module.
+fn write_replay(folder: &std::path::Path, module: &[u8], body: &[u8]) {
+    let stream = write_stream(&folder.join("recording"), 1, body);
+    let run = json!({"schema": "reb-recording-replay-run-v1", "derived": true,
+        "verdict": "matched", "stream": 1, "word": body.len() / 8});
+    let recipe = json!({"schema": "reb-replay-values-v1",
+        "javascript": [{"site": {"source_sha256": hex::encode(Sha256::digest(SECRET)),
+            "anchor_offset": 3}, "names": ["pc", "key"]}],
+        "wasm": [{"module_sha256": hex::encode(Sha256::digest(module)),
+            "site": {"dispatch_module_offset": 60}, "locals": [0]}]});
+    let found = |offset: u64| json!({"found": true, "offset": offset, "states": 1, "problem": ""});
+    let report = json!({"values": {"states": 2, "file_is_truncated": false,
+        "sites": [found(3), found(60)]}});
+    let rows = format!(
+        "{{\"word\":9,\"bits\":0,\"site\":0,\"step\":0,\"values\":[undefined,\"{SECRET}\"]}}\n\
+         {{\"word\":9,\"bits\":0,\"site\":1,\"step\":0,\"values\":[60,14,7]}}\n"
+    );
+    for (name, text) in [
+        ("recording/manifest.json", manifest(&[stream])),
+        ("run.json", run.to_string()),
+        ("input-values.json", recipe.to_string()),
+        ("replay.json", report.to_string()),
+        ("values.jsonl", rows),
+    ] {
+        std::fs::write(folder.join(name), text).unwrap();
+    }
 }

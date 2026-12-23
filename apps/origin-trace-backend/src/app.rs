@@ -633,6 +633,7 @@ impl App {
             "/api/recording/site" => self.recording_site_route(q).await?,
             "/api/recording/dispatchers" => self.recording_dispatchers_route(q).await?,
             "/api/recording/source" => self.recording_source_route(q).await?,
+            "/api/recording/values" => self.recording_values_route(q).await?,
             "/api/recording/locate" => self.recording_locate_route(q).await?,
             "/api/requests/har" => {
                 let credentials = q.credentials()?;

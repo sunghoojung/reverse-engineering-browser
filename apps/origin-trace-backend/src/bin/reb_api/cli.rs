@@ -97,8 +97,8 @@ pub(super) enum Action {
         /// runs run_wasm_function, get_wasm_runs and get_wasm_run_memory, the
         /// first of which also needs --allow-effects, and get_browser_screenshot,
         /// which also needs --allow-session-start, and
-        /// get_recording_function_source) and lay out request and
-        /// response bodies with get_source_format. get_browser_snapshot then
+        /// get_recording_function_source and get_recording_values) and lay out
+        /// request and response bodies with get_source_format. get_browser_snapshot then
         /// also returns page text. Their results are captured content that goes
         /// to the model provider. Not authorization.
         #[arg(long, conflicts_with = "omit_content")]

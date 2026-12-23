@@ -217,7 +217,8 @@ and the refusal names the flag and the levels that list it.
 
 `x-reb-mcp.content_reads` names the operations whose purpose is captured
 content, `get_artifact_text`, `search_artifact_text`, `search_wasm_inspection`,
-`get_recording_function_source` and `export_requests_har`, the offline Wasm runs
+`get_recording_function_source`, `get_recording_values` and
+`export_requests_har`, the offline Wasm runs
 `run_wasm_function`, `get_wasm_runs` and `get_wasm_run_memory`, since running
 captured code
 discloses what it computes, and `get_browser_screenshot`, whose pixels are
@@ -2404,6 +2405,26 @@ replay does not hold answers 404 and names the replay that does.
   `next_cursor` is null at the end. The ranges are in the dispatcher answers at
   every level. A Wasm function has no source text (400), and `not_javascript`
   says how many handlers of a dispatcher are such functions.
+- `GET /api/recording/values` (`get_recording_values`): captured content, listed
+  by MCP only with `--allow-content`. What a replay read at the places its
+  [recipe](../docs/product/replay-tool-v1.md#values) names, so `replay=` is
+  required here. `sites` lists the places in the order of the recipe: `names`
+  says what each value of a row is, `paused_at` where the replay stopped for it
+  (null when it never ran such code) and `pauses` how often. A row is one pause:
+  its `site`, which `pause` of that site it is, the `values`, and the `step` of
+  the replay's stream that was about to run, with its `word` and `bits`, so
+  `get_recording_steps` with the same `replay` goes on from there. The choice a
+  dispatcher then makes has a later `step` in `get_recording_dispatchers`: the
+  one it led to. A value is the
+  text the replay wrote. Most are JSON; `undefined`, `NaN`, `Infinity` and `-0`
+  stand as they are, and `"<no such name here>"` is a remark of the replay.
+  `site=` keeps one place, `from_word=` starts at a word, and pages of `limit`
+  rows (1 to 1000, default 100) follow `next_cursor` to null. A page also ends at
+  1 MiB, and when `budget_ms` is used up. `step` is null, and counted in
+  `rows_without_step`, for a row past what the index covers and for one at whose
+  place no step was found. The rows of a place that follows its dispatcher are in
+  `states.bin` and not here (`followed` counts them). 404 for a replay without
+  values.
 - `GET /api/recording/locate` (`locate_recording_event`): the step, word and
   frames at which the stream holds a copy of the event with `process_id` and
   `sequence`. A Wasm frame whose function has returned to the embedder is not

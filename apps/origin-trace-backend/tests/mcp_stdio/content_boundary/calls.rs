@@ -202,6 +202,7 @@ impl Planted {
                     })
                 })
                 .collect(),
+            "get_recording_values" => vec![json!({"stream": "1", "replay": "1"})],
             "locate_recording_event" => {
                 vec![json!({"stream": "1", "process_id": "7", "sequence": "12"})]
             }

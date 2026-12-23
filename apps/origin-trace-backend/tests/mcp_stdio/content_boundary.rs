@@ -24,7 +24,7 @@ const BELOW_FULL: [&[&str]; 6] = [
 
 /// Tools that return the secret when content is allowed, so their silence
 /// below that means it was withheld and not that it was never there.
-const HOLD_CONTENT: [&str; 17] = [
+const HOLD_CONTENT: [&str; 18] = [
     "compare_float32",
     "get_analyst_workspace",
     "get_api_collection",
@@ -32,6 +32,7 @@ const HOLD_CONTENT: [&str; 17] = [
     "get_cookie_provenance",
     "get_events",
     "get_recording_function_source",
+    "get_recording_values",
     "get_request_cookies",
     "get_request_headers",
     "get_source_format",

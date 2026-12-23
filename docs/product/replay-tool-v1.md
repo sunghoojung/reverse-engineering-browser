@@ -378,7 +378,8 @@ under `replays`, each with its number, the stream it played and its verdict. The
 same read, `get_recording_functions`, `get_recording_steps`,
 `get_recording_site_executions`, `get_recording_dispatchers` and
 `get_recording_function_source` take
-`replay=<n>` and answer from the stream that replay wrote. That is how the steps of
+`replay=<n>` and answer from the stream that replay wrote. `get_recording_values`
+gives the rows of its `values.jsonl`, each with the step it belongs to. That is how the steps of
 a page that was recorded light are read. Such an answer always has `replay`, with
 `derived: true` and the verdict: nothing in it was captured from the page. Below a
 verdict other than `matched`, only what comes before `agreed_to_word` (a word of the

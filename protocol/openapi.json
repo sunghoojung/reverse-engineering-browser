@@ -179,7 +179,8 @@
         "get_wasm_run_memory",
         "export_requests_har",
         "get_browser_screenshot",
-        "get_recording_function_source"
+        "get_recording_function_source",
+        "get_recording_values"
       ],
       "description": "Operations whose purpose is captured content (source, bytecode, disassembly and request and response bodies) are listed only with --allow-content. With it, get_source_format also lays out request and response bodies, and no result has content fields omitted. Larger content is read in pages: get_artifact_text, get_source_format with start_line and line_count, inspect_wasm with row_offset or byte_offset and row_limit, get_wasm_pseudocode with line_offset and line_limit (view=text for the text alone), and get_wasm_run_memory with start and length. Binary responses are still refused. An analyst_action run_local_analyst_script that names a selected_artifact reads that stored artifact whole, and a compare_float32 source of type artifact returns its bytes as numbers, so without --allow-content each is refused before any request. compare_float32 on words or bytes the caller sends works at every level."
     },
@@ -4983,6 +4984,193 @@
             {
               "path": "apps/origin-trace-backend/src/recording_stream/source_read.rs",
               "symbol": "source_page"
+            }
+          ]
+        },
+        "x-reb-execution-schema": {
+          "$ref": "#/components/schemas/RebExecutionMetadata"
+        }
+      }
+    },
+    "/api/recording/values": {
+      "get": {
+        "operationId": "get_recording_values",
+        "summary": "Read the values a replay of a recording read at the places it was asked for",
+        "description": "Captured content: what a replay read of the page's state at each pause at a place its recipe names (--values of tools/replay-recording.py). sites lists the places in the order of the recipe: names says what each value of a row is, paused_at where the replay stopped for it, pauses how often. Each row is one pause: site, pause (which one of that site, from 0), values, and the step of the replay's stream that was about to run then, as get_recording_steps with the same replay counts it, with its word and bits. A value is the text the replay wrote: JSON for most, but also undefined, NaN, Infinity, -0 and a remark in angle brackets such as \"<no such name here>\". Rows are in the order of the run. A page ends at limit rows, at 1 MiB or when budget_ms is used up; next_cursor is null at the end, and a page read for one site can be empty and still go on. step is null for a row the index of the replay does not cover yet, and for one whose place no step was found at: rows_without_step counts them. A place that follows its dispatcher (follow in the recipe) has no rows here, only its number of pauses. The MCP projection lists this operation only with --allow-content (--permission full), because its result is captured content that goes to the model provider.",
+        "tags": [
+          "recording"
+        ],
+        "parameters": [
+          {
+            "name": "stream",
+            "in": "query",
+            "required": true,
+            "description": "The stream number, as listed by list_recording_streams.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "site",
+            "in": "query",
+            "required": false,
+            "description": "Only the rows of this place, by its number in sites. Default: every place.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            }
+          },
+          {
+            "name": "from_word",
+            "in": "query",
+            "required": false,
+            "description": "Start at the first row at or after this word of the replay's stream. Not with cursor.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "next_cursor of the page before.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Rows wanted, 1 to 1000 (default 100).",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 100
+            }
+          },
+          {
+            "name": "budget_ms",
+            "in": "query",
+            "required": false,
+            "description": "How long the read may look for rows, and then for their steps, 1 to 10000 milliseconds (default 2000). A page the budget cut short goes on at next_cursor.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10000,
+              "default": 2000
+            }
+          },
+          {
+            "name": "replay",
+            "in": "query",
+            "required": true,
+            "description": "The replay that read the values: a number from replays in list_recording_streams. Its words and steps are counted anew: a word of the recording is another place in it. Of a replay that left the recording or could not go on, only the steps below replay.proven_to_step are proven to be what the page did, and incomplete says so.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "wait_ms",
+            "in": "query",
+            "required": false,
+            "description": "Milliseconds to wait, 0..60000, for the index to cover every word the stream holds, before answering. Default 0 answers from what is indexed. index.wait says whether it got there. At most eight waiting reads run at once, the event waits included.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000,
+              "default": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of values.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingValues"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing, repeated, unknown or out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session has no recording or no such stream or replay, or the replay was not asked to read values.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The stream or a file of the replay cannot be read: the message names the first place and the reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The recording or its index could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The evidence reader is unavailable, or too many reads are waiting.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-reb-mcp-page": {
+          "parameters": ["limit"],
+          "next": [{"cursor": {"cursor": "/next_cursor"}}]
+        },
+        "x-reb-wait-parameter": "wait_ms",
+        "x-reb-execution": {
+          "kind": "operation",
+          "effects": [
+            "analysis"
+          ],
+          "state_dependent_effects": [],
+          "uncertainties": [],
+          "prerequisites": [
+            {
+              "id": "local-request",
+              "condition": "Host must name the exact loopback listening port; cross-site Sec-Fetch-Site is rejected; an optional Origin must pass App::trusted."
+            }
+          ],
+          "confirmations": [],
+          "notes": "Reads the recording and the index beside it ({session}/recording-index/, private to the user) and writes only that index, which can be rebuilt from the stream. Stored events, artifacts and the recording are never changed, no network request is made and no browser mutation is requested.",
+          "sources": [
+            {
+              "path": "apps/origin-trace-backend/src/recording_stream/replay_values.rs",
+              "symbol": "Values::page"
             }
           ]
         },
@@ -33274,6 +33462,203 @@
                 "type": "string"
               }
             }
+          }
+        }
+      },
+      "RecordingValues": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "stream",
+          "sites",
+          "total_rows",
+          "rows",
+          "rows_without_step",
+          "file_is_truncated",
+          "next_cursor",
+          "index",
+          "replay"
+        ],
+        "properties": {
+          "replay": {
+            "$ref": "#/components/schemas/RecordingReplay"
+          },
+          "incomplete": {
+            "x-reb-content": false,
+            "type": "string",
+            "description": "Present while the index of the replay does not cover its whole stream: how much is indexed. Also present when the replay left the recording or could not go on: which of its steps are proven."
+          },
+          "schema": {
+            "const": "recording-values-v1"
+          },
+          "stream": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sites": {
+            "type": "array",
+            "description": "The places the recipe names, in the order the rows number them.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "site",
+                "kind",
+                "sha256",
+                "offset",
+                "paused_at",
+                "pauses",
+                "problem",
+                "names"
+              ],
+              "properties": {
+                "site": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "kind": {
+                  "enum": [
+                    "js",
+                    "wasm"
+                  ]
+                },
+                "sha256": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "x-reb-content": false,
+                  "description": "The digest of the script's UTF-16 units, or of the Wasm module."
+                },
+                "offset": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "description": "The place the recipe names: UTF-16 units into the script, or bytes into the module."
+                },
+                "paused_at": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "description": "Where the replay paused for it, the last place at or before offset where V8 can. Null when it was not found: the replay ran no such code, or problem says why."
+                },
+                "pauses": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "followed": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Only for a place that follows its dispatcher: how many of its pauses are in states.bin, which has no rows here."
+                },
+                "problem": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "x-reb-content": true
+                },
+                "names": {
+                  "type": "array",
+                  "description": "What each value of a row is, in their order.",
+                  "items": {
+                    "x-reb-content": true,
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "total_rows": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "How many rows the replay read, of every place together."
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "site",
+                "pause",
+                "step",
+                "word",
+                "bits",
+                "values"
+              ],
+              "properties": {
+                "site": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "pause": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Which pause of that place this is, from 0."
+                },
+                "step": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "minimum": 0,
+                  "description": "The step of the replay's stream that was about to run. Null when the index does not cover it yet or no step was found there."
+                },
+                "word": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "How many words of its stream the replay had written, and in bits how many decisions of the word that was open."
+                },
+                "bits": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "values": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "description": "Each value as the replay wrote it. Null for a row above 16 MiB, whose size values_bytes says.",
+                  "items": {
+                    "x-reb-content": true,
+                    "type": "string"
+                  }
+                },
+                "values_bytes": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "rows_without_step": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "The rows of this page whose step is null."
+          },
+          "file_is_truncated": {
+            "type": "boolean",
+            "description": "The replay stopped to write rows at 1 GiB: total_rows counts them all, and the last ones have no row."
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[0-9]+$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "index": {
+            "$ref": "#/components/schemas/RecordingIndex"
           }
         }
       },

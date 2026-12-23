@@ -3,9 +3,13 @@
 //! nothing of it shows in the answers about the recording.
 
 use super::{recording_tests::app_in, *};
-use crate::recording_stream::tests::{
-    dispatch_small::switched,
-    files::{Disk, StreamSpec},
+use crate::recording_stream::{
+    replay_values::tests::{F0, before_each_switch},
+    tests::{
+        dispatch_small::switched,
+        files::{Disk, StreamSpec},
+    },
+    wtf8::utf16_sha256,
 };
 use crate::validation;
 use axum::body::to_bytes;
@@ -350,5 +354,103 @@ async fn a_replay_that_left_says_which_of_its_steps_are_the_pages() {
     );
     let error = get(&app, "steps", "stream=5&replay=4").await.unwrap_err();
     assert_eq!(error.status, 404, "{}", error.message);
+    app.stop().await;
+}
+
+/// What a replay read at a dispatcher comes with the steps of that replay, so a
+/// value and the instruction that was about to run are in one answer.
+#[tokio::test]
+async fn the_values_a_replay_read_come_with_its_steps() {
+    let disk = Disk::new();
+    disk.write(&[StreamSpec::new(1, light(), "ended")], true);
+    let session = disk.session();
+    replay(session, 3, Some(run("matched")), Some(switched()));
+    replay(session, 4, Some(run("matched")), Some(switched()));
+    let app = app_in(session).await;
+    let folder = session.join("recording-replays/3");
+    let reader = app.recordings.reader(&folder, 1).unwrap();
+    reader.build(None).unwrap();
+    let ranked = from_replay(&app, "dispatchers", "stream=1", "RecordingDispatchers").await;
+    let best = &ranked["dispatchers"][0];
+    let place = format!(
+        "stream=1&kind=js&id={}&offset={}",
+        best["function"]["id"], best["offset"]
+    );
+    let sequence = from_replay(&app, "dispatchers", &place, "RecordingDispatchSequence").await;
+    let choices = sequence["sequence"]["choices"].as_array().unwrap();
+    // A choice is told with the step it led to, the one after its dispatcher's.
+    let steps: Vec<_> = choices
+        .iter()
+        .map(|choice| choice["step"].as_u64().unwrap() - 1)
+        .collect();
+
+    // The replay paused there each time, and once somewhere it had no step.
+    let position = &best["source_position"];
+    let mut rows = String::new();
+    for (pause, (word, bits)) in before_each_switch(&switched()).into_iter().enumerate() {
+        rows += &format!(
+            "{{\"word\":{word},\"bits\":{bits},\"site\":0,\"step\":{pause},\"values\":[{},\"k\"]}}\n",
+            6 - pause
+        );
+    }
+    rows += "{\"word\":9999,\"bits\":0,\"site\":1,\"step\":0,\"values\":[NaN]}\n";
+    let script = utf16_sha256(F0);
+    let recipe = json!({"javascript": [
+        {"site": {"source_sha256": script, "anchor_offset": position}, "names": ["pc", "key"]},
+        {"site": {"source_sha256": script, "anchor_offset": 3}, "names": ["x"]},
+    ]});
+    let found = |offset: &Value, states: u64| json!({"found": true, "offset": offset, "states": states, "problem": ""});
+    let report = json!({"values": {
+        "states": 7, "file_is_truncated": false, "sites": [found(position, 6), found(&json!(3), 1)],
+    }});
+    std::fs::write(folder.join("values.jsonl"), rows).unwrap();
+    std::fs::write(folder.join("input-values.json"), recipe.to_string()).unwrap();
+    std::fs::write(folder.join("replay.json"), report.to_string()).unwrap();
+
+    let whole = from_replay(&app, "values", "stream=1", "RecordingValues").await;
+    assert_eq!(whole["total_rows"], 7, "{whole:#}");
+    assert_eq!(whole["rows_without_step"], 1, "{whole:#}");
+    assert_eq!(whole["next_cursor"], Value::Null);
+    assert_eq!(whole["sites"][0]["paused_at"], *position);
+    let all = whole["rows"].as_array().unwrap();
+    let joined: Vec<_> = all[..6]
+        .iter()
+        .map(|row| row["step"].as_u64().unwrap())
+        .collect();
+    assert_eq!(joined, steps, "{whole:#}");
+    assert_eq!(all[0]["values"], json!(["6", "\"k\""]));
+    assert_eq!(all[6]["values"], json!(["NaN"]));
+    assert_eq!(all[6]["step"], Value::Null);
+
+    // The same rows in pages, of one place, and from a word on.
+    let (mut query, mut paged) = ("stream=1&limit=2".to_owned(), Vec::new());
+    loop {
+        let page = from_replay(&app, "values", &query, "RecordingValues").await;
+        paged.extend(page["rows"].as_array().unwrap().clone());
+        let Some(next) = page["next_cursor"].as_str() else {
+            break;
+        };
+        query = format!("stream=1&limit=2&cursor={next}");
+    }
+    assert_eq!(&paged, all);
+    let one = from_replay(&app, "values", "stream=1&site=1", "RecordingValues").await;
+    assert_eq!(one["rows"], json!([all[6]]));
+    let from = format!("stream=1&from_word={}", all[4]["word"]);
+    let late = from_replay(&app, "values", &from, "RecordingValues").await;
+    assert_eq!(late["rows"].as_array().unwrap().last(), all.last());
+    assert!(late["rows"][0]["word"].as_u64() >= all[4]["word"].as_u64());
+
+    for (query, status, why) in [
+        ("stream=1", 400, "replay is required"),
+        ("stream=1&replay=4", 404, "wrote no values"),
+        ("stream=1&replay=9", 404, "9"),
+        ("stream=1&replay=3&site=2", 400, "has no site 2"),
+        ("stream=1&replay=3&cursor=1", 400, "next_cursor"),
+        ("stream=1&replay=3&cursor=0&from_word=1", 400, "not both"),
+    ] {
+        let error = get(&app, "values", query).await.unwrap_err();
+        assert_eq!(error.status, status, "{query}: {}", error.message);
+        assert!(error.message.contains(why), "{query}: {}", error.message);
+    }
     app.stop().await;
 }

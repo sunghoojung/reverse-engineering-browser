@@ -1,5 +1,5 @@
 //! Tests of the reader against independent writers and executors.
-mod asm;
+pub(crate) mod asm;
 mod cases;
 mod changed;
 mod damage;
@@ -30,7 +30,7 @@ pub(crate) mod light;
 mod light_wasm;
 pub(crate) mod reader;
 mod recording_verdict;
-mod reference;
+pub(crate) mod reference;
 mod refusals;
 mod repair;
 mod scripts;

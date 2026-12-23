@@ -76,7 +76,12 @@ fi
 [[ "${{REB_NATIVE_REQUEST_STACKS-0}}" == 1 ]] && labels+=(--session-request-stacks)
 [[ "${{REB_COMPLETE_RECORDING-0}}" == 1 ]] && labels+=(--session-complete-recording)
 [[ "${{REB_LIGHT_RECORDING-0}}" == 1 ]] && labels+=(--session-light-recording)
-ln -s "test-host-$$" "$dir/profile/SingletonLock"
+# A browser can need longer than the rest of the session to hold its profile.
+if [[ -e "$HOME/browser-is-slow" ]]; then
+  (sleep 3; ln -s "test-host-$$" "$dir/profile/SingletonLock") &
+else
+  ln -s "test-host-$$" "$dir/profile/SingletonLock"
+fi
 # The stand-in broker holds its event store guard for its life, as the real
 # broker does; the backend reads that lock as the broker running.
 guard="$dir/events.jsonl.reb-lock-v1"

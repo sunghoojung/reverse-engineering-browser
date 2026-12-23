@@ -663,7 +663,9 @@ backend belongs to. Both actions refuse with 409 `idle_backend` unless
   `--brave-binary` with the session's `--brave-profile` and the URL. It
   refuses with 409 `native_capture_unavailable` unless `capture_state` is
   `running`, and with 409 `target_unavailable` when no live
-  process holds the profile's `SingletonLock`. The relay carries proxy and
+  process holds the profile's `SingletonLock`: health's `browser_state` is then
+  `starting` or `closed`. A session start waits until it is `running`, so the
+  first action after one is not refused for that. The relay carries proxy and
   resolver switches that the running browser ignores but that leave a relay
   with no network if it ever starts a browser of its own; such a relay is
   stopped after 10 seconds and reported. A running broker proves only that the

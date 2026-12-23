@@ -89,6 +89,24 @@ impl LiveBrowser {
         alive(pid).then_some(pid)
     }
 
+    /// `starting` until the browser first holds its profile, then `running`,
+    /// and `closed` once it does not any more. `None` when this backend was not
+    /// started with a browser.
+    pub fn state(&self) -> Option<&'static str> {
+        Some(match self.held()? {
+            (Some(_), _) => "running",
+            (None, true) => "closed",
+            (None, false) => "starting",
+        })
+    }
+
+    /// The browser's process, and whether it held its profile before.
+    fn held(&self) -> Option<(Option<i32>, bool)> {
+        let holder = Self::holder(self.profile.as_ref()?);
+        let seen = self.seen.fetch_or(holder.is_some(), Ordering::Relaxed);
+        Some((holder, seen))
+    }
+
     /// `recording` is true while native capture is live and not stopped.
     pub async fn action(&self, request: &Value, recording: bool) -> Result<Value> {
         match request["action"].as_str() {
@@ -276,14 +294,12 @@ impl LiveBrowser {
 
     /// The process holding this session's profile: its capture browser.
     fn browser_pid(&self, nothing: &str) -> Result<i32> {
-        let Some(profile) = &self.profile else {
+        let Some((holder, seen)) = self.held() else {
             return Err(Error::conflict(format!(
                 "This backend was not started with its capture browser profile. {nothing}"
             ))
             .with_code(Code::DependencyUnavailable));
         };
-        let holder = Self::holder(profile);
-        let seen = self.seen.fetch_or(holder.is_some(), Ordering::Relaxed);
         holder.ok_or_else(|| {
             let why = if seen {
                 "it was closed, so this session is ending. What it recorded is kept"

@@ -26116,6 +26116,15 @@
             ],
             "description": "Live capture lifecycle, from the kernel lock the native event broker holds on its event store for its whole life. not_live: idle or demo backend. running: the broker is running. stop_requested: stop was delivered and the broker has not exited yet. stopped: the broker exited after this backend asked it to stop. ended: the broker exited through its own shutdown (session expiry, browser disconnect, or a failure in its log). lost: the broker is gone and left its socket behind, so it was killed or crashed. Exits are final for a backend."
           },
+          "browser_state": {
+            "description": "The capture browser of a live backend: starting until it first holds its profile, when it cannot be driven yet, then running, and closed once it was closed. Null for a backend that was not started with one.",
+            "enum": [
+              "starting",
+              "running",
+              "closed",
+              null
+            ]
+          },
           "api_calls": {
             "type": "object",
             "description": "The API calls this backend is answering, other than health itself. A call counts as answered once its response starts. A body that is still being sent never holds a reader slot; while it holds one of the export places it is counted in streaming.",

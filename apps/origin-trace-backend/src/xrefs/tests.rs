@@ -303,6 +303,207 @@ fn filtering_and_paging_over_a_large_selection_hold_only_one_window() {
     );
 }
 
+/// A page that may read fewer than 1,024 records: the reader looks at the
+/// cancel flag that often, so a longer read of a cancelled request fails.
+fn short_page(fixture: &Fixture, cursors: &Cursors, raw: &str) -> Value {
+    run(
+        &query(raw),
+        &fixture.stores,
+        cursors,
+        None,
+        &AtomicBool::new(true),
+    )
+    .unwrap_or_else(|error| panic!("{raw}: {}", error.message))
+}
+
+/// One request among thousands of others: the renderer request that started
+/// it, then its lifecycle and children, with other requests in between.
+fn request_among_others(others: u64) -> (Vec<Value>, u64) {
+    let other = |sequence: u64| {
+        event(
+            sequence,
+            json!({"request_id": (900 + sequence).to_string()}),
+        )
+    };
+    let mut events: Vec<Value> = (1..=others).map(other).collect();
+    let mut next = others + 1;
+    let mut add = |fields: Value| {
+        events.push(event(next, fields));
+        events.push(other(next + 1));
+        next += 2;
+        next - 2
+    };
+    add(json!({"process_id":9,"request_id":"5","type":"request_initiated"}));
+    let root = add(json!({"request_id":"5","initiator_process_id":9,"initiator_request_id":5}));
+    for _ in 0..6 {
+        add(json!({"request_id":"5","type":"response_started","status_code":200}));
+        add(json!({"category":"storage","type":"cookie_write","parent_event_id":root.to_string()}));
+    }
+    events.extend((next..next + others).map(other));
+    (events, root)
+}
+
+/// Every page of a selection is a slice of its whole list, and says how many
+/// rows it holds.
+fn assert_pages_are_slices(fixture: &Fixture, raw: &str) {
+    let whole = page(fixture, &Cursors::default(), &format!("{raw}&limit=512"));
+    let list = |direction: &str| whole["pages"][direction]["rows"].as_array().unwrap();
+    let longest = list("in").len().max(list("out").len());
+    let cursors = Cursors::default();
+    page(fixture, &cursors, &format!("{raw}&limit=1"));
+    for limit in 1..=longest + 1 {
+        for offset in 0..=longest + 1 {
+            for direction in ["both", "in", "out"] {
+                let raw = format!("{raw}&direction={direction}&limit={limit}&offset={offset}");
+                let answer = page(fixture, &cursors, &raw);
+                assert_eq!(answer["counts"], whole["counts"], "{raw}");
+                for key in ["in", "out"] {
+                    let answered = &answer["pages"][key];
+                    if direction != "both" && direction != key {
+                        assert!(answered.is_null(), "{raw}");
+                        continue;
+                    }
+                    let expected: Vec<Value> =
+                        list(key).iter().skip(offset).take(limit).cloned().collect();
+                    assert_eq!(answered["returned"], expected.len(), "{raw} {key}");
+                    assert_eq!(answered["rows"], Value::Array(expected), "{raw} {key}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_later_page_reads_only_to_its_last_row_in_both_directions() {
+    let (events, root) = request_among_others(3000);
+    let fixture = fixture(&events, &[]);
+    let raw =
+        format!("kind=request&session_id=7&process_id=42&sequence_number={root}&request_id=5");
+    let cursors = Cursors::default();
+    let first = page(&fixture, &cursors, &format!("{raw}&limit=4"));
+    assert_eq!(first["counts"]["in"]["total"], 1);
+    assert_eq!(first["counts"]["out"]["total"], 12);
+    // The same page, the next one, a page with room left and one past the end:
+    // none reads the thousands of records before or after the rows.
+    let same = short_page(&fixture, &cursors, &format!("{raw}&limit=4"));
+    assert_eq!(same, first);
+    for (window, rows) in [
+        ("limit=4&offset=4", (0, 4)),
+        ("limit=128", (1, 12)),
+        ("limit=128&direction=in", (1, 0)),
+        ("limit=128&direction=out", (0, 12)),
+        ("limit=4&offset=500", (0, 0)),
+    ] {
+        let page = short_page(&fixture, &cursors, &format!("{raw}&{window}"));
+        for (direction, rows) in [("in", rows.0), ("out", rows.1)] {
+            let returned = page["pages"][direction]["returned"].as_u64().unwrap_or(0);
+            assert_eq!(returned, rows, "{window} {direction}");
+        }
+        assert_eq!(page["coverage"], first["coverage"]);
+    }
+    assert_pages_are_slices(&fixture, &raw);
+}
+
+#[test]
+fn a_page_deep_in_a_long_list_starts_at_a_cursor_near_it() {
+    let events: Vec<Value> = (1..=7_000)
+        .map(|sequence| {
+            event(
+                sequence,
+                json!({"category":"canvas","type":"api_call","payload":"41"}),
+            )
+        })
+        .collect();
+    let fixture = fixture(&events, &[]);
+    let cursors = Cursors::default();
+    let raw = "kind=api&session_id=7&process_id=42&sequence_number=5";
+    page(&fixture, &cursors, raw);
+    for offset in [0, ANCHOR_ROWS, ANCHOR_ROWS * 2 + 500, ANCHOR_ROWS * 3] {
+        let page = short_page(
+            &fixture,
+            &cursors,
+            &format!("{raw}&limit=64&offset={offset}"),
+        );
+        let rows = page["pages"]["in"]["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 64);
+        assert_eq!(rows[0]["ids"]["sequence_number"], (offset + 1).to_string());
+    }
+}
+
+#[test]
+fn a_page_its_deadline_cut_short_says_so() {
+    let mut events: Vec<Value> = (1..=5_000)
+        .map(|sequence| event(sequence, json!({"request_id": "6"})))
+        .collect();
+    for sequence in [5, 4_900] {
+        events[sequence as usize - 1] = event(sequence, json!({"request_id": "5"}));
+    }
+    events[0] = event(1, json!({"request_id": "5"}));
+    let fixture = fixture(&events, &[]);
+    let query = query("kind=request&session_id=7&process_id=42&sequence_number=1&request_id=5");
+    let cursors = Cursors::default();
+    let read = |deadline: Instant| {
+        run_until(
+            deadline,
+            &query,
+            &fixture.stores,
+            &cursors,
+            None,
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+    };
+    let whole = read(Instant::now() + SCAN_DEADLINE);
+    assert_eq!(whole["pages"]["out"]["returned"], 2);
+    assert_eq!(whole["coverage"]["status"], "complete");
+    let cut = read(Instant::now());
+    assert_eq!(cut["counts"], whole["counts"]);
+    assert_eq!(cut["pages"]["out"]["returned"], 1);
+    assert_eq!(cut["coverage"]["status"], "partial");
+    assert_eq!(cut["coverage"]["reason"], "scan-deadline");
+    // The next answer is not marked by the one that ran out of time.
+    assert_eq!(read(Instant::now() + SCAN_DEADLINE), whole);
+}
+
+#[test]
+fn totals_follow_a_store_that_grows_between_pages() {
+    let (events, root) = request_among_others(10);
+    let fixture = fixture(&events, &[]);
+    let raw =
+        format!("kind=request&session_id=7&process_id=42&sequence_number={root}&request_id=5");
+    let cursors = Cursors::default();
+    let first = page(&fixture, &cursors, &format!("{raw}&limit=4"));
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&fixture.stores.events)
+        .unwrap();
+    for sequence in [900, 901] {
+        let end = event(
+            sequence,
+            json!({"request_id":"5","type":"request_completed","status_code":200}),
+        );
+        writeln!(file, "{end}").unwrap();
+    }
+    drop(file);
+    // A page of the first list keeps its totals and rows.
+    let old = first["snapshot"].as_str().unwrap();
+    let pinned = page(
+        &fixture,
+        &cursors,
+        &format!("{raw}&limit=4&offset=10&snapshot={old}"),
+    );
+    assert_eq!(pinned["snapshot"], first["snapshot"]);
+    assert_eq!(pinned["counts"], first["counts"]);
+    assert_eq!(pinned["pages"]["out"]["returned"], 2);
+    // A page of the store as it is now counts what was added.
+    let grown = page(&fixture, &cursors, &format!("{raw}&limit=4&offset=10"));
+    assert_ne!(grown["snapshot"], first["snapshot"]);
+    assert_eq!(grown["counts"]["out"]["total"], 14);
+    let rows = grown["pages"]["out"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[3]["ids"]["sequence_number"], "901");
+}
+
 #[test]
 fn a_malformed_record_is_counted_and_cancellation_stops_the_scan() {
     let mut events = vec![event(
@@ -423,6 +624,14 @@ fn a_wasm_function_lists_static_calls_exports_and_sampled_callers() {
     assert_eq!(outgoing[0]["name"], "env.host");
     assert_eq!(outgoing[1]["name"], "fillText");
     assert_eq!(document["gaps"]["in"][0]["reason"], "no-creator-event");
+    // Rows known from the module come before those read from events.
+    assert_pages_are_slices(
+        &fixture,
+        &format!(
+            "kind=artifact&session_id=7&artifact_id=11&byte_offset={}",
+            bodies[0]
+        ),
+    );
     let module_level = page(
         &fixture,
         &Cursors::default(),

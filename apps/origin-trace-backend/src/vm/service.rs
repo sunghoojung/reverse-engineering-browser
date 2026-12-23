@@ -97,7 +97,7 @@ struct Shared {
     finished: watch::Sender<u64>,
     /// Holds a run that has looked at the stores until a test lets it go on.
     #[cfg(test)]
-    gate: Arc<tokio::sync::Mutex<()>>,
+    gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
 }
 
 pub(crate) struct Service(Arc<Shared>);
@@ -143,14 +143,16 @@ impl Service {
             wake: Condvar::new(),
             finished: watch::Sender::new(0),
             #[cfg(test)]
-            gate: Arc::default(),
+            gate: Mutex::default(),
         }))
     }
 
-    /// Holds every run from here on until the guard is dropped.
+    /// Holds every run from here on until the sender is dropped.
     #[cfg(test)]
-    pub(crate) async fn hold(&self) -> tokio::sync::OwnedMutexGuard<()> {
-        self.0.gate.clone().lock_owned().await
+    pub(crate) fn hold(&self) -> std::sync::mpsc::Sender<()> {
+        let (held, gate) = std::sync::mpsc::channel();
+        *self.0.gate.lock().unwrap() = Some(gate);
+        held
     }
 
     /// The documents of the stores as they are at the time of the call, or
@@ -282,7 +284,9 @@ impl Shared {
                 }
             }
             #[cfg(test)]
-            drop(self.gate.blocking_lock());
+            if let Some(held) = &*self.gate.lock().unwrap() {
+                held.recv().unwrap_err();
+            }
             let analyzed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 analyze_again(&mut kept, &self.root, &self.store, &progress)
             }))

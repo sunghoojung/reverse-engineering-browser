@@ -87,7 +87,7 @@ fn events_of(documents: &Published) -> String {
 #[tokio::test]
 async fn callers_of_one_state_share_one_run() {
     let fixture = Fixture::new();
-    let held = fixture.service.hold().await;
+    let held = fixture.service.hold();
     let first = fixture.call(LONG);
     fixture.running().await;
     let others = (0..12).map(|_| fixture.call(LONG)).collect::<Vec<_>>();
@@ -107,7 +107,7 @@ async fn callers_of_one_state_share_one_run() {
 #[tokio::test]
 async fn a_run_every_caller_left_is_published_for_the_next_call() {
     let fixture = Fixture::new();
-    let held = fixture.service.hold().await;
+    let held = fixture.service.hold();
     // One caller gives up on its own, one asks for less than the run takes.
     let gone = fixture.call(LONG);
     fixture.running().await;
@@ -130,7 +130,7 @@ async fn a_run_every_caller_left_is_published_for_the_next_call() {
 #[tokio::test]
 async fn callers_of_a_later_state_share_the_next_run() {
     let fixture = Fixture::new();
-    let held = fixture.service.hold().await;
+    let held = fixture.service.hold();
     let earlier = fixture.call(LONG);
     fixture.running().await;
     fixture.append();
@@ -176,7 +176,7 @@ async fn a_clear_leaves_nothing_of_the_evidence_and_no_caller_without_an_answer(
     fixture.append();
     ready(fixture.call(LONG).await.unwrap());
     fixture.append();
-    let held = fixture.service.hold().await;
+    let held = fixture.service.hold();
     let caller = fixture.call(LONG);
     fixture.running().await;
     std::fs::write(fixture.root.path().join("events.jsonl"), "").unwrap();
@@ -191,7 +191,7 @@ async fn a_clear_leaves_nothing_of_the_evidence_and_no_caller_without_an_answer(
 #[tokio::test]
 async fn a_backend_that_stops_answers_who_waits() {
     let fixture = Fixture::new();
-    let _held = fixture.service.hold().await;
+    let _held = fixture.service.hold();
     let caller = fixture.call(Duration::from_secs(60));
     fixture.running().await;
     fixture.service.close();

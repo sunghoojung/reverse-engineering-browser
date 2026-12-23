@@ -432,3 +432,44 @@ async fn an_unlinked_har_entry_adds_up_and_names_what_it_lacks() {
     assert_eq!(reasons(entry, "response_body").len(), 1);
     assert_eq!(log["_reb"]["complete"], false);
 }
+
+/// The memory of the backend in megabytes.
+fn resident(server: &Server) -> u64 {
+    let output = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &server.child.id().to_string()])
+        .output()
+        .unwrap();
+    let kilobytes = String::from_utf8(output.stdout).unwrap();
+    kilobytes.trim().parse::<u64>().unwrap() / 1024
+}
+
+/// Two exports at once, each in the middle of a body of 64 MB, hold a piece of
+/// it. Each held several copies of the body before.
+#[tokio::test]
+async fn an_export_holds_a_piece_of_a_body_however_large_it_is() {
+    const BODY: usize = 64_000_000;
+    let server = Server::start().await;
+    let mut store = Store::default();
+    let start = store.start(1, "GET", 13);
+    store.finish(1, start, b"text/plain", 1, &vec![b'a'; BODY]);
+    store.write(&server);
+    drop(store);
+    server.wait_for_index().await;
+    let before = resident(&server);
+    let mut exports = [server.get(ROUTE).await, server.get(ROUTE).await];
+    let mut read = [0, 0];
+    for (export, read) in exports.iter_mut().zip(&mut read) {
+        while *read < BODY / 2 {
+            *read += export.chunk().await.unwrap().unwrap().len();
+        }
+    }
+    // Neither can go on before its client reads the rest.
+    let held = resident(&server).saturating_sub(before);
+    assert!(held < 32, "two exports of a 64 MB body hold {held} MB");
+    for (export, read) in exports.iter_mut().zip(&mut read) {
+        while let Some(chunk) = export.chunk().await.unwrap() {
+            *read += chunk.len();
+        }
+        assert!(*read > BODY);
+    }
+}

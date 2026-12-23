@@ -49,7 +49,7 @@ async fn json_of(response: Response) -> Value {
 async fn reads_of_a_running_analysis_leave_every_reader_free() {
     let root = tempfile::tempdir().unwrap();
     let app = backend(&root).await;
-    let held = app.vm_analysis.hold().await;
+    let held = app.vm_analysis.hold();
     // More than the eight waits the event and request reads share.
     let mut reads = ROUTES
         .iter()
@@ -117,7 +117,7 @@ async fn documents_derived_from_an_analysis_come_from_its_run() {
     let digest = analysis["document_digest"].as_str().unwrap().to_owned();
     std::fs::write(root.path().join("events.jsonl"), "{}\n").unwrap();
     // The analysis of what was stored since is held: none of these wait for it.
-    let held = app.vm_analysis.hold().await;
+    let held = app.vm_analysis.hold();
     let named = |route: &str| format!("{route}?wait_ms=0&analysis_digest={digest}");
     let workspace = json_of(get(&app, &named(ROUTES[1]), None).await.unwrap()).await;
     assert_eq!(workspace["analysis_digest"], *digest);
@@ -143,7 +143,7 @@ async fn documents_derived_from_an_analysis_come_from_its_run() {
 async fn an_experiment_without_its_workspace_says_that_nothing_was_run() {
     let root = tempfile::tempdir().unwrap();
     let app = backend(&root).await;
-    let held = app.vm_analysis.hold().await;
+    let held = app.vm_analysis.hold();
     let error = app
         .experiment_workspace(Duration::from_millis(50))
         .await

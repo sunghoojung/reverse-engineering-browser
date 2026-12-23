@@ -123,7 +123,7 @@ pub(super) fn schema_violation(
     schema: &Value,
     arguments: &Value,
 ) -> Result<Option<String>, String> {
-    let validator = jsonschema::validator_for(schema).map_err(|error| error.to_string())?;
+    let validator = super::schema_validator(schema)?;
     if validator.is_valid(arguments) {
         return Ok(None);
     }

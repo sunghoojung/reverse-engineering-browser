@@ -281,7 +281,7 @@
         if (savedFolderDraft) state.analystFolderDirty = false;
         state.localAnalyst = body;
         // Names live in this library; a newer admitted generation refreshes them.
-        globalThis.RebEvidenceNames?.observeLibrary(body);
+        globalThis.RebEvidenceNames?.observeLibrary(body, response.headers.get('ETag'));
         state.localAnalystLoaded = true;
         state.localAnalystNeedsReload = false;
         state.localAnalystEtag = response.headers.get('ETag');

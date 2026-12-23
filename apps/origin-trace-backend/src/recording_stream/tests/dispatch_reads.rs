@@ -129,6 +129,54 @@ fn an_index_built_in_slices_holds_every_choice_and_every_run_of_a_site() {
     assert_eq!(runs(&sliced, &best[0]).len(), 400);
 }
 
+/// Behind the last checkpoint stands everything the builder has not reached,
+/// which can be nearly all of a long stream. A read has its budget there too,
+/// says that it is not over, and goes on where the builder is by then.
+#[test]
+fn a_read_past_what_is_indexed_ends_with_its_budget() {
+    let words = countdown(switch(), 400).finish().0;
+    let (_one, built) = built(words.clone());
+    let best = built.dispatchers(1, LONG).unwrap().dispatchers.remove(0);
+    let all = runs(&built, &best);
+    assert_eq!(all.len(), 400);
+    let (_two, reader) = whole(words);
+    let site = |after: Option<u64>, budget: Duration| {
+        reader
+            .site(key_of(&best), best.offset, after, 1000, budget)
+            .unwrap()
+    };
+    // Slices until the function is defined, with nearly all of it ahead.
+    while site(None, Duration::ZERO).not_yet {
+        reader.build(Some(Duration::ZERO)).unwrap();
+    }
+    let indexed = reader.progress().unwrap();
+    assert!(
+        !indexed.complete && indexed.indexed_steps < 100,
+        "{indexed:?}"
+    );
+    // From the last checkpoint on, with no time and with enough.
+    let from = indexed.indexed_steps;
+    let short = site(Some(from), Duration::ZERO);
+    assert!(short.hits.len() < 10, "it read {} runs", short.hits.len());
+    assert!(!short.exhausted && !short.index_complete);
+    assert!(short.next_after_step.unwrap() >= from);
+    let long = site(None, LONG);
+    assert!(long.exhausted && !long.index_complete);
+    assert_eq!(long.hits.len(), 400);
+    // Nothing is lost by stopping there, and nothing comes twice.
+    let (mut steps, mut after) = (Vec::new(), None);
+    loop {
+        let page = site(after, Duration::ZERO);
+        steps.extend(page.hits.iter().map(|h| h.step));
+        after = page.next_after_step;
+        if after.is_none() {
+            break;
+        }
+        reader.build(Some(Duration::from_millis(1))).unwrap();
+    }
+    assert_eq!(steps, all);
+}
+
 /// A stream that holds its first words until somebody has looked `looks` times,
 /// and then all of them: a producer that writes while a builder runs.
 struct Growing {

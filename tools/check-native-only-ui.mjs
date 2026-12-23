@@ -74,6 +74,12 @@ for (const selector of ['.websocket-inspector', '.websocket-frames', '.runtime-h
   '.exchange-html-preview', '.exchange-tab']) {
   assert(!css.includes(selector), `stylesheet must not keep removed ${selector} rules`);
 }
+// Screens style their selects with the background shorthand, which clears the
+// arrow that tells a select from a text field unless the shared rule holds it.
+const selectRule = css.match(/:root select \{([^}]*)\}/)?.[1] ?? '';
+for (const property of ['padding-right', 'background-image', 'background-position', 'background-repeat', 'background-size']) {
+  assert.match(selectRule, new RegExp(`${property}: [^;]+!important;`), `a screen rule must not clear a select's ${property}`);
+}
 for (const match of html.matchAll(/<script\b[^>]*\bsrc="([^"]+)"/g)) await access(join(ui, match[1]));
 for (const file of ['element_screenshot.js', 'local_override_manager.js', 'captured_vm_lab.js', 'request_value_test.js', 'api_catalog.js', 'passive_security.js',
   'traffic_comparison.js', 'field_provenance.js']) {
@@ -335,10 +341,10 @@ runInContext(`state.captureExclusions = {serviceWorker: 2n};
 const footerStatus = document.getElementById('request-window-status');
 assert.deepEqual([...footerStatus.children].map(item => [item.className, item.textContent]), [['request-window-count', '98 / 98 requests · '],
   ['request-window-count', '98.0\u00a0kB transferred · '], ['request-window-count', '764\u00a0kB resources · '],
-  ['request-window-count', '3\u00a0browser-internal hidden · '], ['', '2\u00a0service worker requests no page caused not recorded · '],
+  ['request-window-count', '3\u00a0browser-internal hidden · '], ['', '2\u00a0service worker requests not recorded · '],
   ['', 'Selection outside filter']]);
 assert.equal(footerStatus.textContent, '98 / 98 requests · 98.0\u00a0kB transferred · 764\u00a0kB resources · 3\u00a0browser-internal hidden · ' +
-  '2\u00a0service worker requests no page caused not recorded · Selection outside filter');
+  '2\u00a0service worker requests not recorded · Selection outside filter');
 // The totals say how many sizes they leave out, after the counts.
 for (const [transferred, resources, text] of [[0, 0, null], [1, 1, '1\u00a0size unknown'], [1200, 1200, '1,200\u00a0sizes unknown'],
   [3, 2, '3\u00a0transfer and 2\u00a0resource sizes unknown'], [0, 1, '1\u00a0resource size unknown']]) {
@@ -401,6 +407,28 @@ assert.equal(contentLabel.hidden, false);
 assert.equal(contentLabel.textContent, 'Content capture');
 assert.match(contentLabel.getAttribute('title'), /request paths, queries and bodies, every response body whole with media and fonts, request and response headers, cookies and Canvas images/);
 assert.doesNotMatch(contentLabel.getAttribute('title'), /Budget|16 MiB/, 'a content session names no size limit');
+// A session opened from disk is neither "no session" nor an empty "ready".
+{
+  const labels = () => [document.getElementById('session-mode').textContent, document.querySelector('#capture-state span:last-child').textContent];
+  runInContext('globalThis.keptEvents = state.events; state.events = [{}];', context);
+  shell('idle', false, false);
+  assert.deepEqual(labels(), ['Stored session', 'Stored']);
+  assert.match(document.getElementById('session-mode').title, /stored session opened for review/);
+  runInContext('state.events = [];', context);
+  shell('idle', false, false);
+  assert.deepEqual(labels(), ['Ready', 'No session']);
+  runInContext('state.events = keptEvents;', context);
+}
+// The arrow beside a title goes where the bar's Back goes, and says so.
+{
+  const names = () => { const arrows = [...document.querySelectorAll('.back-button')]; assert(arrows.length >= 5); return [...new Set(arrows.map(arrow => arrow.getAttribute('aria-label')))]; };
+  runInContext("investigationNavigation.clear();", context);
+  assert.deepEqual(names(), ['Back to Traffic'], 'with no step to go back, the arrow opens Traffic');
+  runInContext("showScreen('backtrace'); investigationNavigation.clear(); investigationNavigation.record(); showScreen('tools');", context);
+  assert.equal(document.getElementById('investigation-back').textContent, 'Back to Flow');
+  assert.deepEqual(names(), ['Back to Flow']);
+  runInContext('investigationNavigation.clear();', context);
+}
 // The stacked footer's not-kept sentence closes when focus leaves it, on a press
 // anywhere else and when the request detail closes or changes, so it never
 // stays over the ledger's rows unasked.
@@ -485,6 +513,25 @@ assert.equal(contentLabel.hidden, true, 'only a live session is labeled');
   assert.equal(dock.hidden, false, 'the toggle opens the dock');
   assert.equal(context.__xrefRequests.length, 0, 'the offline file window has no backend to query');
   assert.match(dock.textContent, /Open Traffic|stored-evidence|no exact retained identity|Select a request/, 'an unavailable selection stays visible text');
+  // The pane is measured as it opens, which must not take that text away.
+  const laterFrame = context.requestAnimationFrame;
+  context.requestAnimationFrame = callback => { callback(); return 0; };
+  rows.dispatchEvent(new window.Event('scroll'));
+  assert.match(dock.textContent, /Open Traffic|stored-evidence|no exact retained identity|Select a request/, 'and stays after a repaint');
+  // Enter on a function in Flow opens it in Sources. Flow's canvas goes away
+  // with its screen, so the code has to take the keyboard, but only then.
+  const code = document.querySelector('#source-code-wrap');
+  let taken = 0;
+  code.focus = () => { taken += 1; };
+  for (const [holder, expected] of [['#screen-backtrace button', 1], ['#xrefs-toggle', 0]]) {
+    taken = 0;
+    runInContext("showScreen('backtrace')", context);
+    Object.defineProperty(document, 'activeElement', {value: document.querySelector(holder), configurable: true});
+    runInContext("showScreen('sources')", context);
+    assert.equal(taken, expected, `${holder} had the keyboard when Sources opened`);
+  }
+  delete document.activeElement; delete code.focus;
+  context.requestAnimationFrame = laterFrame;
   toggle.click();
   await nextTurn();
   assert.equal(dock.hidden, true, 'the toggle closes the dock');

@@ -5,7 +5,7 @@ use crate::{
     app::Query,
     error::{Error, Result},
     event_query::{self, Cursor, Page},
-    evidence,
+    evidence::{self, ARTIFACT_KINDS},
 };
 use serde_json::{Map, Value, json};
 use std::{collections::HashSet, path::Path};
@@ -46,6 +46,9 @@ impl ArtifactFilter {
         let mut filter = Self::default();
         if let Some(text) = q.one("kind")? {
             filter.kinds = event_query::names(text, "kind")?;
+            if !(filter.kinds.iter()).all(|kind| ARTIFACT_KINDS.contains(&kind.as_str())) {
+                return Err(event_query::no_such("kind", ARTIFACT_KINDS));
+            }
         }
         for field in ID_FIELDS {
             if q.one(field)?.is_some() {

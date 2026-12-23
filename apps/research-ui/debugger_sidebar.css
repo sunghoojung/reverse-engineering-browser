@@ -22,7 +22,7 @@
 .debugger-status-state { flex: 0 1 auto; min-width: 0; color: var(--text); font-weight: 500; overflow-wrap: anywhere; }
 .debugger-status-time { flex: none; color: var(--faint); font-variant-numeric: tabular-nums; }
 .debugger-status-again { margin-left: auto; }
-.debugger-sidebar-status[data-kind="ready"][data-mode="live"] .debugger-status-dot { background: var(--state-ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--state-ok) 22%, transparent); }
+.debugger-sidebar-status[data-kind="ready"][data-capturing="true"] .debugger-status-dot { background: var(--state-ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--state-ok) 22%, transparent); }
 .debugger-sidebar-status[data-kind="ready"][data-mode="stored"] .debugger-status-dot { background: var(--accent); }
 .debugger-sidebar-status[data-kind="loading"] .debugger-status-dot { animation: debugger-status-pulse 1.2s ease-in-out infinite alternate; }
 .debugger-sidebar-status[data-kind="loading"] .debugger-status-state { color: var(--muted); font-weight: 400; }
@@ -97,8 +97,8 @@
 .debugger-row-main[data-missing="true"] { color: var(--muted); }
 
 /* Threads: one line per thread, its name first, its identifiers and its
-   activity at the right. The name takes only the space left, so a long URL
-   is cut before its identifiers are. */
+   activity at the right. The name takes the space left beside the shortened
+   identifiers; a long URL is cut before they are. */
 .debugger-threads { display: grid; gap: 8px; min-width: 0; }
 .debugger-threads .debugger-list-row { display: flex; align-items: center; gap: 8px; }
 .debugger-threads .debugger-row-main { flex-basis: 0; }

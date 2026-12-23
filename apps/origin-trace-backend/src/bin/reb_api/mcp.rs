@@ -4,16 +4,19 @@
 // Child modules call several of these as `super::name`.
 use super::{
     CompletedExchange, ExchangeRequest, MEMORY_RESPONSE_BYTES, Operation, bounded_http_error,
-    exchange, ignored_filters, missing_parameter, read_only_eligible, reference_target, resolve,
-    schema_validator,
+    exchange, ignored_filters, read_only_eligible, reference_target, resolve, schema_validator,
 };
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 #[path = "mcp/admission.rs"]
 mod admission;
+#[path = "mcp/arguments.rs"]
+mod arguments;
 #[path = "mcp/call.rs"]
 mod call;
+#[path = "mcp/compact.rs"]
+mod compact;
 #[path = "mcp/content.rs"]
 mod content;
 #[path = "mcp/fields.rs"]
@@ -37,11 +40,11 @@ mod transport;
 
 pub use admission::Admission;
 use admission::{admitted, refusal};
-use call::call_tool;
+use call::{call_tool, unknown_tool};
 use guide::instructions;
 use listing::{binary_response, listed_tools};
 use results::tool_message;
-use schema::{input_schema, schema_violation};
+use schema::input_schema;
 use session::{
     NOT_STARTED_HERE, Over, START_TOOL, Session, UNBOUND, end_started, is_gone, session_operations,
     start_session,
@@ -173,11 +176,7 @@ async fn dispatch(
                 return rpc_error(id, -32602, "Missing tool name. No request was sent");
             };
             let Some((_, _, definition)) = ops.get(name) else {
-                return rpc_error(
-                    id,
-                    -32602,
-                    "Unknown OpenAPI operationId. No request was sent",
-                );
+                return rpc_error(id, -32602, unknown_tool(ops, name));
             };
             if let Some(refusal) = refusal(spec, admission, name, definition) {
                 return rpc_error(id, -32602, refusal);
@@ -403,11 +402,9 @@ pub async fn serve(
                         ) && !binary_response(definition)
                             && input_schema(spec, definition).is_ok_and(|schema| {
                                 let empty = json!({});
-                                schema_violation(
-                                    &schema,
-                                    message["params"].get("arguments").unwrap_or(&empty),
-                                )
-                                .is_ok_and(|error| error.is_none())
+                                let given = message["params"].get("arguments").unwrap_or(&empty);
+                                arguments::refusal(&schema, &arguments::accepted(&schema, given))
+                                    .is_ok_and(|error| error.is_none())
                             })
                     });
             if live_preflight {

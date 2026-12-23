@@ -63,7 +63,7 @@ Rows also carry what the lifecycle records hold beyond the row model:
 | `extension_id` | The extension its `request_extension_link` names, else null |
 | `watch` | The row's first `request_watch_match` ([native debugger observation v1](native-debugger-observation-v1.md)): its `session_id`, `process_id`, `sequence_number` and `frame_id`, and the `rule` slot and `method_matched` the debugger decoder reads, both null for a record the core refuses; else null. The renderer records at most one match per request, for the first rule that matches; a row holding more (a replayed or merged store) names its first |
 | `tab_reason` | For a row with no tab and no extension, why it has no owner: the reason `get_session_summary` gives ([unresolved requests](native-network-v3.md#unresolved-requests)) from the row's renderer and browser start records; else null. A `memory_cache_reuse` is a renderer start for it |
-| `main_frame` | `request_started` with resource type 0 that did not turn into a download, which leaves its tab on the page it was on: not loader kind 2 (`download`), and no response with a MIME type Chromium saves to disk instead of showing (`saved_type` in `request_index/view.rs`: `application/` types other than JSON, XML, PDF, JavaScript and media playlists, the `text/` types of its `kUnsupportedTextTypes` such as `text/csv`, and types that are not text, image, audio, video, multipart or message). A page type sent with `Content-Disposition: attachment` is saved too, but that header is only in the response header artifact, so such a row still reads as a document |
+| `main_frame` | `request_started` with resource type 0 that did not leave its tab on the page it was on: not status 204 or 205, which answer without a page; not stopped (error -3) before any response; not a download, so not loader kind 2 (`download`), and no response with a MIME type Chromium saves to disk instead of showing (`saved_type` in `request_index/view.rs`: `application/` types other than JSON, XML, PDF, JavaScript and media playlists, the `text/` types of its `kUnsupportedTextTypes` such as `text/csv`, and types that are not text, image, audio, video, multipart or message). A page type sent with `Content-Disposition: attachment` is saved too, but that header is only in the response header artifact, so such a row still reads as a document |
 | `browser_internal` | The row's scheme class is browser-internal (16 to 20, [native network v3](native-network-v3.md#scheme-class)); without a scheme class, not `loader_observed`, a host-only target and a single-label host other than `localhost`, as WebUI loads are |
 
 `type` follows the pinned `blink::mojom::ResourceType`; a request whose type says
@@ -186,16 +186,18 @@ long as the backend runs: it starts from a copy of the index the folder already
 has, `index.persisted` is false and `index.persist_error` says why. When that
 directory cannot hold it either, as on a machine whose only disk is full, the
 index is kept in memory. A disk that fills while the index grows does the same,
-and the read that met it is answered.
+and the read that met it is answered. The temporary directory goes when the
+backend stops. One that a killed backend left is removed by the next backend that
+starts, which knows by a lock in it (`owner.lock`) that no live process owns it.
 
 The index is a cache of the store, so it never stands in the way of it. A file
 that is damaged, cut off or another program's is deleted and built again, when
 it is opened or, for damage that only a later read reaches, before that read is
 answered. An action (POST) is never run twice for it: only its look into the
 index is. The same holds for the other indexes: `<store>.events-v1`,
-`<trace store>.edges-v1`, `<signal store>.profiles-v1` and
-`manifest.jsonl.lookup-v1`. Each can be deleted at any time while no backend
-runs; the next one builds it again.
+`<trace store>.edges-v1`, `<signal store>.profiles-v1`,
+`manifest.jsonl.lookup-v1` and those of a recording in `recording-index/`. Each
+can be deleted at any time while no backend runs; the next one builds it again.
 
 Capture clear removes the index before it truncates the stores. The index holds
 the same sensitive paths as the store and is never exported.

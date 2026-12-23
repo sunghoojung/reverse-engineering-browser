@@ -1,7 +1,8 @@
 //! The tools/list projection: each admitted operation's name, title,
 //! description, input schema and annotations.
 use super::admission::{Admission, content_operations};
-use super::schema::input_schema;
+use super::compact;
+use super::schema::listed_schema;
 use super::session::{session_operations, session_start_tool};
 use super::{Operation, projection, read_only_eligible};
 use serde_json::{Value, json};
@@ -80,43 +81,36 @@ fn action_inputs(spec: &Value, definition: &Value) -> Option<String> {
         actions.push(format!("{name}({})", fields.join(", ")));
     }
     Some(format!(
-        "Body action is one of: {}. Fields ending in ? are optional; =true fields are explicit confirmations. Each action has its own effects; see reb-api describe {} --action NAME.",
-        actions.join("; "),
-        definition["operationId"].as_str().unwrap_or("OPERATION")
+        "Body actions (? optional, =true a confirmation): {}",
+        actions.join("; ")
     ))
 }
 
-fn tool_description(spec: &Value, method: &str, path: &str, definition: &Value) -> String {
+/// What a tool does: its summary, its text and its body actions. A long
+/// operation has a shorter text for the list; `reb-api describe` gives the
+/// whole description of any.
+fn tool_description(spec: &Value, name: &str, definition: &Value) -> String {
     let summary = definition["summary"]
         .as_str()
         .unwrap_or("Origin Trace operation");
-    let description = definition["description"]
+    let text = compact::policy(spec)["texts"][name]
         .as_str()
+        .or_else(|| definition["description"].as_str())
         .filter(|text| *text != "Existing local research UI operation.")
         .unwrap_or("");
     let actions = action_inputs(spec, definition).unwrap_or_default();
-    let notes = definition["x-reb-execution"]["notes"]
-        .as_str()
-        .unwrap_or("");
     let binary = if binary_response(definition) {
-        "The MCP projection does not return this binary body. "
+        "The MCP projection does not return this binary body."
     } else {
         ""
     };
-    let text = [summary, description, &actions, binary, notes]
+    [summary, text, &actions, binary]
         .iter()
-        .map(|part| part.trim())
+        .map(|part| part.trim().trim_end_matches('.'))
         .filter(|part| !part.is_empty())
-        .map(|part| {
-            if part.ends_with('.') {
-                part.to_owned()
-            } else {
-                format!("{part}.")
-            }
-        })
+        .map(|part| format!("{part}."))
         .collect::<Vec<_>>()
-        .join(" ");
-    bounded_text(&format!("{text} ({method} {path})"), 2048)
+        .join(" ")
 }
 
 /// An operation reaches beyond loopback when it, or one of its body actions,
@@ -171,15 +165,15 @@ pub(super) fn tools(
 ) -> Result<Vec<Value>, String> {
     let _ = projection(spec)?;
     let mut tools = Vec::new();
-    for (id, (method, path, definition)) in ops {
+    for (id, (_, _, definition)) in ops {
         if !allow_effects && !read_only_eligible(spec, definition) {
             continue;
         }
         let read_only = read_only_eligible(spec, definition);
         let mut tool = json!({
             "name": id,
-            "description": tool_description(spec, method, path, definition),
-            "inputSchema": input_schema(spec, definition)?,
+            "description": tool_description(spec, id, definition),
+            "inputSchema": listed_schema(spec, definition)?,
             "annotations": {
                 "readOnlyHint": read_only,
                 "destructiveHint": destructive_operation(definition),

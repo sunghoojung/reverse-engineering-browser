@@ -128,7 +128,10 @@ some samples, and it replaces `sampler-unavailable` when every observation was
 dropped. The host-links report keeps `guest_position` null and
 `dispatch-samples-unavailable`. VM Lab labels that report static-only so a
 list of unknown network edges is not mistaken for an empty workspace or a
-recovered guest PC. The stdout fixture export below demonstrates
+recovered guest PC. Since producer 2.25.0 `summary.empty_reason` says why
+`workspaces` is empty: `nothing-recorded`, `not-analyzed` when a stored script
+or module could not be read or analyzed, or `no-interpreter-found`. It is null
+when there is a workspace. The stdout fixture export below demonstrates
 the transport/consumer contract. The owned-register opt-in runs that register
 program into the renderer queue. The page shapes run only when their opt-in is
 enabled and a captured buffer matches. Rebuilding the browser does not sample

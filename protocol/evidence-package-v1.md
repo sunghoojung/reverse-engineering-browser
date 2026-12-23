@@ -225,8 +225,9 @@ canonical decimal byte size, lowercase SHA-256, sensitivity,
 any canonical unsigned 64-bit decimal; packages up to this revision named at
 most 16777216. Legacy absent provenance is null execution context plus
 `capture_origin: unknown`. Kind/sensitivity/origin/context combinations must
-match the native artifact contract. URL, MIME, content path, arbitrary metadata,
-and bytes are forbidden. Verification is only an untrusted exporter assertion.
+match the native artifact contract. A package takes every category, type, kind
+and origin the stores take, records of the pausing debugger included. URL, MIME,
+content path, arbitrary metadata, and bytes are forbidden. Verification is only an untrusted exporter assertion.
 
 Provenance fixes `origin: configured_local_stores`, null producer/browser build
 and capture configuration, `capture_authorization: not_attested`, and

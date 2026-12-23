@@ -120,6 +120,7 @@ fn totals() -> Totals {
         unreadable: Default::default(),
         lines: 101,
         duplicate_identities: 0,
+        refused_executions: Default::default(),
     }
 }
 

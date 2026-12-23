@@ -146,9 +146,9 @@ build/reb-event-broker \
 
 Socket sessions require both policy options. Category bits follow the native
 category enum: Canvas is `1`, WebGL `2`, Web Audio `4`, Navigator `8`,
-Permissions `16`, Storage `32`, WebRTC `64`, WASM `128`, and Network `256`.
-Mask `261` enables the currently implemented Canvas, Web Audio, and Network
-probes. Mask `257` excludes Web Audio while leaving Canvas and Network enabled.
+Permissions `16`, Storage `32`, WebRTC `64`, WASM `128`, Network `256`, VM `512`,
+Artifact `1024`, and Runtime `2048`. Live sessions use `4095`, every category.
+Mask `261` keeps only Canvas, Web Audio, and Network.
 The broker rejects categories outside the mask before sequence accounting or
 storage, and closes its listener or browser connection when the monotonic
 deadline expires.

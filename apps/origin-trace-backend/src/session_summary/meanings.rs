@@ -178,6 +178,14 @@ pub(crate) fn counts_windows(reason: &str) -> bool {
         })
 }
 
+/// Whether a gap reason names what the researcher's own sample policy left
+/// out (an allow or deny list of modules or functions). It is not evidence the
+/// capture failed to keep, so it is named apart and is in no total of losses.
+/// The UI decides by the same ending (`isSamplePolicyReason`).
+pub(crate) fn excluded_by_filter(reason: &str) -> bool {
+    reason.ends_with("_filtered")
+}
+
 /// A window that ended early because its sampling budget was used up.
 fn filled_window(reason: &str) -> bool {
     matches!(
@@ -214,7 +222,7 @@ pub(super) fn gap_meaning(reason: &str) -> &'static str {
             | "recording_process_without_probe"
     ) {
         "A renderer of a complete recording ran without a ring or without a probe, so the page script it ran is not in the recording. get_session_completeness counts it as a loss of the recording with the verifier's own reasons (protocol/native-recording-stream-v1.md)."
-    } else if reason.contains("filtered") {
+    } else if excluded_by_filter(reason) {
         "A sample policy excluded these observations before a sample slot was taken. Retained observations are unchanged."
     } else if reason.contains("limit_or_invalid") || reason.contains("module_invalid") {
         "The record was malformed or outside a structural bound, so it was refused before a sample slot was taken."

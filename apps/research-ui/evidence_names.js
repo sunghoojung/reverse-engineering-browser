@@ -409,9 +409,15 @@
         }
         const request = {action: 'replace_local_analyst_workspace', expected_generation: library.generation, folders: library.folders, files};
         posted = true;
-        const receipt = await guarded(async signal => documentOf(await fetcher('/api/local-analyst/actions', {method: 'POST', cache: 'no-store', signal,
-          headers: {'Content-Type': 'application/json'}, body: JSON.stringify(request)})));
+        let saved = null;
+        const receipt = await guarded(async signal => {
+          saved = await fetcher('/api/local-analyst/actions', {method: 'POST', cache: 'no-store', signal,
+            headers: {'Content-Type': 'application/json'}, body: JSON.stringify(request)});
+          return documentOf(saved);
+        });
         adopt(RebInvestigationNotebook.confirmSave(library, files, receipt));
+        // This is the library as stored, so the next poll asks about this one.
+        remember(saved);
         return {ok: true, name: normalized.name};
       } catch (error) {
         if (!posted) return {ok: false, message: `Names could not be read. ${error.message}`};
@@ -449,10 +455,11 @@
       } finally {clearTimeout(timer); polling = false;}
     }
     // The Analyst editor admits newer library generations; names follow them
-    // without a request. An older or equal generation is ignored.
-    function observe(library) {
+    // without a request. An older or equal generation is ignored. `tag` is the
+    // ETag that came with the library, so the next poll does not read it again.
+    function observe(library, tag = null) {
       if (model.busy || !validateLibrary(library) || model.library && library.generation <= model.library.generation) return false;
-      adopt(library); changed(); return true;
+      adopt(library); etag = tag ?? etag; changed(); return true;
     }
     const nameOf = identity => {
       const key = keyOf(identity);
@@ -614,6 +621,6 @@
     wasmFunctionName: (sha256, index) => {const identity = wasmFunctionIdentity(sha256, index); return identity ? mounted?.nameOf(identity) ?? null : null;},
     nameFor: (kind, record, scope) => mounted?.nameFor(kind, record, scope) ?? null,
     identityFor: (kind, record, scope) => mounted?.identityFor(kind, record, scope) ?? null,
-    observeLibrary: library => mounted?.observe(library) ?? false,
+    observeLibrary: (library, tag) => mounted?.observe(library, tag) ?? false,
     paletteProvider: () => mounted?.paletteProvider() ?? null});
 }());

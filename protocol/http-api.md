@@ -273,16 +273,36 @@ to an answer that has changed. A call with effects is never repeated, so its cut
 result has no parts. An `incomplete` sentence of the answer stays whole beside
 `document`.
 
-A VM analysis of a long session takes longer than one call may. When its
-`wait_ms` runs out, each of its three reads says so in the answer: see
+A VM analysis or a [backend map](#backend-map) of a long session takes longer
+than one call may. When its `wait_ms` runs out, the answer says so: see
 [VM analysis runs](#vm-analysis-runs).
+
+### Tool schemas and arguments
 
 Each tool `inputSchema` is a closed JSON Schema. Component `$ref` values are
 inlined, and OpenAPI extension keywords are omitted, so a client does not need
-the components object. The server checks arguments against that schema before a
-request. A missing required parameter or object body is a tool error and sends
-no request. An unknown tool name, or a tool left out of the default list, is
-JSON-RPC error `-32602` and sends no request.
+the components object.
+
+A client reads the whole list before its first call, so the list says each fact
+once. The input schemas in it leave out what the type already says, such as the
+bounds of a 64-bit number, and what the instructions say for every tool. A long
+operation or parameter has a shorter text in `x-reb-mcp.list`, and a versioned
+request document, such as an evidence package, is named there and not spelled
+out. The server checks the arguments against the whole schema, so a listed one
+is never stricter, and `reb-api describe OPERATION` prints the operation with
+nothing left out.
+
+Counts and offsets are listed as integers. Identifiers, cursors and times are
+listed as decimal strings, since a 64-bit number does not fit every client's
+number type. The server reads a query or path value in either spelling, `10` or
+`"10"`, when the listed type holds it exactly: an identifier above 2^53 - 1 that
+arrives as a JSON number is refused, because the client may have rounded it.
+
+Arguments that do not fit send no request. The tool error names each parameter,
+the type, bounds or values it accepts, and for an unknown name the nearest known
+one. It never repeats a value of the caller. An unknown tool name, or a tool
+left out of the default list, is JSON-RPC error `-32602`; it names the nearest
+tool, or the permission level that lists the tool, and sends no request.
 
 A matching `If-None-Match` is a successful tool result,
 `{"http_status":304,"etag":"..."}`, not an error and not a response body. The
@@ -300,11 +320,10 @@ receive a response, because this server does not send requests. Logs stay on
 stderr. Captured content returned by a tool is untrusted data, not
 instructions.
 
-Each tool description is the operation summary, its description, its
-execution notes and, for a multiplexed body, every `action` with its fields,
-for example `connect_live(binding_id, confirm_live=true, target_id)`. A field
-fixed to `true` is a confirmation the researcher gives, not a default. An
-unknown argument is named in the refusal; its value is not echoed.
+Each tool description is the operation summary, its description or the shorter
+text of `x-reb-mcp.list` and, for a multiplexed body, every `action` with its
+fields, for example `connect_live(binding_id, confirm_live=true, target_id)`. A
+field fixed to `true` is a confirmation the researcher gives, not a default.
 
 An operation with `x-reb-wait-parameter` waits on the server for up to that
 many milliseconds, its schema `default` when a call does not say. The client
@@ -1050,8 +1069,8 @@ light recording has nothing missing, and null otherwise. `capture` is `live`,
 exclusions. Each has a `code`, a `certainty`, a plain `message` and, when it
 counts something, a decimal-string `count`, with the streams, categories,
 reasons or files it touches (at most 16 listed, then `streams_omitted` or
-`files_omitted`). A `named_gap` says in `unit` what its `count` counts. `streams`
-reports `reported` (streams whose browser end record is stored), `unreported`
+`files_omitted`). A `named_gap` or `sample_policy_excluded` says in `unit` what
+its `count` counts. `streams` reports `reported` (streams whose browser end record is stored), `unreported`
 (streams in the store with none), `end_records` (the end records the store
 holds, which the broker's own count must equal) and `listed` with, for each
 reported stream (`CompletenessStream`), one `spans` entry per end record: its
@@ -1127,7 +1146,8 @@ plain message:
 | `final_headers_missing` | `count` requests of a content session ended with provisional headers and no cookie lists, one check per `reason`: `download`, `service_worker`, `from_cache` or `failed` (`info`, no request reached the network or it failed first), `not_reported` (`warning`, no observer or an untracked block) and `record_dropped` (`warning`, a full queue dropped records while it ran, so the block may have been lost). See [missing final blocks](native-network-v3.md#missing-final-blocks). |
 | `queue_drops` | Records lost to a full queue. Named gap markers are not among them. |
 | `sequence_gaps` | Sequence numbers missing inside the stored events. Browsers through v0.6.0 also skip one for each request body they read, and nothing is lost there. |
-| `named_gap` | A producer named why it stopped, with `category`, `reason` and `count`. A reason containing `budget` or `limit` means a sampling budget filled. A Wasm reason ending in `filtered` is a sample-policy exclusion: that execution was not sampled and did not take a slot. A reason ending in `_module_backlog`, from the next paired Brave build, means a renderer's 256 MiB artifact credit had less room left than those Wasm records' module copies needed, so they were not sent (a smaller module could still be); its `count` is not records but sample windows (one per stream per window; a budget reset or a new configuration also opens one) or, for `native_guest_module_backlog`, guest adapter configurations, and those records took no slot. `native_wasm_module_backlog`, from builds through v0.6.0, counts the refused records themselves. |
+| `named_gap` | A producer named why it stopped, with `category`, `reason` and `count`. A reason containing `budget` or `limit` means a sampling budget filled. A reason ending in `_module_backlog`, from the next paired Brave build, means a renderer's 256 MiB artifact credit had less room left than those Wasm records' module copies needed, so they were not sent (a smaller module could still be); its `count` is not records but sample windows (one per stream per window; a budget reset or a new configuration also opens one) or, for `native_guest_module_backlog`, guest adapter configurations, and those records took no slot. `native_wasm_module_backlog`, from builds through v0.6.0, counts the refused records themselves. Where `count` is sample windows, `stream_executions_left_out` is how many executions every window of that `br_table` or `call_indirect` stream refused, whichever reason they name; the records hold no number by reason or by site. It is a lower bound, and the message says when no record holds one. |
+| `sample_policy_excluded` | Severity `info`: the session's own sample policy left executions out before they took a sample slot, with `category`, `reason` (it ends in `_filtered`) and `count`: windows, with `stream_executions_left_out` as above, or for a `_browser_filtered` reason records. Not a gap. |
 | `broker_refusal` | Severity `error`: the broker refused `count` records of `category` at validation, for `reason`, the first check they failed ([broker refusal v1](broker-refusal-v1.md#reasons)). Each is lost except for the `broker_refusal` record in its place. A capture bug. |
 | `browser_internal_excluded` | Capture counted `chrome:`, `devtools:` and other browser-internal requests, requests WebUI renderers sent (`webui_request`), or WebUI renderers, instead of recording them; `count` is the requests. Not a gap. |
 | `no_tab_traffic_excluded` | Capture counted extension-worker requests, DevTools loads, requests of service workers no page used in this browser, and browser-initiated prefetches with no page, instead of recording them; `count` is the requests. Not a gap. `REB_CAPTURE_EXTENSION_TRAFFIC=1` records the extension requests instead. |
@@ -1337,7 +1357,7 @@ as well as their added reason. Success results are unchanged.
 
 For structured CLI errors, `reb-api call ... --json-errors` prints a bounded
 JSON object on stderr with the observed `http_status`, allowlisted `code` and
-`details`, a human `error` capped at 512 UTF-8 bytes, and `error_truncated`.
+`details`, a human `error` capped at 2,048 UTF-8 bytes, and `error_truncated`.
 Default stderr and successful stdout remain unchanged. Completed non-2xx
 responses exit 1; body-read/size failures after non-2xx headers produce a fixed
 safe JSON diagnostic and keep exit 2. Preflight/connection failures before
@@ -1649,11 +1669,12 @@ offsets (end exclusive) of the summaries' scope, `scan_limit`, separate
 cut-through record prefix is omitted, not parsed as a new record.
 
 The summaries cover the whole store. The event index
-(`events.jsonl.events-v1`, layout `reb-event-index-v1/17`) folds every appended
+(`events.jsonl.events-v1`, layout `reb-event-index-v1/18`) folds every appended
 record into per-stream sequence bounds, the drop total, every named gap pair,
-every broker refusal pair, every `capture_stream_end` record (one row each, so
-every span of a stream is kept) and the unreadable-line count, so a poll reads them
-without scanning the store. Once the index has caught up, `scope` is `"store"`, `scan_start` is
+every broker refusal pair, the Wasm executions each stream's windows refused,
+every `capture_stream_end` record (one row each, so every span of a stream is
+kept) and the unreadable-line count, so a poll reads them without scanning the
+store. Once the index has caught up, `scope` is `"store"`, `scan_start` is
 `"0"` and `scan_end` is where the index ends, which can be far past
 `scan_limit`; both windows then end at that same record boundary, so a record
 counted is a record the windows could show. The index reads only complete
@@ -1712,7 +1733,12 @@ Any filter or cursor parameter turns `GET /api/events` into a filtered read
 that bypasses the polling cache. The unfiltered route remains that polling window.
 Filters combine with AND and compare stored fields exactly:
 
-- `type` and `category`: comma-separated lowercase names, at most 16;
+- `type` and `category`: comma-separated lowercase names, at most 16. A name
+  that this version does not write is refused with 400 and the names there are,
+  unless the store holds a record with it, as a recording of another version
+  can. While the index is still behind the store that is not known yet, and the
+  answer is 503 with the names so far: send the same read again. So an empty
+  page never stands for a misspelled name;
 - `session_id`, `navigation_id`, `frame_id`, `tab_id`, `process_id`,
   `artifact_id`, `request_id`, `parent_event_id`, `sequence_number`: canonical
   decimal integers. `session_id`, `process_id` and `sequence_number` together
@@ -1829,7 +1855,8 @@ unfiltered route, so a misspelled filter cannot return unfiltered records.
 `GET /api/artifacts` takes `kind`, `artifact_id`, `session_id`,
 `navigation_id`, `frame_id`, `execution_context_id`, `sha256` and `host`
 (case-insensitive URL host), with the same `after` and `before` cursors over
-`manifest.jsonl`. Records keep the public fields of the unfiltered route. A line
+`manifest.jsonl`. A `kind` is one of the fixed list in the contract, which the
+store validates as well, so another one is refused with 400 and that list. Records keep the public fields of the unfiltered route. A line
 of the scanned range that is no valid record, or repeats an artifact ID already
 read in it, is left out and counted in `query.malformed_lines`. Wasm
 modules usually have a `wasm://wasm/<hex>` URL, so select them with `kind=wasm`
@@ -1915,7 +1942,11 @@ waits for one when its client reads on.
   of a request Brave Shields refused or answered themselves.
 - A hop's URL is its `request_target` child, read whole from its verified
   artifact past 116 bytes. Without request content the session kept only the
-  host, and `_reb.url_complete` is false.
+  scheme and host, and of a redirect only the host, and `_reb.url_complete` is
+  false. The URL is absolute all the same, since a strict HAR reader refuses the
+  whole archive over one that is not: it is what was recorded and nothing more,
+  such as `https://example.test`, with `unknown:` for a scheme that was not
+  recorded, and `request.comment` says what it lacks.
 - `httpVersion` is the protocol the final response negotiated, in the form
   HAR 1.2 shows and Firefox writes: `HTTP/1.1`, `HTTP/2` for `h2` or `HTTP/3`
   for `h3`. Readers do not know the captured tokens: ZAP drops an `h2` entry and
@@ -1952,13 +1983,14 @@ waits for one when its client reads on.
   what was kept, if any. A reason is a body state or case;
   `artifact_missing`, `artifact_mismatch` (its bytes no longer have their size
   or SHA-256) or `artifact_unreadable`; `source_artifact_missing` or
-  `source_artifact_ambiguous`; `host_only` or `target_cut` for a URL;
+  `source_artifact_ambiguous`; `host_only`, `target_cut` or `scheme_unknown` for
+  a URL;
   `credential_values_withheld`; or, for headers, a block's state or
   `network_block_<reason>` when the network service never reported a block that
   may have been sent, so the browser's provisional one stands. A body that
   stopped early (`partial`, `aborted`, `cancelled`) is written as far as it
-  came and is listed too. `content.comment` and `postData.comment` repeat it
-  for readers that skip `_reb`.
+  came and is listed too. `content.comment`, `postData.comment` and
+  `request.comment` repeat it for readers that skip `_reb`.
 - `log._reb.missing` counts those entries by part and reason, and
   `incomplete_entries` the entries that miss anything. `log._reb.complete` is
   true only when nothing is missing, no error ended the export and the index
@@ -1985,7 +2017,15 @@ selection as the HAR export (filters and sort with no page, or `rows`) and
 reads the rows through the same exact joins, one row's records at a time. It
 shares the export's two permits, so a third export or map is refused with 429.
 A reader that goes away stops the walk and frees its permit; a stopped map is
-not kept.
+not kept. The first map of a long session reads every row and every script,
+which can take a minute, so a request can bound its wait with `wait_ms` as one of
+the [VM analysis](#vm-analysis-runs) does: it answers 202 with `status: running`
+and `progress` (`request_index`, `requests`, `scripts`), and the map goes on and is
+kept for the next request with the same selection, once, with `store_changed: true`
+and `analyzed_up_to_ms` when the session has recorded more since. Such a map first
+reads the request index on to the end of the store, so it is of the whole
+session; one without `wait_ms` is of what the index has read (`coverage`).
+`reb-api mcp` passes 10,000.
 It sends no request and looks nothing up. The map is kept by the read's ETag,
 so an unchanged session answers 304 to `If-None-Match` and a repeated read
 reuses it. Design and rule review: [Backend map v1](../docs/product/backend-map-v1.md).
@@ -2076,6 +2116,8 @@ the reason: the counts end there, though `complete` says the index will not
 grow. It also names a chunk file that is gone or is not what the manifest lists
 (reason `container`), so a list that is empty for that never reads as "nothing
 ran". A stream still being written is read up to the last word it holds.
+`persist_error` is there when the index could not be kept beside the recording
+and says why.
 
 The stream is the only authority, so an index is never trusted for what it
 says about itself. On open the reader compares what the index recorded about its
@@ -2083,13 +2125,18 @@ source with the stream now in that place: the manifest's name for the stream, a
 digest of the first words, a digest of the words before the last checkpoint, the
 digest of every closed chunk inside the indexed part, and that the stream has
 not got shorter. An index that is missing, from another version or fails any of
-them is thrown away and built again from the stream. The files can also change
-after that, so every answer first compares the size, times and inode of each
-chunk file with those the index was built from. One that changed is hashed
-again: with the digest it had the index stands, and with another the index is
-thrown away and `error` and condition 2 name the chunk. An answer that would
-need more than a second of hashing is 409 `state_conflict` and says to ask
-again. When `recording/` or its manifest is gone while
+them is thrown away and built again from the stream. So is one that is damaged,
+cut off or half written, when it is opened or, for damage that only a later read
+reaches, before that read is answered. Where the session folder is read-only or
+its disk is full, the index is kept in a private temporary directory, or in
+memory, for as long as the backend runs, and starts from the one the folder has.
+
+The files of a recording can change after its index was opened, so every answer
+first compares the size, times and inode of each chunk file with those the index
+was built from. One that changed is hashed again: with the digest it had the
+index stands, and with another the index is thrown away and `error` and
+condition 2 name the chunk. An answer that would need more than a second of
+hashing is 409 `state_conflict` and says to ask again. When `recording/` or its manifest is gone while
 `recording-verification.json` says there was one, `list_recording_streams` is
 `not_complete` and names it, never `recorded: false`, and the other reads
 answer 422 with the same reason. A recording that was
@@ -2311,8 +2358,14 @@ or is `unfinished` answers 404, and nothing starts a replay from here.
   with `limit` 1 to 10000 (default 1000).
 
   While the index does not cover the stream, a ranking or a page has a top-level
-  `incomplete` sentence, which says how far it is. `wait_ms` (0 to 60000, default 0), here
-  and on `list_recording_streams`, waits on the server for the index to cover
+  `incomplete` sentence, which says how far it is, and so have the function
+  counts, the executions of a site and a source read. A function or event the
+  stream does not hold yet can still come while the index or the recording
+  grows, so naming one is not a 404: the answer has nothing in its place
+  (counts of 0, no `hits` with `exhausted` false and `next_after_step` null, a
+  null `form`, no `functions`, a null `located`) and `incomplete` says which of
+  the two is behind. `wait_ms` (0 to 60000, default 0), on these five and on
+  `list_recording_streams`, waits on the server for the index to cover
   every word the stream holds, and `index.wait` says whether it did
   (`timed_out`) and how long that took; at most eight waiting reads run at once,
   the event waits included (503 beyond).
@@ -2341,7 +2394,7 @@ or is `unfinished` answers 404, and nothing starts a replay from here.
 
 Errors: 400 for a parameter that is missing, repeated, unknown or out of range;
 404 for a session without a recording, a stream not in it, or a function, site
-or event it does not show; 409 for a dispatcher `cursor` whose reading the
+or event that a finished stream does not show; 409 for a dispatcher `cursor` whose reading the
 grown index no longer holds; 422 for a stream the reader cannot decode (the
 message names the reason, word and bit); 500 when the recording or the index
 cannot be read (500 also answers a request that needs a checkpoint the index

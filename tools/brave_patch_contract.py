@@ -1,4 +1,4 @@
-"""Patch paths, independent checkout ownership, ordered stack state, and source locking."""
+"""Patch paths, independent checkout ownership, ordered stack state, overlay copy, and source locking."""
 
 import argparse
 import errno
@@ -33,15 +33,19 @@ def patch_paths(patches):
     return sorted(paths)
 
 
+def refuse_symlinks(checkout, target, label):
+    for ancestor in (target, *target.parents):
+        if ancestor == checkout.parent:
+            break
+        if ancestor.is_symlink():
+            raise ValueError(f"Symlink at {label}: {ancestor}")
+
+
 def verify_ownership(checkout, patches):
     expected = checkout.resolve()
     for relative in patch_paths(patches):
         target = checkout / relative
-        for ancestor in (target, *target.parents):
-            if ancestor == checkout.parent:
-                break
-            if ancestor.is_symlink():
-                raise ValueError(f"Symlink at a patch destination: {ancestor}")
+        refuse_symlinks(checkout, target, "a patch destination")
         directory = target if target.is_dir() else target.parent
         while not directory.exists():
             directory = directory.parent
@@ -142,6 +146,53 @@ def stack_plan(checkout, patches):
                      "inspect `git -C <checkout> diff` before synchronizing")
 
 
+def atomic_source(path, content, mode):
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".reb-source-", delete=False) as file:
+        temporary = Path(file.name)
+        file.write(content)
+        file.flush()
+        os.fchmod(file.fileno(), mode)
+        os.fsync(file.fileno())
+    try:
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def sync_overlay(overlay, checkout):
+    """Write the overlay files whose bytes differ; return (written, total).
+
+    Siso compiles an object again only when an input is newer than the object,
+    so a timestamp has to say when these bytes arrived in this checkout. A file
+    that already holds its overlay bytes keeps its timestamp: a new source
+    checkout must not compile every object that includes it again. A file whose
+    bytes change gets the present time, never the timestamp of its source, which
+    can be older than an object made from the previous bytes and would leave that
+    object in the browser.
+    """
+    checkout = Path(checkout).resolve()
+    files = sorted(path for path in Path(overlay).rglob("*") if path.is_symlink() or not path.is_dir())
+    for source in files:
+        if source.is_symlink() or not source.is_file():
+            raise ValueError(f"Overlay entry is not a regular file: {source}")
+        target = checkout / source.relative_to(overlay)
+        refuse_symlinks(checkout, target, "an overlay destination")
+        if target.exists() and not target.is_file():
+            raise ValueError(f"Non-file overlay destination: {target}")
+    written = 0
+    for source in files:
+        target = checkout / source.relative_to(overlay)
+        content, mode = source.read_bytes(), stat.S_IMODE(source.stat().st_mode)
+        if target.exists() and target.read_bytes() == content:
+            if stat.S_IMODE(target.stat().st_mode) != mode:
+                target.chmod(mode)
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        atomic_source(target, content, mode)
+        written += 1
+    return written, len(files)
+
+
 def source_lock_path(brave):
     """One lock per upstream workspace: Brave, Chromium and V8 change together."""
     return Path(os.path.abspath(brave)).parent.parent / ".reb-source.lock"
@@ -231,20 +282,26 @@ def patch_projection(repository):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("paths", "verify", "plan", "lock-path", "lock"))
+    parser.add_argument("mode", choices=("paths", "verify", "plan", "overlay", "lock-path", "lock"))
     parser.add_argument("--checkout", type=Path)
+    parser.add_argument("--overlay", type=Path)
     parser.add_argument("--brave", type=Path)
     parser.add_argument("--fd", type=int)
     parser.add_argument("patches", type=Path, nargs="*")
     args = parser.parse_intermixed_args()
-    if args.mode in ("verify", "plan") and args.checkout is None:
+    if args.mode in ("verify", "plan", "overlay") and args.checkout is None:
         parser.error(f"{args.mode} requires --checkout")
+    if (args.mode == "overlay") != (args.overlay is not None):
+        parser.error("overlay requires --overlay, which applies only to it")
     if args.mode in ("lock-path", "lock") and args.brave is None:
         parser.error(f"{args.mode} requires --brave")
     if args.mode == "verify":
         verify_ownership(args.checkout, args.patches)
     elif args.mode == "plan":
         print(stack_plan(args.checkout, args.patches)[0])
+    elif args.mode == "overlay":
+        written, total = sync_overlay(args.overlay, args.checkout)
+        print(f"Overlay: wrote {written} of {total} files; the others already hold their bytes.")
     elif args.mode == "lock-path":
         os.close(open_source_lock(args.brave))
         print(source_lock_path(args.brave))

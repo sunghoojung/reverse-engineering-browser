@@ -1,5 +1,6 @@
 //! Requests stopped after their response began, whose recorded lengths say
-//! nothing, and navigations that were saved to disk instead of shown.
+//! nothing, and navigations that put no page in their tab: saved to disk,
+//! answered without one, or stopped before any answer.
 use super::body_fixtures::body;
 use super::*;
 
@@ -85,6 +86,33 @@ pub(super) fn saved(store: &mut Store) {
     // Unanswered yet: the page its tab is about to show.
     push(15, "shown.test", 1, 0, "text/html");
     push(15, "slow.test", 1, 0, "");
+}
+
+/// Main-frame navigations answered with a status or ended with an error. Tab 16
+/// stays on its first page; tab 17 shows the error page of a host not found.
+pub(super) fn left_in_place(store: &mut Store) {
+    let shapes = [
+        (16, "stays.test", 200, 0),
+        (16, "beacon.test", 204, 0),
+        (16, "form.test", 205, -3),
+        (16, "stopped.test", 0, -3),
+        (17, "stays.test", 200, 0),
+        (17, "missing.test", 0, -105),
+    ];
+    for (request, (tab, host, status, error)) in (1230..).zip(shapes) {
+        let set = browser(tab, json!({"loader_kind": 1}));
+        let start = format!("GET {host}");
+        store.push(7, request, "request_started", start.as_bytes(), set);
+        if status != 0 {
+            let set = browser(tab, json!({"status_code": status}));
+            let mime: &[u8] = if status == 200 { b"text/html" } else { b"" };
+            store.push(7, request, "response_started", mime, set);
+        }
+        if error != 0 {
+            let set = browser(tab, json!({"error_code": error}));
+            store.push(7, request, "request_failed", b"failed", set);
+        }
+    }
 }
 
 fn store(fill: impl Fn(&mut Store)) -> (tempfile::TempDir, RequestIndex) {
@@ -181,4 +209,22 @@ fn a_tab_is_named_by_the_page_it_shows_and_not_a_download() {
     // The page a tab shows also decides what is third-party in it.
     assert_eq!(page(&mut index, "third_party=1&tab_id=13")["matching"], 4);
     assert_eq!(page(&mut index, "third_party=1&tab_id=14")["matching"], 1);
+}
+
+#[test]
+fn a_navigation_that_puts_no_page_in_its_tab_does_not_name_it() {
+    let (_root, mut index) = store(left_in_place);
+    let answer = page(&mut index, "limit=50");
+    let tabs = answer["facets"]["tabs"].as_array().unwrap();
+    let pages: Vec<_> = tabs
+        .iter()
+        .map(|tab| (tab["tab_id"].as_str().unwrap(), tab["page"].as_str()))
+        .collect();
+    assert_eq!(
+        pages,
+        [("16", Some("stays.test")), ("17", Some("missing.test"))]
+    );
+    let rows = answer["requests"].as_array().unwrap();
+    let documents: Vec<_> = rows.iter().map(|row| row["main_frame"] == true).collect();
+    assert_eq!(documents, [true, false, false, false, true, true]);
 }

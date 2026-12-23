@@ -266,6 +266,9 @@ def choices(session: Session, site: Site, limit: int) -> tuple[list[tuple[str, i
         out += [(choice["handler"] or "unrecorded", choice.get("depth", 0)) for choice in page["sequence"]["choices"]]
         if page["sequence"]["exhausted"]:
             return out, page["sequence"]["index_complete"]
+        if page["sequence"]["next_cursor"] is None:
+            session.miss("the handler order", page["incomplete"])
+            return out, False
         cursor = {"cursor": page["sequence"]["next_cursor"]}
     return out, False
 
@@ -282,6 +285,9 @@ def outcomes(session: Session, site: Site, limit: int) -> tuple[list[tuple[int, 
         out += [(hit["outcome"], hit["depth"]) for hit in found["hits"]]
         if found["exhausted"]:
             return out, found["index_complete"]
+        if found["next_after_step"] is None:
+            session.miss("what the br_table was given", page["incomplete"])
+            return out, False
         after = {"after_step": str(found["next_after_step"])}
     return out, False
 

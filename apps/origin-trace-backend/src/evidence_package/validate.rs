@@ -184,39 +184,9 @@ fn identities<'a>(
                     report.issue("invalid_shape", section, Some(i));
                     report.check("metadata_profile", false);
                 }
-            } else {
-                let kind = value["kind"].as_str().unwrap_or("");
-                let origin = value["capture_origin"].as_str().unwrap_or("");
-                let context = unsigned(&value["execution_context_id"], false);
-                let network_request = matches!(
-                    kind,
-                    "request_body"
-                        | "request_target"
-                        | "request_headers"
-                        | "response_headers"
-                        | "cookie_list"
-                );
-                if value["sensitive"].as_bool()
-                    != Some(network_request || matches!(kind, "response_body" | "canvas_data_url"))
-                    || (network_request != (origin == "network_request"))
-                    || (value["execution_context_id"].is_null() && origin != "unknown")
-                    || (matches!(
-                        origin,
-                        "dynamic_javascript"
-                            | "stack_script"
-                            | "compiled_script"
-                            | "shields_injected"
-                    ) && (kind != "javascript" || context.is_none_or(|id| id == 0)))
-                    || ((kind == "stack") != (origin == "request_stack"))
-                    || (origin == "request_stack" && context.is_none_or(|id| id == 0))
-                    || (origin.starts_with("webassembly_")
-                        && (kind != "wasm" || context.is_none_or(|id| id == 0)))
-                    || (origin == "canvas_to_data_url"
-                        && (kind != "canvas_data_url" || context != Some(0)))
-                {
-                    report.issue("invalid_shape", section, Some(i));
-                    report.check("metadata_profile", false);
-                }
+            } else if !crate::evidence::consistent_provenance(value) {
+                report.issue("invalid_shape", section, Some(i));
+                report.check("metadata_profile", false);
             }
         }
         if selected != present {

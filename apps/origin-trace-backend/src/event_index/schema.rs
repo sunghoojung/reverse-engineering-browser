@@ -14,8 +14,9 @@
 /// recorded as kept that the receiver refused afterwards. The sixteenth keeps
 /// what says whether an armed JavaScript dispatch site stayed quiet, and the
 /// seventeenth the byte range of every line it leaves out, as the second
-/// layouts of the other two do.
-pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/17";
+/// layouts of the other two do. The eighteenth keeps the Wasm executions the
+/// sample windows refused.
+pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/18";
 pub(super) const EDGES_FORMAT: &str = "reb-edge-index-v1/2";
 pub(super) const PROFILES_FORMAT: &str = "reb-signal-profile-index-v1/2";
 
@@ -73,6 +74,13 @@ pub(crate) const EVENT_SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS exclusion_records(session INTEGER NOT NULL, carrier INTEGER NOT NULL,
         process INTEGER NOT NULL, class INTEGER NOT NULL, count INTEGER NOT NULL,
         PRIMARY KEY(session, carrier, process, class)) WITHOUT ROWID;
+    -- The Wasm executions the sample windows of a stream refused
+    -- (refused_executions): `stream` is 0 for br_table and 1 for call_indirect.
+    -- One row holds the count of one window, by the time all its counts carry,
+    -- and the row of time 0 the executions with a record of their own.
+    CREATE TABLE IF NOT EXISTS refused_executions(stream INTEGER NOT NULL,
+        session INTEGER NOT NULL, process INTEGER NOT NULL, time INTEGER NOT NULL,
+        count INTEGER NOT NULL, PRIMARY KEY(stream, session, process, time)) WITHOUT ROWID;
     INSERT OR IGNORE INTO totals(id, drops, drops_saturated, malformed) VALUES (0, 0, 0, 0);
     -- The session summary's counts (session_summary::Fold). Identifiers keep
     -- their bits (`index_db::key`); times are below 2^63.

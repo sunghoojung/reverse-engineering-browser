@@ -23,16 +23,16 @@ use std::{
 };
 
 mod detail;
+mod names;
 mod page;
 
 pub use detail::{read_newest_record, read_request_range, read_request_records, visit_records_at};
+pub use names::{StoredNames, names, no_such};
 use page::last_boundary;
 pub use page::{Page, read_page};
 
 pub const SCAN_BYTES: u64 = event_window::SCAN_BYTES as u64;
 pub const EVENT_RECORD_BYTES: usize = 4096;
-const MAX_LIST: usize = 16;
-const MAX_NAME: usize = 64;
 
 /// Identity fields an event filter can match exactly. Values are compared as
 /// unsigned integers, whether the record stores a decimal string or a number.
@@ -222,27 +222,6 @@ impl Tally {
         );
         document["broker_refusals"] = crate::broker_refusal::counts_json(&self.broker_refusals);
     }
-}
-
-/// Comma-separated lowercase identifiers, at most 16. The same rule covers
-/// event types, event categories and artifact kinds.
-pub fn names(text: &str, label: &str) -> Result<Vec<String>> {
-    let values = text.split(',').map(str::to_owned).collect::<Vec<_>>();
-    if values.len() > MAX_LIST
-        || values.iter().any(|value| {
-            value.is_empty()
-                || value.len() > MAX_NAME
-                || !value.as_bytes()[0].is_ascii_lowercase()
-                || !value
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-        })
-    {
-        return Err(Error::bad(format!(
-            "{label} must list 1 to {MAX_LIST} lowercase names separated by commas"
-        )));
-    }
-    Ok(values)
 }
 
 /// Exact-match selection over stored event fields.

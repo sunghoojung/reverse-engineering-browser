@@ -1,8 +1,9 @@
 # Reading a guest VM's values from a replay, v1
 
 Status: the mechanism is proved in V8's own tests on small programs, and
-[the replay tool](replay-tool-v1.md) is the program built on it. No recording of a
-real page has been replayed. This page says what was shown, what was not, where a
+[the replay tool](replay-tool-v1.md) is the program built on it. It has replayed
+recordings of [owned pages](replay-tool-v1.md#pages-of-real-sites) that a real
+browser made; no page of a real site was opened. This page says what was shown, what was not, where a
 replayer could live, and the order to build it in.
 
 ## The idea
@@ -94,7 +95,7 @@ stack and more than one memory were not tested.
 
 ## What was not shown
 
-- **No browser was involved.** The embedder was one function. What the replayer
+- **No browser was involved in these tests.** The embedder was one function. What the replayer
   cannot play today is a list in
   [the replay tool](replay-tool-v1.md#what-it-refuses); it stops there and says so.
 - **A page's globals are not in the stream.** The recording holds each call of
@@ -184,8 +185,7 @@ part of that is for step 1 to find in a real recording.
 That test's global is small: 722 objects, most of which come with V8. How far the
 11,622 objects of the real dump can be rebuilt without Blink is in
 [what a rebuilt global cannot do](replay-tool-v1.md#what-a-rebuilt-global-cannot-do).
-macOS arm64 is the only platform dumped, and capture with `complete_recording` needs
-the next Brave.
+macOS arm64 is the only platform dumped.
 
 To run it again: `node tools/global-shape/collect.mjs --browser PATH --out DIR`, then
 `node tools/global-shape/compare.mjs A.json B.json`. `make check` runs the walker and
@@ -231,9 +231,8 @@ if supplying the globals turns out not to work.
 
 ## Order of work
 
-1. **Measure the gap.** Take one complete recording of an owned page with the next
-   Brave build and list, without running it, every entity, write, read and callback
-   the replayer cannot play. This decides how large the rest is.
+1. **Measure the gap.** Done with v0.6.1 on owned pages:
+   [what is still refused or left](replay-tool-v1.md#what-is-still-refused-or-left).
 2. **Test the globals.** Done: one dump for each build and exposure gives the fresh
    global, with a table of rules for what a page cannot see. The recording has to say
    which dump applies, and what frames and element names the browser added later.
@@ -247,6 +246,3 @@ if supplying the globals turns out not to work.
    range of steps.
 6. **Then** the reader's API and UI, and a faster observer if real recordings
    need one.
-
-Step 1 needs the maintainer's browser build, and is now one run of the tool: it
-stops at the first record it cannot play and names it.

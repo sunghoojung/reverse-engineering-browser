@@ -77,7 +77,7 @@ size. Native tests assert that the two definitions remain ABI-identical.
 | 0 | 4 | `magic` | `0x41424552` |
 | 4 | 2 | `protocol_version` | `1` |
 | 6 | 2 | `header_size` | `128` |
-| 8 | 2 | `kind` | JavaScript, WASM, source map, response body, Canvas data URL, bytecode buffer, guest adapter, request body, request target, request headers, response headers, cookie list, stack ([numbering](../../protocol/native-network-v3.md)) |
+| 8 | 2 | `kind` | JavaScript, WASM, source map, response body, Canvas data URL, bytecode buffer, guest adapter, request body, request target, request headers, response headers, cookie list, stack, Wasm error ([numbering](../../protocol/native-network-v3.md)) |
 | 10 | 2 | `flags` | bit 0 marks sensitive content |
 | 12 | 4 | `reserved0` | zero |
 | 16 | 48 | correlation IDs | six unsigned 64-bit values |
@@ -170,7 +170,7 @@ bounded is memory in flight and free disk:
   between processes;
 - 255-byte MIME type;
 - 64 KiB streaming copy, hashing and stream data chunk;
-- 2 MiB maximum UI content response and 20,000 rendered lines.
+- 2 MiB per UI content response unless the reader asks for a longer range.
 
 No artifact content has a size limit: network bodies, compiled script and
 stack script sources, Wasm modules and the modules Wasm observations carry,
@@ -255,16 +255,12 @@ capture origin while the reader remains backward-compatible with older version
 resolves it beneath the configured store before reading.
 
 Identical bytes may share one content-addressed blob. Artifact identifiers are
-still unique and immutable. The session limit is checked conservatively before
-the digest is known. Artifact count and manifest bytes are independently
-bounded, and loaded identifiers are kept in a bounded in-memory index for
-constant-time duplicate checks. Live stores use mode-0700 directories and
-mode-0600 evidence files.
-
-Debugger-observed in-memory WebAssembly is appended by the Origin Trace
-backend in this same manifest line format. Those artifact IDs are at or above
-2^32. The authenticated receiver accepts one browser connection at a time, so
-the backend does not open a second artifact socket.
+still unique and immutable. The store has no size, count or manifest limit;
+only the [disk reserve](../../services/artifact-receiver/README.md#disk-reserve)
+stops it. The receiver keeps 8 bytes per loaded identifier for constant-time
+duplicate checks. Live stores use mode-0700 directories and mode-0600 evidence
+files. Only the receiver writes the manifest, and it accepts one browser
+connection at a time.
 
 ## Sensitive content
 
@@ -272,31 +268,31 @@ Project-wide authorization, capture, and privacy rules are in
 [`SAFETY.md`](../../SAFETY.md). This section describes the artifact channel's
 specific enforcement contract.
 
-Response bodies, request bodies, full request targets and Canvas data URLs
-require both controls:
+Response bodies, request bodies, full request targets, request and response
+header blocks, cookie lists and Canvas data URLs require both controls:
 
-1. the frame kind is `response_body`, `request_body`, `request_target` or
-   `canvas_data_url` and its sensitive flag is set;
+1. the frame kind is one of those and its sensitive flag is set;
 2. the receiver was started with `--allow-sensitive` for that authorized
    session.
 
-The default receiver rejects all four kinds. The live launcher enables the
-receiver policy only when `REB_CAPTURE_CANVAS_IMAGES=1` or
-`REB_CAPTURE_REQUEST_CONTENT=1` is set. A `request_body` or `request_target`
+The default receiver rejects all of them. The live launcher enables the
+receiver policy when Canvas images or request content are on, as both are by
+default; `REB_CAPTURE_CANVAS_IMAGES=0` and `REB_CAPTURE_REQUEST_CONTENT=0`
+turn them off. A `request_body` or `request_target`
 artifact must use the `network_request` origin, name its creator record and
 carry no execution context; see [Native network v2](../../protocol/native-network-v2.md). A
 `response_body` artifact uses the `network_response` origin and is created by
 its `response_started` record. JavaScript,
-WASM, and source maps cannot be mislabeled as sensitive content. Credentials,
-cookies, and authorization headers are not artifact kinds and remain outside
-this channel.
+WASM, and source maps cannot be mislabeled as sensitive content. Header blocks
+and cookie lists hold credentials as the browser sent them: the store is not
+masked ([network v3](../../protocol/native-network-v3.md)).
 
 ## UI safety
 
 The catalog endpoint returns metadata only. The content endpoint always uses
 `application/octet-stream`, `Content-Disposition: attachment`, `nosniff`, and a
-sandbox content-security policy. The Sources workspace fetches at most 2 MiB,
-decodes text or displays WASM as hex, and creates DOM text nodes. Captured HTML
+sandbox content-security policy. The Sources workspace reads a file whole,
+mounts only the lines in view, displays WASM as hex, and creates DOM text nodes. Captured HTML
 or JavaScript never enters an HTML parsing or execution sink.
 
 The Sources workspace follows a familiar source-browser organization: Captured
@@ -315,10 +311,8 @@ content sessions the same tee stores every other kept response as a sensitive
 otherwise those bodies, and generated source that misses the allocating-script
 hook, are absent from the manifest. `chrome://` script
 responses can still be stored; they are browser-UI noise, not a challenge
-loader. VM Lab's session-sources panel lists stored same-session artifacts and,
-only when that session is in the current live evidence window, joins CDP
-JavaScript scripts as correlation. It does not write those scripts into the
-artifact store and does not supply a guest position.
+loader. The VM workspace's **Session sources** lists the stored artifacts of
+the same session as correlation. It does not supply a guest position.
 
 ## Failure and recovery behavior
 
@@ -330,7 +324,8 @@ artifact store and does not supply a guest position.
   checkpoint.
 - Duplicate artifact ID: reject without changing the original manifest entry.
 - Authenticated session mismatch: reject the frame and close the connection.
-- Artifact count or manifest limit: reject before publishing a manifest entry.
+- Less free disk than the reserve: reject with `disk_reserve` and publish
+  nothing; later artifacts are accepted once space returns.
 - Blob commit failure: report I/O failure and publish nothing.
 - Manifest failure after blob commit: roll the manifest back to the last
   acknowledged record, then remove the blob this frame created. If the rollback
@@ -341,8 +336,38 @@ artifact store and does not supply a guest position.
   interrupted append leaves and which was never acknowledged, and report the
   removed byte count. Reject malformed, duplicate, or mixed-session manifest
   records before accepting new evidence.
-- Malformed manifest: the UI retains its last valid catalog and reports the
-  artifact catalog as unavailable.
+- Damaged manifest: see below.
+
+### A session whose manifest is damaged
+
+It still opens, and nothing has to be repaired first. Events, Traffic rows,
+traces and a recording do not depend on the manifest, and every artifact whose
+own record is intact is read as usual:
+
+| Damage | What is lost |
+| --- | --- |
+| A line that is no valid record | The artifacts it named: reading one answers 404 and names the bytes of the line |
+| Two records with one artifact ID | That artifact: reading it answers 500 `artifact_integrity`, because either record could be the true one |
+| The end is cut off | The artifacts of the missing records. A last line cut off in its middle is named, too |
+| The file is empty or gone | Every artifact |
+
+A request whose headers or body are among them keeps its row, and says that the
+artifact is missing. The session summary names a damaged line as
+`artifact_manifest_damaged`, and the
+[completeness verdict](../../protocol/capture-completeness-v1.md) is never
+complete: missing records are a loss, a damaged line leaves it unproven. An
+evidence package that selects an artifact is refused, whichever one it is,
+because a package vouches for the whole manifest. The backend never changes the
+file. A receiver started on such a store refuses a bad or repeated line and
+changes nothing, but cuts off an unfinished last line, as after any restart.
+
+There is no command that rebuilds a manifest, because it would have to guess. The
+blobs are named by their SHA-256, and the events tie most artifact IDs to one,
+but some facts stand nowhere else: the URL of every compiled script, stack script
+and Wasm module, and which blob a runtime buffer or a Canvas image is. In six
+recorded sessions that was 1,084 of 3,188 artifacts. A version 1 record also has
+no way to say that it was rebuilt, or that its URL is not known. The blobs stay
+in `blobs/`, so a script can still be found there by its text.
 
 ## Validation
 

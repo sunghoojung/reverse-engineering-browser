@@ -12,7 +12,6 @@ readonly broker_binary="${REB_BROKER_BINARY:-${repository_root}/build/reb-event-
 readonly artifact_receiver_binary="${REB_ARTIFACT_RECEIVER_BINARY:-${repository_root}/build/reb-artifact-receiver}"
 readonly recorder_binary="${REB_RECORDER_BINARY:-${repository_root}/build/reb-recorder}"
 readonly recording_verify_binary="${REB_RECORDING_VERIFY_BINARY:-${repository_root}/build/reb-recording-verify}"
-readonly heap_snapshot_binary="${REB_HEAP_SNAPSHOT_BINARY:-${repository_root}/build/reb-heap-snapshot}"
 readonly decoder_binary="${REB_DECODER_BINARY:-${repository_root}/build/reb-decoder}"
 readonly research_ui_server="${REB_ORIGIN_TRACE_BACKEND:-${repository_root}/apps/origin-trace-backend/target/debug/origin-trace-backend}"
 readonly vm_analyzer="${REB_VM_ANALYZER:-${repository_root}/apps/origin-trace-backend/target/debug/origin-trace-vm}"

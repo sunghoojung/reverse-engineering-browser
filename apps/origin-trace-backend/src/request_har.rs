@@ -29,11 +29,13 @@ use crate::list_page::ListPage;
 use crate::request_headers::{self, Credentials, Drops};
 use crate::request_index::{self, SharedIndex};
 
+mod address;
 mod bodies;
 mod stored;
 #[cfg(test)]
 mod tests;
 
+use address::{Address, http_version};
 use bodies::Gap;
 use stored::{Entry, bytes_within};
 
@@ -136,9 +138,9 @@ fn entries(
             .and_then(|hops| hops.iter().find(|entry| entry["hop"] == hop))
     };
     let mut unreadable = malformed_blocks(&headers, records, &hops);
-    let urls: Vec<(String, Option<Gap>)> = hops
+    let urls: Vec<Address> = hops
         .iter()
-        .map(|hop| url_of(hop, artifacts, root))
+        .map(|hop| address::of_hop(hop, artifacts, root))
         .collect();
     let last = hops.len() - 1;
     let end_ns = number(&row["last_time_ns"]);
@@ -214,7 +216,11 @@ fn entries(
             };
             let wait = milliseconds(response_at.unwrap_or(finish) - start);
             let receive = milliseconds(finish - response_at.unwrap_or(finish));
-            let (url, url_gap) = urls[index].clone();
+            let Address {
+                url,
+                gap: url_gap,
+                comment: url_comment,
+            } = urls[index].clone();
             let url_complete = url_gap.is_none();
             let hop_method = hop.method.clone().unwrap_or_else(|| method.clone());
             let mut gaps: Vec<Gap> = url_gap.into_iter().collect();
@@ -250,10 +256,13 @@ fn entries(
                 "httpVersion": version,
                 "cookies": cookies(&request_headers, "cookie"),
                 "headers": request_headers,
-                "queryString": query_string(&urls[index].0),
+                "queryString": query_string(&urls[index].url),
                 "headersSize": -1,
                 "bodySize": -1,
             });
+            if let Some(comment) = url_comment {
+                har_request["comment"] = json!(comment);
+            }
             // The body is recorded once, at the request's start. A redirect that
             // keeps the method sends it again (Fetch, "HTTP-redirect fetch"),
             // and one that changed it to GET dropped it.
@@ -286,7 +295,9 @@ fn entries(
                     None,
                 )
             };
-            let redirect_url = next.map(|_| urls[index + 1].0.clone()).unwrap_or_default();
+            let redirect_url = next
+                .map(|_| urls[index + 1].url.clone())
+                .unwrap_or_default();
             let mut entry = json!({
                 "startedDateTime": iso_date(start),
                 "time": wait + receive,
@@ -449,7 +460,11 @@ fn unlinked(
     let start = number(&row["first_time_ns"]);
     let method = row["method"].as_str().unwrap_or("GET");
     let of = |kind: &str| own.iter().find(|event| event["type"] == kind).copied();
-    let (url, url_gap) = row_url(row, of("request_target"), artifacts, root);
+    let Address {
+        url,
+        gap: url_gap,
+        comment: url_comment,
+    } = address::of_row(row, own, artifacts, root);
     let request = bodies::request_body(of("request_body"), method, artifacts, root);
     let response = bodies::response_body(row, method, artifacts, root, source_bodies);
     let case = &row["response_body"]["case"];
@@ -480,6 +495,9 @@ fn unlinked(
     let version = http_version(protocol, &url, answered);
     let mut har_request = json!({"method": row["method"], "url": url, "httpVersion": version, "cookies": [], "headers": [],
         "queryString": query_string(&url), "headersSize": -1, "bodySize": request.size});
+    if let Some(comment) = url_comment {
+        har_request["comment"] = json!(comment);
+    }
     if let Some(data) = request.post_data {
         har_request["postData"] = data;
     }
@@ -504,114 +522,6 @@ fn unlinked(
         request_body: request.stored,
         response_body: response.stored,
     }
-}
-
-/// The `httpVersion` of an entry, in the form HAR 1.2 shows and Firefox writes,
-/// which readers know where they drop or misread `h2`. A response names what TLS
-/// or QUIC negotiated. Chromium speaks only HTTP/1.x without a negotiation, so a
-/// response that names nothing, and any request to an `http:` URL, is
-/// `HTTP/1.1`: the capture has no status line, so an HTTP/1.0 answer reads the
-/// same, and `_reb.protocol` is null. It is empty, as browsers write it, when
-/// nothing says which version was spoken.
-fn http_version(protocol: Option<&str>, url: &str, answered: bool) -> String {
-    let unnegotiated = match url.split_once("://") {
-        Some(("http" | "ws", _)) => true,
-        Some(("https" | "wss", _)) => answered,
-        // A host without its scheme, from a session that kept no targets.
-        None => answered && !url.starts_with("data:"),
-        Some(_) => false,
-    };
-    match protocol {
-        Some("http/1.0") => "HTTP/1.0",
-        Some("http/1.1") => "HTTP/1.1",
-        Some("h2") => "HTTP/2",
-        Some("h3") => "HTTP/3",
-        Some(name) => name,
-        None if unnegotiated => "HTTP/1.1",
-        None => "",
-    }
-    .to_owned()
-}
-
-/// The URL a row shows, with a target past 116 bytes read from the artifact
-/// its `child` record names.
-fn row_url(
-    row: &Value,
-    child: Option<&Value>,
-    artifacts: &[Value],
-    root: &Path,
-) -> (String, Option<Gap>) {
-    let path = row["path"].as_str().unwrap_or("").to_owned();
-    let Some(prefix) = row["target"].as_str() else {
-        let reason = if row["target_malformed"] == true {
-            "malformed"
-        } else {
-            "host_only"
-        };
-        return (path, Some(Gap::new("url", reason)));
-    };
-    if row["url_truncated"] != true {
-        return (path, None);
-    }
-    let whole = child
-        .and_then(|child| Some((child, request_index::decode_target(child)?)))
-        .map(|(child, target)| whole_target(child, &target, artifacts, root));
-    match (whole, path.strip_suffix(prefix)) {
-        (Some(Ok(text)), Some(origin)) => (format!("{origin}{text}"), None),
-        (Some(Err(gap)), _) => (path, Some(gap)),
-        _ => (path, Some(Gap::new("url", "target_cut"))),
-    }
-}
-
-/// A target past 116 bytes, whole from its verified artifact.
-fn whole_target(
-    child: &Value,
-    target: &request_index::Target,
-    artifacts: &[Value],
-    root: &Path,
-) -> std::result::Result<String, Gap> {
-    let artifact = named(artifacts, child, "request_target");
-    if artifact.is_none() && child["artifact_id"] == "0" {
-        return Err(Gap::new("url", "target_cut"));
-    }
-    bodies::retained(root, artifact, Some(u64::from(target.length)), None)
-        .map(|bytes| request_index::payload_text(&bytes))
-        .map_err(|reason| Gap {
-            artifact: child["artifact_id"].as_str().map(str::to_owned),
-            ..Gap::new("url", reason)
-        })
-}
-
-/// The hop's URL, and why it is not the whole captured target. A target past
-/// 116 bytes is read from its verified artifact; without one the prefix stands.
-fn url_of(hop: &Hop, artifacts: &[Value], root: &Path) -> (String, Option<Gap>) {
-    let host = hop.host.clone().unwrap_or_default();
-    let Some(child) = hop.target else {
-        // A metadata-only session names the host alone.
-        return (host, Some(Gap::new("url", "host_only")));
-    };
-    let Some(target) = request_index::decode_target(child) else {
-        return (host, Some(Gap::new("url", "malformed")));
-    };
-    let mut text = target.text.clone();
-    let mut gap = None;
-    if target.length > 116 {
-        match whole_target(child, &target, artifacts, root) {
-            Ok(whole) => text = whole,
-            Err(error) => gap = Some(error),
-        }
-    }
-    let port = if target.port != 0 {
-        format!(":{}", target.port)
-    } else {
-        String::new()
-    };
-    // A target without a scheme is written as the row composes it.
-    let url = match &target.scheme {
-        Some(scheme) => format!("{scheme}://{host}{port}{text}"),
-        None => format!("{host}{port}{text}"),
-    };
-    (url, gap)
 }
 
 /// The one manifest record of `kind` that `record` names.

@@ -72,7 +72,7 @@ a control run.
 ```sh
 export REB_BRAVE_BINARY="/path/to/Brave Browser Development"
 export REB_ORIGIN_TRACE_APP="/path/to/Origin Trace.app"
-make broker artifact-receiver heap-snapshot decoder recorder recording-verify origin-trace-backend
+make broker artifact-receiver decoder recorder recording-verify origin-trace-backend
 python3 tools/check-twin-runs.py --runs 5 --output /absolute/new/directory
 ```
 

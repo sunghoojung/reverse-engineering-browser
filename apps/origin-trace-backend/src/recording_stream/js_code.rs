@@ -7,6 +7,7 @@
 //! reader needs no V8: the table in the stream says the operand sizes at the
 //! build that recorded it.
 use super::error::{Reason, Result, StreamError};
+use crate::count_text::plural;
 use serde::Deserialize;
 
 const TABLE_SCHEMA: &str = "reb-js-bytecode-table-v1";
@@ -606,8 +607,9 @@ impl JsCode {
         let insn = &self.insns[ordinal as usize];
         if index >= insn.b {
             return Err(bad(format!(
-                "the switch at {} has {} entries and the stream takes {index}",
-                insn.offset, insn.b
+                "the switch at {} has {} and the stream takes {index}",
+                insn.offset,
+                plural(insn.b, "entry", "entries")
             )));
         }
         let relative = self

@@ -9,6 +9,10 @@
  * A row reads as one line: what the thread is (`label`), its identifiers
  * (`ids`) and its activity or state (`badge`); `tag` names a document's frame
  * kind. Every field is in full in the row's tooltip and the selected details. */
+// Frame and context IDs run to 20 digits, which left no room for the name
+// beside them. A row shows their end.
+const debuggerShortId = id => { const text = String(id); return text.length > 8 ? `…${text.slice(-6)}` : text; };
+
 function debuggerThreads(answer, {frameOrigin = () => null, consoleTarget = null} = {}) {
   const threads = answer?.threads ?? {frames: [], workers: [], observed: []};
   const armed = answer?.watch?.state === 'armed' ? answer.watch.armed?.target_id ?? null : null;
@@ -30,7 +34,7 @@ function debuggerThreads(answer, {frameOrigin = () => null, consoleTarget = null
     key: `W:${worker.session_id}:${worker.process_id}:${worker.context_id}`, kind: 'worker', group: 'Workers',
     session_id: worker.session_id, process_id: worker.process_id, context_id: worker.context_id,
     title: DEBUGGER_WORKER_KINDS[worker.kind] ?? 'Worker', origin: 'origin not recorded',
-    label: DEBUGGER_WORKER_KINDS[worker.kind] ?? 'Worker', ids: `ctx ${worker.context_id} P${worker.process_id}`,
+    label: DEBUGGER_WORKER_KINDS[worker.kind] ?? 'Worker', ids: `ctx ${debuggerShortId(worker.context_id)} P${worker.process_id}`,
     badge: `${Number(worker.requests).toLocaleString('en-US')} req`,
     frame: `context ${worker.context_id}`, process: `process ${worker.process_id}`, last: worker.last_sequence,
     state: count(worker.requests, 'request', 'requests')
@@ -40,7 +44,7 @@ function debuggerThreads(answer, {frameOrigin = () => null, consoleTarget = null
     return {key: `F:${frame.session_id}:${frame.process_id}:${frame.frame_id}`, kind: 'observed', group: 'Observed frames',
       session_id: frame.session_id, process_id: frame.process_id, frame_id: frame.frame_id, kinds: frame.kinds ?? null,
       title: 'Observed frame', origin: origin ?? 'no retained document', missing: !origin, last: frame.last_sequence,
-      label: origin ?? `frame ${frame.frame_id}`, ids: origin ? `F${frame.frame_id} P${frame.process_id}` : `P${frame.process_id}`,
+      label: origin ?? `frame ${frame.frame_id}`, ids: origin ? `F${debuggerShortId(frame.frame_id)} P${frame.process_id}` : `P${frame.process_id}`,
       badge: Number(frame.records).toLocaleString('en-US'),
       frame: `frame ${frame.frame_id} · session ${frame.session_id}`, process: `process ${frame.process_id}`,
       state: count(frame.records, 'record', 'records')};

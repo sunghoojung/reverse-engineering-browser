@@ -30,7 +30,7 @@ use endpoint::{McpEndpointGuard, confirm_mcp_health, endpoint_text, resolve_mcp_
 use exchange::{ExchangeRequest, bounded_http_error, exchange, ignored_filters};
 use session::run_session;
 // The MCP server names these through `super::`.
-use catalog::{Operation, missing_parameter, reference_target, resolve, schema_validator};
+use catalog::{Operation, reference_target, resolve, schema_validator};
 use endpoint::probe_mcp_health;
 use exchange::{CompletedExchange, MEMORY_RESPONSE_BYTES};
 

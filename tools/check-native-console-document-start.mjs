@@ -254,7 +254,7 @@ export async function checkNativeConsoleDocumentStart(root) {
   liveSupported = false;
   await context.testConsole.initialize(true); await context.testConsole.documentStart.refresh(true); await settle();
   assert.equal(ds('badge').hidden, true);
-  assert.match(ds('state').textContent, /lacks the rebuilt overlay, or Allow document-start Console scripts was off when it started/);
+  assert.match(ds('state').textContent, /is older than v0\.5\.1, or Allow document-start Console scripts was off when it started/);
   assert.doesNotMatch(ds('state').textContent, /REB_/);
   liveSupported = null;
   await context.testConsole.initialize(true); await context.testConsole.documentStart.refresh(true); await settle();

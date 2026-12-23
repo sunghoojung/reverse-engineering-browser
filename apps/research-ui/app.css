@@ -19,6 +19,8 @@
         --text: #e0def4;
         --muted: #b0abc7;
         --faint: #908caa;
+        /* The text of a control that cannot be used now. */
+        --disabled: var(--faint);
         --accent: #c4a7e7;
         /* Iris over surface, apart from --line so a selected chip keeps its edge. */
         --accent-soft: #403957;
@@ -83,7 +85,7 @@
         --family-storage: var(--rp-pine-fill);
         --family-webrtc: var(--rp-love-fill);
         --family-permissions: var(--faint);
-        --family-runtime: var(--line);
+        --family-runtime: #7a7692;
         /* Analyzer evidence classes read by strength: an observed claim is
            the ok color, weaker classes step down in brightness, and only
            unknown and contradicted, which need attention, take a hue. */
@@ -141,6 +143,10 @@
         --text: #575279;
         --muted: #66627e;
         --faint: #6a6682;
+        /* Dawn's own muted: --faint is nearly as dark as --text here, so a
+           disabled button in it reads as one that works. */
+        --disabled: #9893a5;
+        --family-runtime: #9893a5;
         --accent: #765e92;
         --accent-soft: #ebe4ee;
         --cyan: #416f77;
@@ -281,7 +287,7 @@
       }
       /* The decoder's primary fill is !important in its screen rules; disabled
    must still read as unavailable there. */
-.decoder-primary:disabled { border-color: var(--line-soft) !important; background: transparent !important; color: var(--faint) !important; }
+.decoder-primary:disabled { border-color: var(--line-soft) !important; background: transparent !important; color: var(--disabled) !important; }
 .icon-button:hover { border-color: var(--line); background: var(--panel-3); color: var(--text); }
 
       .workspace {

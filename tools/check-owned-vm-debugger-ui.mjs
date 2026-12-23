@@ -274,6 +274,10 @@ export async function checkOwnedVmDebuggerDOM() {
   assert.equal(doc.activeElement, recoveryUI.refreshButton); assert(!recoveryUI.recoverCreate.hidden); recoveryUI.recoverCreate.focus();
   current = envelope(session()); await recoveryUI.refresh(); assert.equal(doc.activeElement, recoveryUI.recoverCreate, 'A disappearing recovery control retains focus inertly until the user leaves it');
   assert.equal(recoveryUI.recoverCreate.attributes['aria-disabled'], 'true'); assert.equal(await recoveryUI.recoverCreate.events.click(), false);
+  current = {...envelope(), available: false, unavailable_reason: 'owned_vm_helper_unavailable'};
+  const missingUI = api.mountOwnedVmDebugger(new Element('section'), {request: async () => copy(current)}); await flush();
+  assert.equal(missingUI.status.textContent, 'Live fixture unavailable: the example VM helper is not in this copy of the app.', 'The reason is in words, not the code the server sends');
+  missingUI.destroy(); current = envelope(session());
   recoveryUI.buttons.step.focus(); await recoveryUI.refresh(); assert(recoveryUI.recoverCreate.hidden); assert.equal(doc.activeElement, recoveryUI.buttons.step); recoveryUI.destroy();
   assert(!source.includes('addEventListener(\'keydown\', event => {\n      if (event.key === \'F8\''), 'No global function-key binding');
   console.log('PASS owned VM DOM: explicit initial snapshot, live/history independence, focus preservation, scoped arrows, unknown/absent/zero/loss display, and hidden-pane quiescence controls (not rendered acceptance)');

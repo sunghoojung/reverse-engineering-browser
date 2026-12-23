@@ -5,6 +5,7 @@
 mod agent_sessions;
 mod annotations_at_scale;
 mod content_boundary;
+mod cookbook;
 mod debugger_observations;
 mod large_session;
 mod live_endpoint;

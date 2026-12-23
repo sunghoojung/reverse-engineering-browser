@@ -3,6 +3,111 @@
 // shared helpers it uses.
 #pragma once
 
+// The network service's blocks come on another pipe than the end of their
+// request, so a request answered at once can end before they are here.
+void LateHeaderBlocks() {
+  auto& sink = reb::NativeNetworkCaptureSink::Get();
+  const auto mask = reb::NativeProbeCategoryMask(reb::NativeProbeCategory::kNetwork);
+  const auto kRawResponse = reb::NativeNetworkHeadersKind::kRawResponse;
+  base::test_now_ns = 100;
+  sink.SetEmitter(Emit, 32, mask, 200, true);
+  const std::vector<net::CookieWithAccessResult> sent;
+  const std::vector<net::CookieAndLineWithAccessResult> received;
+  // Returns the start record. A token is an ID DevTools gave the request.
+  const auto start = [&](const std::uint64_t id, const char* const token = nullptr) {
+    network::ResourceRequest request;
+    request.url = GURL("https", "echo.test", "/now");
+    if (token) {
+      request.devtools_request_id = token;
+    }
+    sink.RecordRequestStarted(id, 0, 0, 4, 5, 11, 12, request);
+    sink.AssignNetworkHeadersId(id, request);
+    return Last(reb::NativeProbeType::kRequestStarted).header;
+  };
+  const auto respond = [&](const std::uint64_t id) {
+    network::mojom::URLResponseHead head;
+    head.headers = std::make_shared<net::HttpResponseHeaders>();
+    head.headers->code = 200;
+    head.emitted_extra_info = true;
+    static_cast<void>(sink.RecordResponseStarted(id, 0, 0, 4, 5, 11, 12, head));
+  };
+  const auto end = [&](const std::uint64_t id) {
+    sink.RecordRequestCompleted(id, 0, 0, 4, 5, 11, 12, network::URLLoaderCompletionStatus());
+  };
+  const auto blocks = [&](const std::string& id) {
+    events.clear();
+    reb::NotifyNativeNetworkHeaders(kRaw, id, Raw({{"host", "echo.test"}}), {.sent = &sent});
+    reb::NotifyNativeNetworkHeaders(kRawResponse, id, Raw({{"server", "echo"}}),
+                                    {.received = &received}, 200);
+  };
+  const auto joined = [&](const reb::NativeProbeHeader& parent) {
+    return events.size() == 4 && AllValid() && std::ranges::all_of(events, [&](const auto& event) {
+             return event.header.request_id == parent.request_id &&
+                    event.header.parent_event_id == parent.sequence_number;
+           });
+  };
+  const auto lost = [&] {
+    start(1);
+    return Headers(Last(reb::NativeProbeType::kRequestHeaders)).unattributed_blocks;
+  };
+
+  // Both kinds of ID: the request ends, then all four records join its hop.
+  const auto own = start(800);
+  respond(800);
+  end(800);
+  end(800);
+  blocks("reb-0000000000000320");
+  assert(joined(own) && Headers(events[0]).hop == 0 && Headers(events[2]).status_code == 200);
+  const auto navigation = start(801, "NAVIGATION");
+  respond(801);
+  end(801);
+  blocks("NAVIGATION");
+  assert(joined(navigation) && lost() == 0);
+
+  // An ID given to a second request: what the first still waits for is its
+  // own, then the open one's.
+  const auto first = start(802, "AGAIN");
+  respond(802);
+  end(802);
+  const auto second = start(803, "AGAIN");
+  events.clear();
+  reb::NotifyNativeNetworkHeaders(kRaw, "AGAIN", Raw({{"host", "echo.test"}}), {.sent = &sent});
+  reb::NotifyNativeNetworkHeaders(kRawResponse, "AGAIN", Raw({{"server", "echo"}}),
+                                  {.received = &received}, 200);
+  assert(joined(first));
+  blocks("AGAIN");
+  assert(joined(second) && lost() == 0);
+
+  // A request that failed with no response has no block due, so the one sent
+  // again gets the next.
+  static_cast<void>(start(804, "FALLBACK"));
+  end(804);
+  const auto fallback = start(805, "FALLBACK");
+  blocks("FALLBACK");
+  assert(joined(fallback) && lost() == 0);
+
+  // Ended requests take no place of the open ones, and only the newest wait:
+  // a block for one older than those is counted.
+  for (std::uint64_t id = 10'000; id < 10'000 + reb::kNativeHeaderTrackedRequests; ++id) {
+    static_cast<void>(start(id));
+    end(id);
+  }
+  assert(lost() == 0);
+  blocks("reb-0000000000000320");
+  assert(events.empty() && lost() == 2);
+  static_cast<void>(start(20'000));
+  end(20'000);
+  for (std::uint64_t id = 20'001; id < 20'000 + reb::kNativeHeaderEndedRequests; ++id) {
+    static_cast<void>(start(id));
+    end(id);
+  }
+  blocks("reb-0000000000004e20");
+  assert(events.size() == 4 && lost() == 2);
+  sink.SetEmitter(nullptr, 0, 0, 0, true);
+  std::cout << "PASS late header blocks: joined to a request that ended first, by either kind of "
+               "ID and one given twice; the newest 1,024 ended requests wait beside 4,096 open\n";
+}
+
 // protocol/native-network-v3.md, through the production sink and hook.
 void HeaderBlocks() {
   auto& sink = reb::NativeNetworkCaptureSink::Get();
@@ -155,12 +260,11 @@ void HeaderBlocks() {
          value.block_length == large_text.size() &&
          Text(artifacts.header_calls.back().content) == large_text);
 
-  // Completion ends tracking; a later raw block is counted, not attached.
-  network::URLLoaderCompletionStatus status;
-  sink.RecordRequestCompleted(500, 0, 0, 4, 5, 11, 12, status);
+  // A block of no request this sink saw is neither recorded nor counted, one
+  // with an ID of its own is counted.
   events.clear();
-  reb::NotifyNativeNetworkHeaders(kRaw, id, Raw({{"cookie", "late"}}));
   reb::NotifyNativeNetworkHeaders(kRaw, "preflight-token", Raw({{"origin", "x"}}));
+  reb::NotifyNativeNetworkHeaders(kRaw, "reb-00000000000000ff", Raw({{"cookie", "x"}}));
   assert(events.empty());
 
   // Once accepted, identical provisional headers are retained once; the count

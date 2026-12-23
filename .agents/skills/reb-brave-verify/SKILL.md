@@ -50,8 +50,10 @@ integration, rather than adding a second patch repository or exporter.
   unchanged upstream inputs. Its `advance-patch` command additionally supports
   one existing patch-owned source-file change after exact old-state validation
   and temporary-index replay. Preserve old receipts and transition backups;
-  unknown edits, pin/overlay/inventory changes and broader production updates
-  still require a fresh checkout. Native foundation checks run before the
+  unknown edits and broader changes are refused. `--carry` builds a commit that
+  only adds patches and changes or adds overlay files from a proven copy of the
+  last finished build; new pins and changed or removed old patches still require
+  a fresh checkout. Native foundation checks run before the
   aggregate browser compile.
 - Focused native iteration: use `make brave-doctor`, then `make brave-probe-check`
   or `make brave-foundation-check` as appropriate on the initialized supported

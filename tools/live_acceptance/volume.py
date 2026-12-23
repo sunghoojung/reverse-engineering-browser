@@ -161,6 +161,7 @@ def session_browser(session: Session) -> tuple[int, str] | None:
     return None
 
 
+FOOTPRINT_SECONDS = 10
 FOOTPRINT = re.compile(r"Footprint: ([0-9.]+) (KB|MB|GB)")
 
 
@@ -168,10 +169,15 @@ def footprint_kib(pid: int) -> int | None:
     """The process's physical footprint, the memory macOS charges it for.
 
     Resident size also counts pages the allocator has freed but not yet
-    returned, so it would charge capture for memory nothing holds.
+    returned, so it would charge capture for memory nothing holds. `footprint`
+    can hang while macOS reads the process, so a late sample is left out.
     """
-    out = subprocess.run(["footprint", "-p", str(pid)], capture_output=True, text=True, check=False).stdout
-    found = FOOTPRINT.search(out)
+    try:
+        listed = subprocess.run(["footprint", "-p", str(pid)], capture_output=True, text=True, check=False,
+                                timeout=FOOTPRINT_SECONDS)
+    except subprocess.TimeoutExpired:
+        return None
+    found = FOOTPRINT.search(listed.stdout)
     if not found:
         return None
     return round(float(found[1]) * {"KB": 1, "MB": 1024, "GB": 1024 * 1024}[found[2]])

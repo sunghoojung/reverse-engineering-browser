@@ -106,8 +106,7 @@ and ambiguous items show no name; nothing is substituted.
   the UI also renders them bidi-isolated.
 - The input is trimmed. An empty result clears the name.
 - At most 500 names per document.
-- The compact serialized document is at most 32 KiB (32,768 UTF-8 bytes), the
-  Analyst per-file limit. Request and artifact entries spend most of that on
+- The compact serialized document is at most 32 KiB (32,768 UTF-8 bytes). Request and artifact entries spend most of that on
   identity, so with live identifiers and short names the byte bound is reached
   first, at roughly 240 request names or 180 artifact names. Handler names share
   their program's identity and reach the count bound at about 480 to 500. Mixed

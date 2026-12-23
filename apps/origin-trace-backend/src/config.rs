@@ -137,8 +137,6 @@ pub struct Options {
     /// increments it without closing the browser.
     #[arg(long, requires = "socket")]
     pub wasm_budget_reset_file: Option<PathBuf>,
-    #[arg(long)]
-    pub heap_snapshot: Option<PathBuf>,
     #[arg(long, env = "REB_DEOBFUSCATOR_WORKER")]
     pub deobfuscator: Option<PathBuf>,
     #[arg(long)]
@@ -230,7 +228,6 @@ impl Options {
             &mut self.owned_vm_fixture,
             &mut self.brave_binary,
             &mut self.brave_profile,
-            &mut self.heap_snapshot,
             &mut self.deobfuscator,
             &mut self.analyst_runner,
             &mut self.replay_launcher,

@@ -5,8 +5,9 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 
-from integrated_brave_state_tests.fixture import HELPER, git
+from integrated_brave_state_tests.fixture import HELPER, HELPER_FILES, git
 
 
 class SyncTests:
@@ -16,7 +17,7 @@ class SyncTests:
         shutil.copyfile(HELPER.parent.parent / "scripts/sync-browser-integration.sh", scripts / "sync.sh")
         tools = self.repo / "tools"
         tools.mkdir()
-        for name in (HELPER.name, "brave_patch_contract.py", "brave_patch_advance.py"):
+        for name in HELPER_FILES:
             shutil.copyfile(HELPER.with_name(name), tools / name)
         patches = self.repo / "browser/integration/brave/patches"
         for folder, value in (("", "Brave"), ("chromium", "Chromium")):
@@ -58,6 +59,49 @@ class SyncTests:
         self.assertEqual(target.stat().st_mtime_ns, stamp)
         self.assertEqual(git(self.v8, "diff", "--cached"), "")
         self.assertEqual((self.v8 / "tracked.txt").read_text(), "second\ncontext\n")
+
+    def test_sync_dates_only_the_overlay_files_it_changes(self):
+        sync = self.sync_fixture()
+        overlay = self.repo / "browser/integration/brave/overlay/ignored"
+        for name in ("edited.cc", "mode.sh"):
+            (overlay / name).write_text("before\n")
+        self.assertEqual(sync().returncode, 0)
+        built = time.time_ns()
+        targets = {name: self.brave / "ignored" / name for name in ("overlay.cc", "edited.cc", "mode.sh")}
+        old = built - 10**12
+        for target in targets.values():
+            os.utime(target, ns=(old, old))
+        # Another source checkout: newer timestamps on equal bytes, an older one on changed bytes.
+        (overlay / "edited.cc").write_text("after\n")
+        (overlay / "mode.sh").chmod(0o755)
+        for name, stamp in (("overlay.cc", built), ("mode.sh", built), ("edited.cc", old - 10**12)):
+            os.utime(overlay / name, ns=(stamp, stamp))
+        result = sync()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Overlay: wrote 1 of 3 files", result.stdout)
+        self.assertEqual(targets["overlay.cc"].stat().st_mtime_ns, old)
+        self.assertEqual(targets["mode.sh"].stat().st_mtime_ns, old)
+        self.assertEqual(targets["mode.sh"].stat().st_mode & 0o777, 0o755)
+        self.assertEqual(targets["edited.cc"].read_text(), "after\n")
+        # An object made from the previous bytes must look older than the new ones.
+        self.assertGreater(targets["edited.cc"].stat().st_mtime_ns, built)
+
+    def test_sync_refuses_a_linked_overlay_entry_or_destination_before_any_change(self):
+        sync = self.sync_fixture()
+        overlay = self.repo / "browser/integration/brave/overlay"
+        (overlay / "ignored/link.cc").symlink_to("overlay.cc")
+        result = sync()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not a regular file", result.stderr)
+        (overlay / "ignored/link.cc").unlink()
+        outside = self.root / "outside"
+        outside.mkdir()
+        (self.brave / "ignored").symlink_to(outside)
+        result = sync()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Symlink at an overlay destination", result.stderr)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertEqual((self.v8 / "tracked.txt").read_text(), "original\n")
 
     def test_sync_refuses_nested_owner_before_any_source_mutation(self):
         result = self.sync_fixture(nested=True)()

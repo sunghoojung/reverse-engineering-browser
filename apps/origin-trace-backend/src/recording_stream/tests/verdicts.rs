@@ -114,6 +114,20 @@ fn the_manifest_decides_condition_one() {
 }
 
 #[test]
+fn a_count_and_its_word_agree() {
+    let disk = Disk::new();
+    let entry = disk.write_stream(&StreamSpec::new(1, base(), "ended"));
+    for (discarded, says) in [(1, "discarded 1 word"), (2, "discarded 2 words")] {
+        let mut entry = entry.clone();
+        entry["discarded_words"] = discarded.into();
+        disk.write_manifest(serde_json::json!([entry]), true);
+        let v = open(&disk, 1).verdict(None).unwrap();
+        let message = &v.first_failure.as_ref().unwrap().message;
+        assert!(message.ends_with(says), "{message}");
+    }
+}
+
+#[test]
 fn damaged_chunks_name_their_first_word() {
     let disk = Disk::new();
     let words = base();

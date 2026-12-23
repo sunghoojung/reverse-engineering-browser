@@ -2,6 +2,13 @@
 
 ## Status
 
+> Written when Origin Trace still had a debugger over the Chrome DevTools
+> Protocol (CDP). That debugger was removed, so every session now is what this
+> page calls a stealth VM session. Read "current debugger transport" and "the
+> live debugger speaks CDP" as the state this milestone replaced. The native
+> [Console](../../protocol/native-console-v4.md) and the
+> [native debugger](native-debugger-v1.md) came later and use no DevTools port.
+
 This document is the authoritative product and architecture specification for
 the first *dynamic* virtual-machine laboratory. Detection remains
 [`anti-bot-vm-detection-v1.md`](./anti-bot-vm-detection-v1.md). This milestone

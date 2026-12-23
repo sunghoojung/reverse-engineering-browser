@@ -76,7 +76,8 @@ from them.
 debugger: its command socket, the one confirmed document, breakpoints,
 stepping, bounded ephemeral paused values, the visible lease that resumes a
 page it would otherwise leave stopped, and what a browser implementation has
-to do. No browser implements that peer yet, so the backend reports it
+to do. Brave implements that peer since v0.6.0, for a session that turns the
+pausing debugger on; in any other session the backend reports it
 unsupported and refuses every action.
 
 [Private cookie import v1](cookie-import-v1.md) defines the user-operated explicit
@@ -156,7 +157,7 @@ types 22 `request_body` (always, with Network: body length, normalized content
 type, SHA-256, kind and capture state) and 23 `request_target` (only with
 request content capture: path and query), both exact children of a lifecycle
 record, plus the sensitive `request_body` and `request_target` artifact kinds
-for body bytes up to 16 MiB and full targets. Fragments and URL credentials are still not recorded.
+for whole bodies and full targets. Fragments and URL credentials are still not recorded.
 [Native network v3](native-network-v3.md) adds the envelope's `scheme_class`
 byte on request records, type 36 `capture_exclusion` for counted
 browser-internal exclusions, and renderer completions for requests the browser
@@ -253,11 +254,12 @@ reconnects after a connection failure. If it cannot reconnect, it emits one
 category, or `vm` when only that category is enabled. Later artifacts are
 refused at admission without a per-capture record.
 
-The receiver defaults to 16 MiB per artifact and 256 MiB per session store. It
-streams and hashes content into immutable content-addressed storage. Canvas
-data URL production has a stricter 2 MiB limit so the UI can retrieve the image
-whole. Response bodies, request bodies and Canvas data URLs fail closed unless
-the session receiver is explicitly started with sensitive capture enabled. See
+The receiver has no size limit per artifact or per store. It refuses an
+artifact only when storing it would leave less than its disk reserve free (4 GiB
+by default), and the refusal is recorded. It streams and hashes content into
+immutable content-addressed storage. Bodies, request targets, header blocks,
+cookie lists and Canvas data URLs fail closed unless the session receiver is
+started with sensitive capture enabled. See
 `docs/architecture/artifact-transfer-channel.md` for the low-level design.
 
 ## VM finding payload

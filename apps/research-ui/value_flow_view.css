@@ -36,7 +36,7 @@
 .value-flow-target { flex: 1 1 4ch; min-width: 4ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font: 12px var(--mono); }
 .value-flow-field, .value-flow-check { flex: none; min-width: 0; display: flex; align-items: center; gap: 4px; color: var(--muted); font: 11px var(--sans); white-space: nowrap; }
 .value-flow-field { flex-shrink: 1; }
-.value-flow-field select { min-width: 52px; height: 24px; max-width: 16ch; padding: 0 4px; border: 1px solid var(--line); border-radius: var(--control-radius); background: var(--bg); color: var(--text); font: 12px var(--sans); }
+.value-flow-field select { min-width: 72px; height: 24px; max-width: 20ch; padding: 0 4px; border: 1px solid var(--line); border-radius: var(--control-radius); background: var(--bg); color: var(--text); font: 12px var(--sans); }
 .value-flow-check input { margin: 0; accent-color: var(--accent); }
 .value-flow-head .source-tool { flex: none; }
 .value-flow-clear { flex: none; width: 24px; height: 24px; display: grid; place-items: center; padding: 0; border: 0; border-radius: var(--control-radius); background: transparent; color: var(--muted); font-size: 14px; line-height: 1; }

@@ -3,6 +3,9 @@
 use super::{BodyChild, Row, TYPES, UNIDENTIFIED, View, clamp, js_space, text};
 use serde_json::{Value, json};
 
+/// Chromium's `net::ERR_ABORTED`: someone or something stopped the request.
+const ERR_ABORTED: i64 = -3;
+
 /// What the page received: failed, interrupted, status code and error. A
 /// renderer completion with from_service_worker decides over the browser's
 /// records, which on such a row are a race network request; port of the
@@ -238,9 +241,16 @@ fn saved_type(mime: &str) -> bool {
     }
 }
 /// Whether the row is a document its tab showed: a main-frame navigation that
-/// did not turn into a download, as `mainFrame` of a `requestsFromEvents` row.
+/// did not leave the tab on the page it was on, as `shownPage` for `mainFrame`
+/// of a `requestsFromEvents` row. A download, an answer without a page (204 No
+/// Content, 205 Reset Content) and a navigation stopped before any answer do.
+/// Another failure shows an error page in the tab.
 pub(super) fn main_frame(row: &Row) -> bool {
-    row.main_frame && !row.mime.as_deref().is_some_and(saved_type)
+    let (_, _, code, error) = outcome(row);
+    row.main_frame
+        && !matches!(code, 204 | 205)
+        && (code != 0 || error != ERR_ABORTED)
+        && !row.mime.as_deref().is_some_and(saved_type)
 }
 
 /// Why a reuse's named source row is not its load. A renderer request ID names

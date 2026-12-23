@@ -3,6 +3,8 @@
 //! instructions the independent writer recorded, errors say what is missing,
 //! and no answer carries a key that names content.
 
+mod not_yet;
+
 use super::recording::{MAX_BUDGET_MS, rest_of_sequence};
 use super::*;
 use crate::recording_stream::dispatch::From;

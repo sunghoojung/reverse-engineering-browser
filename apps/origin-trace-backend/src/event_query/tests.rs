@@ -1,5 +1,7 @@
 use super::detail::read_detail;
+use super::names::{EVENT_CATEGORIES, EVENT_TYPES};
 use super::*;
+use crate::evidence::ARTIFACT_KINDS;
 use std::fs;
 
 fn event(sequence: u64, kind: &str, frame: u64) -> Value {
@@ -514,4 +516,70 @@ fn names_reject_empty_uppercase_and_oversized_lists() {
     for bad in ["", "Gap", "gap,", "1gap", "gap-call", long.as_str()] {
         assert!(names(bad, "type").is_err(), "{bad}");
     }
+}
+
+/// The names `name_function` of `src/capture/event.cpp` can return.
+fn browser_names(name_function: &str) -> Vec<String> {
+    let source = include_str!("../../../../src/capture/event.cpp");
+    let body = source.split_once(name_function).unwrap().1;
+    let body = body.split_once("\n}").unwrap().0;
+    let mut names = body
+        .split("return \"")
+        .skip(1)
+        .map(|rest| rest.split_once('"').unwrap().0.to_owned())
+        .filter(|name| name != "unknown")
+        .collect::<Vec<_>>();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+fn sorted(names: &[&str]) -> Vec<String> {
+    let mut names = names
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect::<Vec<_>>();
+    names.sort_unstable();
+    names
+}
+
+/// A name the browser writes and this list lacks would be refused although
+/// the store can hold it.
+#[test]
+fn the_known_names_are_the_ones_the_browser_writes() {
+    let types = browser_names("std::string_view EventTypeName(");
+    assert_eq!(sorted(&EVENT_TYPES), types);
+    let categories = browser_names("std::string_view EventCategoryName(");
+    assert_eq!(sorted(&EVENT_CATEGORIES), categories);
+}
+
+/// The contract names every value a list filter takes, and no other.
+#[test]
+fn the_contract_names_every_value_of_a_list_filter() {
+    let spec: Value =
+        serde_json::from_str(include_str!("../../../../protocol/openapi.json")).unwrap();
+    let parameter = |path: &str, name: &str| {
+        let parameters = spec["paths"][path]["get"]["parameters"].as_array().unwrap();
+        parameters
+            .iter()
+            .find(|parameter| parameter["name"] == name)
+            .unwrap()
+    };
+    let named = |path: &str, name: &str| {
+        let text = parameter(path, name)["description"].as_str().unwrap();
+        let list = text.split_once(": ").unwrap().1;
+        let list = list.split_once('.').unwrap().0;
+        sorted(&list.split(", ").collect::<Vec<_>>())
+    };
+    for path in ["/api/events", "/api/events/wait"] {
+        assert_eq!(named(path, "type"), sorted(&EVENT_TYPES), "{path}");
+        assert_eq!(named(path, "category"), sorted(&EVENT_CATEGORIES), "{path}");
+    }
+    for path in ["/api/artifacts", "/api/artifacts/search"] {
+        assert_eq!(named(path, "kind"), sorted(&ARTIFACT_KINDS), "{path}");
+    }
+    assert_eq!(
+        parameter("/api/source-facts/rows", "kind")["schema"]["enum"],
+        json!(crate::source_facts::OPERATION_KINDS)
+    );
 }

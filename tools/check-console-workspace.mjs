@@ -415,13 +415,19 @@ export async function checkConsoleDOM(root) {
   const huge='x'.repeat(64*1024*1024+1);await submit(huge);await settle();
   assert.equal(fixture.calls.filter(call=>call.command?.source===huge).length,1,'A command past 64 MiB is sent whole');
   get('source').value='';await get('source').emit('input');
-  await submit('fixture.fail');assert.match(get('output').textContent,/Outcome unavailable/);assert.match(get('notice').textContent,/never retried/);assert.equal(get('source').disabled,true);
+  // A refusal says its own words and leaves the connection, its document and
+  // its poll alone while the back end still holds the session.
+  await submit('fixture.fail');const refusedRow=get('output').querySelectorAll('.native-console-result').at(-1);assert.equal(refusedRow.dataset.status,'refused');assert.equal(refusedRow.querySelector('.native-console-value').textContent,'Synthetic transport failure.');
+  assert.doesNotMatch(get('output').textContent,/Outcome unavailable/);assert.equal(get('badge').textContent,'Connected');assert.equal(get('target').value,fixture.target);assert.equal(get('source').disabled,false);
+  fixture.pollMode='error';await api.poll();assert.equal(get('badge').textContent,'Connected');assert.equal(get('source').disabled,false);fixture.pollMode='ok';
+  // One that nothing explains, since the state cannot be read either, is lost.
+  fixture.stateMode='error';await submit('fixture.fail');fixture.stateMode='ok';assert.match(get('output').textContent,/Outcome unavailable/);assert.match(get('notice').textContent,/never retried/);assert.equal(get('source').disabled,true);
   const retained=get('output').textContent;await get('refresh').click();await settle();assert.equal(get('output').textContent.startsWith(retained),true);get('target').value=fixture.target;await get('target').emit('change');await settle();
   // An old object cannot silently bind to the replacement document.
   const calls=fixture.calls.length;await growthPager.children[0].click();await settle();assert.equal(fixture.calls.slice(calls).filter(call=>call.command?.operation==='inspect').length,0);assert.match(growing.textContent,/earlier document selection/);
   await submit('fixture.stale');assert.equal(get('target').value,'');assert.equal(get('source').disabled,true);
   await get('refresh').click();await settle();get('target').value=fixture.target;await get('target').emit('change');await settle();
-  fixture.pollMode='error';await api.poll();assert.equal(get('source').disabled,true);assert.equal(get('badge').textContent,'Connection lost');fixture.pollMode='ok';await get('refresh').click();await settle();get('target').value=fixture.target;await get('target').emit('change');await settle();
+  fixture.pollMode='error';fixture.stateMode='error';await api.poll();assert.equal(get('source').disabled,true);assert.equal(get('badge').textContent,'Connection lost');fixture.pollMode='ok';fixture.stateMode='ok';await get('refresh').click();await settle();get('target').value=fixture.target;await get('target').emit('change');await settle();
   // A quiet poll owns its old transcript epoch. Clear does not cancel the
   // native context or discard a command explicitly submitted after it.
   const contextGeneration=api.state().generation;

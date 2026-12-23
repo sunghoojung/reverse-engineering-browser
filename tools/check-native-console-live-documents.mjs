@@ -341,13 +341,14 @@ async function checkNativeConsoleSessionLifecycle(root) {
   console.log('PASS native console never drops a queued Stop, watches for a session ended elsewhere, keeps a declared mode, and releases an abandoned Await');
   await checkNativeConsoleUnavailable(root);
   await checkNativeConsoleBusyPage(root);
+  await checkNativeConsoleRefusals(root);
 }
 
 // A page whose script keeps its thread. A command waits for it, and so does
 // what the panel reads for itself, which never stands in the way of the rest.
 async function checkNativeConsoleBusyPage(root) {
   const calls = [], ran = [];
-  let session = null, busy = false, waiting = null;
+  let session = null, busy = false, waiting = null, settled = false;
   const state = () => ({contract_version: 2, state: session ? 'ready' : 'idle', session_id: session, available: true});
   const listing = () => ({...state(), targets: [{id: '22', origin: 'https://alpha.test', label: 'Beta', url: 'https://alpha.test/b', main_frame: true}], truncated: false});
   const reply = value => ({ok: true, status: 200, json: async () => value});
@@ -367,6 +368,8 @@ async function checkNativeConsoleBusyPage(root) {
       if (!began) return reply({...state(), ...never});
     }
     if (action.command.operation === 'poll') return reply({...state(), request_id: '1', runtime: {status: 'ok', messages: [], dropped: 0}});
+    if (action.command.operation === 'await') return reply({...state(), request_id: '3', runtime: settled ? {status: 'ok', value: {type: 'string', text: 'the awaited value'}} : {status: 'pending'}});
+    if (action.command.source === 'later') return reply({...state(), request_id: '4', runtime: {status: 'ok', value: {type: 'promise', text: 'Promise', handle: '1'}}});
     ran.push(action.command.source);
     return reply({...state(), request_id: '2', runtime: {status: 'ok', value: {type: 'string', text: `ran ${action.command.source}`}}});
   };
@@ -399,12 +402,26 @@ async function checkNativeConsoleBusyPage(root) {
   assert.deepEqual(ran, ['first', 'second']);
   assert.match(get('output').textContent, /ran second/);
 
+  // A promise that is awaited outlives the commands after it: its read gives
+  // way like the others and is made again.
+  await (await type('later')).row;
+  const buttons = node => [node, ...node.children.flatMap(buttons)].filter(child => child.tagName === 'button');
+  void buttons(get('output')).filter(button => button.textContent === 'Await').at(-1).click();
+  busy = true; await pause(300);
+  assert.ok(waiting, 'the wait for the promise is held up by the page');
+  const beside = await type('beside'); await pause(400);
+  assert.deepEqual(calls.slice(-2), ['interrupt', 'beside']);
+  free(); await beside.row; settled = true; await pause(400);
+  assert.doesNotMatch(get('output').textContent, /Stopped before it began/, 'a read that gave way is no answer');
+  assert.match(get('output').textContent, /the awaited value/);
+  ran.pop();
+
   // One Stop ends a command that waits, and the panel says so although the page
   // stays busy.
   busy = true;
   const third = await type('third'); await settle();
   await get('interrupt').click(); await pause(50);
-  assert.match(last(), /#3 · Stopped/);
+  assert.match(last(), /#5 · Stopped/);
   await soon(third.row, 'the answer to a stopped command');
   assert.match(get('output').textContent, /Stopped before it began; nothing ran/);
   assert.equal(get('run').textContent, 'Run', 'the next command can be sent');
@@ -416,7 +433,7 @@ async function checkNativeConsoleBusyPage(root) {
   assert.match(get('composer-status').textContent, /The page is busy/);
   const fourth = await type('fourth'); await settle();
   await get('interrupt').click(); await soon(fourth.row, 'a command that was never sent');
-  assert.match(last(), /#4 · Stopped/);
+  assert.match(last(), /#6 · Stopped/);
   assert.match(get('output').textContent, /Stopped before it was sent; nothing ran/);
 
   // Disconnect ends the session although the page stays busy.
@@ -429,6 +446,90 @@ async function checkNativeConsoleBusyPage(root) {
   assert.deepEqual(ran, ['first', 'second'], 'nothing that was stopped ever ran');
   assert.equal(calls.includes('fourth'), false);
   console.log('PASS native console: a command waits for a busy page and runs once, one Stop or Disconnect ends the wait, and background reads give way');
+}
+
+// A refusal is the back end's answer. While it still holds the session the
+// panel stays connected and repeats the refusal's words; a session it no longer
+// holds has ended; only a request without an answer is a lost connection.
+async function checkNativeConsoleRefusals(root) {
+  const another = 'Another native console action is running';
+  const held = 'The page did not take this up, so nothing was done: try again once it goes on. The Console is still connected; send stop again then.';
+  const actions = [];
+  let session = null, refuse = null, reachable = true, serial = 60;
+  const state = () => ({contract_version: 2, state: session ? 'ready' : 'idle', session_id: session, available: true, message: 'Ready'});
+  const reply = value => ({ok: true, status: 200, json: async () => value});
+  const fetch = async (path, options) => {
+    if (!reachable) throw new TypeError('Load failed');
+    if (path === '/api/native-console') return reply(state());
+    if (path.startsWith('/api/native-console/document-start')) return reply({contract_version: 4, available: true, state: state().state, session_id: session, document_start: {status: 'unavailable', permitted: false, scripts: [], message: 'Unavailable'}});
+    const action = JSON.parse(options.body); actions.push(action.action);
+    const refusal = refuse?.(action);
+    if (refusal) return {ok: false, status: refusal[0], json: async () => ({error: refusal[1]})};
+    if (action.action === 'start') { session = String(++serial); return reply({...state(), targets: [{id: '22', origin: 'https://alpha.test', label: 'Beta', url: 'https://alpha.test/b', main_frame: true}], truncated: false}); }
+    if (action.action === 'stop') { session = null; return reply(state()); }
+    return reply({...state(), request_id: '1', runtime: action.command.operation === 'poll' ? {status: 'ok', messages: [], dropped: 0} : {status: 'ok', value: {type: 'number', text: '42'}}});
+  };
+  const {get, api, panel, select, settle} = await mount(root, fetch);
+  const badge = () => get('badge').textContent, notice = () => get('notice').textContent;
+  const run = async source => { get('source').value = source; await get('source').emit('input'); await get('form').emit('submit'); await settle(); };
+  const answer = () => get('output').querySelectorAll('.native-console-result').at(-1);
+  const connected = what => {
+    assert.equal(badge(), 'Connected', what); assert.equal(panel.dataset.session, 'ready', what);
+    assert.equal(get('target').value, '22', `${what}: the document stays selected`);
+    assert.equal(get('source').disabled, false, what); assert.doesNotMatch(get('composer-status').textContent, /lost/, what);
+  };
+  await api.initialize();
+
+  // Nothing is connected yet, so a refused start loses nothing.
+  refuse = () => [400, 'Console URL must use HTTP or HTTPS without embedded credentials'];
+  get('url').value = 'ftp://alpha.test/'; await get('start').click(); await settle();
+  assert.equal(badge(), 'Connect'); assert.equal(notice(), 'Console URL must use HTTP or HTTPS without embedded credentials.');
+  refuse = null;
+  get('url').value = 'https://alpha.test/'; await get('start').click(); await settle(); await select('22'); await settle();
+  connected('connected');
+
+  // Another window or an agent runs a command.
+  refuse = () => [409, another];
+  await run('mine'); connected('a command refused beside another');
+  assert.equal(answer().dataset.status, 'refused'); assert.equal(answer().querySelector('.native-console-value').textContent, `${another}.`);
+  assert.doesNotMatch(get('output').textContent, /Outcome unavailable/);
+  get('source').value = 'next draft'; await get('source').emit('input');
+  const said = notice(); await api.poll(); await settle(); connected('a refused background read');
+  assert.equal(notice(), said, 'the panel\'s own refused read says nothing');
+  await get('refresh').click(); await settle(); connected('a refused refresh');
+  assert.equal(notice(), `${another}.`); assert.equal(get('source').value, 'next draft');
+  await get('clear').click(); await settle(); connected('a refused clear');
+  assert.equal(notice(), `${another}.`);
+
+  // A Disconnect that the page holds up keeps the connection, and says so.
+  refuse = action => action.action === 'stop' ? [408, held] : null;
+  await get('stop').click(); await settle(); connected('a refused Disconnect');
+  assert.equal(notice(), held); assert.equal(get('stop').disabled, false);
+  refuse = null;
+  await run('after'); assert.equal(answer().querySelector('.native-console-value').textContent, '42');
+  await get('stop').click(); await settle();
+  assert.equal(session, null); assert.equal(badge(), 'Connect');
+
+  // The session went with the refusal: it ended, and a new one can start.
+  await get('start').click(); await settle(); await select('22'); await settle();
+  refuse = () => { session = null; return [409, 'Native console session ended; start another session']; };
+  await run('late'); refuse = null;
+  assert.equal(badge(), 'Connect'); assert.match(notice(), /^Console session ended\. Native console session ended; start another session\.$/);
+  assert.match(get('output').textContent, /This Console session ended\. Nothing was retried\./);
+  assert.match(get('output').textContent, /Outcome unavailable/, 'whether the command ran is not known');
+  assert.equal(get('start').disabled, false);
+
+  // No answer at all is a lost connection, and no command is sent twice.
+  await get('start').click(); await settle(); await select('22'); await settle();
+  const before = actions.length; reachable = false;
+  await run('unanswered'); assert.equal(badge(), 'Connection lost');
+  assert.match(notice(), /Load failed\. Commands are never retried automatically\./); assert.equal(get('source').disabled, true);
+  reachable = true; await settle(); assert.equal(actions.length, before);
+  // Nor is one whose refusal cannot be placed, since the state is not readable.
+  await get('stop').click(); await settle(); await get('start').click(); await settle(); await select('22'); await settle();
+  refuse = () => { reachable = false; return [503, 'Native console did not answer']; };
+  await run('unplaced'); assert.equal(badge(), 'Connection lost');
+  console.log('PASS native console says Connection lost only when nothing answers: a refusal keeps the connection, the document and the draft, or says that the session ended');
 }
 
 // A Console that cannot run says once what is missing, where the page is empty.

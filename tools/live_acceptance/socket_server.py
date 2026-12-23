@@ -28,7 +28,8 @@ class Message:
     direction: str
     type: str
     length: int
-    wire_length: int
+    # None in a session whose browser never saw it.
+    wire_length: int | None
     sha256: str
 
 

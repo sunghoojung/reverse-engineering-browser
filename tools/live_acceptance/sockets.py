@@ -8,7 +8,7 @@ their sizes on the wire, and say who ended it and how.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 from pathlib import Path
@@ -17,7 +17,7 @@ import subprocess
 from types import SimpleNamespace
 
 from live_acceptance.evidence import ApiError, StartError
-from live_acceptance.fixture import Fixture, Receipt
+from live_acceptance.fixture import Fixture, Receipt, payload
 from live_acceptance.headers import check_hop
 from live_acceptance.pages import document
 from live_acceptance.socket_server import Message, Offer, Socket, echo
@@ -31,6 +31,8 @@ CONTENT = ["--request-content", "--confirm-sensitive-capture"]
 LIMIT_SECONDS = 90
 MANY = 2000
 CLOSERS = {1: "page", 2: "server", 3: "network", 4: "page_gone", 5: "browser", 6: "still_open"}
+# They ended while the capture and the page went on, so the browser saw the size of every message.
+SETTLED = ("page", "server", "network")
 SOCKET_LOADER = 12
 
 LIBRARY = """
@@ -102,6 +104,19 @@ const bytes = length => {
   for (let at = 0, state = 1; at < length; at++) data[at] = state = state * 73 + 41 & 255 ^ at >> 8 & 255;
   return data;
 };
+// The server says more than the page has read and closes, all while one task holds the page. The page's own close
+// comes too late when its pipe took everything the server said, and goes out when it did not.
+async function late(name) {
+  const {socket, opened, closed} = connect(name, name);
+  await opened;
+  socket.send('go');
+  const held = new XMLHttpRequest();
+  held.open('GET', '/__wait?t=20&k=sockets:' + name, false);
+  held.send();
+  for (const until = performance.now() + 500; performance.now() < until;);
+  socket.close(4001, 'too late');
+  return closed;
+}
 async function streamed() {
   const stream = new WebSocketStream(SOCKETS + 'echo?c=stream');
   const {readable, writable} = await stream.opened;
@@ -127,6 +142,8 @@ REB.run('sockets:ran', async () => {
   got.many = await talk('many', Array.from({length: %d}, (_, index) => 'n' + index));
   got.leave = await connect('leave', 'leave').closed;
   got.drop = await connect('drop', 'drop').closed;
+  got.behind = await late('behind');
+  got.unread = await late('unread');
   got.refused = await connect('refused', 'refused').closed;
   const slow = connect('slow', 'slow');
   await REB.wait('sockets:slow', 20);
@@ -174,6 +191,10 @@ class Expected:
     tab: bool | None = True
     # Whether a page's own script opened it, so its stack is recorded.
     stack: bool = True
+    # The close the server got, where the case is about it.
+    answer: tuple[int, str] | None = None
+    # The page closed before the network had read all the server said: the log ends there, perhaps inside a message.
+    unread: bool = False
 
 
 EXPECTED = {
@@ -181,6 +202,9 @@ EXPECTED = {
     "many": Expected("page"), "stream": Expected("page"),
     "leave": Expected("server", code=4001),
     "drop": Expected("network", "request_failed", -100, 1006),
+    # What each is without a session too: the relay of a recorded connection takes no more ahead of the page.
+    "behind": Expected("server", answer=(1000, "over")),
+    "unread": Expected("page", answer=(4001, "too late"), unread=True),
     "refused": Expected("network", "request_failed", -2, 0, False),
     "slow": Expected("page", "request_failed", -3, 0, False),
     "gone": Expected("page_gone", "request_failed", -3, 0),
@@ -202,6 +226,18 @@ def leave(socket: Socket) -> None:
     socket.receive()
 
 
+def ahead(fx: Fixture, name: str, messages: int, size: int) -> Offer:
+    """Say all of it and close at once, then let the page that waits for it go on."""
+    def script(socket: Socket) -> None:
+        socket.receive()
+        for index in range(messages):
+            socket.send(payload(f"{name}-{index}", size))
+        socket.close(1000, "over")
+        fx.release(f"sockets:{name}")
+        socket.receive()
+    return Offer(script, deflate=False)
+
+
 def fixture() -> Fixture:
     fx = Fixture()
     fx.page("/sockets/index.html", INDEX)
@@ -217,6 +253,11 @@ def fixture() -> Fixture:
     fx.socket("/sockets/plain", Offer(echo, deflate=False))
     fx.socket("/sockets/leave", Offer(leave))
     fx.socket("/sockets/drop", Offer(lambda socket: socket.send("gone without a word")))
+    # One pipe to the page holds 131,000 bytes, and the network service reads up to 131,072 from the socket at a time.
+    # So the page's pipe takes the first and the server's close behind it. The second is more than both together, so its
+    # close waits in the socket. A relay that reads another 131,000 ahead of the page would let that one through too.
+    fx.socket("/sockets/behind", ahead(fx, "behind", 6, 20_000))
+    fx.socket("/sockets/unread", ahead(fx, "unread", 14, 18_860))
     fx.socket("/sockets/refused", Offer(None, status=403, headers=(("X-Reb-Why", "not today"),), body=b"no\n"))
     fx.socket("/sockets/slow", Offer(None, hold="sockets:slow"))
     return fx
@@ -244,6 +285,8 @@ class Closed:
     sent: list[int]
     received: list[int]
     controls: int
+    # The wire bytes are those of every message.
+    sizes_known: bool
 
     @classmethod
     def of(cls, event: dict) -> Closed:
@@ -251,7 +294,8 @@ class Closed:
         return cls(CLOSERS.get(payload[4], f"closer_{payload[4]}"), bool(payload[5] & 1), bool(payload[5] & 2),
                    number(payload, 6, 2), number(payload, 12, 2), number(payload, 16, 4), number(payload, 20, 4),
                    [number(payload, 24 + 8 * index, 8) for index in range(4)],
-                   [number(payload, 56 + 8 * index, 8) for index in range(4)], number(payload, 88, 8))
+                   [number(payload, 56 + 8 * index, 8) for index in range(4)], number(payload, 88, 8),
+                   bool(payload[5] & 16))
 
 
 def log_entries(content: bytes):
@@ -291,11 +335,14 @@ class Store:
                 found.setdefault(target.partition("?c=")[2], []).append(event["request_id"])
         return found
 
-    def messages(self, request: str) -> tuple[list[Message], list[str]]:
-        """Every message of a connection, in order, and what is wrong with its log."""
+    def messages(self, request: str) -> tuple[list[Message], list[Message], list[str]]:
+        """Every message of a connection, in order, those without their last part, and what is wrong with its log."""
         open_, done, problems = {}, [], []
         wire: dict[tuple[int, int], int] = {}
+        compressed = False
         for event in self.of(request):
+            if event["type"] == "websocket_opened":
+                compressed = bool(bytes.fromhex(event["payload"])[4] & 4)
             if event["type"] != "websocket_messages":
                 continue
             item = self.manifest.get(event["artifact_id"])
@@ -321,10 +368,15 @@ class Store:
                 part[3].update(held or b"")
                 if flags & 4:
                     done.append((direction, *open_.pop(direction)))
-        problems += [f"message {part[0]} has no last part" for part in open_.values()]
-        return [Message("sent" if direction == 1 else "received", "text" if opcode == 1 else "binary", length,
-                        wire.get((direction, at), length), digest.hexdigest() if content else "")
-                for direction, at, opcode, length, digest, content in done], problems
+
+        def message(direction, at, opcode, length, digest, content) -> Message:
+            # Without compression the two sizes are the same. With it a size that is not there is not known.
+            return Message("sent" if direction == 1 else "received", "text" if opcode == 1 else "binary", length,
+                           wire.get((direction, at), None if compressed else length),
+                           digest.hexdigest() if content else "")
+
+        return ([message(*part) for part in done],
+                [message(direction, *part) for direction, part in open_.items()], problems)
 
 
 def direction_problems(way: str, stored: list[Message], served: list[Message], ended: bool) -> list[str]:
@@ -333,7 +385,7 @@ def direction_problems(way: str, stored: list[Message], served: list[Message], e
     if len(have) > len(want) or (ended and len(have) != len(want)):
         return [f"{len(have)} messages {way}, the server had {len(want)}"]
     for index, (mine, wire) in enumerate(zip(have, want)):
-        if mine != wire:
+        if mine != (replace(wire, wire_length=None) if mine.wire_length is None else wire):
             return [f"message {index} {way} is {mine}, on the wire it was {wire}"]
     return []
 
@@ -376,13 +428,19 @@ def connection_problems(store: Store, name: str, request: str, served: Receipt, 
         problems.append(f"status {closed.status}, the server sent {said.status}")
     if closed.controls != said.pings:
         problems.append(f"{closed.controls} ping and pong frames, the server sent {said.pings}")
-    stored, log = store.messages(request)
-    problems += log
+    if want.answer and said.page_close != want.answer:
+        problems.append(f"the server got the close {said.page_close}, expected {want.answer}")
+    stored, cut, log = store.messages(request)
+    unread = ["received"] if want.unread else []
+    problems += log + [f"the last message {m.direction} has no last part" for m in cut if m.direction not in unread]
     for way, totals in (("sent", closed.sent), ("received", closed.received)):
-        problems += direction_problems(way, stored, said.messages, want.closer != "still_open")
-        mine = [message for message in stored if message.direction == way]
-        if totals != [len(mine), sum(m.length for m in mine), sum(m.wire_length for m in mine), 0]:
+        problems += direction_problems(way, stored, said.messages, way not in unread and want.closer != "still_open")
+        mine = [message for message in [*stored, *cut] if message.direction == way]
+        if totals != [len(mine), sum(m.length for m in mine), sum(m.wire_length or 0 for m in mine), 0]:
             problems.append(f"the end counts {totals} {way}, the log holds {len(mine)} messages")
+        unknown = sum(m.wire_length is None for m in mine)
+        if unknown and (closed.sizes_known or closed.closer in SETTLED):
+            problems.append(f"{unknown} messages {way} have no size on the wire")
     ends = [(event["type"], event["error_code"]) for event in records
             if event["type"] in ("request_completed", "request_failed")]
     if ends != ([(want.row, want.error)] if want.row else []):
@@ -467,7 +525,8 @@ def check_small(context: Context, directory: Path, fx: Fixture) -> None:
     if (len(starts), len(served)) != (1, 1):
         problems.append(f"{len(starts)} connections stored, the server had {len(served)}")
     else:
-        stored, problems = store.messages(starts[0])
+        stored, cut, problems = store.messages(starts[0])
+        problems += [f"the last message {message.direction} has no last part" for message in cut]
         bare = [Message(m.direction, m.type, m.length, m.wire_length, "") for m in served[0].messages]
         for way in ("sent", "received"):
             problems += direction_problems(way, stored, bare, True)

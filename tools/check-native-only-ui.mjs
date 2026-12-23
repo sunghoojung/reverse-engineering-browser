@@ -507,6 +507,12 @@ assert.equal(contentLabel.hidden, true, 'only a live session is labeled');
   assert.equal(dock.hidden, false, 'the toggle opens the dock');
   assert.equal(context.__xrefRequests.length, 0, 'the offline file window has no backend to query');
   assert.match(dock.textContent, /Open Traffic|stored-evidence|no exact retained identity|Select a request/, 'an unavailable selection stays visible text');
+  // The pane is measured as it opens, which must not take that text away.
+  const laterFrame = context.requestAnimationFrame;
+  context.requestAnimationFrame = callback => { callback(); return 0; };
+  rows.dispatchEvent(new window.Event('scroll'));
+  context.requestAnimationFrame = laterFrame;
+  assert.match(dock.textContent, /Open Traffic|stored-evidence|no exact retained identity|Select a request/, 'and stays after a repaint');
   toggle.click();
   await nextTurn();
   assert.equal(dock.hidden, true, 'the toggle closes the dock');

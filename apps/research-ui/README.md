@@ -430,7 +430,8 @@ native observation records that never pause the page, read from
 The header says "Observes, never pauses", or "Pausing debugger on" in a
 session that turned on the pausing debugger experiment
 ([below](#pausing-debugger-experiment)). One status line below it gives a
-dot and a word for the state (**Live**, **Stored evidence**, **Reading…**,
+dot and a word for the state (**Live**, **Not capturing** in a stored, ended
+or stopped session, **Stored evidence**, **Reading…**,
 **Disconnected:**, **Not answered:** or **Malformed answer:** with the reason,
 or that no backend serves the window) and the time of the last read; its
 tooltip says how often it reads. Only a change of state is announced, never
@@ -463,8 +464,9 @@ text. Each section is a collapsible pane:
   exact frame when there is one) and workers that started requests. A row
   gives the thread's origin or name, its identifiers (`F` frame, `P` renderer
   process, `ctx` execution context, `doc` Console document) and its activity:
-  its record count, its request count, or **armed** or **Console**. A long
-  origin is cut before the identifiers are. Its
+  its record count, its request count, or **armed** or **Console**. An
+  identifier over eight digits shows its last six, and a long origin is cut
+  before the identifiers are. Its
   tooltip, and the fields below the list for the selected thread, give its
   kind, origin, frame, process and state in full. One line below says the
   Console's state and, while the event index catches up, how much of the store

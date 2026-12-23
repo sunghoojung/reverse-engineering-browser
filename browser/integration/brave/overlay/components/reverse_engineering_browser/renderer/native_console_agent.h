@@ -10,6 +10,7 @@
 #include <memory>
 #include <string>
 
+#include "base/memory/unsafe_shared_memory_region.h"
 #include "base/memory/weak_ptr.h"
 #include "brave/components/reverse_engineering_browser/common/native_console.mojom.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_console_document_start.h"
@@ -43,12 +44,12 @@ class NativeConsoleAgent final : public content::RenderFrameObserver,
                                    blink::mojom::ConsoleMessageLevel level) override;
   void Runtime(const base::UnguessableToken& document,
                std::uint64_t request_id,
-               std::uint64_t expires_at_monotonic_us,
+               base::UnsafeSharedMemoryRegion turn,
                const std::string& command,
                RuntimeCallback callback) override;
   void Evaluate(const base::UnguessableToken& document,
                 std::uint64_t request_id,
-                std::uint64_t expires_at_monotonic_us,
+                base::UnsafeSharedMemoryRegion turn,
                 const std::string& source,
                 EvaluateCallback callback) override;
   // Shared with the command that is running: its script can take this frame

@@ -283,6 +283,13 @@ native-tab-registry-check:
 native-debugger-pause-compile:
 	CXX="$(CXX)" ./tools/check-native-debugger-pause.sh
 
+# Who lets a waiting command begin and who takes it back. `native-tests` runs
+# it too; `sanitize` runs it once more under the thread sanitizer, the only one
+# that notices a memory order that is too weak.
+.PHONY: native-console-turn-check
+native-console-turn-check: $(NATIVE_CONSOLE_TURN_TEST)
+	$(NATIVE_CONSOLE_TURN_TEST)
+
 # The Console's browser half in the same way: pages that answer, keep still and
 # go away.
 .PHONY: native-console-session-check
@@ -364,6 +371,7 @@ sanitize:
 	REB_PROBE_TEST_SANITIZERS=thread REB_RECORDER_BINARY="$(abspath $(SANITIZE_BUILD_DIR))/reb-recorder" CXX="$(CXX)" ./tools/check-native-probe-admission.sh --js-dispatch-threads
 	REB_PROBE_TEST_SANITIZERS=thread CXX="$(CXX)" ./tools/check-native-debugger-pause.sh
 	REB_PROBE_TEST_SANITIZERS=thread CXX="$(CXX)" ./tools/check-native-console-session.sh
+	$(MAKE) BUILD_DIR=$(SANITIZE_BUILD_DIR)/thread OPT_CXXFLAGS="-O1 -g" EXTRA_CXXFLAGS="-fsanitize=thread" EXTRA_LDFLAGS="-fsanitize=thread" native-console-turn-check
 	REB_PROBE_TEST_SANITIZERS="$(SANITIZERS)" CXX="$(CXX)" ./tools/check-native-network-capture.sh
 	REB_PROBE_TEST_SANITIZERS="$(SANITIZERS)" CXX="$(CXX)" ./tools/check-native-tab-registry.sh
 	REB_PROBE_TEST_SANITIZERS="$(SANITIZERS)" CXX="$(CXX)" python3 tools/check-native-artifact-capture.py --receiver $(SANITIZE_BUILD_DIR)/reb-artifact-receiver --broker $(SANITIZE_BUILD_DIR)/reb-event-broker

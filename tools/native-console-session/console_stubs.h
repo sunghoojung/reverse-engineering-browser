@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "chromium_stubs.h"
+#include "shared_memory_stubs.h"
 
 namespace reb::mojom {
 
@@ -46,12 +47,12 @@ class NativeConsoleAgent {
   virtual void BindControl(mojo::PendingReceiver<NativeConsoleControl> control) = 0;
   virtual void Runtime(const base::UnguessableToken& document,
                        std::uint64_t request_id,
-                       std::uint64_t expires_at_monotonic_us,
+                       base::UnsafeSharedMemoryRegion turn,
                        const std::string& command,
                        RuntimeCallback callback) = 0;
   virtual void Evaluate(const base::UnguessableToken& document,
                         std::uint64_t request_id,
-                        std::uint64_t expires_at_monotonic_us,
+                        base::UnsafeSharedMemoryRegion turn,
                         const std::string& source,
                         EvaluateCallback callback) = 0;
 };
@@ -82,40 +83,40 @@ class NativeConsoleAgentProxy final : public NativeConsoleAgent {
   }
   void Runtime(const base::UnguessableToken& document,
                std::uint64_t request_id,
-               std::uint64_t expires_at_monotonic_us,
+               base::UnsafeSharedMemoryRegion turn,
                const std::string& command,
                RuntimeCallback callback) override {
-    Command(&NativeConsoleAgent::Runtime, document, request_id, expires_at_monotonic_us, command,
+    Command(&NativeConsoleAgent::Runtime, document, request_id, std::move(turn), command,
             std::move(callback));
   }
   void Evaluate(const base::UnguessableToken& document,
                 std::uint64_t request_id,
-                std::uint64_t expires_at_monotonic_us,
+                base::UnsafeSharedMemoryRegion turn,
                 const std::string& source,
                 EvaluateCallback callback) override {
-    Command(&NativeConsoleAgent::Evaluate, document, request_id, expires_at_monotonic_us, source,
+    Command(&NativeConsoleAgent::Evaluate, document, request_id, std::move(turn), source,
             std::move(callback));
   }
 
  private:
   using Method = void (NativeConsoleAgent::*)(const base::UnguessableToken&,
                                               std::uint64_t,
-                                              std::uint64_t,
+                                              base::UnsafeSharedMemoryRegion,
                                               const std::string&,
                                               RuntimeCallback);
   void Command(Method method,
                const base::UnguessableToken& document,
                std::uint64_t request_id,
-               std::uint64_t expires_at_monotonic_us,
+               base::UnsafeSharedMemoryRegion turn,
                const std::string& text,
                RuntimeCallback callback) {
     pipe_->Send(base::BindOnce(
-        [](Method run, base::UnguessableToken to, std::uint64_t request, std::uint64_t expiry,
-           std::string body, RuntimeCallback answer, NativeConsoleAgent* agent) {
-          (agent->*run)(to, request, expiry, body, std::move(answer));
+        [](Method run, base::UnguessableToken to, std::uint64_t request,
+           base::UnsafeSharedMemoryRegion word, std::string body, RuntimeCallback answer,
+           NativeConsoleAgent* agent) {
+          (agent->*run)(to, request, std::move(word), body, std::move(answer));
         },
-        method, document, request_id, expires_at_monotonic_us, text,
-        pipe_->Owe(std::move(callback))));
+        method, document, request_id, std::move(turn), text, pipe_->Owe(std::move(callback))));
   }
 
   std::shared_ptr<Pipe> pipe_;

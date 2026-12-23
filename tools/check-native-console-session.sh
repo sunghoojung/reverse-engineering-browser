@@ -50,6 +50,10 @@ for header in common/native_console.mojom.h browser/native_console_document_star
   browser/native_probe_session.h; do
   stand_in console_stubs.h "$component/$header"
 done
+for header in base/memory/shared_memory_mapping.h base/memory/unsafe_shared_memory_region.h \
+  base/synchronization/lock.h base/thread_annotations.h; do
+  stand_in shared_memory_stubs.h "$header"
+done
 
 # `make sanitize` runs this once more with `thread`: what the socket's thread and
 # the browser's do to one object shows only there.
@@ -60,7 +64,8 @@ flags=(-std=c++20 -O1 -g -pthread "-fsanitize=$sanitizers" -fno-omit-frame-point
 files=(
   "$fixture/main.cc" "$stand_ins/case_runner.cc" "$stand_ins/task_stubs.cc"
   "$stand_ins/value_stubs.cc" "$sources/common/native_console_io.cc"
-  "$sources/browser/native_local_ipc_client.cc" "$sources/browser/native_console_session.cc"
+  "$sources/browser/native_local_ipc_client.cc" "$sources/browser/native_console_exchange.cc"
+  "$sources/browser/native_console_session.cc"
 )
 # GCC warns that ThreadSanitizer cannot follow a fence; the standard library's
 # own order atomics only.

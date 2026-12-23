@@ -31,6 +31,7 @@ source_set("console_protocol") {
   sources = [
     "common/native_console_document_start.h",
     "common/native_console_protocol.h",
+    "common/native_console_turn.h",
   ]
 }
 
@@ -294,6 +295,8 @@ source_set("browser") {
     "browser/native_capture_scope.h",
     "browser/native_console_document_start.cc",
     "browser/native_console_document_start.h",
+    "browser/native_console_exchange.cc",
+    "browser/native_console_exchange.h",
     "browser/native_console_session.cc",
     "browser/native_console_session.h",
     "browser/native_debugger_pause_host.cc",

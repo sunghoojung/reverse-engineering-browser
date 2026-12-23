@@ -34,12 +34,13 @@ inline constexpr std::uint64_t kNativeConsoleRecordLimit = 0xffffffffu;
 // one that every hop holds whole. It is a page size: nothing is refused or
 // dropped because of it.
 inline constexpr std::size_t kNativeConsolePageBytes = 8 * 1024 * 1024;
-// A command runs until it returns or the owner sends Stop; there is no
-// execution budget. These bound only the hand-offs around it: the renderer
-// must start a command this soon after the browser posts it, a header's
-// payload must follow it this soon or the session retires, and a page that
-// does not end its command this soon after a Stop is answered for by the
-// browser, with status 5, and the session goes on.
+// A command waits for its page for as long as the page is busy, and then runs
+// until it returns or the owner sends Stop; there is no budget for either
+// (native_console_turn.h). These bound only the hand-offs around it: the
+// browser's own thread must take up a listing or a document-start request this
+// soon, or refuses it, a header's payload must follow it this soon or the
+// session retires, and a page that does not end its command this soon after a
+// Stop is answered for by the browser, with status 5, and the session goes on.
 inline constexpr int kNativeConsoleDispatchMillis = 500;
 inline constexpr int kNativeConsoleTransferMillis = 2000;
 inline constexpr int kNativeConsoleStopMillis = 5000;
@@ -58,8 +59,9 @@ enum class NativeConsoleOperation : std::uint16_t {
   kRuntime = 3,
   kDocumentStart = 4,
   // Sent only while a request is in flight, naming that request. It has no
-  // reply of its own: the running request answers kStopped, or its own result
-  // when it finished first.
+  // reply of its own: the request answers kStopped, with
+  // `kNativeConsoleNeverBegan` when nothing of it ran, or its own result when
+  // it finished first.
   kStop = 5,
 };
 enum class NativeConsoleStatus : std::uint16_t {
@@ -72,6 +74,9 @@ enum class NativeConsoleStatus : std::uint16_t {
   kDisconnected,
   kStopped,
 };
+// The whole text of a kStopped answer to a command that a Stop reached before
+// it began. Any other kStopped ended a command that may have changed the page.
+inline constexpr char kNativeConsoleNeverBegan[] = "Stopped before it began; nothing ran";
 enum class NativeConsoleType : std::uint16_t {
   kUndefined,
   kNull,

@@ -45,8 +45,8 @@
       .request-resource { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: 11px; }
       /* The name takes the space it needs and the host only what is left. A host
          with under 7ch left wraps onto a second line the one-line cell hides. */
-      .request-name:not(:has(> .researcher-name)):not(:has(> .request-watched)) { flex-wrap: wrap; align-content: flex-start; height: 14px; line-height: 14px; }
-      .request-name:not(:has(> .researcher-name)):not(:has(> .request-watched)) > .request-host { min-width: 7ch; }
+      .request-name:not(:has(> .researcher-name)):not(:has(> :is(.request-watched, .request-lost))) { flex-wrap: wrap; align-content: flex-start; height: 14px; line-height: 14px; }
+      .request-name:not(:has(> .researcher-name)):not(:has(> :is(.request-watched, .request-lost))) > .request-host { min-width: 7ch; }
       .request-host { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font: 10px var(--sans); }
       .request-type, .request-method, .request-time { color: var(--muted); }
       .request-type { font-family: var(--sans); }
@@ -282,6 +282,7 @@
       .traffic-cookie-provenance-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
       .traffic-cookie-provenance h2 { margin: 0; font: 600 12px/20px var(--sans); overflow-wrap: anywhere; }
       .traffic-cookie-provenance h3 { margin: 8px 0 2px; color: var(--muted); font: 600 11px/16px var(--sans); }
+      .traffic-cookie-provenance .traffic-headers-note { margin-inline: 0; }
       .traffic-cookie-provenance-list { margin: 0; padding-left: 16px; font: 11px/16px var(--mono); overflow-wrap: anywhere; }
       /* Payload: cut and partial states first, then the query and body. Each
          view scrolls inside the panel and renders rows only as they near view. */

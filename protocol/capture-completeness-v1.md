@@ -199,7 +199,7 @@ The broker stores the record like any other valid one and applies neither the
 category mask nor the session deadline to it: it accounts for what the session
 recorded and is not an observation. A malformed one is refused with reason
 `typed_payload` like any other record, and a producer's `broker_refusal`
-remains refused. The event index (`reb-event-index-v1/22`) folds each record
+remains refused. The event index (`reb-event-index-v1/23`) folds each record
 into `capture_end_spans`, one row per record, and the verdict reads the rows,
 so a second record of a process never hides the first.
 
@@ -944,6 +944,8 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `named_gap` | loss | A capture limit named a gap (one cause per category and reason). `unit` says what `count` counts. |
 | `sample_policy_excluded` | exclusion | The session's own sample policy left modules or functions out: a gap reason that ends in `_filtered` (one cause per category and reason). `unit` says what `count` counts. |
 | `network_headers_unattributed` | loss | Network header blocks (`header_blocks`) and cookie lists (`cookie_lists`) arrived for requests the capture no longer tracked, so they are on no request. |
+| `worker_answers_not_recorded` | loss, or unproven without request content | A service worker answered requests of a page and the answers have no record, so the headers and the body or script text the page received are not in the session. A browser before Chromium patch `0080` records none ([what a service worker answers](native-network-v3.md#what-a-service-worker-answers)). |
+| `worker_race_undecided` | unproven | Requests asked the network as well as a service worker, the network's answer is recorded, and nothing in the session says that its browser records the answers of workers, so the page may have heard the worker instead. |
 | `counters_saturated` | unproven | A drop or gap counter reached its limit, so totals are a floor. |
 | `browser_end_missing` | unproven | A stream the store holds has no end record. |
 | `no_streams` | unproven | The store holds no stream, so there is nothing to rest a claim on. |
@@ -972,6 +974,8 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `script_text_unchecked` | unproven | Script texts the records name were not looked up in the whole manifest. |
 | `artifact_blobs_unreadable` | unproven | A stored file looked right to the plain read and could not be read when the contents were asked for. |
 | `artifact_manifest_grown`, `artifact_manifest_damaged`, `artifact_manifest_unreadable`, `artifact_store_unchecked` | unproven | The manifest is longer than the record says, holds lines that are not records or repeat an artifact id, cannot be opened, or could not be read to its end in the time given. |
+| `long_data_urls` | exclusion | URLs with no server, such as the `data:` URL of an image inside a page, longer than the 116 bytes a row keeps. The row has the length and the start ([request targets](native-network-v2.md#request_target-type-23)). The message says how many are the text of a canvas image the session keeps whole. |
+| `script_data_urls` | unproven | Such URLs that a script asked for, as with a `fetch()` of one. No document holds one a script made, so the rest of it is in the session only when the text of a stored script does, which is not checked. |
 | `artifact_capture_failed`, `request_content_not_retained` | loss | Artifact captures failed, or content a session keeps was not retained (the summary's checks, with their reasons). |
 | `artifact_answers_missing` | unproven | The receiver had not answered some transfers when the capture ended, and the manifest's ids cannot be compared yet, so whether those artifacts are stored is not known. |
 | `configuration_missing`, `configuration_unreadable` | unproven | No usable capture configuration, or one that lacks a key the launcher always writes or holds one of the wrong type, so exclusions cannot be told from loss. |

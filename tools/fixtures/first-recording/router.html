@@ -1,0 +1,42 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>one page with an address for each view</title>
+<script src="answer.js"></script>
+<nav><a href="?view=list">list</a> <a href="?view=one#part">one</a></nav><main></main>
+<script type="module">
+let fixed = seed;
+const main = document.querySelector("main"), start = location.href, note = (value) => { fixed = step(fixed, value); };
+const next = (target, type) => new Promise((go) => target.addEventListener(type, go, { once: true }));
+history.scrollRestoration = "manual";
+const views = {
+  list: async () => { const { add } = await import("./module-b.js"); main.replaceChildren(...[1, 2, 3].map((n) => Object.assign(document.createElement("p"), { textContent: "item " + add(n, seed) }))); },
+  one: async () => { main.innerHTML = "<h2 id=part>one</h2>"; note(main.firstChild.id.length); },
+  gone: async () => { await import("./no-such-part.js"); },
+};
+const show = async (url) => {
+  const name = new URL(url).searchParams.get("view");
+  try { await views[name]?.(); } catch (error) { note(error.name.length); main.textContent = "not here"; }
+  document.title = name ?? "start"; note(main.childNodes.length * 10 + document.title.length);
+};
+document.querySelector("nav").addEventListener("click", (event) => {
+  const link = event.target.closest("a"); if (!link || event.defaultPrevented) return;
+  event.preventDefault(); history.pushState({ from: [...new URLSearchParams(location.search).keys()].join(), at: { n: history.length } }, "", link.href); dispatchEvent(new Event("own-route"));
+});
+addEventListener("own-route", () => note(location.search.length));
+for (const link of document.querySelectorAll("a")) { link.click(); await show(location.href); note(Object.keys(history.state).length); }
+history.replaceState({ view: "gone" }, "", "?view=gone"); await show(location.href);
+const back = next(window, "popstate"); history.back(); const { state } = await back; note(state.from.length); await show(location.href);
+const hash = next(window, "hashchange"); location.hash = "#other"; const { newURL } = await hash; note(new URL(newURL).hash.length);
+// The newer way to do the same.
+navigation.addEventListener("navigate", (event) => {
+  note(event.navigationType.length); if (!event.canIntercept || event.hashChange) return;
+  event.intercept({ async handler() { await show(event.destination.url); } });
+});
+await navigation.navigate("?view=list", { state: { n: 1 }, info: "own" }).finished;
+note(navigation.currentEntry.getState().n + main.childNodes.length + navigation.entries().length);
+const pattern = new URLPattern({ pathname: "/:folder/:page.html" }), found = pattern.exec(start);
+note(found.pathname.groups.page.length);
+document.startViewTransition && await document.startViewTransition(() => views.one()).updateCallbackDone;
+history.replaceState(null, "", start);
+answer(fixed, step(fixed, Math.floor(performance.now())));
+</script>

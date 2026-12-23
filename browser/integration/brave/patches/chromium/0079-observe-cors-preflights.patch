@@ -1,0 +1,44 @@
+diff --git a/content/browser/devtools/network_service_devtools_observer.cc b/content/browser/devtools/network_service_devtools_observer.cc
+--- a/content/browser/devtools/network_service_devtools_observer.cc
++++ b/content/browser/devtools/network_service_devtools_observer.cc
+@@ -199,6 +199,14 @@
+     network::mojom::URLRequestDevToolsInfoPtr request_info,
+     const GURL& initiator_url,
+     const std::string& initiator_devtools_request_id) {
++  if (reb::NativeCorsPreflightsObserved()) {
++    reb::NotifyNativeCorsPreflight(
++        {.stage = reb::NativeCorsPreflight::Stage::kRequest,
++         .id = devtools_request_id.ToString(),
++         .asking_id = initiator_devtools_request_id,
++         .request = request_info.get(),
++         .request_headers = &request_headers});
++  }
+   auto* host = GetDevToolsAgentHost();
+   if (!host)
+     return;
+@@ -215,6 +223,12 @@
+     const base::UnguessableToken& devtools_request_id,
+     const GURL& url,
+     network::mojom::URLResponseHeadDevToolsInfoPtr head) {
++  if (reb::NativeCorsPreflightsObserved()) {
++    reb::NotifyNativeCorsPreflight(
++        {.stage = reb::NativeCorsPreflight::Stage::kResponse,
++         .id = devtools_request_id.ToString(),
++         .response = head.get()});
++  }
+   auto* host = GetDevToolsAgentHost();
+   if (!host)
+     return;
+@@ -228,6 +242,12 @@
+ void NetworkServiceDevToolsObserver::OnCorsPreflightRequestCompleted(
+     const base::UnguessableToken& devtools_request_id,
+     const network::URLLoaderCompletionStatus& status) {
++  if (reb::NativeCorsPreflightsObserved()) {
++    reb::NotifyNativeCorsPreflight(
++        {.stage = reb::NativeCorsPreflight::Stage::kCompleted,
++         .id = devtools_request_id.ToString(),
++         .status = &status});
++  }
+   auto* host = GetDevToolsAgentHost();
+   if (!host)
+     return;

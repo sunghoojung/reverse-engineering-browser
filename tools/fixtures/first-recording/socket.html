@@ -1,0 +1,59 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>a chat over a socket</title>
+<script src="answer.js"></script>
+<ol id="chat"></ol>
+<script>
+(async () => {
+  let fixed = seed;
+  const note = (value) => { fixed = step(fixed, value); };
+  const waiting = new Map(), chat = document.getElementById("chat");
+  let number = 0, tries = 0, closed;
+  // The client such pages carry: it numbers what it asks, matches the answers,
+  // and opens the socket again when the server ends it.
+  const open = () => new Promise((resolve) => {
+    const socket = new WebSocket(`ws://${location.host}/first-recording/echo`, tries ? undefined : ["own.v1", "own.v2"]);
+    tries += 1;
+    socket.binaryType = tries > 1 ? "blob" : "arraybuffer";
+    socket.addEventListener("open", () => { note(socket.readyState * 10 + socket.protocol.length + socket.extensions.length); resolve(socket); });
+    socket.addEventListener("message", async (event) => {
+      if (typeof event.data === "string") {
+        const { id, ...rest } = JSON.parse(event.data);
+        note(event.origin.length > 9 ? 1 : 2);
+        waiting.get(id)(rest); waiting.delete(id);
+        return;
+      }
+      const bytes = new DataView(event.data instanceof Blob ? await event.data.arrayBuffer() : event.data);
+      waiting.get(bytes.getUint16(0))(bytes.getFloat64(2)); waiting.delete(bytes.getUint16(0));
+    });
+    socket.onclose = ({ code, reason, wasClean }) => closed?.([code, reason, wasClean]);
+  });
+  const ask = (socket, body) => new Promise((resolve) => {
+    waiting.set(++number, resolve);
+    if (typeof body !== "number") return socket.send(JSON.stringify({ id: number, ...body }));
+    const bytes = new DataView(new ArrayBuffer(10));
+    bytes.setUint16(0, number); bytes.setFloat64(2, body);
+    socket.send(socket.binaryType === "blob" ? new Blob([bytes]) : number % 2 ? bytes : bytes.buffer);
+  });
+  let socket = await open();
+  const answers = await Promise.all([ask(socket, { say: "hello" }), ask(socket, 1.5), ask(socket, { say: "x".repeat(3000) }), ask(socket, seed / 7)]);
+  for (const one of answers) note(typeof one === "number" ? Math.round(one * 7) : one.say.length);
+  for (let i = 0; i < 20; i += 1) {
+    const line = document.createElement("li");
+    line.textContent = (await ask(socket, { say: "line " + i, at: Date.now() })).say;
+    chat.append(line);
+  }
+  note(chat.childElementCount + chat.textContent.length);
+  let ended = new Promise((resolve) => { closed = resolve; });
+  socket.send("end");
+  note((await ended).join("").length);
+  try { socket.send("late"); note(socket.bufferedAmount); } catch (error) { note(error.name.length); }
+  socket = await open();
+  note(Math.round(await ask(socket, 12.25) * 4));
+  ended = new Promise((resolve) => { closed = resolve; });
+  socket.close(3001, "own reason");
+  note((await ended)[0]);
+  try { new WebSocket("ftp://own"); } catch (error) { note(error.name.length); }
+  answer(fixed, step(fixed, Date.now() % 1000));
+})().catch((error) => send({ error: String(error && error.stack) }));
+</script>

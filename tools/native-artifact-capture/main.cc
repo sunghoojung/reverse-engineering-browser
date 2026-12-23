@@ -330,6 +330,7 @@ std::shared_ptr<network::ResourceRequestBody> BodyOf(const std::string& text) {
 #include "request_bodies_test.h"
 #include "request_body_reads_test.h"
 #include "response_bodies_test.h"
+#include "response_body_blocks_test.h"
 #include "stream_end_vectors_test.h"
 
 void Corpus(reb::ArtifactReceiver& receiver, const std::filesystem::path& output) {
@@ -438,6 +439,7 @@ void Corpus(reb::ArtifactReceiver& receiver, const std::filesystem::path& output
   RequestBodies(receiver, output);
   ResponseBodies(receiver, output);
   StreamPastExpiry();
+  BlockedBodies();
   ResponseBodySchedule(receiver, output);
   record_corpus = false;
   std::cout << "PASS actual sinks/receiver ACK: exact, missing ACK/creator, generated/runtime, "
@@ -493,6 +495,7 @@ void Lifecycle(reb::ArtifactReceiver& receiver) {
 
 #include "guest_dependencies_test.h"
 #include "probe_host_test.h"
+#include "service_worker_answers_test.h"
 #include "websocket_test.h"
 
 #include "websocket_fixture.h"
@@ -669,6 +672,7 @@ int main(int argc, char** argv) {
     SessionDeadlineEndsStreams();
     NativeProbeHostRendererTargets();
     NativeProbeHostArtifactCredit();
+    ServiceWorkerAnswers();
     NativeProbeHostRecordingRings();
     RequestBodyPolicy(output);
     ResponseBodyLimits(receiver, output);

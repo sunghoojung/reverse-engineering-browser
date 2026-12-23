@@ -12,8 +12,9 @@ use crate::evidence;
 use crate::request_headers;
 
 /// One part of an entry the archive does not hold as it was on the wire:
-/// `url`, `request_headers`, `request_body`, `response_headers` or
-/// `response_body`, why, and the artifact with what was retained of it.
+/// `url`, `request_headers`, `request_body`, `response_headers`,
+/// `response_body` or `network_answer`, why, and the artifact with what was
+/// retained of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Gap {
     pub part: &'static str,
@@ -222,10 +223,12 @@ pub(super) struct ResponseBody {
 /// The final response's body by the row's body case (protocol/
 /// native-network-v3.md, "Bodies the proxy never sees"). `sources` says
 /// whether a script or Wasm response is read from its source artifact; without
-/// it such a body is left out with nothing said.
+/// it such a body is left out with nothing said. `headers` are the response's,
+/// as the entry has them.
 pub(super) fn response_body(
     row: &Value,
     method: &str,
+    headers: &Value,
     artifacts: &[Value],
     root: &Path,
     sources: bool,
@@ -244,7 +247,10 @@ pub(super) fn response_body(
         | "failed_before_response"
         | "cancelled_before_response" => None,
         "source_artifact" if !sources || bodiless => None,
-        "no_record" if bodiless => None,
+        "no_record" | "preflight" if bodiless => None,
+        // The network service drops a preflight's body unread; one the server
+        // announced as empty is none to miss.
+        "preflight" if announced_empty(headers) => None,
         "source_artifact" => {
             let mut created = artifacts.iter().filter(|artifact| is_source(row, artifact));
             match (created.next(), created.next()) {
@@ -303,6 +309,16 @@ pub(super) fn response_body(
     }
     body.comment = comment(&body.gaps, body.stored.is_some());
     body
+}
+
+/// Whether the response says that its body has no bytes.
+fn announced_empty(headers: &Value) -> bool {
+    headers.as_array().into_iter().flatten().any(|header| {
+        header["name"]
+            .as_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case("content-length"))
+            && header["value"].as_str().map(str::trim) == Some("0")
+    })
 }
 
 /// Whether `artifact` is the script or module the row's final response

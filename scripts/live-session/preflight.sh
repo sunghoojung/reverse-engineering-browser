@@ -205,12 +205,13 @@ wait_for_start_job() {
 # SingletonLock names the holder as host-PID. A holder whose command line still
 # names this profile is a running browser; a lock left by a crash is not.
 profile_holder() {
-  local target pid
+  local target pid command
   target="$(readlink "${profile_path}/SingletonLock" 2>/dev/null)" || return 1
   pid="${target##*-}"
   [[ "${pid}" =~ ^[0123456789]+$ ]] || return 1
-  /bin/ps -ww -o command= -p "${pid}" 2>/dev/null |
-    grep -q -F -e "--user-data-dir=${profile_path}" || return 1
+  command="$(/bin/ps -ww -o command= -p "${pid}" 2>/dev/null)" || return 1
+  # Up to the space or the end after it: profile-1 is not profile-10.
+  [[ "${command} " == *"--user-data-dir=${profile_path} "* ]] || return 1
   printf '%s\n' "${pid}"
 }
 # An ending session gives its Brave the 5-second cleanup grace before forcing

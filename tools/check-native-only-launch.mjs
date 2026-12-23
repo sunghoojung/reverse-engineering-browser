@@ -457,9 +457,10 @@ console.log('PASS native JS invocation sites opt-in, VM-category gate, sensitive
     const run = async (kind, hold) => {
       const profile = join(profiles, `${kind}-${hold}`);
       await mkdir(profile);
+      const names = hold === 'neighbour' ? '$1-2' : '$1';
       const holder = hold === 'none' ? 'holder=""' :
-        `perl -e 'sleep shift' ${hold === 'closing' ? 2 : 30} "--user-data-dir=$1" & holder=$!; ln -s "test-host-$holder" "$1/SingletonLock"
-waited=0; until /bin/ps -ww -o command= -p "$holder" | grep -q -F -e "--user-data-dir=$1"; do
+        `perl -e 'sleep shift' ${hold === 'closing' ? 2 : 30} "--user-data-dir=${names}" --no-first-run & holder=$!; ln -s "test-host-$holder" "$1/SingletonLock"
+waited=0; until /bin/ps -ww -o command= -p "$holder" | grep -q -F -e "--user-data-dir=${names} "; do
   ((waited++ < 500)) || { echo "The stand-in holder never ran"; exit 3; }; sleep 0.01; done`;
       return spawnSync(shell, ['-c', `set -eu; fail_live_session() { shift; printf '%s' "$*"; exit 2; }
 trap '[[ -z "$holder" ]] || kill "$holder" 2>/dev/null || true' EXIT
@@ -472,7 +473,9 @@ ${quick}echo started`, 'holder', profile], {encoding:'utf8'});
     const held = await run('research', 'held');
     assert.equal(held.status, 2, held.stdout + held.stderr);
     assert.match(held.stdout, /^Waiting for the Brave that holds .*\nThe browser profile .*research-held is in use by a running Brave \(PID \d+\), so this session could not open it\..*Fresh profile in New Live Session…/s);
-    for (const [kind, hold] of [['research', 'none'], ['fresh', 'held']]) {
+    // The PID a crash left in the lock can be another Brave's by now, and the
+    // name of its profile can begin with this one's.
+    for (const [kind, hold] of [['research', 'none'], ['research', 'neighbour'], ['fresh', 'held']]) {
       const result = await run(kind, hold);
       assert.equal(result.status, 0, result.stdout + result.stderr);
       assert.equal(result.stdout, 'started\n', `${kind} ${hold}`);
@@ -480,7 +483,7 @@ ${quick}echo started`, 'holder', profile], {encoding:'utf8'});
   } finally {
     await rm(profiles, {recursive:true, force:true});
   }
-  console.log('PASS held profile: a closing holder is waited out, a held one is refused, a fresh profile is never checked');
+  console.log('PASS held profile: a closing holder is waited out, a held one is refused, one of a profile whose name begins alike holds nothing, a fresh profile is never checked');
 }
 
 // A fresh profile saves a page's downloads in the session's own folder and asks

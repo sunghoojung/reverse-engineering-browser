@@ -19,8 +19,8 @@ mod lifecycle;
 mod tests;
 
 pub(crate) use lifecycle::{
-    DROP_REPORT_SLACK_NS, Drops, Lifecycle, lifecycle_of, missing_meaning, provisional_hops,
-    qualified, span_of,
+    DROP_REPORT_SLACK_NS, Drops, HopRecords, Lifecycle, Part, arrived, lifecycle_of,
+    missing_meaning, qualified, span_of,
 };
 
 /// Version 1's block limit. Version 2 retains a block of any length, so its
@@ -410,11 +410,18 @@ pub fn build(
             ))
         })
         .collect();
+    let attached = |event: &Value| {
+        parents.contains(&(
+            event["process_id"].as_u64().unwrap_or(0),
+            event["parent_event_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        ))
+    };
     let mut hops: BTreeMap<u32, (Vec<Value>, Vec<Value>)> = BTreeMap::new();
     let mut malformed = Vec::new();
     let mut unattached = 0usize;
-    let mut sources: BTreeMap<u32, (bool, bool)> = BTreeMap::new();
-    let mut browser_process = None;
     let mut records: Vec<&Value> = events
         .iter()
         .filter(|event| {
@@ -431,14 +438,7 @@ pub fn build(
             .and_then(|text| text.parse::<u64>().ok())
     });
     for event in records {
-        let parent = (
-            event["process_id"].as_u64().unwrap_or(0),
-            event["parent_event_id"]
-                .as_str()
-                .unwrap_or_default()
-                .to_owned(),
-        );
-        if !parents.contains(&parent) {
+        if !attached(event) {
             unattached += 1;
             continue;
         }
@@ -451,34 +451,23 @@ pub fn build(
         if block.response {
             entry.1.push(described);
         } else {
-            let seen = sources.entry(block.hop).or_default();
-            if block.source == 1 {
-                seen.0 = true;
-                browser_process.get_or_insert(parent.0);
-            } else {
-                seen.1 = true;
-            }
             entry.0.push(described);
         }
     }
-    let lifecycle = lifecycle_of(events, session, request, browser_process);
-    let dropped = span_of(events, session, request, browser_process)
+    let (arrived, process) = arrived(events, session, request, attached);
+    let lifecycle = lifecycle_of(events, session, request, process);
+    let dropped = span_of(events, session, request, process)
         .is_some_and(|(first, last)| drops.during(first, last, lifecycle.ended));
-    let last = sources.keys().next_back().copied();
     let hops: Vec<Value> = hops
         .into_iter()
         .map(|(hop, (request, response))| {
             let provisional =
                 !request.is_empty() && request.iter().all(|block| block["source"] == "browser");
             // A content session's hop that the network never reported.
-            let later_reported = sources.range(hop + 1..).any(|(_, seen)| seen.1);
-            let missing = match sources.get(&hop) {
-                Some((true, false)) => json!(qualified(
-                    lifecycle.missing_reason(Some(hop) == last, later_reported),
-                    dropped
-                )),
-                _ => Value::Null,
-            };
+            let missing = arrived
+                .missing(hop, &lifecycle)
+                .network
+                .map(|reason| qualified(reason, dropped));
             json!({"hop": hop, "provisional": provisional, "network_block_missing": missing,
                 "request": request, "response": response})
         })

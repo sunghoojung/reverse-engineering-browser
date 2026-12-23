@@ -27,6 +27,7 @@ REB.run('metadata', async () => {{
   }});
   await fetch('/meta/echo?r=2');
   eval("fetch('{cross_origin}/meta/eval', {{mode: 'no-cors'}})");
+  await fetch('{cross_origin}/meta/asked', {{method: 'PUT'}});
   await REB.sleep(500);
 }});
 </script>""")
@@ -37,6 +38,7 @@ def install(fx: Fixture, _options: Options) -> None:
     fx.route("/meta/echo", lambda r: text_response(
         "echo\n", "text/plain", [*cors(r), ("Set-Cookie", "meta_srv=reb-secret-server-cookie; Path=/")]))
     fx.route("/meta/eval", lambda r: text_response("eval\n", "text/plain", cors(r)))
+    fx.route("/meta/asked", lambda r: text_response("asked\n", "text/plain", cors(r)))
 
 
 def drive(run: Run) -> None:
@@ -99,7 +101,7 @@ def verify(run: Run) -> None:
                  f"and no session file holds any of {len(SECRETS)} fixture values")
 
     problems = []
-    found = on_host(run.rows(), "localhost")
+    found = [row for row in on_host(run.rows(), "localhost") if row.get("method") == "GET"]
     if len(found) != 1:
         problems.append(f"{len(found)} rows for the eval's request to localhost")
     else:
@@ -110,3 +112,10 @@ def verify(run: Run) -> None:
         if stack.get("status") != "recorded" or not top.get("eval") or resolution.get("reason") != "source_not_retained":
             problems.append(f"stack {stack.get('status')}, top frame eval {top.get('eval')} resolution {resolution}")
     report.check("#429", "eval frame in a metadata session", problems, "reports source_not_retained")
+
+    counted = {item["class"]: item["count"] for item in run.api.summary().get("exclusions", [])}
+    sent = [receipt for receipt in run.fixture.receipts("/meta/asked") if receipt.request.method == "OPTIONS"]
+    report.check("exchanges", "a CORS preflight in a metadata session",
+                 [] if counted.get("cors_preflight") == str(len(sent)) == "1" else
+                 [f"{counted.get('cors_preflight')} counted, the server saw {len(sent)}, expected one"],
+                 "it is counted, for the network service reports none without request content")

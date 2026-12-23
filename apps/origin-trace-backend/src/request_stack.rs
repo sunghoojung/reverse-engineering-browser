@@ -59,7 +59,7 @@ const ASYNC_NOT_SHOWN_V1: [&str; 4] = [
 ];
 /// Version 2 records predate message origins.
 const ASYNC_NOT_SHOWN_V2: [&str; 1] = ["MessagePort and worker messages"];
-/// Version 3: callers no record carries, stated with every version 3 stack.
+/// Versions 3 and 4: callers no record carries, stated with every such stack.
 const ASYNC_NOT_SHOWN: [&str; 5] = [
     "ServiceWorker.postMessage and Client.postMessage",
     "window.postMessage to or from another process",
@@ -67,6 +67,13 @@ const ASYNC_NOT_SHOWN: [&str; 5] = [
     "what a promise callback in a worker follows from (recorded in documents only)",
     "callbacks that Promise.all, race, any, allSettled and other built-ins register",
 ];
+
+/// Records before version 4 did not say who asked for a load that started later.
+pub(crate) const LATER_LOADS_NOT_SHOWN: &str = "the script that asked for a load the browser started in a \
+     later task (an image, an EventSource, a media element, or a request that waited its turn)";
+/// The loads that still start with nothing to name their caller.
+const LATER_LOADS_STILL_NOT_SHOWN: &str = "the script that asked for a lazy image, a media \
+     element's next source after one failed, or a media element's later ranges";
 
 /// The isolate a stack's script IDs belong to: script IDs are unique only
 /// within one isolate. Version 1 and 2 stacks are the document main thread's.
@@ -272,7 +279,24 @@ pub struct Record {
     wasm_frames: u32,
     scripts: u32,
     pub(crate) digest: [u8; 32],
+    /// The walk's innermost frame, or the asking script's (`asked_earlier`).
     pub(crate) innermost: Frame,
+    /// Version 4, no_script: what asked, 1 to 4, or 0 for not known.
+    starter: u8,
+}
+
+impl Record {
+    /// Version 4: no script ran at the start and none was walked. Script had
+    /// asked for the request earlier, and its stack is the first task segment.
+    pub(crate) fn asked_earlier(&self) -> bool {
+        self.flags & 0x20 != 0
+    }
+
+    /// Whether a script asked for the request: it ran at the start or had
+    /// asked earlier, whether or not its stack was kept.
+    pub(crate) fn asked_by_script(&self) -> bool {
+        matches!(self.state, 1 | 4 | 5) || (self.state == 2 && self.starter == 4)
+    }
 }
 
 /// A stored record's payload bytes; stored payloads are hex.

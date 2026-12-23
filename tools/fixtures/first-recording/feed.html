@@ -1,0 +1,43 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>a feed without an end</title>
+<script src="answer.js"></script>
+<style>#feed { height: 300px; overflow-y: scroll; overflow-anchor: none } article { height: 90px; content-visibility: auto; contain-intrinsic-size: auto 90px }</style>
+<div id="feed" tabindex="0"><div id="end">more</div></div>
+<script>
+(async () => {
+  let fixed = seed, page = 0, busy = false, done;
+  const note = (value) => { fixed = step(fixed, value); }, feed = document.getElementById("feed"), end = document.getElementById("end"), finished = new Promise((resolve) => { done = resolve; });
+  const picture = (n) => { const canvas = document.createElement("canvas"); canvas.width = canvas.height = 4 + n % 3; canvas.getContext("2d").fillRect(0, 0, 2, 2); return canvas.toDataURL(); };
+  const seen = new WeakMap(), shown = new Set(), looks = { faded: 0, loaded: 0, moved: 0 };
+  // Each post counts as seen once half of it was on the screen.
+  const watcher = new IntersectionObserver((entries, self) => { for (const entry of entries) { if (!entry.isIntersecting || entry.intersectionRatio < 0.5) continue; shown.add(seen.get(entry.target)); self.unobserve(entry.target); } }, { root: feed, threshold: [0, 0.5, 1] });
+  const load = async () => {
+    if (busy || page === 4) return; busy = true;
+    const { values } = await (await fetch(`data.json?seed=${seed}&page=${page}`, { priority: "low", cache: "no-store" })).json(), part = new DocumentFragment();
+    values.slice(page * 8, page * 8 + 8).forEach((value, i) => {
+      const post = document.createElement("article"), number = page * 8 + i;
+      post.innerHTML = `<h2></h2><picture><source srcset="${picture(number)} 1x, ${picture(number + 1)} 2x" media="(min-width: 1px)"><img loading="lazy" decoding="async" alt=""></picture><time datetime="2026-12-0${1 + i}"></time>`;
+      post.firstChild.textContent = "post " + value; post.dataset.number = number; const image = post.querySelector("img");
+      image.addEventListener("load", () => { looks.loaded += 1; }, { once: true }); image.src = picture(number); post.querySelector("time").dateTime += "T10:00";
+      post.addEventListener("contentvisibilityautostatechange", (event) => { looks.faded += event.skipped ? 0 : 1; }); seen.set(post, number); part.append(post); watcher.observe(post);
+    });
+    end.before(part); page += 1; busy = false; more.unobserve(end); if (page === 4) done(); else more.observe(end);
+  };
+  const more = new IntersectionObserver((entries) => { if (entries.at(-1).isIntersecting) load(); }, { root: feed, rootMargin: "0px 0px 150px 0px" }); more.observe(end);
+  const waiting = setInterval(() => { feed.scrollTop = feed.scrollHeight; }, 8); await finished; clearInterval(waiting);
+  note(feed.querySelectorAll("article").length); note(feed.querySelector("time").dateTime.length);
+  const scrolled = (work) => new Promise((resolve) => { feed.addEventListener("scrollend", resolve, { once: true }); work(); });
+  feed.onscroll = () => { looks.moved += 1; }; await scrolled(() => feed.scrollTo({ top: 0, behavior: "instant" })); note(feed.scrollTop); await scrolled(() => feed.children[20].scrollIntoView({ block: "start", behavior: "smooth" })); note(Math.round(feed.scrollTop / 90)); note(looks.moved > 1 ? 1 : 2);
+  const image = feed.children[20].querySelector("img"); await image.decode(); note(image.naturalWidth); note(image.currentSrc.length > 50 ? 1 : 2); note(image.complete ? 1 : 2);
+  await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0))); note(shown.has(20) ? 1 : 2); note(looks.loaded > 0 ? 1 : 2); note(looks.faded > 0 ? 1 : 2); note(feed.children[20].checkVisibility({ contentVisibilityAuto: true }) ? 1 : 2);
+  // Touch and wheel, as a script of such a page tests itself.
+  let path = []; for (const type of ["touchstart", "touchmove", "touchend"]) feed.addEventListener(type, (event) => { path.push(event.changedTouches[0].clientY, event.touches.length); }, { passive: true });
+  if (window.TouchEvent) ["touchstart", "touchmove", "touchend"].forEach((type, i) => { const touch = new Touch({ identifier: 1, target: feed, clientX: 5, clientY: 100 - i * 20 }); feed.dispatchEvent(new TouchEvent(type, { touches: i < 2 ? [touch] : [], changedTouches: [touch], targetTouches: [touch], bubbles: true, cancelable: true })); }); note(path.length); path.forEach(note);
+  feed.addEventListener("wheel", (event) => { event.preventDefault(); note(event.deltaY + event.deltaMode); }, { passive: false, once: true }); feed.dispatchEvent(new WheelEvent("wheel", { deltaY: 30, deltaMode: 1, cancelable: true })); note(Math.round(visualViewport.scale)); visualViewport.addEventListener("resize", () => {}); feed.focus({ preventScroll: true }); note(document.activeElement === feed ? 1 : 2);
+  // Reports of what was seen go out when the page has time, or as it closes.
+  const report = new Blob([JSON.stringify([...shown])], { type: "application/json" }); note(navigator.sendBeacon("no-such-report", report) ? 1 : 2); if (window.fetchLater) { const later = fetchLater("no-such-report", { method: "POST", body: "own", activateAfter: 60000 }); note(later.activated ? 1 : 2); }
+  await fetch("no-such-report", { method: "POST", body: report, keepalive: true }).then((answered) => note(answered.status)); document.addEventListener("visibilitychange", () => {}); addEventListener("pagehide", () => {}); note(document.visibilityState.length > 5 ? 1 : 2);
+  answer(fixed, step(fixed, shown.size + looks.moved));
+})().catch((error) => send({ error: String(error && error.stack) }));
+</script>

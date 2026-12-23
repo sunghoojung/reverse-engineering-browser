@@ -64,6 +64,9 @@ assert.deepEqual({...api.trafficStatusCell(rowOf(socket('closed', {closer: 'page
 assert.equal(api.trafficStatusCell(rowOf(socket('refused', {closer: 'page_policy'}), {failed: true})).text, 'Blocked');
 assert.equal(api.trafficStatusCell(rowOf(socket('failed', {closer: 'network', net_error: -102}), {failed: true})).text, 'Failed');
 assert.equal(api.trafficStatusCell(rowOf(socket('connecting'), {status: 'pending'})).text, 'Pending');
+// The record that ends the row was lost; the connection's own says how it ended.
+assert.deepEqual([socket('closed', {closer: 'server', code: 1000, clean: true}), socket('failed', {closer: 'network', net_error: -102}), socket('open')]
+  .map(value => api.trafficStatusCell(rowOf(value, {status: 'pending'})).text), ['Closed', 'Failed', 'Pending']);
 const size = api.trafficSizeCell(rowOf(socket('closed', {closer: 'page', sent: side(1, 1, 0), received: side(3, 2400, 2)})));
 assert.equal(size.transfer, '2.4 kB');
 assert.equal(size.title, 'Received: 3 messages, 2,400 bytes.\nSent: 1 message, 1 byte.\n2 messages not stored whole.');

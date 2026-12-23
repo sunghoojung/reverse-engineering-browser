@@ -3,11 +3,15 @@
 
   tools/replay-recording.py --session <session folder> --program <reb-replay> \\
       --confirm-offline-execution [--stream N] [--global DUMP.json[.gz]] \\
-      [--worker-global DUMP.json[.gz]] [--values RECIPE.json] [--v8-flags FLAGS] [--seconds N]
+      [--worker-global DUMP.json[.gz]]... [--values RECIPE.json] [--v8-flags FLAGS] [--seconds N]
 
 A stream is the recording of one thread. Without --stream every stream is replayed,
-one after the other, and each gets a line: matched, or where and why not. A thread
-of a worker gets the dump of --worker-global when there is one.
+one after the other, and each gets a line: matched, or where and why not.
+
+A thread gets the dump of its own kind of global. Each dump says which one it is of,
+so --worker-global can be given once for each kind of worker a page has. When dumps
+are given and none is of a thread's kind, that thread is not replayed: with another
+global it would leave its recording for a reason that is not the page's.
 
 It runs the page's recorded code again, so it asks for that confirmation each
 time, and SAFETY.md says when it may be used. The program runs without a network
@@ -50,10 +54,14 @@ CANNOT_START = 2
 FAILED = 1
 # The exit codes from the worst to the best, for a run of several streams.
 WORST_FIRST = (FAILED, 3, 4, CANNOT_START, 5, 0)
-# The threads that have the global of a worker.
-WORKERS = (2, 3, 4)
 THREADS = {1: "main thread", 2: "dedicated worker", 3: "shared worker", 4: "service worker", 5: "worklet",
            6: "audio worklet"}
+# The global each kind of thread has, as its dump names it, and the file in which
+# `collect.mjs --page full` leaves that dump. No dump is made of the other worklets,
+# whose globals the recording does not tell apart.
+GLOBALS = {1: ("Window", "full.json"), 2: ("DedicatedWorkerGlobalScope", "worker.json"),
+           3: ("SharedWorkerGlobalScope", "shared-worker.json"), 4: ("ServiceWorkerGlobalScope", "service-worker.json"),
+           6: ("AudioWorkletGlobalScope", "audio-worklet.json")}
 MIB = 1 << 20
 # The replay of a complete stream is as long as the stream, and that of a light one
 # as long as the steps it adds, which nothing tells beforehand. So the free disk is
@@ -174,6 +182,17 @@ def input_bytes(path):
     if len(data) > MOST_INPUT:
         raise Refused(f"{path} is larger than {MOST_INPUT // MIB} MiB")
     return data
+
+
+def global_named(data, path):
+    """Which global a dump of tools/global-shape is of."""
+    try:
+        name = json.loads(data)["exposure"]["global"]
+        if isinstance(name, str):
+            return name
+    except (ValueError, KeyError, TypeError, RecursionError):
+        pass
+    raise Refused(f"{path} is no dump of tools/global-shape/collect.mjs: it does not say which global it is of")
 
 
 class Values:
@@ -445,18 +464,41 @@ class Run:
         if not self.program.is_file() or not os.access(self.program, os.X_OK):
             raise Refused(f"{self.program} is no program")
         private_folder(self.recording, "recording in this session")
-        self.inputs = {name: input_bytes(path) for name in ("global", "worker_global", "values")
-                       if (path := getattr(options, name)) is not None}
-        self.values = Values.of(options.values, self.inputs["values"]) if "values" in self.inputs else None
+        self.recipe = None if options.values is None else input_bytes(options.values)
+        self.values = None if self.recipe is None else Values.of(options.values, self.recipe)
+        self.globals = {}
+        for path in [getattr(options, "global"), *options.worker_global]:
+            if path is None:
+                continue
+            data = input_bytes(path)
+            name = global_named(data, path)
+            if name in self.globals:
+                raise Refused(f"two dumps of {name} were given, and only one can be right")
+            self.globals[name] = data
         self.program_sha256 = digest(self.program)
         # Asked for before any stream, because the answer is the same for each, and
         # before a folder is made, so that a refusal leaves none.
         isolated([str(self.program)], self.recording, self.session)
 
+    def global_for(self, kind):
+        """The dump of the global the thread had, or None when no dump was given."""
+        if not self.globals:
+            return None
+        # Without the recorder's manifest nothing says what the thread was. A page's
+        # own thread is the likely one, and a replay with another global says so.
+        name, file = GLOBALS.get(kind if kind in THREADS else 1, (None, None))
+        if name in self.globals:
+            return self.globals[name]
+        thread = THREADS.get(kind, "thread of unknown kind")
+        if name is None:
+            raise Refused(f"it is the thread of a {thread} other than an audio one, and no dump can be made of its global")
+        raise Refused(f"it is the thread of a {thread}, and none of the dumps given is of {name}. "
+                      f"`node tools/global-shape/collect.mjs --page full --constants` leaves one as {file}; pass it with "
+                      f"{'--global' if name == 'Window' else '--worker-global'}")
+
     def inputs_for(self, kind):
         """The global the thread had, and the recipe."""
-        described = "worker_global" if kind in WORKERS and "worker_global" in self.inputs else "global"
-        chosen = {"global": self.inputs.get(described), "values": self.inputs.get("values")}
+        chosen = {"global": self.global_for(kind), "values": self.recipe}
         return {name: data for name, data in chosen.items() if data is not None}
 
     def command(self, stream, inputs, folder):
@@ -473,11 +515,11 @@ class Run:
     def replay(self, stream, kind):
         """Replays one stream into a folder of its own: (exit code, what the program
         says, how it was isolated, the folder)."""
+        inputs = self.inputs_for(kind)
         needed = recorded_bytes(self.recording, stream) + RESERVE
         if shutil.disk_usage(self.session).free < needed:
             raise Refused(f"a replay needs {needed // MIB} MiB of free disk, its reserve included")
         folder = new_folder(self.session / FOLDER)
-        inputs = self.inputs_for(kind)
         for name, data in inputs.items():
             write_new(folder / f"input-{name}.json", data)
         run, isolation = isolated(self.command(stream, inputs, folder), self.recording, folder)
@@ -589,7 +631,7 @@ def main(arguments=None):
     parser.add_argument("--confirm-offline-execution", action="store_true")
     parser.add_argument("--stream", type=positive)
     parser.add_argument("--global", type=Path)
-    parser.add_argument("--worker-global", type=Path)
+    parser.add_argument("--worker-global", type=Path, action="append", default=[])
     parser.add_argument("--values", type=Path)
     parser.add_argument("--v8-flags")
     parser.add_argument("--seconds", type=positive, default=3600)

@@ -1,0 +1,43 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>streams piped through others</title>
+<script src="answer.js"></script>
+<script>
+(async () => {
+  let fixed = seed;
+  const text = Array.from({ length: 400 }, (_, i) => "line " + ((i * seed) % 97)).join("\n");
+  const squeezed = await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer();
+  fixed = step(fixed, squeezed.byteLength < text.length ? 1 : 2);
+  const back = await new Response(new Blob([squeezed]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
+  fixed = step(fixed, back === text ? 3 : 4);
+  // The parts of an answer come as the network cuts them, so only the whole is fixed.
+  let rest = "", values = 0;
+  const numbers = new TransformStream({
+    transform(part, controller) { rest += part; },
+    flush(controller) { for (const value of JSON.parse(rest).values) controller.enqueue(value); },
+  });
+  const response = await fetch("data.json?seed=" + seed);
+  for await (const value of response.body.pipeThrough(new TextDecoderStream()).pipeThrough(numbers)) {
+    fixed = step(fixed, value); values += 1;
+  }
+  fixed = step(fixed, values);
+  const source = new ReadableStream({
+    start() { this.next = 0; },
+    pull(controller) { if ((this.next += 1) > 5) controller.close(); else controller.enqueue("part " + this.next); },
+  });
+  const [left, right] = source.tee();
+  let written = 0;
+  await Promise.all([
+    left.pipeTo(new WritableStream({ write(part) { written += part.length; }, close() { written += 100; } })),
+    (async () => {
+      const reader = right.pipeThrough(new TextEncoderStream()).getReader();
+      for (let part = await reader.read(); !part.done; part = await reader.read()) written += part.value.length;
+    })(),
+  ]);
+  const { readable, writable } = new TransformStream();
+  const writer = writable.getWriter();
+  writer.write({ n: 9 }); writer.close();
+  for await (const part of readable) written += part.n;
+  answer(step(fixed, written), step(fixed, Math.floor(performance.now())));
+})();
+</script>

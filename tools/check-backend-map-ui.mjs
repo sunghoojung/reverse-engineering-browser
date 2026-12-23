@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The Backend screen (backend_map.js) against the shipped scripts in an
-// offline DOM model with fetch faked: loading, empty, Metadata-only, partial,
+// offline DOM model with fetch faked: loading, its progress, empty, Metadata-only, partial,
 // malformed and failed reads, a 304 that keeps the map, a failure that keeps
 // the last map, inert captured text, scope groups, declared evidence, the
 // Hosts tab with its party filter, declared-only hosts and routes, and
@@ -99,9 +99,10 @@ const notice = () => root.querySelector('.backend-map-notice');
 panel.setVisible(true);
 await settle();
 assert.equal(reads.length, 1);
-assert.equal(reads[0].url, '/api/backend-map');
+assert.equal(reads[0].url, '/api/backend-map?wait_ms=2000');
 assert.match(notice().textContent, /Reading every captured request/);
 assert.equal(root.getAttribute('aria-busy'), 'true');
+assert.equal(root.querySelector('.backend-map-party').hidden, true, 'the party filter is for Hosts, also before the map is there');
 panel.setVisible(false);
 await settle();
 assert.equal(root.querySelector('.backend-map-refresh').disabled, false, 'an aborted read gives Refresh back');
@@ -112,6 +113,35 @@ panel.setVisible(true);
 await settle();
 assert.match(notice().textContent, /could not be read: the answer is not a reb-backend-map-v1 document/);
 assert.equal(root.querySelectorAll('.backend-map-item').length, 0);
+panel.setVisible(false);
+
+// The first map of a long session: each answer says how far it is, and the
+// read is made again until the map is there.
+const running = (phase, done, total) => json(202, {status: 'running', progress: {phase, done, total}});
+const turns = [];
+answer = () => new Promise(resolve => turns.push(resolve));
+const turn = async reply => { turns.shift()(reply); await settle(); };
+panel.setVisible(true);
+await settle();
+for (const [phase, done, total, shown] of [['request_index', 1 << 20, 4 << 20, 'Reading the event store: 25%'],
+  ['requests', 1200, 3400, 'Reading requests: 1,200 of 3,400'], ['scripts', 0, 12, 'Reading scripts: 0 of 12']]) {
+  const before = reads.length;
+  await turn(running(phase, done, total));
+  assert.equal(notice().textContent, shown);
+  assert.equal(reads.length, before + 1, 'the read is made again');
+  assert.equal(root.getAttribute('aria-busy'), 'true');
+}
+// One an earlier read left is shown while the map of now is made.
+await turn(json(200, map({store_changed: true, analyzed_up_to_ms: Date.now() - 60000}), {etag: '"earlier-changed"'}));
+assert.equal(root.querySelectorAll('.backend-map-stack-list .backend-map-item').length, 4);
+assert.equal(root.getAttribute('aria-busy'), 'true');
+await turn(running('requests', 7, 9));
+assert.equal(notice().textContent, 'Reading requests: 7 of 9');
+// A map begun after the read was asked for ends it, though the session grew.
+await turn(json(200, map({store_changed: true, analyzed_up_to_ms: Date.now() + 1}), {etag: '"now-changed"'}));
+assert.equal(notice().hidden, true);
+assert.equal(root.getAttribute('aria-busy'), null);
+assert.equal(turns.length, 0);
 panel.setVisible(false);
 
 // Empty: no requests yet.

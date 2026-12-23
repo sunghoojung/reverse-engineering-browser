@@ -1177,6 +1177,7 @@ fn the_digest_keeps_the_codes_that_decide_the_verdict() {
 }
 
 mod excluded_events;
+mod page_ended;
 mod recording;
 mod second_review;
 mod stored_files;

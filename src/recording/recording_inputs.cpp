@@ -7,6 +7,7 @@ constexpr std::uint8_t kEntity = 0x30;
 constexpr std::uint8_t kSlots = 0x31;
 constexpr std::uint8_t kCall = 0x32;
 constexpr std::uint8_t kEnter = 0x34;
+constexpr std::uint8_t kExit = 0x35;
 constexpr std::uint8_t kBuffer = 0x36;
 constexpr std::uint8_t kCallback = 0x38;
 constexpr std::uint8_t kRead = 0x39;
@@ -114,6 +115,11 @@ const char* InputScan::Header(const std::uint8_t kind,
   position_ = 0;
   plan_ = "";
   rest_ = 'C';
+  if (kind == kEnter) {
+    ++entries_open_;
+  } else if (kind == kExit && entries_open_ > 0) {
+    --entries_open_;
+  }
   switch (kind) {
     case kEntity:
       plan_ = "RC";

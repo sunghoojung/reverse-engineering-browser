@@ -30972,6 +30972,7 @@
           "first_failure",
           "coverage",
           "frames_left",
+          "ended_in_page_code",
           "cut_at",
           "ended_at",
           "unknown_records",
@@ -31162,6 +31163,10 @@
           "frames_left": {
             "type": "integer",
             "minimum": 0
+          },
+          "ended_in_page_code": {
+            "type": "boolean",
+            "description": "The process went away while the page's code ran on this thread: the page crashed, was closed in the middle of a task, or the session was stopped there. get_session_completeness names those that went away before the session was stopped (rest_of_crashed_or_closed_page). What the stream holds up to there is judged like any other."
           },
           "cut_at": {
             "anyOf": [

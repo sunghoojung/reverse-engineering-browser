@@ -49,6 +49,18 @@ enum SessionStorageChecks {
     }
     try write("400/events.jsonl.reb-lock-v1")
     try write("400/recording-verification.json", "{\"complete\":false}")
+    // Recordings: a light one, and one with a page that went away in its own
+    // code, by the browser's word before the session stopped or as it did.
+    try write("../recordings/light/recording-verification.json", "{\"complete\":false,\"inputs_only\":true}")
+    let ends = { (reason: Int, process: Int) in
+      let bytes = [1, 0, 64, 0, reason, 0, 0, 0, process & 255, process >> 8, 0, 0] + Array(repeating: 0, count: 52)
+      return "{\"type\":\"capture_stream_end\",\"payload\":\"\(bytes.map { String(format: "%02x", $0) }.joined())\"}\n"
+    }
+    for (name, reason) in [("crashed", 2), ("stopped", 4)] {
+      try write("../recordings/\(name)/recording-verification.json",
+        "{\"complete\":true,\"streams\":[{\"process_id\":901,\"ended_in_page_code\":false},{\"process_id\":902,\"ended_in_page_code\":true}]}")
+      try write("../recordings/\(name)/events.jsonl", request("example.com", 0) + ends(2, 901) + ends(reason, 902) + request("example.org", 0))
+    }
     try write("600/events.jsonl")
     try write("600/recording/recorder.lock")
     try write("700/events.jsonl")
@@ -109,6 +121,10 @@ enum SessionStorageChecks {
     precondition(SessionStorage.details(of: url("100")) == .init(mode: "Content", ending: "Stopped cleanly", page: "example.com"),
       "\(SessionStorage.details(of: url("100")))")
     precondition(SessionStorage.details(of: url("400")) == .init(mode: "Not recorded", ending: "Recording incomplete"))
+    for (name, ending) in [("light", "Recording complete"), ("crashed", "Page ended mid-task"), ("stopped", "Recording complete")] {
+      let found = SessionStorage.details(of: url("../recordings/\(name)")).ending
+      precondition(found == ending, "\(name): \(found)")
+    }
     precondition(SessionStorage.details(of: url("200")) == .init(mode: "Not recorded", ending: "No stop record"))
     precondition(SessionStorage.reserveBytes(environment: [:]) == 4 << 30)
     precondition(SessionStorage.reserveBytes(environment: ["REB_ARTIFACT_DISK_RESERVE_MIB": "1"]) == 1 << 20)

@@ -57,6 +57,9 @@ class InputScan final {
   // A branch word or a JavaScript entry word: no record can go on past it.
   void Loose() noexcept { open_ = false; }
   [[nodiscard]] const NotHeldMarks& marks() const noexcept { return marks_; }
+  // Entries of the browser into page code that have not come back. More than 0
+  // at the end of a stream: the thread stopped inside one.
+  [[nodiscard]] std::uint64_t entries_open() const noexcept { return entries_open_; }
 
  private:
   void Note(NotHeld what, std::uint64_t index, std::uint64_t count = 1);
@@ -79,6 +82,7 @@ class InputScan final {
   bool embedders_task_ = false;
   std::uint64_t payload_ = 0;
   std::uint64_t position_ = 0;
+  std::uint64_t entries_open_ = 0;
 };
 
 }  // namespace reb::recording

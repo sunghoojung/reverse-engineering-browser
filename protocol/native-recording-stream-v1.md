@@ -1401,6 +1401,10 @@ one, it lists for that stream under `not_held` what is missing (the reason's
 name, `content_not_described`, `shared_memory` or `crossings_dropped`), the
 kind of record, the count and the first word, says `NOT COMPLETE` and exits with
 1. The report has `"inputs_checked": true`.
+For every stream, light or not, it writes `"ended_in_page_code"`: true when the
+process went away (`producer_gone`) and the last `host_enter` has no `host_exit`,
+so that the page's code was running. That is a fact about the end and changes no
+verdict ([what it means](capture-completeness-v1.md)).
 
 ### WebAssembly in a light stream
 

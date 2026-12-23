@@ -219,7 +219,11 @@ enum SessionStorage {
     // open session computes, so a clean stop is never called complete.
     if let report = object(folder.appendingPathComponent("recording-verification.json"), limit: 16 << 20),
       let complete = report["complete"] as? Bool {
-      details.ending = complete ? "Recording complete" : "Recording incomplete"
+      // A light recording is never `complete`: it holds the inputs alone.
+      let whole = complete || report["inputs_only"] as? Bool == true
+      details.ending = !whole ? "Recording incomplete"
+        : endedMidTask(report, events: folder.appendingPathComponent("events.jsonl")) ? "Page ended mid-task"
+        : "Recording complete"
     } else if let broker = object(folder.appendingPathComponent("events.jsonl.broker-stop-v1.json")) {
       let receiver = object(folder.appendingPathComponent("artifacts/receiver-stop-v1.json"))
       let clean = broker["clean"] as? Bool == true && receiver.map { $0["clean"] as? Bool == true } ?? true
@@ -227,6 +231,31 @@ enum SessionStorage {
     }
     details.page = firstPage(folder.appendingPathComponent("events.jsonl"))
     return details
+  }
+
+  // Whether a page of the recording crashed, or was closed while its code ran:
+  // its stream ends inside page code, and the browser's end record says that the
+  // process exited, not that the session stopped. The event store is searched
+  // only when a stream ends so, which is rare.
+  private static func endedMidTask(_ report: [String: Any], events: URL) -> Bool {
+    let streams = report["streams"] as? [[String: Any]] ?? []
+    let inside = Set(streams.filter { $0["ended_in_page_code"] as? Bool == true }.compactMap { $0["process_id"] as? Int })
+    guard !inside.isEmpty, let store = try? Data(contentsOf: events, options: .alwaysMapped) else { return false }
+    let ended = Data("\"type\":\"capture_stream_end\"".utf8)
+    var from = store.startIndex
+    while let found = store.range(of: ended, in: from..<store.endIndex) {
+      let start = store[..<found.lowerBound].lastIndex(of: 10).map { $0 + 1 } ?? store.startIndex
+      let end = store[found.upperBound...].firstIndex(of: 10) ?? store.endIndex
+      from = end
+      // protocol/capture-completeness-v1.md: the reason at byte 4, 2 for a
+      // process that exited, and the process at byte 8, both little endian.
+      guard let event = try? JSONSerialization.jsonObject(with: store[start..<end]) as? [String: Any],
+        let payload = event["payload"] as? String, let bytes = decodeBytes(payload), bytes.count == 64,
+        bytes[4] == 2, bytes[5] == 0
+      else { continue }
+      if inside.contains(bytes[8..<12].reversed().reduce(0) { $0 << 8 | Int($1) }) { return true }
+    }
+    return false
   }
 
   // Reads a regular file of at most `limit` bytes without following a link.
@@ -265,6 +294,10 @@ enum SessionStorage {
   }
 
   private static func decodeHex(_ hex: String) -> String? {
+    decodeBytes(hex).flatMap { String(bytes: $0, encoding: .utf8) }
+  }
+
+  private static func decodeBytes(_ hex: String) -> [UInt8]? {
     let digits = Array(hex.utf8)
     guard digits.count % 2 == 0 else { return nil }
     var bytes: [UInt8] = []
@@ -272,7 +305,7 @@ enum SessionStorage {
       guard let byte = UInt8(String(decoding: digits[index...index + 1], as: UTF8.self), radix: 16) else { return nil }
       bytes.append(byte)
     }
-    return String(bytes: bytes, encoding: .utf8)
+    return bytes
   }
 
   // MARK: Disk

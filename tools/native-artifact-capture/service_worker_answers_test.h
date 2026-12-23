@@ -193,13 +193,13 @@ void ServiceWorkerAnswers() {
   const auto cut_as = [&](const Completion completion, const std::string_view payload) {
     const auto newest = std::prev(transfers.end());
     const std::uint64_t artifact = newest->first;
-    const bool kept = newest->second->ended && newest->second->completion == completion &&
-                      std::ranges::equal(newest->second->content, half);
+    const bool is_half = newest->second->ended && newest->second->completion == completion &&
+                         std::ranges::equal(newest->second->content, half);
     NativeArtifactCaptureSink::TransferCompleted(artifact,
                                                  reb::NativeArtifactReceiveStatus::kAccepted);
     transfers.erase(artifact);
     const auto& record = LastOf(NativeProbeType::kArtifactCaptured);
-    return kept && record.header.artifact_id == artifact && Payload(record) == payload;
+    return is_half && record.header.artifact_id == artifact && Payload(record) == payload;
   };
   deliver(answer(70, js), half);
   end(70, -3);

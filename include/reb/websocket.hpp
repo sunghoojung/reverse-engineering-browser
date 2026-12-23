@@ -17,6 +17,9 @@ inline constexpr std::size_t kWebSocketRecorderPayloadSize = 80;
 inline constexpr std::size_t kWebSocketExtensionsBytes = 112;
 // Chromium's close reason limit: 125 bytes of a control frame less the code.
 inline constexpr std::uint16_t kWebSocketReasonBytes = 123;
+// The most messages or bytes a record can count. No connection gets there, so a
+// larger number is damage, and up to here sums and JSON numbers stay exact.
+inline constexpr std::uint64_t kWebSocketMostCounted = std::uint64_t{1} << 53U;
 
 enum class WebSocketRecorderState : std::uint8_t { kStarted = 1, kEnded = 2 };
 inline constexpr std::uint8_t kWebSocketRecorderContent = 1U << 0U;
@@ -269,12 +272,21 @@ namespace websocket_detail {
   const auto ranged = [](const WebSocketDirectionRange& range) {
     return range.finished <= std::uint64_t{range.started} + 1 &&
            range.started <= std::uint64_t{range.finished} + 1 &&
-           (range.finished <= range.started || range.first != 0);
+           (range.finished <= range.started || range.first != 0) &&
+           range.first <= kWebSocketMostCounted &&
+           range.started <= kWebSocketMostCounted - range.first &&
+           range.bytes <= kWebSocketMostCounted;
+  };
+  // Each message that starts and each that ends has an entry that says so.
+  const auto within = [&value](const std::uint32_t sent, const std::uint32_t received) {
+    return std::uint64_t{sent} + received <= value.entries;
   };
   return value.version == kWebSocketPayloadVersion && value.size == 128 && known &&
          (value.flags & ~kWebSocketSegmentContent) == 0 && has_artifact == stored &&
          digest == stored && value.entries != 0 && value.log_length >= 32 + 32ULL * value.entries &&
-         value.first_time_ns != 0 && ranged(value.sent) && ranged(value.received);
+         value.first_time_ns != 0 && ranged(value.sent) && ranged(value.received) &&
+         within(value.sent.started, value.received.started) &&
+         within(value.sent.finished, value.received.finished);
 }
 
 [[nodiscard]] inline bool DecodeWebSocketClosed(const std::span<const std::byte> bytes,
@@ -312,14 +324,17 @@ namespace websocket_detail {
   const bool clean = (value.flags & kWebSocketClosedClean) != 0;
   const bool code = (value.flags & kWebSocketClosedCodePresent) != 0;
   const bool open = closer == kStillOpen;
+  const auto counted = [](const WebSocketDirectionTotal& total) {
+    return total.lost <= total.messages && total.messages <= kWebSocketMostCounted &&
+           total.bytes <= kWebSocketMostCounted && total.wire_bytes <= kWebSocketMostCounted;
+  };
   return value.version == kWebSocketPayloadVersion && value.size == 128 && value.closer >= 1 &&
          value.closer <= static_cast<std::uint8_t>(kStillOpen) && (value.flags & ~0x1fU) == 0 &&
          code == (value.code != 0) && (!code || opened) && (!clean || (opened && !open)) &&
          websocket_detail::IsStatus(value.status_code) && value.net_error <= 0 &&
          (!open || (value.net_error == 0 && value.reason_length == 0)) &&
          (value.reason_length != 0 || (value.flags & kWebSocketClosedReasonInLog) == 0) &&
-         value.lost_segments <= value.segments && value.sent.lost <= value.sent.messages &&
-         value.received.lost <= value.received.messages &&
+         value.lost_segments <= value.segments && counted(value.sent) && counted(value.received) &&
          // Only a connection that opened carries messages.
          (opened || (value.sent.messages == 0 && value.received.messages == 0));
 }
@@ -416,8 +431,10 @@ struct WebSocketLogEntry final {
              : kind == WebSocketEntryKind::kFailed;
 }
 
-// Walks one segment. Next() is false at its end and at damage; whole() then
-// says which: every byte belongs to a valid entry.
+// Walks one segment. An entry that is not valid, or of a kind that came later,
+// is passed over and counted: its flags and length say where the next one is.
+// Next() is false at the end, and where the segment does not hold a whole entry.
+// whole() then says whether every byte belongs to a valid entry.
 class WebSocketLogReader final {
  public:
   explicit WebSocketLogReader(const std::span<const std::byte> log) noexcept : log_(log) {
@@ -438,9 +455,23 @@ class WebSocketLogReader final {
 
   [[nodiscard]] bool has_header() const noexcept { return at_ != 0; }
   [[nodiscard]] const WebSocketLogHeader& header() const noexcept { return header_; }
-  [[nodiscard]] bool whole() const noexcept { return at_ != 0 && at_ == log_.size(); }
+  [[nodiscard]] bool whole() const noexcept {
+    return at_ != 0 && at_ == log_.size() && refused_ == 0;
+  }
+  [[nodiscard]] std::uint64_t refused() const noexcept { return refused_; }
 
   [[nodiscard]] bool Next(WebSocketLogEntry& entry) noexcept {
+    while (Step(entry)) {
+      if (IsValidWebSocketLogEntry(entry)) {
+        return true;
+      }
+      ++refused_;
+    }
+    return false;
+  }
+
+ private:
+  [[nodiscard]] bool Step(WebSocketLogEntry& entry) noexcept {
     using request_detail::Get;
     if (at_ == 0 || log_.size() - at_ < kWebSocketEntryBytes) {
       return false;
@@ -457,7 +488,7 @@ class WebSocketLogReader final {
              .bytes = {}};
     const std::size_t left = log_.size() - at_ - kWebSocketEntryBytes;
     const bool stored = (entry.flags & kWebSocketEntryStored) != 0;
-    if (!IsValidWebSocketLogEntry(entry) || (stored && entry.length > left)) {
+    if (stored && entry.length > left) {
       return false;
     }
     if (stored) {
@@ -468,10 +499,10 @@ class WebSocketLogReader final {
     return true;
   }
 
- private:
   std::span<const std::byte> log_;
   WebSocketLogHeader header_;
   std::size_t at_ = 0;
+  std::uint64_t refused_ = 0;
 };
 }  // namespace reb
 #endif

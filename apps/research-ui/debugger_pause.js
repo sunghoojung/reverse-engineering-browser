@@ -639,7 +639,7 @@ function createDebuggerPause(hooks = {}) {
       body.append(block);
     }
     if (frame.scopes_total) {
-      body.append(pauseNode('p', 'debugger-pause-state', `The first ${frame.scopes.length} of ${frame.scopes_total} scopes.`));
+      body.append(pauseNode('p', 'debugger-pause-state', `The first ${frame.scopes.length} of ${countText(frame.scopes_total, 'scope')}.`));
     }
     const nodes = [];
     notice(nodes);

@@ -59,7 +59,7 @@ extension OriginTraceRenderedUITests {
         """)
       XCTAssertEqual(rows["body"] as? Bool, false, "\(size.name): Sources lists no request body file")
       XCTAssertFalse((rows["name"] as? String ?? "artifact").contains("artifact"), "\(size.name): file rows show plain names: \(rows)")
-      XCTAssertEqual(rows["meta"] as? String, "303", "\(size.name): the artifact ID is the muted meta column: \(rows)")
+      XCTAssertEqual(rows["meta"] as? String, "#303", "\(size.name): the artifact ID is marked as one, apart from a folder's count: \(rows)")
       let groups = rows["groups"] as? [String] ?? []
       XCTAssertTrue(groups.contains("Dynamic (eval / new Function)") && groups.contains("WebAssembly"), "\(size.name): eval and Wasm sources have their own groups: \(groups)")
       // The keyboard reaches the whole tree: End, Home and type-ahead, with visible focus.
@@ -300,6 +300,8 @@ extension OriginTraceRenderedUITests {
       try await ui.waitUntil("!document.querySelector('#source-graph').hidden", "Graph is offered for a captured WASM artifact")
       try await ui.click("#source-graph")
       try await ui.waitUntil("(document.querySelector('#source-graph-host .block-graph-stats')?.textContent ?? '').includes('blocks')", timeout: 30, "the block graph did not finish laying out")
+      let opening = try await ui.value("document.querySelector('#source-graph-host .block-graph-stats').textContent") as? String ?? ""
+      XCTAssertTrue(opening.contains("largest function"), "\(size.name): Graph says why it opened on this function: \(opening)")
       // The stage's ResizeObserver sizes the canvas in the next rendering
       // update, before it paints, so layout is measured as it is first shown.
       try await ui.settle()
@@ -327,6 +329,27 @@ extension OriginTraceRenderedUITests {
       try await Task.sleep(nanoseconds: 600_000_000)
       try await ui.screenshot("block-graph-light-\(size.name)")
       _ = try await ui.value("(document.documentElement.dataset.theme = 'dark', 1)")
+      try await ui.click("#source-graph")
+      // A click on the hex rows selects a byte, and Graph then opens on the
+      // function that holds it.
+      try await ui.waitUntil("document.querySelector('#source-graph-host').hidden", "\(size.name): Graph did not close")
+      let row = try await ui.value("""
+        fetch('/api/wasm/functions?artifact_id=340').then(response => response.json()).then(index => {
+          const [, start, end] = index.functions.reduce((best, next) => (next[2] - next[1] > best[2] - best[1] ? next : best));
+          return Math.min(Math.ceil(start / 16), Math.floor((end - 1) / 16)); })
+        """) as? Int ?? -1
+      try await ui.click("#source-code [data-local-line=\"\(row)\"] .source-text")
+      try await ui.click("#source-graph")
+      try await ui.waitUntil("(document.querySelector('#source-graph-host .block-graph-stats')?.textContent ?? '').includes('holds byte 0x')", timeout: 30, "\(size.name): Graph did not open on the selected byte's function")
+      let held = try await ui.json("""
+        fetch('/api/wasm/functions?artifact_id=340').then(response => response.json()).then(index => {
+          const stats = document.querySelector('#source-graph-host .block-graph-stats').textContent, byte = Number(/holds byte (0x[0-9a-f]+)/.exec(stats)?.[1]);
+          const holding = index.functions.find(([, start, end]) => byte >= start && byte < end)?.[0] ?? -1;
+          return {stats, byte, row: Math.floor(byte / 16), named: `${document.querySelector('#source-graph-host .block-graph-title').textContent} ${stats}`.includes(`func ${holding}`)}; })
+        """)
+      XCTAssertEqual(held["row"] as? Int, row, "\(size.name): the byte is in the row that was clicked: \(held)")
+      XCTAssertEqual(held["named"] as? Bool, true, "\(size.name): the drawn function holds the byte: \(held)")
+      try await ui.screenshot("block-graph-selected-byte-\(size.name)")
       try await ui.click("#source-graph")
     }
   }

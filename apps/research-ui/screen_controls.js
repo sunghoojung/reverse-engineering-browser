@@ -348,13 +348,18 @@
         elements.sourceSelection.textContent = length ? `${length} selected` : '';
         if (focus) {
           const start = anchor.offset <= focus.offset ? anchor : focus;
+          state.sourceCaret = {editor, line: start.line, column: start.column, from: [editor.window.line, editor.window.column].join()};
           const raw = length ? sourceRawRangeParts(editor, start.offset, start.offset + length) : null;
           // Separate parts, so a narrow status bar can move the offsets, then the
           // raw range, into the position's tooltip instead of cutting the text.
           if (raw) {
             elements.sourcePosition.replaceChildren(`Line ${start.line + 1}, Column ${start.column + 1}`,
               textElement('span', 'source-position-raw', raw.raw), textElement('span', 'source-position-offsets', raw.offsets));
-          } else elements.sourcePosition.textContent = sourcePositionText(editor, focus.line, focus.column);
+          } else {
+            // A hex selection is named by its first byte, the one Graph and Readable open on.
+            const at = editor.view.hex ? start : focus;
+            elements.sourcePosition.textContent = sourcePositionText(editor, at.line, at.column);
+          }
         }
       }
       let sourceSelectionFrame = 0;

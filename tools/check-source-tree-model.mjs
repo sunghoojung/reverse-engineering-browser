@@ -49,7 +49,7 @@ export async function checkSourceTreeModel(root) {
     part(syntax,'      function sourceName(','      function formatByteSize(')+
     part(app,'      function sourceIdentity(','      function retireSourceAnalysis(')+
     part(app,'      function sourceDisplayName(','      function selectedSource(')+
-    part(app,'      function renderSourceTree(','      function renderSourceHealth(')+tree+
+    part(app,'      let sourceFrames = {','      function renderSourceHealth(')+tree+
     part(app,'const sourceTreeView = createSourceTree({','// The Console')+
     part(app,"document.addEventListener('reb:console-documents'",'      const evidencePackagePanel')+
     ';({sourceTreeView,renderSourceTree,sourceTreeUrl,sourceTreeFileIcon,isSourceArtifact,sourceDisplayName,SOURCE_TREE_LIMITS})';
@@ -63,7 +63,7 @@ export async function checkSourceTreeModel(root) {
     const controls=Object.fromEntries(['#source-tree-filter','#source-tree-expand','#source-tree-collapse'].map(id=>[id,new TreeNode(id==='#source-tree-filter'?'input':'button',document)]));
     document.querySelector=selector=>controls[selector]??null;
     const tree=new TreeNode('div',document);tree.clientHeight=height;
-    const state={sourceCollection:'captured',artifacts,selectedArtifactId:'1',artifactCatalogLimit:0,consoleDocuments:null};
+    const state={sourceCollection:'captured',artifacts,selectedArtifactId:'1',artifactCatalogLimit:0,consoleDocuments:null,requests:[]};
     const calls=[];
     const api=runInNewContext(program,{URL,Event,document,state,elements:{sourceTree:tree},
       selectArtifact:id=>calls.push(['artifact',id]),renderSourceHealth:()=>calls.push(['health'])});
@@ -71,7 +71,7 @@ export async function checkSourceTreeModel(root) {
     return {document,documentListeners,controls,tree,state,api,calls,nav};
   };
   // Context-realm arrays compare by value.
-  const same=(actual,expected,message)=>assert.deepEqual(JSON.parse(JSON.stringify(actual)),expected,message);
+  const same=(actual,expected,message)=>assert.deepEqual(JSON.parse(JSON.stringify(actual)),expected,...(message?[message]:[]));
   const rows=t=>[...t.nav().rows.values()].map(entry=>entry.row);
   const labels=t=>t.nav().list.map(node=>node.label);
   const entry=(t,key)=>t.nav().rows.get(key);
@@ -111,15 +111,15 @@ export async function checkSourceTreeModel(root) {
       artifact(10,'fixture://native-guest',{capture_origin:'native_wasm_guest',kind:'bytecode_buffer',mime_type:'application/octet-stream',
         parent_artifact_id:'6',creator_event_id:'1',execution_context_id:'5'})]);
     t.api.renderSourceTree();
-    same(labels(t),['top','a.invalid','a.invalid','shared/nested','1.js','2.js','cdn.invalid','lib','x.js',
-      'b.invalid','b.invalid','shared/nested','3.js','Workers','a.invalid','worker.js','Dynamic (eval / new Function)','a.invalid','VM4',
+    same(labels(t),['top','a.invalid/index.html','a.invalid','shared/nested','1.js','2.js','cdn.invalid','lib','x.js',
+      'b.invalid/frame.html','b.invalid','shared/nested','3.js','Workers','a.invalid','worker.js','Dynamic (eval / new Function)','a.invalid','VM4',
       'WebAssembly','b.invalid','wasm webassembly instantiate','fixture://native-guest','fixture://native-guest',
       'Extensions','abcdefghijklmnop','js','content.js','Browser internals']);
     same(t.nav().list.map(value=>value.kind).slice(0,3),['root','frame','origin']);
     assert(!labels(t).some(label=>/artifact/.test(label)),'File rows show plain names');
     const internal=node(t,value=>value.label==='Browser internals');
     assert.equal(entry(t,internal.key).row.getAttribute('aria-expanded'),'false');assert.equal(entry(t,internal.key).detail.textContent,'1');
-    assert.equal(entry(t,file(t,1).key).detail.textContent,'1','The muted meta column holds the artifact ID');
+    assert.equal(entry(t,file(t,1).key).detail.textContent,'#1','An artifact ID is marked as one, since folders show a count in that column');
     assert.equal(entry(t,file(t,4).key).detail.textContent,'','A label that already names the ID repeats nothing');
     assert.equal(entry(t,t.nav().model.rootKey).detail.textContent,'10');
     const one=entry(t,file(t,1).key);
@@ -130,7 +130,7 @@ export async function checkSourceTreeModel(root) {
     assert.equal(one.row.dataset.sourceTreeKind,'file');assert.equal(one.row.children[0],one.twisty,'Every row keeps its twisty cell so columns align');
     // A Console document listing names its frame and marks the top-level one.
     t.documentListeners.get('reb:console-documents')({detail:[{url:'https://b.invalid/frame.html',main_frame:true}]});
-    same(t.nav().model.nodes.get(t.nav().model.rootKey).children.slice(0,2).map(value=>t.nav().model.nodes.get(value).label),['b.invalid/frame.html','a.invalid']);
+    same(t.nav().model.nodes.get(t.nav().model.rootKey).children.slice(0,2).map(value=>t.nav().model.nodes.get(value).label),['b.invalid/frame.html','a.invalid/index.html']);
     assert.match(node(t,value=>value.kind==='frame').title,/top-level document/);
     t.api.sourceTreeView.expandAll();assert(labels(t).includes('strings.js'),'Expand all opens Browser internals');
   }
@@ -138,7 +138,7 @@ export async function checkSourceTreeModel(root) {
   {
     const t=fixture([artifact(1),artifact(2,'https://a.invalid/index.html',{capture_origin:'shields_injected',execution_context_id:'4'})]);
     t.api.renderSourceTree();
-    same(labels(t),['top','a.invalid','a.invalid','shared/nested','1.js','Added by Shields','a.invalid','index.html']);
+    same(labels(t),['top','a.invalid/index.html','a.invalid','shared/nested','1.js','Added by Shields','a.invalid','index.html']);
   }
   // Same-named siblings: a query, a session, a frame or the artifact ID tells them apart.
   {
@@ -148,7 +148,8 @@ export async function checkSourceTreeModel(root) {
       artifact(26,'https://c.invalid/x.js',{frame_id:'8'}),artifact(27,'https://c.invalid/x.js',{frame_id:'7'})]);
     t.api.renderSourceTree();
     same([20,21,22,23,24,25].map(id=>file(t,id).suffix),['?v=1','?v=2','session 1','session 2','#24','#25']);
-    same([24,25].map(id=>entry(t,file(t,id).key).detail.textContent),['24','25']);
+    // The ID is written once: beside the name when that is what tells two files apart.
+    same([20,24,25].map(id=>entry(t,file(t,id).key).detail.textContent),['#20','','']);
     // What tells siblings apart keeps its width: the whole ID, or the end of a frame or session number.
     const differs=value=>entry(t,value.key).suffix.dataset.differs??'';
     same([20,22,24].map(id=>differs(file(t,id))),['','end','id']);
@@ -161,7 +162,31 @@ export async function checkSourceTreeModel(root) {
       artifact(31,'https://shop.invalid/cart',{frame_id:'11',kind:'response_body',mime_type:'text/html; charset=utf-8',capture_origin:'network_response'}),
       artifact(32,'https://other.invalid/feed.json',{frame_id:'12',kind:'response_body',mime_type:'application/json',capture_origin:'network_response'})]);
     t.api.renderSourceTree();
-    same(t.nav().list.filter(value=>value.kind==='frame').map(value=>value.label),['shop.invalid','frame · other.invalid']);
+    same(t.nav().list.filter(value=>value.kind==='frame').map(value=>value.label),['shop.invalid/cart','frame · other.invalid']);
+  }
+  // Frames of one host go by what follows it, a page at the root by its host, and the
+  // same page in two tabs by the tab; the frame number is left for frames no tab names.
+  {
+    const page=(id,url,frame)=>artifact(id,url,{frame_id:frame,kind:'response_body',mime_type:'text/html'});
+    const frames=t=>t.nav().list.filter(value=>value.kind==='frame').map(value=>`${value.label} ${value.suffix ?? ''}`.trim());
+    const t=fixture([page(40,'http://a.invalid:81/','21'),artifact(41,'http://a.invalid:81/',{frame_id:'21'}),artifact(9,'http://a.invalid:81/',{frame_id:'21'}),
+      page(42,'http://a.invalid:81/','22'),page(43,'http://a.invalid:81/tabs/many.html?i=1','23'),page(44,'http://a.invalid:81/tabs/many.html?i=2','24'),
+      page(45,'http://a.invalid:81/x/index.html','25'),page(46,'http://a.invalid:81/y/index.html','26'),page(47,'http://b.invalid/y/index.html','27'),page(48,'http://b.invalid/one','28')]);
+    t.api.renderSourceTree();
+    same(frames(t),['a.invalid:81/ frame 21','/x/index.html','a.invalid:81/ frame 22','a.invalid:81/y/index.html','b.invalid/y/index.html','many.html?i=1','many.html?i=2','one']);
+    const event=(frame_id,tab_id)=>({frame_id,tab_id}), before=t.nav().model;
+    t.state.requests=[{events:[event('21',0),event('21',2),event('22',5),event('23',7),event('24',7),event('24',8)]}];t.api.renderSourceTree();
+    same(frames(t).filter(name=>name.startsWith('a.invalid:81/ ')),['a.invalid:81/ tab 2','a.invalid:81/ tab 5']);
+    assert.notEqual(t.nav().model,before,'A tab learned later renames the frames');
+    assert.match(node(t,value=>value.frameId==='21').title,/^http:\/\/a\.invalid:81\/ · tab 2 · frame 21 · session 1$/);
+    assert(!/ · tab /.test(node(t,value=>value.frameId==='24').title),'A frame seen in two tabs is given none');
+    const named=t.nav().model;t.state.requests=[...t.state.requests,{events:[event('22',5)]}];t.api.renderSourceTree();
+    assert.equal(t.nav().model,named,'New requests from known tabs do not rebuild the tree');
+    // The page first, then the scripts it holds, by artifact ID and not by its text.
+    same(t.nav().list.filter(value=>value.source&&value.source.frame_id==='21').map(value=>`${value.label} ${value.suffix}`),['a.invalid:81/ #9','a.invalid:81/ #40','a.invalid:81/ #41']);
+    // Both tabs' pages in one frame's label are gone once a frame is in the other's tab.
+    t.state.requests=[{events:[event('21',2),event('22',2)]}];t.api.renderSourceTree();
+    same(frames(t).filter(name=>name.startsWith('a.invalid:81/ ')),['a.invalid:81/ frame 21','a.invalid:81/ frame 22']);
   }
   // Keyed refresh, focus, scroll anchoring and collapse without source actions.
   {

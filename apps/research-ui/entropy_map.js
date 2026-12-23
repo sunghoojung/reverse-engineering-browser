@@ -124,6 +124,7 @@ function revealSourceByteOffset(source, offset, leaveMap) {
     renderSources();
     const line = Math.floor(offset / 16);
     moveSourceWindow(line);
+    noteSourceByte(line, offset, false);
     const row = elements.sourceCode.querySelector(`[data-local-line="${line}"]`);
     if (row) { row.tabIndex = -1; row.focus({preventScroll: true}); row.scrollIntoView({block: 'center'}); }
     elements.sourcePosition.textContent = `${label} · hex row ${entropyMapHex(line * 16)}`;

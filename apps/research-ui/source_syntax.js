@@ -288,7 +288,9 @@
         const fileName = () => {
           if (!source?.url) return '';
           try {
-            return new URL(source.url).pathname.split('/').filter(Boolean).at(-1) || '';
+            const url = new URL(source.url);
+            // A page at the root has no file name: it goes by its host, as in Traffic.
+            return url.pathname.split('/').filter(Boolean).at(-1) || (/^https?:$/.test(url.protocol) ? `${url.host}/` : '');
           } catch {
             return String(source.url).split('/').filter(Boolean).at(-1) || '';
           }

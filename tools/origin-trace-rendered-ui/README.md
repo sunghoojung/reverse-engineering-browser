@@ -133,7 +133,7 @@ layout drops Size and Status, so it reads the row's accessible label and the
 Size tooltip.
 
 `test2SourcesRetainedArtifact` finds tree rows by their `data-artifact-id`,
-since file rows show plain names and the ID only in the meta column. It checks
+since file rows show plain names and the ID only in the meta column, as `#303`. It checks
 the Dynamic and WebAssembly groups, End/Home/type-ahead with visible focus, and
 that **Filter files** keeps only `glue.js` under its origin (screenshot
 `sources-tree-filter-*`) until Escape restores the tree.

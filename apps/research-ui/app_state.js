@@ -64,6 +64,9 @@
         sourceCollection: 'captured',
         sourcePane: 'files',
         sourceReveal: null,
+        // The caret the status bar shows, and the module byte a view moved the rows to.
+        sourceCaret: null,
+        sourceByte: null,
         sourceSidebarOpen: null,
         sourceNotice: null,
         sourceNoticeKind: 'warning',

@@ -2773,13 +2773,15 @@ group gold) while folders, origins, frames and source maps stay neutral. Code is
 Native Console color code like the Rosé Pine Moon VS Code theme (Rosé Pine
 Dawn in light mode), with the colors and styles VS Code renders for each token
 (there, `JSON` is an italic variable and `stringify(` a plain function call), its
-six bracket pair colors, editor colors and Menlo 12/18 px; the Analyst editor, the Traffic Payload and Response
+six bracket pair colors, editor colors and Menlo 12/18 px. Each kind keeps its
+hue but takes the app's accent for it, so every token reads at 4.5:1 or better on
+the editor, its current line and a panel in both themes; the Analyst editor, the Traffic Payload and Response
 code views, and the agent panel's fenced code and tool arguments and results
 take the same editor colors and font. Payload, Response, Native Console,
 Analyst and the agent panel use one code view (`code_view.js`) with the Sources lexer
 and theme; Analyst colors its text behind the textarea, which keeps editing. With macOS Increase Contrast, comments and
-keywords are brightened. `node tools/check-source-format-ui.mjs` (part of
-`make lint`) pins the token kinds and colors.
+punctuation go a step further. `node tools/check-source-format-ui.mjs` (part of
+`make lint`) pins the token kinds, their accents and that contrast.
 
 Tool workspaces put the next action before implementation details. Decoder
 controls follow input, transformation, and result order; chain editing stays
@@ -2923,19 +2925,28 @@ pages from the bundled backend. The tree reads
 **Dynamic (eval / new Function)**, **WebAssembly** (modules compiled from bytes
 and their guest artifacts), **Extensions** (by extension ID) and **Browser
 internals** groups, then origins, folders and files. The frame seen first is
-listed first, other frames by name. A frame is named by its Console document URL
-when the Console listing has one, which also marks top-level documents, and
-otherwise by the origin of its first document artifact: a retained HTML response or an eval or Wasm artifact. A frame with neither reads `frame · <origin>` from its first source. Extension and
+listed first, other frames by name. A frame is named by its page: the Console
+document URL when the Console listing has one, which also marks top-level
+documents, and otherwise the URL of its first document artifact: a retained HTML
+response or an eval or Wasm artifact. As Traffic names its tabs, a frame that
+shares its host with others goes by the file or path that is its own
+(`many.html?i=12`, `/tabs/index.html`) and a page at the root by its host
+(`127.0.0.1:8080/`); the tooltip has the whole URL, the tab when Traffic's loaded
+requests tell it, and the count of further documents. A frame with no document
+reads `frame · <host>` from its first source. Extension and
 `chrome://` hosts are read by hand because their URL origin is `null`; browser
 internals start collapsed. A folder chain with one folder child reads as one row
 (`a/b/c`). Files show their plain name, eval code `VM<id>` as in DevTools, with
 a mask icon tinted by type and the two-letter kind code kept as its text. The
-artifact ID is in the muted meta column, the tooltip and Details. The name
+artifact ID, written `#14`, is in the muted meta column, where a folder shows
+how many files it holds, and in the tooltip and Details. The name
 takes its width first; an ID that does not fit in what is left loses its leading
 digits, which neighboring IDs share, and a navigator narrower than 200 px hides
-it. Same-named siblings add a muted query, session or frame suffix, or their
-artifact ID when nothing else differs. The name shortens before that ID does,
-and a frame or session number that does not fit loses its leading digits. Extension names are not captured, so
+it. Same-named siblings add a muted query, session, tab or frame suffix, or their
+artifact ID when nothing else differs, which then leaves the meta column. A page
+at the root has no file name and goes by its host here, in the editor tabs and in
+**Open file**. The name shortens before that ID does,
+and a tab, frame or session number that does not fit loses its leading digits. Extension names are not captured, so
 extensions show their ID.
 
 Only rows near the viewport are mounted; the focused row stays mounted while
@@ -3371,8 +3382,8 @@ Page Down, Home and End move the selection, and moving past either end of the
 lines** do the same. A line the lift did not fold keeps its disassembly text
 and a **raw** chip, and the header counts lines, instructions, raw lines and
 temporaries. The function index field and the previous and next controls
-choose the function; Readable opens on the function Graph last showed, or the
-largest. A researcher's name for the function shows beside the title, from
+choose the function; [which one it opens on](#basic-block-graphs) is shared
+with Graph and said beside the title. A researcher's name for the function shows beside the title, from
 the same names as Inspect and Graph; the listing keeps the module's names.
 Lifted text and names are inserted as text. The contract is
 [WASM pseudocode](../../protocol/wasm-pseudocode-v1.md).
@@ -3424,7 +3435,17 @@ of the height; drag the divider between them like the other pane splits, or
 use **Linear** to hide the linear pane (hidden at first in a window under 600
 px high). Neither pane keeps a control or a scrolled row under the divider
 (see [Pane sizes](#pane-sizes)). The text view's line window and search
-notice are hidden while Graph is active. A graph opens at actual size with the
+notice are hidden while Graph is active.
+
+Graph and Readable open on the function that holds the byte selected in the hex
+or Inspect rows (a click, a selection, Find or Go to line), with its block or
+line selected and its row kept in view. While no other byte is selected they
+keep to the function shown last, in either view, and in a module that was only
+opened they take the largest. The heading says which it was, `holds byte 0x95`,
+`shown last in Graph` or `largest function`, until another function is chosen
+(`createWasmFunctionChoice` in `block_graph.js`).
+
+A graph opens at actual size with the
 entry block and the successors on its first screen centered in the part of the
 stage the minimap leaves clear (the entry alone when they are wider, the whole
 graph when it fits), and **Fit** or `0` shows all of it in the part the

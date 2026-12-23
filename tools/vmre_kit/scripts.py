@@ -91,7 +91,7 @@ class _Thread:
     """The functions of one recorded thread: where each stands. Their numbers mean nothing in another thread."""
 
     def __init__(self, session: Session, site: Site, script: Script | None):
-        self.session, self.site, self.script, self.stream = session, site, script, site.stream["stream"]
+        self.session, self.site, self.script, self.stream = session, site, script, site.stream
         self.rows = {row["handler"]: row["function"] for row in site.rows if row.get("function")}
 
     def summary(self, name: str) -> dict:
@@ -121,7 +121,7 @@ def _called(session: Session, site: Site, found: list[Site], limit: int, script:
             if place:
                 places.setdefault(here[handler], place)
                 own.setdefault(here[handler], (thread, handler))
-        runs.append(Run(f"stream {thread.stream}", [Step(here[handler], depth) for handler, depth in order], whole))
+        runs.append(Run(f"stream {thread.stream['stream']}", [Step(here[handler], depth) for handler, depth in order], whole))
     chained = _chained(site, found)
     if chained:
         session.miss("part of the program", "its handlers choose the next one themselves, so each of these places holds a part of the "

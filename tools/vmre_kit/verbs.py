@@ -79,12 +79,23 @@ RECORD = """next: record every choice, then run this again. Only on a page you o
   start_live_session {"url": "...", "complete_recording": true}, cookbook recipe 34"""
 
 
+REPLAY = """next: replay the recording offline, then run this again. The replay has the steps:
+  python3 tools/replay-recording.py --session <session folder> --program <reb-replay> --confirm-offline-execution
+  docs/product/replay-tool-v1.md says how to build the program and what it needs"""
+
+
+def _next(session: Session) -> str:
+    return REPLAY if session.light else RECORD
+
+
 def _none(session: Session) -> str:
     if session.recorded:
         return ("the recording shows no interpreter so far; see what was not read" if session.missing
                 else "the recording shows no interpreter")
     if session.samples:
         return f"none of the {session.samples} dispatch samples could be used; see what was not read"
+    if session.light:
+        return "the page was recorded light, which keeps no step, and no replay of it can be read"
     return ("there is nothing to judge by: " + ("what could be read holds" if session.missing else "the session holds")
             + " no recording and no dispatch samples")
 
@@ -107,7 +118,7 @@ def _looked_at(session: Session) -> None:
         if found:
             shown = ", ".join(f"{a['artifact_id']} ({a['byte_size']} bytes)" for a in found[-4:])
             print(f"  could hold one: {len(found)} {kind}, {why}; newest artifacts {shown}")
-    print(RECORD)
+    print(_next(session))
     places = _armable(session)
     if places:
         print("  or, for JavaScript without a recording, pass js_dispatch_sites: the text at js_dispatch_arming.file of one of these\n"
@@ -157,6 +168,9 @@ def scan(session: Session, options: Options) -> None:
         if not session.recorded:
             session.miss("whether the page runs an interpreter", _none(session))
             _looked_at(session)
+    for stream, replay in session.replays.items():
+        print(f"  stream {stream} was recorded light: its steps are those of replay {replay['number']} ({replay['verdict']}), "
+              "not captured from the page")
     threads = Counter(site.key for site in found if site.stream)
     once = list({site.key: site for site in reversed(found)}.values())[::-1]
     for site in _shown(once, options, "interpreters"):
@@ -261,7 +275,7 @@ def program(session: Session, options: Options) -> None:
     if site is None:
         session.miss("the handler order", _none(session))
         if not session.recorded:
-            print(RECORD)
+            print(_next(session))
     else:
         built = report.build(session, site, found, options.steps)
         placed = report.program(session, built, options.out or _default(site, "program"), options.characters, table)

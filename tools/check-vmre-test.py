@@ -238,6 +238,55 @@ class Pure(unittest.TestCase):
         self.assertIn('start_live_session {"url": "...", "complete_recording": true}, cookbook recipe 34', text)
         self.assertEqual([line.split(":")[0] for line in session.missing], ["whether the page runs an interpreter"])
 
+    def light(self, replays: list[dict], **ranking) -> tuple[Session, list[dict]]:
+        """A session recorded light with these replays, whose dispatchers are read with the arguments that are returned."""
+        asked: list[dict] = []
+
+        def dispatchers(**arguments):
+            asked.append(arguments)
+            return {"complete": True, "index": {"error": None, "complete": True}, "dispatchers": [{
+                "function": {"kind": "js", "id": 17, "source_start": 10, "source_end": 90}, "offset": 249, "form": "call",
+                "executions": 763, "handler_count": 14, "handlers": []}], **ranking}
+        verdict = {"whole": False, "records": "inputs_only", "verdict": "inputs_complete"}
+        empty = {"query": {"limited": False, "budget_exhausted": False}}
+        return Session(Overlay({
+            "get_requests": lambda **_: {"facets": {"domains": []}, "matching": 0, "through": 9, "index": {"complete": True},
+                                         "requests": []},
+            "get_artifacts": lambda **_: {"artifacts": [], **empty}, "get_events": lambda **_: {"events": [], **empty},
+            "get_session_summary": lambda **_: {"events": {"by_type": []}},
+            "list_recording_streams": lambda **_: {
+                "recorded": True, "recording": {"verdict": "inputs_complete", "reasons": []}, "replays": replays,
+                "streams": [{"stream": 1, "verdict": verdict}]},
+            "get_recording_dispatchers": dispatchers})), asked
+
+    def test_a_light_recording_is_read_from_its_replay(self) -> None:
+        def replay(number, verdict, stream=1):
+            return {"number": number, "verdict": verdict, "recorded_stream": stream}
+        session, asked = self.light([replay(1, "matched"), replay(2, "left"), replay(3, "matched"), replay(4, "failed"),
+                                     replay(5, "matched", 9)])
+        text = captured(lambda: verbs.scan(session, verbs.Options(Path("unused"))))
+        self.assertEqual({(call["stream"], call["replay"]) for call in asked}, {("1", "3")})
+        self.assertIn("stream 1 was recorded light: its steps are those of replay 3 (matched), not captured from the page",
+                      text)
+        self.assertIn("js:17 at bytecode 249 of script artifact (not stored): 763 steps, 14 handlers, from recording", text)
+        self.assertNotIn("partial", text)
+        self.assertEqual(session.missing, [])
+        site = machine.sites(session)[0]
+        self.assertEqual((site.stream["stream"], site.stream["replay"], session.light), ("1", "3", 0))
+
+        session, _ = self.light([replay(2, "left")], complete=False, incomplete="Only its steps before step 40 are proven.")
+        text = captured(lambda: verbs.scan(session, verbs.Options(Path("unused"))))
+        self.assertIn("replay 2 (left)", text)
+        self.assertIn("from recording, partial", text)
+        self.assertEqual(session.missing, ["part of stream 1: Only its steps before step 40 are proven."])
+
+        session, asked = self.light([replay(4, "failed")])
+        text = captured(lambda: verbs.scan(session, verbs.Options(Path("unused"))))
+        self.assertEqual(asked, [])
+        self.assertIn("the page was recorded light, which keeps no step, and no replay of it can be read", text)
+        self.assertIn("tools/replay-recording.py --session", text)
+        self.assertNotIn("complete_recording", text)
+
     def test_builds_without_a_module_says_so(self) -> None:
         session = Session(Overlay({"get_artifacts": lambda **_: {
             "artifacts": [], "query": {"limited": False, "budget_exhausted": False}}}))

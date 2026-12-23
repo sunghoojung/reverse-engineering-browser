@@ -252,6 +252,11 @@ class BrowserContext {
   base::FilePath path;
 };
 
+struct GlobalRenderFrameHostId {
+  int frame_routing_id = 0;
+  bool operator==(const GlobalRenderFrameHostId&) const = default;
+};
+
 // Names one document of a frame, and nothing once that document has gone.
 class WeakDocumentPtr {
  public:
@@ -267,6 +272,7 @@ class WeakDocumentPtr {
   std::weak_ptr<RenderFrameHost*> document_;
 };
 
+class RenderProcessHost;
 class RenderFrameHost {
  public:
   enum class LifecycleState {
@@ -277,6 +283,8 @@ class RenderFrameHost {
     kPendingDeletion,
   };
   const blink::DocumentToken& GetDocumentToken() const { return document; }
+  GlobalRenderFrameHostId GetGlobalId() const { return id; }
+  inline RenderProcessHost* GetProcess() const;
   blink::AssociatedInterfaceProvider* GetRemoteAssociatedInterfaces() { return &interfaces; }
   LifecycleState GetLifecycleState() const { return lifecycle; }
   bool IsActive() const { return lifecycle == LifecycleState::kActive; }
@@ -288,6 +296,7 @@ class RenderFrameHost {
   RenderFrameHost* GetParentOrOuterDocument() const { return parent; }
   WeakDocumentPtr GetWeakDocumentPtr() const { return WeakDocumentPtr(document_data); }
 
+  GlobalRenderFrameHostId id;
   bool live = true;
   GURL url;
   std::string name;
@@ -305,6 +314,11 @@ class RenderFrameHost {
 class WebContentsObserver;
 class WebContents {
  public:
+  WebContents() = default;
+  WebContents(const WebContents&) = delete;
+  WebContents& operator=(const WebContents&) = delete;
+  // Lets every observer go, as ~WebContentsImpl does.
+  inline ~WebContents();
   static WebContents* FromRenderFrameHost(RenderFrameHost* frame) { return frame->contents; }
   const std::u16string& GetTitle() const { return title; }
   std::u16string title;
@@ -324,6 +338,7 @@ class WebContentsObserver {
   virtual void RenderFrameHostStateChanged(RenderFrameHost*,
                                            RenderFrameHost::LifecycleState,
                                            RenderFrameHost::LifecycleState) {}
+  virtual void RenderFrameDeleted(RenderFrameHost*) {}
 
  protected:
   void Observe(WebContents* contents) {
@@ -337,8 +352,15 @@ class WebContentsObserver {
   }
 
  private:
+  friend class WebContents;
   WebContents* contents_ = nullptr;
 };
+
+WebContents::~WebContents() {
+  for (WebContentsObserver* const observer : observers) {
+    observer->contents_ = nullptr;
+  }
+}
 
 class RenderProcessHost {
  public:
@@ -355,6 +377,7 @@ class RenderProcessHost {
     bool at_end_ = false;
   };
   static iterator AllHostsIterator() { return iterator(); }
+  bool IsInitializedAndNotDead() const { return alive; }
   template <typename Callback>
   void ForEachRenderFrameHost(Callback callback) {
     for (RenderFrameHost* const frame : frames) {
@@ -362,7 +385,12 @@ class RenderProcessHost {
     }
   }
   static inline std::vector<RenderFrameHost*> frames;
+  static inline bool alive = true;
 };
+
+RenderProcessHost* RenderFrameHost::GetProcess() const {
+  return RenderProcessHost::AllHostsIterator().GetCurrentValue();
+}
 
 }  // namespace content
 

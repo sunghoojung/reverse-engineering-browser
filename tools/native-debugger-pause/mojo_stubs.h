@@ -9,7 +9,10 @@
 #ifndef REB_TOOLS_NATIVE_DEBUGGER_PAUSE_MOJO_STUBS_H_
 #define REB_TOOLS_NATIVE_DEBUGGER_PAUSE_MOJO_STUBS_H_
 
+#include <cstdint>
 #include <deque>
+#include <string>
+#include <string_view>
 #include <vector>
 
 #include "task_stubs.h"
@@ -64,8 +67,9 @@ class Pipe : public PipeEnds, public std::enable_shared_from_this<Pipe<T>> {
     }
   }
   void BindRemote(stand_in::Queue queue) { remote_queue_ = queue; }
-  void CloseRemote() {
+  void CloseRemote(std::uint32_t reason = 0) {
     if (std::exchange(remote_open_, false)) {
+      reason_ = reason;
       owed_.clear();
       TellReceiver();
     }
@@ -73,7 +77,7 @@ class Pipe : public PipeEnds, public std::enable_shared_from_this<Pipe<T>> {
   void CloseReceiver() {
     if (std::exchange(receiver_open_, false)) {
       impl_ = nullptr;
-      receiver_lost = base::OnceClosure();
+      receiver_lost = Lost();
       sent_.clear();
       stand_in::World::Get().Post(remote_queue_,
                                   base::BindOnce(&Pipe::OnReceiverGone, this->shared_from_this()));
@@ -89,7 +93,8 @@ class Pipe : public PipeEnds, public std::enable_shared_from_this<Pipe<T>> {
         std::make_unique<Responder<Args...>>(this->shared_from_this(), id));
   }
 
-  base::OnceClosure receiver_lost;
+  using Lost = base::OnceCallback<void(std::uint32_t, const std::string&)>;
+  Lost receiver_lost;
   base::OnceClosure remote_lost;
 
  private:
@@ -159,7 +164,7 @@ class Pipe : public PipeEnds, public std::enable_shared_from_this<Pipe<T>> {
   }
   void OnRemoteGone() {
     if (receiver_open_ && receiver_lost) {
-      std::move(receiver_lost).Run();
+      std::move(receiver_lost).Run(reason_, std::string());
     }
   }
   void OnReceiverGone() {
@@ -175,6 +180,8 @@ class Pipe : public PipeEnds, public std::enable_shared_from_this<Pipe<T>> {
   T* impl_ = nullptr;
   bool remote_open_ = true;
   bool receiver_open_ = true;
+  // What the remote end said as it closed.
+  std::uint32_t reason_ = 0;
   stand_in::Queue receiver_queue_ = stand_in::Queue::kUi;
   stand_in::Queue remote_queue_ = stand_in::Queue::kUi;
   std::deque<Message> sent_;
@@ -208,6 +215,11 @@ class ReceiverEnd {
   explicit ReceiverEnd(T* impl) : impl_(impl) {}
   ~ReceiverEnd() { reset(); }
   void set_disconnect_handler(base::OnceClosure handler) {
+    pipe_->receiver_lost = base::BindOnce(
+        [](base::OnceClosure run, std::uint32_t, const std::string&) { std::move(run).Run(); },
+        std::move(handler));
+  }
+  void set_disconnect_with_reason_handler(typename Pipe<T>::Lost handler) {
     pipe_->receiver_lost = std::move(handler);
   }
   void reset() {
@@ -238,10 +250,11 @@ class RemoteEnd {
   void set_disconnect_handler(base::OnceClosure handler) {
     pipe_->remote_lost = std::move(handler);
   }
-  void reset() {
+  void reset() { ResetWithReason(0, std::string_view()); }
+  void ResetWithReason(const std::uint32_t reason, std::string_view) {
     proxy_.reset();
     if (pipe_) {
-      std::exchange(pipe_, nullptr)->CloseRemote();
+      std::exchange(pipe_, nullptr)->CloseRemote(reason);
     }
   }
   bool is_bound() const { return pipe_ != nullptr; }

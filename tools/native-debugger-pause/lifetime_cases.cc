@@ -9,6 +9,7 @@
 #include <string>
 
 #include "harness.h"
+#include "overlay_stubs.h"
 
 namespace stand_in {
 namespace {
@@ -38,8 +39,17 @@ enum class Way {
   kSwapRendererFirst,
   // The message that takes the frame waits until the page runs again.
   kSwapWaitsForThePage,
+  // The renderer's half of a closed tab first, as when its page still runs.
   kClose,
+  // A closed tab whose process lives on for another one, so its pipes stay and
+  // the message that takes the frame waits until the page runs again.
+  kCloseWaitsForThePage,
+  kCloseWithChildSelected,
+  // The last tab of its process, which the browser ends with it.
+  kCloseEndsTheProcess,
   kChildRemoved,
+  // A frame of another site, removed by its parent's script.
+  kChildRemovedByItsParent,
   kRootGoesWithChildSelected,
   kStoredForBack,
   kProcessLost,
@@ -53,7 +63,11 @@ constexpr std::pair<Way, const char*> kWays[] = {
     {Way::kSwapRendererFirst, "a frame swap the renderer sees first"},
     {Way::kSwapWaitsForThePage, "a frame swap that waits for the page"},
     {Way::kClose, "a closed tab"},
+    {Way::kCloseWaitsForThePage, "a closed tab whose process lives on"},
+    {Way::kCloseWithChildSelected, "a closed tab over a selected child frame"},
+    {Way::kCloseEndsTheProcess, "a closed tab that ends its process"},
     {Way::kChildRemoved, "a removed frame"},
+    {Way::kChildRemovedByItsParent, "a frame removed by a parent in another process"},
     {Way::kRootGoesWithChildSelected, "a reload over a selected child frame"},
     {Way::kStoredForBack, "the back-forward cache"},
     {Way::kProcessLost, "a lost renderer process"},
@@ -63,7 +77,12 @@ constexpr std::pair<Way, const char*> kWays[] = {
 };
 
 bool ChildIsSelected(const Way way) {
-  return way == Way::kChildRemoved || way == Way::kRootGoesWithChildSelected;
+  return way == Way::kChildRemoved || way == Way::kChildRemovedByItsParent ||
+         way == Way::kRootGoesWithChildSelected || way == Way::kCloseWithChildSelected;
+}
+
+bool EndsTheProcess(const Way way) {
+  return way == Way::kProcessLost || way == Way::kCloseEndsTheProcess;
 }
 
 // What a way does in each process. Main thread.
@@ -88,8 +107,22 @@ Halves HalvesOf(Tab& tab, const Way way) {
               }};
     case Way::kClose:
       return {nullptr, [&tab] { tab.page.Detach(*tab.top); }};
+    case Way::kCloseWaitsForThePage:
+    case Way::kCloseWithChildSelected:
+      return {[&tab] { tab.page.Close(); }, [&tab] { tab.page.Detach(*tab.top); }};
+    case Way::kCloseEndsTheProcess:
+      return {[&tab] {
+                // TabStripModel ends a process nobody else needs before it
+                // destroys the tab.
+                tab.page.Kill();
+                tab.page.Close();
+              },
+              nullptr};
     case Way::kChildRemoved:
       return {nullptr, [&tab] { tab.page.Detach(*tab.child); }};
+    case Way::kChildRemovedByItsParent:
+      return {[&tab] { tab.page.Hide(*tab.child, Lifecycle::kPendingDeletion); },
+              [&tab] { tab.page.Detach(*tab.child); }};
     case Way::kStoredForBack:
       return {[&tab] { tab.page.Hide(*tab.top, Lifecycle::kInBackForwardCache); },
               [&tab] { tab.page.StoreForBack(*tab.top); }};
@@ -106,7 +139,15 @@ Halves HalvesOf(Tab& tab, const Way way) {
 // Most navigation messages reach a stopped page, so the renderer's half is
 // queued with the inspector's tasks.
 Queue RendererQueueOf(const Way way) {
-  return way == Way::kSwapWaitsForThePage ? Queue::kPage : Queue::kInspector;
+  switch (way) {
+    case Way::kSwapWaitsForThePage:
+    case Way::kCloseWaitsForThePage:
+    case Way::kCloseWithChildSelected:
+    case Way::kChildRemovedByItsParent:
+      return Queue::kPage;
+    default:
+      return Queue::kInspector;
+  }
 }
 
 void Queued(const Queue queue, std::function<void()> step) {
@@ -120,6 +161,19 @@ void Leave(Tab& tab, const Way way) {
   Halves halves = HalvesOf(tab, way);
   Queued(Queue::kUi, std::move(halves.browser));
   Queued(RendererQueueOf(way), std::move(halves.renderer));
+}
+
+// The evidence says what the state says, whichever process ended it.
+void CheckRecordedEnd(Tab& tab, const std::uint8_t reason) {
+  tab.Do([&] {
+    std::vector<std::uint8_t> ends;
+    for (const auto& record : reb::NativeRequestStackWalk::records) {
+      if (record.type == reb::NativeProbeType::kDebuggerAttached && record.tail[0] == 2) {
+        ends.push_back(record.tail[1]);
+      }
+    }
+    Check(ends == std::vector{reason}, "one record of the end, with the reason the state gives");
+  });
 }
 
 void LeaveFrom(Tab& tab, const State state, const Way way) {
@@ -219,8 +273,13 @@ void LeaveFrom(Tab& tab, const State state, const Way way) {
               : way == Way::kProcessLost ? "peer_lost"
                                          : "navigated");
   }
-  if (way == Way::kProcessLost) {
+  if (EndsTheProcess(way)) {
     return;
+  }
+  if (way != Way::kSelectedAgain) {
+    CheckRecordedEnd(tab, way == Way::kReleased        ? reb::kNativeDebuggerPauseClearReleased
+                          : way == Way::kOtherSelected ? reb::kNativeDebuggerPauseClearReplaced
+                                                       : reb::kNativeDebuggerPauseClearNavigated);
   }
   // The next document works from the start, whatever this one left behind.
   Frame* next = nullptr;
@@ -228,7 +287,7 @@ void LeaveFrom(Tab& tab, const State state, const Way way) {
   if (way == Way::kCommit) {
     next = tab.top;
     next_id = 110;
-  } else if (by_client || way == Way::kChildRemoved) {
+  } else if (by_client || way == Way::kChildRemoved || way == Way::kChildRemovedByItsParent) {
     next = tab.top;
     next_id = Tab::kTop;
   } else {

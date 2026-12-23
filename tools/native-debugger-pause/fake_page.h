@@ -78,9 +78,14 @@ class Page {
   void EndRunner() { runner_->disposed = true; }
   // The browser's half: this document is not the one its frame shows any more.
   void Hide(Frame& frame, content::RenderFrameHost::LifecycleState state);
+  // The browser's half of a closed tab, which is told of as no change of state:
+  // the frames of its tree are deleted and then the tab. The renderer's half is
+  // `Detach`, whenever its main thread comes to it.
+  void Close();
   // Kept for the back button.
   void StoreForBack(Frame& frame);
-  // The renderer process ends with nothing of it run.
+  // The renderer process ends with nothing of it run. The browser hears of it
+  // for each frame, which stays the one its tab shows, and by the pipes.
   void Kill();
 
   struct Call {
@@ -99,7 +104,7 @@ class Page {
   bool step_requested = false;
   std::size_t statements = 0;
   bool dead = false;
-  content::WebContents contents;
+  std::unique_ptr<content::WebContents> contents = std::make_unique<content::WebContents>();
 
  private:
   friend class Inspector;
@@ -110,6 +115,8 @@ class Page {
   std::string WithReasons(std::string_view params);
   // Lets a stopped page go, which sets every frame still in the tree going.
   void Continue();
+  // RenderFrameHostImpl::RenderFrameDeleted, for a frame and every child first.
+  void DeleteHosts(Frame& frame);
 
   std::vector<std::unique_ptr<Frame>> frames_;
   // Frames that have gone. Kept, because a reader of one is the bug to find.
@@ -125,6 +132,7 @@ class Page {
   // runs, and lists it beside the reason of the next stop it tells of.
   bool noted_pause_ = false;
   int next_breakpoint_ = 1;
+  int next_routing_id_ = 1;
 };
 
 }  // namespace stand_in

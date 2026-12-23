@@ -524,6 +524,12 @@ def intl_gn_arguments(gn_args):
 CHROMIUM_CLANG = "third_party/llvm-build/Release+Asserts"
 CHROMIUM_CLANG_BUCKET = "https://commondatastorage.googleapis.com/chromium-browser-clang/"
 PLUGINS = "-Xclang -add-plugin -Xclang find-bad-constructs"
+# In the working folder, beside the checkout and not in it. GN names a file by its
+# path from here, and the plugins tell V8's files from Chromium's own by a folder
+# called v8 in that name: ../../v8/src/api/api.cc, as in the browser build. From
+# v8/out it would be ../../src/api/api.cc, and they would hold V8's own headers to
+# Chromium's style.
+RELEASE_OUTPUT = "out/native-release"
 
 
 def release_gn_arguments(gn_args):
@@ -612,12 +618,20 @@ def release_sources(patches):
                   if path.endswith((".cc", ".tq")) and not path.startswith(NOT_IN_BROWSER))
 
 
+def not_named_as_v8(entry, v8):
+    """What a command reads from the checkout by a name without a folder called v8."""
+    folders = [argument[2:] for argument in shlex.split(entry["command"]) if argument.startswith("-I")]
+    return [name for name in (entry["file"], *folders) if "/v8/" not in f"/{name}/" and
+            Path(os.path.normpath(os.path.join(entry["directory"], name))).is_relative_to(v8)]
+
+
 def release_objects(sources, compdb, v8):
     """Every object that `ninja -t compdb` says is compiled from one of sources.
 
     A Torque source compiles through the C++ generated from it. A source that
     no object comes from would go unchecked without a word, so it is an error,
-    as is a command that still switches debug checks on or has no plugin.
+    as is a command that still switches debug checks on, has no plugin, or names
+    V8's files so that the plugins take them for Chromium's own.
     """
     objects, found = set(), set()
     for entry in compdb:
@@ -636,6 +650,10 @@ def release_objects(sources, compdb, v8):
                     raise ValueError("Debug checks are still on for " + source)
                 if PLUGINS not in entry["command"]:
                     raise ValueError("Chromium's plugins do not check " + source)
+                unnamed = not_named_as_v8(entry, v8)
+                if unnamed:
+                    raise ValueError(
+                        f"Chromium's plugins would take V8's files for Chromium's own in {source}: {unnamed[0]}")
                 objects.add(output)
                 found.add(source)
     missing = sorted(set(sources) - found)
@@ -906,30 +924,39 @@ def check_release_objects():
     sources = release_sources([patch, patch])
     assert sources == ["src/api/api.cc", "src/builtins/math.tq"], sources
 
-    def entry(file, output, flags="-DNDEBUG " + PLUGINS):
-        return {"directory": "/v8/out/release", "file": file, "output": output,
-                "command": f"clang++ {flags} -c {file} -o {output}"}
+    def entry(file, output, flags="-DNDEBUG " + PLUGINS, folder=RELEASE_OUTPUT):
+        def named(path):  # As GN does it, from the output folder.
+            return os.path.relpath("/work/v8/" + path, "/work/" + folder)
+        file = file if file.startswith("gen/") else named(file)
+        return {"directory": "/work/" + folder, "file": file, "output": output,
+                "command": f"clang++ {flags} -I{named('')} -Igen -I{named('include')} -c {file} -o {output}"}
 
+    api, math = "src/api/api.cc", "gen/torque-generated/src/builtins/math-tq-csa.cc"
     compdb = [
-        entry("../../src/api/api.cc", "obj/v8_base/api.o"),
-        entry("../../src/api/api.cc", "obj/other/api.o"),
-        entry("gen/torque-generated/src/builtins/math-tq-csa.cc", "obj/torque/math-tq-csa.o"),
-        entry("../../src/api/api-arguments.cc", "obj/v8_base/api-arguments.o"),
-        entry("../../src/api/api.cc", "obj/stamp"),
+        entry(api, "obj/v8_base/api.o"),
+        entry(api, "obj/other/api.o"),
+        entry(math, "obj/torque/math-tq-csa.o"),
+        entry("src/api/api-arguments.cc", "obj/v8_base/api-arguments.o"),
+        entry(api, "obj/stamp"),
     ]
-    assert release_objects(sources, compdb, "/v8") == [
+    assert " -I../../v8 -Igen -I../../v8/include -c ../../v8/src/api/api.cc " in compdb[0]["command"], compdb[0]
+    assert release_objects(sources, compdb, "/work/v8") == [
         "obj/other/api.o", "obj/torque/math-tq-csa.o", "obj/v8_base/api.o"]
-    for bad_sources, bad_compdb in (
-        (sources + ["src/gone.cc"], compdb),
-        (sources, compdb + [entry("../../src/api/api.cc", "obj/debug/api.o", "-DDEBUG " + PLUGINS)]),
-        (sources, [entry("../../src/api/api.cc", "obj/api.o", "-DDCHECK_ALWAYS_ON=1 " + PLUGINS)]),
-        (sources, compdb + [entry("../../src/api/api.cc", "obj/plain/api.o", "-DNDEBUG")]),
+    inside = "v8/out/native-release"
+    for reason, bad_sources, bad_compdb in (
+        ("no object is compiled from: src/gone.cc", sources + ["src/gone.cc"], compdb),
+        ("still on for src/api", sources, compdb + [entry(api, "obj/debug/api.o", "-DDEBUG " + PLUGINS)]),
+        ("still on for src/api", sources, [entry(api, "obj/api.o", "-DDCHECK_ALWAYS_ON=1 " + PLUGINS)]),
+        ("do not check src/api", sources, compdb + [entry(api, "obj/plain/api.o", "-DNDEBUG")]),
+        ("own in src/api/api.cc: ../../src/api/api.cc", sources, [entry(api, "obj/api.o", folder=inside)]),
+        ("own in src/builtins/math.tq: ", sources, [entry(math, "obj/math-tq-csa.o", folder=inside)]),
     ):
         try:
-            release_objects(bad_sources, bad_compdb, "/v8")
-        except ValueError:
+            release_objects(bad_sources, bad_compdb, "/work/v8")
+        except ValueError as refusal:
+            assert reason in str(refusal), refusal
             continue
-        raise AssertionError("An unchecked source was accepted")
+        raise AssertionError("An unchecked source was accepted: " + reason)
 
 
 def self_test():
@@ -1423,15 +1450,16 @@ def main():
             # The plugins are off for good in the other two, by their arguments.
             settings = v8 / "gni/v8.gni"
             settings.write_text(with_plugins(settings.read_text()))
-            run([str(gn_binary), "gen", "out/native-release", "--fail-on-unused-args",
+            output = str(work / RELEASE_OUTPUT)
+            run([str(gn_binary), "gen", output, "--fail-on-unused-args",
                  "--script-executable=" + receipt["gn_script_executable"],
                  "--args=" + release_gn_arguments(gn_args)], v8)
             sources = [source for source in release_sources(
                 patch.read_text() for patch in
                 (ROOT / "browser/integration/brave/patches/v8").glob("*.patch")) if (v8 / source).is_file()]
-            compdb = json.loads(run(["ninja", "-C", "out/native-release", "-t", "compdb"], v8, True))
+            compdb = json.loads(run(["ninja", "-C", output, "-t", "compdb"], v8, True))
             objects = release_objects(sources, compdb, str(v8))
-            run(["ninja", "-C", "out/native-release", "-k", "0", "-j", str(args.jobs), *objects], v8)
+            run(["ninja", "-C", output, "-k", "0", "-j", str(args.jobs), *objects], v8)
             receipt["release_objects"] = {"sources": sources, "objects": objects,
                                           "seconds": round(time.monotonic() - started)}
             print(f"PASS {len(sources)} patched sources compile without debug checks and with Chromium's plugins: "

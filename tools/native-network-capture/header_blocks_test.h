@@ -331,9 +331,18 @@ void HeaderBlocks() {
   artifacts.refuse = false;
   request.url = GURL("wss", "socket.test", "/stream");
   start(503);
-  assert(AllValid() && Headers(Last(reb::NativeProbeType::kRequestHeaders)).state ==
-                           static_cast<std::uint8_t>(HeaderState::kCaptured));
-  request.url = GURL("ftp", "files.test", "/stream");
+  assert(AllValid() &&
+         Headers(Last(reb::NativeProbeType::kRequestHeaders)).state ==
+             static_cast<std::uint8_t>(HeaderState::kCaptured) &&
+         artifacts.header_calls.back().url == "wss://socket.test/stream");
+  // The headers of a data: URL are kept under its media type.
+  request.url = GURL("data", "", "image/svg+xml," + std::string(4096, 's'));
+  start(503);
+  assert(AllValid() &&
+         Headers(Last(reb::NativeProbeType::kRequestHeaders)).state ==
+             static_cast<std::uint8_t>(HeaderState::kCaptured) &&
+         artifacts.header_calls.back().url == "data:image/svg+xml");
+  request.url.valid_ = false;
   start(503);
   assert(AllValid() && Headers(Last(reb::NativeProbeType::kRequestHeaders)).state ==
                            static_cast<std::uint8_t>(HeaderState::kNotCapturedUrl));

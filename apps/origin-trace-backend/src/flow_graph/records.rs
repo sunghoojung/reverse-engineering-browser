@@ -212,6 +212,9 @@ pub(super) struct Scan {
     /// it: what the graph cannot show depends on which it read.
     pub unscoped_records: bool,
     pub scoped_records: bool,
+    /// Request stacks from before version 4, which name no script for a load
+    /// the browser started later.
+    pub late_loads_unnamed: bool,
     /// Walks whose records added counts since the graph last took them.
     pub touched: Vec<u32>,
     /// Walks first seen since the graph last planned.
@@ -441,7 +444,8 @@ impl Scan {
         let Some(record) = request_stack::decode_record(bytes) else {
             return false;
         };
-        self.note_version(bytes[0] == 3);
+        self.note_version(bytes[0] >= 3);
+        self.late_loads_unnamed |= bytes[0] < 4;
         // The label waits only for this record, whatever its state.
         let label = self.labels.remove(&(seen.process, seen.request));
         if matches!(record.state, 2 | 3 | 6) {

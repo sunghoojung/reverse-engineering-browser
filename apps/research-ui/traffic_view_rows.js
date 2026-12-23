@@ -13,6 +13,17 @@ function trafficTimeValue(request) {
   const milliseconds = /^(\d+(?:\.\d+)?) ms$/.exec(String(request.time));
   return milliseconds && Number.isFinite(Number(milliseconds[1])) ? Number(milliseconds[1]) : null;
 }
+// The order the request index gives texts (protocol/request-index-v2.md): by code
+// point, whatever the language of the Mac. UTF-16 writes the code points past
+// U+FFFF with units below U+E000, so those units rank last here.
+function trafficTextOrder(left, right) {
+  const shorter = Math.min(left.length, right.length);
+  let at = 0;
+  while (at < shorter && left.charCodeAt(at) === right.charCodeAt(at)) at += 1;
+  if (at === shorter) return left.length - right.length;
+  const rank = unit => unit >= 0xd800 && unit < 0xe000 ? unit + 0x10000 : unit;
+  return rank(left.charCodeAt(at)) - rank(right.charCodeAt(at));
+}
 function trafficSortedRequests(requests, key = 'capture', direction = 1) {
   if (key === 'capture') return direction < 0 ? [...requests].reverse() : requests;
   const value = request => key === 'name' ? trafficTargetParts(request).name
@@ -24,11 +35,14 @@ function trafficSortedRequests(requests, key = 'capture', direction = 1) {
               : key === 'initiator' ? trafficInitiatorLabel(request)
                 : key === 'protocol' ? request.protocol ?? null : request.method;
   // Precompute URL/type keys once; stable ties retain evidence order.
-  return requests.map((request, index) => ({request, index, value: value(request)})).sort((a, b) => {
+  return requests.map((request, index) => {
+    const found = value(request), text = found === null || ['number', 'bigint'].includes(typeof found) ? null : String(found);
+    return {request, index, value: text ?? found, folded: text?.toLowerCase()};
+  }).sort((a, b) => {
     if (a.value === null || b.value === null) return a.value === b.value ? a.index - b.index : a.value === null ? 1 : -1;
     const comparison = typeof a.value === 'number' ? a.value - b.value
       : typeof a.value === 'bigint' ? (a.value < b.value ? -1 : a.value > b.value ? 1 : 0)
-        : String(a.value).localeCompare(String(b.value));
+        : trafficTextOrder(a.folded, b.folded) || trafficTextOrder(a.value, b.value);
     return comparison * direction || a.index - b.index;
   }).map(entry => entry.request);
 }
@@ -108,11 +122,13 @@ function trafficIndexRequest(row, origin) {
     targetLength: row.target_length, targetMalformed: row.target_malformed,
     firstTimestamp: BigInt(row.first_time_ns), lastTimestamp: BigInt(row.last_time_ns),
     transferSize: row.transfer_size, resourceSize: row.resource_size, fromCache: row.from_cache, shields: row.shields ?? null,
+    blockedReason: row.blocked_reason ?? null, headersLost: row.headers_lost ?? [],
     fromServiceWorker: row.from_service_worker, memoryCache: row.memory_cache === true, staticData: row.static_data === true,
     raceNetwork: row.race_network === true, endLost: row.end_lost === true, watch: trafficIndexWatch(row.watch),
     // Index-only facts: every row's body case, and the row a reuse names with its body.
     responseBodyIndex: row.response_body ?? null, memoryCacheSource: row.memory_cache_source?.id ?? null,
     memoryCacheSourceRow: row.memory_cache_source ?? null,
+    preflightFor: row.preflight_for ?? null, preflights: row.preflights ?? [],
     mimeType: row.mime_type, protocol: row.protocol, socket: row.socket ?? null,
     responseTimestamp: row.response_time_ns === null ? null : BigInt(row.response_time_ns), errorCode: row.error_code,
     loaderObserved: row.loader_observed, initiator: row.initiator, mainFrame: row.main_frame, browserInternal: row.browser_internal,
@@ -201,6 +217,7 @@ function renderTrafficRows(container, requests, options) {
     const key = JSON.stringify([request.path, request.method, request.status, request.time,
       request.type, request.origin, request.hostOnly, request.failed, request.targetKind, request.operation, researcherName,
       request.tabLinkLabel, request.transferSize, request.resourceSize, request.fromCache, request.fromServiceWorker, request.shields,
+      request.blockedReason, request.headersLost,
       request.memoryCache, request.staticData, request.raceNetwork, request.endLost, request.mimeType, request.protocol, trafficWatchText(request.watch),
       request.initiator, request.socket ?? null, trafficInitiatorFrame(request)?.title, request.errorCode, request.loaderObserved, time(request.firstTimestamp), time(request.lastTimestamp),
       time(request.responseTimestamp), scaleKey]);
@@ -229,6 +246,12 @@ function renderTrafficRows(container, requests, options) {
         const watched = trafficNode('span', 'request-watched', 'Watched');
         watched.title = `${trafficWatchText(request.watch)}. The General tab links to its observation in the Sources debugger.`;
         name.append(watched);
+      }
+      const headersLost = trafficHeadersLostText(request);
+      if (headersLost) {
+        const lost = trafficNode('span', 'request-lost', trafficHeadersLostLabel(request));
+        lost.title = headersLost;
+        name.append(lost);
       }
       const host = trafficNode('span', 'request-host', target.host);
       if (request.tabLinkLabel) host.append(trafficNode('span', 'request-tab-link', `${target.host ? ' · ' : ''}${request.tabLinkLabel}`));
@@ -269,7 +292,7 @@ function renderTrafficRows(container, requests, options) {
       }
       row.replaceChildren(name, status, type, cell('method', 'request-method', request.method, request.method),
         protocol, initiator, size, timeCell, waterfall);
-      row.setAttribute('aria-label', `${researcherName ? `${researcherName} (researcher name). ` : ''}${trafficOriginLabel(request)} ${request.hostOnly ? 'host-only metadata' : 'request'}: ${request.method} ${request.path}, ${status.textContent}, ${sizeCell.transfer}, ${timeLabel}, ${request.operation ?? 'network'}, request ${request.id}${request.watch ? `, ${trafficWatchText(request.watch)}` : ''}`);
+      row.setAttribute('aria-label', `${researcherName ? `${researcherName} (researcher name). ` : ''}${trafficOriginLabel(request)} ${request.hostOnly ? 'host-only metadata' : 'request'}: ${request.method} ${request.path}, ${status.textContent}, ${sizeCell.transfer}, ${timeLabel}, ${request.operation ?? 'network'}, request ${request.id}${request.watch ? `, ${trafficWatchText(request.watch)}` : ''}${headersLost ? `. ${headersLost}` : ''}`);
     }
     row.setAttribute('aria-selected', String(request.id === selectedId));
     // Positions in the whole list, not the mounted rows.

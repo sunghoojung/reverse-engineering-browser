@@ -18,6 +18,7 @@
 #include "base/time/time.h"
 #include "brave/components/reverse_engineering_browser/browser/native_artifact_capture_sink.h"
 #include "brave/components/reverse_engineering_browser/browser/native_artifact_socket_client.h"
+#include "brave/components/reverse_engineering_browser/browser/native_artifact_url.h"
 #include "brave/components/reverse_engineering_browser/browser/native_probe_session.h"
 #include "net/http/http_response_headers.h"
 #include "services/network/public/cpp/resource_request.h"
@@ -38,29 +39,24 @@ std::uint64_t Now() {
   return static_cast<std::uint64_t>(base::TimeTicks::Now().since_origin().InNanoseconds());
 }
 
-// Scheme, host, explicit port, path and query, never credentials or a
-// fragment. Past the artifact URL bound it is the origin.
-std::string ArtifactUrl(const GURL& url) {
-  const char* const scheme = url.SchemeIs("https")  ? "https://"
-                             : url.SchemeIs("http") ? "http://"
-                                                    : nullptr;
-  if (!scheme || url.host().empty()) {
-    return {};
+NativeResponseBodySummary SummaryOf(const network::mojom::URLResponseHead& response_head) {
+  NativeResponseBodySummary summary;
+  SetNativeResponseContentType(response_head.mime_type, summary);
+  if (response_head.headers) {
+    if (const auto codings = response_head.headers->GetNormalizedHeader("Content-Encoding")) {
+      SetNativeResponseCodings(*codings, summary);
+    }
   }
-  std::string spec(scheme);
-  spec.append(url.host());
-  if (const int port = url.IntPort(); port > 0) {
-    spec.append(":").append(std::to_string(port));
+  if (response_head.was_fetched_via_cache) {
+    summary.flags |= kNativeResponseBodyFromCache;
   }
-  const std::size_t origin = spec.size();
-  spec.append(url.path());
-  if (url.has_query()) {
-    spec.append("?").append(url.query());
+  if (response_head.was_fetched_via_service_worker) {
+    summary.flags |= kNativeResponseBodyServiceWorker;
   }
-  if (spec.size() > kNativeArtifactMaxUrlBytes) {
-    spec.resize(origin);
+  if (!response_head.client_side_content_decoding_types.empty()) {
+    summary.flags |= kNativeResponseBodyStillEncoded;
   }
-  return spec;
+  return summary;
 }
 
 }  // namespace
@@ -99,6 +95,15 @@ void NativeResponseBodyCapture::NoteResponseStarted(const NativeProbeHeader& hea
   }
 }
 
+void NativeResponseBodyCapture::RecordNotKept(const std::uint64_t creator_event_id,
+                                              const network::mojom::URLResponseHead& response_head,
+                                              const NativeResponseBodyState state) noexcept {
+  if (IsEnabled() && creator_event_id != 0 &&
+      last_response_started_.sequence_number == creator_event_id) {
+    Refuse(last_response_started_, SummaryOf(response_head), state);
+  }
+}
+
 mojo::ScopedDataPipeConsumerHandle NativeResponseBodyCapture::MaybeCapture(
     const std::uint64_t creator_event_id,
     const network::ResourceRequest& request,
@@ -110,23 +115,8 @@ mojo::ScopedDataPipeConsumerHandle NativeResponseBodyCapture::MaybeCapture(
     return body;
   }
   const NativeProbeHeader parent = last_response_started_;
-  NativeResponseBodySummary summary;
-  SetNativeResponseContentType(response_head.mime_type, summary);
-  if (response_head.headers) {
-    if (const auto codings = response_head.headers->GetNormalizedHeader("Content-Encoding")) {
-      SetNativeResponseCodings(*codings, summary);
-    }
-  }
-  if (response_head.was_fetched_via_cache) {
-    summary.flags |= kNativeResponseBodyFromCache;
-  }
-  if (response_head.was_fetched_via_service_worker) {
-    summary.flags |= kNativeResponseBodyServiceWorker;
-  }
-  if (!response_head.client_side_content_decoding_types.empty()) {
-    summary.flags |= kNativeResponseBodyStillEncoded;
-  }
-  const std::string url = ArtifactUrl(request.url);
+  NativeResponseBodySummary summary = SummaryOf(response_head);
+  const std::string url = NativeArtifactUrl(request.url);
   std::optional<NativeResponseBodyState> refusal;
   if (response_head.headers && response_head.headers->response_code() == kStatusNotModified) {
     refusal = NativeResponseBodyState::kNotModified;
@@ -315,7 +305,8 @@ void NativeResponseBodyCapture::OnEnd(const Key key,
   }
   found->second.tee_done = true;
   found->second.end = end;
-  if (end == NativeArtifactBodyEnd::kTargetClosed || found->second.completion_known ||
+  if (end == NativeArtifactBodyEnd::kTargetClosed ||
+      (found->second.completion_known && !found->second.size_due) ||
       !base::SequencedTaskRunner::HasCurrentDefault()) {
     Finish(found);
     return;
@@ -325,6 +316,23 @@ void NativeResponseBodyCapture::OnEnd(const Key key,
       base::BindOnce([](Key body, std::uint64_t id) { Get().OnCompletionTimeout(body, id); }, key,
                      capture_id),
       base::Nanoseconds(kCompletionWaitNs));
+}
+
+void NativeResponseBodyCapture::OnBlocked(const std::uint64_t request_id,
+                                          const std::uint64_t frame_id,
+                                          const std::optional<std::uint64_t> announced,
+                                          const bool size_due) noexcept {
+  const auto found = bodies_.find({request_id, frame_id});
+  if (found == bodies_.end()) {
+    return;
+  }
+  Body& body = found->second;
+  body.blocked = true;
+  body.announced = announced;
+  body.size_due = size_due;
+  if (!size_due && body.completion_known && body.tee_done) {
+    Finish(found);
+  }
 }
 
 void NativeResponseBodyCapture::OnCompleted(const std::uint64_t request_id,
@@ -339,7 +347,7 @@ void NativeResponseBodyCapture::OnCompleted(const std::uint64_t request_id,
   }
   found->second.completion_known = true;
   found->second.error_code = error_code;
-  if (found->second.tee_done) {
+  if (found->second.tee_done && !found->second.size_due) {
     Finish(found);
   }
 }
@@ -379,6 +387,11 @@ void NativeResponseBodyCapture::Finish(const std::map<Key, Body>::iterator found
     }
     summary.state = summary.body_length == 0 ? NativeResponseBodyState::kEmpty
                                              : NativeResponseBodyState::kCaptured;
+    // A server that announced no byte sent an empty body, blocked or not.
+    if (body.blocked && summary.body_length == 0 && body.announced != std::uint64_t{0}) {
+      summary.state = NativeResponseBodyState::kBlockedByOrb;
+      summary.body_length = body.announced.value_or(0);
+    }
   }
   const auto name = [&summary](const Retained& retained) {
     summary.sha256 = retained.digest;
@@ -388,7 +401,8 @@ void NativeResponseBodyCapture::Finish(const std::map<Key, Body>::iterator found
     }
   };
   if (stream.kept() == 0) {
-    stream.Abort(summary.state == NativeResponseBodyState::kEmpty
+    stream.Abort(summary.state == NativeResponseBodyState::kEmpty ||
+                         summary.state == NativeResponseBodyState::kBlockedByOrb
                      ? NativeArtifactStreamAbortReason::kNothingToStore
                      : NativeArtifactStreamAbortReason::kUnstated);
     if (open) {

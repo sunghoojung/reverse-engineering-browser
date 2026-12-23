@@ -34,10 +34,15 @@ fn short_name(target: &str) -> String {
 }
 
 pub(super) fn initiator(row: &Row) -> Option<&'static str> {
-    if row.worker_started {
+    if row.preflight_of.is_some() {
+        Some("preflight")
+    } else if row.worker_started {
         Some("worker")
+    } else if row.renderer && row.stack_state == 2 && row.stack_starter == 4 {
+        // Script of the page or of a worker asked, and its stack is gone.
+        Some("script_not_held")
     } else if row.renderer && (2..=4).contains(&row.stack_thread) && row.stack_state != 3 {
-        // A version 3 stack from a worker's isolate (protocol/native-network-v3.md).
+        // A stack from a worker's isolate (protocol/native-network-v3.md).
         Some(match row.stack_state {
             2 => "worker_loader",
             6 => "worker_unwalked",
@@ -47,7 +52,13 @@ pub(super) fn initiator(row: &Row) -> Option<&'static str> {
         // A walked request_initiator_stack (protocol/native-network-v3.md).
         Some("script")
     } else if row.renderer && row.stack_state == 2 {
-        Some("parser")
+        // No script ran. Only version 4 records say what asked.
+        Some(match row.stack_starter {
+            1 => "parser",
+            2 => "style",
+            3 => "module_import",
+            _ => "not_known",
+        })
     } else if row.renderer {
         Some("renderer")
     } else if row.loader {
@@ -58,12 +69,17 @@ pub(super) fn initiator(row: &Row) -> Option<&'static str> {
 }
 pub(super) fn initiator_label(row: &Row) -> Option<&'static str> {
     initiator(row).map(|kind| match kind {
+        "preflight" => "Preflight",
         "worker" => "Service worker",
         "worker_script" => "Worker script",
         "worker_loader" => "Worker loader",
         "worker_unwalked" => "Worker, not walked",
         "script" => "Script",
+        "script_not_held" => "Script, stack gone",
         "parser" => "Parser",
+        "style" => "CSS",
+        "module_import" => "Module import",
+        "not_known" => "Not known",
         "renderer" => "Renderer",
         _ => "Browser",
     })
@@ -96,7 +112,10 @@ pub(crate) fn site(domain: &str) -> Option<String> {
     Some(labels[count.saturating_sub(keep)..].join("."))
 }
 
-const BODY_STATES: [&str; 13] = [
+/// Chromium's Opaque Response Blocking: a body the browser kept from the page.
+const BLOCKED_BY_ORB: &str = "blocked_by_orb";
+const ERR_BLOCKED_BY_ORB: i64 = -32;
+const BODY_STATES: [&str; 14] = [
     "captured",
     "captured_truncated",
     "partial",
@@ -110,6 +129,7 @@ const BODY_STATES: [&str; 13] = [
     "not_captured_transfer_refused",
     "not_captured_session_budget",
     "not_captured_disk_reserve",
+    BLOCKED_BY_ORB,
 ];
 /// Why a row's response body is or is not retained: its final response's
 /// newest `response_body` record, else why there is none. Port of
@@ -131,7 +151,9 @@ pub(super) fn body_case(row: &Row) -> (&'static str, Option<&BodyChild>) {
         return (case, Some(body));
     }
     let case = if row.response.is_some() {
-        if matches!(row.resource.as_str(), "js" | "wasm") {
+        if row.preflight_of.is_some() {
+            "preflight"
+        } else if matches!(row.resource.as_str(), "js" | "wasm") {
             "source_artifact"
         } else {
             "no_record"
@@ -143,10 +165,11 @@ pub(super) fn body_case(row: &Row) -> (&'static str, Option<&BodyChild>) {
     // A failure, an ended observation or an open request after a redirect is
     // that, not a redirect whose body was discarded.
     } else if failed {
-        if error == -3 {
-            "cancelled_before_response"
-        } else {
-            "failed_before_response"
+        match error {
+            -3 => "cancelled_before_response",
+            // Anything but a fetch of the page gets a network error for it.
+            ERR_BLOCKED_BY_ORB => BLOCKED_BY_ORB,
+            _ => "failed_before_response",
         }
     } else if interrupted {
         "interrupted"
@@ -170,6 +193,10 @@ pub(super) fn body_case(row: &Row) -> (&'static str, Option<&BodyChild>) {
 /// response, and a WebSocket's end names what it received however it ended.
 /// Port of `requestSizes`.
 pub(super) fn sizes(row: &Row) -> (Option<i64>, Option<i64>) {
+    // The browser reports zeros for a body it blocked, whatever the server sent.
+    if body_case(row).0 == BLOCKED_BY_ORB {
+        return (None, None);
+    }
     let (failed, interrupted, _, _) = outcome(row);
     let stopped = (failed || interrupted)
         && row.response.is_some()

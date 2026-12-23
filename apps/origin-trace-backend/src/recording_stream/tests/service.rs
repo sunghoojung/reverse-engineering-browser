@@ -68,6 +68,51 @@ fn a_session_lists_its_streams_and_the_worker_indexes_them() {
     assert!(service.list(empty.path()).unwrap().is_none());
 }
 
+/// The folders a recorder prepared for threads that never started are asked for
+/// once and then cost nothing, while a stream that goes on is followed.
+#[test]
+fn the_worker_rests_until_a_stream_has_news() {
+    let (words, _) = looped(3, 2);
+    let part = words.len() / 2;
+    let disk = Disk::new();
+    let write = |words: &[u64]| {
+        let mut spec = StreamSpec::new(1, words.to_vec(), "writing");
+        spec.open_chunk = true;
+        disk.write(&[spec], false);
+    };
+    write(&words[..part]);
+    for folder in 2..=40 {
+        std::fs::create_dir_all(
+            disk.session()
+                .join("recording/streams")
+                .join(folder.to_string()),
+        )
+        .unwrap();
+    }
+    let service = Service::new();
+    assert_eq!(
+        service.list(disk.session()).unwrap().unwrap().streams.len(),
+        40
+    );
+    let reader = service.reader(disk.session(), 1).unwrap();
+    let indexed = || reader.progress().unwrap().indexed_words;
+    wait_until(|| indexed() > 0);
+    // At rest: no slice is worked for two seconds, five looks at the manifest.
+    let mut before = u64::MAX;
+    wait_until(|| {
+        std::thread::sleep(Duration::from_secs(2));
+        service.slices() == std::mem::replace(&mut before, service.slices())
+    });
+    let half = indexed();
+    // The recorder stores more and says so: nobody has to ask.
+    write(&words);
+    wait_until(|| indexed() > half);
+    assert!(
+        service.slices() - before < 10,
+        "the empty folders were worked on again"
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn clear_derived_removes_the_index_and_the_replays_and_never_follows_a_link() {

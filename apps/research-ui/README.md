@@ -2101,8 +2101,10 @@ or a script navigation, innermost first with `await` separators, an
 omitted-frames marker, and each async task it came from (`setTimeout`,
 `MessagePort.postMessage`, `Promise.then`, `Microtask` and so on) with the
 stack that scheduled it, naming the thread or process a message came from; a
-frame opens Sources at its position, a request started with no script on the
-stack reads "Parser" ("Worker loader" in a worker), a chain that reaches a task
+frame opens Sources at its position, a load that script asked for and the
+browser started later shows the calls that asked, a request that no script
+asked for reads "Parser", "CSS", "Module import" or "Not known" ("Worker
+loader" in a worker), a chain that reaches a task
 scheduled with no script, or a message whose task origin was rejected, says
 so, a microtask without its registration says whether promise stacks were off
 or on with nothing remembered, a budget note names the thread's own budget,
@@ -2144,8 +2146,9 @@ that request's retained bytes, labelled as the reused request's, with
 16 MiB by an older browser, a snapshot and when it was recorded, stopped, or
 not retained); a
 named row on another host or started after the reuse is not its source, and
-one not recorded says so. A service worker's answer lists the worker's own
-requests for the same URL made while it was open, from the request index, each
+one not recorded says so. A service worker's answer shows its own body, as any
+response does. In a session of a browser that did not record those answers, it
+lists the worker's own requests for the same URL made while it was open, from the request index, each
 with **Open the worker's request** and its body case; the records do not say
 whether the worker answered with those bytes, so they are never shown as the
 page's, and no match says what was searched. A refused end shows the newest
@@ -2229,7 +2232,9 @@ so every request is reachable. Each row names its place in the whole list
 through rows that are not mounted yet, and a focused row scrolled away leaves
 focus on the list until it returns. A request selected on another screen, by a
 citation, a link or Flow, is scrolled to once when Traffic shows, unless the
-filter hides it. Counts, the
+filter hides it. A selected row at the foot of the list stays in view when the
+inspector opens or the status line wraps and the list loses height
+(`make webkit-layout-check`, case `traffic-end`). Counts, the
 footer, tab chips, domain options, filters and search cover the
 whole session. Newest requests come first; rows that arrive above a scrolled
 viewport do not move it or the selection. Selecting a row whose records are not
@@ -2454,11 +2459,15 @@ order, newest first, which the footer's **Capture order** also restores.
   a row: the newest window, a row selected whole from it, a row read from the
   store and each later poll. The rule comes from the backend's decode beside
   the record in a row's store read, and from the index row otherwise: the
-  polling window carries no decode.
+  polling window carries no decode. A request whose headers or cookies the
+  capture did not keep carries **Headers lost** or **Cookies lost**, whose
+  tooltip and General name the parts and why (the index row's `headers_lost`).
 - **Status** colors 3xx, 4xx and 5xx apart. Failed says why in its tooltip and
   on General and Headers, in words with the net error's name and code: `Failed:
   the connection was reset · net::ERR_CONNECTION_RESET (-101)`. The names are
-  those of the Chromium version `browser/config` pins. Pending has no
+  those of the Chromium version `browser/config` pins. Blocked means the
+  request never reached the network: Shields refused it, or the page's own
+  policy or mode did, which the tooltip names (`blocked_reason`). Pending has no
   response yet, and No loader means only the renderer recorded
   the request. End lost means the request's service worker ended it but the
   renderer had reused the slot holding its start, so its outcome is unknown
@@ -2481,8 +2490,8 @@ order, newest first, which the footer's **Capture order** also restores.
   resource type says only "other". Its tooltip has the MIME type.
 - **Initiator** names a script start's innermost frame as `file:line` when the
   request index resolves it through retained source (tooltip: URL, column and
-  function), else Script, Parser, Worker script, Worker loader or Worker, not
-  walked from the initiator stack, Renderer without one, Service worker or
+  function), else Script, Parser, CSS, Module import, Not known, Worker script,
+  Worker loader or Worker, not walked from the initiator stack, Renderer without one, Service worker or
   Browser.
 - **Size** is the terminal record's `encoded_data_length` (transferred) and
   `decoded_body_length` (resource), or (disk cache) and (service worker) from
@@ -2645,7 +2654,7 @@ capture, fetch anything or change a row.
 | `pane_layout.js` | Shared pointer and keyboard pane resizing, responsive constraints, and local size preferences |
 | `traffic_view.js` | Native request ledger cells (name, type, size, status, initiator, waterfall), request body record wording and artifact reads, the General coverage view, the stacked split, and the saved-capture export document |
 | `traffic_view_rows.js` | Row ordering, the read block and its mounted rows, request index rows in the row shape, selection, and URL/method/status/name search |
-| `traffic_view_coverage.js` | Header coverage of the loaded rows: missing final blocks and cookie lists by reason, possibly dropped records, and the footer's count of missing header sets |
+| `traffic_view_coverage.js` | Header coverage of the rows: missing final blocks and cookie lists by reason, possibly dropped records, what a row lost, and the footer's count of the rows that lost something |
 | `network_scope.js` | Counted browser-internal exclusions and the reversible browser-internal view filter |
 | `request_tabs.js` | Each Traffic row's tabs from tab sets and request tab links, tab page names and rows without a tab |
 | `traffic_body_view.js` | The code view of retained bytes that Response and a WebSocket message share: pretty print, wrap, hex windows, copy and find |
@@ -2731,16 +2740,18 @@ covers `chrome:`, `devtools:` and other internal schemes
 ([native network v3](../../protocol/native-network-v3.md)), and the footer
 reports what capture excluded, including memory-cache reuses past a renderer's
 budget ("N memory-cache reuses not recorded") and, apart, those in SVG images
-or popups that no tab owns. Header and cookie gaps of the loaded rows are one
-footer button, **N header sets missing**, so the footer keeps its size: it opens a
-breakdown below it (Space or Return; Escape closes it and returns focus) of
-header blocks and cookie lists that were not kept (with each reason: too large,
-past the limit of an older browser, a full queue, no file storage or no HTTP
-address), those that arrived too late to belong to a request, and requests that
-ended with only provisional headers, by reason (answered by the HTTP cache or a
-service worker, became a download, failed first, not reported). Each line's
-tooltip has the recorded reason names; `get_session_summary` has the same counts
-over the whole session. Sources reads retained artifact bytes only. A failed
+or popups that no tab owns. The rows marked **Headers lost** or **Cookies lost**
+are one footer button, such as **Headers lost in 31 requests**, so the footer keeps
+its size: it counts every such row that matches the filters (`headers_lost` of the
+[request index](../../protocol/request-index-v2.md)), and opens a breakdown below
+it (Space or Return; Escape closes it and returns focus) of how many requests lost
+which part and why (no record of it arrived, a download, too large, past the limit
+of an older browser, a full queue, no file storage or no HTTP address). Header
+blocks and cookie lists that arrived too late to belong to a request are on no
+row, so they have a line of their own and are not in the count; with no row
+marked the button names them. Each line's tooltip has the recorded names;
+`get_session_summary` also counts the requests that sent no headers by design.
+Sources reads retained artifact bytes only. A failed
 refresh preserves the last valid catalog, and a detached pending load is
 cancelled and cannot restore obsolete source text. Artifact loads, including
 Canvas previews, have no deadline: they show bytes read so far and can be

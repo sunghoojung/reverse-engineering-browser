@@ -578,6 +578,8 @@ case above and needs a Brave built from this source.
 - A failed compile whose source the page gave to a non-V8 path, such as a worker
   that was refused before it started.
 - The bodies of scripts loaded by a path the network service does not see
-  (service worker cache, `file:`, extension schemes) are only here when V8
-  compiled them: the compiled text is the evidence. See the transport lane for
-  the rest.
+  (`file:`, extension schemes) are only here when V8 compiled them: the
+  compiled text is the evidence. A script a service worker answered with is
+  handed over by the page's renderer
+  ([what a service worker answers](native-network-v3.md#what-a-service-worker-answers))
+  and is a source artifact like one from the network.

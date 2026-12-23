@@ -677,7 +677,7 @@ extension OriginTraceRenderedUITests {
         let reopened = try await traffic.json("({expanded: \(expanded), text: getComputedStyle(\(line)).display})")
         XCTAssertEqual(reopened["expanded"] as? String, "false", "\(size.name): the sentence does not reappear unasked: \(reopened)")
         XCTAssertEqual(reopened["text"] as? String, "none", "\(size.name): \(reopened)")
-        // Beside the footer's missing header sets item: its breakdown opens in the
+        // Beside the footer's Headers lost item: its breakdown opens in the
         // footer and the not-kept sentence above it, never over each other,
         // and each Escape closes only its own.
         let gapsOpen = "document.querySelector('#request-header-gaps').getAttribute('aria-expanded')"

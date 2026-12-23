@@ -37,6 +37,20 @@ pub(crate) fn refused(path: &Path, done: &str, error: std::io::Error) -> Error {
     ))
 }
 
+/// Why nothing can be written in `folder`, or in the nearest one above it that
+/// exists, when that is for good: it is read-only, or not this user's to write.
+pub(crate) fn read_only(folder: &Path) -> Option<std::io::Error> {
+    let folder = folder.ancestors().find(|folder| folder.is_dir())?;
+    tempfile::tempfile_in(folder).err().filter(is_read_only)
+}
+
+pub(crate) fn is_read_only(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
+    )
+}
+
 pub fn read_private(path: &Path, maximum: usize) -> Result<Option<Vec<u8>>> {
     let mut options = OpenOptions::new();
     options.read(true);

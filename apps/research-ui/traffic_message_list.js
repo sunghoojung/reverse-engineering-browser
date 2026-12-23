@@ -30,6 +30,7 @@ function createTrafficMessageList({label, read, fill, keyOf, onSelect, onError =
   // scroll offset it was last given.
   let position = 0, placed = 0, settle = 0, frame = 0;
   let selectedIndex = -1, selectedKey = null, wanted = -1;
+  let height = 0; // Of the view when the list was last drawn.
 
   const view = () => box.clientHeight || 400;
   const full = () => total * TRAFFIC_MESSAGE_ROW;
@@ -105,8 +106,8 @@ function createTrafficMessageList({label, read, fill, keyOf, onSelect, onError =
   function draw() {
     cancelAnimationFrame(frame);
     frame = 0;
-    const height = Math.min(full(), extent);
-    canvas.style.height = `${height}px`;
+    height = box.clientHeight;
+    canvas.style.height = `${Math.min(full(), extent)}px`;
     const first = Math.max(0, Math.floor(position / TRAFFIC_MESSAGE_ROW) - 8);
     const last = Math.min(total, Math.ceil((position + view()) / TRAFFIC_MESSAGE_ROW) + 8);
     if (last > first) want(first, last);
@@ -152,6 +153,8 @@ function createTrafficMessageList({label, read, fill, keyOf, onSelect, onError =
     selectedIndex = index;
     selectedKey = keyOf(item);
     onSelect(item, index);
+    // The message it opens under the list takes the room of the last rows.
+    reveal(index);
   }
 
   function reveal(index) {
@@ -181,7 +184,15 @@ function createTrafficMessageList({label, read, fill, keyOf, onSelect, onError =
     const node = event.target.closest?.('[data-index]');
     if (node && box.contains(node)) select(Number(node.dataset.index));
   });
-  const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(() => { if (box.clientHeight) { place(position); draw(); } }) : null;
+  // A chosen row that was in view stays in it when the view gets lower.
+  const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
+    if (!box.clientHeight) return;
+    const top = selectedIndex * TRAFFIC_MESSAGE_ROW;
+    const seen = selectedIndex >= 0 && top + TRAFFIC_MESSAGE_ROW > position && top < position + height;
+    place(position);
+    if (seen) reveal(selectedIndex);
+    draw();
+  }) : null;
   observer?.observe(box);
 
   return {box, select, selected: () => selectedIndex,

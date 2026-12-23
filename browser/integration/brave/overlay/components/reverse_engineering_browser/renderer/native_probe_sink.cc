@@ -1725,6 +1725,7 @@ void NativeProbeSink::SetEmitters(const NativeRendererProbeEmitter emitter,
   exclusion_counter_.store(active ? network_scope.exclusion_counter : nullptr,
                            std::memory_order_relaxed);
   target_emitter_.store(active ? network_scope.target_emitter : nullptr, std::memory_order_relaxed);
+  answer_emitter_.store(active ? network_scope.answer_emitter : nullptr, std::memory_order_relaxed);
   emitter_.store(emitter, std::memory_order_relaxed);
   artifact_emitter_.store(artifact_emitter, std::memory_order_relaxed);
   // A replacement configuration starts both Wasm sample indexes at 0 and
@@ -3007,15 +3008,25 @@ void NativeProbeSink::EmitRendererTarget(const NativeRendererRequest& start,
   static_cast<void>(EmitStatus(child, config_generation));
 }
 
-void NativeProbeSink::RecordRendererRequestCompleteSlow(
-    const NativeRendererRequest& request,
-    const std::string_view target_prefix,
-    const std::size_t target_length,
-    const int port,
-    const std::int32_t error_code,
-    const std::int64_t encoded_data_length,
-    const std::int64_t decoded_body_length,
-    const std::string_view disposition) noexcept {
+void NativeProbeSink::RecordRequestBlocked(const NativeRendererRequest& request,
+                                           const NativeBlockedReason reason,
+                                           const std::string_view target,
+                                           const std::size_t target_length,
+                                           const std::string_view host,
+                                           const int port) noexcept {
+  if (!request.recorded()) {
+    return;
+  }
+  RecordRendererRequestCompleteSlow(request, {.target = target,
+                                              .target_length = target_length,
+                                              .port = port,
+                                              .host = host,
+                                              .error_code = NativeBlockedError(reason),
+                                              .failure = NativeBlockedPayload(reason)});
+}
+
+void NativeProbeSink::RecordRendererRequestCompleteSlow(const NativeRendererRequest& request,
+                                                        const NativeRendererEnd& end) noexcept {
   if (!emitter_.load(std::memory_order_acquire)) {
     return;
   }
@@ -3037,12 +3048,13 @@ void NativeProbeSink::RecordRendererRequestCompleteSlow(
     return;
   }
   if (capture_request_content) {
-    EmitRendererTarget(request, target_prefix, target_length, port, config_generation);
+    EmitRendererTarget(request, end.target, end.target_length, end.port, config_generation,
+                       end.host);
   }
   NativeProbeEvent event;
   event.header.category = NativeProbeCategory::kNetwork;
   event.header.type =
-      error_code == 0 ? NativeProbeType::kRequestCompleted : NativeProbeType::kRequestFailed;
+      end.error_code == 0 ? NativeProbeType::kRequestCompleted : NativeProbeType::kRequestFailed;
   event.header.sequence_number = next_sequence_.fetch_add(1, std::memory_order_relaxed);
   event.header.monotonic_time_ns = monotonic_time_ns;
   event.header.session_id = request.session_id;
@@ -3052,16 +3064,12 @@ void NativeProbeSink::RecordRendererRequestCompleteSlow(
   event.header.frame_id = request.frame_id;
   event.header.request_id = request.request_id;
   event.header.status_code = request.status_code;
-  event.header.error_code = error_code;
-  event.header.encoded_data_length = encoded_data_length;
-  event.header.decoded_body_length = decoded_body_length;
+  event.header.error_code = end.error_code;
+  event.header.encoded_data_length = end.encoded_data_length;
+  event.header.decoded_body_length = end.decoded_body_length;
   event.header.flags = request.flags;
   event.header.scheme_class = static_cast<std::uint8_t>(request.scheme_class);
-  if (disposition.empty()) {
-    SetPayload(event, error_code == 0 ? "completed" : "failed");
-  } else {
-    SetPayload(event, disposition);
-  }
+  SetPayload(event, end.error_code == 0 ? "completed" : end.failure);
   static_cast<void>(EmitStatus(event, config_generation));
 }
 
@@ -3105,6 +3113,31 @@ void NativeProbeSink::RecordServiceWorkerRequestEndSlow(const std::int32_t reque
   gap.header.initiator_request_id = id;
   SetPayload(gap, "service_worker_end_lost");
   static_cast<void>(EmitStatus(gap, config_generation));
+}
+
+void NativeProbeSink::RecordServiceWorkerAnswer(const std::int32_t request_id,
+                                                NativeServiceWorkerAnswer& answer) noexcept {
+  const std::uint64_t config_generation = config_generation_.load(std::memory_order_acquire);
+  if ((config_generation & 1U) != 0) {
+    return;
+  }
+  const auto id = static_cast<std::uint32_t>(request_id);
+  NativeRendererRequest start;
+  const bool read =
+      g_service_worker_starts.Read(id, start) || g_service_worker_starts.Read(id, start);
+  if (read && start.generation != config_generation) {
+    return;
+  }
+  const bool named = read && start.request_id == id;
+  const NativeServiceWorkerAnswerEmitter emitter = answer_emitter_.load(std::memory_order_relaxed);
+  const std::uint64_t session_id = session_id_.load(std::memory_order_relaxed);
+  const std::uint64_t category_mask = category_mask_.load(std::memory_order_relaxed);
+  std::atomic_thread_fence(std::memory_order_acquire);
+  if (config_generation_.load(std::memory_order_acquire) != config_generation || !emitter ||
+      (category_mask & NativeProbeCategoryMask(NativeProbeCategory::kNetwork)) == 0) {
+    return;
+  }
+  emitter(session_id, id, named ? start.frame_id : 0, answer);
 }
 
 NativeMemoryCacheAdmission NativeProbeSink::AdmitMemoryCacheReuse(

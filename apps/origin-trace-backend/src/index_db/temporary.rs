@@ -8,12 +8,18 @@
 //! however it ends. The file gets its name only once the lock is held, so a
 //! file of that name that can be locked belongs to nobody. A folder without
 //! one, as of a version that made none or of a process between the two steps,
-//! says nothing about its owner and is left.
+//! says nothing about its owner. It is removed when it holds the files of an
+//! index and nothing else, none of them changed for a day, and no process has
+//! the index open, which SQLite's own locks on it tell.
 use std::{
     fs::{self, File, OpenOptions, Permissions},
     io::{ErrorKind, Result},
-    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    },
     path::Path,
+    time::{Duration, SystemTime},
 };
 use tempfile::TempDir;
 
@@ -29,6 +35,10 @@ const FILES: [&str; 6] = [
     "owner.new",
     OWNED,
 ];
+/// Characters `tempfile` puts after the prefix.
+const RANDOM: usize = 6;
+/// How long a folder that names no owner is left alone.
+const UNTOUCHED: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub(super) struct Folder {
     /// Removed before the lock is dropped, as fields go in order.
@@ -102,7 +112,9 @@ fn remove_unowned(folder: &Path) -> Result<()> {
         .custom_flags(libc::O_NOFOLLOW)
         .open(&named)
     {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return remove_unmarked(folder, metadata.modified()?);
+        }
         owner => owner?,
     };
     if owner.try_lock().is_err() {
@@ -114,6 +126,60 @@ fn remove_unowned(folder: &Path) -> Result<()> {
     if !held.is_ok_and(|held| (held.dev(), held.ino()) == (locked.dev(), locked.ino())) {
         return Ok(());
     }
+    remove_files(folder)
+}
+
+/// Removes `folder`, which names no owner, if it is an index nobody uses.
+/// Whatever does not say so clearly leaves it.
+fn remove_unmarked(folder: &Path, mut changed: SystemTime) -> Result<()> {
+    let name = folder.file_name().unwrap_or_default().to_string_lossy();
+    if !name.strip_prefix(PREFIX).is_some_and(|random| {
+        random.len() == RANDOM && random.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    }) {
+        return Ok(());
+    }
+    let mut files = Vec::new();
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let metadata = entry.metadata()?;
+        if !metadata.is_file() || !FILES.iter().any(|name| entry.file_name() == *name) {
+            return Ok(());
+        }
+        changed = changed.max(metadata.modified()?);
+        files.push(entry.path());
+    }
+    if !changed.elapsed().is_ok_and(|age| age >= UNTOUCHED) {
+        return Ok(());
+    }
+    for file in files {
+        if in_use(&file)? {
+            return Ok(());
+        }
+    }
+    remove_files(folder)
+}
+
+/// Whether another process holds a lock in `file`. One that has a database
+/// open in SQLite's write-ahead mode holds a shared one in it, and one in its
+/// `-shm` file, for as long as it is open.
+fn in_use(file: &Path) -> Result<bool> {
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(file)?;
+    // The lock that nobody else may hold any of the file for, asked for and not
+    // taken.
+    let mut lock: libc::flock = unsafe { std::mem::zeroed() };
+    lock.l_type = libc::F_WRLCK as _;
+    lock.l_whence = libc::SEEK_SET as _;
+    if unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETLK, &mut lock) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(lock.l_type != libc::F_UNLCK as libc::c_short)
+}
+
+fn remove_files(folder: &Path) -> Result<()> {
     for name in FILES {
         match fs::remove_file(folder.join(name)) {
             Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
@@ -154,7 +220,7 @@ mod tests {
         // One of them lost files to a removal that was interrupted.
         fs::remove_file(abandoned[1].join(FILES[0])).unwrap();
         let live = filled(root.path());
-        // Made by a version that locked nothing, or a moment ago.
+        // A process may be about to name its lock.
         let unmarked = root.path().join("reb-evidence-index-older");
         fs::create_dir(&unmarked).unwrap();
         fs::write(unmarked.join(FILES[0]), b"rows").unwrap();
@@ -176,6 +242,112 @@ mod tests {
         let path = live.folder.path().to_owned();
         drop(live);
         assert!(!path.exists(), "an index that is closed takes its folder");
+    }
+
+    /// A folder as a version that named no owner left it, `age` ago.
+    fn unmarked(root: &Path, name: &str, age: Duration) -> PathBuf {
+        let folder = root.join(name);
+        fs::create_dir(&folder).unwrap();
+        let connection = rusqlite::Connection::open(folder.join(FILES[0])).unwrap();
+        connection
+            .execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE rows(id INTEGER);")
+            .unwrap();
+        // A killed process leaves the write-ahead files; closing removes them.
+        for name in &FILES[1..3] {
+            fs::copy(folder.join(name), folder.join(format!("{name}.kept"))).unwrap();
+        }
+        drop(connection);
+        for name in &FILES[1..3] {
+            fs::rename(folder.join(format!("{name}.kept")), folder.join(name)).unwrap();
+        }
+        grown(&folder, age);
+        folder
+    }
+
+    fn grown(folder: &Path, age: Duration) {
+        let then = SystemTime::now() - age;
+        for entry in fs::read_dir(folder).unwrap() {
+            let file = OpenOptions::new().write(true).open(entry.unwrap().path());
+            file.unwrap().set_modified(then).unwrap();
+        }
+        File::open(folder).unwrap().set_modified(then).unwrap();
+    }
+
+    const DAY: Duration = UNTOUCHED;
+
+    /// Versions before the lock left folders that nothing removed.
+    #[test]
+    fn a_folder_without_a_lock_goes_once_it_is_a_day_old_and_nothing_else() {
+        let root = tempfile::tempdir().unwrap();
+        let old = |name: &str| unmarked(root.path(), name, 2 * DAY);
+        let gone = old("reb-evidence-index-aB3dE6");
+        // What a removal that was interrupted left of one.
+        let half = old("reb-evidence-index-aB3dE7");
+        fs::remove_file(half.join(FILES[0])).unwrap();
+        grown(&half, 2 * DAY);
+        let young = unmarked(root.path(), "reb-evidence-index-aB3dE8", DAY / 2);
+        // Written to an hour ago by a process that is still at it.
+        let written = old("reb-evidence-index-aB3dE9");
+        let log = File::options().write(true).open(written.join(FILES[1]));
+        log.unwrap()
+            .set_modified(SystemTime::now() - DAY / 24)
+            .unwrap();
+        let named_otherwise = old("reb-evidence-index-mine");
+        let holds_more = old("reb-evidence-index-aB3dF1");
+        fs::write(holds_more.join("notes.txt"), b"mine").unwrap();
+        grown(&holds_more, 2 * DAY);
+        remove_abandoned_in(root.path());
+        assert!(!gone.exists() && !half.exists());
+        for kept in [young, written, named_otherwise, holds_more] {
+            assert!(kept.join(FILES[0]).exists(), "{kept:?}");
+        }
+    }
+
+    const HELD: &str = "REB_TEST_HOLDS_INDEX";
+
+    /// The other process of the test below. SQLite's locks do not show in the
+    /// process that holds them.
+    #[test]
+    #[ignore = "run by an_old_folder_another_process_has_open_stays"]
+    fn holds_an_index_open() {
+        let Some(path) = std::env::var_os(HELD) else {
+            return;
+        };
+        let connection = rusqlite::Connection::open(path).unwrap();
+        connection
+            .query_row("SELECT count(*) FROM rows", [], |row| row.get::<_, i64>(0))
+            .unwrap();
+        println!("\nopen");
+        // Until the test closes this end.
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
+
+    #[test]
+    fn an_old_folder_another_process_has_open_stays() {
+        use std::{
+            io::{BufRead, BufReader},
+            process::{Command, Stdio},
+        };
+        let root = tempfile::tempdir().unwrap();
+        let folder = unmarked(root.path(), "reb-evidence-index-aB3dE6", 2 * DAY);
+        let mut holder = Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "--nocapture"])
+            .arg("index_db::temporary::tests::holds_an_index_open")
+            .env(HELD, folder.join(FILES[0]))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = BufReader::new(holder.stdout.take().unwrap()).lines();
+        assert!(said.any(|line| line.unwrap() == "open"));
+        grown(&folder, 2 * DAY);
+        remove_abandoned_in(root.path());
+        assert!(folder.join(FILES[0]).exists());
+        drop(holder.stdin.take());
+        assert!(holder.wait().unwrap().success());
+        grown(&folder, 2 * DAY);
+        remove_abandoned_in(root.path());
+        assert!(!folder.exists());
     }
 
     /// Something else in the folder is nobody's to delete.

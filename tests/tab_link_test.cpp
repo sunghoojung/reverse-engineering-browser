@@ -52,6 +52,8 @@ static_assert(static_cast<int>(reb::LoaderKind::kScriptContext) ==
               static_cast<int>(reb::NativeLoaderKind::kScriptContext));
 static_assert(static_cast<int>(reb::LoaderKind::kWorklet) ==
               static_cast<int>(reb::NativeLoaderKind::kWorklet));
+static_assert(static_cast<int>(reb::LoaderKind::kCorsPreflight) ==
+              static_cast<int>(reb::NativeLoaderKind::kCorsPreflight));
 static_assert(static_cast<int>(reb::TabLinkKind::kServiceWorkerLastClients) ==
               static_cast<int>(reb::NativeTabLinkKind::kServiceWorkerLastClients));
 static_assert(static_cast<int>(reb::TabLinkKind::kServiceWorkerRegistrant) ==
@@ -148,6 +150,18 @@ void LoaderKinds() {
   }
   Case("browser kind on a renderer start", Request(reb::EventType::kRequestInitiated, 3), false);
   Case("renderer kind on a browser start", Request(reb::EventType::kRequestStarted, 16), false);
+  // A preflight names the start of the request it was sent for, and no renderer.
+  auto preflight = Request(reb::EventType::kRequestStarted, 11);
+  Case("preflight with no asking request", preflight, false);
+  preflight.header.parent_event_id = preflight.header.sequence_number - 1;
+  Case("preflight", preflight, true);
+  preflight.header.parent_event_id = preflight.header.sequence_number;
+  Case("preflight that asks for itself", preflight, false);
+  preflight.header.parent_event_id = 1;
+  preflight.header.initiator_process_id = 4242;
+  preflight.header.initiator_request_id = 5;
+  Case("preflight of a renderer record", preflight, false);
+  Case("preflight on a renderer start", Request(reb::EventType::kRequestInitiated, 11), false);
   Case("loader kind 13", Request(reb::EventType::kRequestStarted, 13), false);
   Case("loader kind 23", Request(reb::EventType::kRequestInitiated, 23), false);
   Case("loader kind on a completion", Request(reb::EventType::kRequestCompleted, 3), false);
@@ -285,6 +299,10 @@ void ExtensionLinks() {
        ExtensionLink(reb::NativeLoaderKind::kServiceWorkerScript, true), true);
   Case("extension worker main script",
        ExtensionLink(reb::NativeLoaderKind::kWorkerMainResource, true), true);
+  Case("preflight extension link", ExtensionLink(reb::NativeLoaderKind::kCorsPreflight, true),
+       true);
+  Case("preflight extension link on a renderer record",
+       ExtensionLink(reb::NativeLoaderKind::kCorsPreflight, false), false);
   Case("extension service-worker request",
        ExtensionLink(reb::NativeLoaderKind::kServiceWorker, false), true);
   Case("extension dedicated worker request",

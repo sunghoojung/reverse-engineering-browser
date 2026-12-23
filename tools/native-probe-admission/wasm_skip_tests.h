@@ -3,6 +3,9 @@
 // the scope are the real ones out of those patches; `SkipStep` plays the
 // instructions Liftoff emits. A run with skips must leave the same records, in
 // the same order, as a run whose every step calls.
+#pragma once
+
+#include "wasm_backlog_tests.h"
 
 struct SkipSite final {
   bool indirect = false;

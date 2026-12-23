@@ -67,8 +67,8 @@ class NativeProbeSession final : public content::RenderProcessHostObserver {
                                   bool capture_canvas_images,
                                   NativeProbeEmitter downstream,
                                   bool capture_request_content = false) noexcept;
-  // Before a capture is stopped by hand: every page process with the VM category
-  // is asked for the counts it still holds, and this waits until each has queued
+  // Before a capture is stopped by hand: every page process is asked for the
+  // counts and reasons it still holds, and this waits until each has queued
   // them, at most `timeout`. It polls, because it runs where the browser's main
   // thread may not block; the queues fill without it
   // (protocol/native-stream-end-v1.md, The last counts).

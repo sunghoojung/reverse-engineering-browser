@@ -123,7 +123,10 @@ refused, in the former header padding, so the size is unchanged; version 6 adds
 the page's word that it wrote its
 [last counts](../../../../../../protocol/native-stream-end-v1.md#the-last-counts),
 which the browser waits for before it closes the queues of a capture stopped by
-hand). The browser then
+hand). A record that a full ring refused and whose loss the drop count does not
+explain, such as a reason that is given once, is kept in
+`renderer/native_held_records.h` until the ring has room or the last counts are
+written. The browser then
 recovers the records published behind a slot whose writer died, counts each slot claimed and never published, and
 writes the stream's `capture_stream_end` record
 ([`protocol/native-stream-end-v1.md`](../../../../../../protocol/native-stream-end-v1.md)).

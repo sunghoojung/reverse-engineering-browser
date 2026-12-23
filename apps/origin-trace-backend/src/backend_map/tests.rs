@@ -671,10 +671,7 @@ fn requests_the_page_refused_and_preflights_are_counted_by_name() {
     unsent["response"]["status"] = json!(0);
     map.add_row(&refused, &[unsent]);
     let preflight = json!({"id": "2", "type": "fetch", "initiator": "preflight"});
-    map.add_row(
-        &preflight,
-        &[entry(url, json!([]), json!([]), None, None)],
-    );
+    map.add_row(&preflight, &[entry(url, json!([]), json!([]), None, None)]);
     let out = map.document(json!({"complete": true}));
     assert_eq!(out["coverage"]["entries"], 2);
     assert_eq!(out["coverage"]["page_refused_entries"], 1);

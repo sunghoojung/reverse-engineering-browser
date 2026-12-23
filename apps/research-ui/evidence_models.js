@@ -705,6 +705,7 @@
         captures_unsupported: 'Captures this browser does not have', capture_support_unconfirmed: 'Captures that may not have run',
         capture_limits: 'Limits set for this session', capture_exclusion: 'The browser\'s own activity',
         long_data_urls: 'Long data: URLs, kept by their first 116 bytes',
+        script_data_urls: 'Long data: URLs a script asked for, not kept whole',
         buffers_left_out: 'Buffers with no sign of a VM', category_mask: 'Kinds of record that were switched off',
         sensitive_artifacts_withheld: 'Files that hold credentials', artifact_streams_not_needed: 'Empty or repeated files'
       };

@@ -463,7 +463,7 @@ impl Map {
                     None
                 }
                 _ => {
-                    if final_hop && !stand_in && !worker {
+                    if final_hop && !stand_in {
                         self.coverage.bodies_absent += 1;
                     }
                     None
@@ -484,15 +484,12 @@ impl Map {
             } else {
                 &entry["serverIPAddress"]
             };
-            let address: Option<IpAddr> = address
-                .as_str()
-                .filter(|_| !stand_in)
-                .and_then(|text| {
-                    text.trim_start_matches('[')
-                        .trim_end_matches(']')
-                        .parse()
-                        .ok()
-                });
+            let address: Option<IpAddr> = address.as_str().filter(|_| !stand_in).and_then(|text| {
+                text.trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .parse()
+                    .ok()
+            });
             let providers = address
                 .map(|address| {
                     self.providers

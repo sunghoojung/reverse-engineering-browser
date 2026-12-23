@@ -1,7 +1,7 @@
 //! What a failure, refusal, gap or response body case means, in plain
 //! language. The reason itself always stays beside its meaning.
 
-use crate::count_text::plural;
+use crate::{count_text::plural, session_completeness::DataUrls};
 
 /// What an `artifact_capture_failed` reason means when the reason alone does
 /// not say it. Unknown reasons are reported as they are.
@@ -170,13 +170,39 @@ pub(super) fn content_meaning(category: &str, reason: &str, count: u64) -> Strin
 }
 
 /// Long URLs that name no server. Each keeps its length and first 116 bytes.
-pub(crate) fn long_data_url_meaning(count: u64) -> String {
-    format!(
-        "{} recorded by length and first 116 bytes, on purpose: a page that holds its images as data: URLs would otherwise be stored twice. This is a named exclusion, not a loss.",
+pub(crate) fn long_data_url_meaning(urls: DataUrls) -> String {
+    let mut text = format!(
+        "{} recorded by length and first 116 bytes, on purpose: a page that holds its images as data: URLs would otherwise be stored twice.",
         plural(
-            count,
+            urls.left_out(),
             "long URL with no server, such as the data: URL of an image inside a page, is",
             "long URLs with no server, such as the data: URLs of images inside a page, are"
+        )
+    );
+    if urls.canvas_images > 0 {
+        text += &format!(
+            " {} read off a canvas, which this session keeps whole (canvas_data_url).",
+            plural(
+                urls.canvas_images,
+                "is an image a script",
+                "are images a script"
+            )
+        );
+    }
+    if urls.others > 0 {
+        text += " The rest of a URL is in this session only where a stored document, style sheet or script holds it. An image's record does not say whether a script made the URL.";
+    }
+    text + " This is a named exclusion, not a gap."
+}
+
+/// Those a script asked for, whose bytes may have been made while it ran.
+pub(crate) fn script_data_url_meaning(count: u64) -> String {
+    format!(
+        "{} recorded by length and first 116 bytes. The rest is in this session only if the text of a stored script holds it, which is not checked: a URL the script made as it ran is lost.",
+        plural(
+            count,
+            "long URL with no server that a script asked for, such as a fetch() of a data: URL, is",
+            "long URLs with no server that scripts asked for, such as a fetch() of a data: URL, are"
         )
     )
 }
@@ -317,7 +343,7 @@ pub(super) fn body_case_meaning(case: &str) -> &'static str {
             "refused by the artifact receiver's free-disk reserve; earlier snapshots it kept are retained"
         }
         "blocked_by_orb" => {
-            "Chromium's Opaque Response Blocking kept a body of another origin from the page, which got an empty one or a network error; the row has the size the server announced"
+            "Chromium's Opaque Response Blocking kept a body of another origin from the page, which got an empty one or a network error. The response body record of an empty one has the size the server announced, if it did"
         }
         "malformed" => "the response body record is malformed",
         "source_artifact" => "a script or Wasm response, retained as a source artifact",

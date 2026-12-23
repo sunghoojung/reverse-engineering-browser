@@ -22,7 +22,7 @@
 /// what the others keep; the twenty-second holds the nineteenth and the
 /// twentieth. The twenty-third keeps the requests a service worker answered,
 /// whether the answer was recorded and which of them raced the network, and
-/// tells a long URL that names no server from content that was lost.
+/// tells the long URLs that name no server from content that was lost.
 pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/23";
 pub(super) const EDGES_FORMAT: &str = "reb-edge-index-v1/2";
 pub(super) const PROFILES_FORMAT: &str = "reb-signal-profile-index-v1/2";
@@ -146,6 +146,13 @@ pub(crate) const EVENT_SCHEMA: &str = concat!(
         PRIMARY KEY(session, process, request)) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS summary_worker_answers_unrecorded ON summary_worker_answers(session)
         WHERE seen IN (1, 5);
+    -- URLs that name no server, longer than the start their record keeps, and
+    -- the requests a script asked for, by the renderer's process and request ID.
+    CREATE TABLE IF NOT EXISTS summary_long_urls(session INTEGER NOT NULL, process INTEGER NOT NULL,
+        request INTEGER NOT NULL, length INTEGER NOT NULL, start BLOB NOT NULL);
+    CREATE TABLE IF NOT EXISTS summary_script_requests(session INTEGER NOT NULL,
+        process INTEGER NOT NULL, request INTEGER NOT NULL,
+        PRIMARY KEY(session, process, request)) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS summary_drops(session INTEGER NOT NULL, time INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS summary_drops_time ON summary_drops(session, time);
     -- Each browser request's header hops and lifecycle, and why its final

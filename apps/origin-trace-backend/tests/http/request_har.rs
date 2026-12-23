@@ -10,14 +10,14 @@ const ROUTE: &str = "/api/requests/har";
 
 /// A store built record by record: sequence numbers count up from 1.
 #[derive(Default)]
-struct Store {
+pub(crate) struct Store {
     events: Vec<Value>,
-    manifest: Vec<Value>,
+    pub(crate) manifest: Vec<Value>,
     blobs: Vec<(String, Vec<u8>)>,
 }
 impl Store {
     /// Appends a record of browser process 7 and returns its sequence number.
-    fn event(&mut self, request: u64, kind: &str, parent: u64, payload: &[u8], set: Value) -> u64 {
+    pub(crate) fn event(&mut self, request: u64, kind: &str, parent: u64, payload: &[u8], set: Value) -> u64 {
         let sequence = self.events.len() as u64 + 1;
         let mut event = json!({"protocol_version":3,"session_id":"1","sequence_number":sequence.to_string(),
             "monotonic_time_ns":(1_000_000 * sequence).to_string(),"navigation_id":"0","frame_id":"9","artifact_id":"0",
@@ -32,7 +32,7 @@ impl Store {
         sequence
     }
     /// Retains `bytes` as an artifact the next record, or `creator`, created.
-    fn artifact(&mut self, kind: &str, origin: &str, creator: u64, bytes: &[u8]) -> String {
+    pub(crate) fn artifact(&mut self, kind: &str, origin: &str, creator: u64, bytes: &[u8]) -> String {
         let id = (self.manifest.len() + 100).to_string();
         let hash = hex::encode(Sha256::digest(bytes));
         self.manifest.push(json!({"protocol_version":1,"artifact_id":id,"session_id":"1","navigation_id":"0",
@@ -43,7 +43,7 @@ impl Store {
         self.blobs.push((hash, bytes.to_vec()));
         id
     }
-    fn next(&self) -> u64 {
+    pub(crate) fn next(&self) -> u64 {
         self.events.len() as u64 + 1
     }
     fn start(&mut self, request: u64, method: &str, resource: u64) -> u64 {
@@ -106,7 +106,7 @@ impl Store {
         }
         response
     }
-    fn write(&self, server: &Server) {
+    pub(crate) fn write(&self, server: &Server) {
         server.file("events.jsonl", &jsonl(&self.events));
         server.file("artifacts/manifest.jsonl", &jsonl(&self.manifest));
         for (hash, bytes) in &self.blobs {
@@ -116,7 +116,7 @@ impl Store {
 }
 
 /// The archive of `query` once the index covers the store.
-async fn archive(server: &Server, query: &str) -> Value {
+pub(crate) async fn archive(server: &Server, query: &str) -> Value {
     for _ in 0..240 {
         let response = server.get(&format!("{ROUTE}?{query}")).await;
         let bytes = assert_contract_response(response, "get", ROUTE, 200).await;
@@ -129,7 +129,7 @@ async fn archive(server: &Server, query: &str) -> Value {
     panic!("the export never covered the store");
 }
 
-fn entries(log: &Value, request: u64) -> Vec<&Value> {
+pub(crate) fn entries(log: &Value, request: u64) -> Vec<&Value> {
     let id = Value::from(request.to_string());
     log["entries"]
         .as_array()
@@ -140,7 +140,7 @@ fn entries(log: &Value, request: u64) -> Vec<&Value> {
 }
 
 /// The reasons an entry gives for `part`.
-fn reasons<'a>(entry: &'a Value, part: &str) -> Vec<&'a str> {
+pub(crate) fn reasons<'a>(entry: &'a Value, part: &str) -> Vec<&'a str> {
     entry["_reb"]["missing"]
         .as_array()
         .unwrap()
@@ -443,7 +443,8 @@ async fn an_unlinked_har_entry_adds_up_and_names_what_it_lacks() {
     assert_eq!(log["_reb"]["complete"], false);
 }
 
-/// A request Blink refused was never on the wire, so its entry misses nothing.
+/// A request Blink refused was never on the wire, so an entry of one that would
+/// have sent no body misses nothing.
 #[tokio::test]
 async fn a_refused_request_leaves_the_archive_complete() {
     let mut store = Store::default();
@@ -452,7 +453,7 @@ async fn a_refused_request_leaves_the_archive_complete() {
         41,
         "request_initiated",
         0,
-        b"POST example.test",
+        b"GET example.test",
         page.clone(),
     );
     let mut target = vec![0u8; 128];

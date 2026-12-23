@@ -37,19 +37,20 @@ pub(super) fn blocked(store: &mut Store) {
     store.push(7, 1282, "request_failed", b"failed", set);
 }
 
-/// Two requests Blink refused itself, one for a reason of a later browser, and
-/// one that an extension refused with the same error.
+/// Two requests Blink refused itself, one for a reason of a later browser, one
+/// that an extension refused with the same error, and a WebSocket too many.
 pub(super) fn refused(store: &mut Store) {
-    let ends: [(&[u8], i64); 3] = [
-        (b"blocked_before_network; csp", -30),
-        (b"blocked_before_network; something_new", -20),
-        (b"failed", -20),
+    let ends: [(&[u8], i64, u64); 4] = [
+        (b"blocked_before_network; csp", -30, 2),
+        (b"blocked_before_network; something_new", -20, 2),
+        (b"failed", -20, 2),
+        (b"too_many_sockets", -12, 4),
     ];
-    for (at, (payload, error)) in ends.into_iter().enumerate() {
+    for (at, (payload, error, scheme)) in ends.into_iter().enumerate() {
         let request = 1283 + at as u64;
-        let set = json!({"loader_kind": 16, "scheme_class": 2});
+        let set = json!({"loader_kind": 16, "scheme_class": scheme});
         store.push(53, request, "request_initiated", b"GET no.test", set);
-        let set = json!({"scheme_class": 2, "error_code": error});
+        let set = json!({"scheme_class": scheme, "error_code": error});
         store.push(53, request, "request_failed", payload, set);
     }
 }
@@ -78,6 +79,7 @@ fn a_request_blink_refused_names_its_reason() {
             ["failed", "csp", -30, case],
             ["failed", "other", -20, case],
             ["failed", null, -20, case],
+            ["failed", "too_many_sockets", -12, "websocket"],
         ])
     );
 }

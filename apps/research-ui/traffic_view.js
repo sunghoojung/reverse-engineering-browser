@@ -384,6 +384,7 @@ const TRAFFIC_BLOCKED_REASONS = Object.freeze({csp: 'the page\'s Content Securit
   url_credentials: 'its address holds a user name or a password',
   svg_image: 'an SVG image may load only data: addresses',
   svg_use_data_url: 'an SVG use element may not load a data: address',
+  too_many_sockets: 'the page or its site had too many WebSockets open',
   other: 'a check of the browser did not allow it'});
 function trafficFailureText(request) {
   if (request.shields === 'blocked') return 'Blocked by Shields';

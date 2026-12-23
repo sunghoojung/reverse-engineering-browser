@@ -8,7 +8,7 @@ const ANSWER: u64 = (1 << 52) + (1 << 51);
 
 /// A body and a script a worker made, one whose session keeps no bodies, and
 /// one a network attempt raced: the worker's answer is the row's, whichever
-/// record came last.
+/// record came last. One whose start was dropped is one row all the same.
 pub(super) fn worker_answers(store: &mut Store) {
     let ask = |store: &mut Store, request: u64| {
         let set = json!({"tab_id": 19, "loader_kind": 16, "scheme_class": 2});
@@ -63,6 +63,12 @@ pub(super) fn worker_answers(store: &mut Store) {
     let late = store.push(7, 1260, "response_started", b"text/html; protocol=h2", set);
     bytes(store, 1260, 4, &late, 603);
     end(store, 4);
+    // Two whose start was dropped: the answer names the renderer's request, so
+    // the renderer's end is on its row, whichever of them came first.
+    answer(store, 5, b"text/plain");
+    end(store, 5);
+    end(store, 6);
+    answer(store, 6, b"text/plain");
 }
 
 #[test]
@@ -128,6 +134,26 @@ fn a_service_workers_answer_is_the_response_of_the_row_it_answered() {
                 true,
                 "captured",
                 "602"
+            ],
+            [
+                200,
+                "other",
+                "text/plain",
+                null,
+                true,
+                false,
+                "no_record",
+                null
+            ],
+            [
+                200,
+                "other",
+                "text/plain",
+                null,
+                true,
+                false,
+                "no_record",
+                null
             ],
         ])
     );

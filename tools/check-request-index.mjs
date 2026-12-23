@@ -76,10 +76,11 @@ assert.equal(shownRows.filter(row => row.endLost || row.raceNetwork).length, 3);
 // A request the renderer refused says why, in both models, and never reads as
 // one the network failed.
 const refusals = shownRows.filter(row => row.blockedReason);
-assert.deepEqual(refusals.map(row => row.blockedReason).sort(), ['csp', 'other'], 'the golden holds two refused requests');
+assert.deepEqual(refusals.map(row => row.blockedReason).sort(), ['csp', 'csp', 'other', 'too_many_sockets'], 'the golden holds two refused requests and two refused WebSockets');
 for (const row of refusals) {
   assert.equal(view.trafficStatusCell(row).text, 'Blocked');
-  assert.match(view.trafficStatusCell(row).title, /^Blocked before it was sent: .+\. It never reached the network\.$/);
+  assert.match(view.trafficStatusCell(row).title, row.socket ? /^Refused in the page: .+\. The browser was never asked\.$/
+    : /^Blocked before it was sent: .+\. It never reached the network\.$/);
 }
 // What the index says was lost of a row reads in the words of the interface.
 const lossy = shownRows.filter(row => row.headersLost.length);
@@ -111,7 +112,7 @@ assert.match(view.trafficWatchText({...bare.watch, ruleRead: true}), /names no r
 // A WebSocket the browser opened, one that was lost and one the page refused
 // are rows of one type, and an end without a byte is known, not unknown.
 const sockets = shownRows.filter(row => row.type === 'socket');
-assert.deepEqual(sockets.map(row => [row.failed, row.transferSize]), [[false, 120], [true, 0], [true, 0]], 'three WebSockets');
+assert.deepEqual(sockets.map(row => [row.failed, row.transferSize]), [[true, 0], [false, 120], [true, 0], [true, 0]], 'four WebSockets');
 // An MHTML archive reuse has no HTTP status, yet it finished: never No loader.
 const archive = shownRows.find(row => row.memoryCache && row.status === 'finished');
 const archiveCell = archive && view.trafficStatusCell(archive);

@@ -291,6 +291,12 @@ impl Record {
     pub(crate) fn asked_earlier(&self) -> bool {
         self.flags & 0x20 != 0
     }
+
+    /// Whether a script asked for the request: it ran at the start or had
+    /// asked earlier, whether or not its stack was kept.
+    pub(crate) fn asked_by_script(&self) -> bool {
+        matches!(self.state, 1 | 4 | 5) || (self.state == 2 && self.starter == 4)
+    }
 }
 
 /// A stored record's payload bytes; stored payloads are hex.

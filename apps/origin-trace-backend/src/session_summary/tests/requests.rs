@@ -426,6 +426,7 @@ fn a_service_workers_answers_are_counted_when_no_record_holds_them() {
                 let mut stack = record(3, "request_initiator_stack", 9, 0, 0);
                 stack["flags"] = json!(0);
                 stack["payload"] = json!(format!("04{}", "00".repeat(127)));
+                stack["payload_size"] = json!(128);
                 stack
             }
         });
@@ -510,69 +511,6 @@ fn a_body_refused_after_it_was_read_counts_with_the_refused_ones() {
         }
     }
     assert_eq!(refused(&(reversed.join("\n") + "\n")), expected);
-}
-
-#[test]
-fn a_long_data_url_is_an_exclusion_and_a_long_http_url_is_not() {
-    let root = tempfile::tempdir().unwrap();
-    let store = root.path().join("events.jsonl");
-    let artifacts = root.path().join("artifacts");
-    std::fs::create_dir_all(&artifacts).unwrap();
-    let target = |sequence: u64, scheme: u8, retention: u8| {
-        let mut payload = vec![0u8; 128];
-        payload[..3].copy_from_slice(&[2, 0, 128]);
-        payload[4..8].copy_from_slice(&4096u32.to_le_bytes());
-        (payload[8], payload[9]) = (scheme, retention);
-        let mut event = event(sequence, "network", "request_target", 5, "");
-        event["payload"] = json!(hex::encode(&payload));
-        event["payload_size"] = json!(128);
-        event.to_string()
-    };
-    let state = CaptureState {
-        instance_id: "1:2",
-        capture_mode: "live",
-        broker_connected: true,
-        capture_stopped: false,
-        artifact_receiver_configured: true,
-        artifact_receiver_connected: true,
-    };
-    // Two data: URLs, an https URL past the URL limit, one that was kept.
-    let lines = [
-        target(1, 0, 5),
-        target(2, 0, 5),
-        target(3, 2, 5),
-        target(4, 2, 1),
-    ];
-    std::fs::write(&store, lines.join("\n") + "\n").unwrap();
-    let summary = summarize(&store, &artifacts, &state);
-    let find = |code: &str| {
-        summary["checks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|check| check["code"] == code)
-            .cloned()
-            .collect::<Vec<_>>()
-    };
-    let [long] = &find("long_data_urls")[..] else {
-        panic!("{}", summary["checks"]);
-    };
-    assert_eq!(
-        (&long["severity"], &long["count"], &long["reason"]),
-        (&json!("info"), &json!("2"), &json!("not_retained_data_url"))
-    );
-    let message = long["message"].as_str().unwrap();
-    assert!(
-        message.starts_with("2 long URLs with no server") && message.contains("not a loss"),
-        "{message}"
-    );
-    let [lost] = &find("request_content_not_retained")[..] else {
-        panic!("{}", summary["checks"]);
-    };
-    assert_eq!(
-        (&lost["severity"], &lost["count"], &lost["reason"]),
-        (&json!("warning"), &json!("1"), &json!("not_retained_url"))
-    );
 }
 
 #[test]

@@ -9,10 +9,6 @@ use std::collections::HashMap;
 /// The bodies a record can say were kept, by the number `artifact_refs` stores.
 pub(super) const KEPT_BODIES: [(i64, &str); 2] = [(1, "request_body"), (2, "response_body")];
 pub(super) const DISK_RESERVE: &str = "not_captured_disk_reserve";
-/// A URL that names no server, such as a page's inline `data:` image. Its row
-/// keeps the length and the first 116 bytes on purpose, so it is an exclusion
-/// and no loss.
-pub(crate) const LONG_DATA_URL: &str = "not_retained_data_url";
 /// A capture that ends names each transfer the receiver has not answered yet
 /// with this reason (protocol/README.md). It does not say the artifact is
 /// lost: the receiver may still store it, and then its manifest says so.
@@ -177,11 +173,11 @@ fn body_refusal(state: u8) -> Option<&'static str> {
 }
 
 /// Version 2 request_target retention states that did not retain the full
-/// target. 4 appears only from a browser that had a session budget. Scheme 0
-/// is every scheme but HTTP(S) and WebSocket.
+/// target. 4 appears only from a browser that had a session budget. A URL that
+/// names no server (scheme 0) is not refused: `data_urls` counts it.
 fn target_refusal(scheme: u8, retention: u8) -> Option<&'static str> {
     Some(match retention {
-        5 if scheme == 0 => LONG_DATA_URL,
+        5 if scheme == 0 => return None,
         2 => "not_retained_artifact_unavailable",
         3 => "not_retained_transfer_refused",
         4 => "not_retained_session_budget",

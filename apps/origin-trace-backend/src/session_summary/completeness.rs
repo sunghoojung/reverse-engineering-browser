@@ -6,8 +6,8 @@ use crate::{
     event_index::{self, Ends, Indexes},
     index_db::{Position, SqlResult},
     session_completeness::{
-        self, ArtifactNames, Connections, Files, IndexState, Inputs, LeftOut, ScriptTexts,
-        Unattributed, WorkerAnswers,
+        self, ArtifactNames, Connections, DataUrls, Files, IndexState, Inputs, LeftOut,
+        ScriptTexts, Unattributed, WorkerAnswers,
         files::{self, Record, Stores},
     },
     websocket::store::{self, Loss},
@@ -234,6 +234,7 @@ pub(super) fn assess(
             races: stored.worker_answers.races,
             content: stored.count("request_headers") > 0,
         },
+        data_urls: stored.data_urls,
         index: &index,
         broker_connected,
     })
@@ -260,6 +261,7 @@ pub(super) fn without_store(files: &Files, broker_connected: bool) -> Value {
         content: &[],
         unattributed: Unattributed::default(),
         worker_answers: WorkerAnswers::default(),
+        data_urls: DataUrls::default(),
         index: &IndexState::default(),
         broker_connected,
     })
@@ -307,7 +309,7 @@ pub fn completeness(
     let Some(index) = indexes.summary_index(deadline)? else {
         return Ok(without_store(files, broker_connected));
     };
-    let stored = Stored::read(index.connection, &index.position)?;
+    let stored = Stored::read(index.connection, &index.position, artifacts, files)?;
     let ends = event_index::ends(index.connection)?;
     let stopped = index.stopped.as_ref().map(|error| error.message.clone());
     let texts = script_sources::join(index.connection, artifacts, deadline)?.texts();

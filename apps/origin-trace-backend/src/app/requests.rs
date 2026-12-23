@@ -95,12 +95,18 @@ impl App {
         &self,
         session: &str,
         request: &str,
-    ) -> Result<(Option<event_query::RecordRange>, String)> {
+    ) -> Result<(Option<event_query::RecordRange>, String, Value)> {
         let (session, request) = (session.to_owned(), request.to_owned());
         self.requests
             .run(move |index| {
                 let range = index.member_range(Some(&session), None, &request)?;
-                Ok((range, index.progress_marker()))
+                // The headers a service worker gave are under another ID.
+                let answer = match index.service_worker_answer(&session, &request)? {
+                    Some((process, request)) => json!({"session_id": session,
+                        "process_id": process, "request_id": request}),
+                    None => Value::Null,
+                };
+                Ok((range, index.progress_marker(), answer))
             })
             .await
     }
@@ -239,7 +245,7 @@ impl App {
             let filter = event_query::event_filter(&q)?;
             let options = self.options.clone();
             // Coverage also depends on how far the index has read, with no store change.
-            let (range, progress) = self.locate_request(&session, &request).await?;
+            let (range, progress, answer) = self.locate_request(&session, &request).await?;
             etag = Some(evidence::resource_etag(
                 &options.store,
                 &format!(
@@ -277,6 +283,7 @@ impl App {
                     credentials,
                 );
                 document["coverage"] = detail.coverage.to_json();
+                document["service_worker_answer"] = answer;
                 note_chromium_names(&mut document, &options.store);
                 Ok(document)
             })
@@ -300,7 +307,7 @@ impl App {
             let credentials = q.credentials()?;
             let filter = event_query::event_filter(&q)?;
             let options = self.options.clone();
-            let (range, progress) = self.locate_request(&session, &request).await?;
+            let (range, progress, _) = self.locate_request(&session, &request).await?;
             etag = Some(evidence::resource_etag(
                 &options.store,
                 &format!(

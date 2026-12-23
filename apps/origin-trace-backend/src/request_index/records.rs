@@ -2,7 +2,10 @@
 //! renderer and browser identities, memory cache reuse and response body
 //! records.
 use super::{BodyRecord, Target, js_space, number, payload_text, query::token_char, text};
-use crate::chromium_names::{self, NAMES};
+use crate::{
+    chromium_names::{self, NAMES},
+    websocket::records::PAGE_REFUSALS,
+};
 use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
@@ -203,7 +206,7 @@ pub(super) fn shields_outcome(
 /// blocked before the network" in protocol/native-network-v3.md). A reason
 /// this version does not know is `other`.
 pub(super) fn blocked_reason(kind: &str, version: u64, payload: &str) -> Option<&'static str> {
-    const REASONS: [&str; 12] = [
+    const REASONS: [&str; 13] = [
         "csp",
         "mixed_content",
         "same_origin_mode",
@@ -215,11 +218,19 @@ pub(super) fn blocked_reason(kind: &str, version: u64, payload: &str) -> Option<
         "url_credentials",
         "svg_image",
         "svg_use_data_url",
+        "too_many_sockets",
         "other",
     ];
-    let reason = payload
-        .strip_prefix("blocked_before_network; ")
-        .filter(|_| kind == "request_failed" && version >= 3)?;
+    if kind != "request_failed" || version < 3 {
+        return None;
+    }
+    // A WebSocket's refusal is the reason alone, with a name of its own for
+    // the policy (protocol/native-websocket-v1.md).
+    let reason = match payload {
+        "content_security_policy" => "csp",
+        socket if PAGE_REFUSALS.contains(&socket) => socket,
+        _ => payload.strip_prefix("blocked_before_network; ")?,
+    };
     REASONS
         .into_iter()
         .find(|known| *known == reason)
@@ -353,6 +364,18 @@ pub(super) fn browser_key(event: &Value) -> Option<String> {
         )),
         None => legacy_key(event),
     }
+}
+/// Whether the record is the renderer's end of a request a service worker
+/// handled. The browser's record of the worker's answer names that request, so
+/// the two are one row even when the renderer's start was dropped.
+pub(super) fn worker_end(event: &Value) -> bool {
+    matches!(
+        event["type"].as_str(),
+        Some("request_completed" | "request_failed")
+    ) && number(&event["flags"]) & 4 != 0
+        && number(&event["initiator_process_id"]) == 0
+        && text(&event["request_id"]) != "0"
+        && context_token(event).is_none()
 }
 pub(super) fn renderer_identity(event: &Value) -> String {
     format!(

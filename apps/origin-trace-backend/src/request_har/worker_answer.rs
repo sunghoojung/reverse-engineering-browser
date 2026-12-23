@@ -13,15 +13,11 @@ use crate::event_query::{self, EventFilter, RecordRange};
 use crate::request_headers::{self, Credentials, Drops};
 use crate::request_index;
 
-/// The browser numbers these answers from here up, far past every other
-/// request ID and below 2^53.
-const FIRST: u64 = 0b11 << 51;
-
 /// The request ID and the session of the answer in `row`.
 fn member(row: &Value) -> Option<(&str, &str)> {
     row["members"].as_array()?.iter().find_map(|member| {
         let request = member["request_id"].as_str()?;
-        (request.parse::<u64>().ok()? > FIRST).then_some((member["session_id"].as_str()?, request))
+        (request.parse::<u64>().ok()? > request_index::FIRST_WORKER_ANSWER).then_some((member["session_id"].as_str()?, request))
     })
 }
 
@@ -45,7 +41,9 @@ pub(super) fn comment(row: &Value, network: &Value) -> Option<String> {
         "A service worker answered this request, not a server. What the worker fetched for it, if anything, has entries of its own.".into()
     } else {
         let status = match network["status"].as_u64() {
-            Some(status) => format!("The server's answer, with status {status}, is in _reb.network_answer."),
+            Some(status) => {
+                format!("The server's answer, with status {status}, is in _reb.network_answer.")
+            }
             None => "No answer of the server arrived.".into(),
         };
         format!("A service worker answered this request, which also went to the server. {status}")
@@ -70,8 +68,7 @@ pub(super) fn network<'a>(
         return (Value::Null, Vec::new());
     };
     let payload = hex::decode(response["payload"].as_str().unwrap_or("")).unwrap_or_default();
-    let (mime, protocol) =
-        request_index::response_metadata(&request_index::payload_text(&payload));
+    let (mime, protocol) = request_index::response_metadata(&request_index::payload_text(&payload));
     // An early_hints block is a 103's, never this response's.
     let blocks = side(hop, "response");
     let chosen = ["network", "browser"].into_iter().find_map(|source| {

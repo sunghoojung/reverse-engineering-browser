@@ -5,7 +5,7 @@ use super::{
     fold::{fold_child, fold_lifecycle},
     lost_headers::lists,
     number,
-    records::{browser_key, correlated_identity, legacy_key, rank, renderer_identity},
+    records::{browser_key, correlated_identity, legacy_key, rank, renderer_identity, worker_end},
     root,
     sql::load,
     text,
@@ -159,6 +159,21 @@ fn write_row(transaction: &Transaction<'_>, ordinal: i64, row: &Row) -> Result<(
             lists(row) as u8,
         ])
         .sql()?;
+    for start in &row.later_starts {
+        transaction
+            .prepare_cached(
+                "INSERT OR IGNORE INTO later_starts(session, process, sequence, ordinal)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )
+            .sql()?
+            .execute(params![
+                start.session,
+                start.process,
+                start.sequence,
+                ordinal
+            ])
+            .sql()?;
+    }
     if let Some((session, process, sequence)) = &row.preflight_of {
         transaction
             .prepare_cached(
@@ -318,7 +333,11 @@ impl Batch {
 
     /// Port of `requestIdentity` over the browser keys learned so far.
     fn identity(&mut self, transaction: &Transaction<'_>, event: &Value) -> Result<String> {
-        if event["type"] == "request_initiated" || event["type"] == "memory_cache_reuse" {
+        if matches!(
+            event["type"].as_str(),
+            Some("request_initiated" | "request_initiator_stack" | "memory_cache_reuse")
+        ) || worker_end(event)
+        {
             return Ok(renderer_identity(event));
         }
         let request = text(&event["request_id"]);

@@ -61,9 +61,16 @@ CREATE TABLE IF NOT EXISTS states(ordinal INTEGER PRIMARY KEY, data BLOB NOT NUL
 CREATE INDEX IF NOT EXISTS rows_documents ON rows(tab, first_ns, ordinal)
     WHERE main_frame = 1 AND tab != 0;
 -- A CORS preflight names the request_started of the request it was sent for:
--- the row that has it, and the preflights that name one.
+-- the row that has it, as its first or as a later one, and the preflights
+-- that name one.
 CREATE INDEX IF NOT EXISTS rows_starts ON rows(root_session, root_process, root_sequence)
     WHERE start_request IS NOT NULL;
+CREATE TABLE IF NOT EXISTS later_starts(
+    session TEXT NOT NULL,
+    process INTEGER NOT NULL,
+    sequence TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    PRIMARY KEY (session, process, sequence)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS preflights(
     session TEXT NOT NULL,
     process INTEGER NOT NULL,
@@ -175,7 +182,10 @@ pub(super) fn asking_row(connection: &Connection, row: &Row) -> Result<Option<Ro
     let ordinal: Option<i64> = connection
         .prepare_cached(
             "SELECT ordinal FROM rows WHERE start_request IS NOT NULL
-             AND root_session = ?1 AND root_process = ?2 AND root_sequence = ?3",
+             AND root_session = ?1 AND root_process = ?2 AND root_sequence = ?3
+             UNION ALL
+             SELECT ordinal FROM later_starts
+             WHERE session = ?1 AND process = ?2 AND sequence = ?3",
         )
         .sql()?
         .query_row(params![session, process, sequence], |row| row.get(0))
@@ -186,21 +196,22 @@ pub(super) fn asking_row(connection: &Connection, row: &Row) -> Result<Option<Ro
 
 /// The CORS preflights sent for a row, one for each hop that needed one.
 pub(super) fn preflights(connection: &Connection, row: &Row) -> Result<Vec<Row>> {
-    let Some(start) = &row.roots[0] else {
-        return Ok(Vec::new());
-    };
-    let ordinals = collect(
-        connection
-            .prepare_cached(
-                "SELECT ordinal FROM preflights
-                 WHERE session = ?1 AND process = ?2 AND sequence = ?3 ORDER BY ordinal",
-            )
-            .sql()?
-            .query_map(
-                params![start.session, start.process, start.sequence],
-                |row| row.get::<_, i64>(0),
-            ),
-    )?;
+    let mut ordinals = Vec::new();
+    for start in row.roots[0].iter().chain(&row.later_starts) {
+        ordinals.extend(collect(
+            connection
+                .prepare_cached(
+                    "SELECT ordinal FROM preflights
+                     WHERE session = ?1 AND process = ?2 AND sequence = ?3",
+                )
+                .sql()?
+                .query_map(
+                    params![start.session, start.process, start.sequence],
+                    |row| row.get::<_, i64>(0),
+                ),
+        )?);
+    }
+    ordinals.sort_unstable();
     ordinals
         .into_iter()
         .map(|ordinal| load(connection, ordinal))

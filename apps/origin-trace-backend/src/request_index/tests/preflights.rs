@@ -6,7 +6,8 @@ use super::*;
 const PREFLIGHT: u64 = 1 << 52;
 
 /// A request a page's script sent after its preflight was answered, one the
-/// server refused, and a preflight whose asking request the store never held.
+/// server refused, one the browser started twice, whose preflight names the
+/// second start, and a preflight whose asking request the store never held.
 pub(super) fn preflights(store: &mut Store) {
     let tab = |extra: Value| {
         merge(
@@ -27,17 +28,22 @@ pub(super) fn preflights(store: &mut Store) {
     };
     let (allowed, allowed_start) = asking(1);
     let (refused, refused_start) = asking(2);
+    let (twice, _) = asking(3);
+    let set = json!({"resource_type": 13, "loader_kind": 3, "scheme_class": 2,
+        "initiator_process_id": 52, "initiator_request_id": 3});
+    let second_start = store.push(7, twice, "request_started", b"PUT ask.test", tab(set));
     for (id, parent) in [
         (1, allowed_start.as_str()),
         (2, &refused_start),
         (3, "999999"),
+        (4, &second_start),
     ] {
         let set = json!({"resource_type": 13, "loader_kind": 11, "scheme_class": 2,
             "parent_event_id": parent});
         let id = PREFLIGHT + id;
         store.push(7, id, "request_started", b"OPTIONS ask.test", tab(set));
     }
-    for (id, status) in [(1, 204), (2, 403)] {
+    for (id, status) in [(1, 204), (2, 403), (4, 204)] {
         let set = tab(json!({"status_code": status}));
         let id = PREFLIGHT + id;
         store.push(7, id, "response_started", b"; protocol=h2", set);
@@ -103,6 +109,14 @@ fn a_preflight_has_a_row_tied_to_the_request_it_was_sent_for() {
                 null,
                 [["OPTIONS", 403]]
             ],
+            [
+                "PUT",
+                "pending",
+                "renderer",
+                "pending",
+                null,
+                [["OPTIONS", 204]]
+            ],
             ["OPTIONS", 204, "preflight", "preflight", id(0), []],
             ["OPTIONS", 403, "preflight", "preflight", id(1), []],
             [
@@ -113,10 +127,11 @@ fn a_preflight_has_a_row_tied_to_the_request_it_was_sent_for() {
                 null,
                 []
             ],
+            ["OPTIONS", 204, "preflight", "preflight", id(2), []],
         ])
     );
     let found = page(&mut index, "limit=50&q=method:options");
-    assert_eq!(found["matching"], 3);
+    assert_eq!(found["matching"], 4);
 }
 
 /// A preflight carries its document's resource type, and is never that document.

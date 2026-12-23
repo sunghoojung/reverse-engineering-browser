@@ -127,7 +127,7 @@ function trafficResponseUnseen(request, contentSession, kind = responseBodyCase(
     failed_before_response: request?.fromServiceWorker
       ? `The service worker ended this request without a response${error}, so there was no body.`
       : `Failed before any response${error}, so there was no body.`,
-    blocked_by_orb: `Blocked by the browser${error}: another origin sent this answer, and Opaque Response Blocking (ORB) gave the page a network error instead. The body is not recorded. The Headers tab has the headers the server sent.`,
+    blocked_by_orb: `Blocked by the browser${error}: another origin sent this answer, and Opaque Response Blocking (ORB) gave the page a network error instead. The body is not recorded. If this session kept the server's headers, the Headers tab has them.`,
     cancelled_before_response: request?.fromServiceWorker
       ? 'Cancelled while the service worker held it, before any response, so there was no body.'
       : 'Cancelled before any response: the page or browser stopped the request, so there was no body.',

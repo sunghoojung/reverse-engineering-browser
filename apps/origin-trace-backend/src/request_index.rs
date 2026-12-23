@@ -66,6 +66,9 @@ const HELD_ROWS: usize = 4096;
 const HELD_KEYS: usize = 65_536;
 const DEFAULT_PAGE: usize = 100;
 const MAX_PAGE: usize = 500;
+/// The browser numbers the answers of service workers from here up, far past
+/// every other request ID and below 2^53.
+pub(crate) const FIRST_WORKER_ANSWER: u64 = 0b11 << 51;
 /// What Chromium names a connection that negotiated no protocol, as plain HTTP
 /// does. The record keeps it; a row answers null, as it does for no protocol.
 const NO_ALPN: &str = "unknown";
@@ -274,6 +277,9 @@ struct Row {
     browser_start: Option<u8>,
     /// A CORS preflight: the `request_started` of the request it was sent for.
     preflight_of: Option<(String, u32, String)>,
+    /// Every `request_started` after the row's first, which a preflight can
+    /// name as well.
+    later_starts: Vec<Root>,
     /// What the browser recorded of the request's end (`Lifecycle::bits`).
     lifecycle: u8,
     /// Its header blocks and cookie lists; None in a metadata session.
@@ -550,6 +556,37 @@ impl RequestIndex {
             end: end as u64,
             indexed,
         }))
+    }
+
+    /// Who answered `request` in a service worker's place: the process and the
+    /// request ID its answer's records have, which are not the request's own.
+    /// None for the answer's own ID, and for a request nothing says that of.
+    pub fn service_worker_answer(
+        &mut self,
+        session: &str,
+        request: &str,
+    ) -> Result<Option<(u32, String)>> {
+        self.read()?;
+        let row: Option<i64> = self
+            .db()
+            .prepare_cached(
+                "SELECT m.ordinal FROM members m JOIN rows r ON r.ordinal = m.ordinal
+                WHERE m.request = ?1 AND m.session = ?2
+                ORDER BY r.loader = 1 DESC, m.ordinal LIMIT 1",
+            )
+            .sql()?
+            .query_row([request, session], |row| row.get(0))
+            .optional()
+            .sql()?;
+        let Some(row) = row else { return Ok(None) };
+        let members = sql::load(self.db(), row)?.members;
+        let answer = members.into_iter().find(|member| {
+            let number = member.request.parse::<u64>();
+            member.session == session
+                && member.request != request
+                && number.is_ok_and(|number| number > FIRST_WORKER_ANSWER)
+        });
+        Ok(answer.map(|member| (member.process, member.request)))
     }
 
     /// Identifies how far the index has reached while it is behind the store,

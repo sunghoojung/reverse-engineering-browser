@@ -25,6 +25,7 @@ use std::{
 
 mod completeness;
 mod connections;
+mod data_urls;
 mod dispatch_sites;
 mod event_counts;
 mod exclusions;
@@ -38,6 +39,7 @@ mod tests;
 mod worker_answers;
 
 pub use completeness::{completeness, read_files as completeness_files};
+use data_urls::LongUrls;
 use event_counts::EventCounts;
 use exclusions::{Exclusions, exclusion_class};
 use header_coverage::{HeaderCoverage, missing_check};
@@ -45,9 +47,11 @@ use meanings::{
     body_case_meaning, content_meaning, exclusion_meaning, failure_meaning, gap_meaning,
     refusal_meaning,
 };
-pub(crate) use meanings::{counts_windows, excluded_by_filter, long_data_url_meaning};
+pub(crate) use meanings::{
+    counts_windows, excluded_by_filter, long_data_url_meaning, script_data_url_meaning,
+};
 use refusals::Refusals;
-pub(crate) use refusals::{LONG_DATA_URL, kept_body, names_disk_reserve, names_no_answer};
+pub(crate) use refusals::{kept_body, names_disk_reserve, names_no_answer};
 use script_sources::ScriptSources;
 use stored::Stored;
 use worker_answers::WorkerAnswers;
@@ -164,6 +168,7 @@ pub(crate) struct Fold {
     refusals: Refusals,
     header_coverage: HeaderCoverage,
     worker_answers: WorkerAnswers,
+    long_urls: LongUrls,
     script_sources: ScriptSources,
     dispatch_sites: dispatch_sites::Folded,
 }
@@ -175,6 +180,7 @@ impl Fold {
         self.refusals.record(event);
         self.header_coverage.record(event);
         self.worker_answers.record(event);
+        self.long_urls.record(event);
         self.script_sources.record(event);
         self.dispatch_sites.record(event);
     }
@@ -186,6 +192,7 @@ impl Fold {
         self.refusals.write(transaction)?;
         self.header_coverage.write(transaction)?;
         self.worker_answers.write(transaction)?;
+        self.long_urls.write(transaction)?;
         self.script_sources.write(transaction)?;
         self.dispatch_sites.write(transaction)
     }
@@ -213,7 +220,7 @@ pub fn build(
     let (position, stopped, stored, scripts, script_checks, dispatch, ends, names, indexed) =
         match indexes.summary_index(deadline)? {
             Some(index) => {
-                let stored = Stored::read(index.connection, &index.position)?;
+                let stored = Stored::read(index.connection, &index.position, artifacts, &files)?;
                 let texts = script_sources::join(index.connection, artifacts, deadline)?;
                 let (scripts, script_checks) = script_sources::document(index.connection, &texts)?;
                 let dispatch =
@@ -416,19 +423,36 @@ pub fn build(
         checks.push(item);
     }
     for (category, reason, count) in &stored.content {
-        let mut item = if reason == LONG_DATA_URL {
-            check("long_data_urls", "info", long_data_url_meaning(*count))
-        } else {
-            check(
-                "request_content_not_retained",
-                "warning",
-                content_meaning(category, reason, *count),
-            )
-        };
+        let mut item = check(
+            "request_content_not_retained",
+            "warning",
+            content_meaning(category, reason, *count),
+        );
         item["category"] = json!(category);
         item["reason"] = json!(reason);
         item["count"] = json!(count.to_string());
         checks.push(item);
+    }
+    let urls = stored.data_urls;
+    for (code, severity, message, count) in [
+        (
+            "long_data_urls",
+            "info",
+            long_data_url_meaning(urls),
+            urls.left_out(),
+        ),
+        (
+            "script_data_urls",
+            "warning",
+            script_data_url_meaning(urls.asked_by_script),
+            urls.asked_by_script,
+        ),
+    ] {
+        if count > 0 {
+            let mut item = check(code, severity, message);
+            item["count"] = json!(count.to_string());
+            checks.push(item);
+        }
     }
     let (blocks, lists) = (stored.unattributed_blocks, stored.unattributed_lists);
     if blocks > 0 || lists > 0 {

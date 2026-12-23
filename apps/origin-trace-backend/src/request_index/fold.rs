@@ -6,7 +6,7 @@ use super::{
         blocked_reason, canonical, context_token, decode_response_body, decode_target,
         extension_link, length, memory_cache, memory_cache_resource, memory_cache_target,
         mime_class, network_target, resource, response_metadata, scoped_target, shields_outcome,
-        tab_link,
+        tab_link, worker_end,
     },
     text,
 };
@@ -79,6 +79,7 @@ impl Row {
             renderer_start: None,
             browser_start: None,
             preflight_of: None,
+            later_starts: Vec::new(),
             lifecycle: 0,
             headers: None,
         }
@@ -272,11 +273,7 @@ pub(super) fn fold_lifecycle(
     }
     row.browser |= context_token(event).is_some();
     lost_headers::fold_lifecycle(row, event);
-    if matches!(kind, "request_completed" | "request_failed")
-        && number(&event["flags"]) & 4 != 0
-        && number(&event["initiator_process_id"]) == 0
-        && context_token(event).is_none()
-    {
+    if worker_end(event) {
         row.worker_answer = Some((kind == "request_failed", code, number(&event["error_code"])));
     }
     if let Some((method, value)) = target.filter(|_| incoming >= row.target_rank) {
@@ -418,7 +415,10 @@ pub(super) fn fold_lifecycle(
             _ => None,
         };
         if let Some(slot) = slot {
-            row.roots[slot].get_or_insert_with(|| root.clone());
+            let first = row.roots[slot].get_or_insert_with(|| root.clone());
+            if slot == 0 && *first != root {
+                row.later_starts.push(root.clone());
+            }
         }
         row.roots[2].get_or_insert(root);
     }

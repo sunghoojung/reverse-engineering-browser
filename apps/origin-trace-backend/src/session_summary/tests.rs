@@ -2,6 +2,7 @@
 //! tests of one topic.
 use super::*;
 
+mod data_urls;
 mod dispatch_sites;
 mod exclusions;
 mod gaps;

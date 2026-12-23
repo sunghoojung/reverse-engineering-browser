@@ -291,8 +291,9 @@ renderer completion with `from_service_worker` on a row that also has browser
 records is always a race, and consumers take the row's outcome (failed,
 status, error) from that completion, and mark the row `race_network`. That
 completion is what the page received whichever side answered. A recorded
-[answer](#what-a-service-worker-answers) on the row says it was the worker;
-without one the records do not say which side it was.
+[answer](#what-a-service-worker-answers) on the row says it was the worker.
+Without one it was the network in a session whose browser records those answers,
+and in another the records do not say which side it was.
 
 The loader knows only the renderer request ID, so the renderer keeps recorded
 http(s) starts in 1,024 slots indexed by the request ID's low 10 bits
@@ -469,11 +470,24 @@ another process or session is dropped. A child the renderer could not send
 (no host on its thread) stays in the ring as `not_retained_artifact_unavailable`
 with its prefix. A target with no origin or longer than 2 MiB stays in the ring
 as `not_retained_url`, as the browser decides for its own. With scheme 0 that is
-no loss: a page can hold hundreds of inline `data:` images, whose bytes are in
+on purpose: a page can hold hundreds of inline `data:` images, whose bytes are in
 the document, style sheet or script that holds them, and each row keeps the
-length and the first 116 bytes. The session summary counts them as `long_data_urls`, severity `info`, and
-the verdict as an exclusion of that name
+length and the first 116 bytes. The session summary counts them as
+`long_data_urls`, severity `info`, and the verdict as an exclusion of that name
 ([causes](capture-completeness-v1.md#causes)).
+
+A script can also make such a URL as it runs, and then no document holds the
+rest of it. What the session knows of that is said apart:
+
+- One whose request has a caller (`request_initiator_stack`, starter `script`),
+  as a `fetch()` of it does, is counted as `script_data_urls`: severity
+  `warning`, unproven in the verdict, since the text of a stored script may hold
+  the URL.
+- One whose length and first 116 bytes are those of a stored canvas image
+  (`canvas_data_url`, the whole text `toDataURL()` returned) is whole there, and
+  the message of `long_data_urls` counts it.
+- An inline image is a `memory_cache_reuse`, which has no caller, so nothing says
+  whether markup or a script set its URL. The message says so.
 
 ### Request owners and tabs
 
@@ -1215,6 +1229,7 @@ trace. It is now a row like that of any other request:
 | `url_credentials` | Its URL holds a user name or a password, which a page's subresource may not |
 | `svg_image` | An SVG image asked for it, which may load only `data:` URLs |
 | `svg_use_data_url` | It is a `data:` URL in an SVG `<use>` |
+| `too_many_sockets` | The page or its site had too many WebSockets open |
 | `other` | Another check, such as a local file asked for by a web page |
 
 Blink gives such a load no net error. The record has the code that Chromium
@@ -1240,6 +1255,11 @@ its own:
 - `<track>`: `csp`
 - `<object>` and `<embed>`: `csp` and `mixed_content`, whatever they would have
   loaded
+
+A WebSocket the page's own security refuses has a record of its own too, with
+its reason alone as the payload
+([WebSocket records](native-websocket-v1.md#the-records-of-one-connection)).
+Its `blocked_reason` is that reason, `csp` for `content_security_policy`.
 
 What the preload scanner is refused is not recorded, because the parser
 asks for it again. A request Blink refuses at a redirect keeps the row of the
@@ -2350,6 +2370,11 @@ Full access those values stay in the binary artifact. Each document's
 API returns another value, such as a `Location` query, as captured. `reb-api
 mcp` withholds every header value without `--allow-content`
 ([withheld content](http-api.md#withheld-content)).
+
+[What a service worker answered](#what-a-service-worker-answers) has records of
+its own request ID, so a read of the request it answered names it in
+`service_worker_answer`, and a read of that `request_id` has the headers the
+worker gave.
 
 ### Missing final blocks
 

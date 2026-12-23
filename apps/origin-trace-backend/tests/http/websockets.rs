@@ -344,6 +344,9 @@ async fn each_connection_is_a_row_that_says_how_it_ended() {
         .unwrap();
     assert_eq!(refused["socket"]["closer"], "page_policy");
     assert_eq!(refused["socket"]["refusal"], "content_security_policy");
+    assert_eq!(refused["blocked_reason"], "csp", "{refused}");
+    let others = rows.iter().filter(|row| !row["blocked_reason"].is_null());
+    assert_eq!(others.count(), 1, "no other connection was refused in the page");
     let states = [
         ("chat", "closed", "page"),
         ("server-closes", "closed", "server"),

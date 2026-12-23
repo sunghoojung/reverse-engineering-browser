@@ -1738,7 +1738,7 @@
             "name": "request_id",
             "in": "query",
             "required": true,
-            "description": "Browser request ID of the request records. The headers of a service worker's answer are under the answer's own ID: the member of the get_requests row whose request_id is above 6755399441055744.",
+            "description": "Browser request ID of the request records. The headers of a service worker's answer are under the answer's own ID, which service_worker_answer names.",
             "schema": {
               "$ref": "#/components/schemas/NonzeroUint64String"
             }
@@ -19126,12 +19126,39 @@
           "session_id",
           "request_id",
           "hops",
+          "service_worker_answer",
           "malformed_records",
           "unattached_records",
           "coverage",
           "credential_values"
         ],
         "properties": {
+          "service_worker_answer": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "required": [
+              "session_id",
+              "process_id",
+              "request_id"
+            ],
+            "description": "The answer a service worker gave to this request, when a record names one. Its records have this request_id, so the headers the worker gave are what this operation returns for it. Null when no record names an answer, and for the answer's own ID.",
+            "properties": {
+              "session_id": {
+                "$ref": "#/components/schemas/NonzeroUint64String"
+              },
+              "process_id": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "request_id": {
+                "$ref": "#/components/schemas/NonzeroUint64String"
+              }
+            }
+          },
           "chromium_names_note": {
             "$ref": "#/components/schemas/ChromiumNamesNote"
           },
@@ -28222,6 +28249,7 @@
               "url_credentials",
               "svg_image",
               "svg_use_data_url",
+              "too_many_sockets",
               "other",
               null
             ],
@@ -28676,7 +28704,8 @@
           "request_body",
           "response_headers",
           "response_body",
-          "websocket_messages"
+          "websocket_messages",
+          "network_answer"
         ]
       },
       "RequestHarEntry": {
@@ -57917,6 +57946,7 @@
                     "artifact_capture_failed",
                     "request_content_not_retained",
                     "long_data_urls",
+                    "script_data_urls",
                     "network_headers_unattributed",
                     "final_headers_missing",
                     "queue_drops",

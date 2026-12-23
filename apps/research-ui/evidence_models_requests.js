@@ -5,7 +5,10 @@
 
       // The reasons Blink names for a request it refused; a later browser's is 'other'.
       const BLOCKED_REASONS = Object.freeze(['csp', 'mixed_content', 'same_origin_mode', 'no_cors_redirect_mode', 'unsupported_scheme',
-        'integrity_policy', 'subresource_filter', 'inspector', 'url_credentials', 'svg_image', 'svg_use_data_url', 'other']);
+        'integrity_policy', 'subresource_filter', 'inspector', 'url_credentials', 'svg_image', 'svg_use_data_url', 'too_many_sockets', 'other']);
+      // What a WebSocket's refusal says, which is the reason alone (protocol/native-websocket-v1.md).
+      const SOCKET_REFUSALS = Object.freeze({content_security_policy: 'csp', mixed_content: 'mixed_content',
+        subresource_filter: 'subresource_filter', too_many_sockets: 'too_many_sockets'});
 
       // A child record joins its exact parent lifecycle record, never by URL.
       function requestChildOf(details, parent, type) {
@@ -204,6 +207,15 @@
         return keys;
       }
 
+      // The renderer's end of a request a service worker handled. The browser's
+      // record of the worker's answer names that request, so the two are one row
+      // even when the renderer's start was dropped.
+      function serviceWorkerEnd(event) {
+        return event.protocol_version >= 2 && ['request_completed', 'request_failed'].includes(event.type) &&
+          (event.flags & 4) !== 0 && event.initiator_process_id === 0 && !browserContextToken(event) &&
+          integerText(event, 'request_id') !== '0';
+      }
+
       function requestIdentity(event, browserRequestKeys) {
         const session = integerText(event, 'session_id');
         if (event.protocol_version === 1) {
@@ -211,7 +223,7 @@
         }
 
         const requestId = integerText(event, 'request_id');
-        if (['request_initiated', 'request_initiator_stack', 'memory_cache_reuse'].includes(event.type)) {
+        if (['request_initiated', 'request_initiator_stack', 'memory_cache_reuse'].includes(event.type) || serviceWorkerEnd(event)) {
           return rendererRequestIdentity(event);
         }
         const hasInitiator = event.initiator_process_id > 0;
@@ -375,8 +387,7 @@
           // A renderer completion with from_service_worker is what the page
           // received; the browser's records on such a row are a race network
           // request (protocol/native-network-v3.md).
-          const workerAnswer = versioned && ['request_completed', 'request_failed'].includes(event.type) &&
-            (event.flags & 4) !== 0 && event.initiator_process_id === 0 && !browserContextToken(event)
+          const workerAnswer = serviceWorkerEnd(event)
             ? {failed: event.type === 'request_failed', code: numericStatus, errorCode: event.error_code}
             : previous?.workerAnswer ?? null;
           const shields = versioned && event.type === 'response_started' && payload.startsWith('synthetic_shields; ')
@@ -384,11 +395,12 @@
             : event.protocol_version >= 3 && event.type === 'request_failed' && event.error_code === -20 &&
               payload === 'blocked_by_shields' ? 'blocked' : previous?.shields ?? null;
           // Why Blink refused it before any loader existed (protocol/native-network-v3.md).
-          const refusal = event.protocol_version >= 3 && event.type === 'request_failed' && /^blocked_before_network; (.*)$/s.exec(payload);
+          const refused = event.protocol_version >= 3 && event.type === 'request_failed'
+            ? SOCKET_REFUSALS[payload] ?? /^blocked_before_network; (.*)$/s.exec(payload)?.[1] : undefined;
           requests.set(id, {
             id,
             shields,
-            blockedReason: refusal ? BLOCKED_REASONS.includes(refusal[1]) ? refusal[1] : 'other' : previous?.blockedReason ?? null,
+            blockedReason: refused === undefined ? previous?.blockedReason ?? null : BLOCKED_REASONS.includes(refused) ? refused : 'other',
             path: updatesTarget ? target.value : previous?.path ?? 'Unidentified network event',
             method: updatesTarget && target.method ? target.method : previous?.method ?? 'EVENT',
             status,
@@ -480,8 +492,10 @@
         for (const row of rows) {
           row.preflightFor = null;
           row.preflights = [];
-          const start = row.events.find(event => event.type === 'request_started' && event.request_id !== '0');
-          if (start) starts.set(`${start.session_id}:${start.process_id}:${start.sequence_number}`, row);
+          for (const start of row.events) {
+            if (start.type !== 'request_started' || start.request_id === '0') continue;
+            starts.set(`${start.session_id}:${start.process_id}:${start.sequence_number}`, row);
+          }
         }
         for (const row of rows) {
           const asking = row.preflightOf ? starts.get(row.preflightOf) : null;

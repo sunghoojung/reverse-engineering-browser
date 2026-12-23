@@ -16,7 +16,7 @@
 //! for that reason alone.
 use crate::count_text::plural;
 use crate::event_index::{Ends, ReportedStream, Totals};
-use crate::session_summary::{LONG_DATA_URL, long_data_url_meaning};
+use crate::session_summary::{long_data_url_meaning, script_data_url_meaning};
 use crate::websocket::{records::Recorder, store::Loss};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -198,6 +198,27 @@ pub struct Unattributed {
     pub lists: u64,
 }
 
+/// The URLs that name no server, such as `data:` URLs, longer than the start
+/// their record keeps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DataUrls {
+    /// Whole in the session as a canvas image a script read out.
+    pub canvas_images: u64,
+    /// The other ones a script asked for.
+    pub asked_by_script: u64,
+    /// A page's inline images and the rest, whose records do not say that a
+    /// script asked.
+    pub others: u64,
+}
+
+impl DataUrls {
+    /// The ones left short on purpose, that no record ties to a script whose
+    /// bytes may be gone.
+    pub fn left_out(self) -> u64 {
+        self.canvas_images.saturating_add(self.others)
+    }
+}
+
 /// Requests a service worker answered whose answer no record holds, those that
 /// raced one against the network and may have been, and whether the session
 /// keeps what requests carry.
@@ -246,6 +267,7 @@ pub struct Inputs<'a> {
     pub content: &'a [(String, String, u64)],
     pub unattributed: Unattributed,
     pub worker_answers: WorkerAnswers,
+    pub data_urls: DataUrls,
     pub index: &'a IndexState,
     /// The backend sees a live broker, whatever the lock says.
     pub broker_connected: bool,
@@ -461,17 +483,6 @@ fn exclusions(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
         );
     }
     for (category, reason, count) in inputs.content {
-        if reason == LONG_DATA_URL {
-            causes.push(
-                Cause::new(
-                    "long_data_urls",
-                    Certainty::Exclusion,
-                    long_data_url_meaning(*count),
-                )
-                .count(*count),
-            );
-            continue;
-        }
         causes.push(
             Cause::new(
                 "request_content_not_retained",
@@ -485,6 +496,27 @@ fn exclusions(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
             .count(*count)
             .with("category", json!(category))
             .with("reason", json!(reason)),
+        );
+    }
+    let urls = inputs.data_urls;
+    if urls.left_out() > 0 {
+        causes.push(
+            Cause::new(
+                "long_data_urls",
+                Certainty::Exclusion,
+                long_data_url_meaning(urls),
+            )
+            .count(urls.left_out()),
+        );
+    }
+    if urls.asked_by_script > 0 {
+        causes.push(
+            Cause::new(
+                "script_data_urls",
+                Certainty::Unproven,
+                script_data_url_meaning(urls.asked_by_script),
+            )
+            .count(urls.asked_by_script),
         );
     }
 }

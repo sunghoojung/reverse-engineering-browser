@@ -64,7 +64,11 @@ the C++ drivers, `services.py` drives the receiver and broker executables, and
   vector of `protocol/capture-stream-end-v1.vectors.json`, and the ten refused
   ones are refused in the overlay's envelope (`probe_host_stream_end_test.h`,
   `stream_end_vectors_test.h`, `protocol/native-stream-end-v1.md`). A stream
-  whose renderer never began writes none. `probe_host_hostile_test.h` writes the
+  whose renderer never began writes none. `probe_host_last_counts_test.h` ends a
+  renderer that holds counts in every way there is: it is asked once, only when
+  it holds something, its queue stays drained until everything is there, and what
+  it still held when its queue closed is one named gap of each kind before the
+  end record. `probe_host_hostile_test.h` writes the
   words of a hostile page (positions of 2^62, words moved between two reads, a
   queue it keeps full, records that name the browser or another renderer, a
   number of 2^64-1, a counter lowered after a drain pass) through the queue's

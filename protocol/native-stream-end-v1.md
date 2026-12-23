@@ -56,7 +56,7 @@ instruction leaves its last number behind:
 | `dropped_numbers` | page | numbers whose record a full or closed ring refused |
 | `refused_numbers` | page | numbers whose record the session's admission turned away before the ring |
 | `mojo_numbers` | page | numbers about to leave over the Mojo pipe instead of the ring |
-| `last_counts_written` | page, once | not a number: the page wrote the counts it still held, before a stop by hand ([below](#the-last-counts)) |
+| `held` | page, whenever it begins or stops to hold something | not a number: one bit for each kind of thing the page still holds for a later record ([below](#the-last-counts)) |
 | `closed_takes` | page | records a retired queue refused a number (below) |
 | `start_hint` | browser, before it shares the queue | the number the stream's next span starts at |
 
@@ -109,7 +109,7 @@ browser sees:
 | `reason` | When |
 | --- | --- |
 | `clean_stop` (1) | the session stopped or the host was disabled |
-| `process_exit` (2) | the page process exited or crashed; the browser wrote the record from the queue's shared memory |
+| `process_exit` (2) | the page process ended: its tab was closed, its page left for another site, or it crashed; the browser wrote the record from the queue's shared memory |
 | `session_expired` (3) | the session's own deadline passed: a timer the browser sets when the session starts stops the session at its deadline, which ends every open stream with this reason, before the broker stops reading (below) |
 | `browser_shutdown` (4) | the browser quit, which stops the session first |
 | `reconfigured` (6) | a new configuration replaced the queue; the counts are final, the stream goes on in a new span |
@@ -209,6 +209,7 @@ reads:
 | `dropped` (the weight of refused records) | every pass | any 64-bit value | saturating; reported as one gap whose weight is the increase; a gap marker is a count in text of at most 20 digits |
 | `excluded[class]` counts | every pass | any value | each increase is one `capture_exclusion` record carrying the count the page claims; the end record's `excluded_events` is the browser's own count of the records it popped and left out, not this word |
 | `notification_pending` | every pass | set or cleared | a cleared flag is re-checked against the queue's emptiness after the clear; a page that never wakes the browser has its records read at the next pass or at the close |
+| `held` | before a page process is asked for its last counts, every 250 µs while the browser waits for them, and once after the closing drain | any value, at any time | a set bit costs one bounded wait and, at the end, one named gap for each of the three kinds; a cleared bit ends the page's own counts early, which is the withholding below |
 | `closed_takes` | once, when the page binds the next queue or at the final disable | any 64-bit value | reported once as one gap in the page's own stream; read from a mapping the browser kept, after the stream's end record |
 | `start_hint` | never (written by the browser) | anything | the page reads it and takes the larger of it and its own last number, cut to 2^62 - 1 |
 
@@ -289,27 +290,56 @@ with the thread, frame and time it was made with, and only takes a new number
 when it is written. If all 1,024 places are taken, the reason is given again at
 its next occasion instead, as every one was before.
 
-**A capture stopped by hand.** The browser says so first, while the queues are
-open:
+**What is held is said.** The page process keeps one bit for each kind in the
+`held` word of the queue's header: cookie reads, step counts (the first two rows
+of the table) and reasons (the rest). A thread that begins to hold something
+sets the bit, and whoever writes the last of it clears the bit after the record
+is in the ring. The change is read again after it is made, so the word is right
+whatever threads hold and write at once. Once numbering has ended, or the time
+limit has passed, the word stays as it is: nothing after that is part of the
+stream, and a count that the ended stream refused stays said. So the word tells
+the browser two things: whether it has to ask before it ends a page process, and
+what went with one that is gone.
+
+**A stream that ends while its page process runs.** The browser asks first,
+while the queue is open, when
+
+- the capture is stopped by hand (SIGTERM, a quit, a stop of the session), for
+  every page process together and at most 250 ms in all; and
+- it is about to end one page process: a closed tab, a page left for another
+  site, a quit from the menu, Ctrl-C, the last window closed. Chromium calls
+  `RenderProcessWillEnd` for that (patch
+  `0082-say-when-a-page-process-is-about-to-end.patch`), before
+  `RenderProcessHostImpl::FastShutdown` terminates the process and before
+  `Cleanup` lets go of one that has run its unload handlers. The wait is at
+  most 100 ms for one process and 250 ms in one second for all of them
+  (`NativeEndingWait`), because closing a window or quitting ends many, one
+  after the other, on the browser's main thread. A quit that the user cancels in
+  a page's own prompt never gets here: Chromium asks every page before it closes
+  the first one.
+
+A page process whose `held` word is 0 is not asked and costs nothing but that
+one read. For the others:
 
 1. Every page process asks `NativeProbeHost.AwaitStreamEnd` once per
    configuration, from its IO thread, which is where the answer comes back to.
    It asks whatever it captures, because a full ring can refuse a reason of any
    category.
-2. At the stop the browser answers with `write_counts` true. The page process
-   ends its dispatch sampling and its paced Wasm sampling at once. A step after
-   that is neither kept nor counted. 10 ms later, when no thread still adds to
-   the counts, it writes everything it holds and sets `last_counts_written` in
-   the queue's header. If a full ring refuses a record, another thread is still
-   writing what is held, or a page thread has the cookie table, it tries again
-   every 10 ms and sets the word when nothing is left. A cookie table that is
-   still taken 150 ms after the first try is given up: one `gap` of the `network`
-   category, `native_script_cookie_reads_unwritten`, says so, and then the word
-   is set.
-3. The browser keeps the queue drained until it sees that word, for at most
-   250 ms in all for every page process, and then closes the queues. Until then
-   the page process writes what it holds anew every 10 ms, because calls and
-   cookie reads are recorded up to the close.
+2. The browser answers with `write_counts` true. The page process ends its
+   dispatch sampling and its paced Wasm sampling at once: a step after that is
+   neither kept nor counted. If it holds step counts it waits 10 ms, until no
+   thread still adds to them. Then it writes everything it holds. If a full ring
+   refuses a record, another thread is still writing what is held, or a page
+   thread has the cookie table, it tries again every 10 ms. When only cookie
+   reads are left it takes its last look at them: cookie calls are recorded
+   until no read is left that no record counts, and not after that. From then on
+   a thread that reads writes the remainders itself, so a page that reads without
+   a pause ends too.
+3. The browser keeps the queue drained until `held` is 0 or its time is up, and
+   closes the queue. It looks every 250 µs.
+
+A page process that answers needs about a millisecond, or 11 to 12 ms when it
+holds step counts.
 
 A configuration that ends in any other way is answered with `write_counts`
 false, which changes nothing in the page process.
@@ -318,28 +348,48 @@ false, which changes nothing in the page process.
 counts before, on a timer of its own. Dispatch sampling and paced Wasm sampling
 stop 250 ms before the limit, or halfway through what is left of a shorter
 configuration. The counts are written 10 ms later, and what is held anew every
-10 ms until the limit. Calls, cookie reads, and the Wasm records of a session
-that keeps every one, are recorded up to the limit. A cookie table that is still
-taken in the last 50 ms is named by the same gap. A configuration without a limit
-needs no timer.
+10 ms and a last time 2 ms before the limit. Calls, cookie reads, and the Wasm
+records of a session that keeps every one, are recorded up to the limit. A
+configuration without a limit needs no timer.
 
-What is still lost:
+**What is lost is named.** After the closing drain the browser reads `held` a
+last time. Whatever closed the queue - a page process that crashed or was
+killed, one that did not answer in time, a new configuration, the time limit -
+each bit that is still set is one gap in the page's own stream, before its end
+record (or in the browser's, as for [the gap marker](#the-gap-marker), when
+nothing of the page's was ever retained):
 
-- everything a page process holds that does not answer within 250 ms, or that
-  ends by itself: a closed tab, a crash, or a quit from the browser's own menu,
-  which closes the tabs first;
+| Gap | Category | What went with the process |
+| --- | --- | --- |
+| `native_script_cookie_reads_unwritten` | `network` | reads of cookies since the last record of their key |
+| `native_vm_step_counts_unwritten` | `vm` | the number of steps a Wasm window or the dispatch budget left out |
+| `native_gap_reasons_unwritten` | `vm` | at least one reason of any category, or omitted count of a closed Wasm window, that a full ring had refused |
+
+The capture verdict counts each of them as a loss (`named_gap`). None of them
+says how many: that number was in the process. If the session leaves out the
+gap's category it has another one the session keeps. A page process that ended
+with nothing held has no such gap, however it ended. Through v0.6.1 nothing said
+that these counts were gone. The bit is cleared after the record is in the ring,
+so a process that ends between the two has the gap although its count is stored.
+
+What can still be lost:
+
+- everything a page process holds when it crashes, is killed, or does not answer
+  within the bounds above. It is named. SIGTERM or SIGHUP to a whole process
+  group, as from a terminal window that is closed, kills the page processes
+  itself, beside the browser;
 - what is held when a new configuration replaces the queue, because the old
-  queue is closed first. A dispatch count that its queue no longer took is
-  forgotten and is not added to the next session's count;
-- a reason that a full ring refused in the last 10 ms before the close or the
-  limit;
-- a cookie read of a key that already has a record, made after the last look and
-  so within about 10 ms of the close or the limit. No gap names it;
-- a dispatch count that another thread is writing at the moment of the last look
-  and does not push before the close.
+  queue is closed first. It is named, and a dispatch count that its queue no
+  longer took is not added to the next session's count;
+- the cookie reads of the last 2 ms before the time limit. They are named;
+- a step that a thread of the page counts more than 10 ms after its sampling
+  ended, because it did not run in that time. Its count is one instruction, and
+  nothing says so;
+- more than one second's 250 ms of page processes that end at once and all hold
+  step counts, which is about twenty. The rest are not waited for, and named.
 
 A record that a full ring refused is in the ring's drop count (`queue_drops`)
-either way: only its reason is lost. Each try that finds the ring full again
+either way: only its reason can be lost. Each try that finds the ring full again
 takes a number and adds one to that count, although nothing more is lost. A
 dispatch count that itself meets a full ring is in that drop count too, with its
 full weight, and is not tried again.
@@ -365,9 +415,11 @@ session is stopped by hand (patch
 `0031-end-the-capture-before-the-page-processes.patch`, before Chromium ends any
 page process):
 
-1. every page process of the session is asked for
+1. every page process that still holds something is asked for
    [the last counts](#the-last-counts), and the main thread waits, polling and
-   draining, until each has queued them, for at most 250 ms;
+   draining, until each has queued them, for at most 250 ms. A quit from the
+   menu, Ctrl-C and the last window closed end the page processes before this,
+   and each was asked then;
 2. every host closes its queue and drains it, and writes its page process's end
    record (`browser_shutdown`) into the ring; in-flight artifact work is failed
    with a reason;

@@ -2252,10 +2252,11 @@ one script position reading a jar of 100 cookies uses 101 keys. A key records
 its 1st, 2nd, 4th, 8th and later power-of-two reads, each with the reads since
 the previous record, and its remainder when the configuration ends. The
 remainders are among [the last counts](native-stream-end-v1.md#the-last-counts):
-they are written while the ring is still open, at a stop by hand and before the
-time limit, and name the thread of the key's latest read. The reads of a page
-thread that has the table until the very end stay unwritten, and one `gap` of
-the `network` category says so, `native_script_cookie_reads_unwritten`. A read
+they are written while the ring is still open, at a stop by hand, before the
+time limit and before the browser ends the page process, and name the thread of
+the key's latest read. If the process crashes or does not write them in time,
+one `gap` of the `network` category says so,
+`native_script_cookie_reads_unwritten`. A read
 that had unrecorded names is recorded at once and alone: its read record has
 count 1 and that read's count of them, and earlier reads still waiting for a
 power of two keep waiting. So a name no record counts never waits in the

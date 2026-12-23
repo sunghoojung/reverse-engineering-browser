@@ -2625,10 +2625,12 @@ NativeProbeSink::NativeWasmGapClaim NativeProbeSink::PublishHeldRecords(
     const std::uint64_t generation) noexcept {
   if (!g_held_records.Any())
     return NativeWasmGapClaim::kRecorded;
-  switch (g_held_records.Write(generation, [&](NativeProbeEvent event) {
+  const auto left = g_held_records.Write(generation, [&](NativeProbeEvent event) {
     event.header.sequence_number = next_sequence_.fetch_add(1, std::memory_order_relaxed);
     return EmitOne(event, generation) == NativeProbeEmitStatus::kAdmitted;
-  })) {
+  });
+  SayReasonsHeld();
+  switch (left) {
     case NativeHeldRecords::Left::kNone:
       return NativeWasmGapClaim::kRecorded;
     case NativeHeldRecords::Left::kRefused:
@@ -3268,6 +3270,7 @@ void NativeProbeSink::NoteVmDispatchLoss(const std::uint64_t generation,
          !dispatch_loss_dropped_.compare_exchange_weak(dropped, dropped + 1,
                                                        std::memory_order_relaxed)) {
   }
+  SayStepsHeld();
 }
 
 NativeProbeEmitStatus NativeProbeSink::EmitStatus(const NativeProbeEvent& event,
@@ -3285,7 +3288,10 @@ NativeProbeSink::RecordFate NativeProbeSink::EmitOrHold(const NativeProbeEvent& 
     case NativeProbeEmitStatus::kAdmitted:
       return RecordFate::kStored;
     case NativeProbeEmitStatus::kQueueFull:
-      return g_held_records.Hold(event, generation) ? RecordFate::kHeld : RecordFate::kLost;
+      if (!g_held_records.Hold(event, generation))
+        return RecordFate::kLost;
+      SayReasonsHeld();
+      return RecordFate::kHeld;
     case NativeProbeEmitStatus::kRejected:
       break;
   }
@@ -3322,6 +3328,7 @@ void NativeProbeSink::PublishVmDispatchBudgetGap() noexcept {
   struct ClearPublish {
     ~ClearPublish() { publishing = false; }
   } clear;
+  const NativeSayHeldAfter say([this] { SayStepsHeld(); });
 
   for (int attempt = 0; attempt < 4; ++attempt) {
     const std::uint64_t generation = dispatch_loss_generation_.load(std::memory_order_relaxed);
@@ -3825,6 +3832,8 @@ bool NativeProbeSink::NoteNativeWasmOverflowOmitted(NativeWasmOverflowAccount& a
     const auto next = WasmOverflowOmittedWord(budget_epoch, count + 1);
     if (!account.omitted.compare_exchange_weak(word, next, std::memory_order_acq_rel))
       continue;
+    if (count == 0)
+      SayStepsHeld();
     // Saturation stops the hook so the count cannot wrap to zero. The stored
     // value is the budget epoch, so a later reset re-enables the stream.
     if (count + 1 == std::numeric_limits<std::uint32_t>::max()) {
@@ -4016,19 +4025,56 @@ NativeProbeSink::HeldCounts NativeProbeSink::WriteHeldCounts(
     return HeldCounts::kEnded;
   PublishVmDispatchBudgetGap();
   PublishNativeJsInvocationGaps(generation);
-  const bool records_held = PublishHeldRecords(generation) != NativeWasmGapClaim::kRecorded;
+  static_cast<void>(PublishHeldRecords(generation));
+  return HoldsStepCounts() || HoldsReasons() ? HeldCounts::kHeld : HeldCounts::kWritten;
+}
+
+std::uint64_t NativeProbeSink::NextHeldCountsDelayNs() const noexcept {
+  constexpr std::uint64_t kLastBeforeLimitNs = 2'000'000;
+  const auto now = MonotonicTimeNs();
+  const auto expires = expires_at_monotonic_ns_.load(std::memory_order_relaxed);
+  const auto left = expires > now ? expires - now : 0;
+  return left > kLastBeforeLimitNs
+             ? std::min(kNativeWasmFinalCountSettleNs, left - kLastBeforeLimitNs)
+             : kNativeWasmFinalCountSettleNs;
+}
+
+bool NativeProbeSink::HoldsStepCounts() const noexcept {
+  const auto generation = config_generation_.load(std::memory_order_acquire);
+  const auto omitted = [&](const NativeWasmOverflowAccount& account) {
+    return account.generation.load(std::memory_order_relaxed) == generation &&
+           static_cast<std::uint32_t>(account.omitted.load(std::memory_order_acquire)) != 0;
+  };
   // A dispatch count that a full ring refused is in the ring's own drop count
   // and is not held any more.
-  const bool samples_held =
-      dispatch_loss_generation_.load(std::memory_order_relaxed) == generation &&
-      dispatch_loss_dropped_.load(std::memory_order_relaxed) >
-          dispatch_loss_reported_.load(std::memory_order_relaxed);
+  return omitted(native_wasm_overflow_) || omitted(native_wasm_indirect_overflow_) ||
+         (dispatch_loss_generation_.load(std::memory_order_relaxed) == generation &&
+          dispatch_loss_dropped_.load(std::memory_order_relaxed) >
+              dispatch_loss_reported_.load(std::memory_order_relaxed));
+}
+
+bool NativeProbeSink::HoldsReasons() const noexcept {
   // Another thread that writes the gaps has taken the whole stack, and puts back
   // what the ring refused before it is done, so the stack is read again after.
-  const bool gaps_held = native_invocation_held_.load(std::memory_order_acquire) != 0 ||
-                         native_invocation_held_writers_.load(std::memory_order_acquire) != 0 ||
-                         native_invocation_held_.load(std::memory_order_acquire) != 0;
-  return samples_held || gaps_held || records_held ? HeldCounts::kHeld : HeldCounts::kWritten;
+  return g_held_records.Any() || native_invocation_held_.load(std::memory_order_acquire) != 0 ||
+         native_invocation_held_writers_.load(std::memory_order_acquire) != 0 ||
+         native_invocation_held_.load(std::memory_order_acquire) != 0;
+}
+
+void NativeProbeSink::SayStepsHeld() const noexcept {
+  next_sequence_.SayHeld(
+      NativeHeld::kSteps, [this] { return HoldsStepCounts(); },
+      [this] { return IsStillRecording(); });
+}
+
+void NativeProbeSink::SayReasonsHeld() const noexcept {
+  next_sequence_.SayHeld(
+      NativeHeld::kReasons, [this] { return HoldsReasons(); },
+      [this] { return IsStillRecording(); });
+}
+
+bool NativeProbeSink::IsStillRecording() const noexcept {
+  return MonotonicTimeNs() < expires_at_monotonic_ns_.load(std::memory_order_relaxed);
 }
 
 void NativeProbeSink::FinishNativeWasmSampling(const std::uint64_t generation) noexcept {
@@ -4061,6 +4107,8 @@ std::uint64_t NativeProbeSink::TakeNativeWasmSkipped(NativeWasmSkips& skips,
 void NativeProbeSink::PublishNativeWasmOverflow(NativeWasmOverflowAccount& account,
                                                 NativeWasmSkips& skips,
                                                 const NativeProbeType type) noexcept {
+  // After the record of the count is in the ring, held as one, or refused.
+  const NativeSayHeldAfter say([this] { SayStepsHeld(); });
   // One cumulative snapshot of one admission. A record the queue cannot take is
   // held. A late increment after the exchange can be missed. An unstable
   // snapshot stays in place; the next scope installation clears it rather than
@@ -5501,6 +5549,7 @@ void NativeProbeSink::HoldNativeJsInvocationGap(const std::size_t gap,
       } while (!native_invocation_held_.compare_exchange_weak(
           top, gap + 1, std::memory_order_release, std::memory_order_relaxed));
     }
+    SayReasonsHeld();
     return;
   }
 }
@@ -5529,6 +5578,7 @@ void NativeProbeSink::PublishNativeJsInvocationGaps(const std::uint64_t generati
     }
   }
   native_invocation_held_writers_.fetch_sub(1, std::memory_order_release);
+  SayReasonsHeld();
 }
 
 bool NativeProbeSink::RecordNativeJsInvocationStart(

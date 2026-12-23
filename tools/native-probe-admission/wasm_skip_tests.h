@@ -505,7 +505,7 @@ void NativeWasmStoppedWindowIsCounted() {
     Host::stream_end_waiters[0](false);
     base::RunIoTasks(/*only_due=*/true);
     SkipClock::Advance(kSettle);
-    assert(sink.IsNativeWasmDispatchEnabled() && !queue->LastCountsWritten());
+    assert(sink.IsNativeWasmDispatchEnabled() && queue->Held() != 0);
     Counted counted = close_queue();
     assert(counted.omitted[0] == kEach && counted.omitted[1] == kEach);
 
@@ -518,9 +518,9 @@ void NativeWasmStoppedWindowIsCounted() {
     Host::stream_end_waiters[0](true);
     assert(!sink.IsNativeWasmDispatchEnabled() && !sink.IsNativeWasmIndirectEnabled());
     steps(kSteps);
-    assert(!queue->LastCountsWritten());
+    assert(queue->Held() != 0);
     SkipClock::Advance(kSettle);
-    assert(queue->LastCountsWritten());
+    assert(queue->Held() == 0);
     counted = close_queue();
     for (const std::size_t stream : {0U, 1U}) {
       assert(counted.omitted[stream] == 2 * kEach && counted.identities[stream] == 2 * kRingLimit);
@@ -540,7 +540,7 @@ void NativeWasmStoppedWindowIsCounted() {
   assert(Host::stream_end_waiters.size() == 1);
   Host::stream_end_waiters[0](true);
   SkipClock::Advance(kSettle);
-  assert(queue->LastCountsWritten() && sink.IsNativeWasmDispatchEnabled() &&
+  assert(queue->Held() == 0 && sink.IsNativeWasmDispatchEnabled() &&
          sink.IsNativeWasmIndirectEnabled());
   static_cast<void>(close_queue());
 
@@ -567,7 +567,7 @@ void NativeWasmStoppedWindowIsCounted() {
     while (made.load(std::memory_order_acquire) < seen + 2) {
     }
     SkipClock::Advance(kSettle);
-    assert(queue->LastCountsWritten());
+    assert(queue->Held() == 0);
     const std::uint64_t after = made.load(std::memory_order_acquire) + 1;
     const Counted counted = close_queue();
     stop = true;

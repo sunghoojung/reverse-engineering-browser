@@ -120,10 +120,12 @@ counting a ring rejection twice.
 The renderer queue is closed when its stream ends (version 5 of the queue
 adds the closed bit, the sequence words and the counts of takes a closed queue
 refused, in the former header padding, so the size is unchanged; version 6 adds
-the page's word that it wrote its
-[last counts](../../../../../../protocol/native-stream-end-v1.md#the-last-counts),
-which the browser waits for before it closes the queues of a capture stopped by
-hand). A record that a full ring refused and whose loss the drop count does not
+the page's word of what it holds back for a later record, its
+[last counts](../../../../../../protocol/native-stream-end-v1.md#the-last-counts)).
+`common/native_held_counts.h` names the three kinds and the gap that each leaves
+when it is lost. While the word is not 0 the browser asks the page process for
+them before it closes the queue of a capture stopped by hand or ends that
+process, for as long as `common/native_ending_wait.h` allows. A record that a full ring refused and whose loss the drop count does not
 explain, such as a reason that is given once, is kept in
 `renderer/native_held_records.h` until the ring has room or the last counts are
 written. The browser then

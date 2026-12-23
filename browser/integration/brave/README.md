@@ -364,14 +364,22 @@ then the browser process inside that function.
 `0031-end-the-capture-before-the-page-processes` therefore calls the same flush
 before it, in Brave's own copy of that function (`0028` called it after
 `EndSession()`, when the page processes were gone). The flush first asks each page
-process of the session for the counts and reasons it still holds and waits up to
-250 ms for them
+process of the session that still holds counts or reasons for them and waits up
+to 250 ms
 ([the last counts](../../../protocol/native-stream-end-v1.md#the-last-counts)),
 then stops the session, which closes and drains every page process's queue and
 writes each stream's end record, then sends the ring and the spill, writes the
 browser stream's end record and closes the connection. It waits at most three
 seconds in all, by polling, because the main thread must not block on a lock or
-an event there; no page thread ever waits for it. A session that reaches its
+an event there; no page thread ever waits for it. A closed tab, a page left for
+another site, a quit from the menu and Ctrl-C end page processes one by one
+before any flush: Chromium patch
+`0082-say-when-a-page-process-is-about-to-end` adds
+`RenderProcessHostObserver::RenderProcessWillEnd`, which `RenderProcessHostImpl`
+calls right before it terminates or lets go of a live process, and
+`NativeProbeSession` asks that one process there. It waits at most 100 ms for a
+process and 250 ms in one second for all, and not at all for one that holds
+nothing. A session that reaches its
 deadline while the browser keeps running ends the same way: `NativeProbeSession::StartSession` arms
 a delayed task on the browser sequence (`common/native_session_expiry.h`) that
 stops the session with reason `session_expired`, so every stream's end record is

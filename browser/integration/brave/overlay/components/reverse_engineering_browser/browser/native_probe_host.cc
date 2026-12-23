@@ -228,22 +228,24 @@ void NativeProbeHost::AnswerStreamEnd(const bool write_counts) {
   }
 }
 
-void NativeProbeHost::RequestLastCounts() {
-  if (!queue_ || !stream_end_waiter_ || *renderer_exited_) {
-    return;
-  }
-  last_counts_requested_ = true;
-  AnswerStreamEnd(/*write_counts=*/true);
+bool NativeProbeHost::HoldsLastCounts() const {
+  return queue_ && !closing_ && queue_->Held() != 0;
 }
 
 bool NativeProbeHost::AwaitsLastCounts() {
-  if (!last_counts_requested_) {
-    return false;
+  if (HoldsLastCounts()) {
+    if (stream_end_waiter_) {
+      last_counts_requested_ = true;
+      AnswerStreamEnd(/*write_counts=*/true);
+    }
+    // The page runs on while its counts are on the way: keep room for them.
+    Drain();
+    if (last_counts_requested_ && HoldsLastCounts()) {
+      return true;
+    }
   }
-  // The page runs on while its counts are on the way: keep room for them.
-  Drain();
-  last_counts_requested_ = queue_ && !queue_->LastCountsWritten();
-  return last_counts_requested_;
+  CloseStream();
+  return false;
 }
 
 void NativeProbeHost::AdvanceWasmWindow(const std::uint64_t now) {
@@ -1381,6 +1383,7 @@ void NativeProbeHost::Disable(const NativeStreamEndReason reason) {
   ReportClosedTakes(/*final=*/true);
   CloseStream();
   Drain();
+  NameHeldCounts();
   disabling_ = false;
   // Answers evicted since this renderer's last worker record, while the
   // session that StopSession is ending can still record them.
@@ -1773,7 +1776,7 @@ void NativeProbeHost::ReportQueueDrops() {
   reported_dropped_events_ = lost;
 }
 
-void NativeProbeHost::EmitQueueDropGap(const std::uint64_t weight) {
+NativeProbeEvent NativeProbeHost::GapReference() {
   NativeProbeEvent reference;
   if (anchor_.valid) {
     // The renderer's own stream: the gap repeats the last sequence number it
@@ -1790,13 +1793,32 @@ void NativeProbeHost::EmitQueueDropGap(const std::uint64_t weight) {
     reference.header.category =
         AdmittedCategory(NativeProbeCategory::kUnknown, session_->category_mask());
     reference.header.sequence_number = session_->NextBrowserSequence();
-    reference.header.monotonic_time_ns = NowNs();
+    // A stream that ends at the session's deadline is named after it.
+    reference.header.monotonic_time_ns = std::min(NowNs(), session_->expires_at_monotonic_ns() - 1);
     reference.header.process_id = static_cast<std::uint32_t>(base::GetCurrentProcId());
     reference.header.thread_id =
         static_cast<std::uint32_t>(base::PlatformThread::CurrentId().raw());
   }
   reference.header.session_id = session_->session_id();
-  session_->Emit(MakeNativeProbeGapEvent(reference, weight));
+  return reference;
+}
+
+void NativeProbeHost::EmitQueueDropGap(const std::uint64_t weight) {
+  session_->Emit(MakeNativeProbeGapEvent(GapReference(), weight));
+}
+
+void NativeProbeHost::NameHeldCounts() {
+  if (!queue_ || browser_internal_ || !session_->IsActive()) {
+    return;
+  }
+  const std::uint64_t held = queue_->Held();
+  for (const NativeHeldLoss& loss : kNativeHeldLosses) {
+    if ((held & NativeHeldBit(loss.held)) != 0) {
+      NativeProbeEvent gap = RendererGap(GapReference(), loss.reason);
+      gap.header.category = AdmittedCategory(loss.category, session_->category_mask());
+      session_->Emit(gap);
+    }
+  }
 }
 
 // The producer's takes the closed queue refused have no number, so no span

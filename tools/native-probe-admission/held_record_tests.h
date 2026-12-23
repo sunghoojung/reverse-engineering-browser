@@ -15,7 +15,6 @@
 namespace {
 constexpr auto kNetworkOnly = reb::NativeProbeCategoryMask(reb::NativeProbeCategory::kNetwork);
 constexpr std::int64_t kHeldLength = 2'000'000'000;
-constexpr std::string_view kUnwrittenReads = "native_script_cookie_reads_unwritten";
 
 class ThreadIs final {
  public:
@@ -84,7 +83,8 @@ class CookieSession final {
 };
 
 // Nine reads are recorded at the 1st, 2nd, 4th and 8th. The ninth is written at
-// a stop by hand, while the queue is open, and the table goes on counting.
+// once when the browser asks for it, before a stop or before it ends the page
+// process, and no read is counted after that look.
 void CookieRemaindersReachAStoppedQueue() {
   {
     // A queue that is closed first refuses it: what a stop did before.
@@ -107,26 +107,19 @@ void CookieRemaindersReachAStoppedQueue() {
   }
   page.Take();
   assert(page.reads[5] == 8 && page.reads[6] == 2 && page.reads[7] == 2);
+  assert(page.session.Holds(reb::NativeHeld::kCookieReads));
   StreamEndSession::Answer(true);
-  page.Take();
-  assert(page.records == 0 && !page.session.queue().LastCountsWritten());
-  AdvanceIoThread(kLastCountSettle);
-  assert(page.session.queue().LastCountsWritten() && last_count_frame_lookups == 0);
+  assert(page.session.queue().Held() == 0 && last_count_frame_lookups == 0);
   page.threads.clear();
   page.Take();
   // One record for the read and one for its name, of the thread that read.
   assert(page.records == 4 && page.reads[5] == 9 && page.reads[6] == 3 && page.reads[7] == 2);
   assert(page.threads.size() == 2 && page.threads[5] == 31 && page.threads[6] == 32);
-  // Another page process keeps the browser waiting, and this page reads on.
+  // The page reads on until the browser closes the queue.
   CookieSession::Read(5, 3);
   AdvanceIoThread(kLastCountSettle);
-  page.Take();
-  assert(page.records == 2 && page.reads[5] == 12);
-  // The read is still recorded by itself at a power of two.
-  CookieSession::Read(5, 4);
-  page.Take();
-  assert(page.records == 2 && page.reads[5] == 16);
-  AdvanceIoThread(kLastCountSettle);
+  CookieSession::Read(5, 1);
+  assert(page.session.queue().Held() == 0);
   page.Close();
   assert(page.records == 0 && page.gaps.empty());
   std::puts(
@@ -207,77 +200,30 @@ class PageHoldsTheTable final {
 };
 
 void CookieRemaindersNeverWaitForThePage() {
-  constexpr std::int64_t kNamedAfter = 150'000'000;
-  const std::vector<std::string> named{std::string(kUnwrittenReads)};
-  {
-    // The table comes free while the browser waits: every read is written.
+  for (const bool let_go : {true, false}) {
     CookieSession page;
     CookieSession::Read(6, 3);
     PageHoldsTheTable holder(page.session.queue());
     StreamEndSession::Answer(true);
-    for (std::int64_t waited = 0; waited < kNamedAfter; waited += kLastCountSettle) {
+    for (int waited = 0; waited < 20; ++waited) {
       AdvanceIoThread(kLastCountSettle);
-      assert(!page.session.queue().LastCountsWritten());
+      assert(page.session.queue().Held() == reb::NativeHeldBit(reb::NativeHeld::kCookieReads));
     }
-    holder.Release();
-    AdvanceIoThread(kLastCountSettle);
-    assert(page.session.queue().LastCountsWritten());
-    page.Close();
-    assert(page.reads[5] == 4 && page.reads[6] == 3 && page.gaps.empty());
-  }
-  {
-    // It never does: one gap names the reads, and the browser waits no longer.
-    CookieSession page;
-    CookieSession::Read(6, 3);
-    PageHoldsTheTable holder(page.session.queue());
-    StreamEndSession::Answer(true);
-    AdvanceIoThread(kLastCountSettle);
-    for (std::int64_t waited = kLastCountSettle; waited < kNamedAfter; waited += kLastCountSettle)
-      AdvanceIoThread(kLastCountSettle);
-    assert(!page.session.queue().LastCountsWritten());
-    // The gap itself waits for room.
-    std::vector<NativeProbeEvent> stored = page.session.Events();
-    Fill(page.session.queue());
-    AdvanceIoThread(kLastCountSettle);
-    assert(!page.session.queue().LastCountsWritten());
-    static_cast<void>(Drain(page.session.queue()));
-    AdvanceIoThread(kLastCountSettle);
-    assert(page.session.queue().LastCountsWritten());
+    // The table comes free while the browser waits, and every read is written.
+    // Or it never does, and what the queue says is what the browser names.
+    if (let_go)
+      holder.Release();
     AdvanceIoThread(kLastCountSettle);
     page.session.queue().Close();
-    holder.Release();
-    transport.Disable();
-    page.Take();
-    assert(page.gaps == named && page.records == 0);
-    for (const auto& event : stored)
-      assert(event.header.type == reb::NativeProbeType::kScriptCookie);
-  }
-  {
-    // The next session has a gap of its own, here before a time limit: only the
-    // last passes before it give up.
-    CookieSession page(kHeldLength);
-    PageHoldsTheTable holder(page.session.queue());
-    AdvanceIoThread(kHeldLength - kLastCountLead);
-    std::int64_t left = kLastCountLead;
-    for (; left > 60'000'000; left -= kLastCountSettle)
-      AdvanceIoThread(kLastCountSettle);
-    std::size_t gaps = 0;
-    const auto count_gaps = [&] {
-      for (const auto& event : page.session.Events())
-        gaps += event.header.type == reb::NativeProbeType::kGap;
-    };
-    count_gaps();
-    assert(gaps == 0);
-    for (; left > 0; left -= kLastCountSettle)
-      AdvanceIoThread(kLastCountSettle);
-    count_gaps();
-    assert(gaps == 1);
-    page.session.queue().Close();
-    holder.Release();
+    assert((page.session.queue().Held() == 0) == let_go);
+    if (let_go) {
+      page.Close();
+      assert(page.reads[5] == 4 && page.reads[6] == 3 && page.gaps.empty());
+    }
   }
   std::puts(
       "PASS a page thread that has the cookie table is never waited for: its reads are written "
-      "once it lets go, or named by one gap");
+      "once it lets go, or stay said as held");
 }
 
 // A full ring refuses a remainder: it stays in the table and is written when
@@ -296,13 +242,13 @@ void CookieRemaindersWaitForRoom() {
   StreamEndSession::Answer(true);
   AdvanceIoThread(kLastCountSettle);
   AdvanceIoThread(kLastCountSettle);
-  assert(!page.session.queue().LastCountsWritten());
+  assert(page.session.queue().Held() != 0);
   std::vector<NativeProbeEvent> events = page.session.Events();
   assert(std::ranges::count_if(events, [](const auto& stored) {
            return stored.header.type == reb::NativeProbeType::kScriptCookie;
          }) == 150);
   AdvanceIoThread(kLastCountSettle);
-  assert(page.session.queue().LastCountsWritten());
+  assert(page.session.queue().Held() == 0);
   const auto rest = page.session.Events();
   events.insert(events.end(), rest.begin(), rest.end());
   std::map<std::pair<std::uint64_t, bool>, std::uint32_t> written;
@@ -319,8 +265,38 @@ void CookieRemaindersWaitForRoom() {
   std::puts("PASS cookie reads that meet a full ring at the end are written once there is room");
 }
 
-// The page's thread reads on while the IO thread writes: no read is lost and
-// none is counted twice.
+// The browser waits until nothing at all is held, so a page that still holds a
+// reason goes on recording its cookies until that one is written too.
+void CookiesAreRecordedWhileAnythingIsHeld() {
+  scenario = StackScenario{};
+  scenario.result = reb::NativeRequestStackWalkResult::kNoScript;
+  StreamEndSession session(reb::kAllNativeProbeCategoryMask, false, 0, /*capture_content=*/true);
+  CookieSession::Read(5, 3);
+  static_cast<void>(session.Events());
+  session.HoldInputGap();
+  Fill(session.queue());
+  StreamEndSession::Answer(true);
+  assert(session.Holds(reb::NativeHeld::kReasons) && session.Holds(reb::NativeHeld::kCookieReads));
+  static_cast<void>(Drain(session.queue()));
+  CookieSession::Read(5, 4);
+  AdvanceIoThread(kLastCountSettle);
+  assert(session.queue().Held() == 0);
+  std::uint32_t reads = 0;
+  for (const NativeProbeEvent& event : session.Events()) {
+    if (event.header.type != reb::NativeProbeType::kScriptCookie)
+      continue;
+    const auto value = ScriptCookie(event);
+    reads += reb::IsScriptCookieReadRecord(value) ? value.count : 0;
+  }
+  // The records of the first two reads left the ring before.
+  assert(reads == 5);
+  scenario = StackScenario{};
+  std::puts("PASS cookies are recorded until nothing at all is held");
+}
+
+// The page's thread reads on while the IO thread writes its last counts: every
+// read before them is counted once, none after them, and nothing is said to be
+// held when they are written.
 void CookieRemaindersOfARunningPage() {
   std::uint64_t total = 0;
   for (unsigned round = 0; round < 30; ++round) {
@@ -335,22 +311,29 @@ void CookieRemaindersOfARunningPage() {
     });
     while (made.load(std::memory_order_acquire) < 100 + round) {
     }
+    const std::uint32_t before = made.load(std::memory_order_acquire);
     StreamEndSession::Answer(true);
     // The gap for a table that is never free has no place here.
-    for (int pass = 0; pass < 10; ++pass)
+    for (int pass = 0; pass < 10 && page.session.queue().Held() != 0; ++pass)
       AdvanceIoThread(kLastCountSettle);
+    assert(page.session.queue().Held() == 0);
+    const std::uint32_t after = made.load(std::memory_order_acquire) + 1;
+    while (made.load(std::memory_order_acquire) < after + 20) {
+    }
+    page.session.queue().Close();
+    const std::uint64_t held = page.session.queue().Held();
     stop = true;
     reader.join();
-    AdvanceIoThread(kLastCountSettle);
     page.Close();
     std::uint64_t counted = 0;
     for (const auto& [frame, reads] : page.reads)
       counted += reads;
-    assert(counted == made.load() && page.gaps.empty() && page.session.queue().DroppedCount() == 0);
+    assert(counted >= before && counted <= after && held == 0 && page.gaps.empty() &&
+           page.session.queue().DroppedCount() == 0);
     total += counted;
   }
   std::cout << "PASS a page that reads cookies all the time has each of its " << total
-            << " reads counted once\n";
+            << " reads before the last counts counted once\n";
 }
 
 // What names one held reason, whole: it is written later with these unchanged.
@@ -416,20 +399,18 @@ void HeldReasonsOfAnEndedThreadAreWritten() {
   for (const std::int64_t length : {std::int64_t{0}, kHeldLength}) {
     StreamEndSession session(kVmOnly, false, static_cast<std::uint64_t>(length));
     auto held = RefuseReasonsOnAnEndedThread(session, 41);
+    // A ring that is still full keeps them.
+    Fill(session.queue());
     if (length != 0) {
       AdvanceIoThread(length - kLastCountLead);
     } else {
       StreamEndSession::Answer(true);
     }
-    assert(session.Events().empty() && !session.queue().LastCountsWritten());
-    // A ring that is still full keeps them.
-    Fill(session.queue());
     AdvanceIoThread(kLastCountSettle);
-    assert(Drain(session.queue()) == reb::kNativeProbeQueueCapacity &&
-           !session.queue().LastCountsWritten());
+    assert(Drain(session.queue()) == reb::kNativeProbeQueueCapacity && session.queue().Held() != 0);
     AdvanceIoThread(kLastCountSettle);
     assert(Reasons(session.Events()) == held && last_count_frame_lookups == 0);
-    assert(session.queue().LastCountsWritten() == (length == 0));
+    assert(session.queue().Held() == 0);
     // The page makes another one while another process is waited for.
     held = RefuseReasonsOnAnEndedThread(session, 42);
     AdvanceIoThread(kLastCountSettle);
@@ -478,10 +459,10 @@ void HeldReasonsThatAreBeingWritten() {
   StreamEndSession::Answer(true);
   AdvanceIoThread(kLastCountSettle);
   AdvanceIoThread(kLastCountSettle);
-  assert(!session.queue().LastCountsWritten());
+  assert(session.queue().Held() != 0);
   page.Release();
   AdvanceIoThread(kLastCountSettle);
-  assert(session.queue().LastCountsWritten() && Reasons(session.Events()).size() == 1);
+  assert(session.queue().Held() == 0 && Reasons(session.Events()).size() == 1);
   std::puts("PASS a stop waits for a held reason that another thread is writing");
 }
 
@@ -503,7 +484,7 @@ void HeldReasonsBelongToOneSession() {
   sink.RecordApiCall(kRuntime, "Math.acos");
   StreamEndSession::Answer(true);
   AdvanceIoThread(kLastCountSettle);
-  assert(session.queue().LastCountsWritten() && session.Events().size() == 1);
+  assert(session.queue().Held() == 0 && session.Events().size() == 1);
   std::puts("PASS a held reason is written into its own session or into none");
 }
 
@@ -580,7 +561,7 @@ void EveryReasonGivenOnceIsHeld() {
   static_cast<void>(Drain(session.queue()));
   StreamEndSession::Answer(true);
   AdvanceIoThread(kLastCountSettle);
-  assert(session.queue().LastCountsWritten());
+  assert(session.queue().Held() == 0);
   const auto reasons = Reasons(session.Events());
   std::vector<std::string> names;
   for (const auto& held : reasons) {
@@ -633,10 +614,10 @@ void TheLastOmittedCountIsHeld() {
   Fill(session.queue());
   StreamEndSession::Answer(true);
   AdvanceIoThread(kLastCountSettle);
-  assert(!session.queue().LastCountsWritten());
+  assert(session.queue().Held() != 0);
   static_cast<void>(Drain(session.queue()));
   AdvanceIoThread(kLastCountSettle);
-  assert(session.queue().LastCountsWritten());
+  assert(session.queue().Held() == 0);
   const auto omitted = ReadDispatchOverflow(One(session.queue())).omitted_count;
   assert(omitted + named + reb::kNativeWasmDispatchSampleBudget == kSteps);
   AdvanceIoThread(kLastCountSettle);

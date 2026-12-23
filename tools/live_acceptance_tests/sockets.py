@@ -70,7 +70,7 @@ class SocketServer(unittest.TestCase):
         self.assertEqual((told["drop"][0], told["drop"][2]), (1006, False))
         self.assertEqual((told["refused"][0], said["refused"].status), (1006, 403))
         # A client that reads as it comes gets all of it and the server's close, whichever of the two it is.
-        for name, messages, size in (("behind", 6, 20_000), ("unread", 14, 18_860)):
+        for name, messages, size in (("behind", 6, 20_000), ("unread", 40, 6_550)):
             self.assertEqual((told[name], said[name].page_close[0]), ([1000, "over", True], 1000), name)
             self.assertEqual([m.length for m in said[name].messages], [2] + [size] * messages, name)
         self.assertEqual([m.type for m in said["text"].messages if m.direction == "sent"], ["text"] * 4)

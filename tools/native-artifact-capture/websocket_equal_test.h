@@ -269,6 +269,8 @@ void EqualBehindUnread() {
   for (const std::size_t count : {6U, 7U, 10U, 13U, 14U, 19U, 20U, 40U}) {
     unread.emplace_back(count, 20'000);
   }
+  // Two pipes to the last byte, as the live check of the browser sends them.
+  unread.emplace_back(40, 6'550);
   for (const std::size_t pipes : {1U, 2U}) {
     for (const std::size_t over : {0U, 1U, 5U, 10U, 11U, 20U}) {
       unread.push_back({pipes * kSocketPipe + over - 10});

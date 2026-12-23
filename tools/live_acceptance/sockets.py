@@ -253,11 +253,12 @@ def fixture() -> Fixture:
     fx.socket("/sockets/plain", Offer(echo, deflate=False))
     fx.socket("/sockets/leave", Offer(leave))
     fx.socket("/sockets/drop", Offer(lambda socket: socket.send("gone without a word")))
-    # One pipe to the page holds 131,000 bytes, and the network service reads up to 131,072 from the socket at a time.
-    # So the page's pipe takes the first and the server's close behind it. The second is more than both together, so its
-    # close waits in the socket. A relay that reads another 131,000 ahead of the page would let that one through too.
+    # One pipe to the page holds 131,000 bytes, so it takes the first and the server's close behind it. The network
+    # service reads no further than the end of the up to 131,072 bytes in hand when the pipe is full. With its frame
+    # headers the second is longer than both together, so its close waits in the socket. Its messages fill two pipes to
+    # the last byte: a relay with another pipe ahead of the page would let that close through.
     fx.socket("/sockets/behind", ahead(fx, "behind", 6, 20_000))
-    fx.socket("/sockets/unread", ahead(fx, "unread", 14, 18_860))
+    fx.socket("/sockets/unread", ahead(fx, "unread", 40, 6_550))
     fx.socket("/sockets/refused", Offer(None, status=403, headers=(("X-Reb-Why", "not today"),), body=b"no\n"))
     fx.socket("/sockets/slow", Offer(None, hold="sockets:slow"))
     return fx
@@ -506,7 +507,7 @@ def check(context: Context, directory: Path, fx: Fixture, page: dict) -> None:
                     continue
                 check_hop(SimpleNamespace(api=api), name, hops[0], served[name][0], problems)
         report.check(ISSUE, "handshake headers", problems, "as the server got and sent them, cookies included")
-        rows = api.get("/api/requests", type="socket", limit=1).get("total")
+        rows = api.get("/api/requests", type="socket", limit=1).get("matching")
         completeness = api.get("/api/session/completeness")
     causes = [cause.get("code") for cause in completeness.get("causes") or []]
     # One connection more: the page's own policy refused it.

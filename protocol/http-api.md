@@ -266,11 +266,12 @@ read-only POST takes a `part` argument, which no request carries: the same
 `arguments` with a `part` such as `/results@50` return the rows, entries or text
 from there, with `total`, `returned` and `next_part`, null at the end.
 Content that is [withheld](#withheld-content) is withheld from the whole answer
-first, so neither a page nor a part shows it. `next_step` says how to
-read on, and names the parameters that narrow the read. Each part reads the operation again. `sha256` is of the whole answer, so a
-part with another `sha256` belongs to an answer that has changed. A call with
-effects is never repeated, so its cut result has no parts. An `incomplete`
-sentence of the answer stays whole beside `document`.
+first, so neither a page nor a part shows it. `next_step` says how to read on,
+and names the parameters that narrow the read. Each part reads the operation
+again. `sha256` is of the whole answer, so a part with another `sha256` belongs
+to an answer that has changed. A call with effects is never repeated, so its cut
+result has no parts. An `incomplete` sentence of the answer stays whole beside
+`document`.
 
 A VM analysis of a long session takes longer than one call may. Its three reads
 pass `wait_ms` and answer `status: running` with `progress` until it is done: see

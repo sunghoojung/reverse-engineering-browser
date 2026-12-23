@@ -5914,7 +5914,7 @@
             },
             {
               "path": "apps/origin-trace-backend/src/app/vm_documents.rs",
-              "symbol": "analysis_input_signature"
+              "symbol": "App::vm_documents"
             }
           ]
         },
@@ -6079,7 +6079,7 @@
             },
             {
               "path": "apps/origin-trace-backend/src/app/vm_documents.rs",
-              "symbol": "analysis_input_signature"
+              "symbol": "App::vm_documents"
             }
           ]
         },
@@ -14239,7 +14239,7 @@
             },
             {
               "path": "apps/origin-trace-backend/src/app/vm_documents.rs",
-              "symbol": "analysis_input_signature"
+              "symbol": "App::vm_documents"
             }
           ]
         },

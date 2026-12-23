@@ -310,6 +310,8 @@ const NEW = {...REPLAY, number: 3}, OTHER = {...SITE, site: 1, dispatcher: {...D
 // 11. One that does not says so above the VM from before, which stays.
 for (const [end, said] of [
   [{outcome: 'failed', error: 'The disk is full'}, /^The new search failed\. The disk is full\. What is shown is from before\./],
+  [{outcome: 'failed', error: 'The disk is full', threads: [1, 5].map(stream => ({stream, outcome: 'failed', error: 'The disk is full'}))}, /^The new search failed\. The disk is full\. What is shown is from before\.$/],
+  [{outcome: 'no_machine', threads: [1, 5, 9].map(stream => ({stream, outcome: 'failed', error: 'It is damaged'}))}, /from before\. Threads 1, 5 and 9 could not be searched, so a VM can still be in them: It is damaged\.$/],
   [{outcome: 'stopped'}, /^The new search was stopped\. What is shown is from before\./],
   [{outcome: 'no_dispatcher'}, /found no code that chooses.*from before/],
   [{outcome: 'not_reached', error: 'No state could be kept at this place: the script never ran'}, /^The place that was chosen could not be followed\..*the script never ran\. What is shown is from before/],

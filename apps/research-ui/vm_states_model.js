@@ -177,15 +177,28 @@ const RebVmStatesModel = (() => {
   /** How a job that did not end with a new VM came out, for the line above the one that
    * is shown: `own` says whether that one is of this job. */
   function outcomeOf(job, own) {
-    const why = job.error ? ` ${job.error}${/[.!?]$/.test(job.error) ? '' : '.'}` : '';
+    const why = job.error ? ` ${ended(job.error)}` : '';
     const kept = {failed: `The replay that keeps every step failed.${why}`, stopped: 'The replay that keeps every step was stopped.'}[job.outcome];
     if (own && kept) return `${kept} Only its first steps are here.`;
     const said = {failed: `The new search failed.${why}`, stopped: 'The new search was stopped.', no_machine: 'The new search found no VM.',
       no_dispatcher: 'The new search found no code that chooses between many handlers.', not_reached: `The place that was chosen could not be followed.${why}`}[job.outcome];
     return said ? `${said} What is shown is from before.` : null;
   }
-  /** The threads that a job could not search. A VM can still be in one of these. */
-  const unsearched = job => (job?.threads ?? []).filter(one => one.outcome === 'failed').map(one => `Thread ${one.stream} could not be searched, so a VM can still be in it: ${one.error ?? 'it is not known why'}`);
+  /** The threads that a job could not search, each reason once. A VM can still be in one
+   * of these. What the job itself failed of is said with the job. */
+  function unsearched(job) {
+    const whys = new Map();
+    for (const {stream, outcome, error} of job?.threads ?? []) {
+      if (outcome !== 'failed' || (job.outcome === 'failed' && error === job.error)) continue;
+      const why = error ?? 'it is not known why';
+      whys.set(why, [...(whys.get(why) ?? []), stream]);
+    }
+    return [...whys].map(([why, streams]) => {
+      const last = streams.at(-1), many = streams.length > 1;
+      return `${many ? `Threads ${streams.slice(0, -1).join(', ')} and ${last}` : `Thread ${last}`} could not be searched, so a VM can still be in ${many ? 'them' : 'it'}: ${ended(why)}`;
+    });
+  }
+  const ended = text => /[.!?]$/.test(text) ? text : `${text}.`;
   /** Where the operation of an instruction stands, seen from the position. */
   const offsetWords = offset => offset === 0 ? 'at the position' : `${Math.abs(offset)} ${offset < 0 ? 'before' : 'after'} the position`;
 

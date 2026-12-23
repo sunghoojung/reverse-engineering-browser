@@ -1072,17 +1072,38 @@ and refuses a recording of an older browser that names such properties and does 
 hold them. `test-reb-host-inputs` holds the rules, and `test-reb-replay-globals`
 replays a page that reads such a `stack`. The patch needs no Chromium change.
 
+V8 patch `0052` makes [the values](../../../docs/product/replay-tool-v1.md#values) that a
+replay reads right, or marked. The variables a recipe names are read by the reader of
+`0048`, which now also reads names at the top of a script, `this`, what an object is
+beside its properties, and all globals of a WebAssembly module. Every copy of a script
+is read, and a chain of comparisons is read before its first arm. A pause changes
+nothing of the replay: `Debug::SetReadingDelegate` pauses without telling the rest of
+V8 that a debugger is there, which would make `await` run another way. Outside of
+`src/reb-replay/` that is all it changes: a browser never calls the function, and three
+checks in `src/debug/debug.cc` and `src/wasm/wasm-debug.cc` ask whether it was called.
+The program writes
+`states.bin` for both kinds of site, and `tools/replay_values.py` makes `values.jsonl`
+of it. The patch needs no Chromium change and applies on top of `0051`.
+
 V8 patch `0053` lets `reb-replay` play what
 [ordinary pages](../../../docs/product/replay-tool-v1.md#pages-of-real-sites) do and it
 could not: an error nobody catches, options with getters, `isTrusted` of an event,
 `new Image()`, records such as the headers of a `fetch`, a stream piped through
-another, a second window, and the documents that follow in a process after a
-navigation. A recording that ends in the middle of page code is played to its end, and
-a match says what of the page's run the recording does not hold. The patch changes
-`src/reb-replay/` and its tests. In the V8 of a browser it adds one test to a hook of
-the recorder, for a flag that only a replay sets, so recordings stay the same.
-`test-reb-replay-pages` records such pages complete and light, and replays them. The
-patch needs no Chromium change and applies on top of `0051`, with or without `0052`.
+another, a second window, the documents that follow in a process after a navigation,
+errors and dates the browser made before the page got them, lists the browser watches,
+and what the console reads of the page's objects. A recording that ends in the middle of
+page code is played to its end, and a match says what of the page's run the recording
+does not hold.
+
+The patch also changes the recorder in two places, and the browser with it. A plain
+object that has a getter among its functions, such as `window.CSS`, is written whole:
+before, the getter was marked as not kept, and no replay could go on. And memory that the
+page itself lets go of, as a WebAssembly memory does when it grows, is no longer marked
+as unreadable, unless the browser still holds it. Neither changes the format of
+[the recording](../../../protocol/native-recording-stream-v1.md), and older recordings
+play as before. `test-reb-replay-pages` and `test-reb-replay-page-objects` record such
+pages complete and light, and replay them. The patch needs no Chromium change and applies
+on top of `0052`.
 
 V8 patch `0039` moves the replaying code of those tests into a library,
 `src/reb-replay/`, and adds the program `reb-replay`, which replays a recording

@@ -18,6 +18,10 @@ time, and SAFETY.md says when it may be used. The program runs without a network
 and, on macOS, reads and writes only what it needs; on Linux only the network is
 taken away. Where the network cannot be taken away nothing runs.
 
+The recipe of --values is checked before anything runs. What the replay found at its
+places is in values.jsonl (docs/product/replay-tool-v1.md, "Values"), and a line for
+each place says how often it was read, or why it was not.
+
 Every run gets a new folder, <session>/recording-replays/<number>/, beside the
 recording and never in it. Its run.json says that a replay made the folder, and the
 stream it holds keeps its number. The backend reads it when a request names that
@@ -75,6 +79,10 @@ MOST_REASONS = 8
 MOST_REASON = 300
 # What run.json repeats of the program's report.
 MOST_WHY = 2000
+# A line of values.jsonl repeats what did not change since the one before, so a long
+# replay of a large state can take more than all else here.
+MOST_VALUES = 1024 * MIB
+LOOK_AT_DISK = 16 * MIB
 
 
 class Refused(Exception):
@@ -185,6 +193,119 @@ def global_named(data, path):
     except (ValueError, KeyError, TypeError, RecursionError):
         pass
     raise Refused(f"{path} is no dump of tools/global-shape/collect.mjs: it does not say which global it is of")
+
+
+class Values:
+    """The recipe of --values, and what the replays say about it."""
+
+    def __init__(self, places, replay_values, vm_states):
+        self.places, self.found = places, set()
+        self.replay_values, self.vm_states = replay_values, vm_states
+
+    @classmethod
+    def of(cls, path, data):
+        # A Python started with -I does not look beside this file by itself.
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        try:
+            import replay_values
+            import vm_states
+        except ImportError as why:
+            # The app has this file alone. It only follows dispatchers, and reads
+            # states.bin and replay.json itself.
+            if cls.only_follows(data):
+                return None
+            raise Refused(f"what the recipe names cannot be written: {why}") from None
+        try:
+            return cls(replay_values.read_recipe(data), replay_values, vm_states)
+        except replay_values.Wrong as why:
+            raise Refused(f"{path} is no recipe: {why}") from None
+
+    @staticmethod
+    def only_follows(data):
+        try:
+            recipe = json.loads(data)
+            return all("follow" in place for kind in ("javascript", "wasm") for place in recipe.get(kind, []))
+        except (ValueError, TypeError, AttributeError, RecursionError):
+            return False
+
+    def write(self, folder, report, seconds):
+        """Makes values.jsonl of the states that the program left in its folder. Gives
+        how many it holds and why no more, or None where no place names anything."""
+        until = time.monotonic() + seconds
+        if all(place.follows for place in self.places):
+            return None
+        written, size, looked, cut = -1, 0, 0, None  # the first line is no state
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        try:
+            source = os.open("states.bin", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+            with open(source, "rb") as file:
+                if not stat.S_ISREG(os.fstat(source).st_mode):
+                    raise OSError("states.bin is no regular file")
+                with open(os.open("values.jsonl", flags, 0o600, dir_fd=folder), "wb") as out:
+                    try:
+                        states = self.vm_states.States(self.replay_values.opened(file))
+                        for line in self.replay_values.Lines(self.places, states, report):
+                            data = line.encode()
+                            size += len(data)
+                            if size - looked >= LOOK_AT_DISK:
+                                looked = size
+                                disk = os.fstatvfs(out.fileno())
+                                if disk.f_bavail * disk.f_frsize < RESERVE:
+                                    cut = f"less than {RESERVE // MIB} MiB of disk was free"
+                            if size > MOST_VALUES:
+                                cut = f"it would be larger than {MOST_VALUES // MIB} MiB"
+                            if time.monotonic() > until:
+                                cut = f"writing it took longer than {seconds} seconds"
+                            if cut is not None:
+                                break
+                            out.write(data)
+                            written += 1
+                        if cut is None and states.ended is None:
+                            cut = "the replay was stopped, and what it read last is missing"
+                    except (OSError, ValueError, MemoryError, RecursionError) as why:
+                        cut = f"states.bin: {why}"
+                    if cut is not None:
+                        out.write(self.replay_values.cut(max(written, 0), cut).encode())
+        except OSError as why:
+            cut = str(why)
+        return {"states": max(written, 0), "cut": cut}
+
+    def told(self, report, made, every):
+        """A line for each place, or for each that this replay came to unless |every|."""
+        lines, states = [], 0
+        for at, (place, one) in enumerate(zip(self.places, self.replay_values.answers(self.places, report))):
+            if one["copies"]:
+                self.found.add(at)
+            if one["copies"] is None or not one["copies"] and not every:
+                continue
+            of = "script" if place.language == "javascript" else "module"
+            if one["states"]:
+                said = f"{one['states']} state{'s' if one['states'] != 1 else ''}, read at offset {one['offset']}"
+                if one["offset"] != one["asked"]:
+                    said += f" for the choice at {one['asked']}"
+                if one["copies"] != 1:
+                    said += f", in {one['copies']} copies of the {of}"
+            elif one["copies"]:
+                said = "no state: " + ("the replay did not come to it" if one["found"] else "it cannot be read")
+            else:
+                said = f"no state: this replay had no {of} with its SHA-256"
+            if one["left_out"]:
+                said += f", {one['left_out']} value{'s' if one['left_out'] != 1 else ''} left out"
+            if one["problem"]:
+                said += f". {one['problem']}"
+            states += one["states"] or 0
+            lines.append(f"  place {at} ({place.language}): {said}")
+        agreed = self.replay_values.agreed(report)
+        if states > agreed:
+            lines.append(f"  {states - agreed} of the {states} states come after the last thing that agreed; "
+                         "they say `\"agreed\": false`")
+        if made is not None and made["cut"] is not None:
+            lines.append(f"  values.jsonl holds {made['states']} states and is not whole: {made['cut']}")
+        return printable("".join("\n" + line for line in lines))
+
+    def missed(self):
+        """The places that no stream had."""
+        return [str(at) for at in range(len(self.places)) if at not in self.found]
 
 
 def new_folder(replays):
@@ -343,7 +464,8 @@ class Run:
         if not self.program.is_file() or not os.access(self.program, os.X_OK):
             raise Refused(f"{self.program} is no program")
         private_folder(self.recording, "recording in this session")
-        self.values = None if options.values is None else input_bytes(options.values)
+        self.recipe = None if options.values is None else input_bytes(options.values)
+        self.values = None if self.recipe is None else Values.of(options.values, self.recipe)
         self.globals = {}
         for path in [getattr(options, "global"), *options.worker_global]:
             if path is None:
@@ -376,7 +498,7 @@ class Run:
 
     def inputs_for(self, kind):
         """The global the thread had, and the recipe."""
-        chosen = {"global": self.global_for(kind), "values": self.values}
+        chosen = {"global": self.global_for(kind), "values": self.recipe}
         return {name: data for name, data in chosen.items() if data is not None}
 
     def command(self, stream, inputs, folder):
@@ -422,6 +544,9 @@ class Run:
                     verdict, problem = None, "the program left something else than files in its recording"
             elif problem is None:
                 problem = f"the program ended with {code}: {said[-2000:]}"
+            if verdict is None:
+                report = {}
+            made = None if self.values is None else self.values.write(held_folder, report, self.options.seconds)
             manifest = self.recording / "manifest.json"
             word, why, place = (report.get(name) for name in ("word", "why", "place"))
             write_new("run.json", (json.dumps({
@@ -445,11 +570,15 @@ class Run:
                 "recording_manifest_sha256": digest(manifest) if manifest.is_file() else None,
                 "inputs": {name: {"sha256": hashlib.sha256(data).hexdigest()} for name, data in inputs.items()},
                 "v8_flags": self.options.v8_flags,
+                # Of values.jsonl: its states, and why it does not hold them all.
+                "values": made,
             }, indent=1) + "\n").encode(), held_folder)
         finally:
             os.close(held_folder)
         if verdict is None:
             code, said = CANNOT_START if code == CANNOT_START else FAILED, f"The replay failed: {problem}"
+        if self.values is not None:
+            said += self.values.told(report, made, self.options.stream is not None)
         return code, said, isolation, folder
 
 
@@ -479,6 +608,8 @@ def replay_all(run, streams):
         print(f"stream {stream} ({THREADS.get(kind, 'thread of unknown kind')}): {said}", flush=True)
         if folder:
             print(f"  {folder}", flush=True)
+    if run.values is not None and run.values.missed():
+        print(f"no stream had a script or module for place {', '.join(run.values.missed())} of the recipe")
     count = {name: codes.count(code) for code, name in [*VERDICTS.items(), (FAILED, "failed"), (CANNOT_START, "not run")]}
     print(f"isolation: {isolation}")
     print(f"{len(codes)} stream{'s' if len(codes) != 1 else ''}: "

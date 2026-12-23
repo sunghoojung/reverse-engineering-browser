@@ -448,6 +448,7 @@ javascript-check: capture-completeness-check $(UI_STARTUP_DEPS)
 	node tools/check-marker-fuzz.mjs
 	node tools/check-global-shape.mjs
 	python3 tools/check-replay-recording.py
+	python3 tools/check-replay-values.py
 	node tools/check-cookie-import.mjs
 	node tools/check-owned-vm-integration.mjs
 	node tools/check-owned-vm-debugger-ui.mjs

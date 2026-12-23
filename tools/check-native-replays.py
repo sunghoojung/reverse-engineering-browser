@@ -27,13 +27,14 @@ import sys
 import tempfile
 
 import followed_replay_checks
+import named_replay_checks
 
 WALKER = Path(__file__).resolve().parent / "global-shape/walk.js"
 BROWSER_GLOBAL = WALKER.with_name("dumps") / "brave-1.99.57-window.json.gz"
 EMPTY_BITS = 1
 RECORD_BIT, ENTRY_BIT = 1 << 63, 1 << 62
 STREAM_BEGIN, STREAM_END, TASK_BEGIN, BLOB_BEGIN, BLOB_DATA = 1, 8, 9, 4, 5
-JS_FUNCTION, JS_SCRIPT = 0x10, 0x17
+JS_FUNCTION, JS_REALM, JS_SCRIPT = 0x10, 0x15, 0x17
 HOST_ENTITY, HOST_CALL, HOST_RETURN, HOST_READ, HOST_PLACE = 0x30, 0x32, 0x33, 0x39, 0x3E
 HOST_ENTER, HOST_EXIT = 0x34, 0x35
 FUNCTION_ENTITY = 2
@@ -146,18 +147,23 @@ def first_difference(recorded, replayed):
     return None if len(recorded) == len(replayed) else min(len(recorded), len(replayed))
 
 
-def by_script_order(words):
-    """The words with each script ID replaced by the order of its script.
+def by_order(words):
+    """The words with each script ID and each realm's name replaced by its order.
 
     V8 numbers a text it compiles again as a new script where every step is
-    recorded, and the replay's numbers are its own."""
+    recorded, and the replay's numbers are its own. A realm the inspector looks at
+    has its ID for a name, which a light stream does not hold, so the replay of
+    one numbers every realm."""
     low, changed = (1 << 32) - 1, list(words)
-    numbers = {0: 0}
+    numbers, realms = {0: 0}, {}
     # A function that crosses can stand before the script it is of.
     for _, kind, payload, _ in records(words):
         if kind == JS_SCRIPT:
             numbers.setdefault(payload & low, len(numbers))
-    for at, kind, _, count in records(words):
+    for at, kind, payload, count in records(words):
+        if kind == JS_REALM:
+            changed[at] = words[at] - payload + realms.setdefault(payload, len(realms) + 1)
+            continue
         if kind == JS_SCRIPT:
             where = at
         elif kind == JS_FUNCTION:
@@ -275,7 +281,7 @@ def what_a_light_replay_wrote(replays, folder, answer, replayed):
     twin = folder.with_name(folder.name.replace(LIGHT, TWIN))
     answer["twin"] = twin.is_dir()
     if answer["twin"]:
-        differs = first_difference(by_script_order(words_of(twin)), by_script_order(replayed))
+        differs = first_difference(by_order(words_of(twin)), by_order(replayed))
         if differs is not None:
             return f"called {answer['verdict']}, and word {differs} of the replay is not that of {twin.name}"
     # V8 settles the promises of the page's asynchronous WebAssembly calls itself.
@@ -353,10 +359,6 @@ def other_version(words):
     return 2
 
 
-def utf16_digest(text):
-    return hashlib.sha256(text.encode("utf-16-le", "surrogatepass")).hexdigest()
-
-
 def module_bytes(words):
     """The bytes of the stream's first blob that is a WebAssembly module."""
     data = b""
@@ -371,43 +373,14 @@ def module_bytes(words):
     return data
 
 
-def javascript_recipe(folder, marker, names):
-    source = max((path.read_bytes().decode() for path in (folder / "scripts").glob("*.js")),
-                 key=lambda text: marker in text)
-    offset = len(source[:source.index(marker)].encode("utf-16-le")) // 2
-    return {"schema": "reb-replay-values-v1", "javascript": [
-        {"site": {"source_sha256": utf16_digest(source), "anchor_offset": offset}, "names": names}]}
-
-
-def wasm_recipe(folder):
-    return {"schema": "reb-replay-values-v1", "wasm": [{
-        "module_sha256": hashlib.sha256(module_bytes(words_of(folder))).hexdigest(),
-        "site": {"dispatch_module_offset": 129, "pc": {"local_index": 1},
-                 "bytecode": {"memory_index": 0, "base": {"kind": "constant", "value": 0},
-                              "length": {"kind": "constant", "value": 1024}},
-                 "opcode": {"width": 1, "endian": "little"}},
-        "locals": [3, 2],
-        "memory": [{"memory_index": 0, "base": {"kind": "local", "local_index": 2},
-                    "adjustment": 1020, "length": 4, "width": 4}]}]}
-
-
-def check_values(replays, folder, recipe, as_logged):
-    """Every state the page logged is the state the replay read, in order."""
-    path = replays.scratch / f"recipe-{folder.name}.json"
-    path.write_text(json.dumps(recipe))
-    answer = replays.run(folder, folder.name, "--values", str(path))
-    assert answer["verdict"] == matched_as(words_of(folder)), answer
-    truth = [json.loads(line) for line in (folder / "truth.jsonl").read_text().splitlines()]
-    read = [json.loads(line) for line in (answer["out"] / "values.jsonl").read_text().splitlines()]
-    assert [state["step"] for state in read] == list(range(len(read)))
-    places = [(state["word"], state["bits"]) for state in read]
-    assert places == sorted(places)
-    values = [as_logged(state["values"]) for state in read]
-    for step, (was, seen) in enumerate(zip(truth, values)):
-        assert was == seen, (folder.name, step, was, seen)
-    assert len(truth) == len(values) > 30, (folder.name, len(truth), len(values))
-    print(f"  {folder.name}: {len(values)} dispatches read, every state the one the page logged", flush=True)
-    return len(values)
+def without_a_call(replays, folder):
+    """A copy of a light recording that lacks its last call."""
+    altered = words_of(folder)
+    drop_last_call(altered)
+    broken = replays.scratch / f"without-a-call-{folder.name}"
+    write_recording(broken, altered)
+    shutil.copy(folder / "global.json", broken)
+    return broken
 
 
 def property_at(objects, key):
@@ -680,7 +653,7 @@ def check_cut_in_page_code(replays, folders):
     """A page that runs when its process ends leaves a stream cut in the middle of its code."""
     checked = []
 
-    def one(source, words, *extra):
+    def cut(source, words):
         folder = replays.scratch / f"cut-{replays.count}"
         write_recording(folder, words)
         manifest = json.loads((folder / "manifest.json").read_text())
@@ -688,34 +661,34 @@ def check_cut_in_page_code(replays, folders):
         (folder / "manifest.json").write_text(json.dumps(manifest))
         if (source / "global.json").is_file():
             shutil.copy(source / "global.json", folder)
-        return replays.run(folder, source.name, *extra)
+        return folder
 
     # Every step up to the last word matches, and so does every state up to there.
     # The replay's own recording has all those words and then an end, as its readers need.
     stack = folders / "host-inputs-Replay-values-stack-machine"
-    ran, truth = words_of(stack), (stack / "truth.jsonl").read_text().splitlines()
-    recipe = replays.scratch / "recipe-cut.json"
-    recipe.write_text(json.dumps(javascript_recipe(stack, "switch (op)", ["pc", "op", "sp", "count", "limit", "stack"])))
+    ran, truth = words_of(stack), named_replay_checks.truth_of(stack)
+    recipe = named_replay_checks.javascript_recipe(
+        stack, [("switch (op)", ["pc", "op", "sp", "count", "limit", "stack"])])
     # The page's decisions stand between the records.
     steps = set(range(len(ran))) - {word for at, _, _, count in records(ran) for word in range(at, at + 1 + count)}
     before = 0
     for part in (3, 6, 9):
-        cut = ran[:sorted(steps)[len(steps) * part // 10] + 1]
-        answer = one(stack, cut, "--values", str(recipe))
-        read = [json.loads(line)["values"] for line in (answer["out"] / "values.jsonl").read_text().splitlines()]
-        told = f"a complete recording of {len(cut)} words: {answer['verdict']}, {len(read)} states: {answer['why']}"
+        words = ran[:sorted(steps)[len(steps) * part // 10] + 1]
+        answer, _, read = named_replay_checks.lines_of(replays, cut(stack, words), recipe, stack.name)
+        told = f"a complete recording of {len(words)} words: {answer['verdict']}, {len(read)} states: {answer['why']}"
         assert answer["verdict"] == "matched" and answer["ended_by"] == "process_exit", told
         replayed = words_of(answer["out"] / "recording")
-        assert first_difference(cut, replayed[:len(cut)]) is None, told
+        assert first_difference(words, replayed[:len(words)]) is None, told
         assert whole(replayed) and replayed[-1] == len(replayed) - 2, (told, replayed[-1], len(replayed))
-        assert before <= len(read) <= len(truth) and read == [json.loads(line) for line in truth[:len(read)]], told
+        assert before <= len(read) <= len(truth), told
+        assert [named_replay_checks.plain(state["values"]) for state in read] == truth[:len(read)], told
         before = len(read)
         checked.append(told)
     assert before > 100, before
     # A dialog that is open when the process ends leaves the page in a call. The
     # word after a whole record is the one V8 had in progress.
     call = [at + 1 + count for at, kind, _, count in records(ran) if kind == HOST_CALL][-1]
-    answer = one(stack, ran[:call] + [0])
+    answer = replays.run(cut(stack, ran[:call] + [0]), stack.name)
     assert answer["verdict"] == "matched" and answer["word"] == call, answer
 
     # A light recording has no step after its last input, so where the page's code
@@ -726,7 +699,7 @@ def check_cut_in_page_code(replays, folders):
     inside = next(at + 1 + count for at, kind, _, count in found[len(found) // 2:] if kind == HOST_RETURN)
     outside = next(at + 1 + count for at, kind, _, count in found if kind == HOST_EXIT)
     for end, verdict in ((inside, "matched_incomplete"), (outside, "matched")):
-        answer = one(page, ran[:end] + [0])
+        answer = replays.run(cut(page, ran[:end] + [0]), page.name)
         told = f"a light recording of {end} words: {answer['verdict']}: {answer['why']}"
         assert answer["verdict"] == verdict and answer["ended_by"] == "process_exit", told
         assert ("the steps after the last input, at word" in answer["why"]) == (verdict != "matched"), told
@@ -827,24 +800,14 @@ def main():
             ("crafted", lambda: check_crafted(replays, folders, scratch)),
             ("not whole", lambda: check_not_whole(replays, folders, scratch)),
             ("cut in page code", lambda: check_cut_in_page_code(replays, folders)),
-            ("stack machine", lambda: check_values(
-                replays, folders / "host-inputs-Replay-values-stack-machine",
-                javascript_recipe(folders / "host-inputs-Replay-values-stack-machine", "switch (op)",
-                                  ["pc", "op", "sp", "count", "limit", "stack"]), lambda values: values)),
-            ("handler table", lambda: check_values(
-                replays, folders / "host-inputs-Replay-values-handler-table",
-                javascript_recipe(folders / "host-inputs-Replay-values-handler-table", "handler(code);",
-                                  ["pc", "acc", "steps", "regs", "frame"]), lambda values: values)),
+            ("named", lambda: named_replay_checks.check_all(
+                replays, folders, lambda folder: module_bytes(words_of(folder)),
+                lambda folder: matched_as(words_of(folder)), lambda folder: without_a_call(replays, folder))),
             ("followed", lambda: followed_replay_checks.check_all(
                 replays, folders, lambda folder: module_bytes(words_of(folder)),
                 lambda folder: matched_as(words_of(folder)))),
             ("host zone", lambda: check_host_zone(replays, folders)),
             ("browser global", lambda: check_browser_global(replays, args.program.resolve(), folders, scratch)),
-            # The page logs the bookmark once it has moved past the opcode.
-            ("wasm machine", lambda: check_values(
-                replays, folders / "host-inputs-Replay-values-wasm-machine",
-                wasm_recipe(folders / "host-inputs-Replay-values-wasm-machine"),
-                lambda values: [values[0], values[2], values[3], values[4][0]])),
         ):
             try:
                 extra[label] = check()

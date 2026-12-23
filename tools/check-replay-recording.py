@@ -21,6 +21,8 @@ import sys
 import tempfile
 import time
 
+import made_states as made
+
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / "tools/replay-recording.py"
 
@@ -39,6 +41,15 @@ static const char* option(int argc, char** argv, const char* name) {
   for (int at = 1; at + 1 < argc; ++at) if (!strcmp(argv[at], name)) return argv[at + 1];
   return "";
 }
+/* The file |name| of the recording for one stream, or for all. */
+static FILE* given(int argc, char** argv, const char* name) {
+  char path[4096];
+  snprintf(path, sizeof path, "%s/%s-%s", option(argc, argv, "--recording"), name, option(argc, argv, "--stream"));
+  FILE* file = fopen(path, "r");
+  if (file) return file;
+  snprintf(path, sizeof path, "%s/%s", option(argc, argv, "--recording"), name);
+  return fopen(path, "r");
+}
 int main(int argc, char** argv) {
   char path[4096], line[256] = "matched";
   int code = 0, port = 0, victim = 0;
@@ -46,10 +57,7 @@ int main(int argc, char** argv) {
   const char* out = option(argc, argv, "--out");
   /* What to do stands in the recording, for one stream or for all: verdict, exit
      code, port to call. */
-  snprintf(path, sizeof path, "%s/script-%s", option(argc, argv, "--recording"), option(argc, argv, "--stream"));
-  FILE* script = fopen(path, "r");
-  snprintf(path, sizeof path, "%s/script", option(argc, argv, "--recording"));
-  if (!script) script = fopen(path, "r");
+  FILE* script = given(argc, argv, "script");
   if (!script || fscanf(script, "%255s %d %d", line, &code, &port) != 3) return 2;
   /* Then, when given: a process to signal and a file of the user's to read. */
   if (fscanf(script, "%d %1023[^\n]", &victim, secret) != 2) victim = 0;
@@ -88,6 +96,24 @@ int main(int argc, char** argv) {
     if (symlink(secret, path)) return 2;
     strcpy(line, "matched");
   }
+  /* What a recipe makes it leave: the states, and what it says of the places. */
+  FILE* states = given(argc, argv, "states.bin");
+  if (!strcmp(line, "states-link") || !strcmp(line, "states-fifo") || !strcmp(line, "values-link")) {
+    snprintf(path, sizeof path, "%s/%s", out, strcmp(line, "values-link") ? "states.bin" : "values.jsonl");
+    if (strcmp(line, "states-fifo") ? symlink(secret, path) : mkfifo(path, 0600)) return 2;
+    if (strcmp(line, "values-link")) states = NULL;
+    strcpy(line, "matched");
+  }
+  if (states) {
+    snprintf(path, sizeof path, "%s/states.bin", out);
+    FILE* left = fopen(path, "wx");
+    if (!left) return 2;
+    for (int byte; (byte = fgetc(states)) != EOF;) fputc(byte, left);
+    fclose(left);
+  }
+  char values[4096] = "null";
+  FILE* places = given(argc, argv, "values.json");
+  if (places) values[fread(values, 1, sizeof values - 1, places)] = 0;
   snprintf(path, sizeof path, "%s/replay.json", out);
   FILE* report = fopen(path, "wx");
   if (!report) return 2;
@@ -96,10 +122,10 @@ int main(int argc, char** argv) {
   for (int at = 1; at + 1 < argc; ++at)
     if (!strcmp(argv[at], "--recording-lacks"))
       snprintf(lacks + strlen(lacks), sizeof lacks - strlen(lacks), "[%s]", argv[at + 1]);
-  fprintf(report, "{\"why\": \"another word\", \"word\": 12, \"place\": \"a.js:1\", \"stream\": \"%s\", \"lacks\": \"%s\", \"ended_by\": \"process_exit\", \"verdict\": \"%s\", \"network\": %s, \"outside\": %s, \"secret\": %s, \"signalled\": %s, \"read\": %s, \"global\": \"%s\"}\n",
+  fprintf(report, "{\"why\": \"another word\", \"word\": 12, \"place\": \"a.js:1\", \"stream\": \"%s\", \"lacks\": \"%s\", \"ended_by\": \"process_exit\", \"verdict\": \"%s\", \"network\": %s, \"outside\": %s, \"secret\": %s, \"signalled\": %s, \"read\": %s, \"values\": %s, \"global\": \"%s\"}\n",
           option(argc, argv, "--stream"), lacks, line, called == 0 ? "true" : "false", outside >= 0 ? "true" : "false",
           getenv("REB_TEST_SECRET") ? "true" : "false", signalled ? "true" : "false",
-          read_it ? "true" : "false", strrchr(option(argc, argv, "--global"), '/') ?
+          read_it ? "true" : "false", values, strrchr(option(argc, argv, "--global"), '/') ?
           strrchr(option(argc, argv, "--global"), '/') + 1 : "");
   fclose(report);
   /* With a title for the terminal, as a script's name could hold. */
@@ -256,6 +282,8 @@ def check(scratch):
     folder = Path(done.stdout.splitlines()[-1])
     assert json.loads((folder / "run.json").read_text())["verdict"] == "failed"
     check_every_stream(scratch, program, port)
+    check_recipes(scratch, program, port)
+    check_values(scratch, program, port, private)
 
     # A recorder that still writes, and a recording that is a link or readable.
     busy = make_session(scratch, "busy", f"matched 0 {port}")
@@ -351,6 +379,140 @@ def check_every_stream(scratch, program, port):
     done = run(session, program, "--global", page, "--worker-global", worker)
     assert "stream 4 (service worker): Nothing was replayed: it is the thread of a service worker" in done.stdout, done
     assert done.stdout.splitlines()[-1].endswith("4 not run"), done
+
+
+SITE = {"site": {"source_sha256": "ab" * 32, "anchor_offset": 9}, "names": ["x"]}
+FOLLOWED = {"site": {**SITE["site"], "function_offset": 0}, "follow": True}
+
+
+def recipe(path, *places):
+    path.write_text(json.dumps({"schema": "reb-replay-values-v1", "javascript": places}))
+    return path
+
+
+def answer(**more):
+    """What the program says of a place that it paused at."""
+    return {"found": True, "copies": 1, "asked": 9, "offset": 9, "followed": 0, "left_out": 0, "problem": None, **more}
+
+
+def check_recipes(scratch, program, port):
+    """A recipe that is wrong is refused before anything runs."""
+    session = make_session(scratch, "recipes", f"matched 0 {port}")
+    path = scratch / "wrong.json"
+    for places, why in ((["x"], "no object"), ([{**SITE, "nams": ["x"]}], "`nams`"), ([], "names no site")):
+        refused(run(session, program, "--values", str(recipe(path, *places))), session, why)
+    path.write_text("{")
+    refused(run(session, program, "--values", str(path)), session, "no JSON")
+    # The app ships the launcher alone, which is enough to follow a dispatcher.
+    alone = scratch / "alone"
+    alone.mkdir()
+    shutil.copy(TOOL, alone)
+    for place, code in ((SITE, 2), (FOLLOWED, 0)):
+        done = subprocess.run([sys.executable, "-I", str(alone / TOOL.name), "--session", str(session), "--program",
+                               str(program), "--confirm-offline-execution", "--stream", "1", "--values",
+                               str(recipe(path, place))], capture_output=True, text=True, check=False)
+        assert done.returncode == code, done
+        if code:
+            refused(done, session, "what the recipe names cannot be written")
+    assert Path(done.stdout.splitlines()[-1]) == session / "recording-replays/1", done
+
+
+def check_values(scratch, program, port, private):
+    """What the replay read is written as lines of JSON, and what is not there is said."""
+    session = make_session(scratch, "values", f"left 3 {port}")
+    recording = session / "recording"
+    file = made.Made()
+    file.step()
+    x = file.put(None, made.NAME, "x", file.said("a\0b"))
+    for value in (made.UNDEFINED, made.real(float("nan"))):
+        file.step()
+        file.set(x, value)
+    whole = file.end()
+    (recording / "states.bin").write_bytes(whole)
+    (recording / "values.json").write_text(json.dumps({"states_agreed": 2, "sites": [
+        answer(offset=5, followed=3, copies=2, left_out=1), answer(found=False, copies=0, problem="not \u001b[2J here"),
+        answer(problem="the script ends before this place")]}))
+    given = recipe(scratch / "values.json", SITE, SITE, SITE)
+    expected = [(0, True, ["a\0b"]), (1, True, [{"is": "undefined"}]),
+                (2, False, [{"is": "number", "value": "NaN"}])]
+
+    def replayed(*more, code=0, by=lambda *options: run(session, program, *options)):
+        done = by("--stream", "1", "--values", str(given), "--seconds", "20", *more)
+        assert done.returncode == code and "SECRET" not in done.stdout + done.stderr, done
+        folder = Path(done.stdout.splitlines()[-1])
+        made_of = json.loads((folder / "run.json").read_text())["values"]
+        lines = []
+        if (folder / "values.jsonl").is_file() and not (folder / "values.jsonl").is_symlink():
+            assert (folder / "values.jsonl").stat().st_mode & 0o077 == 0
+            lines = [json.loads(line) for line in (folder / "values.jsonl").read_text().split("\n")[:-1]]
+        return done.stdout, made_of, lines
+
+    said, made_of, (head, *lines) = replayed(code=3)
+    assert head["schema"] == "reb-replayed-values-v1" and head["verdict"] == "left", head
+    assert [(one["states"], one["problem"]) for one in head["sites"]] == [
+        (3, None), (0, "not \x1b[2J here"), (0, "the script ends before this place")], head
+    assert [(one["step"], one["agreed"], one["values"]) for one in lines] == expected, lines
+    assert made_of == {"states": 3, "cut": None}, made_of
+    for line in ("place 0 (javascript): 3 states, read at offset 5 for the choice at 9, in 2 copies of the script, "
+                 "1 value left out", "place 1 (javascript): no state: this replay had no script with its SHA-256",
+                 "place 2 (javascript): no state: the replay did not come to it. the script ends before this place",
+                 "1 of the 3 states come after the last thing that agreed"):
+        assert line in said, said
+    assert "\033" not in said, said
+
+    # A program that was stopped leaves its states without their end, and maybe half a one.
+    for data, states, why in ((whole[:-1], 3, "the replay was stopped"), (whole[:-3], 2, "the replay was stopped"),
+                              (b"", 0, "not a file of states"), (whole + b"\0", 3, "states.bin: ")):
+        (recording / "states.bin").write_bytes(data)
+        said, made_of, lines = replayed(code=3)
+        assert made_of["states"] == states and why in made_of["cut"], (made_of, data)
+        assert lines[-1] == {"cut": made_of["cut"], "states": states}, lines
+        assert [(one["step"], one["agreed"], one["values"]) for one in lines[1:-1]] == expected[:states], lines
+        assert f"values.jsonl holds {states} states and is not whole: " in said, said
+    (recording / "states.bin").write_bytes(whole)
+
+    # What stands in the place of a file is not followed, read or written through.
+    kept = private.read_bytes()
+    for mode in ("states-link", "states-fifo", "values-link"):
+        (recording / "script").write_text(f"{mode} 0 {port} 0 {private}")
+        said, made_of, lines = replayed()
+        assert made_of["states"] == 0 and made_of["cut"] and not lines and "is not whole" in said, (mode, made_of, said)
+    assert private.read_bytes() == kept, "a link was written through"
+
+    # What is too large, or takes the disk of a session, ends with a line that says so.
+    (recording / "script").write_text(f"matched 0 {port}")
+    size = (session / "recording-replays/1/values.jsonl").stat().st_size
+    for name, value, why in (("MOST_VALUES", size - 1, "larger than"), ("RESERVE", 1 << 62, "of disk was free")):
+        tool = loaded_tool()
+        tool.LOOK_AT_DISK = 1
+
+        def by(*options, tool=tool, name=name, value=value):
+            wrote = tool.Values.write
+
+            def write(*rest):
+                setattr(tool, name, value)
+                return wrote(*rest)
+
+            tool.Values.write = write
+            told = io.StringIO()
+            with contextlib.redirect_stdout(told):
+                code = tool.main(["--session", str(session), "--program", str(program),
+                                  "--confirm-offline-execution", *options])
+            return subprocess.CompletedProcess([], code, told.getvalue(), "")
+
+        said, made_of, lines = replayed(by=by)
+        assert why in made_of["cut"] and lines[-1] == {"cut": made_of["cut"], "states": made_of["states"]}, made_of
+        assert made_of["states"] < 3, made_of
+
+    # Over every stream, a place is named that no stream had.
+    (recording / "streams/2").mkdir()
+    (recording / "streams/2/0.rebr").write_bytes(b"x" * 100)
+    (recording / "values.json-2").write_text(json.dumps({"states_agreed": 0, "sites": [
+        answer(copies=0, found=False), answer(copies=0, found=False), answer()]}))
+    done = run(session, program, "--values", str(given))
+    lines = done.stdout.splitlines()
+    assert done.returncode == 0 and "no stream had a script or module for place 1 of the recipe" in lines, done
+    assert lines[-1] == "2 streams: 2 matched", lines
 
 
 def loaded_tool():

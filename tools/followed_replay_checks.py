@@ -98,6 +98,35 @@ def check(replays, folder, recipe, as_logged, verdict):
     return steps
 
 
+# Machines of the two pages that tools/named_replay_checks.py reads by name as well: the
+# number their page logs with, the dispatch, how the function starts, and what it logs.
+OTHERS = {
+    "copies-of-a-script": [(0, "switch (op)", "function machine", ("at", "op", "value"))],
+    "other-forms": [
+        (0, "k === 0", "function ladder", ("ip", "k", "a", "b", "text")),
+        (1, "switch (op) {\n      case 0: value", "function waits", ("ip", "op", "value")),
+        (3, "switch (what)", "function top", ("topAt", "topSum", "topStack", "topSet", "what"))],
+}
+
+
+def check_others(replays, folder, source, places, verdict):
+    """Several places of one page, in a script compiled again, a ladder, an `await` and at the
+    top of a script. A follow changes nothing of the replay there either."""
+    sites = [javascript_recipe(source, marker, function)["javascript"][0] for _, marker, function, _ in places]
+    path = replays.scratch / f"follow-{folder.name}.json"
+    path.write_text(json.dumps({"schema": SCHEMA, "javascript": sites}))
+    answer = replays.run(folder, folder.name, "--values", str(path))
+    assert answer["verdict"] == verdict, answer
+    names = {number: names for number, _, _, names in places}
+    truth = [json.loads(line) for line in (folder / "truth.jsonl").read_text().splitlines()]
+    truth = [[log["site"], log["values"][:len(names[log["site"]])]] for log in truth if log["site"] in names]
+    seen = [[places[step.site][0], [step.read(name, site=step.site) for name in places[step.site][3]]]
+            for step in States((answer["out"] / "states.bin").read_bytes())]
+    assert seen == truth and len(truth) > 30, (folder.name, len(truth), len(seen))
+    print(f"  {folder.name}: {len(seen)} dispatches followed at {len(places)} places", flush=True)
+    return len(seen)
+
+
 def check_most_steps(replays, folder, recipe, verdict):
     """A follow that ends after so many steps leaves the replay whole."""
     path = replays.scratch / f"follow-some-{folder.name}.json"
@@ -127,6 +156,12 @@ def check_all(replays, folders, module_bytes, verdict_of):
         if name == "stack-machine":
             some = javascript_recipe(source, marker, function, {"most_steps": 5})
             check_most_steps(replays, folder, some, verdict_of(folder))
+    for name, places in OTHERS.items():
+        folder = machine(name)
+        script = max((path.read_bytes().decode() for path in (folder / "scripts").glob("*.js")), key=len)
+        # The page compiles the text between the backticks.
+        source = script.split("`")[1] if name == "copies-of-a-script" else script
+        done[name] = check_others(replays, folder, source, places, verdict_of(folder))
     folder = machine("wasm-machine")
     done["wasm-machine"] = check(replays, folder, wasm_recipe(module_bytes(folder), BR_TABLE), wasm_machine,
                                  verdict_of(folder))

@@ -1406,17 +1406,28 @@ no page, no DOM and no recorder process, so real times differ):
 | arithmetic in loops | 7.9 ms | 7.9 ms (1.00x) | 29 ms (3.7x) | 376 B | 180 KB |
 | builtins with callbacks | 8.3 ms | 7.4 ms (0.89x) | 293 ms (35x) | 488 B | 4.8 MB |
 | a small interpreter in JavaScript | 3.0 ms | 3.2 ms (1.07x) | 15 ms (5.2x) | 1.6 KB | 94 KB |
-| 50,000 calls of an empty browser function | 2.7 ms | 38 ms (14x) | 42 ms (15x) | 2.8 MB | 3.2 MB |
+| 50,000 calls of an empty browser function | 2.2 ms | 15 ms (7.1x) | 17 ms (7.9x) | 2.8 MB | 3.2 MB |
 | 50,000 reads of the clock | 7.7 ms | 8.8 ms (1.15x) | 11 ms (1.5x) | 400 KB | 825 KB |
 
-So a call of the embedder costs about 0.7 µs more for a call with small values, and a
-read of the clock about 20 ns. It costs more with large values, whose content is
+So a call of the embedder costs about 0.3 µs more for a call with small values, and a
+read of the clock about 20 ns. The row of the calls is from a run with V8 patch
+`0049`, which took the allocations out of a recorded call (0.7 µs before it). It costs
+more with large values, whose content is
 stored, or while the embedder holds a large buffer, because each call compares every
 byte of the ranges it was given; no test measures either. The last-but-one row has
 the worst ratio for a call with small values: the function called does nothing. The place of a call is 5 to 10 ns of it in compiled JavaScript and
 about 45 ns in the interpreter, because V8 remembers the place by return address;
 in Wasm the stack is walked each time, about 0.45 µs. The test fails when one of
 the first four rows is more than 1.5 times slower than without recording on x64.
+
+The cost does not grow with the number of objects that crossed, apart from the
+processor's caches. `test/cctest/test-reb-recording-cost.cc` prints it for objects an
+embedder makes the way a browser makes its elements, all as clones of one: about 0.4 µs
+a call with one of 100 or 2,000 of them, 0.5 µs with one of 40,000. Before patch `0049`
+the clones shared the identity hash of their source and with it one chain in the table
+of entities, so among 40,000 `div`s a read of `id` took 85 µs, and takes 1 µs with the
+patch. What a page in a real browser pays is in
+[twin runs](../tools/twin_runs/README.md#measure-what-a-call-into-the-browser-costs).
 
 **The page may wait.** A thread of a light recording waits for room as a thread
 of a complete one does, for the same bounded time ([Shared ring](#shared-ring)).

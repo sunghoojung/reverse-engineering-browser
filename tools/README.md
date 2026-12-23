@@ -152,7 +152,9 @@ tests the scorer and the corpus.
 `twin-runs.py LOW HIGH --control LOW2` compares two stored sessions of one page
 and says whether they differ in ways capture should not cause.
 `check-twin-runs.py` measures, with an owned page and a real Brave, what each
-capture configuration costs a page that times itself. See
+capture configuration costs a page that times itself. `measure-dom-cost.py` times
+single calls from a page into the browser among 100, 2,000 and 40,000 elements, and
+larger work, and compares two builds of the browser. See
 [twin runs](twin_runs/README.md).
 
 ## The first real recording

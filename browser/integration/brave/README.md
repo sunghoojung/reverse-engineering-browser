@@ -1044,6 +1044,19 @@ it reads everything the dispatcher reaches at every pause and writes what change
 `states.bin`. It changes `src/reb-replay/` and its test file alone, so the V8 of a
 browser stays the same. It applies on top of `0047`.
 
+V8 patch `0049` makes a recorded call of the browser cost the same however many
+elements a page has. The browser makes the elements of one interface by cloning one
+object, V8 gave each clone the identity hash of its source, and the recorder looks
+objects up by that hash, so all `div`s of a page shared one chain. Now a clone has no
+hash until something asks for one, with or without a recording. A page cannot tell: the
+hash is only a hint where to look in a table, V8 never says it, and objects that are not
+cloned from a hashed one are as before. The patch also takes the allocations out of a
+recorded call: short records are built in place, and room and lookups are used again.
+No word of a stream changes. `test-reb-recording-cost` holds all of this and prints
+`REB_RECORDING_COST`, the cost of a call among 100, 2,000 and 40,000 objects. The patch
+needs no Chromium change and applies on top of `0048`. What a real page pays is in
+[twin runs](../../../tools/twin_runs/README.md#measure-what-a-call-into-the-browser-costs).
+
 V8 patch `0050` corrects the recorder where a real browser found it wrong. V8 asks the
 browser whether an object may be accessed (`host_callback` kind 16) also in places
 where nothing may be allocated on its heap: it looks for the name of an object's

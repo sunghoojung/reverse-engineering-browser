@@ -39,6 +39,15 @@ token and expects the verdict to be gone.
 `node tools/check-count-text.mjs` tests the count words and refuses a count in
 any UI script that is written with a fixed plural.
 
+`python3 tools/update-chromium-names.py --write --source <src>` takes the names
+of the Chromium enum values the browser records by number (cookie exclusion and
+warning reasons, net errors, resource types, referrer policies, CSP directives)
+from the pinned Chromium tree into
+`apps/research-ui/evidence_models_chromium.js`, the one copy the page loads and
+the backend compiles in. `--download` reads the pinned files from GitHub
+instead. `--check` is part of `make lint` and fails once the pin moves, and
+`make brave-probe-check` compares the names with the tree it compiles.
+
 Run `python3 tools/validate-evidence-store.py path/to/events.jsonl` to validate
 normalized protocol v2 or v3 evidence, including runtime fingerprint operations
 and artifact capture success or failure records. Validation checks record shape,

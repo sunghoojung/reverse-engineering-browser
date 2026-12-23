@@ -1,6 +1,6 @@
 //! One page of complete, newline-terminated records read forward or
 //! backward from a record-boundary cursor within a byte budget.
-use super::Cursor;
+use super::{Cursor, store_changed};
 use crate::{
     error::{Error, Result},
     evidence,
@@ -8,7 +8,7 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     fs::File,
-    io::{Read, Seek, SeekFrom},
+    io::{ErrorKind, Read, Seek, SeekFrom},
     path::Path,
 };
 
@@ -158,6 +158,15 @@ fn require_boundary(file: &mut File, length: u64, offset: u64) -> Result<()> {
     }
 }
 
+/// Reads the next bytes of a file that had them when its length was read. A
+/// store only grows until it is cleared, so one that ends before is another.
+fn fill(file: &mut File, buffer: &mut [u8]) -> Result<()> {
+    file.read_exact(buffer).map_err(|error| match error.kind() {
+        ErrorKind::UnexpectedEof => store_changed(),
+        _ => error.into(),
+    })
+}
+
 /// Whether a record can start at `offset`.
 pub(super) fn is_boundary(file: &mut File, length: u64, offset: u64) -> Result<bool> {
     if offset > length {
@@ -168,7 +177,7 @@ pub(super) fn is_boundary(file: &mut File, length: u64, offset: u64) -> Result<b
     }
     file.seek(SeekFrom::Start(offset - 1))?;
     let mut byte = [0];
-    file.read_exact(&mut byte)?;
+    fill(file, &mut byte)?;
     Ok(byte[0] == b'\n')
 }
 
@@ -183,7 +192,7 @@ pub(super) fn last_boundary(file: &mut File, length: u64) -> Result<u64> {
         let size = end.min(CHUNK as u64) as usize;
         let start = end - size as u64;
         file.seek(SeekFrom::Start(start))?;
-        file.read_exact(&mut chunk[..size])?;
+        fill(file, &mut chunk[..size])?;
         if let Some(index) = chunk[..size].iter().rposition(|byte| *byte == b'\n') {
             return Ok(start + index as u64 + 1);
         }
@@ -260,7 +269,7 @@ pub(super) fn forward(
         let size = (limit - read).min(CHUNK as u64) as usize;
         let start = buffer.len();
         buffer.resize(start + size, 0);
-        file.read_exact(&mut buffer[start..])?;
+        fill(file, &mut buffer[start..])?;
         read += size as u64;
     }
 }
@@ -298,7 +307,7 @@ fn backward(
                 position = last_boundary(file, position)?;
                 buffer.resize(max_record + 1, 0);
                 file.seek(SeekFrom::Start(position))?;
-                file.read_exact(&mut buffer)?;
+                fill(file, &mut buffer)?;
                 position
             }
             None => {
@@ -306,7 +315,7 @@ fn backward(
                 position -= size as u64;
                 let mut chunk = vec![0; size];
                 file.seek(SeekFrom::Start(position))?;
-                file.read_exact(&mut chunk)?;
+                fill(file, &mut chunk)?;
                 chunk.extend_from_slice(&buffer);
                 buffer = chunk;
                 continue;

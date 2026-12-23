@@ -95,6 +95,10 @@ Every option is off unless the start names it, and none is inherited.
 | Export… → HAR (selected request or filtered list), Copy as cURL and Copy as fetch | `export_requests_har` (`rows`, or the list's filters and `through`) | F | Added; Full access only, because the archive holds headers, credential values and bodies. A long list is read in pages, each a complete archive of its rows |
 | Recording streams (complete recording): verdicts, per-function counts, executed steps, every run of a site, which place dispatches an interpreter and the order of its handlers, where an event stands | `list_recording_streams`, `get_recording_functions`, `get_recording_steps`, `get_recording_site_executions`, `get_recording_dispatchers`, `locate_recording_event` | R | Added; all but the last also read a replay of the recording with `replay`; names functions by module hash and offsets or by source range and never returns source, bytecode or values, so it is listed at every level |
 | Recording streams: the source text of one recorded JavaScript function, or of every handler of a dispatcher | `get_recording_function_source` (`replay` too) | F | Added; Full access only, because it returns captured source |
+| WebSocket rows and one connection: state, close code, who closed it, messages and bytes per direction, loss | `get_requests` with `type` `socket`, `get_websocket` | R | Added; the close reason, the sub-protocol and a failure's message are returned at Full access and withheld below it |
+| Messages tab: the list, its filters by direction, opcode, size and time | `get_websocket_messages` | R | Added; previews are returned at Full access and withheld below it |
+| Messages tab: text filter, one message whole | `get_websocket_messages` `q`, `get_websocket_message` | F | Added; Full access only, because both read what the messages say |
+| Recording streams: the values a replay read at the places its recipe names, each with its step | `get_recording_values` | F | Added; Full access only, because it returns what the page held |
 | Evidence tab and Inspect observations & artifacts | `get_events`, `get_artifacts` with filters | R | Covered |
 | Trace origin | `get_origin_trace` | R | Covered |
 | Decode value | `decoder_action` `transform` with the value | A, or F to read the value | Partial: below Full access captured values are omitted, so the agent can decode only values it can see or the researcher pinned |
@@ -210,9 +214,9 @@ Every option is off unless the start names it, and none is inherited.
 
 ## Totals
 
-The tables have 128 rows.
+The tables have 131 rows.
 
-- **115 rows are covered**: 84 marked Covered and 31 marked Added. The in-app
+- **118 rows are covered**: 84 marked Covered and 34 marked Added. The in-app
   agent can use every one of them at the level its row names, including session
   control at Full access.
 - **4 rows are partial**: Decode value and Decode range need the value read

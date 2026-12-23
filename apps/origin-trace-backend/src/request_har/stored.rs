@@ -12,6 +12,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde::ser::{Serialize, SerializeMap, Serializer};
 use serde_json::Value;
 
+use super::messages::Messages;
 use crate::error::{Error, Result};
 use crate::evidence;
 
@@ -135,15 +136,33 @@ impl Utf8 {
 }
 
 /// One entry of the archive. `document` has an empty string where the text of
-/// a stored body goes, and is written with that text.
+/// a stored body goes and an empty list where the messages of a WebSocket go,
+/// and is written with them.
 pub(crate) struct Entry {
     pub document: Value,
     pub(super) request_body: Option<Stored>,
     pub(super) response_body: Option<Stored>,
+    pub(super) messages: Option<Messages>,
 }
 
-/// Where the text of a stored body goes, from the top of the entry.
-type Text<'a> = (&'static [&'static str], &'a Stored);
+/// What stays in its artifacts until the entry is written.
+#[derive(Clone, Copy)]
+enum Kept<'a> {
+    Body(&'a Stored),
+    Messages(&'a Messages),
+}
+impl Serialize for Kept<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            Self::Body(body) => body.serialize(serializer),
+            Self::Messages(messages) => messages.serialize(serializer),
+        }
+    }
+}
+
+/// Where the text of a stored body, or the list of messages, goes from the top
+/// of the entry.
+type Text<'a> = (&'static [&'static str], Kept<'a>);
 
 impl Entry {
     fn texts(&self) -> Vec<Text<'_>> {
@@ -153,31 +172,45 @@ impl Entry {
             } else {
                 &["request", "postData", "text"]
             };
-            (path, body)
+            (path, Kept::Body(body))
         });
         let response = self
             .response_body
             .as_ref()
-            .map(|body| (&["response", "content", "text"][..], body));
-        request.into_iter().chain(response).collect()
+            .map(|body| (&["response", "content", "text"][..], Kept::Body(body)));
+        let messages = self
+            .messages
+            .as_ref()
+            .map(|messages| (&["_webSocketMessages"][..], Kept::Messages(messages)));
+        request
+            .into_iter()
+            .chain(response)
+            .chain(messages)
+            .collect()
     }
 
-    /// An error once the entry was written and a body in it is cut short.
+    /// An error once the entry was written and something in it is cut short.
     pub(super) fn check(&self) -> Result<()> {
         self.texts()
             .into_iter()
-            .try_for_each(|(_, body)| body.check())
+            .try_for_each(|(_, kept)| match kept {
+                Kept::Body(body) => body.check(),
+                Kept::Messages(messages) => messages.check(),
+            })
     }
 
     /// The entry with its body texts in memory, for a caller that reads them.
     /// A body of bytes that are no text keeps its place and size, and stays
-    /// empty: its base64 says nothing to a reader of texts.
+    /// empty: its base64 says nothing to a reader of texts. It has no messages:
+    /// they are of any length.
     pub(super) fn with_texts(mut self) -> Result<Value> {
         let texts: Vec<_> = self
             .texts()
             .into_iter()
-            .filter(|(_, body)| !body.base64)
-            .map(|(path, body)| (path, body.to_string()))
+            .filter_map(|(path, kept)| match kept {
+                Kept::Body(body) if !body.base64 => Some((path, body.to_string())),
+                _ => None,
+            })
             .collect();
         self.check()?;
         for (path, text) in texts {
@@ -217,10 +250,10 @@ impl Serialize for Filled<'_> {
                 .texts
                 .iter()
                 .filter(|(path, _)| path[0] == key)
-                .map(|(path, body)| (&path[1..], *body))
+                .map(|(path, kept)| (&path[1..], *kept))
                 .collect();
             match texts.as_slice() {
-                [([], body)] => map.serialize_entry(key, body)?,
+                [([], kept)] => map.serialize_entry(key, kept)?,
                 _ => map.serialize_entry(key, &Filled { value, texts })?,
             }
         }

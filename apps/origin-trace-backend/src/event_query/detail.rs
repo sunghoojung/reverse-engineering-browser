@@ -8,7 +8,7 @@ use crate::{error::Result, evidence};
 use serde_json::Value;
 use std::{
     fs::File,
-    io::{Read, Seek, SeekFrom},
+    io::{ErrorKind, Read, Seek, SeekFrom},
     path::Path,
 };
 
@@ -144,8 +144,12 @@ pub(super) fn visit_lines_at(
         }
         line.resize(size as usize, 0);
         file.seek(SeekFrom::Start(range.first))?;
-        file.read_exact(&mut line)?;
-        each(Some(line.strip_suffix(b"\n").unwrap_or(&line)))?;
+        match file.read_exact(&mut line) {
+            Ok(()) => each(Some(line.strip_suffix(b"\n").unwrap_or(&line)))?,
+            // Cut since its length was read.
+            Err(error) if error.kind() == ErrorKind::UnexpectedEof => each(None)?,
+            Err(error) => return Err(error.into()),
+        }
     }
     Ok(())
 }

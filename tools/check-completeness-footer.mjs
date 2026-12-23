@@ -268,7 +268,7 @@ pass('each verdict has a plain phrase, a tone and a panel; the record is read on
   const own = code => `${code[0].toUpperCase()}${code.slice(1)}`.replaceAll('_', ' ');
   for (const [code] of codes) {
     assert(labels.has(code), `${code} is listed and copies its own name`);
-    if (!code === 'broker_refusals') assert.notEqual(labels.get(code), own(code), `${code} has plain words of its own (COMPLETENESS_CAUSES)`);
+    if (code !== 'broker_refusals') assert.notEqual(labels.get(code), own(code), `${code} has plain words of its own (COMPLETENESS_CAUSES)`);
     assert.doesNotMatch(labels.get(code), /\bbroker|\breceiver|\bmanifest|\bstream|\bstore\b/i, `${code} names no part of this program`);
   }
   pass('every cause code of the contract has plain words of its own, with the code in its tooltip');

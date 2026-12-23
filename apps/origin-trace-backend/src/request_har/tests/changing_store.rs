@@ -91,6 +91,7 @@ impl Session {
                         credentials: Credentials::Withheld,
                         page: None,
                         source_bodies: true,
+                        messages: true,
                     },
                 );
             });

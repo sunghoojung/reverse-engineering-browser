@@ -292,6 +292,7 @@ impl Job {
             credentials: request_headers::Credentials::Returned,
             page: None,
             source_bodies: false,
+            messages: false,
         };
         for (key, documents, kept) in found {
             if let Some(part) = kept {

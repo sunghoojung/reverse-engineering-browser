@@ -32,8 +32,32 @@ fn entry_of(root: &Path, bytes: &[u8]) -> (Entry, Value) {
         document: document(""),
         request_body: Some(open()),
         response_body: Some(open()),
+        messages: None,
     };
     (entry, document(text.unwrap_or(&encoded)))
+}
+
+/// Chrome's form of a message has no place for what it took on the wire, so no
+/// segment is read to find that out: one read to check each, and one to write.
+#[test]
+fn the_messages_of_a_websocket_are_written_from_one_read_of_each_segment() {
+    use crate::websocket::{read::READS, tests::Session};
+    let session = Session::open("content");
+    let socket = session.socket("many-small");
+    let segments = socket.parts.len();
+    assert!(segments > 1);
+    let before = READS.get();
+    let (messages, gaps) = messages::Messages::open(
+        &session.artifacts(),
+        socket.connection.unwrap(),
+        socket.parts,
+    )
+    .unwrap();
+    assert!(gaps.is_empty());
+    let written = serde_json::to_value(&messages).unwrap();
+    messages.check().unwrap();
+    assert_eq!(written.as_array().unwrap().len(), 500);
+    assert_eq!(READS.get() - before, 2 * segments);
 }
 
 /// The archive has to hold the same bytes as when a body was read into memory

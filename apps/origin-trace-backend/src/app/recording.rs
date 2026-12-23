@@ -16,6 +16,8 @@
 //! the recording, and its answer carries `replay`, which says so.
 
 mod parameters;
+mod replay;
+mod values;
 
 use super::{App, Query};
 use crate::{
@@ -164,42 +166,14 @@ impl App {
             .ok_or_else(|| Error::new(404, "This backend has no session folder"))
     }
 
-    /// The replay a request about a recording names with `replay`, for its
-    /// answer to carry: what is read there was not captured from the page.
-    pub(super) async fn recording_replay(&self, path: &str, q: &Query) -> Result<Option<Value>> {
-        if !path.starts_with("/api/recording/") || q.one("replay")?.is_none() {
-            return Ok(None);
-        }
-        let number = q.number("replay", None, 64, false)?;
-        let session = self.session_folder()?;
-        self.blocking(move || {
-            let (_, replay) = replays::open(&session, number).map_err(failure)?;
-            Ok(Some(json!(replay)))
-        })
-        .await
-    }
-
-    /// The folder whose `recording/` a request reads: the session's, or that of
-    /// the replay it names.
-    async fn recording_folder(&self, q: &Query) -> Result<PathBuf> {
-        let session = self.session_folder()?;
-        if q.one("replay")?.is_none() {
-            return Ok(session);
-        }
-        let number = q.number("replay", None, 64, false)?;
-        self.blocking(move || {
-            let (folder, _) = replays::open(&session, number).map_err(failure)?;
-            Ok(folder)
-        })
-        .await
-    }
-
     /// The reader of the stream a request about steps names. A light stream is
     /// refused: every route that comes through here reads steps.
     async fn recording_reader(&self, q: &Query) -> Result<(u64, Arc<StreamReader>)> {
         let stream = q.number("stream", None, 64, false)?;
         let (folder, service) = (self.recording_folder(q).await?, self.recordings.clone());
-        let whose = if q.one("replay")?.is_some() {
+        let session = self.session_folder()?;
+        let replay = replay::number_of(q)?;
+        let whose = if replay.is_some() {
             "This replay"
         } else {
             "This session"
@@ -218,7 +192,13 @@ impl App {
                             Reason::Container,
                             format!("the recording cannot be read: {why}"),
                         )),
-                        None => Error::new(404, format!("The recording has no stream {stream}")),
+                        None => Error::new(
+                            404,
+                            match replay {
+                                None => format!("The recording has no stream {stream}"),
+                                Some(number) => replay::other_stream(&session, number, stream)?,
+                            },
+                        ),
                     });
                 }
                 let reader = service.reader(&folder, stream).map_err(failure)?;
@@ -582,6 +562,7 @@ impl App {
             let limit = q.limit(5, MAX_DISPATCHERS)?;
             let budget = budget_of(&q)?;
             let artifacts = self.stored_artifacts()?;
+            let replay = replay::number_of(&q)?;
             let mut answer = self
                 .blocking(move || {
                     let mut ranking = reader.dispatchers(limit, budget).map_err(failure)?;
@@ -597,7 +578,7 @@ impl App {
                     let rows = ranking
                         .dispatchers
                         .iter()
-                        .map(|d| dispatcher_row(stream, d))
+                        .map(|d| dispatcher_row(stream, replay, d))
                         .collect::<Result<Vec<_>>>()?;
                     let mut answer = json!({
                         "schema": "recording-dispatchers-v1",
@@ -817,8 +798,9 @@ fn function_names(reader: &StreamReader, items: &[Item]) -> Result<BTreeMap<Stri
         .collect())
 }
 
-/// A ranked dispatcher with the parameters of the calls that read it.
-fn dispatcher_row(stream: u64, dispatcher: &Dispatcher) -> Result<Value> {
+/// A ranked dispatcher with the parameters of the calls that read it, from the
+/// same replay when it was read from one.
+fn dispatcher_row(stream: u64, replay: Option<u64>, dispatcher: &Dispatcher) -> Result<Value> {
     let function = &dispatcher.function;
     let mut call = json!({
         "stream": stream.to_string(),
@@ -826,6 +808,9 @@ fn dispatcher_row(stream: u64, dispatcher: &Dispatcher) -> Result<Value> {
         "id": function.id.to_string(),
         "offset": dispatcher.offset.to_string(),
     });
+    if let Some(number) = replay {
+        call["replay"] = json!(number.to_string());
+    }
     let mut row = json!(dispatcher);
     if let Some(index) = function.function {
         call["function"] = json!(index.to_string());

@@ -11,6 +11,7 @@ import Foundation
 final class StoredEvidenceBackend {
   static let getRoutes: Set<String> = [
     "/api/requests", "/api/requests/har", "/api/request-headers", "/api/request-cookies", "/api/cookie-provenance",
+    "/api/websocket", "/api/websocket/messages", "/api/websocket/message", "/api/websocket/message/content",
     "/api/request-stack", "/api/native-debugger", "/api/source-format", "/api/origin-trace", "/api/source-facts",
     "/api/source-facts/rows", "/api/deobfuscation", "/api/artifact-map", "/api/wasm", "/api/wasm/search", "/api/wasm/functions",
     "/api/wasm/graph", "/api/wasm/identification", "/api/wasm/pseudocode", "/api/wasm/value-flow", "/api/wasm/call-sites", "/api/wasm/diff",

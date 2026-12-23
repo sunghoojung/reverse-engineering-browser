@@ -1099,7 +1099,7 @@ client connected through `scripts/reb-api-mcp.sh` can run at the same level
 | **Read only** (default) | Structural reads | Nothing | Question, pins, structural results |
 | **Ask for actions** | Reads and actions | **Allow once** per action | The same |
 | **Auto-approve actions** | Reads and actions | Nothing; every call and result is in the transcript | The same |
-| **Full access** | Also content reads (`get_artifact_text`, `search_artifact_text`, `search_wasm_inspection`, `get_recording_function_source`, `export_requests_har`), offline runs of captured Wasm (`run_wasm_function`, `get_wasm_runs`, `get_wasm_run_memory`), store-path and draft reads, its own live sessions (`start_live_session`, `session_action`), and the browser tools on those sessions (`get_browser_tabs`, `get_browser_snapshot`, `get_browser_screenshot`, `browser_action`; this loop passes text, so a screenshot's image is named, not shown) | Nothing | Also source, Wasm bytes and disassembly, VM bytecode, request and response bodies, cookie values and credential headers, and every content field of results |
+| **Full access** | Also content reads (`get_artifact_text`, `search_artifact_text`, `search_wasm_inspection`, `get_websocket_message`, `get_recording_function_source`, `get_recording_values`, `export_requests_har`), offline runs of captured Wasm (`run_wasm_function`, `get_wasm_runs`, `get_wasm_run_memory`), store-path and draft reads, its own live sessions (`start_live_session`, `session_action`), and the browser tools on those sessions (`get_browser_tabs`, `get_browser_snapshot`, `get_browser_screenshot`, `browser_action`; this loop passes text, so a screenshot's image is named, not shown) | Nothing | Also source, Wasm bytes and disassembly, VM bytecode, request and response bodies, cookie values and credential headers, and every content field of results |
 
 Below Full access the tool server omits captured content from every result,
 and reads that return local store paths (`get_health`) or the researcher's own
@@ -2067,7 +2067,7 @@ has no newer events.
 Traffic uses a compact network ledger with visible resource-type filters and
 sortable columns (see [Traffic columns and filters](#traffic-columns-and-filters)).
 **Capture order** restores the evidence order. The selected request opens
-General, Headers, Payload, Preview, Response, Cookies, Initiator, Timing,
+General, Headers, Payload, Preview, Response (Messages for a WebSocket), Cookies, Initiator, Timing,
 Signals and Evidence beside the ledger above 1100 px, or below it in narrow
 windows, beside an open Agent or Cross-references dock up to 1520 px, and
 wherever Traffic is 900 px wide or less, as beside a dock dragged wide. Both
@@ -2154,12 +2154,36 @@ retained snapshot of the same response under **Earlier snapshot**. When the
 loaded records lack a row's final response or body record, the request index's
 answer decides.
 `tools/check-traffic-response-ui.mjs` covers both tabs in a DOM model.
+A [WebSocket](../../protocol/native-websocket-v1.md) is a row of type **Socket**:
+its size is what it received, and its status says in the tooltip who closed it
+and with which code. It has **Messages** in place of Payload, Preview and
+Response (`followInspectorTabs`). General gains a **WebSocket** section: how it
+stands or ended, every reason, extensions, messages and bytes each way, and what
+is not stored. Messages (`traffic_messages.js`) lists what was sent and received
+together in order: direction, a preview, type, size and the time since the page
+asked for the connection. `traffic_message_list.js` reads 500 messages at a time and keeps only
+the rows near the view in the page, so a million scroll like ten; a list taller
+than WebKit can lay out scrolls on compressed. Text, direction and type filter
+it; a text filter asks until the whole log is searched and says how far it is and
+how many messages could not be searched. Arrow keys, Page Up and Down, Home and
+End move through it, and the message they stop at is read whole, with the bytes
+read so far and **Cancel** while it arrives: JSON laid out, other text as it is,
+binary as hex, with the Response tab's wrap, copy, find and hex windows
+(`traffic_body_view.js`) and **Open in Tools**, which puts its bytes into the
+Decoder. A cut message has a **Cut** mark, and a message with missing bytes shows
+each stored part and why the rest is not there. Each message of a lost segment
+is a row that says why. An open connection is read again after each poll and
+the list follows its end while it is scrolled there. Escape closes the message,
+then the request. A session whose browser did not record WebSockets says so
+wherever the list of them is empty. `tools/check-traffic-messages-ui.mjs` covers
+all of it in a DOM model.
 **Headers** shows General (URL, method, status, remote address, referrer
 policy), then response and request headers per redirect hop, newest first.
 Response headers are what the network stack received; a hop it did not report
 shows the browser's copy, which says that Chromium removed its `Set-Cookie`,
 `Set-Cookie2` and `Clear-Site-Data`. Each section collapses and has **Raw**
-and **Copy all**; each header has **Copy**. A hop the network stack never
+and **Copy all**; each header has **Copy**. A request sent twice, as for a
+sign-in, shows the last one, and the one before as earlier headers. A hop the network stack never
 reported reads "Provisional headers are shown" and says why: the request is still in progress, the HTTP cache or
 a service worker answered it, it is a download, it failed first, or the
 network stack reported nothing for it ([missing final blocks](../../protocol/native-network-v3.md#missing-final-blocks)).
@@ -2226,11 +2250,12 @@ Sequence-gap counts (**record numbers missing**) are arrival-order high-water ju
 of still-missing IDs after late arrivals, and queue drops (**records dropped**) may overlap them.
 A gap whose payload is a producer reason identifier, such as
 `native_wasm_dispatch_budget_incomplete`, is a capture limit in its own category,
-not a queue drop. Both readers list up to 64 such category and reason pairs as
+not a queue drop. Both readers list every such category and reason pair as
 `named_gaps` with their counts, and neither counts them in `queue_drops`. A limit marks only the surface for its category: `vm` and
 `wasm` limits appear in VM Lab, `network` limits in Traffic, and fingerprint
 categories in Fingerprinting. The configured sampling budgets
 (`native_wasm_dispatch_*budget_incomplete`, `native_wasm_indirect_*budget_incomplete`,
+`native_wasm_execution_budget_incomplete`,
 `native_js_dispatch_budget_incomplete`, `native_js_dispatch_site_budget_incomplete`,
 `native_guest_sample_limit` and `native_guest_browser_sample_budget`) are
 sampling budgets: retained observations are exact and later ones were not
@@ -2578,6 +2603,7 @@ capture, fetch anything or change a row.
 | `color_system.css` | The color system that applies the tokens, and the rail's minimum-height spacing |
 | `app_state.js` | Initial state and DOM bindings |
 | `evidence_models.js` | Evidence validation and projection, loaded before its parts: the event vocabulary and field ranges, payload and integer checks, sequence gaps and queue drops, named gaps and their chip glossary, the capture gap classes and the event window |
+| `evidence_models_chromium.js` | Names of the Chromium enum values the browser records by number (cookie reasons, net errors, resource types, referrer policies, CSP directives), written from the pinned Chromium source by `tools/update-chromium-names.py` and compiled into the backend too |
 | `evidence_models_vm_records.js` | Native Wasm br_table, call_indirect and execution outcome, JavaScript dispatch, JavaScript invocation and Wasm guest record decoders |
 | `evidence_models_request_records.js` | Request child record decoders: request_target, request_body, response_body, header blocks, cookie lists, script cookies and memory_cache_reuse |
 | `evidence_models_sockets.js` | WebSocket record decoders: the recorder's own record, opened, message log segments and closed |
@@ -2623,6 +2649,8 @@ capture, fetch anything or change a row.
 | `traffic_view_coverage.js` | Header coverage of the loaded rows: missing final blocks and cookie lists by reason, possibly dropped records, and the footer's count of missing header sets |
 | `network_scope.js` | Counted browser-internal exclusions and the reversible browser-internal view filter |
 | `request_tabs.js` | Each Traffic row's tabs from tab sets and request tab links, tab page names and rows without a tab |
+| `traffic_body_view.js` | The code view of retained bytes that Response and a WebSocket message share: pretty print, wrap, hex windows, copy and find |
+| `traffic_messages.js`, `traffic_message_list.js`, `traffic_messages.css` | A WebSocket's state in words, its General section and the Messages tab; the list of any number of rows, read and mounted near the view |
 | `traffic_headers.js` | The Headers tab: hops from native header records, checked block reads, Raw and copy |
 | `traffic_cookies.js` | The Cookies tab: checked cookie list reads, request and response tables, filtered-out cookies, sort, copy and name provenance |
 | `traffic_payload.js` | The Payload tab: query parameters, the parsed and source request body, find and copy, and Capture details |
@@ -2770,6 +2798,10 @@ window and the enforced 760×560 minimum it checks:
 - VM: the opcode workspace for the guest artifact shows the native guest row
   with its wide instance identity, and the physical artifact never claims a
   guest PC;
+- a WebSocket: Messages lists 500 messages with only those near the view in the
+  page, End opens the last one inside the pane, Escape closes it first, a lost
+  segment and a connection Shields refused say so, and other requests keep their
+  own tabs;
 - native-only coverage: Traffic offers only General, Headers, Payload, Preview,
   Response, Cookies, Initiator, Timing, Signals and Evidence with no content
   search or Compare; a retained response body is inert colored text on

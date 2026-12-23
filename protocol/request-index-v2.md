@@ -64,6 +64,7 @@ Rows also carry what the lifecycle records hold beyond the row model:
 | `watch` | The row's first `request_watch_match` ([native debugger observation v1](native-debugger-observation-v1.md)): its `session_id`, `process_id`, `sequence_number` and `frame_id`, and the `rule` slot and `method_matched` the debugger decoder reads, both null for a record the core refuses; else null. The renderer records at most one match per request, for the first rule that matches; a row holding more (a replayed or merged store) names its first |
 | `tab_reason` | For a row with no tab and no extension, why it has no owner: the reason `get_session_summary` gives ([unresolved requests](native-network-v3.md#unresolved-requests)) from the row's renderer and browser start records; else null. A `memory_cache_reuse` is a renderer start for it |
 | `main_frame` | `request_started` with resource type 0 that did not leave its tab on the page it was on: not status 204 or 205, which answer without a page; not stopped (error -3) before any response; not a download, so not loader kind 2 (`download`), and no response with a MIME type Chromium saves to disk instead of showing (`saved_type` in `request_index/view.rs`: `application/` types other than JSON, XML, PDF, JavaScript and media playlists, the `text/` types of its `kUnsupportedTextTypes` such as `text/csv`, and types that are not text, image, audio, video, multipart or message). A page type sent with `Content-Disposition: attachment` is saved too, but that header is only in the response header artifact, so such a row still reads as a document |
+| `socket` | For a WebSocket, how it stands ([WebSockets](#websockets)); else null |
 | `browser_internal` | The row's scheme class is browser-internal (16 to 20, [native network v3](native-network-v3.md#scheme-class)); without a scheme class, not `loader_observed`, a host-only target and a single-label host other than `localhost`, as WebUI loads are |
 
 `type` follows the pinned `blink::mojom::ResourceType`; a request whose type says
@@ -81,7 +82,8 @@ record counts, and the byte boundaries of its first record and
 after its last. Record counts include the lifecycle records and their children
 (`request_target`, `request_body`, `response_body`, header blocks, cookie
 lists, `request_initiator_stack`, `navigation_initiator_link`,
-`request_tab_link`, `request_extension_link` and `request_watch_match`). A link
+`request_tab_link`, `request_extension_link`, `request_watch_match` and
+`websocket_opened`, `websocket_messages` and `websocket_closed`). A link
 is no member; the row's
 `tab_link`, `tab_ids` and `extension_id` carry it. Reading a row's records is `get_events` per member with `category=network`,
 `after=first_offset` and the member's `records` as `limit`: the browser's
@@ -89,6 +91,34 @@ is no member; the row's
 
 Paths and targets are captured text, present only when the session retained
 request content (protocol/native-network-v2.md). Consumers insert them as text.
+
+### WebSockets
+
+A WebSocket ([native WebSocket v1](native-websocket-v1.md)) is a row like any
+other, of type `socket`: its `request_started` has loader kind 12, or it is a
+renderer start with the scheme `ws` or `wss` that the page's own security
+refused, which the browser never saw. Its `response_body` case is `websocket`,
+since a handshake has no body, and its messages are in the log.
+
+| `socket` field | Meaning |
+| --- | --- |
+| `state` | `connecting`, `open` (no end is stored), `still_open` (when the capture ended), `closed`, `failed` (never opened) or `refused` (by the page) |
+| `closer` | Who ended it: `page` (also when the script gave it up before it opened, then `failed`), `server`, `network`, `page_gone`, `browser` (Shields, which `shields` then names, an extension, a policy or a check of the browser), `still_open` or `page_policy`; null without an end |
+| `refusal` | Why the page's own security refused it, else null |
+| `clean`, `code`, `net_error`, `handshake_status` | As its `websocket_closed` says; null when it does not |
+| `sent`, `received` | `messages`, `bytes`, `wire_bytes` (null when the browser did not see the size of each) and `lost`, the messages that are not stored whole |
+| `segments`, `segments_not_stored` | Of its message log |
+| `contents` | `kept`, or `sizes_only` in a session without content |
+
+While a connection is open the numbers come from the segments stored so far; its
+`websocket_closed` has the last word. The tables behind this (layout 8,
+`websocket/schema.sql`) are the same in the event index, which counts them for
+the summary and the completeness verdict. They hold one row per connection and
+one per segment, never one per message.
+
+`connections` in every answer is `recorded` (a `websocket_recorder` record is
+stored), `contents` and `others_counted`. A session without that record did not
+look for WebSockets.
 
 ## Bounds and coverage
 

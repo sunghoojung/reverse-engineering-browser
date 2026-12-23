@@ -68,7 +68,9 @@ function evidenceObservationLabel(event, payload) {
     return 'Network observation ended';
   }
   const labels = {artifact_captured: 'Artifact retained', vm_finding: 'VM finding recorded', api_call: 'API operation marker',
-    request_target: 'Request URL', cookie_list: 'Cookies', wasm_dispatch_observation: 'Wasm dispatch sample', wasm_indirect_observation: 'Wasm indirect call sample'};
+    request_target: 'Request URL', cookie_list: 'Cookies', wasm_dispatch_observation: 'Wasm dispatch sample', wasm_indirect_observation: 'Wasm indirect call sample',
+    websocket_recorder: 'WebSocket recorder', websocket_opened: 'WebSocket handshake', websocket_messages: 'WebSocket log segment',
+    websocket_closed: 'WebSocket end'};
   return ['api_call', 'property_read'].includes(event.type) && payload.encoding === 'UTF-8' && payload.text
     ? payload.text.slice(0, 160) : labels[event.type] ?? evidenceWords(event.type);
 }
@@ -88,11 +90,19 @@ const evidenceDecoders = {
   script_cookie: event => decodeScriptCookieRecord(event), memory_cache_reuse: event => decodeMemoryCacheReuse(event),
   wasm_dispatch_observation: event => decodeNativeWasmObservation(event),
   wasm_indirect_observation: event => decodeNativeWasmIndirectObservation(event),
-  wasm_dispatch_overflow: event => decodeWasmOverflow(event), wasm_indirect_overflow: event => decodeWasmOverflow(event)
+  wasm_dispatch_overflow: event => decodeWasmOverflow(event), wasm_indirect_overflow: event => decodeWasmOverflow(event),
+  websocket_recorder: event => evidenceWebSocketFields(event), websocket_opened: event => evidenceWebSocketFields(event),
+  websocket_messages: event => evidenceWebSocketFields(event), websocket_closed: event => evidenceWebSocketFields(event)
 };
+// Each direction's counts under their own names: sent.messages reads "Sent messages".
+function evidenceWebSocketFields(event) {
+  const record = decodeWebSocketRecord(event);
+  return record && Object.fromEntries(Object.entries(record).flatMap(([name, value]) => value && typeof value === 'object'
+    ? Object.entries(value).map(([key, count]) => [`${name}${key[0].toUpperCase()}${key.slice(1)}`, count]) : [[name, value]]));
+}
 // Identities stay in Provenance, under their own names.
 const evidenceIdentityFields = new Set(['artifactId', 'sequenceNumber', 'parentEventId', 'sessionId', 'processId', 'monotonicTimeNs', 'version']);
-const evidenceCodeFields = new Set(['kind', 'source', 'state', 'direction', 'retention', 'js_invocation_state']);
+const evidenceCodeFields = new Set(['kind', 'source', 'state', 'direction', 'retention', 'js_invocation_state', 'closer']);
 const evidenceWasmResolutions = ['resolved', 'null', 'out of bounds', 'foreign', 'unresolved'];
 // Only shown and searched rows are decoded, once per record.
 const evidenceDecodedRecords = new WeakMap();
@@ -122,7 +132,10 @@ function evidenceObservationOutcome(event) {
   if (event.type === 'request_failed') return `Failure recorded · error ${event.error_code}`;
   if (event.type === 'request_completed' || event.type === 'response_completed') return `Completion record${event.status_code > 0 ? ` · HTTP ${event.status_code}` : ''}`;
   if (event.type === 'artifact_captured') return 'Receiver acknowledgment recorded';
-  if (event.type === 'artifact_capture_failed') return 'Capture failure recorded';
+  if (event.type === 'artifact_capture_failed') {
+    return evidencePayload(event).text === 'capture_ended_before_acknowledgment'
+      ? 'Capture ended before the receiver answered; the artifact store says whether it is there' : 'Capture failure recorded';
+  }
   return 'This observation does not establish completion';
 }
 // The selected request's first lifecycle record, the zero of "after request start".

@@ -225,3 +225,33 @@ fn a_store_that_no_longer_holds_the_records_is_an_error() {
         assert_eq!((error.status, name), (status, name), "{}", error.message);
     }
 }
+
+/// A store can be cut at any moment of a read, also between two of its bytes.
+#[test]
+fn a_store_cut_while_it_is_read_is_named_as_that() {
+    let Overlapping { path, .. } = &overlapping();
+    let mut file = File::open(path).unwrap();
+    let length = file.metadata().unwrap().len();
+    let error = page::forward(&mut file, length + 1, 0, length + 1, 4096, &mut |_, _| {
+        Ok(true)
+    });
+    assert_eq!(error.unwrap_err().message, store_changed().message);
+    let end = 1 + fs::read(path)
+        .unwrap()
+        .iter()
+        .position(|b| *b == b'\n')
+        .unwrap() as u64;
+    let line = RecordRange {
+        first: 0,
+        end,
+        indexed: true,
+    };
+    let mut held = Vec::new();
+    visit_lines_at(&mut file, &[line, line], |line| {
+        held.push(line.is_some());
+        fs::write(path, b"").unwrap();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(held, [true, false]);
+}

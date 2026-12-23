@@ -90,7 +90,8 @@ pub(super) fn api_style(seen: &Seen) -> &'static str {
         .unwrap_or("")
         .to_ascii_lowercase();
     let path = seen.path.to_ascii_lowercase();
-    if seen.status == 101
+    if seen.request_type == "socket"
+        || seen.status == 101
         || header(&seen.request, "upgrade")
             .is_some_and(|value| value.eq_ignore_ascii_case("websocket"))
     {

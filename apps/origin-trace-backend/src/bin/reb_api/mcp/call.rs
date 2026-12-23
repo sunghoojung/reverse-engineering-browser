@@ -4,7 +4,7 @@ use super::admission::{Admission, refusal};
 use super::arguments;
 use super::content::{
     ANALYST_ARTIFACT_REFUSED, Boundary, FLOAT32_ARTIFACT_REFUSED, SOURCE_FORMAT_BODY_REFUSED,
-    hidden_parameters, source_format_body,
+    content_question, hidden_parameters, source_format_body,
 };
 use super::kept::shortened;
 use super::listing::binary_response;
@@ -142,6 +142,9 @@ pub(super) async fn call_tool(
         for parameter in hidden_parameters(spec, name) {
             call_params.insert(parameter.to_owned(), "1".to_owned());
         }
+    }
+    if !allow_content && let Some(refused) = content_question(definition, &call_params) {
+        return tool_message(refused, true);
     }
     if name == "analyst_action"
         && !allow_content

@@ -16,7 +16,7 @@ fn executable(path: &Path, text: &str) {
 
 /// A Brave app bundle from before handler reads and if ladders: its framework
 /// defines the V8 flags a session asks for and does not name the newer
-/// dispatch shapes. It runs until the launcher stops it, or until `root` is
+/// dispatch shapes. It holds its profile as a browser does, and runs until the launcher stops it, or until `root` is
 /// gone, so a failing test leaves no session behind.
 #[cfg(unix)]
 pub(crate) fn older_brave(root: &Path) -> PathBuf {
@@ -40,7 +40,7 @@ pub(crate) fn older_brave(root: &Path) -> PathBuf {
     executable(
         &brave,
         &format!(
-            "#!/bin/sh\n# ../Frameworks/{framework}.framework/Versions/1.2.3.4/{framework}\nwhile [ -d '{}' ]; do sleep 0.2; done\n",
+            "#!/bin/sh\n# ../Frameworks/{framework}.framework/Versions/1.2.3.4/{framework}\nfor option; do case $option in --user-data-dir=*) ln -sfn \"test-host-$$\" \"${{option#*=}}/SingletonLock\";; esac; done\nwhile [ -d '{}' ]; do sleep 0.2; done\n",
             root.display()
         ),
     );

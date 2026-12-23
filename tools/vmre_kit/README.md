@@ -25,7 +25,7 @@ it holds every choice of every interpreter, whatever the source looks like.
 
 | Verb | Gives | Operations it stands on |
 | --- | --- | --- |
-| `scan` | Requests that send data, the code they came from, the likeliest interpreters, what built a Wasm one, and what to run next | `get_requests`, `get_request_stack`, `get_recording_dispatchers`, samples from `get_events` |
+| `scan` | Requests that send data, WebSockets with their first messages, the code they came from, the likeliest interpreters, what built a Wasm one, and what to run next | `get_requests`, `get_request_stack`, `get_websocket_messages`, `get_recording_dispatchers`, samples from `get_events` |
 | `handlers` | One row for each handler: the numbers that select it, where its code stands, how often it ran or that it never did. A file has the code of all of them, then of the functions they call, each with the handlers that call it | `get_artifact_text`, `inspect_wasm`, `get_wasm_pseudocode`, `get_recording_functions` |
 | `program` | The guest program: position, opcode, handler, operands, jumps, how often each instruction ran and which never did. Then every other saved buffer | `get_recording_dispatchers`, `get_recording_site_executions`, `get_artifact_text` |
 | `trace` | The slot or opcode and the handler of every choice, one a line, in a file; both numbers where they differ | the same, or samples from `get_events` |
@@ -83,9 +83,9 @@ last one: its length was not seen, so the 5 may be no part of it.
 
 A recording has the order of the handlers and no value, so it does not say where
 in the program a step was. The numbers of the program are often captured too: in
-a saved buffer, a number list or an encoded text of a script, or a response. The
-kit lays the order over each of them and keeps the one walk that gives it. It
-says how strong that is in bits, and a fit that chance could explain is no answer.
+a saved buffer, a number list or an encoded text of a script, a response, or a
+message received over a WebSocket. The kit lays the order over each of them and
+keeps the one walk that gives it. It says how strong that is in bits, and a fit that chance could explain is no answer.
 Everything that follows comes from the fit: how long instructions are, what a
 jump adds or XORs to its operand, and which numbers select which handler where
 the source hides them.
@@ -114,10 +114,16 @@ the source hides them.
 `scan` puts what only looks like an interpreter last and says why: a place that
 calls into Wasm, or the switch with which V8 resumes an async function.
 
+A session recorded light has no steps. Where it has a
+[replay](../../docs/product/replay-tool-v1.md), the kit reads the steps of that
+replay, the one with the best verdict, and says which it was. Only one that
+`matched` makes an order whole.
+
 ## When something is missing
 
 | It says | Do |
 | --- | --- |
+| `they were recorded light` | Replay the session with `tools/replay-recording.py`, then run it again |
 | `there is nothing to judge by` | Record the page completely, or arm the JavaScript sites that `scan` names |
 | `the index is still being built` | Run it again. It waits `--wait` seconds, 900 unless you say otherwise |
 | `sampling left records out`, `N records lost` | Record completely. Samples cannot prove an order whole |

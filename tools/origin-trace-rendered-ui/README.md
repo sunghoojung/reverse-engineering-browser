@@ -165,6 +165,18 @@ screen forty-eight times and checks that the VM header ends where its tabs end.
 WebKit can keep the height an `auto` grid row had at the last width; Chrome does
 not, so only this test sees it.
 
+`test49WebSocketMessages` lists the WebSockets of the fixture, copied from
+`tools/fixtures/native-websocket` by `evidence-fixture/websocket.mjs`, with the
+Socket filter, and opens each at both window sizes. Messages stands in place of
+Payload, Preview and Response, keeps only the rows near the view in the page, and
+End must open the last of 500 messages with its row in view and its code inside
+the pane. Escape closes the message and leaves the request open. The direction
+filter counts what it left; a lost segment has a row that says so, and the
+connection Shields refused says why it has no message. General must show the
+handshake, and another request its own tabs. Screenshots are
+`traffic-messages-*`, `traffic-message-selected-*` with a light theme copy,
+`traffic-messages-missing-*` and `traffic-socket-general-*`.
+
 `test47WorkspaceDividers` opens the Console at both window sizes and a
 1600x900 window, and the Cross-references and Agent docks beside it in the
 normal and wide windows. In the narrow window the default Console leaves the

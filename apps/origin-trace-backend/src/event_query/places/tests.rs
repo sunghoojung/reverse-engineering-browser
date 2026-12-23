@@ -255,3 +255,63 @@ fn a_store_cut_while_it_is_read_is_named_as_that() {
     .unwrap();
     assert_eq!(held, [true, false]);
 }
+
+/// Two damaged lines, each past the record bound. One of 70 KB lies across the
+/// pieces the store is read in, near the end of what a first walk is asked for:
+/// what follows it must not be found twice by the walk that goes on from there.
+#[test]
+fn a_line_past_the_record_bound_changes_nothing_around_it() {
+    let events: Vec<_> = (1..=12).map(|n| of(n, n)).collect();
+    let (_root, path, ends) = store(&events);
+    let mut bytes = fs::read(&path).unwrap();
+    let long = format!("{{\"damaged\":\"{}\"}}\n", "a".repeat(70_000));
+    bytes.splice(ends[6] as usize..ends[6] as usize, long.bytes());
+    fs::write(&path, &bytes).unwrap();
+    let added = long.len() as u64;
+    let rows: Vec<RequestBytes> = (0..12)
+        .map(|n| RequestBytes {
+            session: 1,
+            request: n as u64 + 1,
+            first: if n == 0 {
+                0
+            } else {
+                ends[n - 1] + if n > 7 { added } else { 0 }
+            },
+            end: ends[n] + if n > 6 { added } else { 0 },
+        })
+        .collect();
+    let mut places = Places::of(rows.iter().copied());
+    places
+        .walk(&path, rows[..8].iter().copied(), || Ok(()))
+        .unwrap();
+    places
+        .walk(&path, rows[8..].iter().copied(), || Ok(()))
+        .unwrap();
+    for row in &rows {
+        let records = places.records(&path, *row).unwrap();
+        assert_eq!(sequences(&records), [row.request], "{row:?}");
+    }
+}
+
+/// A line that is a record but for its length, padded to one byte past the
+/// bound, is damage as any other: it is left out, and the request is read.
+#[test]
+fn a_record_one_byte_past_the_bound_is_left_out() {
+    let (_root, path, ends) = store(&[of(1, 5), of(2, 5), of(3, 5)]);
+    let bytes = fs::read(&path).unwrap();
+    let mut long = serde_json::to_vec(&of(9, 5)).unwrap();
+    long.resize(EVENT_RECORD_BYTES + 1, b' ');
+    long.push(b'\n');
+    let at = ends[0] as usize;
+    fs::write(&path, [&bytes[..at], &long, &bytes[at..]].concat()).unwrap();
+    let row = RequestBytes {
+        session: 1,
+        request: 5,
+        first: 0,
+        end: (bytes.len() + long.len()) as u64,
+    };
+    let mut places = Places::of([row]);
+    places.walk(&path, [row], || Ok(())).unwrap();
+    assert_eq!(alone(&path, row).len(), 3);
+    assert_eq!(places.records(&path, row).unwrap(), alone(&path, row));
+}

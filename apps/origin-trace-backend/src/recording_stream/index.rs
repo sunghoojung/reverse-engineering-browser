@@ -5,8 +5,8 @@
 //! stream defines (blobs, modules, instances, functions), counts per function
 //! and per site, which functions ran in each stretch, and where each copied
 //! event stands. The stream is the only authority: a file that cannot be read
-//! or was built by another version is removed and built again, and every
-//! answer that comes from it can be checked by walking the stream.
+//! or was built by another version is removed and built again (`store`), and
+//! every answer that comes from it can be checked by walking the stream.
 //!
 //! One transaction writes a checkpoint with everything that was counted up to
 //! it, so a builder that is stopped, or a process that dies, leaves an index
@@ -22,12 +22,12 @@ use super::{
     walk::{Frame, FrameKind, FuncKey, Skipped, Snapshot},
     words::Pos,
 };
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
-use std::{
-    fs::{DirBuilder, OpenOptions},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
-    path::{Path, PathBuf},
-};
+use crate::index_db;
+use rusqlite::{Connection, OptionalExtension, params};
+
+mod store;
+pub use store::Home;
+use store::Store;
 
 /// Words between two checkpoints: a jump to any place walks at most this many
 /// words (512 KiB) before it is there.
@@ -36,47 +36,52 @@ pub const CHECKPOINT_WORDS: u64 = 65_536;
 /// decision a whole loop body, so a cadence in words alone would leave a jump
 /// into a dense stretch to walk hundreds of millions of steps.
 pub const CHECKPOINT_STEPS: u64 = 1 << 22;
-const VERSION: i64 = 19;
 
 fn sql(error: rusqlite::Error) -> StreamError {
-    StreamError::new(Reason::Index, error.to_string())
+    StreamError::new(
+        Reason::Index,
+        format!(
+            "{}. The recording is not affected: its indexes, in the folder recording-index beside it, can be deleted and are built again",
+            index_db::failed(&error)
+        ),
+    )
 }
 
 const SCHEMA: &str = "
-CREATE TABLE meta(k TEXT PRIMARY KEY, v) WITHOUT ROWID;
-CREATE TABLE checkpoint(word INTEGER PRIMARY KEY, bits INTEGER NOT NULL,
+CREATE TABLE IF NOT EXISTS fact(k TEXT PRIMARY KEY, v) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS checkpoint(word INTEGER PRIMARY KEY, bits INTEGER NOT NULL,
   step INTEGER NOT NULL, snap BLOB NOT NULL);
-CREATE INDEX checkpoint_step ON checkpoint(step);
-CREATE TABLE blob(number INTEGER PRIMARY KEY, kind INTEGER NOT NULL,
+CREATE INDEX IF NOT EXISTS checkpoint_step ON checkpoint(step);
+CREATE TABLE IF NOT EXISTS blob(number INTEGER PRIMARY KEY, kind INTEGER NOT NULL,
   len INTEGER NOT NULL, begin INTEGER NOT NULL, sha BLOB NOT NULL,
   units INTEGER, lone INTEGER NOT NULL DEFAULT 0);
-CREATE TABLE jsscript(ord INTEGER PRIMARY KEY, id INTEGER NOT NULL,
+CREATE TABLE IF NOT EXISTS jsscript(ord INTEGER PRIMARY KEY, id INTEGER NOT NULL,
   blob INTEGER NOT NULL, units INTEGER NOT NULL, name_blob INTEGER NOT NULL,
   flags INTEGER NOT NULL, word INTEGER NOT NULL,
   origin INTEGER NOT NULL);
-CREATE TABLE module(number INTEGER PRIMARY KEY, sha BLOB NOT NULL,
+CREATE TABLE IF NOT EXISTS module(number INTEGER PRIMARY KEY, sha BLOB NOT NULL,
   len INTEGER NOT NULL, blob INTEGER NOT NULL);
-CREATE TABLE instance(number INTEGER PRIMARY KEY, module INTEGER NOT NULL,
+CREATE TABLE IF NOT EXISTS instance(number INTEGER PRIMARY KEY, module INTEGER NOT NULL,
   imports BLOB NOT NULL);
-CREATE TABLE jsfn(number INTEGER PRIMARY KEY, script_id INTEGER NOT NULL,
+CREATE TABLE IF NOT EXISTS jsfn(number INTEGER PRIMARY KEY, script_id INTEGER NOT NULL,
   literal_id INTEGER NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL,
   blob INTEGER NOT NULL, flags INTEGER NOT NULL);
-CREATE TABLE fn_stat(wasm INTEGER, id INTEGER, func INTEGER,
+CREATE TABLE IF NOT EXISTS fn_stat(wasm INTEGER, id INTEGER, func INTEGER,
   entered INTEGER NOT NULL, steps INTEGER NOT NULL,
   PRIMARY KEY(wasm, id, func)) WITHOUT ROWID;
-CREATE TABLE site(wasm INTEGER, id INTEGER, func INTEGER, off INTEGER,
+CREATE TABLE IF NOT EXISTS site(wasm INTEGER, id INTEGER, func INTEGER, off INTEGER,
   outcome INTEGER, count INTEGER NOT NULL,
   PRIMARY KEY(wasm, id, func, off, outcome)) WITHOUT ROWID;
-CREATE TABLE edge(c_wasm INTEGER, c_id INTEGER, c_func INTEGER,
+CREATE TABLE IF NOT EXISTS edge(c_wasm INTEGER, c_id INTEGER, c_func INTEGER,
   d_wasm INTEGER, d_id INTEGER, d_func INTEGER, count INTEGER NOT NULL,
   PRIMARY KEY(c_wasm, c_id, c_func, d_wasm, d_id, d_func)) WITHOUT ROWID;
-CREATE TABLE call_site(c_wasm INTEGER, c_id INTEGER, c_func INTEGER,
+CREATE TABLE IF NOT EXISTS call_site(c_wasm INTEGER, c_id INTEGER, c_func INTEGER,
   off INTEGER, d_wasm INTEGER, d_id INTEGER, d_func INTEGER,
   count INTEGER NOT NULL,
   PRIMARY KEY(c_wasm, c_id, c_func, off, d_wasm, d_id, d_func)) WITHOUT ROWID;
-CREATE INDEX edge_callee ON edge(d_wasm, d_id, d_func);
-CREATE TABLE segment(word INTEGER PRIMARY KEY, bloom BLOB NOT NULL);
-CREATE TABLE event(process_id INTEGER, sequence INTEGER, word INTEGER NOT NULL,
+CREATE INDEX IF NOT EXISTS edge_callee ON edge(d_wasm, d_id, d_func);
+CREATE TABLE IF NOT EXISTS segment(word INTEGER PRIMARY KEY, bloom BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS event(process_id INTEGER, sequence INTEGER, word INTEGER NOT NULL,
   step INTEGER NOT NULL, category INTEGER NOT NULL, type INTEGER NOT NULL,
   thread_id INTEGER NOT NULL, time_ns INTEGER NOT NULL,
   PRIMARY KEY(process_id, sequence)) WITHOUT ROWID;
@@ -111,10 +116,9 @@ pub struct Batch {
 }
 
 pub struct Index {
-    conn: Connection,
-    path: PathBuf,
+    store: Store,
     /// How much of the registry the file already holds.
-    stored: Stored,
+    stored: Option<Stored>,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -126,111 +130,17 @@ struct Stored {
 }
 
 impl Index {
-    /// The index at `path` as it is now, for one answer: whatever a builder
-    /// adds while the answer is made is not in it, and neither waits for the
-    /// other.
-    pub fn snapshot(path: &Path) -> Result<Index> {
-        let conn = Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(sql)?;
-        conn.execute_batch("PRAGMA busy_timeout=5000; PRAGMA query_only=ON; BEGIN;")
-            .map_err(sql)?;
-        let index = Index {
-            conn,
-            path: path.to_path_buf(),
-            stored: Stored::default(),
-        };
-        // The first read fixes what the transaction sees.
-        index.checkpoint_count()?;
-        Ok(index)
-    }
-
-    /// Opens the index of one stream, making it if it is not there and
-    /// making it again when it cannot be used.
-    pub fn open(path: &Path) -> Result<Index> {
-        if let Some(parent) = path.parent() {
-            DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(parent)
-                .map_err(|e| {
-                    StreamError::new(Reason::Index, format!("{}: {e}", parent.display()))
-                })?;
-        }
-        for attempt in 0..2 {
-            match Self::try_open(path) {
-                Ok(index) => return Ok(index),
-                Err(error) if attempt == 0 => {
-                    let _ = error;
-                    remove_files(path);
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        unreachable!("the second attempt returns")
-    }
-
-    fn try_open(path: &Path) -> Result<Index> {
-        // The file is made private before SQLite opens it, so its journal
-        // and write-ahead log are private too.
-        OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o600)
-            .open(path)
-            .map_err(|e| StreamError::new(Reason::Index, format!("{}: {e}", path.display())))?;
-        let conn = Connection::open(path).map_err(sql)?;
-        conn.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA cache_size=-16384;
-             PRAGMA temp_store=FILE; PRAGMA busy_timeout=5000;",
-        )
-        .map_err(sql)?;
-        let has_meta: bool = conn
-            .query_row(
-                "SELECT count(*) > 0 FROM sqlite_master WHERE name = 'meta'",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(sql)?;
-        let mut index = Index {
-            conn,
-            path: path.to_path_buf(),
-            stored: Stored::default(),
-        };
-        if has_meta {
-            let version = index.meta_int("version")?;
-            if version != Some(VERSION) {
-                return Err(StreamError::new(
-                    Reason::Index,
-                    "the index was built by another version",
-                ));
-            }
-            index.stored = Stored {
-                scripts: index.count("jsscript")?,
-                blobs: index.count("blob")?,
-                modules: index.count("module")?,
-                instances: index.count("instance")?,
-            };
-        } else {
-            index.conn.execute_batch(SCHEMA).map_err(sql)?;
-            index.set_meta_int("version", VERSION)?;
-        }
-        Ok(index)
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
+    fn conn(&self) -> &Connection {
+        self.store.connection()
     }
 
     /// Empties the index: what a reader does when it was built from some
     /// other stream. The digests taken of the chunk files stay
     /// (`chunk_check`): each names the state of the file it is about.
     pub fn wipe(&mut self) -> Result<()> {
-        self.conn
+        self.conn()
             .execute_batch(
-                "DELETE FROM meta WHERE k NOT LIKE 'digest:%' OR v LIKE 'read:%';
+                "DELETE FROM fact WHERE k NOT LIKE 'digest:%' OR v LIKE 'read:%';
                  DELETE FROM checkpoint; DELETE FROM blob;
                  DELETE FROM module; DELETE FROM instance; DELETE FROM jsfn; DELETE FROM jsscript;
                  DELETE FROM fn_stat; DELETE FROM site; DELETE FROM edge;
@@ -238,12 +148,12 @@ impl Index {
                  DELETE FROM segment; DELETE FROM event;",
             )
             .map_err(sql)?;
-        self.stored = Stored::default();
-        self.set_meta_int("version", VERSION)
+        self.stored = Some(Stored::default());
+        Ok(())
     }
 
     fn count(&self, table: &str) -> Result<usize> {
-        self.conn
+        self.conn()
             .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
                 r.get::<_, i64>(0)
             })
@@ -252,30 +162,30 @@ impl Index {
     }
 
     pub fn meta_int(&self, key: &str) -> Result<Option<i64>> {
-        self.conn
-            .query_row("SELECT v FROM meta WHERE k = ?1", [key], |r| r.get(0))
+        self.conn()
+            .query_row("SELECT v FROM fact WHERE k = ?1", [key], |r| r.get(0))
             .optional()
             .map_err(sql)
     }
     pub fn set_meta_int(&self, key: &str, value: i64) -> Result<()> {
-        self.conn
+        self.conn()
             .execute(
-                "INSERT OR REPLACE INTO meta VALUES (?1, ?2)",
+                "INSERT OR REPLACE INTO fact VALUES (?1, ?2)",
                 params![key, value],
             )
             .map(|_| ())
             .map_err(sql)
     }
     pub fn meta_text(&self, key: &str) -> Result<Option<String>> {
-        self.conn
-            .query_row("SELECT v FROM meta WHERE k = ?1", [key], |r| r.get(0))
+        self.conn()
+            .query_row("SELECT v FROM fact WHERE k = ?1", [key], |r| r.get(0))
             .optional()
             .map_err(sql)
     }
     pub fn set_meta_text(&self, key: &str, value: &str) -> Result<()> {
-        self.conn
+        self.conn()
             .execute(
-                "INSERT OR REPLACE INTO meta VALUES (?1, ?2)",
+                "INSERT OR REPLACE INTO fact VALUES (?1, ?2)",
                 params![key, value],
             )
             .map(|_| ())
@@ -284,8 +194,8 @@ impl Index {
     /// Every text entry whose key starts with `prefix`.
     pub fn meta_with_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>> {
         let mut statement = self
-            .conn
-            .prepare("SELECT k, v FROM meta WHERE substr(k, 1, length(?1)) = ?1")
+            .conn()
+            .prepare("SELECT k, v FROM fact WHERE substr(k, 1, length(?1)) = ?1")
             .map_err(sql)?;
         let rows = statement
             .query_map([prefix], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -293,8 +203,8 @@ impl Index {
         rows.collect::<rusqlite::Result<_>>().map_err(sql)
     }
     pub fn clear_meta(&self, key: &str) -> Result<()> {
-        self.conn
-            .execute("DELETE FROM meta WHERE k = ?1", [key])
+        self.conn()
+            .execute("DELETE FROM fact WHERE k = ?1", [key])
             .map(|_| ())
             .map_err(sql)
     }
@@ -331,7 +241,7 @@ impl Index {
         params: P,
     ) -> Result<Option<Checkpoint>> {
         let blob: Option<Vec<u8>> = self
-            .conn
+            .conn()
             .query_row(
                 &format!("SELECT snap FROM checkpoint {tail}"),
                 params,
@@ -339,8 +249,11 @@ impl Index {
             )
             .optional()
             .map_err(sql)?;
-        blob.map(|bytes| decode_snapshot(&bytes).map(|snapshot| Checkpoint { snapshot }))
-            .transpose()
+        blob.map(|bytes| match decode_snapshot(&bytes) {
+            Ok(snapshot) => Ok(Checkpoint { snapshot }),
+            Err(error) => Err(self.distrust(&error.message)),
+        })
+        .transpose()
     }
 
     pub fn checkpoint_count(&self) -> Result<u64> {
@@ -374,7 +287,7 @@ impl Index {
             out
         };
         let mut stmt = self
-            .conn
+            .conn()
             .prepare("SELECT number, kind, len, begin, sha, units, lone FROM blob ORDER BY number")
             .map_err(sql)?;
         let rows = stmt
@@ -394,7 +307,7 @@ impl Index {
             reg.blobs.push(row.map_err(sql)?);
         }
         let mut stmt = self
-            .conn
+            .conn()
             .prepare("SELECT number, sha, len, blob FROM module ORDER BY number")
             .map_err(sql)?;
         let rows = stmt
@@ -411,7 +324,7 @@ impl Index {
             reg.modules.push(row.map_err(sql)?);
         }
         let mut stmt = self
-            .conn
+            .conn()
             .prepare("SELECT number, module, imports FROM instance ORDER BY number")
             .map_err(sql)?;
         let rows = stmt
@@ -446,7 +359,7 @@ impl Index {
             reg.instances.push(instance);
         }
         let mut stmt = self
-            .conn
+            .conn()
             .prepare("SELECT number, script_id, literal_id, start, end, blob, flags FROM jsfn")
             .map_err(sql)?;
         let rows = stmt
@@ -471,7 +384,7 @@ impl Index {
             reg.functions[at] = Some(f);
         }
         let mut stmt = self
-            .conn
+            .conn()
             .prepare(
                 "SELECT id, blob, units, name_blob, flags, word, origin FROM jsscript ORDER BY ord",
             )
@@ -498,7 +411,10 @@ impl Index {
     /// Writes one checkpoint and what was counted up to it, in one
     /// transaction.
     pub fn commit(&mut self, batch: &Batch, reg: &Registry) -> Result<()> {
-        let tx = self.conn.transaction().map_err(sql)?;
+        // What the file holds of the registry, or nothing known: all of it is
+        // written again then.
+        let stored = self.stored.unwrap_or_default();
+        let tx = self.conn().unchecked_transaction().map_err(sql)?;
         let snap = &batch.checkpoint.snapshot;
         tx.execute(
             "INSERT OR REPLACE INTO checkpoint VALUES (?1, ?2, ?3, ?4)",
@@ -510,7 +426,7 @@ impl Index {
             ],
         )
         .map_err(sql)?;
-        for blob in &reg.blobs[self.stored.blobs.min(reg.blobs.len())..] {
+        for blob in &reg.blobs[stored.blobs.min(reg.blobs.len())..] {
             tx.execute(
                 "INSERT OR REPLACE INTO blob VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
@@ -525,7 +441,7 @@ impl Index {
             )
             .map_err(sql)?;
         }
-        let from = self.stored.scripts.min(reg.scripts.len());
+        let from = stored.scripts.min(reg.scripts.len());
         for (at, script) in reg.scripts.iter().enumerate().skip(from) {
             tx.execute(
                 "INSERT OR REPLACE INTO jsscript VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -542,7 +458,7 @@ impl Index {
             )
             .map_err(sql)?;
         }
-        for module in &reg.modules[self.stored.modules.min(reg.modules.len())..] {
+        for module in &reg.modules[stored.modules.min(reg.modules.len())..] {
             tx.execute(
                 "INSERT OR REPLACE INTO module VALUES (?1, ?2, ?3, ?4)",
                 params![
@@ -556,11 +472,7 @@ impl Index {
         }
         // An instance whose import list continued in a later record is
         // written again by the transaction that sees its last record.
-        let from = self
-            .stored
-            .instances
-            .saturating_sub(1)
-            .min(reg.instances.len());
+        let from = stored.instances.saturating_sub(1).min(reg.instances.len());
         for instance in &reg.instances[from..] {
             let mut bytes = Vec::with_capacity(instance.imports.len() * 8);
             for import in &instance.imports {
@@ -597,7 +509,7 @@ impl Index {
         }
         if let Some(begin) = reg.begin {
             tx.execute(
-                "INSERT OR REPLACE INTO meta VALUES ('begin', ?1)",
+                "INSERT OR REPLACE INTO fact VALUES ('begin', ?1)",
                 [format!(
                     "{},{},{},{},{}",
                     begin.time, begin.v8_version, begin.flag_hash, begin.coverage, begin.version
@@ -607,18 +519,18 @@ impl Index {
         }
         if let Some(table) = reg.bytecode_table {
             tx.execute(
-                "INSERT OR REPLACE INTO meta VALUES ('bytecode_table', ?1)",
+                "INSERT OR REPLACE INTO fact VALUES ('bytecode_table', ?1)",
                 [table as i64],
             )
             .map_err(sql)?;
         }
         tx.execute(
-            "INSERT OR REPLACE INTO meta VALUES ('applied_to', ?1)",
+            "INSERT OR REPLACE INTO fact VALUES ('applied_to', ?1)",
             [reg.applied_to as i64],
         )
         .map_err(sql)?;
         tx.execute(
-            "INSERT OR REPLACE INTO meta VALUES ('indexed_words', ?1)",
+            "INSERT OR REPLACE INTO fact VALUES ('indexed_words', ?1)",
             [snap.pos.word as i64],
         )
         .map_err(sql)?;
@@ -753,12 +665,12 @@ impl Index {
             }
         }
         tx.commit().map_err(sql)?;
-        self.stored = Stored {
+        self.stored = Some(Stored {
             scripts: reg.scripts.len(),
             blobs: reg.blobs.len(),
             modules: reg.modules.len(),
             instances: reg.instances.len(),
-        };
+        });
         Ok(())
     }
 
@@ -766,7 +678,7 @@ impl Index {
     /// in it.
     pub fn bloom_at(&self, word: u64) -> Result<Option<Bloom>> {
         let bytes: Option<Vec<u8>> = self
-            .conn
+            .conn()
             .query_row(
                 "SELECT bloom FROM segment WHERE word = ?1",
                 [word as i64],
@@ -781,7 +693,7 @@ impl Index {
     /// stretches one after another.
     pub fn checkpoint_words(&self, first: u64, limit: usize) -> Result<Vec<u64>> {
         let mut stmt = self
-            .conn
+            .conn()
             .prepare_cached("SELECT word FROM checkpoint WHERE word >= ?1 ORDER BY word LIMIT ?2")
             .map_err(sql)?;
         let rows = stmt
@@ -791,7 +703,7 @@ impl Index {
     }
 
     pub fn fn_stat(&self, key: FuncKey) -> Result<Option<FnStat>> {
-        self.conn
+        self.conn()
             .query_row(
                 "SELECT entered, steps FROM fn_stat WHERE wasm = ?1 AND id = ?2 AND func = ?3",
                 params![key.wasm as i64, key.id as i64, key.func as i64],
@@ -815,7 +727,7 @@ impl Index {
         limit: usize,
     ) -> Result<Vec<(FuncKey, FnStat)>> {
         let mut stmt = self
-            .conn
+            .conn()
             .prepare(
                 "SELECT wasm, id, func, entered, steps FROM fn_stat
                  WHERE (?1 IS NULL OR wasm = ?1) AND (?2 IS NULL OR id = ?2)
@@ -857,7 +769,7 @@ impl Index {
     /// Every counted outcome of the sites of one function.
     pub fn sites(&self, key: FuncKey) -> Result<Vec<(u32, u32, u64)>> {
         let mut stmt = self
-            .conn
+            .conn()
             .prepare_cached(
                 "SELECT off, outcome, count FROM site
                  WHERE wasm = ?1 AND id = ?2 AND func = ?3 ORDER BY off, outcome",
@@ -883,7 +795,7 @@ impl Index {
     /// so most often first.
     pub fn varied_functions(&self, least: usize) -> Result<Vec<FuncKey>> {
         let mut stmt = self
-            .conn
+            .conn()
             .prepare_cached(
                 "SELECT wasm, id, func, max(n) AS most FROM (
                    SELECT c_wasm AS wasm, c_id AS id, c_func AS func, sum(count) AS n
@@ -909,7 +821,7 @@ impl Index {
     /// What each call site of a function entered: site offset, callee, times.
     pub fn call_sites(&self, key: FuncKey) -> Result<Vec<(u32, FuncKey, u64)>> {
         let mut stmt = self
-            .conn
+            .conn()
             .prepare_cached(
                 "SELECT off, d_wasm, d_id, d_func, count FROM call_site
                  WHERE c_wasm = ?1 AND c_id = ?2 AND c_func = ?3
@@ -949,7 +861,7 @@ impl Index {
             "SELECT d_wasm, d_id, d_func, count FROM edge
              WHERE c_wasm = ?1 AND c_id = ?2 AND c_func = ?3 ORDER BY count DESC LIMIT ?4"
         };
-        let mut stmt = self.conn.prepare_cached(query).map_err(sql)?;
+        let mut stmt = self.conn().prepare_cached(query).map_err(sql)?;
         let rows = stmt
             .query_map(
                 params![
@@ -974,7 +886,7 @@ impl Index {
 
     /// Where an event copy stands, by the process and sequence it carries.
     pub fn event(&self, process_id: u32, sequence: u64) -> Result<Option<EventRow>> {
-        self.conn
+        self.conn()
             .query_row(
                 "SELECT word, step, category, type, thread_id, time_ns FROM event
                  WHERE process_id = ?1 AND sequence = ?2",
@@ -998,15 +910,6 @@ impl Index {
 
     pub fn event_count(&self) -> Result<u64> {
         self.count("event").map(|n| n as u64)
-    }
-}
-
-fn remove_files(path: &Path) {
-    let _ = std::fs::remove_file(path);
-    for suffix in ["-wal", "-shm", "-journal"] {
-        let mut name = path.as_os_str().to_owned();
-        name.push(suffix);
-        let _ = std::fs::remove_file(name);
     }
 }
 

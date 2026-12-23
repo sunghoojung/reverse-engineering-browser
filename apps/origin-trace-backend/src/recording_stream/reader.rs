@@ -9,19 +9,23 @@ use super::{
     chunk_check::{self, Digests, Known, Words},
     code_cache::CodeCache,
     error::{Reason, Result, StreamError},
-    index::{Checkpoint, Index},
+    index::{Checkpoint, Home, Index},
     registry::Registry,
     source::{ChunkMeta, Manifest, ManifestStream, Recording, StreamFiles, Table, WordSource},
     verify::{self, CoverageBits, RecordingFacts, Verdict},
     walk::{Snapshot, Walker},
     words::{Word, classify, is_light, kind},
 };
+use crate::index_db;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -47,6 +51,11 @@ pub struct Progress {
     /// Why the decoder stopped, when the stream cannot be read further, or what
     /// is wrong with its files, when that comes first.
     pub error: Option<Damage>,
+    /// Why the index is not beside the recording, when it is not: a folder
+    /// nobody can write, or a full disk. It is then lost when the backend
+    /// stops, and nothing else changes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub persist_error: Option<String>,
 }
 
 /// The first place a stream cannot be read or is not what was recorded, and
@@ -151,12 +160,24 @@ struct Look {
     wiped: bool,
 }
 
+/// Where the index was when it was last looked at, and `index_db::suspected`
+/// then: an answer that finds the same count opens it without waiting for the
+/// builder.
+#[derive(Clone, Default)]
+struct Seen {
+    suspected: u64,
+    home: Home,
+}
+
 pub struct StreamReader {
     pub number: u64,
     pub files: StreamFiles,
     pub codes: Arc<CodeCache>,
+    /// Taken with `held`.
     index: Mutex<Index>,
-    index_file: PathBuf,
+    seen: Mutex<Seen>,
+    /// How many times the index became another database.
+    replaced: AtomicU64,
     session: PathBuf,
     facts: Mutex<Facts>,
     registry: Mutex<Option<(State, Arc<Registry>)>>,
@@ -169,7 +190,7 @@ pub struct StreamReader {
     /// The texts of the scripts last asked about (`script_text`).
     pub(super) scripts: Mutex<Vec<(u64, Arc<super::script_text::ScriptText>)>>,
     /// Words between checkpoints; tests make it small.
-    interval: std::sync::atomic::AtomicU64,
+    interval: AtomicU64,
 }
 
 impl StreamReader {
@@ -189,12 +210,16 @@ impl StreamReader {
         codes: Arc<CodeCache>,
     ) -> Result<Self> {
         let files = recording.files(number)?;
+        let suspected = index_db::suspected();
+        let index = Index::open(index)?;
+        let home = index.home();
         let reader = Self {
             number,
             files,
             codes,
-            index: Mutex::new(Index::open(index)?),
-            index_file: index.to_path_buf(),
+            index: Mutex::new(index),
+            seen: Mutex::new(Seen { suspected, home }),
+            replaced: AtomicU64::new(0),
             session: recording
                 .dir
                 .parent()
@@ -205,10 +230,28 @@ impl StreamReader {
             hashed: Mutex::new(None),
             unread: Mutex::new(HashMap::new()),
             scripts: Mutex::new(Vec::new()),
-            interval: std::sync::atomic::AtomicU64::new(super::index::CHECKPOINT_WORDS),
+            interval: AtomicU64::new(super::index::CHECKPOINT_WORDS),
         };
-        reader.compare_files(Some(Instant::now() + REQUEST_HASHING), false)?;
+        index_db::again(|| reader.compare_files(Some(Instant::now() + REQUEST_HASHING), false))?;
         Ok(reader)
+    }
+
+    /// The index, for the use that follows. One that an error since the last
+    /// use shows to be damaged was built again by then, and one that can hold
+    /// no more moved elsewhere; what was remembered of the one before is gone.
+    fn held(&self) -> Result<MutexGuard<'_, Index>> {
+        let mut index = self.index.lock().unwrap();
+        let suspected = index_db::suspected();
+        if index.trust()? {
+            *self.registry.lock().unwrap() = None;
+            self.scripts.lock().unwrap().clear();
+            *self.compared.lock().unwrap() = None;
+            *self.hashed.lock().unwrap() = None;
+            self.replaced.fetch_add(1, Ordering::Release);
+            self.seen.lock().unwrap().home = index.home();
+        }
+        self.seen.lock().unwrap().suspected = suspected;
+        Ok(index)
     }
 
     /// The hash of `count` words from `first`, or `None` when the stream
@@ -297,7 +340,7 @@ impl StreamReader {
     /// as it was. An index that fails any of them is thrown away and built
     /// again, never trusted.
     fn check_identity(&self) -> Result<()> {
-        let mut index = self.index.lock().unwrap();
+        let mut index = self.held()?;
         let held = index.last_checkpoint()?.is_some();
         if !held {
             return Ok(());
@@ -365,7 +408,7 @@ impl StreamReader {
             stale = true;
         }
         if stale {
-            index.wipe()?;
+            index.writing(Index::wipe)?;
             *self.registry.lock().unwrap() = None;
             self.scripts.lock().unwrap().clear();
         }
@@ -402,6 +445,7 @@ impl StreamReader {
     /// (16 MiB at most) in any case, so asking again always gets further.
     fn compare_files(&self, until: Option<Instant>, every: bool) -> Result<Look> {
         let now: Compared = (self.files.table(), self.entry());
+        let replaced = self.replaced.load(Ordering::Acquire);
         let mut look = Look::default();
         let same = self
             .compared
@@ -484,7 +528,11 @@ impl StreamReader {
                 )
             })?;
         }
-        if look.left == 0 {
+        if self.replaced.load(Ordering::Acquire) != replaced {
+            // The index became another one meanwhile, which may lack digests
+            // that were stored in the one before: the next look takes them.
+            look.wiped = true;
+        } else if look.left == 0 {
             if every {
                 *self.hashed.lock().unwrap() = Some(now.0.clone());
             }
@@ -560,8 +608,7 @@ impl StreamReader {
 
     /// Sets the words between checkpoints for later builds.
     pub fn set_checkpoint_interval(&self, words: u64) {
-        self.interval
-            .store(words.max(1), std::sync::atomic::Ordering::Relaxed);
+        self.interval.store(words.max(1), Ordering::Relaxed);
     }
 
     /// Reads the manifest and the folder again, as the recorder may have
@@ -605,7 +652,7 @@ impl StreamReader {
     }
 
     pub fn with_index<T>(&self, f: impl FnOnce(&mut Index) -> Result<T>) -> Result<T> {
-        f(&mut self.index.lock().unwrap())
+        self.held()?.writing(f)
     }
 
     /// Walks the stream and indexes it, for at most `budget`. Safe to call
@@ -615,22 +662,25 @@ impl StreamReader {
         self.files.refresh()?;
         let look = self.compare_files(budget.map(|budget| Instant::now() + budget), false)?;
         let table = self.files.table();
-        let mut index = self.index.lock().unwrap();
+        let mut index = self.held()?;
         if look.left > 0 {
             // Whether the index can be built on is not known yet.
             return build::report(&index);
         }
-        let interval = self.interval.load(std::sync::atomic::Ordering::Relaxed);
-        let report = build::build_every(&self.files, &self.codes, &mut index, budget, interval)?;
-        self.store_identity(&index, report.indexed.word)?;
-        self.remember_read(&index, &table, report.indexed.word)?;
+        let interval = self.interval.load(Ordering::Relaxed);
+        let report = index.writing(|index| {
+            let report = build::build_every(&self.files, &self.codes, index, budget, interval)?;
+            self.store_identity(index, report.indexed.word)?;
+            self.remember_read(index, &table, report.indexed.word)?;
+            Ok(report)
+        })?;
         *self.registry.lock().unwrap() = None;
         Ok(report)
     }
 
     /// The registry as the index holds it, loaded again when the index grew.
     pub fn registry(&self) -> Result<Arc<Registry>> {
-        let index = self.index.lock().unwrap();
+        let index = self.held()?;
         self.registry_in(&index)
     }
 
@@ -647,10 +697,24 @@ impl StreamReader {
         Ok(reg)
     }
 
+    /// The index for one answer.
+    fn snapshot(&self) -> Result<Index> {
+        let seen = self.seen.lock().unwrap().clone();
+        let path = if seen.suspected == index_db::suspected() {
+            seen.home.path
+        } else {
+            self.held()?.home().path
+        };
+        match path {
+            Some(path) => Index::snapshot(&path),
+            None => self.held()?.copy(),
+        }
+    }
+
     /// The index as it is now, without waiting for the builder.
     pub fn indexed(&self) -> Result<Indexed> {
         let growing = self.files.growing();
-        let index = Index::snapshot(&self.index_file)?;
+        let index = self.snapshot()?;
         Ok(Indexed {
             growing,
             reg: self.registry_in(&index)?,
@@ -660,7 +724,7 @@ impl StreamReader {
     }
 
     pub fn progress(&self) -> Result<Progress> {
-        let index = self.index.lock().unwrap();
+        let index = self.held()?;
         self.progress_in(&index)
     }
 
@@ -676,6 +740,7 @@ impl StreamReader {
             checkpoints: index.checkpoint_count()?,
             complete: report.error.is_some() || (report.reached_end && report.words_read >= words),
             error: self.first_damage(index, report.error)?,
+            persist_error: self.seen.lock().unwrap().home.reason.clone(),
         })
     }
 
@@ -733,7 +798,7 @@ impl StreamReader {
     /// The checkpoint to start from for a place in the stream, or for a step
     /// number.
     pub fn start_for(&self, place: Place) -> Result<Checkpoint> {
-        start_in(&self.index.lock().unwrap(), place)
+        start_in(&*self.held()?, place)
     }
 
     /// The verdict, built after indexing for up to `budget`.
@@ -763,7 +828,7 @@ impl StreamReader {
         }
         let report = match report {
             Some(report) => report,
-            None => build::report(&self.index.lock().unwrap())?,
+            None => build::report(&*self.held()?)?,
         };
         let chunks = self.files.chunks();
         let words = self.files.contiguous_words();
@@ -776,7 +841,7 @@ impl StreamReader {
         let state = entry
             .as_ref()
             .map_or_else(|| "unlisted".to_string(), |e| e.state.clone());
-        let index = self.index.lock().unwrap();
+        let index = self.held()?;
         let recording = RecordingFacts {
             manifest: facts.manifest.as_ref(),
             manifest_error: facts.manifest_error.as_deref(),

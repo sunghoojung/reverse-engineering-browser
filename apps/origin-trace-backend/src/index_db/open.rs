@@ -84,7 +84,9 @@ pub(super) fn elsewhere(
     let mut why = refused.message.clone();
     if beside {
         let path = sidecar_path(source, suffix);
-        if let Some(cause) = path.parent().and_then(unwritable) {
+        // The folder may not be there because nobody could make it.
+        let folder = path.ancestors().skip(1).find(|folder| folder.is_dir());
+        if let Some(cause) = folder.and_then(unwritable) {
             why = cause.to_owned();
         }
         match temporary(&path, refused, format, schema) {

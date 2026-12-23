@@ -38,7 +38,7 @@ pub mod unreadable;
 
 use anchors::{Folded, anchors, ends};
 use health::Cause;
-pub use health::{again, distrust, suspected};
+pub use health::{again, distrust, failed, suspected};
 use open::{Place, Refused};
 pub use unreadable::{Unreadable, leave_out};
 
@@ -289,10 +289,9 @@ impl Sidecar {
     /// on a full disk. A probe later could not tell: a small write may still
     /// succeed where the next fold's does not.
     fn writing<T>(&mut self, write: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
-        health::take_unwritable();
-        let written = write(self);
+        let (written, unwritable) = writing(|| write(self));
         if written.is_err() {
-            self.unwritable = health::take_unwritable();
+            self.unwritable = unwritable;
         }
         written
     }
@@ -545,6 +544,20 @@ impl Sidecar {
     }
 }
 
+/// Runs what writes to an index, and says why the index can hold no more when
+/// that is what stopped it.
+pub fn writing<T, E>(
+    write: impl FnOnce() -> std::result::Result<T, E>,
+) -> (std::result::Result<T, E>, Option<String>) {
+    health::take_unwritable();
+    let written = write();
+    let unwritable = match written {
+        Ok(_) => None,
+        Err(_) => health::take_unwritable(),
+    };
+    (written, unwritable)
+}
+
 fn write_stamp(connection: &Connection, stamp: Stamp) -> Result<()> {
     connection
         .prepare_cached(
@@ -676,8 +689,10 @@ impl Indexed {
     }
 
     /// Opens the index if it is not open, after closing one that an error
-    /// since its last use shows to be damaged.
-    fn trust(&mut self) -> Result<()> {
+    /// since its last use shows to be damaged. Returns whether the database is
+    /// another one than before. An index that is not folded from the lines of
+    /// one file has its own checks for `open`, and only this in common.
+    pub fn trust(&mut self) -> Result<bool> {
         let suspected = suspected();
         let refused = match &self.sidecar {
             Some(sidecar) if self.trusted_at != suspected => sidecar.refused(),
@@ -707,7 +722,8 @@ impl Indexed {
             }
         }
         self.trusted_at = suspected;
-        if self.sidecar.is_none() {
+        let opens = self.sidecar.is_none();
+        if opens {
             let sidecar = match moved {
                 Some(opened) => Sidecar::new(opened, self.format, self.schema),
                 None => Sidecar::open(&self.source, self.suffix, self.format, self.schema)?,
@@ -717,7 +733,13 @@ impl Indexed {
             }
             self.sidecar = Some(sidecar);
         }
-        Ok(())
+        Ok(opens)
+    }
+
+    /// Notes that the open index can hold no more where it is (`writing`), so
+    /// that `trust` moves it.
+    pub fn refuse_writes(&mut self, why: String) {
+        self.sidecar().unwritable = Some(why);
     }
 
     /// The open index; `open` must have returned a file.

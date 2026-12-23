@@ -62,7 +62,8 @@ const MAX_DISPATCHERS: usize = 20;
 fn failure(error: StreamError) -> Error {
     let (status, code) = match error.reason {
         Reason::Undefined => (404, Code::InvalidRequest),
-        Reason::Io | Reason::Index => (500, Code::ApplicationFailed),
+        Reason::Io => (500, Code::ApplicationFailed),
+        Reason::Index => (500, Code::IndexUnavailable),
         Reason::Limit => (422, Code::ResourceLimit),
         Reason::Changed | Reason::StepsNotRecorded => (409, Code::StateConflict),
         _ => (422, Code::ProtocolError),

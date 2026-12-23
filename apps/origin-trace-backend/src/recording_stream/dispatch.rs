@@ -368,10 +368,9 @@ impl StreamReader {
         let reg = &indexed.reg;
         let ordinal_of = |offset: Option<u32>| {
             offset.ok_or_else(|| {
-                StreamError::new(
-                    Reason::Index,
-                    "a counted site is no instruction of its function",
-                )
+                indexed
+                    .index
+                    .distrust("a counted site is no instruction of its function")
             })
         };
         let sites = indexed.index.sites(key)?;

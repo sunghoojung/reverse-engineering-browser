@@ -31077,6 +31077,11 @@
               }
             ]
           },
+          "persist_error": {
+            "x-reb-content": false,
+            "type": "string",
+            "description": "Present when the index is not beside the recording, and why, such as a read-only session folder or a full disk. It is then kept in a private temporary directory or in memory and is lost when the backend stops; the answer is the same."
+          },
           "wait": {
             "$ref": "#/components/schemas/RecordingIndexWait"
           }

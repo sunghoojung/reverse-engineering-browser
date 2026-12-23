@@ -2091,6 +2091,8 @@ the reason: the counts end there, though `complete` says the index will not
 grow. It also names a chunk file that is gone or is not what the manifest lists
 (reason `container`), so a list that is empty for that never reads as "nothing
 ran". A stream still being written is read up to the last word it holds.
+`persist_error` is there when the index could not be kept beside the recording
+and says why.
 
 The stream is the only authority, so an index is never trusted for what it
 says about itself. On open the reader compares what the index recorded about its
@@ -2098,13 +2100,18 @@ source with the stream now in that place: the manifest's name for the stream, a
 digest of the first words, a digest of the words before the last checkpoint, the
 digest of every closed chunk inside the indexed part, and that the stream has
 not got shorter. An index that is missing, from another version or fails any of
-them is thrown away and built again from the stream. The files can also change
-after that, so every answer first compares the size, times and inode of each
-chunk file with those the index was built from. One that changed is hashed
-again: with the digest it had the index stands, and with another the index is
-thrown away and `error` and condition 2 name the chunk. An answer that would
-need more than a second of hashing is 409 `state_conflict` and says to ask
-again. When `recording/` or its manifest is gone while
+them is thrown away and built again from the stream. So is one that is damaged,
+cut off or half written, when it is opened or, for damage that only a later read
+reaches, before that read is answered. Where the session folder is read-only or
+its disk is full, the index is kept in a private temporary directory, or in
+memory, for as long as the backend runs, and starts from the one the folder has.
+
+The files of a recording can change after its index was opened, so every answer
+first compares the size, times and inode of each chunk file with those the index
+was built from. One that changed is hashed again: with the digest it had the
+index stands, and with another the index is thrown away and `error` and
+condition 2 name the chunk. An answer that would need more than a second of
+hashing is 409 `state_conflict` and says to ask again. When `recording/` or its manifest is gone while
 `recording-verification.json` says there was one, `list_recording_streams` is
 `not_complete` and names it, never `recorded: false`, and the other reads
 answer 422 with the same reason. A recording that was

@@ -13,6 +13,7 @@ use super::{
     source::Recording,
     verify::Verdict,
 };
+use crate::index_db;
 use serde::Serialize;
 use std::{
     collections::HashMap,
@@ -358,10 +359,12 @@ impl Service {
                 progress: None,
                 error: None,
             };
-            match self.reader(session, stream).and_then(|reader| {
+            let read = || -> Result<_> {
+                let reader = self.reader(session, stream)?;
                 let verdict = reader.verdict_by(Some(Duration::ZERO), Some(hashing))?;
                 Ok((verdict, reader.progress()?))
-            }) {
+            };
+            match index_db::again(read) {
                 Ok((verdict, progress)) => {
                     summary.verdict = Some(verdict);
                     summary.progress = Some(progress);

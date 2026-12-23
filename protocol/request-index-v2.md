@@ -193,9 +193,9 @@ that is damaged, cut off or another program's is deleted and built again, when
 it is opened or, for damage that only a later read reaches, before that read is
 answered. An action (POST) is never run twice for it: only its look into the
 index is. The same holds for the other indexes: `<store>.events-v1`,
-`<trace store>.edges-v1`, `<signal store>.profiles-v1` and
-`manifest.jsonl.lookup-v1`. Each can be deleted at any time while no backend
-runs; the next one builds it again.
+`<trace store>.edges-v1`, `<signal store>.profiles-v1`,
+`manifest.jsonl.lookup-v1` and those of a recording in `recording-index/`. Each
+can be deleted at any time while no backend runs; the next one builds it again.
 
 Capture clear removes the index before it truncates the stores. The index holds
 the same sensitive paths as the store and is never exported.

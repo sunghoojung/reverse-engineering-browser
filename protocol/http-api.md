@@ -1415,6 +1415,11 @@ and says what to do:
 A 500 that stays `unspecified` leaves a caller nothing to put right: it is a
 fault of the backend, or an I/O error whose file is not known.
 
+`session_ended` (503) says that the backend is closing, because its session ended
+or it was stopped. A read that waits, such as `wait_for_events`, gets it at once,
+and any other call that has no answer 1.5 seconds later gets it too. What was
+recorded is kept. For an action the text adds that what it did is not known.
+
 A request-body timeout is before action dispatch. Interrupted command writes,
 missing/malformed replies, or workspace directory-sync failure after
 publication can have `command_outcome_unknown`; this never proves no effect or

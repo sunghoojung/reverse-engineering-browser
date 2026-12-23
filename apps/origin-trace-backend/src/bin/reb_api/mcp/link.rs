@@ -15,11 +15,22 @@ use super::session::{
 use super::transport::{rpc_error, rpc_result};
 use super::{Catalog, Connection, dispatch};
 use crate::endpoint::{McpEndpointGuard, probe_mcp_health};
+use crate::exchange::NO_BACKEND;
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+
+/// What an answer says when its session is ending: the backend goes soon, and
+/// its endpoint file with it.
+const CLOSING: [&str; 3] = [
+    "The capture browser is not running",
+    "session_ended",
+    NO_BACKEND,
+];
+
+const SESSION_OVER: &str = "This connection was opened on that session, so it ends too. Reconnect the MCP server on a running session, or open the stored one in Origin Trace.";
 
 /// A connection's API root, endpoint file and backend instance.
 type Binding = (String, Option<std::path::PathBuf>, Option<String>);
@@ -449,7 +460,7 @@ impl CallTask {
     }
 
     async fn send(&mut self) -> (Value, Outcome) {
-        let response = dispatch(
+        let mut response = dispatch(
             &self.catalog.spec,
             &self.catalog.ops,
             Connection {
@@ -467,17 +478,23 @@ impl CallTask {
             let ended = ends_session(&self.message);
             return (response, if ended { Outcome::Ended } else { Outcome::Same });
         }
-        // The browser can be closed while a call is under way, too.
-        if self.started_here
-            && response["result"]["isError"] == true
+        // A session can end while a call is under way, too: its browser is
+        // closed by hand, or another client ends it.
+        if response["result"]["isError"] == true
             && let Some(current) = self.base.as_deref()
         {
-            let closed = response["result"]["content"][0]["text"]
+            let closing = response["result"]["content"][0]["text"]
                 .as_str()
-                .is_some_and(|text| text.contains("The capture browser is not running"));
-            let patience = std::time::Duration::from_secs(if closed { 5 } else { 0 });
+                .is_some_and(|text| CLOSING.iter().any(|said| text.contains(said)));
+            let patience = std::time::Duration::from_secs(if closing { 5 } else { 0 });
             if is_gone(&mut self.guard, current, patience).await {
-                return (response, Outcome::Lost);
+                let outcome = if self.started_here {
+                    Outcome::Lost
+                } else {
+                    note(&mut response, SESSION_OVER);
+                    Outcome::Changed
+                };
+                return (response, outcome);
             }
         }
         (response, Outcome::Same)

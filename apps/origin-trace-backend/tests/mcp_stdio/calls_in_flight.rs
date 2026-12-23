@@ -2,7 +2,7 @@
 //! what a cancellation does (`x-reb-mcp.calls`).
 #[cfg(unix)]
 use crate::support::agent::AgentFixture;
-use crate::support::{Mcp, tool_text};
+use crate::support::{Mcp, Server, tool_text};
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -291,4 +291,59 @@ fn a_session_ends_while_its_calls_wait() {
     if fixture.session("4243").exists() {
         fixture.wait_ended("4243");
     }
+}
+
+/// A session that ends while other clients wait in a read: each is told so at
+/// once, and the backend stops without the end of their waits, for which the
+/// launcher had to kill it.
+#[cfg(unix)]
+#[test]
+fn a_session_that_ends_answers_the_clients_that_wait() {
+    let mut server = Server::start();
+    let endpoint = server._root.path().join("endpoint");
+    let by_file = |file: &std::path::Path| {
+        Mcp::start_with(vec![
+            "mcp".into(),
+            "--endpoint-file".into(),
+            file.display().to_string(),
+        ])
+    };
+    let mut bound = by_file(&endpoint);
+    let mut by_url = Mcp::start(&server.url, false);
+    let wait = json!({"after": "0", "timeout_ms": 20_000});
+    let calls = [
+        bound.begin_tool("wait_for_events", wait.clone()),
+        by_url.begin_tool("wait_for_events", wait),
+    ];
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut watcher = Mcp::start(&server.url, false);
+    loop {
+        let health = watcher.request("tools/call", json!({"name": "get_health"}));
+        if health["result"]["structuredContent"]["api_calls"]["unanswered"] == 2 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "{health}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let took = server.terminate();
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    for (mcp, call) in [&mut bound, &mut by_url].into_iter().zip(calls) {
+        let answer = mcp.answer(call);
+        assert_eq!(answer["result"]["isError"], true);
+        let text = tool_text(&answer);
+        assert!(
+            text.contains("session_ended") && text.contains("This session has ended"),
+            "{text}"
+        );
+        assert!(text.contains("What was recorded is kept"), "{text}");
+    }
+    // The one that follows an endpoint file stops, as for any other change.
+    assert_eq!(bound.exit_code(), Some(3));
+    let late = by_url.request("tools/call", json!({"name": "get_health"}));
+    let text = tool_text(&late);
+    assert!(
+        text.contains("Nothing answers at the session's endpoint")
+            && text.contains("No request was sent"),
+        "{text}"
+    );
 }

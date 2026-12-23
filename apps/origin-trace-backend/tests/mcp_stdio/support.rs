@@ -44,6 +44,18 @@ impl Server {
     pub(crate) fn start_with_args(arguments: &[String]) -> Self {
         Self::start_config(0, None, arguments)
     }
+    /// Ends the backend as the launcher does and returns how long it took.
+    #[cfg(unix)]
+    pub(crate) fn terminate(&mut self) -> Duration {
+        let started = Instant::now();
+        let sent = Command::new("kill")
+            .args(["-TERM", &self.child.id().to_string()])
+            .status();
+        assert!(sent.unwrap().success());
+        assert!(self.child.wait().unwrap().success());
+        started.elapsed()
+    }
+
     pub(crate) fn start_config(
         port: u16,
         active_endpoint: Option<&std::path::Path>,

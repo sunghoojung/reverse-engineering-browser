@@ -105,6 +105,15 @@ impl ApiCalls {
             answered: false,
         }
     }
+}
+
+/// Whether a call asked to wait on the server, so that it has no work of its
+/// own to finish.
+pub(super) fn waits(method: &str, path: &str, query: &str) -> bool {
+    !asked_wait(method, path, query).is_zero()
+}
+
+impl ApiCalls {
     /// The path names the read. Its query can hold captured values, so it is
     /// left out.
     pub(super) fn document(&self, free_reader_slots: usize, free_export_places: usize) -> Value {

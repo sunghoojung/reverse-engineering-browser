@@ -68,8 +68,10 @@ editing client configuration. A running connection refuses calls if its file
 changes, disappears, becomes invalid, or its live backend instance changes,
 including replacement at the same port. The refused call returns its error, then
 the server exits with status 3, so the client shows a stopped server rather than
-a connected one whose every call fails. Restoring the old file contents does not
-revive it. It never retries or forwards a pending tool call to another backend.
+a connected one whose every call fails. A call that waits while the session ends
+is answered at once with `code=session_ended`, and the server exits after it.
+Restoring the old file contents does not revive it. It never retries or forwards
+a pending tool call to another backend.
 Reconfirm the intended session and reselect evidence before issuing new work
 after reconnect; this does not transfer authorization.
 Tool requests also carry the startup backend identity as an instance precondition;

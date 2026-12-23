@@ -127,6 +127,9 @@ pub(super) struct CompletedExchange {
     /// an operation that pages is asked for less.
     pub(super) too_large: bool,
 }
+/// What a call says when nothing listens at its endpoint any more.
+pub(super) const NO_BACKEND: &str = "Nothing answers at the session's endpoint";
+
 /// Why a call got no whole answer. reqwest reports its own deadline as "error
 /// sending request for url", which reads as if the backend had failed.
 /// `waited` is the part of the limit that the call asked the server to wait.
@@ -138,8 +141,15 @@ pub(super) fn transport_error(
     timeout: f64,
     waited: f64,
 ) -> String {
+    if error.is_connect() {
+        return format!(
+            "{NO_BACKEND}: its backend has stopped, as it does when the session ends. What it recorded is kept. No request was sent."
+        );
+    }
     if !error.is_timeout() {
-        return error.to_string();
+        return format!(
+            "The connection to the backend closed before the answer came ({error}). Its session may have ended. The call may have been received, so check before you repeat an action."
+        );
     }
     let limit = if waited > 0.0 {
         format!(

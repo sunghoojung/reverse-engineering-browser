@@ -181,7 +181,7 @@ EXPECTED = {
     "many": Expected("page"), "stream": Expected("page"),
     "leave": Expected("server", code=4001),
     "drop": Expected("network", "request_failed", -100, 1006),
-    "refused": Expected("network", "request_failed", -320, 0, False),
+    "refused": Expected("network", "request_failed", -2, 0, False),
     "slow": Expected("page", "request_failed", -3, 0, False),
     "gone": Expected("page_gone", "request_failed", -3, 0),
     "worker": Expected("page", stack=False), "shared": Expected("page", tab=None, stack=False),

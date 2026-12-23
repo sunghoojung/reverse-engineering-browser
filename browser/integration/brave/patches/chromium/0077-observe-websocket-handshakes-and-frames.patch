@@ -186,6 +186,24 @@ index b1c0251..34eca46 100644
  }
  
  void EnclaveWebSocketClient::InternalWrite(base::span<const uint8_t> data) {
+diff --git a/net/http/http_cache_transaction.cc b/net/http/http_cache_transaction.cc
+index c3c242a..2ee017b 100644
+--- a/net/http/http_cache_transaction.cc
++++ b/net/http/http_cache_transaction.cc
+@@ -2071,6 +2071,13 @@ int HttpCache::Transaction::DoSendRequestComplete(int result) {
+     response_.cert_request_info = response->cert_request_info;
+   } else if (result == ERR_INCONSISTENT_IP_ADDRESS_SPACE) {
+     DoomInconsistentEntry();
++  } else if (websocket_handshake_stream_base_create_helper_ &&
++             result == ERR_INVALID_RESPONSE) {
++    // REB: a server refused a WebSocket. The answer it gave is only here;
++    // see WebSocket::OnHandshakeAnswered.
++    response_.headers = response->headers;
++    response_.connection_info = response->connection_info;
++    response_.remote_endpoint = response->remote_endpoint;
+   } else if (entry_ && partial_ && truncated_) {
+     // Doom explicitly: `DoneWithEntry(false)` does not doom a partial
+     // transaction past the headers phase (see `DoomInconsistentEntry`).
 diff --git a/net/websockets/websocket_channel.cc b/net/websockets/websocket_channel.cc
 index 0b5ed0e..82f9d7c 100644
 --- a/net/websockets/websocket_channel.cc
@@ -1335,7 +1353,7 @@ index c53ec6c..347417c 100644
 +                  OriginatingProcessId::renderer(RendererProcessId(1)));
 +
 +  EXPECT_EQ(404, observer.WaitForHandshake().status);
-+  EXPECT_EQ(net::ERR_INVALID_RESPONSE, observer.WaitForFailure());
++  EXPECT_EQ(net::ERR_FAILED, observer.WaitForFailure());
 +}
 +
 +// The answer is the last one, not the one that asked for credentials.
@@ -1351,7 +1369,7 @@ index c53ec6c..347417c 100644
 +  EXPECT_TRUE(RecordingObserver::Has(handshake.response_headers, "X-Refused"));
 +  EXPECT_FALSE(
 +      RecordingObserver::Has(handshake.response_headers, "WWW-Authenticate"));
-+  EXPECT_EQ(net::ERR_INVALID_RESPONSE, observer.WaitForFailure());
++  EXPECT_EQ(net::ERR_FAILED, observer.WaitForFailure());
 +}
 +
  // Verifies that the handshake request reported to a client without raw

@@ -242,7 +242,7 @@ fn a_connection_says_who_closed_it_and_why() {
     assert_eq!((server[0].code, server[1].code), (None, Some(1001)));
     let (kinds, refused, complete) = endings("refused");
     assert_eq!((kinds.as_str(), complete), ("failed", true));
-    assert_eq!(refused[0].net_error, Some(-320));
+    assert_eq!(refused[0].net_error, Some(-2));
     assert!(refused[0].reason.as_deref().unwrap().contains("403"));
     let (_, _, complete) = endings("still-open");
     assert!(!complete, "its last segment is not stored");

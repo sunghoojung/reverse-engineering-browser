@@ -11,7 +11,7 @@ assert(path && fs.existsSync(path), 'set REB_REQUEST_INDEX_GOLDEN to the golden 
 const golden = JSON.parse(fs.readFileSync(path, 'utf8'));
 const load = (files, names) => new Function(`${files.map(file => fs.readFileSync(new URL(file, root), 'utf8')).join('\n')}\nreturn {${names}};`)();
 const {requestsFromEvents} = new Function(`${evidenceModelsSource()}\nreturn {requestsFromEvents};`)();
-const view = load(['apps/research-ui/request_stack.js', 'apps/research-ui/traffic_view.js', 'apps/research-ui/traffic_view_rows.js',
+const view = load(['apps/research-ui/count_text.js', 'apps/research-ui/request_stack.js', 'apps/research-ui/traffic_view.js', 'apps/research-ui/traffic_view_rows.js',
   'apps/research-ui/traffic_view_coverage.js', 'apps/research-ui/traffic_filter.js',
   'apps/research-ui/traffic_response.js', 'apps/research-ui/traffic_messages.js'], `trafficSortedRequests, trafficSearchRequests,
   trafficRequestDomain, trafficIndexRequest, trafficParseFilter, trafficApplyFilter, trafficBrowserInternal, trafficSizeCell, trafficWaterfall,
@@ -144,7 +144,10 @@ let measured = 0;
 golden.rows.forEach(row => {
   const shown = view.trafficIndexRequest(row, 'live'), records = golden.events.filter(event => model.find(request => request.id === row.id).events.includes(event));
   const terminal = records.filter(event => ['request_completed', 'request_failed', 'response_completed'].includes(event.type)).at(-1);
-  if (terminal && BigInt(terminal.encoded_data_length) >= 0n && shown.transferSize !== null && !shown.fromCache && !shown.fromServiceWorker) {
+  if (shown.socket) {
+    // A WebSocket's size is what its messages held, not the bytes of its handshake.
+    assert.match(view.trafficSizeCell(shown).title, /^Received: 0 messages, 0 bytes\.\nSent: 0 messages, 0 bytes\.$/, `${row.id} messages`);
+  } else if (terminal && BigInt(terminal.encoded_data_length) >= 0n && shown.transferSize !== null && !shown.fromCache && !shown.fromServiceWorker) {
     assert.match(view.trafficSizeCell(shown).title, new RegExp(`Transferred: ${Number(terminal.encoded_data_length).toLocaleString('en-US')} byte`), `${row.id} transferred`);
     assert.match(view.trafficSizeCell(shown).title, new RegExp(`Resource: ${Number(terminal.decoded_body_length).toLocaleString('en-US')} byte`), `${row.id} resource`);
     measured += 1;

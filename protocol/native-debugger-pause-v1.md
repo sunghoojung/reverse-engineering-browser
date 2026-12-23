@@ -549,7 +549,7 @@ that is `undefined`, or a property whose read threw, such as an export of a
 module that has not run yet. The text of the second one gives the reason, as
 `(not available: ReferenceError: later is not defined)`, and neither has an
 `object_id`. When V8 could not list the object at all, the command is refused as
-`unknown_object` with V8's error in `reason`. A WebAssembly local or stack value
+`unknown_object` with V8's error in `value`, which `reason` says. A WebAssembly local or stack value
 reads as its number, with its type in `wasm_type`.
 
 Only `evaluate_on_frame` runs JavaScript of the page. A stop, its frames and

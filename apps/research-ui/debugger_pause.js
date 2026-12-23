@@ -234,6 +234,7 @@ function createDebuggerPause(hooks = {}) {
       }
       if (value?.status && value.status !== 'ok' && value.status !== 'evaluation_error') {
         state.notice = `${body.action}: ${value.reason ?? `${String(value.status).replace(/_/g, ' ')}; nothing else changed`}`;
+        if (value.value?.text) state.notice += ` ${value.value.text}`;
       } else if (value?.reason) {
         state.notice = `${body.action}: ${value.reason}`;
       }

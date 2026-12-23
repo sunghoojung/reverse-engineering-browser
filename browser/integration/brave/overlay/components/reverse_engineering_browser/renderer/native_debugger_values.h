@@ -100,6 +100,7 @@ class NativeDebuggerValues final {
   struct Page {
     NativeDebuggerPauseStatus status = NativeDebuggerPauseStatus::kOk;
     std::string reason;
+    // The rows; of a listing that threw, the value that holds V8's error.
     base::DictValue body;
   };
   // One page of an object's own properties, private members, internal slots

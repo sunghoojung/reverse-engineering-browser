@@ -441,8 +441,15 @@ NativeDebuggerValues::Page NativeDebuggerValues::Properties(const std::uint64_t 
       why = NativeDebuggerWord(*details, "text");
     }
     page.status = NativeDebuggerPauseStatus::kUnknownObject;
-    page.reason = "V8 could not list the object: " +
-                  NativeShowMarked(why, kNativeDebuggerPauseValueBytes).text;
+    // The error can name what the page holds. A reason is told at every
+    // permission level, so the error goes where the contract keeps values.
+    page.reason = "V8 could not list the object. value holds its error.";
+    page.body.Set("kind", "error");
+    page.body.Set("truncated", false);
+    NativeDebuggerSetText(page.body, "text", "truncated", "lone_surrogates", why,
+                          kNativeDebuggerPauseValueBytes);
+    page.body.Set("object_id", base::Value());
+    page.body.Set("threw", true);
     return page;
   }
   // V8 lists the page in this order and the offset counts along it.

@@ -73,11 +73,14 @@ void ReadsThatThrew(Tab& tab) {
       "description":"RangeError: too many\n    at a.js:1","objectId":"why"}}})");
   reply = tab.Properties(Tab::kTop, scope);
   CheckWord(reply, "status", "unknown_object");
-  CheckWord(reply, "reason", "V8 could not list the object: RangeError: too many");
+  CheckWord(reply, "reason", "V8 could not list the object. value holds its error.");
+  CheckWord(reply, "value.kind", "error");
+  CheckWord(reply, "value.text", "RangeError: too many");
+  Check(reply.Null("value.object_id"), "no object for the error of a listing");
   Check(reply.Null("properties"), "no rows of a listing that threw");
   SetProperties(tab, R"({"result":[],"exceptionDetails":{"exceptionId":1,"text":"Uncaught 5"}})");
   reply = tab.Properties(Tab::kTop, scope);
-  CheckWord(reply, "reason", "V8 could not list the object: Uncaught 5");
+  CheckWord(reply, "value.text", "Uncaught 5");
 }
 
 void ScopeWithLoneSurrogates(Tab& tab) {

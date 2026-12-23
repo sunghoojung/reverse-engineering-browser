@@ -983,10 +983,14 @@ NativeDebuggerPauseSession::Result NativeDebuggerPauseSession::Properties(
                          static_cast<std::size_t>(
                              std::clamp(limit.value_or(kNativeDebuggerPausePropertyPage), 1,
                                         static_cast<int>(kNativeDebuggerPausePropertyPageLimit))));
-  if (page.status != Status::kOk) {
-    return Refuse(page.status, kAction, page.reason);
-  }
   base::DictValue extra;
+  if (page.status != Status::kOk) {
+    extra.Set("reason", page.reason);
+    if (!page.body.empty()) {
+      extra.Set("value", std::move(page.body));
+    }
+    return Reply(page.status, kAction, false, std::move(extra));
+  }
   extra.Set("properties", std::move(page.body));
   return Reply(Status::kOk, kAction, false, std::move(extra));
 }

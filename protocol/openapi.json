@@ -43980,7 +43980,8 @@
               {
                 "$ref": "#/components/schemas/NativeDebuggerValue"
               }
-            ]
+            ],
+            "description": "What evaluate_on_frame gave or threw. Of a get_properties that is refused because V8 could not list the object, V8's error."
           },
           "properties": {
             "oneOf": [

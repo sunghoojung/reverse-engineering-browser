@@ -181,8 +181,35 @@ While running, at the word that needs it:
   has**: the refusal names the path, such as `Node.DOCUMENT_NODE`, and the page
   code that read it.
 
-It never guesses. A default value would send the page another way, and the
+It never makes up a value. A default one would send the page another way, and the
 difference would show up somewhere unrelated.
+
+### Where the recording leaves a choice
+
+A recording names an object when it crosses between page and browser, and says what
+each did with it. In a few places that fits more than one thing the page has. The
+replay then goes on with one of them, and what follows in the recording is the check:
+a wrong choice that changes a step, a call or a value that crosses is `left`. A light
+recording has no steps, so there a wrong one can stay unseen when it changes only what
+page code keeps to itself. `guesses` in `replay.json` says which choices were made, how
+often and at which word first, and so do the printed lines. An empty list means that
+each of the first six rows was certain wherever it came up.
+
+| The recording does not say | The replay takes | In `guesses` |
+| --- | --- | --- |
+| Which proxy the browser asked, when several have the same trap | The one that the page gave in this call, as an argument or nearest in one. Else the last that the browser got | when more than one is as near |
+| Which getter the browser read, when several of an object have the same text | The one whose name it asked for before. Else the names in the order the browser reads such options | when there is no name |
+| Which module a name of the page's import map is | The one that another script got by that name, else the one that runs next, else the one whose address ends the same | unless another script got it |
+| Whose buffer the browser detached | One of its own, as when it hands on a part of a stream | always |
+| Which promise of its own the browser waited for | The result of its last wait in the same call, when no record settles the promise | when it did something in between |
+| Which error the browser was told of, when the recording ends before the script or listener that threw does | The next error the recording names | always |
+| Which window a task of the browser is about, when it names no object | That of the next object it touches | no |
+| Which property the browser asked a descriptor of | The one it reads next, else the next in the order of the object's names, which is how the browser goes through headers and other records | no |
+| When the browser made an error or a date that the page gets later | An error: in the call with the frames its `stack` has. A date: as the page gets it | no |
+| What the console read of an object | What V8's inspector reads for that call | no |
+| When a window became one of another process | When its page left, if later uses are answered as for another site | no |
+| Which regular expression the browser used on its own | None that the page can see: it runs in a realm of the replay's own | no |
+| Where a microtask of the browser ended, in a light recording | [Below](#how-it-is-played) | `light.microtasks_without_an_end` |
 
 ## The global
 
@@ -240,11 +267,12 @@ decision that differs. It is reported as `left`, with the page code that was run
 ## Pages of real sites
 
 The seven owned pages each do one thing. `tools/first-real-recording.py --site-shapes`
-has 28 more, each with something that pages of real sites do. They were recorded with
+has 71 more, each with something that pages of real sites do. The first 28 were recorded with
 the v0.6.1 browser, complete and light, and replayed with the `reb-replay` that came
 with it and with one made of the same V8 and the sources of patch `0046`. Then a browser
 with patches `0043` to `0046` and `0050` recorded the 28 and the seven, and its
 `reb-replay` matched all 35, complete and light. No page of a real site was opened.
+The other 43 pages came with patch `0053` and are [below](#what-patch-0053-added).
 
 | What the page does | v0.6.1 | With `0046` | How common |
 | --- | --- | --- | --- |
@@ -267,7 +295,7 @@ with patches `0043` to `0046` and `0050` recorded the 28 and the seven, and its
 | The pixels of a canvas (`getImageData`) | left | matched, when a browser with `0046` recorded them | common in fingerprinting |
 | Whether an array of the browser is frozen (`navigator.languages`) | left | matched, when a browser with `0046` recorded it | rare |
 
-The last column is a judgement of how often sites do it, not a measurement. The last
+The last column is a judgement of how often sites do it, not a measurement. In this table the last
 two rows are gaps of the recorder of v0.6.1: its stream does not hold what the page
 read, and no replay can add it.
 
@@ -282,6 +310,35 @@ Three more things that no page above does are recorded from V8 patch `0051` on: 
 answer of `RegExp.exec` that a page posted to a worker), and an object with a prototype
 the browser chose. V8's own tests alone have shown that.
 
+### What patch 0053 added
+
+The other 43 pages are larger: each stands for a group of pages, such as a bundled
+application, a form, a map or a challenge. A development browser with the patches up to `0046`
+recorded them, complete and light. The `reb-replay` of that browser matched 10 of
+them. With `0053` it matches all but `loaders`, `scheduler` and `challenge`, which need a recording
+of a browser with patches `0051` and `0053`.
+
+| What the page does | Before `0053` | Pages |
+| --- | --- | --- |
+| A bundler's module loader, hydration, a library with a virtual DOM, a consent dialog, an editor, a tree, dates and formats, `XMLHttpRequest`, `document.write`, a shared worker | matched | `bundler`, `hydration`, `library`, `consent`, `editor`, `tree`, `dates`, `old-requests`, `written`, `shared-worker` |
+| An error nobody catches, and the page's handler for it | left | `errors` |
+| Options and records with getters or proxies: the headers of a `fetch`, an observer's options | refused | `records`, `option-getters`, `requests`, `analytics` |
+| `isTrusted` of an event, `new Image()` | left | `new-elements` |
+| Several documents in one window: a link, a reload, the way back | refused | `navigate`, `back` |
+| A second window of the site that does work of its own, a sandboxed frame, and a frame that moves to another process | refused or left | `second-frame`, `widgets` |
+| Streams piped through a `TransformStream`, byte streams, the files of the page's own folder | refused | `pipes`, `files` |
+| Routes matched by `URLPattern`, a field's `pattern` | refused | `router`, `forms` |
+| Lists the browser watches, such as `adoptedStyleSheets` | refused | `components` |
+| Errors and dates the browser makes before the page gets them: a `fetch` that fails, an aborted signal, an `IndexedDB` read, a message | refused or left | `live-news`, `database`, `transfers`, `pool` |
+| Objects of the page given to the console | refused or left | `wrapped`, `policy` |
+| Every name on `window`, or every property of a style | refused | `probe`, `motion` |
+| Players, WebRTC with itself, map tiles in canvases and workers | refused or left | `media`, `peers`, `tiles` |
+| WebAssembly memory that grows, called through generated glue | refused | `glue` |
+| Modules by name of an import map, imported twice, or made of JSON | refused | `reactive`, `loaders` |
+| A service worker, an audio worklet | refused | `service-worker`, `audio-worklet` |
+| Tasks with priorities, a scheduler, `AbortSignal.any` | left | `scheduler` |
+| A challenge of our own: canvas, WebGL, audio, fonts, a worker and WebAssembly behind an interpreter | left | `challenge` |
+
 ### What is still refused or left
 
 In the order in which a page is likely to meet it:
@@ -295,10 +352,15 @@ In the order in which a page is likely to meet it:
 3. A full stack that V8 found in a function of its own, such as `String()` of an object
    whose `toString()` asks for it again. Whether it replays depends on where the
    process had its stack. Plain recursion replays.
-4. A module that an import map names, or that has no address.
+4. A module of JSON, text or a style sheet, in a recording of a browser without patch
+   `0053`: the recording does not hold what it exports.
 5. A function the browser compiled itself and that stands in no attribute.
 6. A page whose time zone, locale or ICU data changed while it was recorded, or that
    the browser ended in the middle of a step.
+7. In a recording of a browser without patch `0051`, a page that uses the `stack` of a
+   `DOMException`, such as the reason of an aborted signal. In one without `0053`, a page
+   that reads all properties of an object the browser made with a getter among them,
+   such as `window.CSS`.
 
 ## Values
 

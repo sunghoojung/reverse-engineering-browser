@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>a form that a script checks, fills and sends</title>
+<script src="answer.js"></script>
+<form id="order" action="answer-form" method="post">
+  <input name="name" required minlength="3"><input name="mail" type="email"><input name="count" type="number" min="1" max="9" value="2" step="1">
+  <input name="when" type="date" value="2024-02-29"><select name="size"><option value="s">small<option value="m" selected>middle</select><input type="radio" name="way" value="a"><input type="radio" name="way" value="b" checked>
+  <textarea name="note">two
+lines</textarea><input type="file" name="file"><own-rating name="stars"></own-rating><output name="sum"></output><button name="go" value="now">send</button>
+</form>
+<dialog><form method="dialog"><button value="yes">yes</button></form></dialog><div popover id="tip">tip</div>
+<script type="module">
+let fixed = seed; const note = (value) => { fixed = step(fixed, value); };
+customElements.define("own-rating", class extends HTMLElement {
+  static formAssociated = true; static observedAttributes = ["value"]; #inside = this.attachInternals();
+  constructor() { super(); this.#inside.role = "slider"; }
+  get value() { return Number(this.getAttribute("value") ?? 0); } set value(next) { this.setAttribute("value", next); }
+  attributeChangedCallback(name, before, now) { this.#inside.setFormValue(now, "state " + now); this.#inside.setValidity(now > 5 ? { rangeOverflow: true } : {}, now > 5 ? "too many stars" : ""); this.#inside.states.add("--set"); note(name.length + (before === null ? 1 : 2)); }
+  formAssociatedCallback(form) { note(form.id.length); } formResetCallback() { this.value = 0; } formDisabledCallback(disabled) { note(disabled ? 1 : 2); }
+});
+const form = document.forms.order, { name, mail, count, when, size, way, stars, sum, go } = form.elements;
+note(form.length * 10 + form.elements.length); note(way.value.length + way.length); note(form.checkValidity() ? 1 : 2); note(name.validity.valueMissing ? 1 : 2);
+const wrong = []; form.addEventListener("invalid", (event) => { event.preventDefault(); wrong.push(event.target.name); }, true); form.reportValidity(); note(wrong.join().length);
+name.value = "own"; name.setSelectionRange(1, 2); name.setRangeText("WW", 1, 2, "end"); note(name.selectionStart + name.value.length); mail.value = "no mail"; note(mail.validity.typeMismatch ? 1 : 2); mail.setCustomValidity(""); mail.value = "a@b.example";
+count.stepUp(3); note(count.valueAsNumber); note(when.valueAsDate.getTime() / 86400000); when.valueAsNumber += 86400000; note(when.value.length + Number(when.value.slice(-2)));
+size.add(new Option("large", "l", false, true)); size.options[0].remove(); note(size.selectedIndex * 10 + size.selectedOptions[0].text.length); size.options.length = 1; note(size.length); stars.value = 7; note(form.checkValidity() ? 1 : 2); stars.value = 4;
+form.addEventListener("input", ({ target, inputType, data }) => { sum.value = Number(count.value) * 3; note(target.name.length + (inputType?.length ?? 0) + (data?.length ?? 0)); });
+count.dispatchEvent(new InputEvent("input", { bubbles: true, data: "5", inputType: "insertText" })); note(Number(sum.value));
+const files = new DataTransfer(); files.items.add(new File(["own ", new Uint8Array([49, 50])], "own.txt", { type: "text/plain", lastModified: 5 })); files.setData("text/x-own", "carried"); form.elements.file.files = files.files; note(form.elements.file.files[0].size + files.types.length);
+form.addEventListener("formdata", ({ formData }) => { formData.append("added", "by hand"); formData.delete("way"); });
+const sent = await new Promise((go) => { form.addEventListener("submit", (event) => { event.preventDefault(); go([event.submitter.value, new FormData(form, event.submitter)]); }); form.requestSubmit(form.elements.go); });
+note(sent[0].length); for (const [key, value] of sent[1]) note(key.length + (typeof value === "string" ? value.length : value.size)); note((await sent[1].get("file").text()).length);
+const query = new URLSearchParams([...sent[1]].filter(([, value]) => typeof value === "string")); query.sort(); note(query.toString().length); const body = await new Response(sent[1]).formData(); note([...body.keys()].length);
+form.reset(); note(name.value.length + stars.value + Number(count.value)); form.inert = true; stars.setAttribute("disabled", ""); form.querySelector("button").disabled = true;
+const dialog = document.querySelector("dialog"), closed = new Promise((go) => { dialog.addEventListener("close", go, { once: true }); }); dialog.showModal(); note(dialog.open ? 1 : 2); dialog.querySelector("button").click(); await closed; note(dialog.returnValue.length);
+const tip = document.getElementById("tip"), toggled = new Promise((go) => { tip.addEventListener("toggle", go, { once: true }); }); tip.showPopover(); const { oldState, newState } = await toggled; note(oldState.length * 10 + newState.length); note(document.querySelectorAll(":popover-open").length); tip.hidePopover();
+const drop = new DragEvent("drop", { dataTransfer: files, bubbles: true, cancelable: true }); form.addEventListener("drop", (event) => { event.preventDefault(); note([...event.dataTransfer.items].map(({ kind }) => kind).join().length + event.dataTransfer.getData("text/x-own").length); }); note(form.dispatchEvent(drop) ? 1 : 2);
+const paste = new ClipboardEvent("paste", { clipboardData: new DataTransfer(), bubbles: true }); paste.clipboardData.setData("text/plain", "pasted"); document.addEventListener("paste", ({ clipboardData }) => { note(clipboardData.getData("text").length); }); mail.dispatchEvent(paste);
+document.addEventListener("keydown", (event) => { note(event.key.length + event.code.length + (event.ctrlKey ? 1 : 2) + event.getModifierState("Shift")); }); mail.focus(); note(document.activeElement === mail ? 1 : 2); mail.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", ctrlKey: true, bubbles: true })); mail.blur();
+answer(fixed, step(fixed, Math.floor(performance.now())));
+</script>

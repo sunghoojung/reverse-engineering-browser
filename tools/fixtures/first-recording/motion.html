@@ -1,0 +1,25 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>styles, sizes and movement a script works with</title>
+<script src="answer.js"></script>
+<style>.box { width: 40px; height: 20px; --own: 3px; transition: opacity 20ms } @media (min-width: 10px) { .box { color: red } }</style>
+<div class="box">x</div><svg width="50" height="50"><path d="M0 0 L10 10 H20"/><text y="20">word</text></svg>
+<script type="module">
+let fixed = seed; const note = (value) => { fixed = step(fixed, Math.round(value)); };
+const box = document.querySelector(".box"), style = getComputedStyle(box);
+note(style.length > 300 ? 1 : 2); note(style.getPropertyValue("--own").trim().length + parseFloat(style.width) + style.color.length); let named = 0; for (const name in style) if (name.startsWith("border")) named += 1; note(named > 20 ? 1 : 2);
+const sheet = document.styleSheets[0]; note(sheet.insertRule(".added { left: 1px }", sheet.cssRules.length)); for (const rule of sheet.cssRules) note(rule.constructor.name.length + (rule.cssRules?.length ?? 0) + (rule.selectorText?.length ?? 0)); sheet.deleteRule(2);
+box.style.setProperty("margin-left", "4px", "important"); Object.assign(box.style, { top: "2px", position: "relative" }); note(box.style.cssText.length + box.style.length); box.attributeStyleMap.set("left", CSS.px(7)); note(box.attributeStyleMap.get("left").value + box.computedStyleMap().get("width").value + CSS.supports("display", "grid"));
+try { CSS.registerProperty({ name: "--turn", syntax: "<angle>", inherits: false, initialValue: "0deg" }); } catch (error) { note(error.name.length); }
+const wide = matchMedia("(min-width: 1px)"); wide.addEventListener("change", () => {}); note(wide.matches ? 1 : 2); const { width, height } = box.getBoundingClientRect(); note(width + height + box.offsetParent.tagName.length);
+const move = box.animate([{ transform: "none" }, { transform: "translateX(10px)", offset: 0.5 }, { transform: "rotate(9deg)" }], { duration: 30, easing: "ease-in-out", fill: "forwards", id: "own" });
+move.onfinish = ({ currentTime }) => { note(currentTime); }; note(document.getAnimations().length + move.effect.getKeyframes().length + move.effect.getComputedTiming().duration); await move.finished; await new Promise((go) => setTimeout(go));
+const other = box.animate({ opacity: [0, 1] }, 1000), { finished } = other; other.cancel(); try { await finished; } catch (error) { note(error.name.length); }
+const ended = new Promise((go) => { box.addEventListener("transitionend", go, { once: true }); }); await new Promise(requestAnimationFrame); await new Promise(requestAnimationFrame); box.style.opacity = "0.5"; const { propertyName, elapsedTime } = await ended; note(propertyName.length + elapsedTime * 100);
+const sized = await new Promise((go) => { new ResizeObserver(([entry], observer) => { observer.disconnect(); go(entry); }).observe(box, { box: "border-box" }); }); note(sized.contentRect.width + sized.borderBoxSize[0].blockSize);
+const path = document.querySelector("path"); note(path.getTotalLength() + path.getPointAtLength(5).x + path.getBBox().width); note(document.querySelector("text").getComputedTextLength() > 5 ? 1 : 2);
+const matrix = new DOMMatrix("rotate(90deg)").translate(3, 4); note(matrix.e + 10); note(matrix.transformPoint(new DOMPoint(1, 2)).x + 20); note(new DOMMatrix([1, 0, 0, 1, seed, 0]).inverse().e + 100); note(matrix.toFloat32Array().length);
+const face = new FontFace("Own", "url(no-such.woff2)"); try { await face.load(); } catch (error) { note(error.name.length); } await document.fonts.ready; note(document.fonts.size + face.status.length);
+scrollTo({ top: 0, behavior: "instant" }); box.scrollIntoView({ block: "nearest" }); note(document.elementFromPoint(2, 2).tagName.length + document.scrollingElement.scrollTop);
+answer(fixed, step(fixed, Math.floor(performance.now())));
+</script>

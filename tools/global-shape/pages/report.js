@@ -16,11 +16,12 @@ const GETTERS = [
 
 // Objects whose interfaces have no name on the global, so that no property leads
 // to their prototypes and constants: `performance.memory`, the storage quotas of
-// WebKit and the WebGL extensions. Which extensions there are depends on the
-// machine.
+// WebKit, what Brave puts on `navigator` and the WebGL extensions. Which
+// extensions there are depends on the machine.
 const objectsWithoutAName = function* () {
   yield ['performance.memory', () => performance.memory];
   yield ['navigator.webkitTemporaryStorage', () => navigator.webkitTemporaryStorage];
+  yield ['navigator.brave', () => navigator.brave];
   for (const version of ['webgl', 'webgl2']) {
     let graphics = null;
     try {

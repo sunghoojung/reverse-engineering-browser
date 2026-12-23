@@ -1,0 +1,72 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>components from templates</title>
+<script src="answer.js"></script>
+<template id="card"><style>:host{display:block}</style><h2><slot name="title">none</slot></h2><slot></slot></template>
+<own-card id="written"><span slot="title">written</span>text</own-card>
+<script>
+let fixed = seed;
+// A tagged template is parsed once and filled many times.
+const parsed = new WeakMap(), marker = "own-part-" + "x".repeat(4);
+function html(strings, ...values) { return { strings, values }; }
+function fill(target, { strings, values }) {
+  let template = parsed.get(strings);
+  if (!template) {
+    template = document.createElement("template");
+    template.innerHTML = strings.join("<!--" + marker + "-->");
+    parsed.set(strings, template);
+    fixed = step(fixed, strings.raw.length);
+  }
+  const copy = document.importNode(template.content, true);
+  const walker = document.createTreeWalker(copy, NodeFilter.SHOW_COMMENT);
+  const places = [];
+  while (walker.nextNode()) if (walker.currentNode.data === marker) places.push(walker.currentNode);
+  places.forEach((place, at) => {
+    const value = values[at];
+    if (value && value.strings) { const part = document.createDocumentFragment(); fill(part, value); place.replaceWith(part); }
+    else place.replaceWith(String(value));
+  });
+  target.replaceChildren(copy);
+}
+const sheet = new CSSStyleSheet();
+sheet.replaceSync("p { color: rgb(1, 2, 3) }");
+const watched = new Set();
+class OwnCard extends HTMLElement {
+  static #made = 0;
+  #inner = this.attachInternals();
+  #renders = Promise.resolve();
+  constructor() {
+    super();
+    const shadow = this.attachShadow({ mode: "open", slotAssignment: "named" });
+    shadow.append(document.getElementById("card").content.cloneNode(true));
+    shadow.adoptedStyleSheets = [sheet];
+    shadow.addEventListener("slotchange", (event) => watched.add(event.target.name));
+    OwnCard.#made += 1;
+  }
+  static get made() { return OwnCard.#made; }
+  set items(value) { this.held = value; this.#renders = this.#renders.then(() => this.show()); }
+  get done() { return this.#renders; }
+  show() {
+    fill(this, html`<p>${this.held.length} things</p><ul>${html`<li>${this.held[0]}</li><li>${this.held[1]}</li>`}</ul>`);
+    this.#inner.ariaLabel = this.held.join();
+    this.dispatchEvent(new CustomEvent("shown", { bubbles: true, composed: true, detail: this.held.length }));
+  }
+}
+document.addEventListener("shown", (event) => { fixed = step(fixed, event.detail + event.composedPath().length + event.eventPhase); });
+customElements.whenDefined("own-card").then((made) => { fixed = step(fixed, made === OwnCard ? 1 : 2); });
+customElements.define("own-card", OwnCard);
+(async () => {
+  const card = document.createElement("own-card");
+  document.body.append(card);
+  for (let i = 0; i < 3; i += 1) card.items = [seed + i, "b"];
+  await card.done;
+  const written = document.getElementById("written");
+  const [named, rest] = written.shadowRoot.querySelectorAll("slot");
+  fixed = step(fixed, named.assignedElements()[0].textContent.length + rest.assignedNodes({ flatten: true }).length);
+  fixed = step(fixed, getComputedStyle(card.querySelector("p")).color.length + sheet.cssRules.length);
+  sheet.insertRule("li { margin: 0 }", 1);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  fixed = step(fixed, OwnCard.made + watched.size + card.shadowRoot.adoptedStyleSheets.length + document.querySelectorAll(":defined > li, own-card li").length);
+  answer(fixed, step(fixed, Math.floor(card.getBoundingClientRect().height)));
+})();
+</script>

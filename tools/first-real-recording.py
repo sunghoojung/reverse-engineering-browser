@@ -76,9 +76,17 @@ SITE_CASES = [(name, f"{name}.html", {1: 1}) for name in (
     "canvas-pixels", "frozen", "listed-names")]
 SITE_CASES += [("other-site", "other-site.html", {1: 2}), ("blob-worker", "blob-worker.html", {1: 1, 2: 1}),
                ("worker-global", "worker-global.html", {1: 1, 2: 1})]
+SITE_CASES += [(name, f"{name}.html", {1: 1}) for name in (
+    "new-elements", "records", "errors", "option-getters", "navigate", "back", "second-frame", "pipes",
+    "bundler", "hydration", "analytics", "consent", "components", "library", "live-news", "written",
+    "router", "editor", "database", "scheduler", "motion", "media", "policy", "requests", "reactive", "glue",
+    "forms", "wrapped", "loaders", "old-requests", "tree", "files", "dates", "tiles", "peers")]
+SITE_CASES += [(name, f"{name}.html", {1: 1, kind: 1}) for name, kind in (
+    ("challenge", 2), ("transfers", 2), ("probe", 2), ("shared-worker", 3), ("service-worker", 4), ("audio-worklet", 6))]
+SITE_CASES += [("widgets", "widgets.html", {1: 2}), ("pool", "pool.html", {1: 1, 2: 4})]
 KINDS = {1: "main thread", 2: "dedicated worker", 3: "shared worker", 4: "service worker", 6: "audio worklet"}
 CONTENT_TYPES = {".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm",
-                 ".json": "application/json"}
+                 ".json": "application/json", ".events": "text/event-stream"}
 SETTINGS_KEPT = re.compile(r"REB_.*_BINARY|REB_ORIGIN_TRACE_BACKEND|REB_VM_ANALYZER|REB_DEOBFUSCATOR_WORKER")
 
 

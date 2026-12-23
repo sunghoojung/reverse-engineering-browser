@@ -1091,15 +1091,18 @@ could not: an error nobody catches, options with getters, `isTrusted` of an even
 `new Image()`, records such as the headers of a `fetch`, a stream piped through
 another, a second window, the documents that follow in a process after a navigation,
 errors and dates the browser made before the page got them, lists the browser watches,
-and what the console reads of the page's objects. A recording that ends in the middle of
+modules of JSON, and what the console reads of the page's objects. Where the recording
+[leaves a choice](../../../docs/product/replay-tool-v1.md#where-the-recording-leaves-a-choice),
+`replay.json` says what was chosen. A recording that ends in the middle of
 page code is played to its end, and a match says what of the page's run the recording
 does not hold.
 
-The patch also changes the recorder in two places, and the browser with it. A plain
+The patch also changes the recorder in three places, and the browser with it. A plain
 object that has a getter among its functions, such as `window.CSS`, is written whole:
 before, the getter was marked as not kept, and no replay could go on. And memory that the
 page itself lets go of, as a WebAssembly memory does when it grows, is no longer marked
-as unreadable, unless the browser still holds it. Neither changes the format of
+as unreadable, unless the browser still holds it. And what a module of JSON, text or a
+style sheet exports is recorded, as the contract always said. None of them changes the format of
 [the recording](../../../protocol/native-recording-stream-v1.md), and older recordings
 play as before. `test-reb-replay-pages` and `test-reb-replay-page-objects` record such
 pages complete and light, and replay them. The patch needs no Chromium change and applies

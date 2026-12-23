@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>small pages of others inside a page, and the messages between</title>
+<script src="answer.js"></script>
+<div id="slot"></div>
+<script>
+(async () => {
+  let fixed = seed; const note = (value) => { fixed = step(fixed, value); }, slot = document.getElementById("slot");
+  // The part that runs in the frame: it says that it is there, and then answers.
+  const inner = "<script>const say = (data, ports) => parent.postMessage(data, '*', ports); addEventListener('message', ({ data, source, origin, ports }) => { if (data.about === 'init') { const port = ports[0]; port.onmessage = ({ data }) => port.postMessage({ id: data.id, value: data.value * 2, size: innerWidth }); port.postMessage({ id: 0, value: origin.length ? 1 : 2, same: source === parent }); } }); say({ about: 'ready', of: document.referrer.length ? 1 : 2, store: (() => { try { return localStorage.length + 1; } catch (error) { return error.name; } })() }); new ResizeObserver(([entry]) => say({ about: 'size', height: entry.contentRect.height })).observe(document.documentElement);<\/script><p style='height: 30px'>own";
+  const waiting = new Map(); let order = 0; const frames = [];
+  const ready = (frame) => new Promise((go) => addEventListener("message", function hear(event) { if (event.source !== frame.contentWindow) return; const { about, height, store, of } = event.data; if (about === "size") { frame.height = height; return; } if (about !== "ready") return; note(of + String(store).length + event.origin.length % 7 * 0); go(event); }));
+  for (const change of [(frame) => { frame.srcdoc = inner; }, (frame) => { frame.sandbox = "allow-scripts"; frame.srcdoc = inner; }, (frame) => { frame.src = URL.createObjectURL(new Blob([inner], { type: "text/html" })); }]) {
+    const frame = document.createElement("iframe"); frame.width = 200; frame.title = "own " + order; change(frame); const there = ready(frame); slot.append(frame); await there; const { port1, port2 } = new MessageChannel();
+    const greeted = new Promise((go) => { port1.onmessage = ({ data }) => { if (data.id === 0) go(data); else { waiting.get(data.id)(data); waiting.delete(data.id); } }; }); frame.contentWindow.postMessage({ about: "init" }, "*", [port2]); const { value, same } = await greeted; note(value + (same ? 1 : 2));
+    const call = (value) => new Promise((go) => { order += 1; waiting.set(order, go); port1.postMessage({ id: order, value }); }); note((await Promise.all([1, 2, 3].map(call))).reduce((sum, one) => sum + one.value + one.size, 0));
+    let seen = 1; try { seen = frame.contentWindow.document ? 2 : 3; } catch (error) { seen = error.name.length; } note(seen); note(frame.contentDocument ? 1 : 2); frames.push(frame);
+  }
+  note(window.length + (frames[0].contentWindow === window[0] ? 1 : 2) + (frames[0].contentWindow.parent === window ? 1 : 2)); try { frames[1].contentWindow.own = 1; } catch (error) { note(error.name.length); note(error.stack.split("\n").length > 1 ? 1 : 2); }
+  note(Object.prototype.toString.call(frames[1].contentWindow).length); const lost = frames[2].contentWindow; frames[2].remove(); note(lost.closed ? 1 : 2); lost.postMessage?.("x", "*"); frames[0].contentDocument.body.addEventListener("click", ({ view, target }) => { note(view === window ? 1 : 2); note(target instanceof HTMLElement ? 1 : 2); }); frames[0].contentDocument.querySelector("p").click();
+  slot.append(frames[0]); await new Promise((go) => { frames[0].onload = go; }); const popup = window.open("about:blank", "own"); note(popup ? 1 : 2); popup?.close(); dispatchEvent(new MessageEvent("message", { data: { about: "none" }, source: window })); await new Promise((go) => setTimeout(go, 5));
+  answer(fixed, step(fixed, Math.floor(performance.now())));
+})();
+</script>

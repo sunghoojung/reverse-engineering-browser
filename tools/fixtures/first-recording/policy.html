@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="script-src 'self' 'unsafe-inline'; img-src 'none'; require-trusted-types-for 'script'; trusted-types own default">
+<title>a page whose rules allow no code from text</title>
+<script src="answer.js"></script>
+<main></main>
+<script>
+(async () => {
+  let fixed = seed; const note = (value) => { fixed = step(fixed, value); }, main = document.querySelector("main"), broken = [];
+  addEventListener("securitypolicyviolation", ({ violatedDirective, disposition, sample }) => { broken.push(violatedDirective.length + disposition.length + (sample ? 1 : 2)); });
+  for (const work of [() => eval("1 + 1"), () => new Function("return 2")(), () => setTimeout("window.never = 1"), () => { main.innerHTML = "<b>x</b>"; }, () => { document.createElement("script").text = "1"; }, () => trustedTypes.createPolicy("other", {})]) {
+    try { work(); note(1); } catch (error) { note(error.name.length); }
+  }
+  const own = trustedTypes.createPolicy("own", { createHTML: (text) => text.replaceAll("<script", "&lt;script"), createScriptURL: (text) => new URL(text, location).origin === location.origin ? text : null });
+  main.innerHTML = own.createHTML("<i>" + seed + "</i><script>window.never = 2<\/script>"); note(main.innerHTML.length + main.querySelectorAll("script").length); note(trustedTypes.isHTML(own.createHTML("x")) ? 1 : 2);
+  const part = document.createElement("script"); part.src = own.createScriptURL("late.js"); note(part.src.endsWith("late.js") ? 1 : 2); try { own.createScript("1"); } catch (error) { note(error.name.length); }
+  trustedTypes.createPolicy("default", { createHTML: (text, type, sink) => { note(type.length + sink.length); return text; }, createScript: () => null }); main.insertAdjacentHTML("beforeend", "<u>by default</u>"); note(main.children.length);
+  try { (0, eval)("3"); } catch (error) { note(error.message.length > 10 ? 1 : 2); } note((0, eval)(4));
+  const image = new Image(); const refused = new Promise((go) => { image.onerror = go; }); image.src = "own.png"; await refused; const other = document.createElement("script"); other.src = own.createScriptURL("late.js"); other.integrity = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="; await new Promise((go) => { other.onerror = go; document.head.append(other); });
+  await new Promise((go) => setTimeout(go, 5)); broken.sort((a, b) => a - b).forEach(note); note(window.never === undefined ? 1 : 2);
+  answer(fixed, step(fixed, Math.floor(performance.now())));
+})();
+</script>

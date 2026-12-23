@@ -292,6 +292,11 @@ def wait(process, seconds):
     return True
 
 
+# Names a page uses that the server does not have: ones that must fail, one a service worker
+# answers, one the page's policy refuses, and the names of an import map.
+NOT_SERVED = {"missing.png", "made-up.json", "own.png", "bare", "plain", "own/module-b.js"}
+
+
 def check_server():
     server = frr.Server()
     try:
@@ -300,8 +305,9 @@ def check_server():
             with frr.urlopen_local(f"{base}/first-recording/{page}") as response:
                 text = response.read().decode()
             assert "<!doctype html>" in text
-            # The one address that must not be there starts the page's error handler.
-            for name in set(re.findall(r'(?:src=|fetch\(|import\(|from |src = )"([^"?#:]+)["?#]', text)) - {"missing.png"}:
+            for name in re.findall(r'(?:src=|fetch\(|import\(|from |src = )"([^"?#:]+)["?#]', text):
+                if name in NOT_SERVED or "no-such" in name:
+                    continue
                 with frr.urlopen_local(urllib.parse.urljoin(f"{base}/first-recording/", name)) as response:
                     assert response.read(), (page, name)
         with frr.urlopen_local(f"{base}/first-recording/bundle.js") as response:

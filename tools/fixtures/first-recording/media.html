@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>sound, video and connections, as far as a page gets alone</title>
+<script src="answer.js"></script>
+<video muted playsinline></video>
+<script type="module">
+let fixed = seed; const note = (value) => { fixed = step(fixed, value); }; const video = document.querySelector("video"), next = (target, type) => new Promise((go) => target.addEventListener(type, go, { once: true }));
+note(["video/mp4", 'video/webm; codecs="vp9"', "none/none"].map((type) => video.canPlayType(type).length).reduce((a, b) => a * 10 + b)); note(MediaSource.isTypeSupported("video/mp4; codecs=none") ? 1 : 2);
+const source = new MediaSource(); video.src = URL.createObjectURL(source); await next(source, "sourceopen"); try { source.addSourceBuffer("none/none"); } catch (error) { note(error.name.length); } note(source.readyState.length + source.sourceBuffers.length); source.endOfStream(); await next(video, "error"); note(video.error.code + video.error.message.length * 0);
+video.src = "no-such.mp4"; try { await video.play(); } catch (error) { note(error.name.length); } note(video.networkState * 10 + video.readyState + video.buffered.length); video.removeAttribute("src"); video.load();
+const sound = new OfflineAudioContext(1, 4410, 44100), tone = new OscillatorNode(sound, { type: "triangle", frequency: 100 + seed }), soft = sound.createGain(), shape = sound.createDynamicsCompressor(); soft.gain.setValueAtTime(0.5, 0); soft.gain.linearRampToValueAtTime(0.1, 0.05); tone.connect(soft).connect(shape).connect(sound.destination); tone.start();
+const { length, numberOfChannels, ...rest } = await sound.startRendering().then((buffer) => { const samples = buffer.getChannelData(0); let loud = 0; for (let i = 0; i < samples.length; i += 1) if (Math.abs(samples[i]) > 0.05) loud += 1; note(loud > 100 ? 1 : 2); return buffer; }); note(length + numberOfChannels + Object.keys(rest).length);
+const live = new AudioContext({ latencyHint: "interactive" }); note(live.state.length ? 1 : 2); await live.close(); note(live.state.length);
+const one = new RTCPeerConnection(), two = new RTCPeerConnection(), channel = one.createDataChannel("own", { ordered: true }); one.onicecandidate = ({ candidate }) => { if (candidate) two.addIceCandidate(candidate).catch(() => {}); }; two.onicecandidate = ({ candidate }) => { if (candidate) one.addIceCandidate(candidate).catch(() => {}); };
+await one.setLocalDescription(await one.createOffer()); await two.setRemoteDescription(one.localDescription); await two.setLocalDescription(await two.createAnswer()); note(two.localDescription.type.length + (one.localDescription.sdp.includes("webrtc-datachannel") ? 1 : 2)); await one.setRemoteDescription(two.localDescription); note(one.signalingState.length); channel.close(); one.close(); two.close(); note(one.connectionState.length);
+note(typeof (await navigator.mediaDevices.enumerateDevices()).length === "number" ? 1 : 2); navigator.mediaSession.metadata = new MediaMetadata({ title: "own", artwork: [{ src: "a.png", sizes: "1x1" }] }); note(navigator.mediaSession.metadata.artwork[0].src.endsWith("a.png") ? 1 : 2); navigator.mediaSession.setActionHandler("play", () => {});
+note(typeof speechSynthesis.getVoices().length === "number" ? 1 : 2); const picture = document.createElement("canvas"); picture.getContext("2d"); const stream = picture.captureStream(5); note(stream.getVideoTracks().length); const recorder = new MediaRecorder(stream); note(recorder.state.length); for (const track of stream.getTracks()) track.stop();
+answer(fixed, step(fixed, Math.floor(performance.now())));
+</script>

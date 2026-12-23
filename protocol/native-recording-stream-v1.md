@@ -768,8 +768,15 @@ cell each, in the order they were added; for any other object the properties
 as pairs of a key cell and a value cell, with an `attributes` cell before the
 key when any attribute is set, the index counting the pairs. A key is a string,
 an `int` for an index, or a symbol as an `object` cell. Only own data
-properties are read; an accessor is a pair whose value is `not kept` for
-reason 4, but for the one V8 itself gives every error: `stack`. Reading that one
+properties are read. From V8 patch `0053` on, the slots of an object end before its
+first property with a getter or a setter function, and the size counts only those in
+the slots. That property and every one behind it are
+[`host_write`](#crossings) records after the group, kind 15 for one with such a
+function and kind 3 for a value, so the order of all stays. `window.CSS`, a plain
+object with the getter `highlights` among its functions, is written this way. Before
+that patch, and for a property that V8 or the embedder answers itself as it is read, an
+accessor is a pair whose value is `not kept` for reason 4. The one V8 itself gives every
+error is always read: `stack`. Reading that one
 can run the page's `Error.prepareStackTrace`, so its value is a string cell with
 what V8 captured, and no code runs:
 
@@ -838,9 +845,13 @@ holds what the embedder wrote in the call before, which the page may have read b
 then. The stream does not say which of the two it was.
 
 A buffer detached through the API is a
-`host_write` of kind 18 and needs nothing more; a buffer whose memory went by
-any other way, while a range of it is watched, is a `host_buffer` record of flag
-2 and reason 9 for each range, with the offset of the range and length 0.
+`host_write` of kind 18 and needs nothing more. A buffer can also lose its memory by
+what the page does: a transfer, or a Wasm memory that grows. A replay does that again.
+When the embedder still holds that memory it can go on writing to it, and nothing
+compares it any more: there is one `host_buffer` record of flag 2 and reason 9 for each
+range that was watched, with the offset of the range and length 0. Before V8 patch
+`0053` that record stands whenever the page let go of memory with a watched range,
+also when nobody else had it.
 
 ### Crossings
 
@@ -1031,6 +1042,9 @@ From V8 patch `0051` on, they also say:
   `Exception::CaptureStackTrace` with the target and then one cell, the text as the
   `stack` of an [error](#entities) has it.
 
+From V8 patch `0053` on, they also say what an ordinary object has from its first
+getter or setter function on, kind 15 and 3 as [above](#entities).
+
 For one object the order is properties, prototype, seal or freeze.
 
 A stream of v0.6.1 has none of these: the page read something there that the stream
@@ -1045,7 +1059,8 @@ Kind 14 names, with the cells after the target: `Exception::CaptureStackTrace`
 `Function::SetName` (the name),
 `Promise::Then` and `Promise::Catch` (the reaction functions), `Proxy::Revoke`,
 `Module::SetSyntheticModuleExport` (the target is the module's name as a string
-cell; the export name; the value), `ArrayBuffer::SetDetachKey` (the key), and
+cell; the export name; the value; from V8 patch `0053` on, and before it only the
+`host_callback` of kind 15 says that such a module ran), `ArrayBuffer::SetDetachKey` (the key), and
 the writes of a context to its global: `Context::SetSecurityToken` (the token),
 `UseDefaultSecurityToken`, `DetachGlobal`, `DeepFreeze`,
 `AllowCodeGenerationFromStrings` (the flag), `SetErrorMessageForCodeGenerationFromStrings`
@@ -1208,8 +1223,9 @@ can still be told without a record of its own is limited to the following.
    crosses towards the page: a `WeakMap`, `WeakSet`, `WeakRef`, a module
    namespace, a Wasm object other than a memory, a module or an instance, a
    generator and
-   the like (flag bit 6, with V8's instance type), an accessor property other
-   than the `stack` of an error (reason 4) and a proxy (reason 5). A `Map`, a `Set`, a regular expression
+   the like (flag bit 6, with V8's instance type), a property that V8 or the
+   embedder answers itself, other than the `stack` of an error (reason 4; before V8 patch
+   `0053` also one with a getter or a setter function), and a proxy (reason 5). A `Map`, a `Set`, a regular expression
    and a boxed primitive are described. A later version can describe more kinds.
 3. **The own data properties of a host object or of a function the embedder
    made, at its first crossing.** Flag bit 3 says no content was recorded. The

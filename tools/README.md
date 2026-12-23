@@ -164,6 +164,13 @@ larger work, and compares two builds of the browser. See
 `reb-replay`, replays them, then prints what held for each. See the
 [live check](../docs/development/complete-recording-live-check.md#start-with-one-command).
 
+## Values of a replay
+
+`replay-recording.py --values RECIPE` writes what stands at the places of a recipe to
+`values.jsonl` beside the replay. `replay_values.py REPLAY_FOLDER` prints the same lines
+for a replay that is there already, from its `states.bin`. See
+[the replay tool](../docs/product/replay-tool-v1.md#values).
+
 ## Shape of a page's global
 
 `tools/global-shape/collect.mjs` opens an owned loopback page in a browser with a new

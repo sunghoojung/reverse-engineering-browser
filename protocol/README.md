@@ -21,7 +21,9 @@ function of a captured module in a stubbed interpreter, its limits and named
 outcomes, and the derived run records it stores.
 
 [VM states v1](vm-states-v1.md) defines `states.bin`, in which a replay writes what a
-guest VM held at every dispatch, as the changes from one to the next.
+guest VM held at every dispatch, as the changes from one to the next. The lines of
+`values.jsonl`, `reb-replayed-values-v1`, are made of it and are described with
+[the replay tool](../docs/product/replay-tool-v1.md#the-lines).
 
 [WASM module diff v1](wasm-module-diff-v1.md) defines function fingerprints and
 the static function matching between two captured modules.

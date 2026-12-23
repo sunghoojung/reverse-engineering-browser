@@ -2,10 +2,11 @@
 
 `states.bin` holds what a guest VM had in its registers, its stack, its memory and
 everything else its dispatcher reaches, at every dispatch of a replay.
-[`reb-replay`](../docs/product/replay-tool-v1.md#following-a-dispatcher) writes it
-for the sites of a recipe that say `follow`. It stands in the folder of that replay,
-beside `replay.json`, whose verdict says whether the states are those of the run that
-was recorded.
+[`reb-replay`](../docs/product/replay-tool-v1.md#values) writes it for each site of a
+recipe. Where the site says `follow` it holds everything, and where it has `names` those
+variables with all they hold. It stands in the folder of that replay, beside
+`replay.json`, whose verdict says whether the states are those of the run that was
+recorded, and whose `states_agreed` how many stand before anything that differs.
 
 The file holds changes. A step of an interpreter changes a few cells of what may be
 megabytes, so a step takes the bytes of its changes: 1,131 steps of a small stack
@@ -40,17 +41,18 @@ each with its kind in one byte.
 What a step changed comes behind its record. A file without the end record is one
 whose replay was stopped: the steps it holds are whole, but for the last.
 
-The word and the bits are the position of the step in the stream the replay wrote,
-the same as in `values.jsonl`. By them a step is found among the steps of the
-recording's reader. What a site picks by is known in WebAssembly alone: the operand of
-the `br_table` or of the indirect call, on top of the stack.
+The word and the bits are the position of the step in the stream the replay wrote. By
+them a step is found among the steps of the recording's reader. What a site picks by is
+known in WebAssembly alone: the operand of the `br_table` or of the indirect call, on top
+of the stack.
 
 ## Places
 
 A place is a way from the dispatcher to a value: a variable, then a property, then an
 item. An object that is reached in more than one way stands at the shortest, and every
 other place says `same as`. The order of the search is by distance, so the shortest
-way stays the same from one step to the next.
+way stays the same from one step to the next. With `names` the variables come in the
+order of the recipe, and one that the code there does not see is absent.
 
 | Key kind | Key |
 | --- | --- |
@@ -59,11 +61,28 @@ way stays the same from one step to the next.
 | 2 this | 0; what `this` is in the dispatcher's function |
 | 3 closure | the variables a function keeps from around it, below the function: how many scopes out |
 | 4 local | a local of the WebAssembly function, by its number |
-| 5 global | a mutable global of the WebAssembly instance, by its number |
+| 5 global | a global of the WebAssembly instance, by its number |
 | 6 memory | a memory of the instance, by its number |
 | 7 private | a private field, `#` included: number of a text |
 | 8 prototype | 0; where an object of a class of the page has its methods |
 | 9 entry | an entry of a `Map` or `WeakMap` whose key is neither a text nor a whole number, numbered as they were first seen |
+| 10 inner | what V8 keeps of an object where no property shows it: number of a text, [one of these](#what-no-property-shows) |
+| 11 symbol | a property whose key is a symbol: number of a text, its description. Two symbols can have the same |
+
+A reader passes over a kind of key it does not know, with all that stands below it.
+
+### What no property shows
+
+| Text | What stands there |
+| --- | --- |
+| `kind` | a text: which of JavaScript's own kinds an object is, such as `Map`, `Uint8Array`, `Date`, `Error` or `Proxy`, whatever class the page made of it. Absent for a plain object and an array. For a WebAssembly value of tag 19 its type, such as `v128` or `funcref`. `not kept` for a variable that no code left can use: V8 has no value of it |
+| `class` | a text: the name of what made the object, unless that is `Object`, or `Array` for an array. Also of an object of the browser |
+| `value` | the time of a `Date`, or what an object such as `new Number(5)` is around. The number of a `v128`, as a text of 32 hexadecimal digits behind `0x` |
+| `source`, `flags` | two texts of a `RegExp` |
+| `target` | what a proxy or a bound function is of |
+| `own` | an object with the properties of a `Map` itself. The names and items below the `Map` are its entries |
+| `key` | below an entry: its key |
+| `with`, `eval` | below the variables a function keeps: the object of a `with`, and one with the variables that an `eval` declared |
 
 Two variables of one function can have the same name, one in a block inside the
 other. The place that comes first is the inner one, which the code sees.
@@ -82,7 +101,7 @@ One byte says what it is:
 | --- | --- | --- |
 | 0 | absent: no such property, variable or item | |
 | 1, 2, 3, 4 | `undefined`, `null`, `true`, `false` | |
-| 5 | a `let` or `const` before its line ran | |
+| 5 | a `let`, `const` or `class` before its line ran | |
 | 6 | a whole number of at most 53 bits | signed |
 | 7 | any other number, `-0` and `NaN` among them | 8 bytes, IEEE 754, the lowest first |
 | 8 | a BigInt | number of a text: decimal, or `0x` for one of more than 64 bits |
@@ -92,11 +111,11 @@ One byte says what it is:
 | 12 | a function | number of a text, its name |
 | 13 | an object | |
 | 14 | a list: an array, a typed array, a buffer or a `Set` | |
-| 15 | the same object as at another place, or the same bytes seen by another view | place |
+| 15 | the same object as at another place. When a `kind` stands below, another view of the same bytes | place |
 | 16 | a getter. Reading it would run code of the page | |
 | 17 | an object of the browser | |
 | 18 | left out: too many objects at one step | |
-| 19 | something else, such as a proxy, a `Date` or a generator | |
+| 19 | something else, such as a promise or a generator. What it holds is not read. Its `kind` says what it is, where that has a name | |
 
 A `Map` is an object: its texts are names, its whole numbers items and its other keys
 entries. `arguments` is an object with items.

@@ -5,6 +5,7 @@ use axum::{
 };
 use serde::Serialize;
 use serde_json::Value;
+use std::io::ErrorKind;
 
 /// Stable reasons are assigned where the failure is known, never from prose.
 /// Unspecified deliberately preserves uncertainty in unmigrated legacy paths.
@@ -31,6 +32,15 @@ pub enum Code {
     /// Retained bytes that no longer match the size or SHA-256 in their
     /// manifest record. Rereading cannot fix them, unlike a failed read.
     ArtifactIntegrity,
+    /// A file of the session is missing, cannot be read or is not the plain
+    /// file a capture stores. The same request is answered once it is back.
+    EvidenceUnavailable,
+    /// An index made from the stores is behind them, or could not be used.
+    /// The evidence is whole.
+    IndexUnavailable,
+    /// A file this app keeps for itself, such as a saved document or an
+    /// answer too large for memory, could not be read or written.
+    StorageFailed,
     /// What the request names needs a confirmation that only the stored
     /// state shows, such as a sensitive artifact. `details.confirmation`
     /// names the field the researcher must set to true before a retry.
@@ -207,6 +217,11 @@ impl Error {
     pub fn protocol(message: impl Into<String>) -> Self {
         Self::new(422, message).with_code(Code::ProtocolError)
     }
+    /// A file this app keeps for itself could not be read or written; the
+    /// message says which and what to do.
+    pub fn storage(message: impl Into<String>) -> Self {
+        Self::new(500, message).with_code(Code::StorageFailed)
+    }
     /// The request that started this work went away. An analysis polls its
     /// flag where a deadline once stopped it, so a large input runs for as
     /// long as it needs and an abandoned one ends promptly.
@@ -230,7 +245,16 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 impl From<std::io::Error> for Error {
     fn from(error: std::io::Error) -> Self {
-        Self::new(500, error.to_string())
+        // The helpers that name a file (`evidence::named`) keep an `Error`
+        // with its code in the I/O error, whose kind their callers match.
+        error
+            .downcast::<Self>()
+            .unwrap_or_else(|error| match error.kind() {
+                ErrorKind::StorageFull | ErrorKind::QuotaExceeded => {
+                    Self::storage(format!("{error}. Free disk space, then repeat the call."))
+                }
+                _ => Self::new(500, error.to_string()),
+            })
     }
 }
 impl From<serde_json::Error> for Error {
@@ -272,6 +296,9 @@ mod tests {
             Code::NativeCaptureUnavailable,
             Code::DebuggerUnavailable,
             Code::ArtifactIntegrity,
+            Code::EvidenceUnavailable,
+            Code::IndexUnavailable,
+            Code::StorageFailed,
             Code::ConfirmationRequired,
             Code::DialogOpen,
         ];
@@ -294,6 +321,26 @@ mod tests {
                 "error":"secret: cancelled stale target timed out", "code":"unspecified", "details":{}
             })
         );
+    }
+    #[test]
+    fn an_io_error_keeps_the_kind_and_the_code_it_was_given() {
+        use std::{io, path::Path};
+        let kept = crate::evidence::named(
+            Path::new("/session/artifacts/blobs/a.bin"),
+            io::ErrorKind::NotFound.into(),
+        );
+        assert_eq!(kept.kind(), io::ErrorKind::NotFound);
+        let error = Error::from(kept);
+        assert_eq!(error.status, 500);
+        assert_eq!(error.reason.code, Code::EvidenceUnavailable);
+        assert!(error.message.starts_with("blobs/a.bin is missing."));
+        // Without a file only a full disk is something to put right.
+        let full = Error::from(io::Error::from(io::ErrorKind::StorageFull));
+        assert_eq!(full.reason.code, Code::StorageFailed);
+        assert!(full.message.contains("Free disk space"), "{full}");
+        let other = Error::from(io::Error::other("a broken pipe"));
+        assert_eq!(other.reason.code, Code::Unspecified);
+        assert_eq!(other.message, "a broken pipe");
     }
     #[test]
     fn cause_annotation_preserves_existing_public_error_code() {

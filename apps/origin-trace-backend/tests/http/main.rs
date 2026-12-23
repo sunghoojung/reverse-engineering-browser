@@ -16,6 +16,8 @@ mod cookie_provenance;
 mod damaged_indexes;
 mod decoder;
 mod deobfuscator_worker;
+#[cfg(unix)]
+mod error_codes;
 mod events;
 mod evidence_comparison;
 mod evidence_export;

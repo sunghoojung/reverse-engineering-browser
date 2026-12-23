@@ -247,6 +247,7 @@ fn an_unindexed_store_is_refused_and_a_damaged_line_is_named() {
     );
     let refused = indexes.trace(root.path(), Instant::now()).err().unwrap();
     assert_eq!(refused.status, 503);
+    assert_eq!(refused.reason.code, crate::error::Code::IndexUnavailable);
     assert!(
         refused.message.contains("still indexing"),
         "{}",

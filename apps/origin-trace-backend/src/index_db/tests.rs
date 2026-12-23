@@ -405,7 +405,10 @@ fn an_index_damaged_under_an_open_backend_is_built_again() {
     let read = connection
         .query_row("SELECT sum(end) FROM lines", [], |row| row.get::<_, i64>(0))
         .sql();
-    let message = read.unwrap_err().message;
+    let crate::error::Error {
+        message, reason, ..
+    } = read.unwrap_err();
+    assert_eq!(reason.code, crate::error::Code::IndexUnavailable);
     assert!(
         message.contains(".events-v1") && message.contains("deleted"),
         "{message}"

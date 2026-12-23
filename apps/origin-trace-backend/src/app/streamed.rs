@@ -53,12 +53,9 @@ impl<'a> Spool<'a> {
     pub(super) fn finish(mut self, what: &str) -> Result<Response> {
         check_cancelled(self.cancelled, what)?;
         let unkept = |error: std::io::Error| {
-            Error::new(
-                500,
-                format!(
-                    "The {what} could not be written to the temporary folder: {error}. Free disk space, then ask again."
-                ),
-            )
+            Error::storage(format!(
+                "The {what} could not be written to the temporary folder: {error}. Free disk space, then ask again."
+            ))
         };
         if let Some(error) = self.failed.take() {
             return Err(unkept(error));

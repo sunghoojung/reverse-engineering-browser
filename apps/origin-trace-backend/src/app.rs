@@ -914,11 +914,15 @@ impl App {
                 let recordings = self.recordings.clone();
                 self.blocking(move || {
                     recordings.clear_derived(&folder).map_err(|error| {
-                        Error::new(500, format!("Clear removed the recording but not what was made from it (its index and its replays): {error}. Clear again to finish."))
+                        Error::storage(format!("Clear removed the recording but not what was made from it (its index and its replays): {error}. Clear again to finish."))
                     })
                 })
                 .await?;
             }
+            let recording = match &removed {
+                Some(_) => " Only the recording was cleared.",
+                None => "",
+            };
             let (gaps, sites) = (self.gaps.clone(), self.observation_sites.clone());
             let xrefs = self.xrefs.clone();
             let indexes = self.indexes.clone();
@@ -934,10 +938,9 @@ impl App {
                         ]),
                     )
                     .map_err(|error| {
-                        Error::new(
-                            500,
-                            format!("The clear was not recorded, so nothing was cleared: {error}"),
-                        )
+                        Error::storage(format!(
+                            "The clear could not be recorded in the session folder ({error}), so the events and artifacts stay.{recording} Free disk space or give your user write access to the folder, then clear again."
+                        ))
                     })?;
                     index.discard()?;
                     indexes

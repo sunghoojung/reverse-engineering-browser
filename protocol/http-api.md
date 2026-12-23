@@ -322,7 +322,8 @@ for live controls. Every retired `/api/debugger` route returns 410
 
 A retained artifact whose bytes no longer match the size or SHA-256 in its
 manifest record answers 500 with `artifact_integrity`. Reading it again cannot
-help, unlike any other 500.
+help. The other codes of a 500 that a caller can act on are listed under
+[error reasons](#error-reasons-and-uncertain-outcomes).
 
 A request whose target needs a confirmation that only stored state shows, such
 as an analyst run over a sensitive artifact, answers 400 with
@@ -1260,8 +1261,21 @@ JSON error responses retain their existing HTTP status and human `error` text,
 and add `code` and bounded `details`. `ErrorCode` and `ErrorDetails` in the
 OpenAPI document own these fields. Precise reasons are assigned only where the
 source establishes the failure; legacy cases may use `unspecified` or a coarse
-reason. A request-body timeout is before action dispatch. Interrupted command
-writes, missing/malformed replies, or workspace directory-sync failure after
+reason. Three codes name what a caller can put right when a read or a save
+fails (500, or 503 while an index catches up). The `error` text names the file
+and says what to do:
+
+| Code | What failed | What to do |
+| --- | --- | --- |
+| `evidence_unavailable` | A file of the session is missing, cannot be read, or is a link or folder where a capture stores a file | Restore the file from another copy of the session, or give your user read access, then ask again |
+| `index_unavailable` | An index made from the stores is behind them or could not be used. The evidence is whole | Ask again. If it stays so, delete the index files the text names; they are built again |
+| `storage_failed` | A file the application keeps for itself (a saved document or site, an analysis, an answer in the temporary folder, the clear journal) could not be read, written or removed | Free disk space or give your user write access, then repeat the call |
+
+A 500 that stays `unspecified` leaves a caller nothing to put right: it is a
+fault of the backend, or an I/O error whose file is not known.
+
+A request-body timeout is before action dispatch. Interrupted command writes,
+missing/malformed replies, or workspace directory-sync failure after
 publication can have `command_outcome_unknown`; this never proves no effect or
 authorizes a retry. Dynamic failure reasons do not
 replace the [advisory effects and common guards](#execution-metadata).

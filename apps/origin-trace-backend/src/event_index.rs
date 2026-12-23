@@ -20,7 +20,7 @@
 //! A third index maps each request root of the signal store to its newest
 //! request signal profile, so Traffic's Signals finds a profile of any age.
 use crate::{
-    error::{Error, Result},
+    error::{Code, Error, Result},
     index_db::{self, Indexed, Position, SqlResult, Unreadable, unreadable},
     origin_trace::{self, Reference},
     session_completeness::files::Stores,
@@ -217,6 +217,7 @@ fn indexing(position: &Position) -> Error {
             position.file_end.div_ceil(1 << 20)
         ),
     )
+    .with_code(Code::IndexUnavailable)
 }
 
 /// The unterminated last line of a store, when it is a whole record. A writer
@@ -339,10 +340,11 @@ impl Indexes {
             return Err(Error::new(
                 500,
                 format!(
-                    "The store of request signal profiles ({}) is not in this session, so whether this request has a profile is not known",
+                    "The store of request signal profiles ({}) is not in this session, so whether this request has a profile is not known. If another copy of the session has it, restore it from there.",
                     self.profiles.index.source_name()
                 ),
-            ));
+            )
+            .with_code(Code::EvidenceUnavailable));
         };
         let range: Option<(i64, i64)> = self
             .profiles
@@ -374,7 +376,8 @@ impl Indexes {
                         position.indexed_to >> 20,
                         position.file_end.div_ceil(1 << 20)
                     ),
-                ));
+                )
+                .with_code(Code::IndexUnavailable));
             }
             // A line that could not be read may be the profile asked for.
             let unread = self.profiles.unreadable(&position, unreadable::LINE)?;

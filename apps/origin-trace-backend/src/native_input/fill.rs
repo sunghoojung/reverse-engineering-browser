@@ -370,7 +370,9 @@ fn fits(units: &[Unit], parts: &[Shown]) -> bool {
     let is = |wanted: Unit| move |unit: Unit| unit == wanted;
     units.iter().zip(parts).all(|(unit, part)| {
         let (low, high) = unit.range();
-        let inside = part.least.is_none_or(|least| least >= low && least <= part.most)
+        let inside = part
+            .least
+            .is_none_or(|least| least >= low && least <= part.most)
             && (low..=high).contains(&part.most);
         let whole = part.most == high && part.least.is_none_or(|least| least == low);
         let narrowed = || match unit {
@@ -463,10 +465,7 @@ pub(super) fn parts(parts: &[Shown], text: &str) -> std::result::Result<Vec<Part
             .map(|unit| moment.part(*unit))
             .collect::<Option<Vec<_>>>()
     });
-    let form = typed
-        .is_some()
-        .then(|| agreed(&readings, form))
-        .flatten();
+    let form = typed.is_some().then(|| agreed(&readings, form)).flatten();
     match (typed.flatten(), form) {
         (Some(typed), _) => Ok(typed),
         (None, Some(form)) => Err(format!(

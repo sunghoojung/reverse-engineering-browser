@@ -27,7 +27,14 @@ impl<D: Desk> Scene<D> {
         self.reach(&mut mark, until).map_err(unsent)?;
         let look = |scene: &Self| scene.desk.showing(&scene.page, until);
         let before = look(self).map_err(unsent)?;
-        let (point, _) = self.aim(&mut mark, until).map_err(unsent)?;
+        let from = self.desk.pointer();
+        let (point, _) = self.aim(&mut mark, until).map_err(|error| {
+            if self.desk.pointer() == from {
+                unsent(error)
+            } else {
+                error.with_note(" The pointer went there, so the page can have answered to it.")
+            }
+        })?;
         place(&mut result, point, self.viewport()?);
         let arrived = self.desk.now();
         let mut new = Vec::new();

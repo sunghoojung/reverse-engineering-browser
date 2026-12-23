@@ -40,17 +40,19 @@ fn field(format: &str, min: &str, max: &str) -> Vec<Shown> {
         (min.year.unwrap_or(1), max.year.unwrap_or(275_760))
     });
     // A range of twelve hours says nothing once it goes past noon.
-    let half_of = |first: u32| match hour {
-        (least, most) if most < 12 => Some((least, most)),
-        (least, most) if least >= 12 => Some((least - 12, most - 12)),
-        _ => None,
-    }
-    .map(|(least, most)| {
-        let at = |hour: u32| if hour == 0 && first == 1 { 12 } else { hour };
-        (at(least), at(most))
-    })
-    .filter(|(least, most)| least <= most)
-    .unwrap_or((first, first + 11));
+    let half_of = |first: u32| {
+        match hour {
+            (least, most) if most < 12 => Some((least, most)),
+            (least, most) if least >= 12 => Some((least - 12, most - 12)),
+            _ => None,
+        }
+        .map(|(least, most)| {
+            let at = |hour: u32| if hour == 0 && first == 1 { 12 } else { hour };
+            (at(least), at(most))
+        })
+        .filter(|(least, most)| least <= most)
+        .unwrap_or((first, first + 11))
+    };
     let last = |hour: u32| if hour == 0 { 24 } else { hour };
     let day_of_24 = Some((last(hour.0), last(hour.1)))
         .filter(|(least, most)| least <= most)
@@ -100,7 +102,7 @@ fn by_hand(format: &str, text: &str) -> Vec<String> {
             'w' => format!("{:02}", moment.week.unwrap()),
             'd' => format!("{:02}", moment.day.unwrap()),
             'K' => format!("{:02}", hour % 12),
-            'h' => format!("{:02}", if hour % 12 == 0 { 12 } else { hour % 12 }),
+            'h' => format!("{:02}", (hour + 11) % 12 + 1),
             'H' => format!("{hour:02}"),
             'k' => format!("{:02}", if hour == 0 { 24 } else { hour }),
             'm' => format!("{:02}", moment.minute.unwrap()),
@@ -112,7 +114,9 @@ fn by_hand(format: &str, text: &str) -> Vec<String> {
         .collect()
 }
 
-fn digits(parts: std::result::Result<Vec<Part>, String>) -> std::result::Result<Vec<String>, String> {
+fn digits(
+    parts: std::result::Result<Vec<Part>, String>,
+) -> std::result::Result<Vec<String>, String> {
     parts.map(|parts| parts.into_iter().map(|part| part.digits).collect())
 }
 
@@ -166,10 +170,7 @@ fn a_date_is_typed_part_by_part_in_the_order_the_field_shows() {
     );
     // Both, and with the time first, as some languages show it.
     let both = "2026-12-05T09:30";
-    assert_eq!(
-        free("Mdyhma", both),
-        ["12", "05", "2026", "09", "30", "1"]
-    );
+    assert_eq!(free("Mdyhma", both), ["12", "05", "2026", "09", "30", "1"]);
     assert_eq!(free("HmdMy", both), ["09", "30", "05", "12", "2026"]);
 }
 
@@ -194,8 +195,18 @@ fn a_field_the_page_limits_is_read_by_what_its_parts_can_be_together() {
         ("Hm", "09:15", "09:45", "09:30"),
         ("hma", "22:00", "02:00", "23:30"),
         ("hma", "08:00", "17:00", "09:30"),
-        ("dMyHm", "2026-12-31T08:00", "2026-12-31T17:00", "2026-12-31T09:30"),
-        ("Mdyhma", "2026-12-01T08:00", "2026-12-24T17:00", "2026-12-05T15:30"),
+        (
+            "dMyHm",
+            "2026-12-31T08:00",
+            "2026-12-31T17:00",
+            "2026-12-31T09:30",
+        ),
+        (
+            "Mdyhma",
+            "2026-12-01T08:00",
+            "2026-12-24T17:00",
+            "2026-12-05T15:30",
+        ),
     ] {
         typed(format, min, max, text);
     }
@@ -243,7 +254,12 @@ fn what_a_part_is_is_never_guessed() {
             }
         }
     };
-    let owned = |texts: &[&str]| texts.iter().map(|text| (*text).to_owned()).collect::<Vec<_>>();
+    let owned = |texts: &[&str]| {
+        texts
+            .iter()
+            .map(|text| (*text).to_owned())
+            .collect::<Vec<_>>()
+    };
     for format in ["Mdy", "dMy", "yMd", "ydM"] {
         check(format, &owned(&dates));
     }
@@ -271,7 +287,10 @@ fn a_part_the_browser_names_is_what_it_says() {
     // One day of the fifth of July, or of the seventh of May.
     let mut parts_of_it = field("Mdy", "2026-05-07", "2026-05-07");
     assert_eq!(parts(&parts_of_it, "2026-05-07").unwrap_err(), UNTOLD);
-    assert_eq!(told(&holding("Mdy", parts_of_it.clone(), "2026-05-07")), None);
+    assert_eq!(
+        told(&holding("Mdy", parts_of_it.clone(), "2026-05-07")),
+        None
+    );
     for (part, name) in parts_of_it.iter_mut().zip(["Month", "Day", "Year"]) {
         part.name = Some(name);
     }

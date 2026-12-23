@@ -17,6 +17,7 @@ NAME = "tabs"
 MANY_TABS = 30
 LINK_REGISTRANT, LINK_LAST_CLIENTS, LINK_CLIENTS = 5, 4, 3
 DOWNLOAD, DOWNLOADED = "reb-live-acceptance-download.txt", b"REB live acceptance download\n"
+ASKED, BEHIND = "reb-live-acceptance-asked.txt", "Behind the save question"
 
 INDEX = document("tabs", """<link rel=stylesheet href="/tabs/style.css?r=parser">
 <script src="/tabs/parser.js?r=parser"></script>
@@ -47,6 +48,10 @@ REB.run('tabs:index', async () => {
   await REB.sleep(1500);
 });
 </script>""")
+
+ASKING = document("asking", f"""<button>{BEHIND}</button>
+<a href="/tabs/asked-download" download="{ASKED}"></a>
+<script>addEventListener('load', () => document.querySelector('a').click());</script>""")
 
 WORKER = """fetch('/tabs/worker-fetch?r=1').then(() => {
   const nested = new Worker('/tabs/nested.js?r=1');
@@ -237,6 +242,9 @@ def install(fx: Fixture, _options: Options) -> None:
     fx.route("/tabs/slow-frame", _slow_frame)
     fx.route("/tabs/download", lambda _r: bytes_response(
         DOWNLOADED, "text/plain", [("Content-Disposition", f'attachment; filename="{DOWNLOAD}"')]))
+    fx.page("/tabs/asking.html", ASKING)
+    fx.route("/tabs/asked-download", lambda _r: bytes_response(
+        DOWNLOADED, "text/plain", [("Content-Disposition", f'attachment; filename="{ASKED}"')]))
     for path in ("/tabs/fetch", "/tabs/xhr", "/tabs/worker-fetch", "/tabs/nested-fetch",
                  "/tabs/shared-fetch", "/tabs/unload-beacon", "/tabs/unload-keepalive",
                  "/tabs/sw/passthrough", "/tabs/sw/respond-fetch", "/tabs/sw/cached",
@@ -249,6 +257,7 @@ def drive(run: Run) -> None:
     run.open("/tabs/index.html")
     run.wait(ISSUE, ["tabs:index", "tabs:parser-script"], 60)
     run.saved_download(ISSUE, DOWNLOAD, DOWNLOADED)
+    run.asked_download(ISSUE, "/tabs/asking.html", ASKED, BEHIND)
     run.open("/tabs/shared-a.html")
     run.wait(ISSUE, ["tabs:shared-a"], 30)
     run.open("/tabs/shared-b.html")

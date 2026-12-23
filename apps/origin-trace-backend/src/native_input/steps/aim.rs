@@ -59,8 +59,7 @@ impl<N: Live> Label<N> {
     fn leaves_the_keys(&self, instead: Option<&N>) -> bool {
         self.places.is_empty()
             || !self.words
-                && instead
-                    .is_some_and(|found| self.parts.iter().any(|part| found.within(part)))
+                && instead.is_some_and(|found| self.parts.iter().any(|part| found.within(part)))
     }
 }
 
@@ -245,7 +244,8 @@ impl<D: Desk> Scene<D> {
         let _ = node.reveal();
         let mut moved = self.desk.now();
         loop {
-            self.desk.sleep(self.left(limit, Duration::from_millis(100)));
+            self.desk
+                .sleep(self.left(limit, Duration::from_millis(100)));
             let Some(frame) = node.frame() else {
                 return Ok(View::Gone(Some(last)));
             };
@@ -340,12 +340,7 @@ impl<D: Desk> Scene<D> {
     /// Finds what to press for a box that cannot be pressed itself: the text of
     /// its label, a point where the browser answers with the box, or the small
     /// drawing around it.
-    fn use_label(
-        &self,
-        mark: &mut Mark<D::Node>,
-        viewport: &Rect,
-        limit: Instant,
-    ) -> Result<bool> {
+    fn use_label(&self, mark: &mut Mark<D::Node>, viewport: &Rect, limit: Instant) -> Result<bool> {
         if !is_box(&mark.node) {
             return Ok(false);
         }
@@ -365,23 +360,24 @@ impl<D: Desk> Scene<D> {
                 .places
                 .extend(spots(&frame_of(&text), &text_lines(&text), viewport).first());
             // The browser can answer with the label around the text.
-            label
-                .parts
-                .extend(text.parent().filter(|group| {
-                    label::holds_one_box(group) && frame_of(group).height < 200.0
-                }));
+            label.parts.extend(
+                text.parent()
+                    .filter(|group| label::holds_one_box(group) && frame_of(group).height < 200.0),
+            );
             label.parts.push(text);
         }
         label.words = !label.places.is_empty();
         if label.places.is_empty() {
-            label.places.extend(
-                beside(&frame_of(&mark.node), viewport)
-                    .into_iter()
-                    .find(|point| {
-                        self.found_at(*point)
-                            .is_some_and(|found| found.same(&mark.node))
-                    }),
-            );
+            label
+                .places
+                .extend(
+                    beside(&frame_of(&mark.node), viewport)
+                        .into_iter()
+                        .find(|point| {
+                            self.found_at(*point)
+                                .is_some_and(|found| found.same(&mark.node))
+                        }),
+                );
         }
         if label.places.is_empty()
             && let Some(group) = mark.node.parent()
@@ -400,12 +396,7 @@ impl<D: Desk> Scene<D> {
     }
 
     /// Looks at a place until two answers agree that `mark` is there.
-    fn rest_on(
-        &self,
-        mark: &Mark<D::Node>,
-        point: (f64, f64),
-        limit: Instant,
-    ) -> Rest<D::Node> {
+    fn rest_on(&self, mark: &Mark<D::Node>, point: (f64, f64), limit: Instant) -> Rest<D::Node> {
         let placed = mark.node.frame();
         let deadline = limit.min(self.desk.now() + PATIENCE);
         let mut readings = Readings::default();
@@ -545,6 +536,12 @@ impl<D: Desk> Scene<D> {
         }
     }
 
+    fn in_another_page(&self, found: &D::Node) -> bool {
+        std::iter::successors(Some(found.clone_handle()), Live::parent)
+            .take(96)
+            .any(|node| node.role().as_deref() == Some("AXWebArea") && !node.same(&self.page))
+    }
+
     /// Why a click was not sent, from what is at its place instead.
     fn covered(&self, mark: &Mark<D::Node>, instead: Option<&D::Node>) -> Error {
         if !self.desk.in_front() {
@@ -572,10 +569,14 @@ impl<D: Desk> Scene<D> {
             ));
         }
         if !found.within(&self.page) {
-            return lost(format!(
-                "A box or a bar of the browser's own covers {}.",
-                mark.it()
-            ));
+            return lost(if self.in_another_page(found) {
+                format!(
+                    "Another window of the browser covers {}, such as a popup that this page opened. switch_tab with an index of get_browser_tabs goes to it, and close_tab closes it.",
+                    mark.it()
+                )
+            } else {
+                format!("A box or a bar of the browser's own covers {}.", mark.it())
+            });
         }
         let mut by = String::new();
         if let Some(number) = self.desk.ref_of(found) {

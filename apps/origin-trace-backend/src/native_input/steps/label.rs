@@ -125,7 +125,9 @@ fn beside<N: Live>(group: &N, inner: &N, name: &str, others: &[String]) -> Vec<W
         others
             .iter()
             .filter(|other| other.contains(words))
-            .all(|other| words == name && other != name && all.iter().any(|(_, text)| text == other))
+            .all(|other| {
+                words == name && other != name && all.iter().any(|(_, text)| text == other)
+            })
     };
     let run = |children: Vec<&N>| {
         let mut texts = Vec::new();

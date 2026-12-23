@@ -97,7 +97,10 @@ fn page() -> Shared {
         ..element("AXTextField", name, (20.0, y, 200.0, 20.0))
     };
     world.add(PAGE, element("AXButton", "Save", (20.0, 120.0, 80.0, 20.0)));
-    world.add(PAGE, element("AXButton", "Delete", (20.0, 160.0, 80.0, 20.0)));
+    world.add(
+        PAGE,
+        element("AXButton", "Delete", (20.0, 160.0, 80.0, 20.0)),
+    );
     world.add(PAGE, field("Name", 200.0));
     world.add(PAGE, field("Notes", 240.0));
     let hidden = Thing {
@@ -236,7 +239,12 @@ fn a_click_reaches_only_what_it_is_for_whenever_the_page_changes() {
                 reached.is_empty() || reached == [&Did::Pressed(Some(SAVE))],
                 "{at}: {reached:?}"
             );
-            assert_eq!(ran.said.is_ok(), !reached.is_empty(), "{at}: {:?}", ran.said);
+            assert_eq!(
+                ran.said.is_ok(),
+                !reached.is_empty(),
+                "{at}: {:?}",
+                ran.said
+            );
         });
     }
     // Where a click goes to a point, the page and nothing else gets it.
@@ -281,7 +289,11 @@ fn a_key_reaches_only_what_has_the_focus_when_it_is_checked() {
     // Another app in front gets no key, whenever it came.
     for input in inputs() {
         at_every_question(&input, leave, |at, ran| {
-            assert!(ran.events().is_empty(), "{input:?} {at}: {:?}", ran.events());
+            assert!(
+                ran.events().is_empty(),
+                "{input:?} {at}: {:?}",
+                ran.events()
+            );
             assert!(ran.said.is_err(), "{input:?} {at}: {:?}", ran.said);
         });
     }
@@ -360,7 +372,11 @@ fn a_dialog_that_opens_on_the_way_refuses_the_input() {
             let world = page();
             world.change_at(at, alert);
             let ran = run(&world, input.clone());
-            assert!(ran.events().is_empty(), "{input:?} {at}: {:?}", ran.events());
+            assert!(
+                ran.events().is_empty(),
+                "{input:?} {at}: {:?}",
+                ran.events()
+            );
             // Before the last look a step can stop for another reason, which
             // `act` adds the dialog to.
             if at == looked {
@@ -398,7 +414,10 @@ fn escape_does_not_answer_a_question_of_the_browser() {
     ask(&world);
     world.0.borrow_mut().focus = Some(NAME);
     let ran = run(&world, press("Escape"));
-    assert_eq!(ran.events(), [&Did::Typed(Some(NAME), ESCAPE, String::new())]);
+    assert_eq!(
+        ran.events(),
+        [&Did::Typed(Some(NAME), ESCAPE, String::new())]
+    );
 }
 
 /// A date picker can take the focus away from the field. Nothing was typed
@@ -423,11 +442,8 @@ fn a_date_goes_only_into_the_field_its_ref_names() {
         }
         // A press lands on a part of the field, which gives the focus away.
         for part in 1..=3 {
-            world.0.borrow_mut().elements[DATE + part].focuses = Some(if other_date {
-                DATE + 5
-            } else {
-                NOTES
-            });
+            world.0.borrow_mut().elements[DATE + part].focuses =
+                Some(if other_date { DATE + 5 } else { NOTES });
         }
         let ran = run(&world, date());
         assert!(
@@ -488,7 +504,10 @@ fn a_hidden_box_is_ticked_and_nothing_beside_it() {
         let mut world = world.0.borrow_mut();
         let row = world.add(PAGE, element("AXGroup", "", (20.0, 400.0, 100.0, 20.0)));
         let ticked = world.add(row, hidden("AXCheckBox", "Choose this row", 400.0));
-        world.add(row, element("AXButton", "Delete", (20.0, 400.0, 100.0, 20.0)));
+        world.add(
+            row,
+            element("AXButton", "Delete", (20.0, 400.0, 100.0, 20.0)),
+        );
         world.refs.insert(20, ticked);
         ticked
     };
@@ -577,12 +596,41 @@ fn what_appeared_on_a_page_that_was_not_read_whole_is_not_certain() {
     let hover = || Input::Hover {
         target: Target::Ref(SAVE as u64),
     };
-    for (cut, confirmed) in [([false, false], true), ([true, false], false), ([false, true], false)]
-    {
+    for (cut, confirmed) in [
+        ([false, false], true),
+        ([true, false], false),
+        ([false, true], false),
+    ] {
         let world = page();
         world.0.borrow_mut().showing = vec![(read(1), cut[0]), (read(3), cut[1])];
         let ran = run(&world, hover());
         assert_eq!(ran.answer()["appeared"].as_array().unwrap().len(), 2);
         assert_eq!(ran.answer()["confirmed"], confirmed, "{:?}", ran.said);
     }
+}
+
+/// A page can open a popup as soon as the pointer is on something, and that
+/// window then lies over it.
+#[test]
+fn a_popup_over_a_control_is_named_and_a_hover_says_that_the_pointer_moved() {
+    let covered = |ran: &Ran| {
+        let said = ran.refusal().to_string();
+        assert!(said.contains("Another window of the browser"), "{said}");
+        assert!(ran.events().is_empty(), "{:?}", ran.log);
+        said.contains("No input was sent")
+    };
+    let popup = |world: &mut World| {
+        world.showing = vec![(Vec::new(), false)];
+        let page = element("AXWebArea", "Popup", (0.0, 0.0, 900.0, 900.0));
+        world.add_window(BROWSER, page);
+    };
+    let world = page();
+    popup(&mut world.0.borrow_mut());
+    assert!(covered(&run(&world, click(SAVE as u64))));
+    let hover = Input::Hover {
+        target: Target::Ref(SAVE as u64),
+    };
+    let world = page();
+    popup(&mut world.0.borrow_mut());
+    assert!(!covered(&run(&world, hover)));
 }

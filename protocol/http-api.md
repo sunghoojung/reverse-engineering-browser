@@ -717,17 +717,20 @@ backend belongs to. Both actions refuse with 409 `idle_backend` unless
   action brings the capture browser to the front and moves the pointer along a
   short eased path. A click or scroll is sent only after the pointer has
   arrived and two hit tests in a row found this browser's page under it, and
-  the named control for a named click. A control that moves is followed for up
+  the named control for a named click. Then a dialog is looked for, and one more
+  hit test is the last question before the button goes down. A control that moves is followed for up
   to 10 seconds, a link that wraps is clicked on one of its lines, and a
   checkbox or radio button hidden behind a drawing is clicked through its label,
   or changed with the Space key when the browser does not say where the label is;
-  `note` says which.
+  `note` says which. A link or a button inside a label is never clicked for it,
+  nor a text that another box can own.
   A control that stays covered is refused, and the message says by what: a
   window of another app, a box of the browser's own, or another element with its
   ref.
-  Before every key, the keyboard focus must be inside the page, so keys never
-  reach the address bar, a browser dialog or a menu; only Escape is allowed
-  anywhere in the browser. No event carries or presses Command, Shift, Option,
+  The last question before every key is where the keyboard focus is, and it must
+  be inside the page, so keys never reach the address bar, a browser dialog or a
+  menu; only Escape is allowed anywhere in the browser but in a permission
+  request, which it would answer. No event carries or presses Command, Shift, Option,
   Control or Caps Lock, every key and button that goes down comes up again
   when an action fails, and a modifier an action is found to have turned on is
   released before it answers.
@@ -736,7 +739,9 @@ backend belongs to. Both actions refuse with 409 `idle_backend` unless
   with `unconfirmed` saying in words what is known when it is false. It is
   true when an effect was seen: a control's state changed, a text field took
   the focus, the field holds the typed text, the page or the focus moved,
-  another page came, or a dialog opened. A page that still scrolls is waited for
+  a link's page began to load, or a dialog opened. When something loads after
+  any other click or a key, a timer of the page can have started it, so
+  `unconfirmed` says that and `wait` until `load` names the page that came. A page that still scrolls is waited for
   as long as it moves, for up to 10 seconds. `ok` is false when the action was sent and is seen not to
   have worked, such as a checkbox that stayed as it was; `ok` true with
   `confirmed` false means it was sent and nothing speaks against it, as for a
@@ -744,7 +749,11 @@ backend belongs to. Both actions refuse with 409 `idle_backend` unless
   `field_characters` is its length, and `ok` is true only when it holds the
   text. Its content is never returned. A date or time field takes the form a
   page's script gets (`2026-12-23`, `09:30`, `2026-12`, `2026-W52`) and is typed
-  part by part, whatever order it shows them in. A color field is refused, since
+  part by part, whatever order it shows them in, and only into the field that was
+  named: when the page moves the focus out of it, nothing is typed. Where the
+  field's `min` and `max` leave so little that a month could be a day, and the
+  browser does not name the parts in English, it is refused and nothing is
+  typed. A color field is refused, since
   the browser opens its own color picker for it. An option of an open select is chosen
   through accessibility, because macOS draws that list apart from the page;
   the page gets trusted `input` and `change` events. An option of a closed
@@ -769,7 +778,7 @@ backend belongs to. Both actions refuse with 409 `idle_backend` unless
 
   While `blocks_input` is true, `click`, `type` and `press` answer
   `dialog_open`. So do `back`, `forward` and `reload`, except under a sign-in,
-  which they can leave. `press` with `Escape` is always sent. `open_url` and the
+  which they can leave. `press` with `Escape` is still sent. `open_url` and the
   tab actions still work. Under a box with `holds_window`, `scroll` turns the
   wheel at the page's center and answers `dialog_open` while the box covers
   that. None of the browser's own is ever accepted.
@@ -965,7 +974,7 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   with its element across snapshots while the element exists, and `click`,
   `type`, `hover` and `scroll` accept it. A link or control the page gives no
   name, such as a button that is only an icon, has what its markup says instead:
-  `dom_id`, `dom_class` and `image`. Password fields are `masked` and their values
+  `dom_id` and `dom_class`, and with `page_text=1` the picture in it, `image`. Password fields are `masked` and their values
   are never read. A walk keeps at most 2000 links, controls and frames, and
   apart from them at most 2000 headings, texts and images, so a page of text
   never takes refs from the controls after it. It visits at most 10,000
@@ -1009,12 +1018,16 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   after, which is pressed only when the field was read back and holds the
   text), `press` and `scroll` (`dx` and `dy`, or `ref` to scroll that element
   into view) are the input actions above with refs. A ref whose element the page
-  has made anew names the one with the same role, name and place, and `note`
-  says so; when none is certain, it is 409 `state_conflict`. `hover` rests the
+  has made anew names another one only when that has the same role, name and
+  place, stands among the same things, and has no ref of its own; `note` says so.
+  Of controls that read alike, as in the rows of a table, something beside it
+  must tell it from the others. In every other case the answer is 409
+  `state_conflict`, and a new snapshot has the refs to use. `hover` rests the
   pointer on what `click` would press, without pressing, and for up to 2 seconds
   looks for what the page shows then: `appeared` lists the new links and
   controls with their refs, and `texts_appeared` counts the new texts. It takes a
-  new snapshot for that. `navigate` opens an HTTP(S) URL without
+  new snapshot for that. On a page too large to be read to its end `confirmed` is
+  false, since two such reads do not end at the same place. `navigate` opens an HTTP(S) URL without
   credentials in a new tab through the `open_url` relay, then presses the
   close button of the tab or popup window it replaces; the new page has no
   back history, and `previous_tab_kept` names why the old one stayed, if it
@@ -1029,11 +1042,13 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   (409 `dependency_unavailable`). A disabled one, such as `back` on a tab's
   first page, is refused with 409 `target_unavailable`. The menu takes a press
   even when the browser does nothing with it, so `confirmed` is true only when
-  a navigation was seen within 5 seconds: the browser requested a page, or the
-  tab shows another one. Otherwise `unconfirmed` says what is known. `switch_tab` brings the window of the tab or popup at `index` to the front and
-  presses the tab,
-  and answers 409 `command_outcome_unknown` when the browser does not show
-  it selected in time, since the press was already sent; `close_tab` presses
+  a navigation of the tab in front was seen within 5 seconds: it shows another
+  page or the same one loaded again, or it loads and the browser requested a
+  page. A page that only another tab can have asked for is not one, and
+  `unconfirmed` says what is known. `switch_tab` brings the window of the tab
+  or popup at `index` to the front and presses the tab, and answers 409
+  `command_outcome_unknown` when the browser does not show it selected in time,
+  since the press was already sent; `close_tab` presses
   the close button of the tab at `index` or of the active tab, identified by
   its close subrole, identifier or localized Close name and never another
   button in the tab (409 `dependency_unavailable` when none is), or a popup

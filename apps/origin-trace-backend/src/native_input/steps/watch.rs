@@ -162,8 +162,7 @@ impl<D: Desk> Scene<D> {
         // A page that is left takes the focus and all that shows with it.
         let mut leaves = false;
         loop {
-            self.desk
-                .sleep(self.left(until, Duration::from_millis(80)));
+            self.desk.sleep(self.left(until, Duration::from_millis(80)));
             if self.opened_a_dialog() {
                 return Effect::Seen;
             }
@@ -190,7 +189,11 @@ impl<D: Desk> Scene<D> {
             match (movement(&tracks.tracks, toward, &tracks.clip, at), seen) {
                 (Movement::Done, _) => return done(),
                 (Movement::Under, None) if at >= REST || out_of_time => {
-                    return if leaves { Effect::Loads } else { Effect::Moving };
+                    return if leaves {
+                        Effect::Loads
+                    } else {
+                        Effect::Moving
+                    };
                 }
                 (Movement::Under, Some(seen)) if at - seen >= SETTLE || out_of_time => {
                     return Effect::Seen;
@@ -216,12 +219,7 @@ impl<D: Desk> Scene<D> {
     /// Watches for what a click did: the control's own state, the focus in a
     /// text field, a dialog, or the page a link leads to. `idle` says that the
     /// tab loaded nothing before the click.
-    pub(super) fn watch(
-        &self,
-        control: Option<&Control<D::Node>>,
-        count: u8,
-        idle: bool,
-    ) -> Took {
+    pub(super) fn watch(&self, control: Option<&Control<D::Node>>, count: u8, idle: bool) -> Took {
         let stateful = control
             .is_some_and(|control| control.state.shows_a_click() || control.number.is_some());
         let editable = control.is_some_and(|control| takes_text(&control.node));
@@ -303,11 +301,7 @@ impl<D: Desk> Scene<D> {
     /// from where the page says they are, so one is chosen through
     /// accessibility: the page gets the same `input` and `change` events as for
     /// a person.
-    pub(super) fn choose(
-        &mut self,
-        option: &Control<D::Node>,
-        until: Instant,
-    ) -> Result<Seen> {
+    pub(super) fn choose(&mut self, option: &Control<D::Node>, until: Instant) -> Result<Seen> {
         let select = option
             .select()
             .ok_or_else(|| lost("That option's select is gone. Nothing was chosen."))?;

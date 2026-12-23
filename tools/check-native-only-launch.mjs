@@ -492,7 +492,7 @@ ${quick}echo started`, 'holder', profile], {encoding:'utf8'});
   const root = await realpath(await mkdtemp(join(tmpdir(), 'reb-downloads-')));
   try {
     const prepare = async (kind, name, settings) => {
-      const session = join(root, name);
+      const session = `${root}/${name}`;
       const profile = join(session, 'brave-profile');
       const preferences = join(profile, 'Default', 'Preferences');
       await mkdir(settings === undefined ? profile : join(profile, 'Default'), {recursive:true});
@@ -511,6 +511,19 @@ ${code}`, 'downloads', session], {encoding:'utf8'});
     assert.equal((await stat(downloads)).mode & 0o777, 0o700, 'Only the user reads what a page sent');
     assert.equal((await stat(fresh.preferences)).mode & 0o777, 0o600);
     assert.equal((await prepare('fresh', 'used', '{"kept":1}')).text, '{"kept":1}');
+    // Chromium leaves every download under its temporary name in such a folder.
+    const indirect = await prepare('fresh', 'used/../indirect');
+    assert.equal(JSON.parse(indirect.text).download.default_directory, join(root, 'indirect', 'downloads'));
+    // Chromium takes a folder that is not absolute for none, and saves into the
+    // user's own Downloads folder.
+    const rootCode = section('live_session_root="${REB_LIVE_SESSION_ROOT:-', 'readonly session_directory=');
+    for (const [given, wanted] of [['a "quoted" folder', join(root, 'a "quoted" folder')], [root, root],
+      ['', '/repository/build/sessions/live']]) {
+      const result = spawnSync(shell, ['-c', `set -euo pipefail; repository_root=/repository
+${rootCode}
+printf '%s' "${'${live_session_root}'}"`], {cwd:root, encoding:'utf8', env:{...process.env, REB_LIVE_SESSION_ROOT:given}});
+      assert.equal(result.stdout, wanted, result.stderr);
+    }
     for (const kind of ['research', 'explicit']) {
       const other = await prepare(kind, kind);
       assert.equal(other.text, null, `A ${kind} profile keeps its own download settings`);
@@ -519,7 +532,7 @@ ${code}`, 'downloads', session], {encoding:'utf8'});
   } finally {
     await rm(root, {recursive:true, force:true});
   }
-  console.log('PASS downloads: a fresh profile saves into the session folder without asking, any other profile is left alone');
+  console.log('PASS downloads: a fresh profile saves into the session folder without asking, a relative folder is made absolute, any other profile is left alone');
 }
 
 // The pausing debugger is an experiment a session must ask for. Only

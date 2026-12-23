@@ -259,7 +259,10 @@ impl<D: Desk> Scene<D> {
     /// Sending a form with the wrong text cannot be taken back.
     fn submit(&mut self, field: &D::Node) -> Seen {
         if self.refuse_under_dialog().is_err() {
-            return Err("The field holds the text, but a dialog opened then, so Enter was not pressed.".into());
+            return Err(
+                "The field holds the text, but a dialog opened then, so Enter was not pressed."
+                    .into(),
+            );
         }
         if !self.key_in(field, ENTER) {
             return Err("The field holds the text, but the keyboard focus had left it by then, so Enter was not pressed.".into());
@@ -345,9 +348,7 @@ impl<D: Desk> Scene<D> {
         }
         let mut seen = match (&field, parts) {
             (Some(field), Some(parts)) => {
-                let seen = self
-                    .type_parts(field, &parts, until)
-                    .map_err(after_click)?;
+                let seen = self.type_parts(field, &parts, until).map_err(after_click)?;
                 result["field_characters"] = json!(reading(field).characters());
                 seen
             }

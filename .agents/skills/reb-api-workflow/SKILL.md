@@ -257,7 +257,8 @@ pages uses the narrower setup below.
    usual.
 6. Take a new snapshot after the page changes. A ref whose element left the
    page is refused (`state_conflict`), never clicked elsewhere; one the page
-   only drew again still works, and `note` says so.
+   only drew again in the same place among the same things still works, and
+   `note` says so. Rows of a table that read alike are refused then.
 7. `session_action {"body": {"action": "end", "confirm": true}}`. After it, or
    when the browser was closed by hand, `start_live_session` starts the next
    session on the same connection; the evidence stays in `session_dir`.

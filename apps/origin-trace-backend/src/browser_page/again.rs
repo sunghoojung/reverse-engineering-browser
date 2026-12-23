@@ -11,11 +11,7 @@ const AROUND: usize = 16;
 /// Whether two nodes are the same to read. A place, a state and a field's value
 /// change while a control stays what it is.
 fn reads_alike(a: &PageNode, b: &PageNode) -> bool {
-    a.kind == b.kind
-        && a.name == b.name
-        && a.text == b.text
-        && a.url == b.url
-        && a.hint == b.hint
+    a.kind == b.kind && a.name == b.name && a.text == b.text && a.url == b.url && a.hint == b.hint
 }
 
 /// The same of what stands around a control, where a value tells as much as a
@@ -26,12 +22,7 @@ fn same_beside(a: &PageNode, b: &PageNode) -> bool {
 
 /// Whether a frame is where another one was, but for a rounded point.
 fn same_place(a: &Rect, b: &Rect) -> bool {
-    let apart = [
-        a.x - b.x,
-        a.y - b.y,
-        a.width - b.width,
-        a.height - b.height,
-    ];
+    let apart = [a.x - b.x, a.y - b.y, a.width - b.width, a.height - b.height];
     apart.iter().all(|apart| apart.abs() <= 1.0)
 }
 

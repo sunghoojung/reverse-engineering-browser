@@ -1109,10 +1109,14 @@ get_events {"category": "network", "after": "<events_after>", "limit": 50}
 `disabled`) and frame (`frame_depth`) with a `ref` and a viewport rectangle; at
 Full access they also carry headings (`level`), text and field `value`s, and a
 password field is only `masked`. A button that is only an icon has no `name`;
-`dom_id`, `dom_class` and `image` then say what the page calls it. `visible`
+`dom_id` and `dom_class`, and at Full access `image`, then say what the page
+calls it. `visible`
 false means outside the viewport or a frame: `click`, `type` and `scroll` with
 that `ref` bring it into view. A ref stays with its element across snapshots, so
-take a new snapshot after the page changes and keep the refs that still apply. `truncated` with `truncation`
+take a new snapshot after the page changes and keep the refs that still apply.
+One the page drew again in the same place still works when nothing else can be
+meant; rows that read alike, moved or changed are refused with `state_conflict`,
+and a new snapshot has their refs. `truncated` with `truncation`
 says a page was too large for one snapshot; `next_offset` with the same
 `snapshot_id` reads more. The screenshot comes back as an image with the
 clickable refs drawn on it, each number beside its box.
@@ -1121,7 +1125,8 @@ Read `ok`, `confirmed` and `unconfirmed` of every action as in recipe 17. `type`
 with `clear` empties the field and then types; `submit` presses Enter only
 when the field was read back and holds the text, and `submitted` says whether it
 did. A date or time field takes `2026-12-23`, `09:30`, `2026-12` or `2026-W52`,
-whatever order it shows its parts in.
+whatever order it shows its parts in. When the page opens a date picker that
+takes the focus, nothing is typed: use the picker.
 
 The `wait` after a click on a link waits for the next page, even while a slow
 server keeps the old one on the screen: `navigation_pending` true says that it
@@ -1139,7 +1144,8 @@ The options are `menuitem` nodes with a `name`, and `selected` or `disabled`.
 Those of a list box are `option` nodes that are always there.
 
 A menu that opens under the pointer needs `hover`. It answers `appeared`, the
-links and controls that came, with refs to click:
+links and controls that came, with refs to click. On a page too large for one
+snapshot `confirmed` is false, and a listed control can have been there before:
 
 ```text
 browser_action {"body": {"action": "hover", "ref": "<ref of the menu title>"}}
@@ -1207,7 +1213,7 @@ user name and a password), `blank` (the server answered without a page) or
 says which tab is in front after it (`active_index`, `active_title`), so do not
 guess after `close_tab`: indexes after a closed tab move down by one. `back`,
 `forward` and `reload` press the browser's own menu items, and `confirmed` says
-whether a navigation followed. The last tab is never closed (`state_conflict`);
+whether the tab in front went somewhere. The last tab is never closed (`state_conflict`);
 end the session instead.
 
 A sign-in or a payment often opens a popup window. The click that opened it

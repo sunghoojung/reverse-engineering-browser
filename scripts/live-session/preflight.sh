@@ -14,9 +14,11 @@ chmod 700 "${session_directory}" "${artifact_store_path}" "${profile_path}" "${n
 # Brave asks where to save every download, in a sheet of macOS that holds the
 # window until someone answers it. The profile this session makes for itself
 # has a folder in the session and no question. No other profile is touched: how
-# downloads are saved there is a setting of its owner.
+# downloads are saved there is a setting of its owner. Chromium never finishes a
+# download into a folder whose path holds "..", so the path is written without.
 if [[ "${profile_kind}" == fresh && ! -e "${profile_path}/Default/Preferences" ]]; then
-  readonly downloads_directory="${session_directory}/downloads"
+  downloads_directory="$(cd "${session_directory}" && pwd)/downloads"
+  readonly downloads_directory
   mkdir -p "${downloads_directory}" "${profile_path}/Default"
   chmod 700 "${downloads_directory}" "${profile_path}/Default"
   downloads_json="${downloads_directory//\\/\\\\}"

@@ -21,7 +21,14 @@ if [[ -z "${session_id}" || "${session_id}" == 0 ]]; then
   session_id=1
 fi
 readonly session_id
-readonly live_session_root="${REB_LIVE_SESSION_ROOT:-${repository_root}/build/sessions/live}"
+live_session_root="${REB_LIVE_SESSION_ROOT:-${repository_root}/build/sessions/live}"
+# Every path below is handed to another process or written into a file, and
+# Chromium takes a download folder that is not absolute for none at all: it then
+# saves into the user's own Downloads folder.
+if [[ "${live_session_root}" != /* ]]; then
+  live_session_root="${PWD}/${live_session_root}"
+fi
+readonly live_session_root
 readonly session_directory="${live_session_root}/${session_id}"
 readonly store_path="${session_directory}/events.jsonl"
 readonly trace_store_path="${session_directory}/origin-trace.jsonl"

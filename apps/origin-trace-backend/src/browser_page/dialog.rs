@@ -297,7 +297,10 @@ pub fn read_dialog<N: Node>(window: &N, hosts: &[String]) -> Option<Dialog<N>> {
     // "Open zoom.us?" has the parts of a confirm, and an app can be called
     // what its page's host is. Its button names the app again, and no button
     // of a script dialog names anything.
-    let opens_an_app = parts.buttons.iter().any(|button| names_a_host(&button.name()));
+    let opens_an_app = parts
+        .buttons
+        .iter()
+        .any(|button| names_a_host(&button.name()));
     let from_page = root.subrole().as_deref() == Some("AXApplicationDialog")
         && !parts.foreign
         && parts.scrolls

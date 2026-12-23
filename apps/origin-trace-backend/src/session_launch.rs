@@ -157,6 +157,9 @@ pub async fn launch(options: &StartOptions) -> Result<Started, String> {
         .clone()
         .or_else(|| std::env::var_os("REB_LIVE_SESSION_ROOT").map(PathBuf::from))
         .unwrap_or(kit.sessions_root);
+    // The answer names a folder in it, for a client with a folder of its own.
+    let sessions_root = std::path::absolute(&sessions_root)
+        .map_err(|error| format!("Cannot use {}: {error}", sessions_root.display()))?;
     private_directory(&sessions_root)?;
     let log_file = agent.join("launch.log");
     let log = {

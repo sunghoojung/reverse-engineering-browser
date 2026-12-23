@@ -166,3 +166,52 @@ class Run:
             self.notes.append(f"{issue} a download's save question: {error}")
         self.report.check(issue, "a download in a fresh profile", problems,
                           "saved in the session's downloads folder, and the browser asked nothing")
+
+    def holding_box(self) -> dict | None:
+        """The browser's own box that lies on its window now, when one is open."""
+        box = self.open_box() or {}
+        return box if box.get("holds_window") else None
+
+    def asked_download(self, issue: str, path: str, name: str, behind: str) -> None:
+        """Where to save a file is asked in a box that takes every click and key of the window.
+
+        A click must be refused with its name, and Escape must close it. A fresh profile asks only
+        where it cannot save, so its downloads folder takes no file while the page at `path` sends
+        `name`. The page has a button called `behind`."""
+        case = "a download's save question"
+        if self.click_unavailable:
+            return
+        folder = Path(self.session.document["session_dir"]) / "downloads"
+        folder.chmod(0o500)
+        try:
+            self.open(path)
+            deadline = time.monotonic() + 15
+            while not (box := self.holding_box()) and time.monotonic() < deadline:
+                time.sleep(0.5)
+            if not box:
+                self.report.failed(issue, case, "the browser did not ask where to save a file it cannot save")
+                return
+            problems = []
+            try:
+                self.api.action({"action": "click", "role": "button", "name": behind})
+                problems.append("a click behind it was not refused")
+            except ApiError as error:
+                if error.code != "dialog_open":
+                    problems.append(f"a click behind it answered {error.code}: {error}")
+            closed = 0
+            while box and closed < 8:
+                self.api.action({"action": "press", "key": "Escape"})
+                closed += 1
+                time.sleep(1)
+                box = self.holding_box()
+            if box:
+                problems.append(f"Escape did not close it: {box}")
+            if (folder / name).exists():
+                problems.append(f"{name} was saved although nobody said where")
+            self.report.check(issue, case, problems, "a click is refused while it is open, and Escape closed it")
+        except ApiError as error:
+            if error.code == "dependency_unavailable" or error.status == 501:
+                self.click_unavailable = str(error)
+            self.notes.append(f"{issue} {case}: {error}")
+        finally:
+            folder.chmod(0o700)

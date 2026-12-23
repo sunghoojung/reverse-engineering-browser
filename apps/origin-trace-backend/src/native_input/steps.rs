@@ -249,7 +249,10 @@ impl<N: Live> Control<N> {
             within,
             state: State::read(node, role, within),
             number: number_of(node, role),
-            leads: role == "link" && node.url().is_some_and(|url| !url.starts_with("javascript:")),
+            leads: role == "link"
+                && node
+                    .url()
+                    .is_some_and(|url| !url.starts_with("javascript:")),
         })
     }
     /// The control a node is or is in.

@@ -101,11 +101,7 @@ impl<D: Desk> Scene<D> {
             } else {
                 Control::of(&mark.node)
             };
-            Ok((
-                control,
-                scene.desk.busy() == Some(false),
-                scene.viewport()?,
-            ))
+            Ok((control, scene.desk.busy() == Some(false), scene.viewport()?))
         };
         let (point, mut found, (control, idle, viewport)) =
             match self.ready_on(&mut mark, until, read) {
@@ -137,12 +133,7 @@ impl<D: Desk> Scene<D> {
 
     /// Changes a hidden box the way the keyboard does. Pages hide the box and
     /// draw their own, and some labels are left out of the accessibility tree.
-    fn tick(
-        &mut self,
-        mark: &Mark<D::Node>,
-        mut result: Value,
-        until: Instant,
-    ) -> Result<Value> {
+    fn tick(&mut self, mark: &Mark<D::Node>, mut result: Value, until: Instant) -> Result<Value> {
         let control = Control::of(&mark.node);
         let gone = || {
             unsent(lost(format!(
@@ -206,9 +197,8 @@ impl<D: Desk> Scene<D> {
         }
         let mut tracks = self.track();
         let before = self.look();
-        let asks = |open: Option<Opened<D>>| {
-            open.filter(|(dialog, _)| dialog.own == Some(Own::Question))
-        };
+        let asks =
+            |open: Option<Opened<D>>| open.filter(|(dialog, _)| dialog.own == Some(Own::Question));
         let answers = |(dialog, _): Opened<D>| {
             lost(format!(
                 "The browser asks the researcher something ({}), and Escape would answer it, so no key was sent. Click the page first, then press Escape.",

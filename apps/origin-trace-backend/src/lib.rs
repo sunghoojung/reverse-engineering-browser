@@ -78,6 +78,7 @@ mod vm_opcode;
 pub mod vm_pack;
 mod vm_reachability;
 mod vm_request_links;
+mod vm_state;
 pub mod wasm;
 mod wasm_annotations;
 pub mod wasm_call_index;

@@ -12,21 +12,35 @@ use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
+use tokio::signal::unix::{SignalKind, signal};
 
 /// How often the manifest is looked at.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
-/// Analyzes the stores now and after each change of the artifacts, until
-/// `owner`, the process that started this one, has ended. What fails is said on
-/// standard error and tried again with the next change.
-pub fn follow(root: &Path, event_store: &Path, owner: i32) {
-    let mut follower = Follower::new(root, event_store);
-    while unsafe { libc::getppid() } == owner {
-        if let Some(Err(error)) = follower.look() {
+/// Analyzes the stores now and after each change of the artifacts, until it is
+/// told to stop (SIGTERM) or `owner`, the process that started this one, has
+/// ended. Then it looks a last time, also at events stored since. What fails is
+/// said on standard error and tried again with the next change.
+pub fn follow(root: &Path, event_store: &Path, owner: i32) -> std::io::Result<()> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let mut stop = runtime.block_on(async { signal(SignalKind::terminate()) })?;
+    let report = |outcome| {
+        if let Some(Err(error)) = outcome {
             eprintln!("VM analysis failed: {error}");
         }
-        std::thread::sleep(LOOK_EVERY);
+    };
+    let mut follower = Follower::new(root, event_store);
+    while unsafe { libc::getppid() } == owner {
+        report(follower.look());
+        let told = async { tokio::time::timeout(LOOK_EVERY, stop.recv()).await };
+        if runtime.block_on(told).is_ok() {
+            break;
+        }
     }
+    report(follower.last_look());
+    Ok(())
 }
 
 struct Follower {
@@ -35,6 +49,14 @@ struct Follower {
     kept: Kept,
     /// The manifest and the capture provenance as of the last analysis.
     analyzed: Option<[Option<Stamp>; 2]>,
+    /// The event store as of then.
+    events: Option<Stamp>,
+}
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    std::fs::metadata(path)
+        .ok()
+        .map(|metadata| Stamp::of(&metadata))
 }
 
 impl Follower {
@@ -44,6 +66,7 @@ impl Follower {
             store: store.to_owned(),
             kept: Kept::default(),
             analyzed: None,
+            events: None,
         }
     }
 
@@ -51,13 +74,12 @@ impl Follower {
     /// the artifacts are as they were.
     fn look(&mut self) -> Option<Result<()>> {
         // Before the analysis: what is stored while it runs is another change.
-        let now = ["manifest.jsonl", capture_mode::FILE_NAME].map(|name| {
-            let metadata = std::fs::metadata(self.root.join(name)).ok()?;
-            Some(Stamp::of(&metadata))
-        });
+        let now =
+            ["manifest.jsonl", capture_mode::FILE_NAME].map(|name| stamp(&self.root.join(name)));
         if self.analyzed.replace(now) == Some(now) {
             return None;
         }
+        self.events = stamp(&self.store);
         let progress = Progress::default();
         let documents = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             analyze_again(&mut self.kept, &self.root, &self.store, &progress)
@@ -68,6 +90,15 @@ impl Follower {
             Err(Error::new(500, "the analysis panicked"))
         });
         Some(documents.and_then(Documents::published).map(drop))
+    }
+
+    /// `look` for a session that has ended. While one runs, events alone start
+    /// no analysis, because they never stop coming.
+    fn last_look(&mut self) -> Option<Result<()>> {
+        if self.events != stamp(&self.store) {
+            self.analyzed = None;
+        }
+        self.look()
     }
 }
 
@@ -119,5 +150,10 @@ mod tests {
             assert_eq!(follower.kept.contents_read(), stored);
             assert!(follower.look().is_none(), "nothing changed");
         }
+        assert!(follower.last_look().is_none(), "nothing changed");
+        fs::write(root.join("events.jsonl"), "\n").unwrap();
+        assert!(follower.look().is_none(), "only events came");
+        follower.last_look().unwrap().unwrap();
+        assert_eq!(follower.kept.contents_read(), 6);
     }
 }

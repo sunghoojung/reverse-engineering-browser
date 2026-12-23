@@ -21,6 +21,7 @@ class Handler:
     title: str                  # heads its code in the file
     slots: list = field(default_factory=list)       # of a function table or a br_table
     opcodes: list = field(default_factory=list)     # the numbers in the program that select it
+    others: bool = False        # and so does any number that selects no handler
     count: int = 0
     split: dict = field(default_factory=dict)       # slot to how often, when it has several
     code: str | None = None     # None: this level withholds it
@@ -66,6 +67,7 @@ class Machine:
     helpers: dict = field(default_factory=dict)     # key to Helper
     shared: list = field(default_factory=list)      # (title, code) of code that several handlers go on in
     holes: str | None = None    # why the counts and the order are not everything
+    unplaced: str | None = None     # why some choices that are there could not be given to a handler
     selected: str = ""          # how the program's number becomes the choice, in a sentence
     known: dict = field(default_factory=dict)       # number in the program to handler key
     rest: object = None         # the handler of every other number: the `default` of a switch

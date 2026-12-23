@@ -47,7 +47,7 @@ pub fn read(
 
 /// Reads the best candidate's choices whole, in pages of two and with no time
 /// to walk, which must all agree, and returns the handlers' identifiers.
-fn choices(reader: &StreamReader, d: &Dispatcher) -> Vec<Option<String>> {
+pub fn choices(reader: &StreamReader, d: &Dispatcher) -> Vec<Option<String>> {
     let all = read(reader, d, From::Start, 1000, LONG);
     assert!(all.exhausted && all.index_complete);
     for (limit, budget) in [(2, LONG), (1000, Duration::ZERO)] {

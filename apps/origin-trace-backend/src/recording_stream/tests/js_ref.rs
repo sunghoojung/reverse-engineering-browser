@@ -89,6 +89,11 @@ pub fn table_json() -> String {
 pub enum JI {
     /// Where the next bytecode is, for jumps and handler ranges.
     Label(usize),
+    /// The source position of the next bytecode, which begins a statement or an
+    /// expression there. In a function that names one, every other bytecode has
+    /// none; in one that names none, each has a position of its own.
+    Statement(u32),
+    Expression(u32),
     Smi(i64),
     Star(u8),
     Ldar(u8),
@@ -158,6 +163,7 @@ struct Flat {
     id: u8,
     scale: u8,
     op: JI,
+    position: Option<(u32, u32)>,
 }
 
 pub struct Encoded {
@@ -195,7 +201,7 @@ fn id_of(op: &JI) -> u8 {
         JI::Suspend => 23,
         JI::CallAcc => 24,
         JI::Store => 25,
-        JI::Label(_) => unreachable!(),
+        JI::Label(_) | JI::Statement(_) | JI::Expression(_) => unreachable!(),
     }
 }
 
@@ -214,19 +220,35 @@ pub fn encode(f: &JsFn) -> Encoded {
         id: 2,
         scale: 0,
         op: JI::Inc,
+        position: None,
     }];
     let mut label = HashMap::new();
+    let mut position = None;
     for ins in &f.ins {
-        if let JI::Label(l) = ins.op {
-            label.insert(l, flat.len());
-        } else {
-            flat.push(Flat {
+        match ins.op {
+            JI::Label(l) => {
+                label.insert(l, flat.len());
+            }
+            JI::Statement(at) => position = Some((at, 1)),
+            JI::Expression(at) => position = Some((at, 0)),
+            _ => flat.push(Flat {
                 id: id_of(&ins.op),
                 scale: ins.scale,
                 op: ins.op.clone(),
-            });
+                position: position.take(),
+            }),
         }
     }
+    if flat.iter().all(|op| op.position.is_none()) {
+        for (n, op) in flat.iter_mut().enumerate() {
+            op.position = Some((10 + 2 * n as u32, 1));
+        }
+    }
+    let positions: Vec<(usize, (u32, u32))> = flat
+        .iter()
+        .enumerate()
+        .filter_map(|(n, op)| Some((n, op.position?)))
+        .collect();
     // Layout.
     let (mut starts, mut op_offs) = (Vec::new(), Vec::new());
     let mut at = 0u32;
@@ -304,7 +326,7 @@ pub fn encode(f: &JsFn) -> Encoded {
         total,
         handlers.len() as u32,
         // The positions of the bytecodes and the function's own, first.
-        flat.len() as u32 + 1,
+        positions.len() as u32 + 1,
         constants.len() as u32,
         1,
         4,
@@ -324,8 +346,8 @@ pub fn encode(f: &JsFn) -> Encoded {
     for v in [u32::MAX, 5, 1] {
         blob.extend_from_slice(&v.to_le_bytes());
     }
-    for (n, start) in starts.iter().enumerate() {
-        for v in [*start, 10 + 2 * n as u32, 1] {
+    for (n, (position, flags)) in positions {
+        for v in [starts[n], position, flags] {
             blob.extend_from_slice(&v.to_le_bytes());
         }
     }
@@ -520,7 +542,7 @@ impl World {
                     return After::Fail(e);
                 }
             }
-            JI::Label(_) => unreachable!(),
+            JI::Label(_) | JI::Statement(_) | JI::Expression(_) => unreachable!(),
         }
         let _ = (f, NO_CALLER);
         After::Next(pc + 1)

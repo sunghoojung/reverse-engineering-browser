@@ -30,6 +30,11 @@ def numbers(values: list) -> str:
     return ranges(values) if all(isinstance(value, int) and value >= 0 for value in values) else ", ".join(map(str, values))
 
 
+def _number(handler: Handler) -> str:
+    """What the choice was made with, when only its handler is known."""
+    return numbers(handler.opcodes) + "/other" * handler.others
+
+
 def _row(handler: Handler, machine: Machine, never: str) -> str:
     slots = "/".join(map(str, handler.slots)) if machine.unit != "arms" else numbers(handler.slots)
     parts = []
@@ -48,7 +53,10 @@ def handlers(session: Session, machine: Machine, path: Path, shown: int) -> None
     site, holes = machine.site, machine.holes
     if holes:
         session.miss("some choices", holes)
-    never = "never chosen" if holes is None else "not sampled" if site.stream is None else "not seen so far"
+    if machine.unplaced:
+        session.miss("what some choices ran", machine.unplaced)
+    never = "not known to be chosen" if machine.unplaced else "never chosen" if holes is None else \
+        "not sampled" if site.stream is None else "not seen so far"
     rows = [_row(handler, machine, never) for handler in machine.handlers]
     if machine.empty:
         rows.append(f"slot {'/'.join(map(str, machine.empty))} | no function"
@@ -129,11 +137,14 @@ def trace(session: Session, machine: Machine, path: Path, limit: int) -> None:
                 lines.append(f"{'-' if slot == '' else slot}{number}\t{'-' if machine.unit == 'slots' else name}"
                              + (f"\tthread {step.thread}" if step.thread is not None else ""))
             else:
-                number = step.slot if step.slot is not None else numbers(handler.opcodes) if handler and handler.opcodes else "-"
+                number = step.slot if step.slot is not None else _number(handler) if handler and handler.opcodes else "-"
                 lines.append(f"{number}\t{step.key}")
     if machine.holes:
         session.miss("some of the order", machine.holes)
+    if machine.unplaced:
+        session.miss("what some choices ran", machine.unplaced)
     verdict = f"NOT the whole order: {machine.holes}" if machine.holes else \
+        f"every choice is here, but {machine.unplaced}" if machine.unplaced else \
         "the whole order: no sample was lost, refused or gapped" if site.stream is None else "the whole recorded order"
     head = f"{_origin(site)}: {total} choices from {site.source}; {verdict}"
     columns = ("slot<tab>opcode" if both else "slot") if site.kind == "wasm" else "opcode"
@@ -160,6 +171,8 @@ def program(session: Session, machine: Machine, path: Path, characters: int, tab
           + ("NOT all of them" if machine.holes else "all of them"))
     if machine.holes:
         session.miss("some of the order", machine.holes)
+    if machine.unplaced:
+        session.miss("what some choices ran", machine.unplaced)
     counts = {short.get(key, key): count for key, count in machine.counted().items()}
     print("  most used: " + ", ".join(f"{name} x{count}" for name, count in sorted(counts.items(), key=lambda one: -one[1])[:8]))
     for run, steps in folded:
@@ -237,7 +250,8 @@ def ran_again(session: Session, machine: Machine, how: rerun.Reads, inputs: reru
     if result.outcome["status"] != "returned":
         session.miss("the rest of the run", ending)
     if same is None:
-        session.miss("whether the page made this run", "no whole order was recorded to compare it with; use complete_recording")
+        session.miss("whether the page made this run", "no whole order was kept to compare it with"
+                     + (f": {machine.holes}" if machine.holes else "") + "; use complete_recording")
     elif not same:
         session.miss("the run that the page made", "this is another one, as said above")
 
@@ -257,7 +271,7 @@ def _step_name(handler: Handler, machine: Machine, table: list | None) -> str:
     if machine.site.kind == "wasm" and machine.unit == "handler functions":
         return handler.what.split(" ", 1)[-1]
     if handler.opcodes:
-        return f"op{'/'.join(map(str, handler.opcodes[:3]))}"
+        return f"op{'/'.join(map(str, handler.opcodes[:3]))}" + "/other" * handler.others
     return handler.what.rsplit(", line ", 1)[0].strip("`").replace(" ", "_") if machine.site.kind == "js" else \
         f"slot{'/'.join(map(str, handler.slots[:3])) or '?'}"
 

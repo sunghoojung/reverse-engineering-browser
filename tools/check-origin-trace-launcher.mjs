@@ -339,7 +339,9 @@ printf 'Recording %s\\n  manifest: closed, session 1, 2 streams, 10 words\\n  2 
     {name: "browser-flushed-at-quit", stubborn: [], signal: "browser", code: 0,
       log: "REB_TRANSPORT_FLUSH session=7 sent=5000 spill_dropped=0 after_close=0\n",
       note: " The browser delivered its queue to the broker at quit: session=7 sent=5000 spill_dropped=0 after_close=0."},
-    {name: "shared-grace", stubborn: ["broker", "ui", "analyzer"], signal: "browser", code: 0},
+    // The broker and the receiver share one grace, and the analyzer and the
+    // backend, which are stopped after them, another one.
+    {name: "shared-grace", stubborn: ["broker", "ui", "analyzer"], signal: "browser", code: 0, longest: 13000},
     // The browser quits slowly after SIGTERM. The broker and the receiver must
     // not hear of the stop until it has gone: they read its last records and
     // final counts while it shuts down.
@@ -551,10 +553,18 @@ ${monitor}`);
       }
       if (scenario.stubborn.length) {
         for (const role of scenario.stubborn) assert.match(output, new RegExp(`forcing owned child ${pids[role]} to stop`));
-        // The shared grace is wall-clock time, so stubborn helpers get all of it.
-        assert(elapsed >= 5000, `${scenario.name} forced helpers after ${elapsed}ms, before the 5-second grace`);
-        const times = await Promise.all(["broker", "receiver", "ui", "analyzer"].map(async role => Number(await readFile(join(directory, `${role}.term`), "utf8"))));
-        assert(Math.max(...times) - Math.min(...times) < 1500, `Helpers were not signaled together: ${times}`);
+        // Each shared grace is wall-clock time, so stubborn helpers get all of it.
+        assert(elapsed >= 10000, `${scenario.name} forced helpers after ${elapsed}ms, before two 5-second graces`);
+        for (const together of [["broker", "receiver"], ["ui", "analyzer"]]) {
+          const times = await Promise.all(together.map(async role => Number(await readFile(join(directory, `${role}.term`), "utf8"))));
+          assert(Math.abs(times[0] - times[1]) < 1500, `${together.join(" and ")} were not signaled together: ${times}`);
+        }
+      } else if (scenario.signal !== "deadline" && embedded) {
+        // The analyzer looks a last time when it is stopped, so whatever writes
+        // the stores has to be gone by then.
+        const at = async name => Number(await readFile(join(directory, name), "utf8"));
+        const written = Math.max(await at("broker.exit"), await at("receiver.exit"));
+        assert(await at("analyzer.term") >= written, `${scenario.name} stopped the analyzer before the stores were complete`);
       }
       console.log(`PASS live cleanup ${scenario.name}: ${elapsed}ms, all owned children reaped`);
     } finally {

@@ -6,6 +6,7 @@ mod damage;
 mod decode;
 mod definitions;
 mod dispatch;
+mod dispatch_places;
 mod dispatch_reads;
 pub(crate) mod dispatch_small;
 mod dump;

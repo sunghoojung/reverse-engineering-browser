@@ -47,6 +47,11 @@ A count or an order is called whole only when the recording, or the sampler's ow
 numbering, proves that nothing was lost. `never chosen` is said only then;
 otherwise it is `not sampled` or `not seen so far`.
 
+A step may be there without saying which `case` it ran: V8 keeps no source
+position for some code, or a sample says that the value was a string and not
+which. Such a step is counted for no case. The kit says how many there are and
+why, and calls every case it has no step of `not known to be chosen`.
+
 ## How to read `program`
 
 ```text
@@ -105,6 +110,9 @@ the source hides them.
   script's text says which number selects each and which others exist. Without a
   recording it reads `js_dispatch_observation` records of sites that were armed
   before the session ([contract](../../protocol/native-js-dispatch-v1.md)).
+  A value that no `case` takes runs the `default`, or goes on after the `switch`:
+  that is a row of its own, `no case`. A `case` that does nothing goes on at the
+  same place, so its row reads "`case 3` or no case".
 - **Wasm.** Functions in a table behind a `call_indirect`, or the arms of a
   `br_table` with the code of each, shared code included. When the number comes
   out of a byte, some bits of a word, or a table in the module's data, the
@@ -146,8 +154,8 @@ python3 tools/vmre.py rerun --endpoint-file "$FILE" --permission full --confirm-
 bytes each, and `--bytes` one byte each or a saved buffer; `program` prints the
 lists there are. `--write` is one 4-byte number and `--text` a text. `--call` and
 `--arg i32:5` name the function and its arguments, and `--import env.now=5` what
-an import returns. It compares the run with the recorded order, so it can say
-whether these inputs are the page's. With another input it shows branches the
+an import returns. It compares the run with the recorded order, or with samples
+none of which is missing, so it can say whether these inputs are the page's. With another input it shows branches the
 page never took. It knows one shape: a counter and a last-read word at fixed
 places in memory. For another shape name the places yourself with `observe`
 ([contract](../../protocol/wasm-run-v1.md#observed-instructions)).

@@ -54,9 +54,16 @@ waits and the answer before a run ends are in
 
 During a live session the launcher keeps the stored documents current with one
 `origin-trace-vm --follow` ([`src/vm/follow.rs`](src/vm/follow.rs)). It analyzes
-again each time the manifest or the capture provenance changed, goes on in the
-same way, so a content is read and analyzed once however often the manifest
-grows, and ends with the launcher.
+again each time the manifest or the capture provenance changed, and goes on in
+the same way, so a content is read and analyzed once however often the manifest
+grows. Events alone start no analysis, so the stored documents can lack the last
+samples while the session runs. The cleanup stops it with `SIGTERM` after the
+browser, the broker and the receiver, and it then analyzes what came since its
+last look: 0.05 s for a small session, and with an unoptimized build 0.2 s
+beside 100,000 events it had read before and 3.6 s for 100,000 new ones. After 5
+seconds it is killed, the launcher's log says `forcing owned child`, and the
+documents can stay as they were. A later analysis of the ended session, such as
+`get_vm_opcode_workspace`, reads the store itself and has everything.
 
 ## Locks and reader slots
 

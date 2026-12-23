@@ -6,6 +6,9 @@ says which ran and in what order, and the script's own text says which number se
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+import re
+from typing import NamedTuple
 
 from . import machine as sites
 from .dispatch import same
@@ -182,44 +185,131 @@ def _helper(name: str, readable: bool, script: Script | None, start: int, end: i
 
 
 def _branched(session: Session, site: Site, found: list[Site], limit: int, script: Script | None) -> Machine:
-    positions = {row["handler"]: row.get("source_position") for other in same(found, site) for row in other.rows}
-    arms = script.arms(*site.source_range) if script else []
-    chosen = {handler: _smallest(arms, position) for handler, position in positions.items() if position is not None}
+    rows = {row["handler"]: row for other in same(found, site) for row in other.rows}
+    ways = _ways(script, site, rows) if script else _Ways()
 
     def key(handler: str) -> str:
-        arm = chosen.get(handler)
-        return f"arm at {arm.start}" if arm else handler
+        return ways.keys.get(handler, handler)
     runs = []
     for other in same(found, site):
         order, whole = sites.choices(session, other, limit)
         runs.append(Run(f"stream {other.stream['stream']}", [Step(key(handler), depth) for handler, depth, _ in order], whole))
     machine = Machine(site, [], runs, "arms", holes=_incomplete(site, runs))
-    _arms(machine, script, arms, {key(handler): arm for handler, arm in chosen.items()})
+    if script:
+        lost: Counter = Counter()
+        for key_of, count in machine.counted().items():
+            lost[ways.why(key_of)] += count
+        machine.unplaced = _unplaced(lost)
+    _arms(machine, script, ways)
     return machine
+
+
+class _After(NamedTuple):
+    """Where the code goes on when no arm of the source holds the place."""
+
+    position: int
+    empty: list         # the arms that do nothing, so that their steps go on here too
+    others: bool        # and so do the values that no arm takes
+
+
+@dataclass
+class _Ways:
+    """Where the source has what each choice of one place leads to."""
+
+    arms: list = field(default_factory=list)    # of the switch or ladder
+    ran: dict = field(default_factory=dict)     # key of a handler to its arm, also one that belongs to none of `arms`
+    keys: dict = field(default_factory=dict)    # what the recording calls a handler to its key
+    after: dict = field(default_factory=dict)   # key to an _After
+    places: dict = field(default_factory=dict)  # of a place without arms: what the recording calls a handler to where it stands
+    lost: dict = field(default_factory=dict)    # what the recording calls a handler to why it could not be given to an arm
+
+    def why(self, key: str) -> str | None:
+        """Why the steps of a key belong to no arm that can be named, or None."""
+        if key in self.lost or key in self.ran or key in self.after or key in self.places:
+            return self.lost.get(key)
+        if not key.startswith("at:"):
+            return "the recording names the function that ran, not the case that called it" if self.arms else None
+        return "the ranking lists only the handlers that ran most"
+
+
+def _ways(script: Script, site: Site, rows: dict) -> _Ways:
+    """Gives each handler of a recording to the arm that its text stands in.
+
+    What no arm holds comes after the switch or the ladder. A step gets there when no case takes it, or through an arm
+    that does nothing."""
+    out = _Ways()
+    own = script.choosing(site.position, site.source_range[0]) if site.position is not None else None
+    # An arm that holds the choice itself is no way it can go.
+    arms = [arm for arm in script.arms(*site.source_range)
+            if (arm.group == own if own else site.position is None or not arm.start <= site.position < arm.end)]
+    positions = {name: row.get("source_position") for name, row in rows.items() if not row.get("function")}
+    chosen = {name: _smallest(arms, position) for name, position in positions.items() if position is not None}
+    groups = Counter(arm.group for arm in chosen.values() if arm and arm.group)
+    group = own or (groups.most_common(1)[0][0] if groups else None)
+    out.arms = [arm for arm in arms if group and arm.group == group]
+    empty = [arm for arm in out.arms if arm.empty]
+    last = max((arm.start for arm in out.arms), default=0)
+    # A `default`, or the last `else` of a ladder, takes every other value. One that does nothing sends it on.
+    others = not any(arm.rest for arm in out.arms) and \
+        not any(arm.beside == group and arm.start > last and not arm.empty for arm in arms if group)
+    for name, position in positions.items():
+        arm = chosen.get(name)
+        if arm is None and position is not None and len(empty) == 1 and not others:
+            arm = empty[0]
+        if arm:
+            out.keys[name] = f"arm at {arm.start}"
+            out.ran[out.keys[name]] = arm
+        elif position is None:
+            out.lost[name] = rows[name].get("source_unavailable") or "the recording does not say where they go on"
+        elif not out.arms:
+            out.places[name] = position
+        elif empty or others:
+            out.keys[name] = f"after at {position}"
+            out.after[out.keys[name]] = _After(position, empty, others)
+        else:
+            out.lost[name] = "they go on where no case or branch of the source stands"
+    return out
+
+
+def _unplaced(lost: Counter) -> str | None:
+    """How many choices no arm could be named for, from how many there are for each reason."""
+    del lost[None]
+    return f"{lost.total()} choices could not be given to a case: {'; '.join(sorted(lost))}" if lost else None
 
 
 def _smallest(arms: list[Arm], position: int) -> Arm | None:
     return min((arm for arm in arms if arm.start <= position < arm.end), key=lambda arm: arm.end - arm.start, default=None)
 
 
-def _arms(machine: Machine, script: Script | None, arms: list[Arm], ran: dict) -> None:
+def _arms(machine: Machine, script: Script | None, ways: _Ways) -> None:
     """The handlers that are arms: those that ran, and the others of the same switch or ladder."""
     counts, constants = machine.counted(), set()
-    groups = Counter(arm.group for arm in ran.values() if arm and arm.group)
-    group = groups.most_common(1)[0][0] if groups else None
-    listed = {f"arm at {arm.start}": arm for arm in arms if group and arm.group == group}
+    listed = {f"arm at {arm.start}": arm for arm in ways.arms}
+    # An empty arm has no code of its own: its steps are counted where they go on.
+    gone = {f"arm at {arm.start}" for key, after in ways.after.items() if counts[key] for arm in after.empty}
+    unit = "case" if any(arm.group.startswith("switch at ") for arm in ways.arms) else "branch"
+    readable = not any(arm.unread for arm in ways.arms)
     for key in dict.fromkeys([*listed, *counts]):
-        arm = listed.get(key) or ran.get(key)
+        if key in gone:
+            continue
+        arm = listed.get(key) or ways.ran.get(key)
         handler = Handler(key, str(key), str(key), count=counts[key])
         machine.handlers.append(handler)
+        if key in ways.after:
+            _goes_on(machine, handler, script, unit, ways.after[key])
+            if ways.after[key].others and unit == "case" and readable and len(ways.after) == 1:
+                machine.rest = key
+            continue
         if not arm:
-            handler.note = "no case or branch of the source holds this place"
+            place = ways.places.get(key)
+            handler.what += f", {_where(script, place, place)}" if place is not None else ""
+            handler.note = "no case or branch of the source holds this place" if script and str(key).startswith("at:") else ""
             continue
         line, column = script.place(arm.start)
         handler.title = handler.what = f"`{arm.test if len(arm.test) <= 80 else arm.test[:80] + '...'}`, line {line} column {column}"
-        handler.opcodes = [value for value in arm.keys if isinstance(value, int)]
+        handler.opcodes, handler.others = [value for value in arm.keys if isinstance(value, int)], arm.rest
         machine.known.update({value: key for value in handler.opcodes})
-        if arm.test.split(", ")[-1] == "default":
+        if arm.rest and readable:
             machine.rest = key
         handler.code = script.excerpt(arm.start, arm.end)
         named = script.outside(arm.start, arm.end)
@@ -227,6 +317,16 @@ def _arms(machine: Machine, script: Script | None, arms: list[Arm], ran: dict) -
             handler.note = "named outside it: " + ", ".join(f"{name} = {value!r}" for name, value in named.items())
         constants |= script.numbers(arm.start, arm.end)
     machine.constants = frozenset(constants)
+
+
+def _goes_on(machine: Machine, handler: Handler, script: Script, unit: str, after: _After) -> None:
+    """Describes the steps that run no arm: they go on after the switch or the ladder."""
+    names = [f"`{arm.test}`" for arm in after.empty]
+    handler.title = handler.what = " or ".join([*names, *[f"no {unit}"] * after.others]) + f", {_where(script, after.position, after.position)}"
+    handler.opcodes, handler.others = [value for arm in after.empty for value in arm.keys if isinstance(value, int)], after.others
+    machine.known.update({value: handler.key for value in handler.opcodes})
+    ways = [f"no {unit} takes the value"] * after.others + [f"{name} does, which does nothing" for name in names]
+    handler.note = f"the code goes on here when {' or '.join(ways)}" + ("; the recording does not tell them apart" if len(ways) > 1 else "")
 
 
 # From armed sites
@@ -238,7 +338,8 @@ def _sampled(site: Site, script: Script | None) -> Machine:
     ladder = armed.shape in ("switch", "if ladder")
     arms = _ladder(script, armed) if script and ladder else []
     by_number = {value: arm for arm in arms for value in arm.keys}
-    rest = next((arm for arm in arms if not arm.keys), None)
+    rest = next((arm for arm in arms if arm.rest), None)
+    lost: Counter = Counter()       # why a step's arm is not known
 
     def key(step) -> object:
         if step.handler:
@@ -246,14 +347,19 @@ def _sampled(site: Site, script: Script | None) -> Machine:
             places[name] = (script, *step.handler)
             known[step.key] = name
             return name
-        arm = by_number.get(step.key, rest)
+        arm = by_number.get(step.key)
+        if arm is None and (other := _other(arms, step.key)):
+            lost[other] += 1
+            return step.key
+        arm = arm or rest
         return f"arm at {arm.start}" if arm else step.key
     for step in armed.steps:
         threads[step.thread].append(Step(key(step), step.depth, step.key))
     runs = [Run(f"thread {thread[2]} of process {thread[1]}", steps, armed.holes is None) for thread, steps in threads.items()]
     machine = Machine(site, [], runs, "arms" if ladder else "handler functions", holes=armed.holes)
     if ladder:
-        _arms(machine, script, arms, {f"arm at {arm.start}": arm for arm in arms})
+        _arms(machine, script, _Ways(arms))
+        machine.unplaced = _unplaced(lost)
         for handler in machine.handlers:
             if isinstance(handler.key, int):
                 handler.opcodes, handler.note = [handler.key], "the source names no arm for this number"
@@ -266,6 +372,18 @@ def _sampled(site: Site, script: Script | None) -> Machine:
             handler = machine.handler(name)
             handler.opcodes = sorted({*handler.opcodes, number})
     return machine
+
+
+def _other(arms: list[Arm], key: object) -> str | None:
+    """Why a value that no arm names may still belong to one, so that it cannot be given to the `default`."""
+    unread = [label for arm in arms for label in arm.unread]
+    if unread:
+        return f"the source does not say what `{'`, `'.join(unread[:3])}` stands for" + (f" and {len(unread) - 3} more" if unread[3:] else "")
+    kinds = {"string": lambda arm: any(isinstance(value, str) for value in arm.keys), "bigint": lambda arm: re.search(r"\dn\b", arm.test),
+             "number": lambda arm: any(isinstance(value, float) for value in arm.keys)}
+    if key in kinds and any(map(kinds[key], arms)):
+        return f"a sample says that the value was a {key}, not which"
+    return None
 
 
 def _ladder(script: Script, armed) -> list[Arm]:

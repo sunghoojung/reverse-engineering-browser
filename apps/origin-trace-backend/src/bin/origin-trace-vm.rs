@@ -14,7 +14,8 @@ struct Options {
     #[arg(long)]
     output: Option<PathBuf>,
     /// Go on: analyze again each time the artifacts change, without analyzing a
-    /// content twice, until this process, which started the analyzer, ends. The
+    /// content twice, until this process, which started the analyzer, ends or
+    /// stops it with SIGTERM. Then it analyzes what came since, and exits. The
     /// live session launcher uses this.
     #[arg(long, value_name = "OWNER_PID", requires_all = ["artifacts", "events"], conflicts_with = "output")]
     follow: Option<i32>,
@@ -81,8 +82,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     #[cfg(unix)]
     if let Some(owner) = options.follow {
-        origin_trace_backend::vm::follow(artifacts, events, owner);
-        return Ok(());
+        return Ok(origin_trace_backend::vm::follow(artifacts, events, owner)?);
     }
     let analysis = origin_trace_backend::vm::store_analysis(artifacts, events)?;
     // Copied as a stream: a long session's document is larger than memory.

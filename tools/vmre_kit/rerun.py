@@ -3,7 +3,7 @@
 Some machines decrypt each word with what they computed so far. No captured bytes hold what their handlers see, and a
 recording has no values. `run_wasm_function` runs the captured module again in the backend's own interpreter, with every
 import stubbed and the inputs named here, and keeps what stood in memory at the places this reads from the code: where
-the machine chooses, and where a word has just been read. The recorded order says whether the inputs were the page's."""
+the machine chooses, and where a word has just been read. The recorded or sampled order says whether the inputs were the page's."""
 
 from __future__ import annotations
 
@@ -241,21 +241,40 @@ def run(session: Session, machine: Machine, how: Reads, inputs: Inputs) -> Rerun
     return Rerun(steps, record["outcome"], record["results"], record["import_calls"], record["run_id"], observed["complete"])
 
 
-def compared(machine: Machine, steps: list[Ran]) -> tuple[bool | None, str]:
-    """Whether the run chose what the recording says, None where no recording can tell, and a line about it."""
-    keys = {slot: handler.key for handler in machine.handlers for slot in handler.slots}
-    chosen = [keys.get(step.slot, step.slot) for step in steps]
-    recorded = [[step.key for step in run.steps if isinstance(step, Step)] for run in machine.runs if run.steps]
-    if not recorded or machine.site.stream is None:
-        return None, "there is no recorded order to compare with, so nothing shows that these inputs are the page's"
-    if chosen in recorded:
-        return True, f"it chose what the recording says at all {len(chosen)} steps, so these inputs are the page's"
+def _orders(machine: Machine) -> list[list[Step]]:
+    """The orders of the page that one run can be: what each thread chose. Samples are also cut where the machine stood still,
+    and a run may be one of the parts or all of them."""
+    lists = [run.steps for run in machine.runs]
+    if machine.site.stream is None and len(lists) > 1:
+        lists.append([step for steps in lists for step in steps])
+    out = []
+    for steps in lists:
+        threads: dict = {}
+        for step in steps:
+            if isinstance(step, Step):
+                threads.setdefault(step.thread, []).append(step)
+        out += threads.values()
+    return out
 
-    def alike(order: list) -> int:
-        return next((at for at, (one, other) in enumerate(zip(order, chosen)) if one != other), min(len(order), len(chosen)))
-    best = max(recorded, key=alike)
-    return False, (f"it leaves the recorded order at step {alike(best) + 1} of {len(best)}: another input than the page's, or one "
-                   "that is missing. What follows is the program all the same, as it runs with these inputs")
+
+def compared(machine: Machine, steps: list[Ran]) -> tuple[bool | None, str]:
+    """Whether the run chose what the page's own run did, None where nothing can tell, and a line about it."""
+    keys = {slot: handler.key for handler in machine.handlers for slot in handler.slots}
+
+    def alike(order: list[Step]) -> int:
+        # What a choice was made with says more than the handler, which may stand in several slots.
+        return next((at for at, (one, ran) in enumerate(zip(order, steps)) if
+                     (one.slot != ran.slot if one.slot is not None else one.key != keys.get(ran.slot, ran.slot))), min(len(order), len(steps)))
+    best = max(_orders(machine), key=lambda order: (alike(order), len(order) == len(steps)), default=[])
+    says, order = ("samples say", "sampled order") if machine.site.stream is None else ("recording says", "recorded order")
+    if steps and alike(best) == len(steps):
+        more = f". The {order} goes on for {len(best) - len(steps)} more, so the page ran the machine longer or again" * (len(best) > len(steps))
+        return True, f"it chose what the {says} at all {len(steps)} steps, so these inputs are the page's{more}"
+    if not best or machine.holes:
+        return None, "there is no whole order of the page to compare with, so nothing shows that these inputs are the page's"
+    return False, (f"it leaves the {order} at step {alike(best) + 1} of {len(best)}: another input than the page's, one that "
+                   "is missing, or not the run that this order begins with. What follows is the program all the same, as it runs "
+                   "with these inputs")
 
 
 def listing(machine: Machine, how: Reads, steps: list[Ran], written: int) -> tuple[list[str], list[str]]:

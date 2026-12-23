@@ -34495,14 +34495,16 @@
                       },
                       "source_position": {
                         "type": "integer",
-                        "minimum": 0
+                        "minimum": 0,
+                        "description": "A place in a JavaScript function: where the statement stands that the code goes on with. For values no case of a switch takes, that is the body of default, or what follows the switch."
                       },
                       "source_range": {
                         "$ref": "#/components/schemas/RecordingSourceRange"
                       },
                       "source_unavailable": {
                         "x-reb-content": false,
-                        "type": "string"
+                        "type": "string",
+                        "description": "Why a handler has no source_range, or a place no source_position."
                       },
                       "selected_by": {
                         "type": "object",

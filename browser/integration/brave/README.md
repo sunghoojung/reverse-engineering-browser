@@ -1072,6 +1072,19 @@ and refuses a recording of an older browser that names such properties and does 
 hold them. `test-reb-host-inputs` holds the rules, and `test-reb-replay-globals`
 replays a page that reads such a `stack`. The patch needs no Chromium change.
 
+V8 patch `0052` makes [the values](../../../docs/product/replay-tool-v1.md#values) that a
+replay reads right, or marked. The variables a recipe names are read by the reader of
+`0048`, which now also reads names at the top of a script, `this`, what an object is
+beside its properties, and all globals of a WebAssembly module. Every copy of a script
+is read, and a chain of comparisons is read before its first arm. A pause changes
+nothing of the replay: `Debug::SetReadingDelegate` pauses without telling the rest of
+V8 that a debugger is there, which would make `await` run another way. Outside of
+`src/reb-replay/` that is all it changes: a browser never calls the function, and three
+checks in `src/debug/debug.cc` and `src/wasm/wasm-debug.cc` ask whether it was called.
+The program writes
+`states.bin` for both kinds of site, and `tools/replay_values.py` makes `values.jsonl`
+of it. The patch needs no Chromium change and applies on top of `0051`.
+
 V8 patch `0039` moves the replaying code of those tests into a library,
 `src/reb-replay/`, and adds the program `reb-replay`, which replays a recording
 folder. In V8 it changes three places a browser runs, each behind one pointer that

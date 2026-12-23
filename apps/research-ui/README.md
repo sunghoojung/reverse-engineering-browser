@@ -87,7 +87,11 @@ calls it a likely VM, when runtime samples show it running, or when a native
 probe reported it. The rest are weak: they share some features with a VM, as
 ordinary code can. They are not dropped. One line under the strong ones counts
 them, says what they lack ("Score under 60, no runtime samples") and opens them;
-a selected weak finding says the same about itself. When every finding is weak,
+a selected weak finding says the same about itself. The strong rows scroll above
+that line and always end on a whole row, so no part of a row lies under it. In a
+window too low for that the line scrolls with the rows. Opening the line keeps
+the selected row in view where a weak row fits under it, and folding always
+brings the selected row back into view. When every finding is weak,
 the pane says that there is no likely VM and offers to show them, and the
 shortcut that opens VM puts the keyboard on that line. A link, a palette result
 or an exact response body that leads to a weak finding opens the fold by itself.

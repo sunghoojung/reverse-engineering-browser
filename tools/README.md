@@ -74,7 +74,8 @@ no-overwrite local file. Both create the existing reimportable ledger contract.
 
 The CDP Traffic, debugger and browser capture comparison workflows were removed
 with their make targets. Native event transport tests and offline UI model tests
-remain in the normal gates; `make rendered-ui-check` drives the packaged app. Full live-browser acceptance requires a rebuilt
+remain in the normal gates; `make webkit-layout-check` checks layout in an offscreen
+WebKit view and `make rendered-ui-check` drives the packaged app. Full live-browser acceptance requires a rebuilt
 instrumented Brave and is not established by these offline checks.
 
 ## Live acceptance

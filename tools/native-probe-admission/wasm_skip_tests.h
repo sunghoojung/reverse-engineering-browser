@@ -531,9 +531,14 @@ void NativeWasmStoppedWindowIsCounted() {
   old(true);
   assert(sink.IsNativeWasmDispatchEnabled());
   static_cast<void>(close_queue());
-  // A session that keeps every record omits none, and has nothing to be asked.
+  // A session that keeps every record omits none. It is asked for what else the
+  // sink holds, and records until its queue closes.
   configure(/*every_record=*/true);
-  assert(Host::stream_end_waiters.empty());
+  assert(Host::stream_end_waiters.size() == 1);
+  Host::stream_end_waiters[0](true);
+  SkipClock::Advance(kSettle);
+  assert(queue->LastCountsWritten() && sink.IsNativeWasmDispatchEnabled() &&
+         sink.IsNativeWasmIndirectEnabled());
   static_cast<void>(close_queue());
 
   // While the page's thread runs its loop: every step before the stop is a

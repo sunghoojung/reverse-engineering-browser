@@ -185,7 +185,7 @@
         elements.signalRenderCount.textContent = signalCountText(all.length);
         elements.signalRenderSummary.textContent = pages > 1 ? pageText : all.length
           ? `${all.length} canvas ${all.length === 1 ? 'readback' : 'readbacks'}`
-          : signalReadStatus() === 'complete' ? 'No canvas readbacks' : 'None read yet';
+          : signalReadStatus() === 'complete' ? '' : 'None read yet';
         // Keep the native activation target alive across unchanged polling,
         // including a refresh between pointer-down and pointer-up. The stamp
         // contains only bounded render inputs, never another copy of image text.
@@ -212,8 +212,8 @@
         if (!captures.length) {
           elements.signalRenderList.querySelectorAll('img').forEach(image => image.removeAttribute('src'));
           elements.signalRenderList.replaceChildren(textElement(
-            'div', 'signal-render-empty',
-            {complete: 'No Canvas readback has been captured. Activity from other fingerprint-relevant surfaces remains available.',
+            'div', 'signal-render-empty signal-canvas-empty',
+            {complete: 'No Canvas readback has been captured.',
               loading: 'Looking for Canvas readbacks in the stored session…',
               failed: 'The stored session could not be read in full, so there may be Canvas readbacks that are not listed.'}[signalReadStatus()]
           ));
@@ -438,61 +438,52 @@
         return id === '0' ? 'unattributed' : id;
       }
 
-      // One name for a tab in the chips, the rows and the details: the browser's
-      // own tab ID, which get_events filters by. A position would change as tabs
-      // are read, and would name another tab than the ID beside it.
+      // One name for a tab in the chips, the rows and the details: the one Traffic
+      // gives it. A tab without a request keeps the browser's own tab ID, which
+      // get_events filters by.
       function signalTabLabel(id) {
-        return id === 'unattributed' ? 'Unattributed' : `Tab ${id}`;
+        return id === 'unattributed' ? 'Unattributed' : browserTabNames().get(id)?.label ?? `Tab ${id}`;
       }
 
       function renderFingerprintTabScopes(allEvents) {
-        const focusedTabId = elements.signalTabScopes.contains(document.activeElement)
-          ? document.activeElement.dataset.signalTabId : null;
         const counts = new Map(signalCounts(allEvents, 'tabs', signalTabKey));
         if (state.signalTabId !== 'all' && !counts.has(state.signalTabId)) {
           // A chosen tab stays while its records may still be unread.
           if (signalReadStatus() === 'complete') state.signalTabId = 'all';
           else counts.set(state.signalTabId, 0);
         }
+        const names = browserTabNames();
         const ids = [...counts.keys()].sort((left, right) =>
           left === 'unattributed' ? 1 : right === 'unattributed' ? -1 : Number(left) - Number(right));
-        const scopes = [['all', 'All tabs', allEvents.length], ...ids.map(id => [id, signalTabLabel(id), counts.get(id)])];
-        const buttons = scopes.map(([id, label, count]) => {
-          const button = document.createElement('button');
-          button.type = 'button';
-          button.className = 'signal-tab-scope';
-          button.dataset.signalTabId = id;
-          button.setAttribute('role', 'tab');
-          button.setAttribute('aria-selected', String(state.signalTabId === id));
-          button.tabIndex = state.signalTabId === id ? 0 : -1;
-          button.append(textElement('strong', '', label), textElement('span', '', signalCountText(count)));
-          button.title = id === 'all' ? 'Show every captured browser tab'
-            : id === 'unattributed' ? 'Events without a browser tab identifier'
-              : `Browser tab ID ${id}`;
-          button.addEventListener('click', () => {
-            state.signalSelectedKeysByTab.set(state.signalTabId, state.selectedSignalEventKey);
-            state.signalTabId = id;
-            state.signalPage = 0;
-            state.selectedSignalEventKey = state.signalSelectedKeysByTab.get(id) ?? null;
-            renderFingerprintActivity();
-            elements.signalTabScopes.querySelector('[aria-selected="true"]')?.focus({preventScroll: true});
-          });
-          button.addEventListener('keydown', event => {
-            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-            event.preventDefault();
-            const tabs = [...elements.signalTabScopes.querySelectorAll('.signal-tab-scope')];
-            const current = tabs.indexOf(button);
-            const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
-              : (current + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
-            tabs[next].click();
-          });
-          return button;
+        renderTabChips(elements.signalTabScopes, [
+          {id: 'all', label: 'All tabs', count: signalCountText(allEvents.length), title: 'Show every captured browser tab'},
+          ...ids.map(id => ({id, label: signalTabLabel(id), menu: names.get(id)?.menu, count: signalCountText(counts.get(id)),
+            title: id === 'unattributed' ? 'Events without a browser tab identifier'
+              : names.has(id) ? `${names.get(id).full} · tab id ${id}` : `Browser tab ID ${id}. Traffic has no request of this tab.`}))
+        ], state.signalTabId, 'signal-tab-scope', id => {
+          state.signalSelectedKeysByTab.set(state.signalTabId, state.selectedSignalEventKey);
+          state.signalTabId = id;
+          state.signalPage = 0;
+          state.selectedSignalEventKey = state.signalSelectedKeysByTab.get(id) ?? null;
+          renderFingerprintActivity();
         });
-        elements.signalTabScopes.replaceChildren(...buttons);
-        if (focusedTabId) {
-          const restored = buttons.find(button => button.dataset.signalTabId === focusedTabId) ??
-            buttons.find(button => button.dataset.signalTabId === state.signalTabId);
-          restored?.focus({preventScroll: true});
+      }
+
+      // Stop and Clear are there only while they can act. A button that goes away
+      // hands the keyboard to the one that takes its place.
+      function renderSignalCaptureActions(empty) {
+        const {signalStopCapture: stop, signalClearEvents: clear} = elements, acting = state.captureAction;
+        stop.disabled = Boolean(acting) || !state.captureControlsAvailable ||
+          state.captureStopped || state.broker !== 'connected' || state.sessionMode !== 'live';
+        clear.disabled = Boolean(acting) || !state.captureControlsAvailable ||
+          (state.broker === 'connected' && !state.captureStopped) || state.events.length === 0;
+        const focused = [stop, clear].find(button => button === document.activeElement);
+        stop.hidden = stop.disabled && acting !== 'stop';
+        clear.hidden = clear.disabled && acting !== 'clear';
+        elements.signalScopebar.hidden = empty && stop.hidden && clear.hidden;
+        if (focused?.hidden) {
+          ([stop, clear].find(button => !button.hidden) ??
+            elements.signalTabScopes.querySelector('[aria-selected="true"]'))?.focus({preventScroll: true});
         }
       }
 
@@ -560,10 +551,11 @@
         elements.signalDetailToggle.setAttribute('aria-expanded', String(state.signalDetailOpen));
         elements.signalDetailToggle.textContent = state.signalDetailOpen ? 'Hide details' : 'Details';
         elements.signalDetailToggle.disabled = orderedEvents.length === 0;
-        elements.signalStopCapture.disabled = Boolean(state.captureAction) || !state.captureControlsAvailable ||
-          state.captureStopped || state.broker !== 'connected' || state.sessionMode !== 'live';
-        elements.signalClearEvents.disabled = Boolean(state.captureAction) || !state.captureControlsAvailable ||
-          (state.broker === 'connected' && !state.captureStopped) || state.events.length === 0;
+        // With nothing recorded there are no tabs, counts or panels to show: the
+        // notice alone says so, and why.
+        const empty = allSignalEvents.length === 0;
+        elements.screenSignals.dataset.empty = String(empty);
+        renderSignalCaptureActions(empty);
 
         elements.signalFamilyCount.textContent = signalCountText(familyCounts.size);
         elements.signalFamilyCount.nextSibling.textContent = familyCounts.size === 1 ? ' surface' : ' surfaces';
@@ -574,6 +566,7 @@
           ? String(state.signalProfile.signals.length)
           : state.signalProfileStatus === 'loading' ? '…' : '0';
         elements.signalCoverage.textContent = `${signalCoverageLabel()} coverage`;
+        elements.signalCoverage.hidden = !state.signalProfile && state.signalProfileStatus !== 'loading' && state.signalProfileStatus !== 'error';
         elements.signalVisibleCount.textContent = pages > 1
           ? `${(first + 1).toLocaleString()}-${(first + orderedEvents.length).toLocaleString()} of ${visibleEvents.length.toLocaleString()}`
           : `${orderedEvents.length} shown`;
@@ -639,7 +632,7 @@
         } else if (signalEvents.length === 0) {
           setSignalNotice('empty', state.sessionMode === 'demo'
             ? 'Deterministic fingerprint evidence is not available in this build.'
-            : 'No fingerprint-relevant browser activity has been captured yet.');
+            : 'No page has used a fingerprinting surface yet. Calls to Canvas, WebGL, audio, device, permission, storage, WebRTC and runtime APIs are listed here as a session records them.');
         } else if (state.eventCountScope === 'bounded_tail' || gapCount > 0n || reportedDrops > 0n || signalLimits.length) {
           setSignalNotice('partial', fingerprintCoverageNotice(gapCount, reportedDrops, eventCountScopeLabel(), signalLimits));
         } else if (state.sessionMode === 'demo') {

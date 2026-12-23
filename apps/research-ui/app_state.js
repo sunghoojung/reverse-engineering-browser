@@ -351,6 +351,8 @@
         selectedStatus: document.querySelector('#selected-status'),
         selectedUrl: document.querySelector('#selected-url'),
         signalSessionBadge: document.querySelector('#signal-session-badge'),
+        screenSignals: document.querySelector('#screen-signals'),
+        signalScopebar: document.querySelector('#signal-scopebar'),
         signalTabScopes: document.querySelector('#signal-tab-scopes'),
         signalLiveTabs: document.querySelector('#signal-live-tabs'),
         signalStopCapture: document.querySelector('#signal-stop-capture'),

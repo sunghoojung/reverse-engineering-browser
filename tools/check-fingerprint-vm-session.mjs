@@ -212,8 +212,46 @@ assert.deepEqual(chips(), ['All tabs 3', 'Tab 31 1', 'Tab 305 1', 'Unattributed 
 assert.deepEqual(rows().map(row => row.querySelector('.signal-event-meta').textContent.split(' · ')[1]), ['Unattributed', 'Tab 305', 'Tab 31']);
 rows()[1].click();
 assert.match(text('#signal-detail'), /Browser tabTab 305/);
+// A tab Traffic has requests of has Traffic's name here, and its ID in the tooltip.
+const start = {...event(9, 'network', 'request_started', ''), tab_id: 31, loader_kind: 1};
+context.namedRequest = {id: 'page', method: 'GET', path: 'http://shop.test/cart', mainFrame: true, tabIds: ['31'], events: [start], event: start, firstTimestamp: 1n};
+run('state.requests = [namedRequest]');
+render();
+assert.deepEqual(chips(), ['All tabs 3', 'shop.test 1', 'Tab 305 1', 'Unattributed 1']);
+assert.equal(window.document.querySelectorAll('.signal-tab-scope')[1].title, 'shop.test/cart · tab id 31');
+assert.match(window.document.querySelectorAll('.signal-tab-scope')[2].title, /^Browser tab ID 305\. Traffic has no request of this tab\.$/);
+assert.deepEqual(rows().map(row => row.querySelector('.signal-event-meta').textContent.split(' · ')[1]), ['Unattributed', 'Tab 305', 'shop.test']);
+run("state.requestTabId = 'all'; renderRequestScopes()");
+assert.equal($('#request-tab-scopes').children[1].children[0].textContent, 'shop.test', 'Traffic and Fingerprinting give a tab one name');
 run('state.requests = []');
-console.log('PASS chips, rows and details name a tab by the same browser tab ID');
+console.log('PASS chips, rows and details name a tab as Traffic does, and by its browser tab ID where Traffic has no request of it');
+
+// Stop and Clear show only while they can act; one that goes away hands over the keyboard.
+const shownActions = () => ['stop-capture', 'clear-events'].filter(id => !$(`#signal-${id}`).hidden);
+assert.deepEqual(shownActions(), [], 'A stored session has nothing to stop or clear');
+run("Object.assign(state, {captureControlsAvailable: true, captureStopped: false, broker: 'connected', sessionMode: 'live'})");
+render();
+assert.deepEqual(shownActions(), ['stop-capture']);
+$('#signal-stop-capture').focus();
+run("state.captureAction = 'stop'"); render();
+assert.deepEqual([shownActions(), $('#signal-stop-capture').disabled], [['stop-capture'], true], 'A stop that runs stays in place');
+run('state.captureAction = null; state.captureStopped = true'); render();
+assert.deepEqual(shownActions(), ['clear-events']);
+run("Object.assign(state, {captureControlsAvailable: false, captureStopped: false, broker: 'unavailable', sessionMode: 'idle'})"); render();
+assert.deepEqual(shownActions(), []);
+
+// With nothing recorded one message says so, in place of empty counts, tabs and panels.
+openSession([]); run("state.broker = 'connected'"); render();
+assert.equal($('#screen-signals').dataset.empty, 'true');
+assert.equal($('#signal-scopebar').hidden, true);
+assert.match(text('#signal-notice'), /^No page has used a fingerprinting surface yet\./);
+run("Object.assign(state, {captureControlsAvailable: true, broker: 'connected', sessionMode: 'live'})"); render();
+assert.equal($('#signal-scopebar').hidden, false, 'A live session with nothing recorded can still be stopped');
+run("Object.assign(state, {captureControlsAvailable: false, broker: 'unavailable', sessionMode: 'idle'})");
+openSession([event(1, 'storage', 'api_call', 'Storage.setItem')]); render();
+assert.equal($('#screen-signals').dataset.empty, 'false');
+assert.equal(text('#signal-render-summary'), '', 'The canvas list alone says that there is no readback');
+console.log('PASS Stop and Clear show only while they can act, and an empty session is said once');
 
 // A read that fails leaves the absence unproven, and says that.
 openSession(later);

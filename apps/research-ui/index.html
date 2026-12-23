@@ -217,12 +217,15 @@
               </div>
             </header>
             <div id="signal-notice" class="signal-notice" data-kind="loading" role="status" aria-live="polite">Loading fingerprint evidence…</div>
-            <div class="signal-scopebar">
-              <div id="signal-tab-scopes" class="signal-tab-scopes" role="tablist" aria-label="Captured browser tabs"></div>
+            <div id="signal-scopebar" class="signal-scopebar">
+              <div class="signal-tab-row">
+                <div id="signal-tab-scopes" class="signal-tab-scopes" role="tablist" aria-label="Captured browser tabs"></div>
+                <select id="signal-tab-more" class="request-tab-more" aria-label="More browser tabs" hidden></select>
+              </div>
               <span id="signal-live-tabs" class="signal-live-tabs" aria-live="polite">Live tabs unavailable</span>
               <div class="signal-capture-actions">
-                <button id="signal-stop-capture" type="button" title="Disable native probes for this session">Stop probes</button>
-                <button id="signal-clear-events" type="button" title="Clear current-session events after capture stops">Clear events</button>
+                <button id="signal-stop-capture" type="button" title="Disable native probes for this session" hidden>Stop probes</button>
+                <button id="signal-clear-events" type="button" title="Clear current-session events after capture stops" hidden>Clear events</button>
               </div>
             </div>
             <div class="signal-commandbar">

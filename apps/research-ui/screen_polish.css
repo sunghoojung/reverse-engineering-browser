@@ -349,6 +349,18 @@ input[type="file"]:hover::file-selector-button { background: var(--panel-3); }
 .signal-notice[data-kind="live"]::before { background: var(--green); }
 .signal-notice:is([data-kind="loading"], [data-kind="idle"])::before { background: var(--faint); }
 #screen-signals .signal-live-tabs { order: -1; color: var(--faint); }
+/* The strip holds whole chips; the rest are in the "+N tabs" menu, as in Traffic. */
+#screen-signals .signal-tab-row { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 4px; }
+#screen-signals .signal-tab-scopes { flex: 0 1 auto; overflow: hidden; }
+#screen-signals .signal-tab-scopes[data-measuring="true"] > .signal-tab-scope { flex-shrink: 0; }
+#screen-signals .signal-tab-scope { flex-shrink: 1; min-width: 0; }
+#screen-signals .signal-tab-scope strong { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#screen-signals .signal-tab-row > .request-tab-more { height: 28px; }
+/* Nothing recorded: one message in place of empty counts, tabs and panels. */
+#screen-signals[data-empty="true"] :is(.signal-session-summary, .signal-live-tabs, .signal-tab-row, .signal-commandbar, .signal-panel) { display: none; }
+#screen-signals[data-empty="true"] .signal-notice { justify-content: center; padding: 72px 24px; border-bottom: 0; background: none; font-size: 12px; line-height: 1.55; text-align: center; text-wrap: balance; }
+#screen-signals[data-empty="true"] .signal-notice[data-kind="empty"]::before { content: none; }
+#screen-signals .signal-canvas-empty { min-height: 0; display: block; padding: 0; border: 0; text-align: left; }
 #screen-signals .signal-tab-scope { font-size: 11px; }
 #screen-signals .signal-tab-scope strong { font-weight: 500; }
 #screen-signals .signal-tab-scope span, #screen-signals .signal-tab-scope[aria-selected="true"] span { color: var(--faint); font: 400 11px var(--mono); }
@@ -432,9 +444,6 @@ input[type="file"]:hover::file-selector-button { background: var(--panel-3); }
 #screen-signals .signal-request-family small { color: var(--faint); font-size: 11px; }
 #screen-signals .signal-request-family[data-present="false"] :is(span, strong, small) { color: var(--faint); }
 
-@media (max-width: 800px) {
-  #screen-signals .signal-tab-scopes { flex: 1 1 0; }
-}
 @media (max-width: 520px) {
   #screen-signals .signal-hero { padding: 12px 16px; }
   #screen-signals .signal-notice { padding-inline: 16px; }

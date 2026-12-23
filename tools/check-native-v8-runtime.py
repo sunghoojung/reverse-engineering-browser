@@ -208,6 +208,8 @@ TEST_NAMES = [
     "test-reb-host-inputs/RebHostTemplateObjectsAndTheirAccessors",
     "test-reb-host-inputs/RebHostEmbedderObjectsWithoutEmbedderFieldsAreHostObjects",
     "test-reb-host-inputs/RebHostWritesToAHostObjectBeforeItCrosses",
+    "test-reb-host-inputs/RebHostEveryWriteToAHostObjectIsThereWhenItCrosses",
+    "test-reb-host-inputs/RebHostALazyPropertyOfAnUncrossedObjectIsNotKept",
     "test-reb-host-inputs/RebHostObjectsThatCrossFrozenOrSealedSaySo",
     "test-reb-host-inputs/RebHostTheTextOfAnObjectIsAskedOfItsOwnFunctions",
     "test-reb-host-inputs/RebHostAnUndetectableObjectCrossesByItsClass",

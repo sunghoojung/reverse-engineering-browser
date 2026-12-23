@@ -982,17 +982,22 @@ that did not match, and a buffer the page made that the embedder reaches only by
 this call (a value it was handed in a callback) becomes an entity with no content
 at that record. A key is a string, an `int` or a symbol. Writes to an object that has not
 crossed are not records: its content is written when it first crosses. From V8
-patch `0046` on there are two exceptions, both for what the first crossing does
-not say:
+patch `0046` on, `host_write` records that stand right after the group of a
+crossing towards the page add what an entity record does not say:
 
-- a write to a host object, whose content no record holds, is a record before it
-  crosses too. `ImageData` gets its `data` that way, while its wrapper is made.
-  Left out are private properties, which no page can read, and what the embedder
-  puts on a window or a prototype while it makes it, which is the shape of the
-  global;
-- an ordinary object, array, error, `Map`, `Set`, regular expression or boxed
-  primitive that crosses towards the page sealed or frozen has a kind 6 record
-  right after its group. `navigator.languages` is such an array.
+- **what the embedder put on a host object before the page got it.** `ImageData`
+  gets its `data` that way, while its wrapper is made. Each property the embedder
+  set, defined or deleted has one record, in the order of the first change, with
+  what is there as the object crosses: kind 3 for a value, 15 for an accessor, 4
+  for one that is gone. The key is always a string or a symbol. A changed prototype
+  is kind 5, and a seal or a freeze comes last, as kind 6. A native or lazy data
+  property (kinds 16 and 17) that no one read yet has a `not kept` cell of reason 4
+  for its value. Private properties, which no page can read, and prototypes are left
+  out. An object the page never gets this way has no record, so none of those the
+  embedder makes with a window does;
+- **that an object is sealed or frozen**, as a kind 6 record, for an ordinary
+  object, array, error, `Map`, `Set`, regular expression or boxed primitive.
+  `navigator.languages` is such an array.
 
 A stream of v0.6.1 has neither: the page read something there that the stream does
 not hold, and no mark says so.
@@ -1172,8 +1177,10 @@ can still be told without a record of its own is limited to the following.
 3. **The own data properties of a host object or of a function the embedder
    made, at its first crossing.** Flag bit 3 says no content was recorded. The
    accessors and interceptors of a host object are the embedder's and answer as
-   `host_call`; a data property the embedder gave the object with `Object::Set`
-   before it crossed is not in the stream.
+   `host_call`. What the embedder put on a host object before it crossed is in the
+   stream from V8 patch `0046` on (see `host_write`), and not before; for a function
+   it is not. Nor is what the embedder puts later on an object that the page reached
+   without a crossing, through a data property of the global.
 4. **The bytes of a `WasmModuleCompilation` before `Finish`**, which has no
    isolate until then. They are in the record of the module.
 5. **How long** a callback, a task or a timer took. Only the order is recorded.

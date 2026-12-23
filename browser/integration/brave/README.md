@@ -1028,10 +1028,10 @@ among them, `onclick` and the other handlers in attributes, `document.all`, modu
 that `import()` others, the names on a window listed, iterators of browser objects
 and objects of interfaces with no name on the global. In
 the V8 of a browser it changes the recorder of outside inputs in two places, for
-complete and light recordings alike. What the browser puts on an object of its own
-before the page gets it is recorded, such as the `data` of an `ImageData`, and so is
-that an array was frozen, such as `navigator.languages`. `test-reb-host-inputs` holds
-both. The patch needs no Chromium change and applies on top of `0045`.
+complete and light recordings alike. When a page gets an object of the browser's,
+what the browser put on it before is recorded, such as the `data` of an `ImageData`,
+and so is that an array was frozen, such as `navigator.languages`.
+`test-reb-host-inputs` holds both. The patch needs no Chromium change and applies on top of `0045`.
 
 V8 patch `0039` moves the replaying code of those tests into a library,
 `src/reb-replay/`, and adds the program `reb-replay`, which replays a recording

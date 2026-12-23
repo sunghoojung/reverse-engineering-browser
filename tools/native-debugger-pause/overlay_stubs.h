@@ -12,10 +12,8 @@
 
 #include <array>
 #include <bit>
-#include <chrono>
-#include <cstddef>
 #include <cstdint>
-#include <span>
+#include <vector>
 
 #include "chromium_stubs.h"
 
@@ -31,23 +29,6 @@ enum class NativeProbeType : std::uint16_t {
   kDebuggerBreakpoint = 69,
 };
 
-// common/native_console_io.h
-using NativeConsoleDeadline = std::chrono::steady_clock::time_point;
-[[nodiscard]] bool NativeConsoleRead(int socket,
-                                     std::span<std::byte> bytes,
-                                     NativeConsoleDeadline deadline) noexcept;
-[[nodiscard]] bool NativeConsoleWrite(int socket,
-                                      std::span<const std::byte> bytes,
-                                      NativeConsoleDeadline deadline) noexcept;
-template <typename T>
-[[nodiscard]] auto NativeConsoleBytes(T& value) noexcept {
-  return std::as_writable_bytes(std::span(&value, 1));
-}
-template <typename T>
-[[nodiscard]] auto NativeConsoleBytes(const T& value) noexcept {
-  return std::as_bytes(std::span(&value, 1));
-}
-
 // renderer/native_script_cookie_sink.h
 [[nodiscard]] constexpr std::uint64_t NativeFrameIdOf(const std::uint64_t token_high,
                                                       const std::uint64_t token_low) noexcept {
@@ -58,14 +39,26 @@ template <typename T>
 class NativeRequestStackWalk {
  public:
   static void RecordObservation(NativeProbeType type,
-                                std::int32_t request_id,
-                                std::uint64_t parent_sequence,
+                                std::int32_t,
+                                std::uint64_t,
                                 std::uint64_t frame_id,
-                                const std::array<std::uint8_t, 48>& tail) noexcept;
+                                const std::array<std::uint8_t, 48>& tail) noexcept {
+    records.push_back({type, frame_id, tail});
+  }
+
+  struct Record {
+    NativeProbeType type;
+    std::uint64_t frame_id;
+    std::array<std::uint8_t, 48> tail;
+  };
+  static inline std::vector<Record> records;
 };
 
 // browser/native_console_session.h
-[[nodiscard]] std::uint64_t NativeConsoleDocumentIdIfAssigned(content::RenderFrameHost* frame);
+[[nodiscard]] inline std::uint64_t NativeConsoleDocumentIdIfAssigned(
+    content::RenderFrameHost* frame) {
+  return frame->console_id;
+}
 
 }  // namespace reb
 

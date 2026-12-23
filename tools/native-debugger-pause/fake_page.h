@@ -1,0 +1,105 @@
+// Copyright 2026 The Reverse Engineering Browser Authors
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this file,
+// You can obtain one at https://mozilla.org/MPL/2.0/.
+
+// One tab for the pausing debugger's host test: its documents, V8's inspector
+// session on them, the nested loop of a stop, and every way a document can go.
+// The order of each step is Blink's and content's at the pinned revisions, and
+// what crashes the renderer there ends the test here.
+#ifndef REB_TOOLS_NATIVE_DEBUGGER_PAUSE_FAKE_PAGE_H_
+#define REB_TOOLS_NATIVE_DEBUGGER_PAUSE_FAKE_PAGE_H_
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "mojom_stubs.h"
+#include "third_party/blink/public/web/web_native_debugger.h"
+
+namespace stand_in {
+
+class Inspector;
+
+// The inspector task runner of the tab's local root.
+struct InspectorRunner {
+  bool disposed = false;
+};
+
+struct Frame {
+  blink::WebLocalFrame web;
+  std::shared_ptr<content::RenderFrame> render;
+  content::RenderFrameHost host;
+};
+
+// Every member but the constructor runs on the test's one main thread.
+class Page {
+ public:
+  Page();
+
+  // A document the Console has given `console_id`.
+  Frame& Add(std::uint64_t console_id, Frame* parent = nullptr);
+
+  // Page script stops with V8's `params`, as text, and stays in the nested loop
+  // until something lets it go.
+  void Stop(Frame& at, std::string_view params);
+  // One statement of the frame's own script. A pause that was asked for stops
+  // here, whichever frame it is.
+  void RunStatement(Frame& at);
+  // A message of V8's own, a breakpoint that bound for instance.
+  void Tell(std::string_view method, std::string_view params);
+
+  // The frame's document is replaced and the frame stays.
+  void CommitInPlace(Frame& frame, std::uint64_t console_id);
+  // The renderer's half of a reload, a process swap, a removed frame or a
+  // closed tab: the frame goes, its children first.
+  void Detach(Frame& frame);
+  // The first step of it, which the IO thread can see on its own.
+  void EndRunner() { runner_->disposed = true; }
+  // The browser's half: this document is not the one its frame shows any more.
+  void Hide(Frame& frame, content::RenderFrameHost::LifecycleState state);
+  // Kept for the back button.
+  void StoreForBack(Frame& frame);
+  // The renderer process ends with nothing of it run.
+  void Kill();
+
+  struct Call {
+    std::string method;
+    base::DictValue params;
+  };
+  // What the overlay asked V8, in order.
+  std::vector<Call> calls;
+  [[nodiscard]] std::size_t Count(std::string_view method) const;
+  // V8's answer to a method, as the text after `"id":N,`, for example
+  // `"result":{}`. A method without one gets a plain default.
+  std::map<std::string, std::function<std::string(const base::DictValue&)>, std::less<>> answers;
+
+  bool stopped = false;
+  bool pause_requested = false;
+  bool dead = false;
+  content::WebContents contents;
+
+ private:
+  friend class Inspector;
+  friend class blink::WebNativeDebugger;
+
+  std::string Answer(const std::string& method, const base::DictValue& params);
+  // Lets a stopped page go, which sets every frame still in the tree going.
+  void Continue();
+
+  std::vector<std::unique_ptr<Frame>> frames_;
+  // Frames that have gone. Kept, because a reader of one is the bug to find.
+  std::vector<std::unique_ptr<Frame>> gone_;
+  std::shared_ptr<InspectorRunner> runner_ = std::make_shared<InspectorRunner>();
+  Inspector* inspector_ = nullptr;
+  bool quit_ = false;
+  int next_breakpoint_ = 1;
+};
+
+}  // namespace stand_in
+
+#endif  // REB_TOOLS_NATIVE_DEBUGGER_PAUSE_FAKE_PAGE_H_

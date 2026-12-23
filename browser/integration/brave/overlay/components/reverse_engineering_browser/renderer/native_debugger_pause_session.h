@@ -8,9 +8,6 @@
 
 #include <array>
 #include <cstdint>
-#include <map>
-#include <memory>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -18,11 +15,12 @@
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
-#include "base/memory/scoped_refptr.h"
 #include "base/time/time.h"
 #include "base/values.h"
 #include "brave/components/reverse_engineering_browser/common/native_debugger_pause.h"
-#include "third_party/blink/public/web/web_native_debugger.h"
+#include "brave/components/reverse_engineering_browser/common/native_debugger_pause_reply.h"
+#include "brave/components/reverse_engineering_browser/renderer/native_debugger_inspector.h"
+#include "brave/components/reverse_engineering_browser/renderer/native_debugger_values.h"
 
 namespace blink {
 class WebLocalFrame;
@@ -31,11 +29,10 @@ class WebLocalFrame;
 namespace reb {
 
 // One authorized document's pausing debugger, on the renderer main thread.
-// It owns the in-process inspector session and turns this contract's
-// commands into inspector protocol messages and its replies back out, so no
-// protocol message ever leaves the renderer.
+// It turns this contract's commands into inspector protocol messages and
+// their replies back out, so no protocol message ever leaves the renderer.
 // See protocol/native-debugger-pause-v1.md.
-class NativeDebuggerPauseSession final : public blink::WebNativeDebugger::Client,
+class NativeDebuggerPauseSession final : public NativeDebuggerInspector::Listener,
                                          public base::RefCounted<NativeDebuggerPauseSession> {
  public:
   struct Result {
@@ -49,10 +46,14 @@ class NativeDebuggerPauseSession final : public blink::WebNativeDebugger::Client
   };
 
   // What the browser is told, so its deadline starts at the pause and it can
-  // answer a state read after this session is gone. Every callback is bound
+  // answer a state read while this renderer cannot. Every callback is bound
   // to the agent's weak pointer, so one that outlives the agent does nothing
   // instead of reaching a destroyed Mojo remote.
   struct Observer {
+    Observer();
+    Observer(Observer&&) noexcept;
+    ~Observer();
+
     base::RepeatingCallback<void(std::uint64_t lease,
                                  std::uint8_t reason,
                                  std::uint64_t breakpoint,
@@ -63,19 +64,25 @@ class NativeDebuggerPauseSession final : public blink::WebNativeDebugger::Client
     base::RepeatingCallback<void(std::uint64_t lease, std::uint8_t end, std::uint32_t paused_ms)>
         resumed;
     base::RepeatingCallback<void(std::uint8_t reason, std::uint32_t dropped)> cleared;
+    // The whole state but the call frames, after every change of it.
+    base::RepeatingCallback<void(const std::string& state)> state;
     // Posts a task to this frame's main thread that runs even while it is
     // inside the nested pause loop. Ending a stop from inside the pause
     // notification is not possible: V8 enters that loop afterwards whatever
     // the notification did, and a quit requested before the loop starts is
     // lost.
     base::RepeatingCallback<void(base::OnceClosure)> post;
+    // Posts a task that waits for the page: it runs once the script now on the
+    // stack has ended and nothing is paused.
+    base::RepeatingCallback<void(base::OnceClosure)> post_after_script;
   };
 
-  // `target_id` is the browser's identity for this document; the renderer
-  // only echoes it, so the two sides cannot disagree about which document is
-  // authorized.
+  // `target_id` is the browser's identity for this document and `replaced` the
+  // one whose authorization this one ended, or 0; the renderer only echoes
+  // them, so the two sides cannot disagree about which document is authorized.
   NativeDebuggerPauseSession(blink::WebLocalFrame* frame,
                              std::uint64_t target_id,
+                             std::uint64_t replaced,
                              Observer observer);
   NativeDebuggerPauseSession(const NativeDebuggerPauseSession&) = delete;
   NativeDebuggerPauseSession& operator=(const NativeDebuggerPauseSession&) = delete;
@@ -86,49 +93,70 @@ class NativeDebuggerPauseSession final : public blink::WebNativeDebugger::Client
                                std::uint64_t lease_id,
                                const std::string& command);
 
-  // The authorization ends. Resumes a paused page, drops every breakpoint
-  // this session set, disposes the inspector session and tells the browser.
+  // The authorization ends, for every reason there is and once. A stopped page
+  // is let go first, then every breakpoint goes with the inspector session,
+  // and the browser is told. The frame must still be whole: letting the page
+  // go reaches its scheduler. May run from inside script this session is
+  // evaluating.
   void Clear(std::uint8_t reason);
 
-  // The frame is being destroyed, possibly from inside script this session
-  // is evaluating. Nothing more is dispatched: the inspector session goes
-  // away with the frame, so this only drops state and tells the browser. The
-  // object itself may outlive the call that destroyed the frame, which is why
-  // it is held by shared_ptr.
-  void FrameGone(std::uint8_t reason);
-
-  [[nodiscard]] bool IsAuthorized() const { return attached_; }
+  [[nodiscard]] NativeDebuggerPauseStanding standing() const;
 
  private:
   friend class base::RefCounted<NativeDebuggerPauseSession>;
   ~NativeDebuggerPauseSession() override;
 
   struct Breakpoint {
+    Breakpoint();
+    Breakpoint(Breakpoint&&) noexcept;
+    Breakpoint& operator=(Breakpoint&&) noexcept;
+    ~Breakpoint();
+
     std::uint64_t id = 0;
-    std::string kind;
     std::string inspector_id;
+    // Set instead of a script id for a breakpoint in every script of that URL,
+    // the ones that have not loaded yet included.
+    std::string url;
     std::uint32_t script_id = 0;
     std::uint32_t line = 0;
     std::uint32_t column = 0;
+    bool resolved = false;
     bool condition_set = false;
     bool logpoint = false;
     std::uint64_t hits = 0;
+    // V8's text the first time the condition threw.
+    std::string condition_error;
   };
 
-  // blink::WebNativeDebugger::Client:
-  void OnInspectorMessage(std::string_view message) override;
+  // A stop in another document of the same context group. Nothing of it is
+  // read: no frames, no values, and the selected document is not paused, so no
+  // client command can name its lease. The lease exists so that the browser's
+  // deadline covers the stop even if the task that ends it never runs.
+  struct ForeignStop {
+    std::uint64_t lease = 0;
+    bool step = false;
+    base::TimeTicks started;
+  };
 
-  // Sends one protocol command and returns its result object, or nullopt
-  // when the inspector answered with an error or did not answer at all.
-  std::optional<base::DictValue> Call(std::string_view method, base::DictValue params);
-  bool Attach();
-  void OnPaused(const base::DictValue& params);
-  // A stop in another document of the same context group: recorded, reported
-  // to the browser so its deadline covers it, and ended by a posted task
-  // rather than from inside the notification.
-  void OnForeignPause(const std::string& reason);
-  void EndForeignPause(std::uint64_t lease);
+  // NativeDebuggerInspector::Listener:
+  void OnInspectorEvent(std::string_view method, const base::DictValue* params) override;
+
+  void OnPaused(const base::DictValue* params);
+  void OnForeignPause(const base::DictValue* params);
   void OnResumed();
+  void OnBreakpointResolved(const base::DictValue& params);
+  void OnConditionFailed(const base::DictValue& params);
+  // Lets the page run with `method` and tells the browser the pause is over.
+  // The inspector unwinds its nested loop after the command returns, so a
+  // reply says the page resumed and carries no new pause.
+  void EndStop(std::string_view method, std::uint8_t end, const char* lease_state);
+  void EndForeignStop(std::uint64_t lease);
+  // A pause that a stop in another document used up is asked for again.
+  void PauseAgain();
+  void ForgetStop();
+  void ReportResumed(std::uint64_t lease, std::uint8_t end, base::TimeTicks started);
+
+  Result State();
   Result Select();
   Result SetBreakpoint(const base::DictValue& command);
   Result RemoveBreakpoint(const base::DictValue& command);
@@ -140,38 +168,35 @@ class NativeDebuggerPauseSession final : public blink::WebNativeDebugger::Client
   Result EndLease(std::uint64_t lease_id, bool deadline);
   Result Evaluate(std::uint64_t lease_id, const base::DictValue& command);
   Result Properties(std::uint64_t lease_id, const base::DictValue& command);
+
   Result Reply(NativeDebuggerPauseStatus status,
                std::string_view action,
                bool resumed,
                base::DictValue extra);
-  [[nodiscard]] NativeDebuggerPauseStatus CheckLease(std::uint64_t lease_id) const;
-  // Lets the page run and tells the browser the pause is over. The inspector
-  // unwinds its nested loop after this command returns, so the reply says
-  // the page resumed and carries no new pause.
-  void LetPageRun(std::uint8_t end, const char* lease_state);
+  Result Refuse(NativeDebuggerPauseStatus status, std::string_view action, std::string_view reason);
+  // Refuses a command whose pause or lease is not the current one.
+  [[nodiscard]] bool HoldsLease(std::uint64_t lease_id, std::string_view action, Result& refusal);
+  void PushState();
   base::DictValue BreakpointBody(const Breakpoint& breakpoint) const;
-  // Without `include_frames` the pause leaves its call stack out and says
-  // so, which is how a 1,024-frame pause stays inside the reply bound.
+  // Without `include_frames` the pause leaves its call stack out and says so.
   base::DictValue StateBody(bool include_frames) const;
   base::DictValue PauseBody(bool include_frames) const;
   base::DictValue LeaseBody() const;
-  // Zero when the pause already holds this contract's live-object bound; the
-  // caller then leaves the id out rather than naming one it cannot answer.
-  std::uint64_t ObjectIdFor(const std::string& inspector_id);
-  const std::string* InspectorObject(std::uint64_t id) const;
   void EmitRecord(std::uint8_t record, const std::array<std::uint8_t, 48>& tail) const;
 
-  // Null once the frame has been destroyed under this session.
+  // Null once the authorization has ended.
   base::raw_ptr<blink::WebLocalFrame> frame_;
   // The selected document's own frame, so every record names it even when no
   // V8 context is entered and the broker would otherwise refuse the record.
   const std::uint64_t frame_id_;
+  const bool child_;
   const std::uint64_t target_id_;
+  const std::uint64_t replaced_;
   const Observer observer_;
-  std::unique_ptr<blink::WebNativeDebugger> debugger_;
+  NativeDebuggerInspector inspector_{this};
+  NativeDebuggerValues values_{inspector_};
   bool attached_ = false;
-  // Set by the first Clear. Nothing is reported twice, and a destructor that
-  // runs after it reports nothing at all.
+  // Set by the first Clear. Nothing is reported twice.
   bool cleared_ = false;
   std::uint8_t last_clear_ = kNativeDebuggerPauseClearNone;
   std::string exceptions_ = "none";
@@ -184,46 +209,19 @@ class NativeDebuggerPauseSession final : public blink::WebNativeDebugger::Client
   base::TimeTicks lease_started_;
 
   bool paused_ = false;
-  // The frame the current pause stopped in. An inspector session belongs to
-  // its local root's context group, so a pause can arrive from another
-  // same-process document; such a pause is resumed at once and never read.
-  std::uint64_t paused_frame_id_ = 0;
-  // A stop in another document of the group, by the lease the browser was
-  // told about. Nothing of it is readable: no frames, no values, and the
-  // selected document is not paused. It exists so the browser's deadline
-  // covers the stop even if the resume this session posts never runs.
-  std::uint64_t foreign_lease_ = 0;
-  base::TimeTicks foreign_started_;
-  std::string pause_reason_;
-  std::uint64_t pause_breakpoint_ = 0;
-  base::ListValue frames_;
-  std::size_t frames_total_ = 0;
-  std::size_t async_frames_ = 0;
-  // Inspector call frame ids of the current pause, innermost first.
-  std::vector<std::string> call_frames_;
-  // Our numeric object ids for this pause only; both maps are cleared on
-  // resume, which is what makes a stale id an unknown_object.
-  std::map<std::uint64_t, std::string> objects_;
-  std::map<std::string, std::uint64_t> object_ids_;
-  std::uint64_t next_object_ = 1;
-  // True while this session asked for `pause`, so V8's reason "other" with
-  // no breakpoint can be told from the page's own `debugger;` statement.
+  NativeDebuggerStop stop_;
+  std::uint64_t stop_breakpoint_ = 0;
+  ForeignStop foreign_;
+  // True from a `pause` until the selected document stops, so V8's reason
+  // "other" with no breakpoint can be told from the page's own `debugger;`,
+  // and a stop elsewhere that used the request up is followed by another.
   bool pause_requested_ = false;
 
-  int next_call_id_ = 1;
-  int awaiting_call_id_ = 0;
-  // True while an inspector dispatch is on this stack. The inspector session
-  // is never disposed then: V8 may still be inside it.
-  bool in_dispatch_ = false;
-  // The error text of the last call that failed, so a terminated evaluation
-  // is reported as an evaluation error rather than a refused command.
-  std::string last_call_error_;
-  // A deadline operation that arrived while a dispatch was on the stack. It
-  // runs when that dispatch returns rather than being dropped, because
-  // dropping it would leave a page paused past its deadline.
+  // A deadline operation that arrived while a call was on the stack. It runs
+  // when that call returns rather than being dropped, because dropping it
+  // would leave a page paused past its deadline.
   NativeDebuggerPauseOperation pending_deadline_ = NativeDebuggerPauseOperation::kState;
   std::uint64_t pending_deadline_lease_ = 0;
-  std::optional<base::DictValue> awaited_response_;
 };
 
 }  // namespace reb

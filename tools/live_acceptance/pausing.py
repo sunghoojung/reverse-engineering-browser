@@ -38,7 +38,8 @@ let busy = 0;
 setInterval(() => { const until = performance.now() + 5; while (performance.now() < until) busy++; }, 10);
 REB.beacon('pausing:child');
 </script>""")
-PAUSE_REASONS = {1: "breakpoint", 2: "exception", 3: "step", 4: "pause", 5: "debugger statement"}
+PAUSE_REASONS = {1: "breakpoint", 2: "exception", 3: "step", 4: "pause", 5: "debugger statement",
+                 6: "other"}
 LAYOUT_TAIL = 80
 
 

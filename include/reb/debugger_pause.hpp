@@ -24,10 +24,11 @@ inline constexpr std::uint8_t kDebuggerClearReleased = 2;
 inline constexpr std::uint8_t kDebuggerClearReplaced = 3;
 inline constexpr std::uint8_t kDebuggerClearPeerLost = 4;
 inline constexpr std::uint8_t kDebuggerClearIdle = 5;
-// 1 breakpoint, 2 exception, 3 step, 4 pause, 5 the page's own `debugger;`.
-// Numbers 6 to 9 are reserved for a later phase; version 1 cannot produce
+// 1 breakpoint, 2 exception, 3 step, 4 pause, 5 the page's own `debugger;`,
+// 6 a stop V8 names in another word or whose message could not be read.
+// Numbers 7 to 9 are reserved for a later phase; version 1 cannot produce
 // them, so this core refuses them.
-inline constexpr std::uint8_t kDebuggerPauseReasonMax = 5;
+inline constexpr std::uint8_t kDebuggerPauseReasonMax = 6;
 // Only a breakpoint pause names a breakpoint.
 inline constexpr std::uint8_t kDebuggerPauseReasonBreakpoint = 1;
 inline constexpr std::uint8_t kDebuggerPauseFramesTruncated = 1U << 0U;

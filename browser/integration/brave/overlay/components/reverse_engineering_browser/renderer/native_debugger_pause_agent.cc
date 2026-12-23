@@ -5,23 +5,25 @@
 
 #include "brave/components/reverse_engineering_browser/renderer/native_debugger_pause_agent.h"
 
-#include <optional>
 #include <utility>
+#include <vector>
 
 #include "base/command_line.h"
 #include "base/functional/bind.h"
-#include "base/json/json_reader.h"
-#include "base/json/json_writer.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/single_thread_task_runner.h"
 #include "brave/components/reverse_engineering_browser/common/native_debugger_pause.h"
+#include "brave/components/reverse_engineering_browser/common/native_debugger_pause_reply.h"
 #include "content/public/renderer/render_frame.h"
+#include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_registry.h"
 #include "third_party/blink/public/platform/platform.h"
+#include "third_party/blink/public/platform/task_type.h"
 #include "third_party/blink/public/web/web_document.h"
 #include "third_party/blink/public/web/web_local_frame.h"
+#include "third_party/blink/public/web/web_local_frame_observer.h"
 #include "third_party/blink/public/web/web_native_debugger.h"
 
 namespace reb {
@@ -31,18 +33,8 @@ bool Enabled() {
   return base::CommandLine::ForCurrentProcess()->HasSwitch(kNativeDebuggerPauseSwitch);
 }
 
-// The action a command names, so a refusal this agent writes before the
-// session sees the body still says which action it refused. The backend
-// checks that name against the one it sent, and reports an outcome unknown
-// when they disagree, so an unnamed refusal would read as a lost command.
-std::string ActionOf(const std::string& command) {
-  std::optional<base::DictValue> parsed = base::JSONReader::ReadDict(command, base::JSON_PARSE_RFC);
-  if (!parsed) {
-    return std::string();
-  }
-  const std::string* action = parsed->FindString("action");
-  return action ? *action : std::string();
-}
+constexpr char kDocumentGone[] =
+    "The document went away before this command was answered. It may have run.";
 
 }  // namespace
 
@@ -99,31 +91,25 @@ class NativeDebuggerPauseAgent::IoAgent final : public mojom::NativeDebuggerPaus
                std::uint64_t expires_at_monotonic_us,
                const std::string& command,
                CommandCallback callback) override {
-    // Nothing ran, and nothing is retried.
-    const auto refuse = [&callback](const NativeDebuggerPauseStatus status) {
-      std::move(callback).Run(static_cast<std::uint16_t>(status), false, false, std::string());
-    };
-    if (!poster_) {
-      refuse(NativeDebuggerPauseStatus::kUnsupported);
-      return;
-    }
-    // The reply has to come back on this sequence, so it is wrapped before
-    // it crosses to the main thread. The wrap happens only once the post is
-    // certain to be attempted, because a moved-from callback cannot be run.
-    CommandCallback reply = base::BindPostTask(io_task_runner_, std::move(callback));
-    auto task =
-        base::BindOnce(&::reb::NativeDebuggerPauseAgent::RunCommand, agent_, document, operation,
-                       lease_id, expires_at_monotonic_us, command, std::move(reply));
+    // The reply has to come back on this sequence, so it is wrapped before it
+    // crosses to the main thread. A command that is never run is answered as
+    // well: the frame's task queue drops what it holds when the frame goes, and
+    // Mojo ends a renderer that destroys an answer while its pipe is open.
+    const auto status = static_cast<std::uint16_t>(NativeDebuggerPauseStatus::kStaleDocument);
+    CommandCallback reply = base::BindPostTask(
+        io_task_runner_, mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+                             std::move(callback), status, false, false,
+                             NativeDebuggerPauseRefusal(
+                                 NativeDebuggerPauseStatus::kStaleDocument,
+                                 NativeDebuggerPauseActionOf(
+                                     command, static_cast<NativeDebuggerPauseOperation>(operation)),
+                                 NativeDebuggerPauseStanding(), kDocumentGone)));
     // The weak pointer is created on the main thread and dereferenced there;
     // only the handle travels.
-    if (!poster_->Post(
-            !NativeDebuggerPauseRunsScript(static_cast<NativeDebuggerPauseOperation>(operation)),
-            std::move(task))) {
-      // The task runner is disposed: the frame is going away and no reply
-      // will ever come from it. The receiver's own disconnect is what the
-      // browser sees; this connection answers nothing further.
-      return;
-    }
+    static_cast<void>(poster_->Post(
+        !NativeDebuggerPauseRunsScript(static_cast<NativeDebuggerPauseOperation>(operation)),
+        base::BindOnce(&::reb::NativeDebuggerPauseAgent::RunCommand, agent_, document, operation,
+                       lease_id, expires_at_monotonic_us, command, std::move(reply))));
   }
 
   const scoped_refptr<base::SingleThreadTaskRunner> io_task_runner_;
@@ -131,6 +117,28 @@ class NativeDebuggerPauseAgent::IoAgent final : public mojom::NativeDebuggerPaus
   const base::WeakPtr<::reb::NativeDebuggerPauseAgent> agent_;
   base::OnceClosure lost_;
   mojo::Receiver<mojom::NativeDebuggerPauseAgent> receiver_{this};
+};
+
+// Told that the frame is going while everything it needs to end a pause is
+// still there: Blink calls this before it takes the frame's scheduler away, and
+// calls every child frame's before its parent's.
+class NativeDebuggerPauseAgent::FrameWatch final : public blink::WebLocalFrameObserver {
+ public:
+  FrameWatch(blink::WebLocalFrame* frame, base::OnceClosure detached)
+      : blink::WebLocalFrameObserver(frame), detached_(std::move(detached)) {}
+  FrameWatch(const FrameWatch&) = delete;
+  FrameWatch& operator=(const FrameWatch&) = delete;
+  ~FrameWatch() override = default;
+
+ private:
+  // blink::WebLocalFrameObserver:
+  void OnFrameDetached() override {
+    // This destroys the object, so the closure is moved out of it first.
+    base::OnceClosure detached = std::move(detached_);
+    std::move(detached).Run();
+  }
+
+  base::OnceClosure detached_;
 };
 
 // static
@@ -153,13 +161,7 @@ NativeDebuggerPauseAgent::~NativeDebuggerPauseAgent() {
 }
 
 void NativeDebuggerPauseAgent::OnDestruct() {
-  // The frame is being destroyed, which the page can cause from inside the
-  // very script this session is evaluating. Nothing more is dispatched: the
-  // session is told its frame is gone, and the shared pointer it is held by
-  // keeps the object alive until that dispatch has returned.
-  if (session_) {
-    session_->FrameGone(kNativeDebuggerPauseClearNavigated);
-  }
+  // The session has already ended with the frame, in OnFrameDetached.
   DiscardSession(kNativeDebuggerPauseClearNavigated);
   delete this;
 }
@@ -183,13 +185,20 @@ void NativeDebuggerPauseAgent::DidCommitProvisionalLoad(ui::PageTransition trans
 }
 
 void NativeDebuggerPauseAgent::DiscardSession(const std::uint8_t reason) {
+  frame_watch_.reset();
   if (session_) {
-    session_->Clear(reason);
+    // Out of this agent first: letting the page go can reach back here.
+    const scoped_refptr<NativeDebuggerPauseSession> session = std::move(session_);
     session_.reset();
+    session->Clear(reason);
   }
   if (io_agent_) {
-    io_agent_->DeleteSoon();
-    io_agent_ = nullptr;
+    IoAgent* const ended = io_agent_.ExtractAsDangling();
+    if (ended_agents_) {
+      ended_agents_->push_back(ended);
+    } else {
+      ended->DeleteSoon();
+    }
   }
   observer_.reset();
 }
@@ -212,7 +221,8 @@ void NativeDebuggerPauseAgent::Bind(
 void NativeDebuggerPauseAgent::Attach(
     mojo::PendingReceiver<mojom::NativeDebuggerPauseAgent> agent,
     mojo::PendingRemote<mojom::NativeDebuggerPauseObserver> observer,
-    std::uint64_t target_id) {
+    std::uint64_t target_id,
+    std::uint64_t replaced_target_id) {
   blink::WebLocalFrame* frame = render_frame() ? render_frame()->GetWebFrame() : nullptr;
   scoped_refptr<blink::WebNativeDebuggerPoster> poster =
       frame ? blink::WebNativeDebugger::Poster(frame) : nullptr;
@@ -233,10 +243,17 @@ void NativeDebuggerPauseAgent::Attach(
       base::BindRepeating(&NativeDebuggerPauseAgent::ReportResumed, weak_factory_.GetWeakPtr());
   callbacks.cleared =
       base::BindRepeating(&NativeDebuggerPauseAgent::ReportCleared, weak_factory_.GetWeakPtr());
+  callbacks.state =
+      base::BindRepeating(&NativeDebuggerPauseAgent::ReportState, weak_factory_.GetWeakPtr());
   callbacks.post = base::BindRepeating(&NativeDebuggerPauseAgent::PostToPausedThread,
                                        weak_factory_.GetWeakPtr());
-  session_ =
-      base::MakeRefCounted<NativeDebuggerPauseSession>(frame, target_id, std::move(callbacks));
+  callbacks.post_after_script =
+      base::BindRepeating(&NativeDebuggerPauseAgent::PostAfterScript, weak_factory_.GetWeakPtr());
+  session_ = base::MakeRefCounted<NativeDebuggerPauseSession>(frame, target_id, replaced_target_id,
+                                                              std::move(callbacks));
+  frame_watch_ = std::make_unique<FrameWatch>(
+      frame, base::BindOnce(&NativeDebuggerPauseAgent::DiscardSession, weak_factory_.GetWeakPtr(),
+                            kNativeDebuggerPauseClearNavigated));
   ++generation_;
   io_agent_ = new IoAgent(blink::Platform::Current()->GetIOTaskRunner(), std::move(poster),
                           weak_factory_.GetWeakPtr(),
@@ -271,6 +288,12 @@ void NativeDebuggerPauseAgent::ReportCleared(const std::uint8_t reason,
   }
 }
 
+void NativeDebuggerPauseAgent::ReportState(const std::string& state) {
+  if (observer_.is_bound()) {
+    observer_->State(state);
+  }
+}
+
 void NativeDebuggerPauseAgent::PostToPausedThread(base::OnceClosure task) {
   blink::WebLocalFrame* frame = render_frame() ? render_frame()->GetWebFrame() : nullptr;
   scoped_refptr<blink::WebNativeDebuggerPoster> poster =
@@ -283,6 +306,14 @@ void NativeDebuggerPauseAgent::PostToPausedThread(base::OnceClosure task) {
   static_cast<void>(poster->Post(false, std::move(task)));
 }
 
+void NativeDebuggerPauseAgent::PostAfterScript(base::OnceClosure task) {
+  if (blink::WebLocalFrame* frame = render_frame() ? render_frame()->GetWebFrame() : nullptr) {
+    // A pausable queue, so this neither runs inside a nested pause loop nor
+    // between two statements.
+    frame->GetTaskRunner(blink::TaskType::kInternalDefault)->PostTask(FROM_HERE, std::move(task));
+  }
+}
+
 void NativeDebuggerPauseAgent::RunCommand(
     const base::UnguessableToken& document,
     std::uint16_t operation,
@@ -290,35 +321,28 @@ void NativeDebuggerPauseAgent::RunCommand(
     std::uint64_t expires_at_monotonic_us,
     const std::string& command,
     mojom::NativeDebuggerPauseAgent::CommandCallback callback) {
-  const std::string action = ActionOf(command);
-  const auto refuse = [this, &callback, &action](const NativeDebuggerPauseStatus status) {
-    // A refusal carries a body that names its action, so the backend reports
-    // the status it was told rather than an outcome it has to guess, and it
-    // describes the session it refused rather than reading as a disarmed one.
-    const bool armed = session_ && session_->IsAuthorized();
-    base::DictValue body;
-    body.Set("action", action);
-    body.Set("status", NativeDebuggerPauseStatusName(status));
-    body.Set("active_indication",
-             armed ? base::Value(kNativeDebuggerPauseActiveIndication) : base::Value());
-    body.Set("paused", false);
-    body.Set("resumed", false);
-    for (const char* field : {"lease", "pause", "breakpoint", "value", "properties"}) {
-      body.Set(field, base::Value());
-    }
-    std::string encoded;
-    base::JSONWriter::Write(body, &encoded);
-    std::move(callback).Run(static_cast<std::uint16_t>(status), false, false, encoded);
+  const auto named = static_cast<NativeDebuggerPauseOperation>(operation);
+  const auto refuse = [this, &callback, &command, named](const NativeDebuggerPauseStatus status,
+                                                         const std::string_view reason) {
+    // A refusal names its action, so the backend reports the status it was told
+    // rather than an outcome it has to guess, and it describes the session it
+    // refused rather than reading as a disarmed one.
+    const NativeDebuggerPauseStanding standing =
+        session_ ? session_->standing() : NativeDebuggerPauseStanding();
+    std::move(callback).Run(
+        static_cast<std::uint16_t>(status), standing.paused, false,
+        NativeDebuggerPauseRefusal(status, NativeDebuggerPauseActionOf(command, named), standing,
+                                   reason));
   };
   blink::WebLocalFrame* frame = render_frame() ? render_frame()->GetWebFrame() : nullptr;
   if (!session_ || !frame) {
-    refuse(NativeDebuggerPauseStatus::kUnsupported);
+    refuse(NativeDebuggerPauseStatus::kStaleDocument, "The document has gone. Nothing ran.");
     return;
   }
   if (operation == 0 ||
       operation > static_cast<std::uint16_t>(NativeDebuggerPauseOperation::kMaximumInternal) ||
       command.size() > kNativeDebuggerPauseRequestLimit) {
-    refuse(NativeDebuggerPauseStatus::kMalformed);
+    refuse(NativeDebuggerPauseStatus::kMalformed, "This browser has no such command.");
     return;
   }
   // The socket thread has already stopped waiting, so this command must not
@@ -328,20 +352,31 @@ void NativeDebuggerPauseAgent::RunCommand(
   if (expires_at_monotonic_us != 0 &&
       expires_at_monotonic_us <=
           static_cast<std::uint64_t>(base::TimeTicks::Now().since_origin().InMicroseconds())) {
-    refuse(NativeDebuggerPauseStatus::kExpired);
+    refuse(NativeDebuggerPauseStatus::kExpired, "The page got to this command too late.");
     return;
   }
   // The exact document the backend selected, checked here rather than in the
   // browser, so a command queued before a commit cannot run in the page that
   // replaced it.
   if (frame->GetDocument().Token().value() != document) {
-    refuse(NativeDebuggerPauseStatus::kStaleDocument);
+    refuse(NativeDebuggerPauseStatus::kStaleDocument, "The document has gone. Nothing ran.");
     return;
   }
-  const NativeDebuggerPauseSession::Result result =
-      session_->Command(static_cast<NativeDebuggerPauseOperation>(operation), lease_id, command);
+  // The page can destroy this agent from inside the command. Everything used
+  // after it returns is on this stack.
+  std::vector<IoAgent*> ended;
+  const base::WeakPtr<NativeDebuggerPauseAgent> alive = weak_factory_.GetWeakPtr();
+  ended_agents_ = &ended;
+  const scoped_refptr<NativeDebuggerPauseSession> session = session_;
+  const NativeDebuggerPauseSession::Result result = session->Command(named, lease_id, command);
+  if (alive) {
+    ended_agents_ = nullptr;
+  }
   std::move(callback).Run(static_cast<std::uint16_t>(result.status), result.paused, result.resumed,
                           result.body);
+  for (IoAgent* const agent : ended) {
+    agent->DeleteSoon();
+  }
 }
 
 }  // namespace reb

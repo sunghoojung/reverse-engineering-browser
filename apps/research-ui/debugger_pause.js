@@ -13,7 +13,8 @@ const DEBUGGER_PAUSE = Object.freeze({
 
 const DEBUGGER_PAUSE_REASONS = Object.freeze({
   breakpoint: 'paused at a breakpoint', exception: 'paused at an exception', step: 'paused after a step',
-  pause: 'paused by Pause', debugger_statement: 'paused at the page’s own debugger statement'
+  pause: 'paused by Pause', debugger_statement: 'paused at the page’s own debugger statement',
+  other: 'paused'
 });
 // The kinds an inspector session can serve. XHR, event listener, DOM and CSP
 // breakpoints are Blink's DOMDebugger domain, which it does not dispatch;

@@ -22,7 +22,9 @@ if [[ -z "${session_id}" || "${session_id}" == 0 ]]; then
 fi
 readonly session_id
 # A path the environment names, whole: a settings file has no shell to expand
-# ~, and the window this session opens has another working directory.
+# ~, and the window this session opens has another working directory. Chromium
+# takes a download folder that is not absolute for none at all, and saves into
+# the user's own Downloads folder.
 named_path() {
   local path="$1"
   case "${path}" in

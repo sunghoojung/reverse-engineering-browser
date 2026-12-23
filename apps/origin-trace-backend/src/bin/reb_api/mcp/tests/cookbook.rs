@@ -18,7 +18,7 @@ fn example(name: &str) -> Value {
         "sha256" => json!("ab".repeat(32)),
         "host" => json!("authorized.example"),
         "name" => json!("Continue"),
-        "ref" | "ref of the select" | "ref of the option" => json!("e7"),
+        name if name == "ref" || name.starts_with("ref of the ") => json!("e7"),
         "function"
         | "another function"
         | "instruction offset"

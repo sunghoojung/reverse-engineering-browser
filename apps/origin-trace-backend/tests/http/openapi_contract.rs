@@ -261,11 +261,11 @@ fn execution_metadata_covers_operations_actions_and_dispatch_without_safe_defaul
     // write of one researcher Wasm name. interrupt is the NativeConsoleAction
     // that stops a running command, and add_document_start and
     // remove_document_start change an armed set without replacing it. The
-    // thirteen BrowserAction variants are click, type, press, scroll,
+    // fourteen BrowserAction variants are click, hover, type, press, scroll,
     // navigate, new_tab, back, forward, reload, switch_tab, close_tab,
     // answer_dialog and wait. The two WasmAnnotationAction variants are set_wasm_annotations and
     // carry_wasm_annotations.
-    assert_eq!(action_count, 59);
+    assert_eq!(action_count, 60);
     // Source checks intentionally follow the dispatch syntax. If it changes,
     // audit the new handler before updating this narrow test helper.
     fn arms<'a>(source: &'a str, start: &str, end: &str, indent: usize) -> BTreeSet<&'a str> {

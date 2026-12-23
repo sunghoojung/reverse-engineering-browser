@@ -486,6 +486,58 @@ ${quick}echo started`, 'holder', profile], {encoding:'utf8'});
   console.log('PASS held profile: a closing holder is waited out, a held one is refused, one of a profile whose name begins alike holds nothing, a fresh profile is never checked');
 }
 
+// A fresh profile saves a page's downloads in the session's own folder and asks
+// nothing, because Brave's question is a sheet of macOS that holds the window.
+// The path is captured text of the machine, so it is escaped as JSON. A profile
+// somebody else owns keeps its settings, and so does one that already has some.
+{
+  const code = section('# Brave asks where to save every download', 'readonly wasm_budget_reset_file=');
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'reb-downloads-')));
+  try {
+    const prepare = async (kind, name, settings) => {
+      const session = `${root}/${name}`;
+      const profile = join(session, 'brave-profile');
+      const preferences = join(profile, 'Default', 'Preferences');
+      await mkdir(settings === undefined ? profile : join(profile, 'Default'), {recursive:true});
+      if (settings !== undefined) await writeFile(preferences, settings);
+      const result = spawnSync(shell, ['-c', `set -euo pipefail; profile_kind=${kind}
+session_directory="$1"; profile_path="$1/brave-profile"
+${code}`, 'downloads', session], {encoding:'utf8'});
+      assert.equal(result.status, 0, result.stderr);
+      return {session, preferences, text: await readFile(preferences, 'utf8').catch(() => null)};
+    };
+    const fresh = await prepare('fresh', 'a "quoted" \\ folder');
+    const downloads = join(fresh.session, 'downloads');
+    assert.deepEqual(JSON.parse(fresh.text), {
+      download: {default_directory: downloads, prompt_for_download: false},
+      download_bubble: {partial_view_enabled: false}});
+    assert.equal((await stat(downloads)).mode & 0o777, 0o700, 'Only the user reads what a page sent');
+    assert.equal((await stat(fresh.preferences)).mode & 0o777, 0o600);
+    assert.equal((await prepare('fresh', 'used', '{"kept":1}')).text, '{"kept":1}');
+    // Chromium leaves every download under its temporary name in such a folder.
+    const indirect = await prepare('fresh', 'used/../indirect');
+    assert.equal(JSON.parse(indirect.text).download.default_directory, join(root, 'indirect', 'downloads'));
+    // Chromium takes a folder that is not absolute for none, and saves into the
+    // user's own Downloads folder.
+    const rootCode = section('named_path() {', '# What outlives a session belongs');
+    for (const [given, wanted] of [['a "quoted" folder', join(root, 'a "quoted" folder')], [root, root],
+      ['~/kept/', join(root, 'kept')], ['', '/repository/build/sessions/live']]) {
+      const result = spawnSync(shell, ['-c', `set -euo pipefail; repository_root=/repository
+${rootCode}
+printf '%s' "${'${live_session_root}'}"`], {cwd:root, encoding:'utf8', env:{...process.env, HOME:root, REB_LIVE_SESSION_ROOT:given}});
+      assert.equal(result.stdout, wanted, result.stderr);
+    }
+    for (const kind of ['research', 'explicit']) {
+      const other = await prepare(kind, kind);
+      assert.equal(other.text, null, `A ${kind} profile keeps its own download settings`);
+      await assert.rejects(stat(join(other.session, 'downloads')), {code:'ENOENT'});
+    }
+  } finally {
+    await rm(root, {recursive:true, force:true});
+  }
+  console.log('PASS downloads: a fresh profile saves into the session folder without asking, a relative folder is made absolute, any other profile is left alone');
+}
+
 // The pausing debugger is an experiment a session must ask for. Only
 // REB_NATIVE_DEBUGGER=1 makes the private socket directory, hands the backend
 // its socket and gives Brave the switch; cleanup removes the socket and the

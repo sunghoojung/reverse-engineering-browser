@@ -30,7 +30,7 @@ pub const QUIET_MAX_MS: u64 = 10_000;
 /// One validated `browser_action`.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
-    /// click, type, press and scroll, which `native_input` sends.
+    /// click, hover, type, press and scroll, which `native_input` sends.
     Input(native_input::Input),
     Navigate(url::Url),
     NewTab(url::Url),
@@ -102,7 +102,7 @@ fn milliseconds(
 /// Validates a `browser_action` before anything platform specific runs.
 pub fn parse_action(request: &Value) -> Result<Action> {
     match request["action"].as_str() {
-        Some("click" | "type" | "press" | "scroll") => {
+        Some("click" | "hover" | "type" | "press" | "scroll") => {
             native_input::parse_on(request, Surface::Browser).map(Action::Input)
         }
         Some("navigate") => {

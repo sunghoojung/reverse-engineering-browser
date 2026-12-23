@@ -41,7 +41,7 @@ fn listed(windows: Vec<Fake>, front: usize) -> Open<Fake> {
         .into_iter()
         .map(|window| (window.clone(), read_window(window, None)))
         .collect();
-    open(windows, front, &mut Titles::new())
+    open(windows, front, Some(false), &mut Titles::new())
 }
 
 /// Holds what `document` says to its contract.
@@ -54,9 +54,33 @@ fn checked(schema: &str, document: &Value, action: &str) {
     crate::validation::schema(schema, &document, 500).unwrap();
 }
 
-/// What a window of one tab says its page is.
+/// What a window of one tab says its page is, while nothing loads.
 fn state_of(shown: Vec<Fake>) -> Sight {
-    read_window(window(vec![tab("Demo", true)], shown), None).sight()
+    state_while(shown, Some(false))
+}
+fn state_while(shown: Vec<Fake>, busy: Option<bool>) -> Sight {
+    read_window(window(vec![tab("Demo", true)], shown), None).sight(busy)
+}
+/// The address bar with its field and one button beside it.
+fn address_bar(
+    address: &'static str,
+    button: &'static str,
+    class: &'static [&'static str],
+) -> Fake {
+    let area = (0.0, 40.0, 400.0, 30.0);
+    let mut bar = node("AXGroup", "", area);
+    bar.subrole = Some("AXApplicationGroup");
+    bar.children = vec![
+        Fake {
+            classes: class,
+            ..node("AXButton", button, area)
+        },
+        Fake {
+            value: Some(address),
+            ..node("AXTextField", "Address and search bar", area)
+        },
+    ];
+    bar
 }
 
 #[test]
@@ -183,10 +207,42 @@ fn a_window_read_in_part_never_says_what_is_gone() {
 #[test]
 fn a_tab_without_a_readable_page_says_why_and_what_to_do() {
     let url = "https://demo.example/";
-    let mut crash = node("AXGroup", "Aw, Snap!", (0.0, 100.0, 800.0, 600.0));
+    let area = (0.0, 100.0, 800.0, 600.0);
+    let mut crash = node("AXGroup", "Aw, Snap!", area);
     crash.subrole = Some("AXApplicationDialog");
+    crash.children = vec![
+        text("Something went wrong.", area),
+        node("AXButton", "Reload", area),
+        node("AXLink", "Learn more", area),
+    ];
+    // A sign-in is drawn over the browser's empty page in place of one.
+    let mut secret = node("AXTextField", "Password", area);
+    secret.subrole = Some("AXSecureTextField");
+    let mut sign_in = node("AXGroup", "Sign in", area);
+    sign_in.subrole = Some("AXApplicationDialog");
+    sign_in.children = vec![node("AXTextField", "Username", area), secret];
+    // Another box of the browser's own, such as one that asks which app to
+    // open, says nothing about the page.
+    let mut asks = node("AXGroup", "Open Calculator?", area);
+    asks.subrole = Some("AXApplicationDialog");
+    asks.children = vec![node("AXPopUpButton", "App", area)];
     for (shown, state, next, failed) in [
-        (vec![], PageState::Loading, "wait until load", false),
+        (vec![], PageState::Blank, "navigate", false),
+        (
+            vec![
+                sign_in,
+                web("", "chrome-error://chromewebdata/", Some(true)),
+            ],
+            PageState::SignIn,
+            "answer_dialog",
+            false,
+        ),
+        (
+            vec![asks, web("Demo", url, Some(true))],
+            PageState::Loaded,
+            "",
+            false,
+        ),
         (
             vec![web("Demo", url, Some(false))],
             PageState::Loading,
@@ -214,8 +270,8 @@ fn a_tab_without_a_readable_page_says_why_and_what_to_do() {
         ),
         (
             vec![web("", "about:blank", Some(true))],
-            PageState::Loading,
-            "wait until load",
+            PageState::Blank,
+            "navigate",
             false,
         ),
     ] {
@@ -230,6 +286,61 @@ fn a_tab_without_a_readable_page_says_why_and_what_to_do() {
             state == PageState::Loaded || sight.loaded.is_some()
         );
     }
+    // While the tab loads something, or may, none of them is what it ends as.
+    for (shown, busy) in [
+        (vec![], Some(true)),
+        (vec![], None),
+        (vec![web("", "about:blank", Some(true))], Some(true)),
+        (
+            vec![web("New Tab", "chrome://newtab/", Some(true))],
+            Some(true),
+        ),
+        (
+            vec![web("", "chrome-error://chromewebdata/", Some(true))],
+            Some(true),
+        ),
+        (vec![web("Demo", url, Some(true))], Some(true)),
+    ] {
+        let sight = state_while(shown, busy);
+        assert_eq!(sight.state, PageState::Loading);
+        assert!(sight.finished() != Some(true));
+        assert!(sight.explained().contains("wait until load"));
+        assert!(sight.explained().contains("press Escape"));
+    }
+    // The page that is still shown can be used until the next one answers.
+    let old = state_while(vec![web("Demo", url, Some(true))], Some(true));
+    assert!(old.explained().contains("page shown can be read"));
+}
+
+#[test]
+fn the_address_bar_has_the_address_after_a_step_back_and_the_blocked_mark() {
+    const MARK: &[&str] = &["ContentSettingImageView"];
+    let shown = |bar: Fake, busy| {
+        let page = web("Demo", "https://demo.example/spa?step=2", Some(true));
+        let mut root = window(vec![tab("Demo", true)], vec![page]);
+        root.children[1].children = vec![bar];
+        open(
+            vec![(root.clone(), read_window(root, None))],
+            0,
+            busy,
+            &mut Titles::new(),
+        )
+        .document()
+    };
+    let blocked = "Pop-ups were blocked on this page.";
+    let document = shown(address_bar("demo.example/spa", blocked, MARK), Some(false));
+    checked("BrowserTabs", &document, "tabs");
+    assert_eq!(document["url"], "https://demo.example/spa");
+    assert_eq!(document["tabs"][0]["url"], "https://demo.example/spa");
+    assert_eq!(document["browser_marks"], json!([blocked]));
+    // Another button there is no mark, and an address on its way is not the
+    // page's.
+    let other = shown(
+        address_bar("demo.example/next", "Site", &["Other"]),
+        Some(true),
+    );
+    assert_eq!(other["url"], "https://demo.example/spa?step=2");
+    assert!(other.get("browser_marks").is_none());
 }
 
 #[test]
@@ -279,9 +390,9 @@ fn an_opened_page_that_failed_did_not_work() {
 }
 
 #[test]
-fn an_input_that_changed_the_tabs_worked_and_says_which_is_in_front() {
+fn tabs_that_changed_confirm_what_was_sent_and_say_which_is_in_front() {
     let place = listed(vec![popup("Pay - Brave", vec![])], 0).place();
-    let mut click = json!({"ok": false, "action": "click", "x": 1, "y": 1,
+    let mut click = json!({"ok": true, "action": "click", "x": 1, "y": 1,
         "confirmed": false, "unconfirmed": "?"});
     note_tabs(&mut click, place.clone());
     checked("BrowserActionResult", &click, "click");
@@ -291,6 +402,18 @@ fn an_input_that_changed_the_tabs_worked_and_says_which_is_in_front() {
     assert_eq!(click["tabs_changed"], true);
     assert_eq!(click["active_title"], "Pay");
     assert_eq!(click["active_popup"], true);
+    // The first of two clicks opened a tab, and the second was not sent.
+    let mut cut = json!({"ok": false, "action": "click", "x": 1, "y": 1,
+        "confirmed": false, "unconfirmed": "the second was not"});
+    note_tabs(&mut cut, place.clone());
+    checked("BrowserActionResult", &cut, "click");
+    assert_eq!(
+        (&cut["ok"], &cut["confirmed"]),
+        (&json!(false), &json!(false))
+    );
+    assert_eq!(cut["unconfirmed"], "the second was not");
+    assert_eq!(cut["tabs_changed"], true);
+    assert!(cut["note"].as_str().unwrap().contains("meanwhile"));
     // Whether typed text is in its field is for the field to say.
     let mut typed = json!({"ok": false, "action": "type", "characters": 3,
         "confirmed": false, "unconfirmed": "?"});
@@ -320,20 +443,32 @@ fn a_page_paused_in_the_debugger_is_said_beside_any_other_note() {
 
 #[test]
 fn a_history_command_says_what_followed_it() {
-    let page = |url: &'static str, loaded| state_of(vec![web("Demo", url, Some(loaded))]);
-    let own = state_of(vec![web("New Tab", "chrome://newtab/", Some(true))]);
-    let (first, second) = (
-        page("https://demo.example/", true),
-        page("https://demo.example/2", true),
-    );
-    // Another address, a load that began again, and a page of the browser.
-    assert!(first.moved(&second));
-    assert!(first.moved(&page("https://demo.example/", false)));
+    let while_busy = |url: &'static str, loaded, document, busy| {
+        let page = Fake {
+            identity: Some(document),
+            ..web("Demo", url, Some(loaded))
+        };
+        state_while(vec![page], Some(busy))
+    };
+    let page = |url: &'static str, loaded, document| while_busy(url, loaded, document, false);
+    let own = page("chrome://newtab/", true, 9);
+    let first = page("https://demo.example/", true, 1);
+    // Another address in the same document, the same one loaded again, and a
+    // page of the browser.
+    assert!(first.moved(&page("https://demo.example/2", true, 1)));
+    assert!(first.moved(&page("https://demo.example/", true, 2)));
     assert!(first.moved(&own) && own.moved(&first));
-    // The same page, a first load that ends, and a moment without a page.
+    assert!(own.moved(&page("chrome://newtab/", true, 10)));
+    // The same page, a first load that ends, a timer that fills a frame of it,
+    // and a moment without a page.
     assert!(!first.moved(&first.clone()) && !own.moved(&own.clone()));
-    assert!(!page("https://demo.example/", false).moved(&first));
+    assert!(!page("https://demo.example/", false, 1).moved(&first));
+    assert!(!first.moved(&page("https://demo.example/", false, 1)));
     assert!(!first.moved(&state_of(Vec::new())));
+    // The old page stays until the server of the next one answers.
+    let waits = while_busy("https://demo.example/", true, 1, true);
+    assert!(first.began_to_load(&waits) && !first.moved(&waits));
+    assert!(!waits.began_to_load(&waits) && !first.began_to_load(&first));
 
     let result = |action: &str, before: &Sight, followed| {
         let mut result = json!({"ok": true, "action": action, "pressed": true});
@@ -355,6 +490,12 @@ fn a_history_command_says_what_followed_it() {
         ),
         ("back", &own, Followed::Nothing, "no navigation followed"),
         ("reload", &own, Followed::Nothing, "is not known"),
+        (
+            "back",
+            &first,
+            Followed::Requested,
+            "another tab can have asked",
+        ),
         ("back", &first, Followed::Asked, "answer_dialog"),
     ] {
         let result = result(action, before, followed);
@@ -372,6 +513,8 @@ fn a_history_command_says_what_the_page_it_went_to_shows() {
         state,
         url: (!url.is_empty()).then(|| url.to_owned()),
         loaded: (!url.is_empty()).then_some(state == PageState::Loaded),
+        busy: None,
+        document: None,
     };
     let old = page("https://demo.example/", PageState::Loaded);
     let loading = page("https://demo.example/", PageState::Loading);
@@ -432,13 +575,16 @@ fn a_history_command_says_what_the_page_it_went_to_shows() {
         }
     }
     // A dialog a page opens before it shows anything looks like a crash.
-    let alert = || Some(json!({"kind": "alert", "title": "demo.example says"}));
+    let alert =
+        || Some(json!({"kind": "alert", "title": "demo.example says", "blocks_input": true}));
     for (state, dialog, ok, shown, said) in [
         (Loaded, None, true, "loaded", ""),
         (PageState::Loading, None, true, "loading", ""),
         (Crashed, None, false, "crashed", "crashed"),
         (NetworkError, None, false, "network_error", "own error page"),
         (Crashed, alert(), true, "loading", "answer_dialog"),
+        // The browser's own question, for a name and a password.
+        (PageState::SignIn, alert(), true, "sign_in", "Signing in is"),
         (Loaded, alert(), true, "loaded", "answer_dialog"),
     ] {
         let mut result = json!({"ok": true, "action": "reload", "pressed": true});

@@ -767,11 +767,22 @@ backend belongs to. Both actions refuse with 409 `idle_backend` unless
   menu reaches browser features. `type` takes up to 200 characters without
   line breaks, `press` one named key, and `scroll` `dx` and `dy`. Each input
   action brings the capture browser to the front and moves the pointer along a
-  short eased path. Just before a click or scroll, a hit test must find this
-  browser's page under the point, and the named control for a named click.
-  Before every key, the keyboard focus must be inside the page, so keys never
-  reach the address bar, a browser dialog or a menu; only Escape is allowed
-  anywhere in the browser. No event carries or presses Command, Shift, Option,
+  short eased path. A click or scroll is sent only after the pointer has
+  arrived and two hit tests in a row found this browser's page under it, and
+  the named control for a named click. Then a dialog is looked for, and one more
+  hit test is the last question before the button goes down. A control that moves is followed for up
+  to 10 seconds, a link that wraps is clicked on one of its lines, and a
+  checkbox or radio button hidden behind a drawing is clicked through its label,
+  or changed with the Space key when the browser does not say where the label is;
+  `note` says which. A link or a button inside a label is never clicked for it,
+  nor a text that another box can own.
+  A control that stays covered is refused, and the message says by what: a
+  window of another app, a box of the browser's own, or another element with its
+  ref.
+  The last question before every key is where the keyboard focus is, and it must
+  be inside the page, so keys never reach the address bar, a browser dialog or a
+  menu; only Escape is allowed anywhere in the browser but in a permission
+  request, which it would answer. No event carries or presses Command, Shift, Option,
   Control or Caps Lock, every key and button that goes down comes up again
   when an action fails, and a modifier an action is found to have turned on is
   released before it answers.
@@ -779,13 +790,23 @@ backend belongs to. Both actions refuse with 409 `idle_backend` unless
   Each of `click`, `type`, `press` and `scroll` answers with `confirmed`, and
   with `unconfirmed` saying in words what is known when it is false. It is
   true when an effect was seen: a control's state changed, a text field took
-  the focus, the field holds the typed text, the page or the focus moved, or a
-  dialog opened. `ok` is false when the action was sent and is seen not to
+  the focus, the field holds the typed text, the page or the focus moved,
+  a link's page began to load, or a dialog opened. When something loads after
+  any other click or a key, a timer of the page can have started it, so
+  `unconfirmed` says that and `wait` until `load` names the page that came. A page that still scrolls is waited for
+  as long as it moves, for up to 10 seconds. `ok` is false when the action was sent and is seen not to
   have worked, such as a checkbox that stayed as it was; `ok` true with
   `confirmed` false means it was sent and nothing speaks against it, as for a
   button that shows no state. After `type` the field is read back:
   `field_characters` is its length, and `ok` is true only when it holds the
-  text. Its content is never returned. An option of an open select is chosen
+  text. Its content is never returned. A date or time field takes the form a
+  page's script gets (`2026-12-23`, `09:30`, `2026-12`, `2026-W52`) and is typed
+  part by part, whatever order it shows them in, and only into the field that was
+  named: when the page moves the focus out of it, nothing is typed. Where the
+  field's `min` and `max` leave so little that a month could be a day, and the
+  browser does not name the parts in English, it is refused and nothing is
+  typed. A color field is refused, since
+  the browser opens its own color picker for it. An option of an open select is chosen
   through accessibility, because macOS draws that list apart from the page;
   the page gets trusted `input` and `change` events. An option of a closed
   select is refused.
@@ -794,17 +815,29 @@ backend belongs to. Both actions refuse with 409 `idle_backend` unless
   one is open `click`, `type`, `press`, `scroll`, `open_url` and every
   `browser_action` but `answer_dialog` and `wait` are refused with 409
   `dialog_open`. Results name the open dialog under `dialog` with its `kind`
-  and `title`; kind `browser` is one of the browser's own, such as a permission
-  request or a sign-in. It refuses nothing by itself, unless it has
-  `holds_window`: a box macOS puts on the window, such as the question where to
-  save a download, takes every click and key, so `click`, `type` and `press`
-  answer `dialog_open` until it closes. So do `back`, `forward` and `reload`,
-  which the browser disables meanwhile. `press` with `Escape` cancels it, and
-  the download with it. `open_url` and the tab actions still work. `scroll`
-  turns the wheel at the page's center and answers 409 `target_unavailable`
-  while the box covers that.
-  A macOS alert over the whole browser has `holds_browser`: every input,
-  `back`, `forward` and `reload` answer `dialog_open` until it closes.
+  and `title`. `kind` `browser` is one of the browser's own. For those
+  `blocks_input` says whether a click or a key for the page is lost, and `note`
+  what the box is and what to do:
+
+  | The browser's own | `blocks_input` | Next step |
+  | --- | --- | --- |
+  | A permission request | false: the page goes on and takes input | The researcher answers it, or go on |
+  | A box macOS puts on the window (`holds_window`), such as the question where to save a download or which file to pick | true | `answer_dialog` with `accept` false cancels it, and the download with it |
+  | The print preview, from `window.print()` | true | `answer_dialog` with `accept` false closes it; nothing is printed |
+  | A sign-in the server asks for | true | `answer_dialog` with `accept` false goes on without; signing in is for the researcher |
+  | A macOS alert over the whole browser (`holds_browser`) | true, `scroll` and the menu commands included | `press` `Escape` closes some; otherwise the researcher answers it |
+  | Any other | null: not known | The researcher answers it |
+
+  While `blocks_input` is true, `click`, `type` and `press` answer
+  `dialog_open`. So do `back`, `forward` and `reload`, except under a sign-in,
+  which they can leave. `press` with `Escape` is still sent. `open_url` and the
+  tab actions still work. Under a box with `holds_window`, `scroll` turns the
+  wheel at the page's center and answers `dialog_open` while the box covers
+  that. None of the browser's own is ever accepted.
+
+  A session with a profile of its own (`fresh_profile`) never asks where to save:
+  its downloads go to `downloads` in the session folder and are never opened. A
+  profile that lasts keeps its owner's setting, and Brave asks by default.
 
   The frameworks are loaded at run time, only in the backend process, never in
   its sandboxed analysis workers. The actions
@@ -1019,20 +1052,31 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   playing" or "Network error", is taken off. The page's exact title is known
   while its tab is selected and kept from then, so one that ends in the same
   words stays whole.
-- `page_state` is `loaded`, `loading` (a page that has not finished, or no page
-  yet), `network_error` (the browser's error page: an address that could not be
-  opened, or a certificate that is not trusted), `crashed`, or `browser_page` (one
-  of the browser's own, such as New Tab).
+- `page_state` is `loaded`; `loading`, for a page that has not finished, one
+  that has while its tab loads the next, or no page yet; `network_error`, the
+  browser's error page, for an address that could not be opened or a certificate
+  that is not trusted; `crashed`; `sign_in`, when the server asks for a user
+  name and a password first; `blank`, for `about:blank` or an answer without a
+  page, as with status 204, where nothing more comes; or `browser_page`, one of
+  the browser's own, such as New Tab. `url` is what the address bar shows once
+  nothing loads, since the page's own accessibility element keeps the old
+  address after a step back within one document. `browser_marks` lists what the
+  browser marks in the address bar in its own words, such as a popup window it
+  blocked. A click that made the browser block one has it too, while that page
+  is still the one in front.
 - `GET /api/browser/snapshot` (`get_browser_snapshot`) walks the active page,
   cross-origin frames included, into `nodes`: links (with `url`), every
   control role `list_inputs` knows (with `name`, the states above and
-  `focused`), frames (`frame_depth`), and, with `page_text=1`, headings
+  `focused`), number, date, time and color fields included (`spinbutton`,
+  `datefield`, `timefield`, `color`), frames (`frame_depth`), and, with `page_text=1`, headings
   (`level`), text runs, image descriptions and field `value`s. Each node has
   a viewport rectangle, `visible` (the browser cuts a rectangle to what is
   scrolled into view, so one below the fold keeps no height), and a `ref`
   (`e1`, `e2`, ...). A ref stays
   with its element across snapshots while the element exists, and `click`,
-  `type` and `scroll` accept it. Password fields are `masked` and their values
+  `type`, `hover` and `scroll` accept it. A link or control the page gives no
+  name, such as a button that is only an icon, has what its markup says instead:
+  `dom_id` and `dom_class`, and with `page_text=1` the picture in it, `image`. Password fields are `masked` and their values
   are never read. A walk keeps at most 2000 links, controls and frames, and
   apart from them at most 2000 headings, texts and images, so a page of text
   never takes refs from the controls after it. It visits at most 10,000
@@ -1073,9 +1117,32 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   `click` (`ref`, or `x` and `y`, or `role` and `name`, plus `count`),
   `type` (`text`, optional `ref` to click first, `clear` to select and delete
   the field's text first, without any key combination, `submit` to press Enter
-  after, which is not pressed when the field does not hold the text), `press`
-  and `scroll` (`dx` and `dy`, or `ref` to scroll that element into view) are
-  the input actions above with refs. `navigate` opens an HTTP(S) URL without
+  after, which is pressed only when the field was read back and holds the
+  text), `press` and `scroll` (`dx` and `dy`, or `ref` to scroll that element
+  into view) are the input actions above with refs. A ref names what the
+  snapshot read there. An element that the page has kept is compared with that
+  before the button goes down, before the first key and before an option is
+  chosen: when its role, its name or its address is another one now, the answer
+  is 409 `state_conflict` and says what it is called now, and nothing is sent,
+  also for a name that only counts up. Role and `name` then find what is there.
+  Of controls that read alike, as "Delete" in every row of a list, the texts
+  beside it that tell it from the others are compared as well. A ref whose
+  element the page has made anew names another one only when that has the same
+  role, name and place, stands among the same things, and has no ref of its own;
+  `note` says so. In every other case the answer is 409 `state_conflict`, and a
+  new snapshot has the refs to use. A control inside the named one, such as a
+  button in a card that is a link, gets no click meant for the card: another
+  place of the card is pressed, and where there is none the answer names the
+  control inside. `type` without a date follows the keyboard focus: a page that
+  gives it to another field than `ref` names gets the text there, `note` says so,
+  and Enter is not pressed. A date or a week that the calendar does not have is
+  refused before anything is typed, since the page would get an empty value for
+  it. `press` goes to what has the focus, whose role is in `focus_role`. `hover` rests the
+  pointer on what `click` would press, without pressing, and for up to 2 seconds
+  looks for what the page shows then: `appeared` lists the new links and
+  controls with their refs, and `texts_appeared` counts the new texts. It takes a
+  new snapshot for that. On a page too large to be read to its end `confirmed` is
+  false, since two such reads do not end at the same place. `navigate` opens an HTTP(S) URL without
   credentials in a new tab through the `open_url` relay, then presses the
   close button of the tab or popup window it replaces; the new page has no
   back history, and `previous_tab_kept` names why the old one stayed, if it
@@ -1090,15 +1157,16 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   (409 `dependency_unavailable`). A disabled one, such as `back` on a tab's
   first page, is refused with 409 `target_unavailable`. The menu takes a press
   even when the browser does nothing with it, so `confirmed` is true only when
-  a navigation was seen within 5 seconds: the browser requested a page, or the
-  tab shows another one. Otherwise `unconfirmed` says what is known. A
-  navigation that was seen is followed for a moment, as for `navigate`:
-  `page_state` says what the tab shows of the page it went to, with `ok` false
-  and the next step in `note` for a crash or a dead address, and `dialog` names
-  one that opened with the page. `switch_tab` brings the window of the tab or
-  popup at `index` to the front and presses the tab,
-  and answers 409 `command_outcome_unknown` when the browser does not show
-  it selected in time, since the press was already sent; `close_tab` presses
+  a navigation of the tab in front was seen within 5 seconds: it shows another
+  page or the same one loaded again, or it loads and the browser requested a
+  page. A page that only another tab can have asked for is not one, and
+  `unconfirmed` says what is known. A navigation that was seen is followed for a
+  moment, as for `navigate`: `page_state` says what the tab shows of the page it
+  went to, with `ok` false and the next step in `note` for a crash or a dead
+  address, and `dialog` names one that opened with the page. `switch_tab` brings
+  the window of the tab or popup at `index` to the front and presses the tab, and
+  answers 409 `command_outcome_unknown` when the browser does not show it
+  selected in time, since the press was already sent; `close_tab` presses
   the close button of the tab at `index` or of the active tab, identified by
   its close subrole, identifier or localized Close name and never another
   button in the tab (409 `dependency_unavailable` when none is), or a popup
@@ -1108,19 +1176,26 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   selected again. `ok`, `closed` and `confirmed` are false when the tab was not
   seen to go, `unconfirmed` says why, and a page that asks before it is left
   has its question under `dialog`. Every action that can change the tabs
-  returns `active_index`, `active_title`, `active_popup` and `tab_count`; an
-  input or an answer that changed them also has `tabs_changed`, as when a click
-  opened a popup window or a popup closed itself. While a page is paused in
+  returns `active_index`, `active_title`, `active_popup` and `tab_count`. An
+  input or an answer during which a tab or popup window opened or closed, or
+  another one came to the front, also has `tabs_changed`. A click or a key that
+  was sent whole is `confirmed` by it; one that has `ok` false stays so, and
+  `note` says that the tabs changed meanwhile. While a page is paused in
   the debugger, each result has `debugger_paused`. `answer_dialog` presses the OK or Cancel button of the
   page's open dialog (`accept` true or false), after writing `text` into a
   prompt, and waits for it to close; it answers `ok` false when the dialog is
-  still there, and refuses the browser's own dialogs (409
-  `target_unavailable`). `wait` polls the store every
+  still there. With `accept` false it also cancels the browser's own boxes the
+  table above names; every other one is refused with 409 `target_unavailable`
+  and what to do instead. `wait` polls the store every
   100 ms and returns `settled` once no network record arrived for `quiet_ms`
   (100 to 10,000, default 500) and, with `until` `load`, the active page also
-  reports it loaded; at most `timeout_ms` (100 to 20,000, default 10,000),
-  its last poll included. With `load`, an error page or a crashed one ends the
-  wait early, `settled` false, and `page_state` and `note` say so. Every action answers within 25 seconds, below
+  reports it loaded and no other one is on its way; at most `timeout_ms` (100 to
+  20,000, default 10,000), its last poll included. A tab shows its old page,
+  loaded, until the next one's server answers. So `load` also asks whether the
+  browser says the tab loads something and whether a page was requested without
+  an answer yet (`navigation_pending`), and `url` names the page the answer is
+  about. An error page, a crashed one, a sign-in or a blank tab ends the wait
+  early, `settled` false, and `page_state` and `note` say so. Every action answers within 25 seconds, below
   `reb-api`'s default 30-second client timeout, since its work cannot be
   stopped once the client has gone. It is one deadline that every step
   stops at, the wait for another session's input included: that wait ends

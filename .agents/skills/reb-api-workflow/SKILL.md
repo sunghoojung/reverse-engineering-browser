@@ -231,21 +231,27 @@ pages uses the narrower setup below.
    shows the page with the clickable refs drawn when layout matters.
 3. `browser_action {"body": {"action": "click", "ref": "e7"}}`, or `type`
    with `ref`, `text`, `clear` and `submit`, `scroll` with `ref` for an
-   element that is not `visible`, `navigate` or `new_tab` with a URL inside
+   element that is not `visible`, `hover` with `ref` for a menu that opens
+   under the pointer (`appeared` has the refs of what came), `navigate` or `new_tab` with a URL inside
    the authorization, `back`, `forward`, `reload`, `switch_tab` or
    `close_tab` with an index from `get_browser_tabs`. `confirmed` true means
    the effect was seen, `unconfirmed` says why it was not, and `ok` false
    means it did not work. `dialog` names an alert, confirm, prompt or
    beforeunload dialog the page opened; read its message in the snapshot and
    answer it with `answer_dialog` (`accept`, `text` for a prompt), since
-   everything else is refused with `dialog_open` until then. A dialog with
-   `holds_window` is the browser's own, such as the question where to save a
-   download: `press` `Escape` cancels it.
-   `tabs_changed` means a tab or popup window opened or closed; the browser
-   tools act on the one `active_title` names, and `switch_tab` goes back.
+   everything else is refused with `dialog_open` until then. Kind `browser` is
+   the browser's own, and its `note` says what to do. With `blocks_input` false,
+   as for a permission request, go on. With true, `answer_dialog` with `accept`
+   false cancels the question where to save a download, the print preview and a
+   sign-in.
+   `tabs_changed` means a tab or popup window opened or closed meanwhile; the
+   browser tools act on the one `active_title` names, and `switch_tab` goes back.
    `page_state` says what an opened page shows, a dead address included.
+   `browser_marks` names a popup window the browser blocked.
 4. `browser_action {"body": {"action": "wait", "until": "load"}}` (or the
-   default `network_idle`); `settled` false means the timeout came first.
+   default `network_idle`); after a click on a link it waits for the next page,
+   and `url` says which page the answer is about. `settled` false means the
+   timeout came first or waiting changes nothing, as `note` says.
 5. `get_events {"after": "<events_after of step 3>", "category": "network"}`
    reads the records stored since that action started. Other tabs, timers,
    polling and late records of earlier steps land there too, so check a
@@ -253,7 +259,11 @@ pages uses the narrower setup below.
    them with `get_request_headers`, `get_request_stack` or `get_artifacts` as
    usual.
 6. Take a new snapshot after the page changes. A ref whose element left the
-   page is refused (`state_conflict`), never clicked elsewhere.
+   page or became another control is refused (`state_conflict`), never clicked
+   elsewhere; one the page only drew again in the same place among the same
+   things still works, and `note` says so. Rows of a table that read alike are
+   refused then. On a page that redraws itself all the time, click by `role` and
+   `name`.
 7. `session_action {"body": {"action": "end", "confirm": true}}`. After it, or
    when the browser was closed by hand, `start_live_session` starts the next
    session on the same connection; the evidence stays in `session_dir`.

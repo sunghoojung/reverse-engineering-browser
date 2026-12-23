@@ -20,7 +20,7 @@
         document.querySelector('#console-experiment-traffic').dataset.session = session;
         document.querySelector('#console-experiment-traffic').dataset.document = target;
         document.querySelector('#console-traffic-title').textContent = `Console experiment · document ${target}`;
-        document.querySelector('#console-traffic-notice').textContent = `Session ${session}. Metadata only; paths, queries, headers and bodies are excluded. “After evaluation request” indicates observation order, not proven causation.${dropped ? ` ${dropped} events dropped before delivery.` : ''}`;
+        document.querySelector('#console-traffic-notice').textContent = `Session ${session}. Metadata only; paths, queries, headers and bodies are excluded. “After evaluation request” indicates observation order, not proven causation.${dropped ? ` ${countText(dropped, 'event')} dropped before delivery.` : ''}`;
         const container = document.querySelector('#console-traffic-events'); container.replaceChildren();
         const records = [...consoleTraffic.values()].filter(record => record.session === session && record.document_id === target);
         if (!records.length) container.textContent = 'No completed resources observed in this document since connection. Run a request, then open Experiment activity again.';

@@ -91,6 +91,9 @@ forcing UTF-8.
 JWT decoding only validates compact structure, canonical Base64URL segments,
 JSON objects, and one string `alg` header. It labels decoded
 claims as untrusted until an explicit supported HMAC verification succeeds.
+A verdict belongs to the exact input it was made for: any edit of the token,
+key, claims or algorithm drops it at once and the result says **Not verified**,
+and a check that ends after an edit is not shown.
 Unsupported algorithms are decoded but never reported as verified. `alg:none`
 must have an empty signature and is always labeled unsigned.
 

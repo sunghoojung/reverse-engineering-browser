@@ -176,7 +176,7 @@ async function main() {
   assert(guestText.includes('18446744073709551615'));
   assert(guestText.includes('explicit-adapter'));
   assert(guestText.includes('session 101 · process 3 · seq 105 · native probe · vm/wasm_guest_dispatch'));
-  assert(guestText.includes('1 accepted guest samples are outside the retained window.'));
+  assert(guestText.includes('1 accepted guest sample is outside the retained window.'));
   await nextTurn();
   await nextTurn();
   assert.deepEqual(forbidden, [], 'startup/navigation must not attempt CDP transport');

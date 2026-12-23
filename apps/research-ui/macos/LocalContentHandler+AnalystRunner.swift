@@ -140,8 +140,15 @@ extension LocalContentHandler {
       metadata["byte_size"] = selectedBytes.count
       evidence["selected_artifact"] = metadata
     }
+    // Runner input v3: a JSON line with the run and empty evidence lists, then
+    // lines `["events",[...]]` that add records to one list, then an empty
+    // line, then the selected artifact's bytes. Each line is one JavaScript
+    // string in the runner, which cannot hold a large store whole.
+    let evidenceLists = ["events", "artifacts", "trace_edges", "signal_profiles"].map {
+      ($0, evidence.updateValue([Any](), forKey: $0) as? [Any] ?? [])
+    }
     let runnerInput: [String: Any] = [
-      "protocol_version": 2,
+      "protocol_version": 3,
       "run_id": runID,
       "script_id": scriptID,
       "library_generation": generation,
@@ -149,12 +156,35 @@ extension LocalContentHandler {
       "variables": variables,
       "evidence": evidence,
     ]
-    // Runner input v2: one JSON line, then the selected artifact's bytes.
     var data = try JSONSerialization.data(withJSONObject: runnerInput)
-    data.reserveCapacity(data.count + 1 + selectedBytes.count)
+    data.append(0x0a)
+    for (name, records) in evidenceLists {
+      try Self.appendAnalystRecords(records, named: name, to: &data)
+    }
     data.append(0x0a)
     data.append(selectedBytes)
     return (data, runID)
+  }
+
+  /// One evidence list as lines of runner input v3. A line holds at most 16 MiB
+  /// of records, unless one record is longer.
+  private static func appendAnalystRecords(
+    _ records: [Any], named name: String, to data: inout Data
+  ) throws {
+    var held = 0
+    for record in records {
+      let text = try autoreleasepool {
+        try JSONSerialization.data(withJSONObject: record, options: .fragmentsAllowed)
+      }
+      if held > 0 && held + text.count > 16 * 1_024 * 1_024 {
+        data.append(contentsOf: "]]\n".utf8)
+        held = 0
+      }
+      data.append(contentsOf: (held == 0 ? "[\"\(name)\",[" : ",").utf8)
+      data.append(text)
+      held += text.count
+    }
+    if held > 0 { data.append(contentsOf: "]]\n".utf8) }
   }
 
   private func localAnalystFailure(
@@ -401,7 +431,7 @@ extension LocalContentHandler {
         throw LocalHTTPError(status: 400, message: "Analyst workspace action is invalid")
       }
     } catch let error as LocalHTTPError {
-      sendError(error.message, status: error.status, to: task)
+      sendError(error.message, status: error.status, code: error.code, to: task)
       return
     } catch {
       sendError(error.localizedDescription, status: 500, to: task)

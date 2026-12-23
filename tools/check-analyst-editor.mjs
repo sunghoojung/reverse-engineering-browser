@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
+import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {runInNewContext} from 'node:vm';
 import {notebookModels} from './check-investigation-notebook.mjs';
 import {evidenceModelsSource} from './evidence-models-source.mjs';
 import {readResearchUiApp} from './research-ui-app.mjs';
+import {countTextSource} from './count-text-source.mjs';
 
 const copy = value => JSON.parse(JSON.stringify(value));
 export function analystFixtureLibrary(empty) {
@@ -55,7 +58,10 @@ async function controllerFixture(root) {
     localAnalystPendingSave:null,localAnalystRefreshing:false,localAnalystSaving:false,localAnalystStatus:'ready',localAnalystMessage:'Loaded',
     analystSelectedFileId:1,analystSelectedFolderId:2,analystExpandedFolderIds:new Set([1,2]),analystDraftDirty:false,analystFolderDirty:false,
     analystFolderRowsShown:new Map()};
-  const f={state,elements:analystElements,document,server:copy(state.localAnalyst),mode:'ready',calls:[],timers:new Set(),held:[]};
+  const f={state,elements:analystElements,document,answers:[],server:copy(state.localAnalyst),mode:'ready',calls:[],timers:new Set(),held:[]};
+  // The backend's tag covers the content too, so no page can make it up.
+  const tag=library=>`"local-analyst-${library.generation}-${createHash('sha256').update(JSON.stringify(library)).digest('hex').slice(0,16)}"`;
+  const stored=library=>Response.json(library,{headers:{ETag:tag(library)}});
   const context={state,analystElements,document,console,TextEncoder,TextDecoder,Uint8Array,AbortController,Response,
     emptyLocalAnalystWorkspace:empty,ANALYST_LIST_PAGE:200,location:{protocol:'http:'},formatByteSize:n=>`${n} B`,renderAnalystExecution(){},renderAnalystHistory(){},
     // The shared code view's editor: the textarea keeps the text, the mirror is colored as its language.
@@ -78,12 +84,14 @@ async function controllerFixture(root) {
         if(f.mode==='committed-conflict')return Response.json({error:'Stale generation after lost acknowledgement'},{status:409});
         if(f.mode==='malformed-ack')return new Response('{');
         if(f.mode==='wrong-ack')return Response.json({...f.server,generation:f.server.generation+1});
-        return Response.json(f.server);
+        return stored(f.server);
       }
       if(f.mode==='hold-get')await new Promise(resolve=>f.held.push(resolve));
       if(['commit-drop-read-fails','read-fails'].includes(f.mode))throw new Error('Synthetic load failure');
-      return Response.json(before);
+      return options.headers?.['If-None-Match']===tag(before)?new Response(null,{status:304,headers:{ETag:tag(before)}}):stored(before);
     }};
+  // What each library read answered.
+  const answer=context.fetch;context.fetch=async(url,options)=>{const response=await answer(url,options);if(url==='/api/local-analyst')f.answers.push(response.status);return response;};
   f.context=context;
   f.ui=runInNewContext(evidenceModelsSource(root)+'\n'+
     (await readFile(join(root,'apps/research-ui/source_facts.js'),'utf8'))+'\n'+section+
@@ -176,6 +184,23 @@ export async function checkAnalystController(root) {
   assert.equal(await f.ui.saveAnalystFile(),false);await f.ui.createAnalystFile('scratchpad');assert.equal(f.postCount(),1);
   f.mode='ready';assert.equal(await f.ui.refreshLocalAnalyst(true),true);assert.equal(f.state.analystDraftDirty,false);assert.equal(f.state.localAnalystPendingSave,null);assert.equal(f.postCount(),1);
 
+  // After a save the page asks with the tag the store sent, so the same
+  // library is not sent again.
+  f=await controllerFixture(root);f.edit('Tagged');assert.equal(await f.ui.saveAnalystFile(),true);
+  assert.equal(await f.ui.refreshLocalAnalyst(),true);assert.equal(await f.ui.refreshLocalAnalyst(),true);assert.deepEqual(f.answers,[304,304],'A load after a save is not sent again');
+
+  // The store answered that it did not save, and why. The readback only settles
+  // whether an earlier attempt of the same request had been stored.
+  f=await controllerFixture(root);f.edit('Refused');f.mode='busy';assert.equal(await f.ui.saveAnalystFile(),false);
+  assert.equal(f.state.localAnalystMessage,'Not saved: Workspace busy or stale. The saved files are unchanged and your draft is kept.');
+  assert(f.state.analystDraftDirty);assert.equal(f.elements.content.value,'Refused');f.mode='ready';assert.equal(await f.ui.saveAnalystFile(),true);
+  for(const [body,expected] of [[{error:'Disk is full.'},/^Not saved: Disk is full\. The saved files are unchanged/],
+    [{error:'Published, but not synchronized',code:'command_outcome_unknown'},/^Save could not be confirmed: Published, but not synchronized\./]]){
+    f=await controllerFixture(root);f.edit('Kept draft');originalFetch=f.context.fetch;
+    f.context.fetch=async(url,options={})=>options.method==='POST'?Response.json(body,{status:500}):originalFetch(url,options);
+    assert.equal(await f.ui.saveAnalystFile(),false);assert.match(f.state.localAnalystMessage,expected);assert(f.state.analystDraftDirty);assert.equal(f.elements.content.value,'Kept draft');
+  }
+
   // A failed POST followed by the same original generation may be retried only
   // explicitly with that original generation. CAS guards a delayed first write.
   f=await controllerFixture(root);f.edit('Explicit retry');f.mode='fail-before';assert.equal(await f.ui.saveAnalystFile(),false);
@@ -185,7 +210,7 @@ export async function checkAnalystController(root) {
   // A real concurrent change never advances the dirty owner's original base.
   for(const mode of ['busy','ready']){
     f=await controllerFixture(root);f.edit('Local conclusion');f.server.files[0].content='Remote conclusion';f.server.files[0].content_bytes=17;f.server.generation=2;f.mode=mode;
-    if(mode==='busy'){assert.equal(await f.ui.saveAnalystFile(),false);assert(f.state.localAnalystNeedsReload);}
+    if(mode==='busy'){assert.equal(await f.ui.saveAnalystFile(),false);assert(f.state.localAnalystNeedsReload);assert.match(f.state.localAnalystMessage,/^Not saved: Workspace busy or stale\. Your draft/);}
     assert.equal(await f.ui.refreshLocalAnalyst(true),false);assert.equal(f.state.localAnalyst.generation,1);assert.equal(f.elements.content.value,'Local conclusion');
     const count=f.postCount();assert.equal(await f.ui.saveAnalystFile(),false);assert.equal(f.postCount(),count);
     f.ui.discardAnalystDraft();assert.equal(await f.ui.refreshLocalAnalyst(true),true);assert.equal(f.elements.content.value,'Remote conclusion');
@@ -307,7 +332,10 @@ async function checkAnalystCancel(root) {
     vmAnalysisStatus:'ready',vmFindings:[],analystReader:null,analystReading:null,analystRunRefusal:null,eventsLimited:false,artifactCatalogLimit:0};
   const posts=[],notices=[],reads=[];
   const ticks=[];
-  const context={state,analystElements,performance,ANALYST_LIST_PAGE:200,
+  // A run's request keeps the text parts it was made of.
+  class RunBlob extends Blob{constructor(parts,options){super(parts,options);this.parts=parts;}}
+  const location={protocol:'http:'};
+  const context={state,analystElements,performance,ANALYST_LIST_PAGE:200,Blob:RunBlob,location,
     // The elapsed-seconds notice reschedules itself; the check runs ticks by hand.
     setTimeout:callback=>ticks.push(callback),
     analystFile:()=>({id:4,kind:'analyst-script',name:'probe.js',content:'return 1;'}),selectedSource:()=>null,AbortController,
@@ -317,9 +345,10 @@ async function checkAnalystCancel(root) {
     setAnalystNotice:(kind,message)=>notices.push({kind,message}),
     fetch:(path,options)=>new Promise((resolve,reject)=>{
       if(!options.body){reads.push({path,resolve});options.signal.addEventListener('abort',()=>reject(options.signal.reason));return;}
-      posts.push({body:JSON.parse(options.body),reply:(status,value)=>resolve({ok:status<400,status,json:async()=>value})});
+      const parts=options.body.parts;
+      posts.push({parts,body:JSON.parse(parts?parts.join(''):typeof options.body==='string'?options.body:new TextDecoder().decode(options.body)),sent:options.body,reply:(status,value)=>resolve({ok:status<400,status,json:async()=>value})});
     })};
-  const ui=runInNewContext(slice('      function selectedAnalystArtifact()','      let analystResultView = null;')+slice('      function analystEvidenceText(','      function renderAnalystHistory()')+
+  const ui=runInNewContext(countTextSource+slice('      function selectedAnalystArtifact()','      let analystResultView = null;')+slice('      function analystEvidenceText(','      function renderAnalystHistory()')+
     slice('      async function runLocalAnalystScript()','      // Source ownership never comes from a URL.')+';({renderAnalystExecution,runLocalAnalystScript,cancelLocalAnalystScript,analystEvidenceText,showAnalystRunRefusal})',context);
   context.renderLocalAnalyst=ui.renderAnalystExecution;
   const settle=()=>new Promise(resolve=>globalThis.setTimeout(resolve,0));
@@ -358,6 +387,9 @@ async function checkAnalystCancel(root) {
   const wholePost=post('run_local_analyst_script');
   assert.deepEqual(wholePost.body.evidence.events.map(event=>event.sequence_number),['1','2','3']);
   assert.deepEqual(wholePost.body.evidence.artifacts,[{artifact_id:'7',kind:'wasm'}]);
+  // No string holds the whole request: every page read stays its own part.
+  assert(wholePost.sent instanceof RunBlob);assert.equal(wholePost.sent.type,'application/json');
+  for(const part of ['{"sequence_number":"1"},{"sequence_number":"2"}','{"sequence_number":"3"}','{"artifact_id":"7","kind":"wasm"}'])assert(wholePost.parts.includes(part),part);
   assert.equal(wholePost.body.evidence.summary.included.events,3);assert.equal(wholePost.body.evidence.summary.unreadable_event_lines,2);
   assert.match(notices.at(-1).message,/^Run 1 is running in a fresh isolated helper process/);
   wholePost.reply(200,result(1));await whole;
@@ -369,6 +401,12 @@ async function checkAnalystCancel(root) {
     assert.equal(notices.at(-1).message,`Analyst run failed: The stored evidence could not be read: ${reason}. The script did not start.`);
     assert.equal(state.analystRuns[0].outcome,'failed');assert.equal(posts.length,0);
   }
+  // The packaged app's reb:// handler is never given a Blob's bytes.
+  location.protocol='reb:';state.analystNextRunId=1;analystElements.confirm.checked=true;const native=ui.runLocalAnalystScript();
+  await answer('/api/events?after=0&limit=5000',page('events',[{sequence_number:'é'}],1,1));await answer('/api/artifacts?after=0&limit=5000',page('artifacts',[],0,0));
+  for(let i=0;i<200&&!posts.length;i++)await settle();
+  const nativePost=post('run_local_analyst_script');assert(nativePost.sent instanceof ArrayBuffer);assert.deepEqual(nativePost.body.evidence.events,[{sequence_number:'é'}]);
+  nativePost.reply(200,result(1));await native;location.protocol='http:';state.analystNextRunId=5;
   // Cancel while reading stops the read; the runner never hears of the run.
   analystElements.confirm.checked=true;const unread=ui.runLocalAnalystScript();
   assert.equal(analystElements.cancel.disabled,false);await ui.cancelLocalAnalystScript();await unread;
@@ -408,4 +446,31 @@ async function checkAnalystCancel(root) {
   assert.equal(state.analystCancelRunId,null);
   console.log('PASS Analyst runs: refusals beside Run with focus on the field, every stored event and artifact by page, unreadable lines counted, a failed or cancelled read starts nothing (production functions; not rendered QA)');
   console.log('PASS Analyst cancellation: requested state survives renders, one request per run, late refusals keep the completion notice and leave Cancel disabled (production functions; not rendered QA)');
+}
+
+// The real Node runner over runner input v3, as analyst.rs writes it.
+export async function checkAnalystRunner(root) {
+  const ui=join(root,'apps/research-ui');
+  const run=(source,lines=[],artifact=null,end='\n')=>{
+    const header={protocol_version:3,run_id:7,script_id:2,library_generation:3,source,variables:{},evidence:{events:[],artifacts:[],trace_edges:[],signal_profiles:[],
+      vm_analysis:null,selected_artifact:artifact?{artifact_id:'1',byte_size:artifact.length}:null,summary:{}}};
+    const input=Buffer.concat([Buffer.from([header,...lines].map(line=>`${JSON.stringify(line)}\n`).join('')+end),artifact??Buffer.alloc(0)]);
+    const child=spawnSync(process.execPath,['--permission',`--allow-fs-read=${ui}`,'--disable-proto=throw','--no-addons',join(ui,'analyst_runner_node.js'),join(ui,'analyst_runner_core.js')],
+      {input,maxBuffer:2**30,encoding:'utf8'});
+    return JSON.parse(child.stdout);
+  };
+  // Lines add to their list in order, and the artifact may hold line breaks.
+  const read=run(`const {Evidence}=WB.Node;return {events:Evidence.events(),artifacts:Evidence.artifacts(),frozen:Object.isFrozen(Evidence.events()),
+    text:Evidence.selectedArtifact().content,bytes:Evidence.selectedArtifactBytes().length,left:typeof REBInput};`,
+  [['events',[{id:1},{id:'é\n'}]],['events',[{id:3}]],['artifacts',[{artifact_id:'9'}]]],Buffer.from('\n\na\n'));
+  assert.equal(read.error,'');
+  assert.deepEqual(JSON.parse(read.result_text),{events:[{id:1},{id:'é\n'},{id:3}],artifacts:[{artifact_id:'9'}],frozen:true,text:'\n\na\n',bytes:4,left:'undefined'});
+  assert.equal(run('return 1',[['events',[{id:1}]]],null,'').error,'Analyst runner input ended before its evidence did','a cut input runs nothing');
+  // An answer no string could hold fails and says what to narrow, even when
+  // the script swallows the refusal; the log before it is kept.
+  const large=/^The result and log are over 267 million characters, more than a run can hand back\. Return or log less\.$/;
+  const caught=run("console.log('kept');try{console.log('a'.repeat(2.8e8));}catch{}return 1");
+  assert.equal(caught.outcome,'failed');assert.match(caught.error,large);assert.deepEqual(caught.logs,[{level:'log',text:'"kept"'}]);
+  assert.match(run("return '\\u0001'.repeat(1e8)").error,large,'escaping counts');
+  console.log('PASS Analyst runner: evidence lists arrive in lines, a cut input runs nothing, an answer too large for one string is refused with what to narrow');
 }

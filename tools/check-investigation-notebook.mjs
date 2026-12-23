@@ -88,8 +88,10 @@ export async function checkNotebookCore(root) {
     const captured = copy(library);
     if (mode === 'hold') await new Promise(resolve => pending.push(resolve));
     if (options.method === 'POST') {
-      if (mode === 'conflict') return Response.json({error: 'fixture'}, {status: 409});
-      if (mode === 'error') return Response.json({error: 'fixture'}, {status: 503});
+      if (mode === 'conflict') return Response.json({error: 'Fixture changed elsewhere'}, {status: 409});
+      if (mode === 'error') return Response.json({error: 'Fixture disk is full.'}, {status: 500});
+      if (mode === 'dropped') throw new Error('Fixture connection lost');
+      if (mode === 'not-json') return new Response('<html>', {status: 502});
       const request = JSON.parse(options.body); assert.equal(request.expected_generation, library.generation);
       library = replaceLibrary(library, request);
       if (mode === 'wrong-receipt') return Response.json(captured);
@@ -99,14 +101,23 @@ export async function checkNotebookCore(root) {
     if (mode === 'malformed') return Response.json({bad: true});
     return Response.json(captured);
   };
-  const store = api.createStore({fetcher, validateLibrary, timeout: 40});
+  const store = api.createStore({fetcher, validateLibrary});
   assert(await store.load());
   const file = {id: 3, folder_id: 1, name: 'Fixture.reb-notebook.json', kind: 'scratchpad', language: 'json', content: JSON.stringify(doc)};
   assert(await store.save(file), 'Object member order never invalidates a Swift-compatible receipt');
   assert.deepEqual(library.files.slice(0, 2).map(({updated_at_ms, ...file}) => file), initialFiles.map(({updated_at_ms, ...file}) => file));
   assert(calls.every(call => ['/api/local-analyst', '/api/local-analyst/actions'].includes(call.url)));
-  for (const failure of ['conflict', 'error', 'wrong-receipt']) {
-    file.name = `${failure}.reb-notebook.json`; mode = failure; assert.equal(await store.save(file), null); assert.equal(store.model.uncertain, true);
+  // The store answered that it did not save: that is what the notice says, and
+  // the next save may go out.
+  for (const [refusal, notice] of [['conflict', 'Not saved: Fixture changed elsewhere. Choose Reload library, then save again.'], ['error', 'Not saved: Fixture disk is full.']]) {
+    mode = refusal; const before = copy(library); assert.equal(await store.save(file), null);
+    assert.equal(store.model.notice, notice); assert.equal(store.model.uncertain, false); assert.equal(store.model.refused, true); assert.deepEqual(library, before);
+    mode = 'ready'; file.name = `${refusal}.reb-notebook.json`; assert(await store.save(file), 'A refusal does not block the next save'); assert.equal(store.model.refused, false);
+  }
+  // No usable answer came, so the save may be stored.
+  for (const failure of ['dropped', 'not-json', 'wrong-receipt']) {
+    file.name = `${failure}.reb-notebook.json`; mode = failure; assert.equal(await store.save(file), null); assert.equal(store.model.uncertain, true); assert.equal(store.model.refused, false);
+    assert.match(store.model.notice, /^Save could not be confirmed: .+\. Choose Reload library before saving again\.$/);
     const count = calls.length; assert.equal(await store.save(file), null); assert.equal(calls.length, count, 'Unknown POST outcomes cannot be retried automatically');
     mode = 'ready'; assert(await store.load());
   }
@@ -115,28 +126,26 @@ export async function checkNotebookCore(root) {
   const saving = store.save(file); store.cancel(); assert.equal(await saving, null); assert(store.model.uncertain);
   for (const release of pending.splice(0)) release(); await new Promise(resolve => setTimeout(resolve, 0));
   mode = 'ready'; assert(await store.load());
-  mode = 'hold'; assert.equal(await store.load(), null); assert.equal(store.model.busy, false); for (const release of pending.splice(0)) release();
   mode = 'malformed'; const last = store.model.library; assert.equal(await store.load(), null); assert.equal(store.model.library, last);
   mode = 'ready'; await store.load();
   const removed = await store.save(file, true); assert(removed); assert(!library.files.some(value => value.id === 3));
-  for (const boundary of ['files', 'bytes']) {
-    library = copy(empty()); library.generation = 1; library.updated_at_ms = 1000;
-    library.files = Array.from({length: boundary === 'files' ? 64 : 16}, (_, index) => ({id: index + 1, folder_id: 1, name: `Existing ${index}`,
-      kind: 'scratchpad', language: 'text', content: boundary === 'files' ? 'x' : 'x'.repeat(32768), content_bytes: boundary === 'files' ? 1 : 32768,
-      created_at_ms: 1000, updated_at_ms: 1000}));
-    assert(await store.load()); const before = calls.length;
-    assert.equal(await store.save({...file, id: 65}), null); assert.equal(calls.length, before, `${boundary} quota must refuse before POST`);
-  }
+  // The library has no limit of its own, so the notebook sets none: 4,000 files
+  // of 3 MiB together load, and a notebook saves among them.
+  library = copy(empty()); library.generation = 1; library.updated_at_ms = 1000;
+  library.files = Array.from({length: 4000}, (_, index) => ({id: index + 1, folder_id: 1, name: `Existing ${index}`,
+    kind: 'scratchpad', language: 'text', content: 'x'.repeat(800), content_bytes: 800, created_at_ms: 1000, updated_at_ms: 1000}));
+  assert(await store.load(), store.model.notice); assert(await store.save({...file, id: 4001}), store.model.notice); assert.equal(library.files.length, 4001);
   library = fixtureLibrary(empty); library.files.push({...file, content: '{"broken":', content_bytes: 10, created_at_ms: 1000, updated_at_ms: 1000});
   assert(await store.load()); const beforeCorrupt = calls.length;
   assert.equal(await store.save(file), null); assert.equal(calls.length, beforeCorrupt, 'Malformed scratchpad must not be overwritten');
-  const slowBody = api.createStore({fetcher: async () => new Response(new ReadableStream({start() {}, cancel: () => new Promise(() => {})})), validateLibrary, timeout: 20});
-  assert.equal(await slowBody.load(), null); assert.equal(slowBody.model.busy, false, 'Body deadline does not wait for a stalled producer cleanup');
+  const slowBody = api.createStore({fetcher: async () => new Response(new ReadableStream({start() {}, cancel: () => new Promise(() => {})})), validateLibrary});
+  const stalled = slowBody.load(); await new Promise(resolve => setTimeout(resolve, 0)); assert.equal(slowBody.model.busy, true);
+  slowBody.cancel(); assert.equal(await stalled, null); assert.equal(slowBody.model.busy, false, 'Cancel does not wait for a stalled answer');
   for (const path of ['apps/origin-trace-backend/src/app.rs', 'apps/research-ui/macos/OriginTraceApp.swift', 'scripts/build-research-app.sh', 'apps/research-ui/index.html'])
     assert((await readFile(join(root, path), 'utf8')).includes('investigation_notebook.js'), path);
   await checkNotebookStoredRecords(root);
   await checkNotebookController(root);
-  console.log('PASS notebook closed document, full scoped fingerprints, unknown extension refusal, async receiving guard, private library preservation, save receipts, cancellation/uncertainty, conflict and deadline (not rendered QA)');
+  console.log('PASS notebook closed document, full scoped fingerprints, unknown extension refusal, async receiving guard, private library preservation, save receipts, refusals told apart from unanswered saves, a library above 1 MiB and cancellation (not rendered QA)');
 }
 
 
@@ -266,10 +275,11 @@ export async function checkNotebookController(root) {
   document.body = new Node('body'); document.createElement = tag => new Node(tag);
   const button = new Node('button'); document.body.append(button); button.focus();
   const {api, empty, validateLibrary} = await notebookModels(root, {document, window: {addEventListener() {}}, location: {protocol: 'http:'}});
-  let library = fixtureLibrary(empty), failContext = false, posts = 0, opened = 0, hold = false, release;
+  let library = fixtureLibrary(empty), saves = 'ready', failContext = false, posts = 0, opened = 0, hold = false, release;
   const original = copy(library.files), artifact = {session_id: '11', artifact_id: '7', sha256: 'a'.repeat(64), byte_size: 90, kind: 'javascript'};
   let selection = {kind: 'artifact', artifact, range: {start: 1, end: 4}}, readRecord = async () => [], openReference = () => {opened++; return true;};
-  const fetcher = async (_url, options = {}) => {if (hold) await new Promise(resolve => {release = resolve;}); if (options.method === 'POST') {posts++; library = replaceLibrary(library, JSON.parse(options.body));} return Response.json(library);};
+  const fetcher = async (_url, options = {}) => {if (hold) await new Promise(resolve => {release = resolve;}); if (options.method === 'POST') {posts++; if (saves === 'refused') return Response.json({error: 'Fixture changed elsewhere'}, {status: 409});
+    library = replaceLibrary(library, JSON.parse(options.body)); if (saves === 'dropped') throw new Error('Fixture connection lost');} return Response.json(library);};
   const ui = api.mount({button, protocol: 'http:', validateLibrary, fetcher,
     getContext: () => {if (failContext) throw new Error('Authored unavailable retained window'); return {artifacts: [artifact], events: [baselineEvent()], readRecord: (reference, signal) => readRecord(reference, signal)};},
     getSelection: () => selection, openReference: (...values) => openReference(...values)});
@@ -301,6 +311,32 @@ export async function checkNotebookController(root) {
     await node('delete-pin').fire('click'); await node('delete-pin').fire('click'); assert.equal(JSON.parse(library.files[2].content).pins.length, 1);
     selection = {kind: 'artifact', artifact, range: {start: 1, end: 4}};
   }
+  // A save that did not go through keeps the draft, and the reload it asks for
+  // keeps it too, unless the saved notebook itself changed.
+  async function checkKeptDraft() {
+    const text = () => [node('pin-name').value, node('pin-note').value], pins = () => JSON.parse(library.files[2].content).pins;
+    const edit = async note => {node('pin-note').value = note; await node('pin-note').fire('input');};
+    await document.body.querySelector('[data-pin-id="1"]').fire('click'); await edit('Refused note');
+    saves = 'refused'; await node('editor').fire('submit'); saves = 'ready';
+    assert.equal(node('notice').textContent, 'Not saved: Fixture changed elsewhere. Choose Reload library, then save again. Your draft is kept.');
+    assert.deepEqual(text(), ['Mounted source', 'Refused note']); assert.equal(node('save').disabled, false); assert.equal(ui.hasUnsavedWork(), true);
+    library = {...library, generation: library.generation + 1}; await node('refresh').fire('click');
+    assert.match(node('notice').textContent, /your draft is kept/); assert.deepEqual(text(), ['Mounted source', 'Refused note']);
+    await node('editor').fire('submit'); assert.equal(pins()[0].note, 'Refused note', 'The kept draft can be saved after the reload');
+    // The save was stored, only its answer was lost.
+    await edit('Stored note'); saves = 'dropped'; await node('editor').fire('submit'); saves = 'ready';
+    assert.match(node('notice').textContent, /^Save could not be confirmed: Fixture connection lost\..*Your draft is kept\.$/); assert.equal(node('save').disabled, true);
+    await edit('Stored note, then more'); await node('refresh').fire('click');
+    assert.match(node('notice').textContent, /had been stored\. Your later edits are kept/); assert.deepEqual(text(), ['Mounted source', 'Stored note, then more']);
+    await node('editor').fire('submit'); assert.equal(pins()[0].note, 'Stored note, then more');
+    await edit('Stored again'); saves = 'dropped'; await node('editor').fire('submit'); saves = 'ready'; await node('refresh').fire('click');
+    assert.match(node('notice').textContent, /had been stored\. The pin and note/); assert.equal(ui.hasUnsavedWork(), false); assert.deepEqual(text(), ['Mounted source', 'Stored again']);
+    // The same notebook was changed elsewhere: the draft stays, but cannot replace it.
+    await edit('Late draft'); const other = JSON.parse(library.files[2].content); other.pins[0].note = 'Written elsewhere';
+    library = {...copy(library), generation: library.generation + 1}; library.files[2].content = JSON.stringify(other); library.files[2].content_bytes = Buffer.byteLength(library.files[2].content);
+    await node('refresh').fire('click'); assert.match(node('notice').textContent, /cannot be saved over it/); assert.deepEqual(text(), ['Mounted source', 'Late draft']); assert.equal(node('save').disabled, true);
+    await node('discard').fire('click'); await node('refresh').fire('click'); await document.body.querySelector('[data-pin-id="1"]').fire('click'); assert.deepEqual(text(), ['Mounted source', 'Written elsewhere']);
+  }
   await ui.show(); node('new-name').value = 'Mounted case'; await document.body.querySelector('.notebook-create').fire('submit');
   assert.equal(library.files.length, 3); await node('add').fire('click');
   node('pin-name').value = 'Mounted source'; await node('pin-name').fire('input'); node('pin-note').value = 'Authored note'; await node('pin-note').fire('input');
@@ -308,6 +344,7 @@ export async function checkNotebookController(root) {
   await node('editor').fire('submit'); assert.equal(ui.hasUnsavedWork(), false, 'A saved pin leaves no unsaved work');
   assert.equal(JSON.parse(library.files[2].content).pins.length, 1, 'Mounted Save must call its retained-context function, not pass its result as a function');
   assert(node('cancel').hidden, 'Successful verification releases its busy state');
+  await checkKeptDraft();
   await node('open').fire('click'); assert.equal(opened, 1); assert.equal(ui.dialog.open, false);
   await ui.show(); await node('add').fire('click');
   failContext = true; const before = posts; await node('editor').fire('submit');

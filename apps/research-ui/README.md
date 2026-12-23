@@ -763,8 +763,9 @@ existing Analyst library. The notebook opens as a side sheet beside the evidence
 and clearly discloses its library-wide scope across sessions. Existing scripts and notes stay unchanged. Pins store reference
 metadata and event fingerprints, never copied source/request/console content or
 capture permissions. Typed notes may contain private information and remain local.
-Cancellation cannot undo an already committed save: unconfirmed writes require
-an explicit reload before another save. See the [notebook contract](../../protocol/investigation-notebook-v1.md)
+A save that the store refused says "Not saved" and why; one that got no answer says
+that it could not be confirmed and asks for a reload before another save. Your
+draft stays in both cases, also across that reload. See the [notebook contract](../../protocol/investigation-notebook-v1.md)
 for bounds, identity semantics and validation coverage.
 
 ## Researcher names
@@ -1965,8 +1966,10 @@ source wiring only and does not claim native runtime coverage.
 The sidebar lists every workspace in two groups. **Evidence** holds Traffic,
 Sources, VM, Fingerprinting, Flow and Backend; **Workbench** holds Collection,
 Analyst and Tools. **Search** at its top opens the [command palette](#command-palette).
-Console, the investigation notebook and the theme switch sit at its foot. ⌘ or Ctrl with 1-9 opens the workspace at that position, the same
-as a click, except while a modal dialog is open. In a browser on the development
+Console, the investigation notebook and the theme switch sit at its foot. ⌘ or Ctrl with 1-9 opens the workspace at that position, except while a modal
+dialog is open, and so does choosing one in the command palette. Both put the
+keyboard in the screen that opened: on Traffic's selected request or its filter,
+elsewhere on the first control. A click on an entry keeps the focus there. In a browser on the development
 path use Ctrl, because the browser keeps ⌘ with a digit for its own tabs. Windows narrower than 1100px
 show the sidebar as an icon rail with the same entries, names and shortcuts, so
 evidence panes keep the widths their layouts were designed for. The toggle at
@@ -2512,6 +2515,7 @@ capture, fetch anything or change a row.
 | `agent_panel_menus.js`, `agent_panel_surface.js` | The More menu, the Info and Clear sheets and the provider and model picker; the centered states: loading, the messages when the agent cannot turn on, setup, consent and the empty conversation |
 | `request_stack.js` | Initiator tab: the native request or navigation call stack and task chain from `get_request_stack`, opening Sources at a frame, and the initiator chain |
 | `command_palette.js` | The ⌘ / Ctrl + K palette: provider registry, matching, ranking and caps, and its dialog controller; `app.js` supplies the built-in providers |
+| `count_text.js` | The word that agrees with a count (`1 frame`, `2 frames`): `countText` writes both, `countWord` only the word. Every screen and the Flow graph worker use it |
 | `evidence_package.js` | The Evidence screen: its list, record inspector, ranges, exact opens and the metadata package panel |
 | `evidence_observations.js` | The Evidence observation model, without DOM: request, parent and context groups, the exact parent of a record, artifact references, decoded fields and the filter's words |
 | `evidence_records.js` | Exact reads of stored records for Evidence, the notebook and cross-references: a record by identity, the range around it, the first record that names an artifact, and a request's own records |
@@ -3047,10 +3051,11 @@ handler mapping, runtime typed-array bytecode preview, characterized coverage,
 named omissions, and residual unknowns beneath the unchanged detection detail.
 Handler rows keep inferred candidates visible even when the runtime sampler is
 unavailable, and support Up, Down, Home, and End selection. With no runtime
-samples, the Coverage diagnostic leads with the observed absence of retained
-samples and the missing automatic guest-interpreter sampler. A caller-fed writer
-is not that sampler; static dispatch, Canvas calls and snapshots still do not
-prove a guest PC.
+samples, the Coverage diagnostic says that none were kept and what to do with
+the browser at hand: start a session with Wasm dispatch sampling on, or arm the
+script's sites with the file under **Native probe sites**, or that no site of
+the script can be sampled. Static dispatch, Canvas calls and snapshots still do
+not prove a guest PC.
 The **Dispatch sites** panel shows each site's structural
 [dispatch classification](../../protocol/vm-dispatch-classification-v1.md) as
 `kind / selector source / repeats` text on dispatch-inventory and handler-table
@@ -3651,7 +3656,8 @@ Dividers resize CFG, Lineage and the timeline: drag, or the arrow keys (Shift
 for 50 px), and Home or a double-click resets. Sizes and pane toggles are
 remembered per evidence session, at most 16, in the local
 `origin-trace.flow-workspace.v1` preference; a store the shell blocks is
-ignored.
+ignored. A CFG that opened for a pick is not a toggle: the next session starts
+without it, because nothing is picked there yet.
 
 ### Tracked-call timeline
 
@@ -3690,7 +3696,9 @@ focus stays on the item it was on.
   started while some call was open; a chip selects that request.
 - Bounds: 64 tracks, 512 samples and 128 requests per renderer, and three rows
   of request chips; the rest are counted where they would be drawn. Several
-  renderers are one at a time, behind a renderer picker. The picker, the pane
+  renderers are one at a time, behind a renderer picker. When another request
+  is chosen, the timeline shows the renderer that made it; a note says so when
+  the records read hold nothing of that renderer. The picker, the pane
   head and the pane's tab count the calls, samples and requests a renderer
   has, and leave out what it has none of. A selection past a
   bound, such as a sample J or K stepped to, stays selected: the detail line
@@ -3942,6 +3950,8 @@ steps with Enter, Shift+Enter or its arrows, and never dims a match.
 **Status bar and feedback:**
 - The heading names the distinct stacks; its tooltip and the Key give the
   functions, sinks, realms and folded chains.
+- What this graph is missing (records not read or not readable, edges not
+  drawn) has a row of its own over the status bar, whole at every width.
 - The status bar names the selection and the evidence: records, the crossings
   by kind, the layout engine and how far the fold got. In a narrow pane the
   record counts and then the engine make room for the selection, whose name
@@ -4258,7 +4268,8 @@ source), memory writes and reads as `offset:hex` and `offset:length`, and
 optional fuel, deadline, memory and call-depth limits. The result shows the
 outcome and phase (a trap names its kind; every limit is its own outcome), the
 results, fuel used, every recorded import call with its arguments, and the
-memory reads. Captured names, values and bytes are text, never markup. Each run
+memory reads. Editing any field marks the result as one of the earlier fields
+until the next **Run**. Captured names, values and bytes are text, never markup. Each run
 is stored as a derived experiment record, not evidence. The stored-evidence
 window cannot run code and says so. See [WASM run v1](../../protocol/wasm-run-v1.md).
 

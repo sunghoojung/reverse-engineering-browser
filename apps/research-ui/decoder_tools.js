@@ -365,6 +365,21 @@
         toolsElements.viewButtons.forEach(button => button.setAttribute('aria-pressed', String(button.dataset.decoderView === state.decoderView)));
       }
 
+      /** An edit of any JWT field. A verdict belongs to the exact token, key,
+       * claims and algorithm it was made for, so it goes at once. The decoded
+       * header and payload go with an edit of the token; they are still those
+       * of the token when only a key or a new token's fields changed. */
+      function jwtInputChanged(tokenEdited) {
+        state.jwtRevision += 1;
+        const result = state.jwtResult, judged = ['verified', 'invalid'].includes(result?.signature_status);
+        if (result && (tokenEdited || judged)) {
+          state.jwtResult = !tokenEdited && result.header_json && result.payload_json ? {...result, signature_status: 'not_checked', error: null} : null;
+          state.jwtDropped = true;
+          if (!state.jwtPending) setToolsNotice('ready', 'The JWT input changed, so the token is not verified. Check it again.');
+        } else if (state.decoderStatus === 'error') renewToolsNotice();
+        renderTools();
+      }
+
       function renderJwt() {
         const result = state.jwtResult;
         const statusLabels = {not_checked: 'Signature not checked', verified: 'Signature verified', invalid: 'Signature invalid',
@@ -377,18 +392,20 @@
         toolsElements.jwtCreateSecret.disabled = toolsElements.jwtAlgorithm.value === 'none';
         toolsElements.jwtExpiry.disabled = false;
         if (!result) {
-          toolsElements.jwtResultBadge.textContent = 'Not inspected'; toolsElements.jwtResultBadge.dataset.kind = 'offline';
-          toolsElements.jwtResultMessage.textContent = 'Inspect a token to decode its header and claims.';
+          toolsElements.jwtResultBadge.textContent = state.jwtDropped ? 'Not verified' : 'Not inspected'; toolsElements.jwtResultBadge.dataset.kind = 'offline';
+          toolsElements.jwtResultMessage.textContent = state.jwtDropped ? 'The input changed after the last check, so this token is not verified. Inspect or verify it again.' : 'Inspect a token to decode its header and claims.';
           toolsElements.jwtStatus.replaceChildren(textElement('span', '', 'Signature not checked'));
           toolsElements.jwtClaims.replaceChildren(textElement('div', 'analyst-empty', 'Decoded claims remain untrusted until a supported signature is explicitly verified.'));
           toolsElements.jwtHeader.textContent = 'No header decoded.'; toolsElements.jwtPayloadOutput.textContent = 'No payload decoded.';
           return;
         }
-        const status = statusLabels[result.signature_status] ?? 'Invalid result';
+        const unverified = state.jwtDropped && result.signature_status === 'not_checked';
+        const status = unverified ? 'Not verified' : statusLabels[result.signature_status] ?? 'Invalid result';
         toolsElements.jwtResultBadge.textContent = status;
         toolsElements.jwtResultBadge.dataset.kind = result.signature_status === 'verified' ? '' : result.signature_status === 'not_checked' ? 'offline' : 'error';
         toolsElements.jwtResultMessage.textContent = result.error || (result.signature_status === 'verified'
           ? 'The HMAC signature is valid. Claim times are evaluated separately below.'
+          : unverified ? 'The key or claims changed after the last check, so this token is not verified. Treat all claims as untrusted.'
           : result.signature_status === 'not_checked' ? 'Header and payload decoded only. Treat all claims as untrusted.'
             : result.signature_status === 'unsigned' ? 'This token has no signature and provides no authenticity.'
               : result.signature_status === 'unsupported' ? 'The algorithm is not supported for local verification.'
@@ -486,14 +503,15 @@
 
       async function runJwtAction(action) {
         if (state.jwtPending) return;
-        let run = null;
+        let run = null, revision = 0;
         try {
           const token = toolsElements.jwtToken.value.trim();
           if (!token) throw new TypeError('Enter a compact JWT first.');
           state.jwtPending = true;
           if (action === 'jwt_verify' && toolsElements.jwtSecret.value.length === 0) {
-            throw new TypeError('HMAC verification needs a secret. The previous inspection is unchanged.');
+            throw new TypeError(`HMAC verification needs a secret.${state.jwtResult ? ' The previous inspection is unchanged.' : ''}`);
           }
+          revision = state.jwtRevision;
           run = startToolsOperation(action === 'jwt_verify' ? 'Verifying the HMAC signature locally' : 'Decoding the JWT locally');
           state.jwtController = run.controller;
           renderTools();
@@ -505,12 +523,18 @@
           const body = await response.json();
           if (!response.ok) throw new Error(body.error || `Decoder service returned ${response.status}`);
           if (!isJwtInspection(body)) throw new TypeError('Decoder service returned a malformed JWT result.');
+          if (revision !== state.jwtRevision) {
+            state.jwtDropped = true;
+            setToolsNotice('ready', 'The JWT input changed during the check, so its result is not shown and the token is not verified. Check it again.');
+            return;
+          }
           state.jwtResult = body;
+          state.jwtDropped = false;
           setToolsNotice(body.ok ? 'ready' : 'error', body.ok
             ? (action === 'jwt_verify' ? 'JWT signature check completed locally.' : 'JWT decoded without checking its signature.')
             : (body.error || 'JWT inspection failed.'));
         } catch (error) {
-          if (error?.name === 'AbortError') setToolsNotice('ready', 'JWT inspection was cancelled. The previous inspection is unchanged.');
+          if (error?.name === 'AbortError') setToolsNotice('ready', `JWT inspection was cancelled.${state.jwtResult ? ' The previous inspection is unchanged.' : ''}`);
           else setToolsNotice('error', error.message);
         } finally {
           run?.finish();
@@ -543,7 +567,9 @@
           const body = await response.json();
           if (!response.ok) throw new Error(body.error || `Decoder service returned ${response.status}`);
           if (!isJwtCreation(body) || !body.ok || !body.token) throw new TypeError(body.error || 'Decoder service returned a malformed created token.');
+          // Another token: nothing said of the one before belongs to it.
           toolsElements.jwtToken.value = body.token;
+          state.jwtRevision += 1; state.jwtResult = null; state.jwtDropped = false;
           toolsElements.jwtConfirmUnsigned.checked = false;
           setToolsNotice('ready', `${algorithm} test token created locally. Its signature has not been trusted automatically.`);
         } catch (error) {

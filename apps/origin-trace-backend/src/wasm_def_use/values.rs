@@ -2,6 +2,7 @@
 //! the abstract operand stack, recorded inputs, and the work count that
 //! polls for cancellation.
 use super::{Edge, EdgeKind, Join, NONE, Node, NodeKind, Sim, Value, Via};
+use crate::count_text::plural;
 use std::sync::atomic::Ordering;
 
 impl Sim<'_, '_> {
@@ -144,7 +145,8 @@ impl Sim<'_, '_> {
                 .copied()
                 .unwrap_or(self.body_offset);
             self.omissions.push(format!(
-                "The instruction at byte 0x{offset:x} carries {wanted} values but the operand stack holds {available}; the module may not validate, and the missing values are unknown."
+                "The instruction at byte 0x{offset:x} carries {} but the operand stack holds {available}; the module may not validate, and the missing values are unknown.",
+                plural(wanted, "value", "values")
             ));
         }
     }

@@ -85,7 +85,7 @@
         group.more = ranked.length - group.items.length + (Number.isSafeInteger(answer.more) && answer.more > 0 ? answer.more : 0);
         group.searching = answer.searching === true;
         group.notes = (Array.isArray(answer.notes) ? answer.notes : []).map(note => String(note).slice(0, TEXT_LIMIT));
-        if (candidates.length > scanned) group.notes.push(`Only the first ${CANDIDATE_LIMIT.toLocaleString('en-US')} of ${candidates.length.toLocaleString('en-US')} candidates were matched; refine the query.`);
+        if (candidates.length > scanned) group.notes.push(`Only the first ${CANDIDATE_LIMIT.toLocaleString('en-US')} of ${countText(candidates.length, 'candidate')} were matched; refine the query.`);
         if (malformed) group.notes.push(`${malformed} malformed ${malformed === 1 ? 'result was' : 'results were'} ignored.`);
       } catch {
         group.items = []; group.more = 0; group.searching = false;

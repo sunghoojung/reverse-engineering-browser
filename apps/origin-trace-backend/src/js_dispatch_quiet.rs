@@ -115,6 +115,15 @@ impl Armed {
         Ok(Some(Self { sites }))
     }
 
+    /// Whether an armed site is in this script text.
+    pub(crate) fn names(&self, text: &[u8]) -> bool {
+        native_js::source_key(text).is_some_and(|key| {
+            self.sites
+                .iter()
+                .any(|site| site.source_sha256 == key.sha256)
+        })
+    }
+
     pub(crate) fn wants(&self, digest: &Sha) -> bool {
         self.sites.iter().any(|site| site.digests.contains(digest))
     }

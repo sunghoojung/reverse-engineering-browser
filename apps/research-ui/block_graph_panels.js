@@ -183,7 +183,7 @@ function createSourceGraphPanel({host, editor, button, closeOn, revealOffset, fi
       }
       // Badges come from the identification report's first page of suggestions.
       const coverage = typeof wasmIdentificationBadgeCoverage === 'function' ? wasmIdentificationBadgeCoverage(source) : null;
-      const badgeNote = coverage && coverage.rows < coverage.total ? ` · badges from the first ${coverage.rows.toLocaleString()} of ${coverage.total.toLocaleString()} suggestions` : '';
+      const badgeNote = coverage && coverage.rows < coverage.total ? ` · badges from the first ${coverage.rows.toLocaleString()} of ${countText(coverage.total, 'suggestion')}` : '';
       count.textContent = `${filtered.length.toLocaleString()} of ${functions.index.length.toLocaleString()}${functions.status === 'partial' ? ' · list partial' : ''}${badgeNote}`;
     };
     const applyFilter = () => {

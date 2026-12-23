@@ -7,6 +7,7 @@ import {join} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {runInNewContext} from 'node:vm';
 import {readResearchUiApp} from './research-ui-app.mjs';
+import {countTextSource} from './count-text-source.mjs';
 
 // Just enough DOM for the palette and Search all files: a tree with text,
 // attributes, focus, bubbling events and modal dialogs. Text is never parsed
@@ -91,7 +92,7 @@ function loadPalette(source) {
   const trigger = create('button', 'command-palette-open');
   const errors = [];
   const context = {document, console: {error: (...values) => errors.push(values)}};
-  runInNewContext(source, context);
+  runInNewContext(countTextSource + source, context);
   return {palette: context.RebCommandPalette, document, fire, opener, field, editor, otherDialog, dialog, input, list, status, trigger, errors};
 }
 
@@ -294,6 +295,7 @@ async function checkPaletteProviders(root) {
       requestFilter: {focus() { calls.push(['focus', 'request-filter']); }}},
     RebCommandPalette: {mount: options => { mounted = options; return {open() {}}; }},
     integerText: (value, field) => String(value[field]),
+    openWorkspaceByKeyboard: entry => calls.push(['openWorkspaceByKeyboard', entry.id]),
     showScreen: name => { calls.push(['showScreen', name]); screen = name; },
     selectRequest: id => { calls.push(['selectRequest', id]); context.state.selectedRequestId = id; },
     selectArtifact: id => calls.push(['selectArtifact', id]),
@@ -306,7 +308,7 @@ async function checkPaletteProviders(root) {
     sourceHexArtifact: source => source.kind === 'wasm',
     openSourceSearch: query => calls.push(['openSourceSearch', query])
   };
-  runInNewContext(`${traffic}\n${requestRoot}\n${navigation}\n${block}\n;investigationNavigation = {record: () => calls.push(['record'])};`, context);
+  runInNewContext(`${countTextSource}\n${traffic}\n${requestRoot}\n${navigation}\n${block}\n;investigationNavigation = {record: () => calls.push(['record'])};`, context);
   context.calls = calls;
   context.openInvestigation = link => { calls.push(['openInvestigation', link]); return true; };
   context.investigationNotice = (message, status) => calls.push(['notice', status, message]);
@@ -321,7 +323,7 @@ async function checkPaletteProviders(root) {
   const spaces = provider('workspaces').search('');
   assert.deepEqual(plain(spaces.map(value => value.title)), ['Traffic', 'Sources', 'VM']);
   assert.equal(spaces[1].detail, 'Workspace · ⌘ / Ctrl + 2');
-  calls.length = 0; spaces[1].run(); assert.deepEqual(calls, [['click', 'nav-sources'], ['focus', 'nav-sources']]);
+  calls.length = 0; spaces[1].run(); assert.deepEqual(calls, [['openWorkspaceByKeyboard', 'nav-sources']], 'A chosen workspace takes the keyboard, as its shortcut does');
   let actions = provider('actions').search('');
   assert.deepEqual(plain(actions.map(value => value.title)), ['Open Console', 'Open investigation notebook', 'Switch to light theme', 'Collapse sidebar']);
   context.document.documentElement.dataset.theme = 'light'; controls['#native-console-toggle'].attributes['aria-pressed'] = 'true';
@@ -448,7 +450,7 @@ async function checkPaletteRequestIndex(root) {
   };
   // traffic_view.js holds the type labels; the index module and the filter grammar are the ones Traffic uses.
   const sources = (await Promise.all(['traffic_view.js', 'traffic_view_rows.js', 'traffic_view_coverage.js', 'traffic_filter.js', 'traffic_index.js', 'investigation_navigation.js'].map(read))).join('\n');
-  runInNewContext(`${sources}\n${requestRoot}\n${block}\n;investigationNavigation = {record: () => {}};`, context);
+  runInNewContext(`${countTextSource}\n${sources}\n${requestRoot}\n${block}\n;investigationNavigation = {record: () => {}};`, context);
   context.openInvestigation = link => {calls.push(['openInvestigation', link.identity.sequence]); return true;};
   const provider = mounted.providers.find(value => value.id === 'requests');
   const newest = [request('new-1', 'GET', 'https://api.example.test/beacon?n=1', '901'), request('new-2', 'GET', 'https://api.example.test/other', '902')];

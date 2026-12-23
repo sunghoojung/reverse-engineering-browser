@@ -1,4 +1,5 @@
 use crate::{
+    count_text::plural,
     error::{Error, Result},
     evidence, validation,
 };
@@ -185,7 +186,8 @@ fn overflow_summary(value: &Value) -> Option<String> {
             return None;
         }
         return Some(format!(
-            "Wasm {label} overflow omitted {omitted} identities past the ring. Not a full observation."
+            "Wasm {label} overflow omitted {} past the ring. Not a full observation.",
+            plural(omitted, "identity", "identities")
         ));
     }
     let limit = 16 * 1024 * 1024;
@@ -295,7 +297,10 @@ fn binary_record_summary(value: &Value, size: usize) -> Option<String> {
         "decoded on read"
     };
     (network || observation).then(|| {
-        format!("Binary {operation} record, {size} bytes, not shown as text; {where_shown}")
+        format!(
+            "Binary {operation} record, {}, not shown as text; {where_shown}",
+            plural(size, "byte", "bytes")
+        )
     })
 }
 fn gap(reason: &str, after: usize, detail: &str) -> Value {

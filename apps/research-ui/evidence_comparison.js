@@ -151,7 +151,7 @@
     const notice=node('p','','package-note');notice.setAttribute('role','status');notice.setAttribute('aria-live','polite');
     const results=node('div','','package-comparison-results');const paging=node('div','','package-toolbar');const page=node('span','');paging.append(previous,page,next);
     host.replaceChildren(node('p','Two supplied metadata files are sent only to this local service. No capture or export runs. Matching hashes describe declarations; raw artifact bytes are absent. Observer settings and historical epochs remain unknown.','package-note'),toolbar,notice,results,paging);
-    const show = value => value.kind==='scalar' ? JSON.stringify(value.value) : `${value.kind} (${value.count} entries; inspect original for detail)`;
+    const show = value => value.kind==='scalar' ? JSON.stringify(value.value) : `${value.kind} (${countText(value.count, 'entry', 'entries')}; inspect original for detail)`;
     const reference = r => r ? `${r.package_id} / ${r.facet}${r.key ? ' / '+Object.entries(r.key).map(([k,v])=>`${k}=${v}`).join(', ') : ''}` : 'No matched record';
     const controller=createController({fetcher,onChange:model=>{
       const focused=doc.activeElement;
@@ -168,11 +168,11 @@
       results.resultIdentity=model.result; results.replaceChildren();page.textContent='';
       if (!model.result) return;
       const result=model.result;
-      results.append(node('p',`Declared metadata: ${result.counts.equal_declared_metadata} equal, ${result.counts.changed_declared_metadata} changed, ${result.counts.left_only} left only, ${result.counts.right_only} right only. ${result.counts.ambiguous_cross_scope} cross-scope ambiguities.`, 'package-note'),node('p','Unknown observer regime and unknown or partial capture coverage. Equal metadata does not establish equal behavior, timing, completeness or raw bytes.','package-note'));
+      results.append(node('p',`Declared metadata: ${result.counts.equal_declared_metadata} equal, ${result.counts.changed_declared_metadata} changed, ${result.counts.left_only} left only, ${result.counts.right_only} right only. ${countText(result.counts.ambiguous_cross_scope, 'cross-scope ambiguity', 'cross-scope ambiguities')}.`, 'package-note'),node('p','Unknown observer regime and unknown or partial capture coverage. Equal metadata does not establish equal behavior, timing, completeness or raw bytes.','package-note'));
       results.append(node('p',`Result ${result.comparison_id}`,'package-note'));
       for (const side of ['left','right']) {
         const c=result.coverage[side];
-        results.append(node('p',`${side==='left'?'Left':'Right'} package: ${c.events.selected_count} selected events (${c.events.capture_state} capture), ${c.artifacts.selected_count} selected artifact descriptors (${c.artifacts.capture_state} capture). Exporter scan assertions are untrusted.`, 'package-note'));
+        results.append(node('p',`${side==='left'?'Left':'Right'} package: ${countText(c.events.selected_count, 'selected event')} (${c.events.capture_state} capture), ${countText(c.artifacts.selected_count, 'selected artifact descriptor')} (${c.artifacts.capture_state} capture). Exporter scan assertions are untrusted.`, 'package-note'));
         const limitations=[...new Set([...c.events.limitations,...c.artifacts.limitations])];
         results.append(node('p',`${side==='left'?'Left':'Right'} limitations: ${limitations.map(v=>v.replaceAll('_',' ')).join(', ')}.`, 'package-note'));
       }
@@ -181,7 +181,7 @@
       for (const row of result.rows) {
         const item=node('li','');const detail=node('details','','package-disclosure');detail.append(node('summary',`${row.facet} · ${row.status.replaceAll('_',' ')} · ${row.alignment.replaceAll('_',' ')}`));
         detail.append(node('p',`Left: ${reference(row.left)}`,'package-note'),node('p',`Right: ${reference(row.right)}`,'package-note'));
-        if (row.cross_scope_candidates) detail.append(node('p',`${row.cross_scope_candidates} coincident local identifiers in other sessions. No records were paired.`,'package-note'));
+        if (row.cross_scope_candidates) detail.append(node('p',`${countText(row.cross_scope_candidates, 'coincident local identifier')} in other sessions. No records were paired.`,'package-note'));
         if (row.declared_content_hash_match !== null) detail.append(node('p',`Declared artifact hash and size ${row.declared_content_hash_match?'match':'differ'}. Raw bytes were not reverified.`,'package-note'));
         for (const d of row.differences) detail.append(node('p',`${d.field}: ${show(d.left)} → ${show(d.right)}`,'package-note'));
         detail.append(node('p',row.row_id,'package-note'));item.append(detail);list.append(item);

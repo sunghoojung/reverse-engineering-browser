@@ -59,12 +59,20 @@ private struct AnalystRunner {
           userInfo: [NSLocalizedDescriptionKey: "Analyst runner core path is required"]
         )
       }
-      // Runner input v2: one JSON line, then the selected artifact's bytes.
+      // Runner input v3: JSON lines (the run, then records of its evidence
+      // lists), an empty line, then the selected artifact's bytes. Each line
+      // enters the script's context on its own, so no string holds the whole
+      // evidence.
       let data = FileHandle.standardInput.readDataToEndOfFile()
-      guard let end = data.firstIndex(of: 0x0a),
-        let parsed = try JSONSerialization.jsonObject(with: data[data.startIndex..<end])
-          as? [String: Any],
-        parsed["protocol_version"] as? Int == 2,
+      var rest = data[...]
+      func nextLine() -> Data? {
+        guard let end = rest.firstIndex(of: 0x0a) else { return nil }
+        defer { rest = rest[rest.index(after: end)...] }
+        return rest[rest.startIndex..<end]
+      }
+      guard let header = nextLine(),
+        let parsed = try JSONSerialization.jsonObject(with: header) as? [String: Any],
+        parsed["protocol_version"] as? Int == 3,
         let source = parsed["source"] as? String,
         !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
       else {
@@ -75,37 +83,18 @@ private struct AnalystRunner {
         )
       }
       input = parsed
-      let bytes = data[data.index(after: end)...]
-      let selected = (parsed["evidence"] as? [String: Any])?["selected_artifact"] as? [String: Any]
-      guard selected.map({ $0["byte_size"] as? Int == bytes.count }) ?? bytes.isEmpty else {
-        throw NSError(
-          domain: "REBAnalystRunner",
-          code: 3,
-          userInfo: [
-            NSLocalizedDescriptionKey:
-              "Analyst runner input does not match the selected artifact's byte size"
-          ]
-        )
-      }
       var configuration = parsed
       configuration.removeValue(forKey: "source")
       let configurationData = try JSONSerialization.data(
         withJSONObject: configuration,
         options: []
       )
-      guard let configurationText = String(data: configurationData, encoding: .utf8) else {
-        throw NSError(
-          domain: "REBAnalystRunner",
-          code: 4,
-          userInfo: [NSLocalizedDescriptionKey: "Analyst runner input is not UTF-8"]
-        )
-      }
       let core = try String(
         contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]),
         encoding: .utf8
       )
       let program = """
-        \(core)
+        "use strict";
         (() => {
           const denyCodeGeneration = () => {
             throw new TypeError("Dynamic code generation is disabled");
@@ -149,7 +138,51 @@ private struct AnalystRunner {
         contextException = exception?.toString() ?? "Unknown JavaScript exception"
       }
       // The core takes these globals and removes them before the script runs.
-      context.setObject(configurationText, forKeyedSubscript: "REBInput" as NSString)
+      context.evaluateScript(core, withSourceURL: URL(string: "analyst_runner_core.js"))
+      let addInput = context.objectForKeyedSubscript("REBAddInput")
+      func add(_ line: Data) throws {
+        guard let text = String(data: line, encoding: .utf8) else {
+          throw NSError(
+            domain: "REBAnalystRunner",
+            code: 4,
+            userInfo: [NSLocalizedDescriptionKey: "Analyst runner input is not UTF-8"]
+          )
+        }
+        addInput?.call(withArguments: [text])
+        if let contextException {
+          throw NSError(
+            domain: "REBAnalystRunner",
+            code: 4,
+            userInfo: [NSLocalizedDescriptionKey: contextException]
+          )
+        }
+      }
+      try add(configurationData)
+      while true {
+        guard let line = nextLine() else {
+          throw NSError(
+            domain: "REBAnalystRunner",
+            code: 3,
+            userInfo: [
+              NSLocalizedDescriptionKey: "Analyst runner input ended before its evidence did"
+            ]
+          )
+        }
+        if line.isEmpty { break }
+        try autoreleasepool { try add(line) }
+      }
+      let bytes = rest
+      let selected = (parsed["evidence"] as? [String: Any])?["selected_artifact"] as? [String: Any]
+      guard selected.map({ $0["byte_size"] as? Int == bytes.count }) ?? bytes.isEmpty else {
+        throw NSError(
+          domain: "REBAnalystRunner",
+          code: 3,
+          userInfo: [
+            NSLocalizedDescriptionKey:
+              "Analyst runner input does not match the selected artifact's byte size"
+          ]
+        )
+      }
       if selected != nil {
         context.setObject(
           String(data: bytes, encoding: .utf8) ?? NSNull(),

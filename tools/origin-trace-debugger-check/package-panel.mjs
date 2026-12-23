@@ -6,10 +6,11 @@ import {join} from 'node:path';
 import {runInNewContext} from 'node:vm';
 import {root, TrafficFixtureNode} from './harness.mjs';
 import {packageGolden, packageGoldenBytes, packageValid} from './evidence-package.mjs';
+import {countTextSource} from '../count-text-source.mjs';
 
 // Minimal DOM tests exercise the actual panel's event listeners and ownership.
 // They are not rendered, pointer-hit-test, native WebKit or visual QA.
-const packageSource = await readFile(join(root, 'apps/research-ui/evidence_package.js'), 'utf8');
+const packageSource = countTextSource + await readFile(join(root, 'apps/research-ui/evidence_package.js'), 'utf8');
 function packagePanelFixture(native = false) {
   let copyResolve, downloadBlob, downloads = 0, copies = 0;
   const packageDocument = {activeElement:null,body:null};

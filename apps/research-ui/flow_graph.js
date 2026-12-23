@@ -217,7 +217,8 @@ function createFlowGraphPanel({host, open = () => {}, available = () => true, on
     pipeline.send({op: triskelRunning ? 'cancel' : 'triskel'});
   }, 'Lay out the large realms with Triskel', 'flow-graph-tool flow-graph-triskel');
   triskelButton.hidden = true;
-  const limits = make('span', 'flow-graph-limits', FLOW_GRAPH_LIMITS);
+  // What this graph is missing, in a row of its own over the status bar.
+  const limits = make('p', 'flow-graph-limits'); limits.setAttribute('role', 'note');
   // The key scrolls in the pane, so it takes focus: the arrow keys read it.
   const legend = make('div', 'flow-graph-legend'); legend.id = `flow-graph-legend-${Math.random().toString(36).slice(2, 8)}`;
   legend.tabIndex = 0; legend.setAttribute('role', 'region'); legend.setAttribute('aria-label', 'Key to the flow graph');
@@ -275,11 +276,11 @@ function createFlowGraphPanel({host, open = () => {}, available = () => true, on
   const keyLimits = make('p', '', FLOW_GRAPH_LIMITS); keyColumn.append(keyLimits);
   const detailsToggle = button('Details', () => setDetails(!detailsOpen), 'Show details', 'flow-graph-tool flow-graph-details-toggle');
   detailsToggle.setAttribute('aria-pressed', 'false');
-  status.append(selectionText, requestAgain, summary, engineLabel, engineRun, triskelButton, limits, keyToggle, legend, detailsToggle);
+  status.append(selectionText, requestAgain, summary, engineLabel, engineRun, triskelButton, keyToggle, legend, detailsToggle);
   // The rename editor's own slot: Details is rebuilt on every refresh.
   const nameHost = make('div', 'flow-graph-name-host');
   stage.append(nameHost);
-  host.append(body, status);
+  host.append(body, limits, status);
 
   const ctx = canvas.getContext?.('2d');
   const miniCtx = minimap.getContext?.('2d');
@@ -539,7 +540,7 @@ function createFlowGraphPanel({host, open = () => {}, available = () => true, on
       if (type === 'progress') { renderProgress(message); return; }
       if (type === 'doc') {
         incoming = {head: message.head, nodes: [], edges: [], expanded: []};
-        if (!model) setState('loading', 'Laying out…', `${message.head.node_count.toLocaleString()} functions and sinks in ${message.head.contexts.length.toLocaleString()} ${message.head.contexts.length === 1 ? 'realm' : 'realms'}.`);
+        if (!model) setState('loading', 'Laying out…', `${countText(message.head.node_count, 'function')} and sinks in ${message.head.contexts.length.toLocaleString()} ${message.head.contexts.length === 1 ? 'realm' : 'realms'}.`);
         return;
       }
       if (type === 'nodes') { if (incoming) for (const node of message.items) incoming.nodes.push(node); return; }
@@ -567,7 +568,7 @@ function createFlowGraphPanel({host, open = () => {}, available = () => true, on
     if (message.stage === 'folding') {
       const done = Number(message.coverage?.folded_bytes ?? 0), end = Number(message.coverage?.store_end ?? 0);
       text = `Folding every recorded stack of this session${end ? `: ${Math.min(99, Math.floor(done / end * 100))}% of the store read` : ''}.`;
-    } else text = `Reading the graph: ${message.read.toLocaleString()} of ${message.total.toLocaleString()} functions and sinks.`;
+    } else text = `Reading the graph: ${message.read.toLocaleString()} of ${countText(message.total, 'function')} and sinks.`;
     if (!model) setState('loading', 'Building the flow graph…', text); else setBanner('loading', `Refreshing the flow graph. ${text}`);
   }
   function failed({id, error: text}) {
@@ -683,7 +684,7 @@ function createFlowGraphPanel({host, open = () => {}, available = () => true, on
 
   function renderSummary() {
     const doc = model?.doc;
-    if (!doc) { stats.textContent = ''; stats.title = ''; evidence.textContent = ''; summary.textContent = ''; return; }
+    if (!doc) { stats.textContent = ''; stats.title = ''; evidence.textContent = ''; summary.textContent = ''; limits.textContent = ''; return; }
     let functions = 0;
     for (const node of doc.nodes) if (!FLOW_GRAPH_SINKS.has(node.kind)) functions += 1;
     const sinks = doc.nodes.length - functions, distinct = doc.stacks.distinct;
@@ -694,21 +695,21 @@ function createFlowGraphPanel({host, open = () => {}, available = () => true, on
     // and the key.
     stats.textContent = `${distinct.toLocaleString()} ${distinct === 1 ? 'stack' : 'stacks'}`;
     stats.title = parts.join(' · ');
-    evidence.textContent = 'observed';
-    evidence.title = 'Every record and artifact of the session was folded.';
-    syncToolsWidth();
     const {frame, language, dynamic} = flowGraphCrossings(display);
     const crossings = [[frame, 'frame'], [language, 'JS ↔ Wasm'], [dynamic, 'into eval']].filter(([count]) => count).map(([count, label]) => `${count.toLocaleString()} ${label}`);
-    summary.textContent = `${(doc.stacks?.occurrences ?? 0).toLocaleString()} stack records · ${crossings.length ? `crossings: ${crossings.join(', ')}` : 'no crossings'}`;
+    summary.textContent = `${countText(doc.stacks?.occurrences ?? 0, 'stack record')} · ${crossings.length ? `crossings: ${crossings.join(', ')}` : 'no crossings'}`;
     const notes = [];
     if (doc.coverage?.malformed_records) notes.push(`${doc.coverage.malformed_records.toLocaleString()} malformed ${doc.coverage.malformed_records === 1 ? 'record was' : 'records were'} not folded.`);
     if (doc.coverage?.index_damage) notes.push(`${doc.coverage.index_damage}. Nothing from there is in this graph.`);
-    if (model.dropped) notes.push(`${model.dropped.toLocaleString()} malformed edges are not drawn.`);
+    if (model.dropped) notes.push(`${countText(model.dropped, 'malformed edge is', 'malformed edges are')} not drawn.`);
     renderEngine();
-    // The status bar names only what this graph is missing; what no graph
-    // shows is in the key.
+    // The note names only what this graph is missing; what no graph shows is
+    // in the key.
     limits.textContent = notes.join(' ');
-    limits.title = notes.join(' ');
+    evidence.textContent = 'observed';
+    evidence.dataset.partial = String(notes.length > 0);
+    evidence.title = notes.join(' ') || 'Every record and artifact of the session was folded.';
+    syncToolsWidth();
     keyLimits.textContent = `${parts.join(' · ')}. ${FLOW_GRAPH_LIMITS}${doc.not_shown?.length ? ` Stacks cannot show ${doc.not_shown.join('; ')}.` : ''}`;
   }
 
@@ -726,7 +727,7 @@ function createFlowGraphPanel({host, open = () => {}, available = () => true, on
     const waiting = sized.filter(item => item.reason?.code === 'pending').length, failure = sessionLayout.engine.failure;
     // Triskel's elapsed seconds beside the label say it is still running;
     // the hover counts the realms it has left, so the selection keeps its room.
-    engineLabel.textContent = triskel ? `Triskel layout${triskel < sized.length ? ` · ${triskel.toLocaleString()} of ${sized.length.toLocaleString()} realms` : ''}` : failure ? 'Layered layout · Triskel unavailable' : 'Layered layout';
+    engineLabel.textContent = triskel ? `Triskel layout${triskel < sized.length ? ` · ${triskel.toLocaleString()} of ${countText(sized.length, 'realm')}` : ''}` : failure ? 'Layered layout · Triskel unavailable' : 'Layered layout';
     engineLabel.dataset.engine = triskel ? 'triskel' : 'layered';
     engineLabel.title = [waiting ? `${waiting.toLocaleString()} ${waiting === 1 ? 'realm' : 'realms'} waiting for Triskel.` : '', triskel || waiting ? `Triskel ${sessionLayout.engine.revision ? sessionLayout.engine.revision.slice(0, 7) : ''} lays out each realm of up to ${graphLayoutClient.AUTOMATIC.graphNodes.toLocaleString()} cards in the background, and larger ones when asked; a realm it would draw far wider than the stacked layered layout keeps that one.`.replace('  ', ' ') : 'Laid out in the app with the layered layout.',
       // Realms of one origin are told apart by their realm, the detail's first part.

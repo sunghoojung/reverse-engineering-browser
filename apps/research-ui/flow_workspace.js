@@ -44,9 +44,12 @@ function flowWorkspaceSizes(entry) {
   }
   return sizes;
 }
+/** The split's panes from a stored entry. The CFG is among them only when the
+ * researcher put it there (`cfgKept`): one that opened for a pick has nothing
+ * to show in the next session, and an older entry does not say which it was. */
 function flowWorkspacePanes(entry) {
-  const panes = {cfg: false, lineage: true, timeline: true};
-  for (const name of Object.keys(panes)) if (typeof entry?.panes?.[name] === 'boolean') panes[name] = entry.panes[name];
+  const panes = {cfg: entry?.cfgKept === true, lineage: true, timeline: true};
+  for (const name of ['lineage', 'timeline']) if (typeof entry?.panes?.[name] === 'boolean') panes[name] = entry.panes[name];
   return panes;
 }
 
@@ -103,7 +106,9 @@ function createFlowWorkspace({root, openFrame, graphAvailable, storage = null, g
   // What one pane at a time opens on, set as Flow is entered: a request
   // chosen while a pane is shown never moves the tabs away from that pane.
   let entryPane = 'graph';
-  let split = {cfg: false, lineage: true, timeline: true}, cfgUserHidden = false, sideTab = 'lineage', lineageTab = 'lineage', timelineOpen = false;
+  // `cfgKept`: the researcher asked for the CFG in the split; without it the
+  // pane opened for a pick, which is no choice to remember.
+  let split = {cfg: false, lineage: true, timeline: true}, cfgUserHidden = false, cfgKept = false, sideTab = 'lineage', lineageTab = 'lineage', timelineOpen = false;
   // The pane that was active when focus mode opened, for Z to return to.
   let returnPane = 'graph';
   let sizes = {...FLOW_SIZE_DEFAULTS}, prefs = flowWorkspacePrefs(storage);
@@ -632,9 +637,9 @@ function createFlowWorkspace({root, openFrame, graphAvailable, storage = null, g
   const focusOrReturn = name => setMode(mode === 'focus' && focusPane === name ? 'split' : 'focus', name);
   function togglePane(name) {
     if (mode !== 'split' || layout === 'compact') { flash('Pane toggles change the split; press Z to return to it.'); return; }
-    if (layout === 'laptop' && name === 'cfg' && split.cfg && currentSideTab() !== 'cfg') { sideTab = 'cfg'; applyLayout(); return; }
+    if (layout === 'laptop' && name === 'cfg' && split.cfg && currentSideTab() !== 'cfg') { sideTab = 'cfg'; cfgKept = true; savePrefs(); applyLayout(); return; }
     split[name] = !split[name];
-    if (name === 'cfg') { cfgUserHidden = !split.cfg; if (split.cfg && layout === 'laptop') sideTab = 'cfg'; }
+    if (name === 'cfg') { cfgUserHidden = !split.cfg; cfgKept = split.cfg; if (split.cfg && layout === 'laptop') sideTab = 'cfg'; }
     if (name === 'lineage' && split.lineage && layout === 'laptop') sideTab = 'lineage';
     if (name === 'timeline' && split.timeline && layout === 'laptop') timelineOpen = false;
     if (!split[name] && active === name) active = 'graph';
@@ -758,7 +763,8 @@ function createFlowWorkspace({root, openFrame, graphAvailable, storage = null, g
     });
   }
   function savePrefs() {
-    const entry = {sizes: {...sizes}, panes: {...split}, cfgHidden: cfgUserHidden, at: Date.now()};
+    const {lineage, timeline: dock} = split;
+    const entry = {sizes: {...sizes}, panes: {lineage, timeline: dock}, cfgKept, cfgHidden: cfgUserHidden, at: Date.now()};
     prefs.last = entry;
     if (session) {
       prefs.sessions[session] = entry;
@@ -774,6 +780,7 @@ function createFlowWorkspace({root, openFrame, graphAvailable, storage = null, g
     const entry = (next && prefs.sessions[next]) || prefs.last;
     sizes = flowWorkspaceSizes(entry);
     split = flowWorkspacePanes(entry);
+    cfgKept = split.cfg;
     cfgUserHidden = entry?.cfgHidden === true && !split.cfg;
   }
 
@@ -836,7 +843,7 @@ function createFlowWorkspace({root, openFrame, graphAvailable, storage = null, g
     get lineageModels() { return lineageModels; },
     root, findRendererRequest, selectTraceRow, openSource, doc, graph, body, related, cfgHost, cfgEmpty, cfgSamples, cfgMeta, cfgHead, flash,
     timeline, showAppRequest, requestPatch, graphPicked, lineagePicked, setSelection, change, back, forward, renderTrail, follow, openCallee, applyLayout,
-    renderTabs, reveal, paneVisible, focusOrReturn, togglePane, focusButton, savePrefs
+    renderTabs, reveal, paneVisible, focusOrReturn, togglePane, focusButton
   };
   const cfgPane = createFlowCfgPane(workspace);
   Object.assign(workspace, cfgPane);
@@ -866,7 +873,7 @@ function createFlowWorkspace({root, openFrame, graphAvailable, storage = null, g
       syncRequest(request, revision);
       renderRequestCard(request);
       graph.show({session, request: request?.renderer ?? null, unrecorded: request && !request.renderer ? String(request.id) : '', stacks});
-      timeline.sync(session);
+      timeline.sync(session, request ? {id: request.id, process: request.process ?? null} : null);
       if (!wasVisible) applyLayout();
       else renderTabs();
     },

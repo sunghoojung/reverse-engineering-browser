@@ -274,7 +274,12 @@
         decoderController: null,
         jwtController: null,
         decoderView: 'text',
+        // The inspection of the token on screen. Any edit counts a revision:
+        // a verdict belongs to one exact input, so an edit drops it
+        // (jwtDropped) and a check that ends after one is not shown.
         jwtResult: null,
+        jwtRevision: 0,
+        jwtDropped: false,
         jwtPending: false,
         signalProfile: null,
         signalProfileStatus: 'idle',

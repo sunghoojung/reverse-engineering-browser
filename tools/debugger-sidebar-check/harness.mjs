@@ -10,6 +10,7 @@ import {fileURLToPath} from 'node:url';
 import {dirname, join, resolve} from 'node:path';
 import {createContext, runInContext} from 'node:vm';
 import {setTimeout as sleep} from 'node:timers/promises';
+import {countTextSource} from '../count-text-source.mjs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const scriptPath = process.argv[2] ? resolve(process.argv[2]) : join(root, 'apps/research-ui/debugger_sidebar.js');
@@ -28,7 +29,7 @@ const part = async name => {
 const html = await readFile(join(root, 'apps/research-ui/index.html'), 'utf8');
 const parts = [...html.matchAll(/<script src="(debugger_sidebar_\w+\.js)"><\/script>/g)].map(match => match[1]);
 assert(parts.length > 0, 'index.html loads the debugger sidebar parts');
-const scripts = [{name: 'debugger_sidebar.js', text: await readFile(scriptPath, 'utf8')},
+const scripts = [{name: 'count_text.js', text: countTextSource}, {name: 'debugger_sidebar.js', text: await readFile(scriptPath, 'utf8')},
   ...await Promise.all(parts.map(async name => ({name, text: await part(name)})))];
 const css = await readFile(join(dirname(scriptPath), 'debugger_sidebar.css'), 'utf8');
 const {parseHTML} = createRequire(new URL('../ui-startup-deps/', import.meta.url))('linkedom');

@@ -10,6 +10,7 @@ import {runInNewContext} from 'node:vm';
 import {createRequire} from 'node:module';
 import view from '../apps/research-ui/vm_static_view.js';
 import {readResearchUiApp} from './research-ui-app.mjs';
+import {countTextSource} from './count-text-source.mjs';
 const require = createRequire(import.meta.url);
 const model = require(process.env.REB_VM_STATIC_MODEL || '../apps/research-ui/vm_static.js');
 const copy = value => JSON.parse(JSON.stringify(value));
@@ -20,7 +21,7 @@ const file = (value, name = 'owned.json') => {
   return {name, size: data.byteLength, arrayBuffer: async () => data.buffer};
 };
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return {promise, resolve}; };
-const source = await readFile(new URL('../apps/research-ui/vm_static_view.js', import.meta.url), 'utf8');
+const source = countTextSource + await readFile(new URL('../apps/research-ui/vm_static_view.js', import.meta.url), 'utf8');
 function harness(selectedModel = model) {
   const document = {activeElement: null, querySelector: () => null};
   class Element {

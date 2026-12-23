@@ -42,7 +42,7 @@ const RebVmOpcodeLedgerView = (() => {
         if (bytes.byteLength > model.ledgerLimits.input_bytes) throw new TypeError('File exceeds the 1 MiB bound.');
         const text = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(bytes);
         if (text.charCodeAt(0) === 0xfeff) throw new TypeError('JSON must not begin with a UTF-8 BOM.');
-        editors[kind].value = text; inputSummaries[kind].textContent = `${file.name || 'Local JSON'} · ${bytes.byteLength.toLocaleString()} bytes`; invalidate();
+        editors[kind].value = text; inputSummaries[kind].textContent = `${file.name || 'Local JSON'} · ${countText(bytes.byteLength, 'byte')}`; invalidate();
         notice.textContent = `${kind === 'definition' ? 'Definition' : 'Ledger'} loaded locally. Validate the draft to check schema and exact definition identity.`;
       } catch (error) { if (serial === reads[kind]) notice.textContent = `Import refused: ${error.message}`; }
       finally { if (serial === reads[kind]) pending[kind] = false; }
@@ -168,7 +168,7 @@ const RebVmOpcodeLedgerView = (() => {
         field('Definition identity', report.ledger.definition_id);
         field('Exact definition source SHA-256', report.definition_source_sha256);
         field('Exact ledger source SHA-256', report.source_sha256);
-        field('Coverage denominator', `${report.coverage.denominator} · ${report.coverage.total} declared opcodes`);
+        field('Coverage denominator', `${report.coverage.denominator} · ${countText(report.coverage.total, 'declared opcode')}`);
         panel.append(node('p', 'This identity binds exact definition bytes, not a runtime trace, bytecode image, session or authenticity claim.', 'vm-tool-subtitle'));
       } else {
         panel.append(node('h4', 'Complete validated entry JSON'));
@@ -193,7 +193,7 @@ const RebVmOpcodeLedgerView = (() => {
       if (!listingBody) return;
       listingBody.replaceChildren(); rowButtons = new Map();
       const start = page * pageSize, visible = filtered.slice(start, start + pageSize);
-      pageState.textContent = filtered.length ? `${start + 1}–${start + visible.length} of ${filtered.length} matching opcodes · ${report.coverage.total} declared` : `0 matching opcodes · ${report.coverage.total} declared`;
+      pageState.textContent = filtered.length ? `${start + 1}–${start + visible.length} of ${countText(filtered.length, 'matching opcode')} · ${report.coverage.total} declared` : `0 matching opcodes · ${report.coverage.total} declared`;
       previousPage.disabled = page === 0; nextPage.disabled = start + pageSize >= filtered.length;
       for (const entry of visible) {
         const row = node('tr'); const selected = entry.opcode === selectedOpcode;
@@ -227,8 +227,8 @@ const RebVmOpcodeLedgerView = (() => {
     function render() {
       results.replaceChildren(); entryByOpcode = new Map(report.ledger.entries.map(entry => [entry.opcode, entry]));
       const counts = report.coverage.counts;
-      results.append(node('h3', `${report.coverage.total} declared opcodes`));
-      results.append(node('p', `${counts.observed} observed · ${counts.inferred} inferred · ${counts.unmodeled} unmodeled · ${counts.missing_entries} missing entries`, 'vm-tool-subtitle'));
+      results.append(node('h3', countText(report.coverage.total, 'declared opcode')));
+      results.append(node('p', `${counts.observed} observed · ${counts.inferred} inferred · ${counts.unmodeled} unmodeled · ${countText(counts.missing_entries, 'missing entry', 'missing entries')}`, 'vm-tool-subtitle'));
       results.append(node('p', 'Researcher assertions only. Coverage does not establish runtime execution; references and supplied test outcomes are unverified.', 'vm-tool-subtitle'));
       const filters = node('div', '', 'vm-tool-toolbar vm-review-filter'), searchLabel = node('label', 'Filter opcode coverage');
       filterInput = node('input'); filterInput.type = 'search'; filterInput.maxLength = 1024; filterInput.value = filterText; filterInput.placeholder = 'Opcode, meaning, artifact or question'; filterInput.setAttribute('aria-label', 'Filter opcode coverage');

@@ -2,7 +2,7 @@
 //! branches to a frame, loop header joins, `try` handler joins, and the merge
 //! at a frame's end that joins every path reaching it.
 use super::{EdgeKind, Flow, Incoming, Join, NONE, NodeKind, Sim, Stop, Value, Via, join_of};
-use crate::wasm_stack::Kind;
+use crate::{count_text::plural, wasm_stack::Kind};
 use wasmparser::BlockType;
 
 impl Sim<'_, '_> {
@@ -413,7 +413,8 @@ impl Sim<'_, '_> {
             }
             let from = incoming.via_offset;
             self.omissions.push(format!(
-                "At byte 0x{offset:x} a path from byte 0x{from:x} carries {carried} values where the block declares {results}; the module may not validate, and missing values are unknown."
+                "At byte 0x{offset:x} a path from byte 0x{from:x} carries {} where the block declares {results}; the module may not validate, and missing values are unknown.",
+                plural(carried, "value", "values")
             ));
             incoming.values.resize(results as usize, unknown);
         }
@@ -514,7 +515,9 @@ impl Sim<'_, '_> {
         let extra = self.stack.len().saturating_sub(height + results as usize);
         if extra > 0 {
             self.omissions.push(format!(
-                "{extra} values are left on the operand stack at the end at byte 0x{offset:x}; the module may not validate, and they flow nowhere."
+                "{} left on the operand stack at the end at byte 0x{offset:x}; the module may not validate, and {} nowhere.",
+                plural(extra, "value is", "values are"),
+                if extra == 1 { "it flows" } else { "they flow" }
             ));
         }
     }

@@ -729,7 +729,7 @@ assert.equal(executions,1,'one execution with physical and guest records display
 const nativePanel=renderApi.renderNativeWasmObservations({...nativeWorkspace,
   native_wasm_observation_count:66,native_wasm_observations:Array.from({length:65},(_,i)=>({...nativeRow,selector:i,selected_arm:i}))});
 assert(nativePanel.textContent.includes('not guest-interpreter PCs'));
-assert(nativePanel.textContent.includes('1 accepted observations are outside the retained window'));
+assert(nativePanel.textContent.includes('1 accepted observation is outside the retained window'));
 const nativePageRows=()=>descendants(nativePanel).find(row=>row.dataset.vmPagedRows==='native Wasm observations');
 assert.equal(nativePageRows().children.length,32);
 const nativeNext=findButton(nativePanel,'Next native Wasm observations');nativeNext.click();nativeNext.click();
@@ -756,7 +756,7 @@ const guestRow={event:{session_id:'101',process_id:3,sequence_number:'105'},invo
   instance_id:'18446744073709551615',instruction_pointer:1,instruction_pointer_units:'byte-offset',opcode:66,interpretation:'explicit-adapter',module_byte_offset:58};
 const guestPanel=renderApi.renderNativeWasmObservations({native_wasm_observations:[],native_wasm_observation_count:0,native_guest_samples:[guestRow],native_guest_sample_count:3});
 assert(guestPanel.textContent.includes('session 101 · process 3 · seq 105 · native probe · vm/wasm_guest_dispatch'));
-assert(guestPanel.textContent.includes('PC 1 bytes · opcode 66 · instance 18446744073709551615 · explicit-adapter'));
+assert(guestPanel.textContent.includes('PC 1 byte · opcode 66 · instance 18446744073709551615 · explicit-adapter'));
 assert(guestPanel.textContent.includes('2 accepted guest samples are outside the retained window.'));
 // Older or partially migrated documents: missing, malformed or summed counts never invent or hide rows.
 for (const legacy of [{native_guest_samples:[guestRow]},{native_guest_samples:[guestRow],native_guest_sample_count:'7'},

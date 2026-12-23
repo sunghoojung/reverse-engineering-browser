@@ -6795,6 +6795,12 @@
                   "const": "no-store",
                   "type": "string"
                 }
+              },
+              "ETag": {
+                "description": "The tag the next read of this state sends.",
+                "schema": {
+                  "type": "string"
+                }
               }
             }
           },
@@ -6920,6 +6926,13 @@
               "Cache-Control": {
                 "schema": {
                   "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "required": false,
+                "description": "Sent for replace_local_analyst_workspace: the tag the next read of the library sends.",
+                "schema": {
                   "type": "string"
                 }
               }

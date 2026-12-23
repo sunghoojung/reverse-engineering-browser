@@ -5,13 +5,14 @@ import {createRequire} from 'node:module';
 import {performance} from 'node:perf_hooks';
 import {runInNewContext} from 'node:vm';
 import {readResearchUiApp, researchUiAppAt} from './research-ui-app.mjs';
+import {countTextSource} from './count-text-source.mjs';
 
 // Deterministic production-controller/DOM-work checks, not rendered latency.
 // Layout getters below count requests for geometry; they do not simulate a browser.
 const app = await readResearchUiApp();
 const RebRequestTabs = createRequire(import.meta.url)('../apps/research-ui/request_tabs.js');
 const trafficParts = ['traffic_view.js', 'traffic_view_rows.js', 'traffic_view_coverage.js'];
-const traffic = (await Promise.all(trafficParts.map(name => readFile(new URL('../apps/research-ui/' + name, import.meta.url), 'utf8')))).join('') +
+const traffic = countTextSource + (await Promise.all(trafficParts.map(name => readFile(new URL('../apps/research-ui/' + name, import.meta.url), 'utf8')))).join('') +
   await readFile(new URL('../apps/research-ui/traffic_filter.js', import.meta.url), 'utf8') +
   await readFile(new URL('../apps/research-ui/traffic_index.js', import.meta.url), 'utf8');
 const part = (source, first, last) => {

@@ -10,7 +10,7 @@ use super::{
     capture_mode, current_producer, current_profile, digest, dispatch_shape, finding,
     finish_classification, input,
 };
-use crate::{error::Result, evidence, js_dispatch_quiet};
+use crate::{count_text::plural, error::Result, evidence, js_dispatch_quiet};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -247,7 +247,10 @@ pub(super) fn build_documents(root: &Path, event_store: &Path) -> Result<Documen
                 "analysis-worker-failed: {}. Analysis was not saved; retry the request.",
                 worker_failures
                     .iter()
-                    .map(|(detail, count)| format!("{detail} ({count} omitted artifacts)"))
+                    .map(|(detail, count)| format!(
+                        "{detail} ({})",
+                        plural(*count, "omitted artifact", "omitted artifacts")
+                    ))
                     .collect::<Vec<_>>()
                     .join(", ")
             ),

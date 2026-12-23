@@ -235,12 +235,14 @@
         return metadata;
       }
 
-      // Every stored record of one kind. The page itself keeps only the newest
-      // events, so a run reads the store from its first record to where it
-      // ended when the read began; a live capture cannot keep it going.
-      async function readAnalystStore(path, key, signal, progress) {
-        const records = [];
-        let after = '0', end = null, unreadable = 0;
+      // Every stored record of one kind, as JSON text: one part for each page
+      // read, because no single string can hold a large store. The page itself
+      // keeps only the newest events, so a run reads the store from its first
+      // record to where it ended when the read began; a live capture cannot
+      // keep it going.
+      async function readAnalystStore(path, key, signal, progress, record = value => value) {
+        const parts = [];
+        let after = '0', end = null, count = 0, unreadable = 0;
         for (;;) {
           const response = await fetch(`${path}?after=${after}&limit=5000`, {cache: 'no-store', signal});
           const body = await response.json();
@@ -249,11 +251,12 @@
           if (!Array.isArray(body?.[key]) || ![query?.next_after, query?.store_end].every(offset => /^(0|[1-9][0-9]{0,19})$/u.test(offset))) {
             throw new TypeError('the evidence store returned a malformed page');
           }
-          for (const record of body[key]) records.push(record);
+          if (body[key].length) parts.push(JSON.stringify(body[key].map(record)).slice(1, -1));
+          count += body[key].length;
           unreadable += query.malformed_lines ?? 0;
           end ??= BigInt(query.store_end);
           const next = BigInt(query.next_after);
-          if (next >= end || !(query.limited || query.budget_exhausted)) return {records, unreadable};
+          if (next >= end || !(query.limited || query.budget_exhausted)) return {parts, count, unreadable};
           if (next <= BigInt(after)) throw new Error('the evidence store repeated a page');
           progress(Number(next * 100n / end));
           after = query.next_after;
@@ -262,7 +265,8 @@
 
       // The stored events and artifact records whole, and for the other kinds
       // what the page has loaded now. The selected artifact is named, not
-      // copied: its host reads the stored bytes.
+      // copied: its host reads the stored bytes. `parts` is the evidence's
+      // JSON, in the pieces it was read in.
       async function buildAnalystEvidence(signal, progress = () => {}) {
         const selected = analystElements.includeSelected.checked ? selectedAnalystArtifact() : null;
         const traceEdges = analystElements.includeTrace.checked ? (state.originTrace?.steps ?? []) : [];
@@ -279,23 +283,35 @@
           workspace_generation: state.localAnalyst.generation,
           selected_request_id: state.selectedRequestId
         };
-        const nothing = {records: [], unreadable: 0};
+        const nothing = {parts: [], count: 0, unreadable: 0};
         const includeArtifacts = analystElements.includeArtifacts.checked;
         const stored = analystElements.includeEvents.checked
           ? await readAnalystStore('/api/events', 'events', signal, share => progress('events', share)) : nothing;
         const catalog = includeArtifacts
-          ? await readAnalystStore('/api/artifacts', 'artifacts', signal, share => progress('artifacts', share)) : nothing;
-        const events = stored.records, artifacts = catalog.records.map(analystArtifactMetadata);
-        return {
-          events, artifacts, trace_edges: traceEdges, signal_profiles: signalProfiles, vm_analysis: vmAnalysis,
-          selected_artifact: selected ? {artifact_id: selected.artifact_id, sha256: selected.sha256} : null,
-          summary: {
-            ...summary,
-            included: {events: events.length, artifacts: artifacts.length, trace_edges: traceEdges.length,
-              signal_profiles: signalProfiles.length, selected_artifact_bytes: selected?.byte_size ?? 0},
-            unreadable_event_lines: stored.unreadable
-          }
+          ? await readAnalystStore('/api/artifacts', 'artifacts', signal, share => progress('artifacts', share), analystArtifactMetadata) : nothing;
+        Object.assign(summary, {
+          included: {events: stored.count, artifacts: catalog.count, trace_edges: traceEdges.length,
+            signal_profiles: signalProfiles.length, selected_artifact_bytes: selected?.byte_size ?? 0},
+          unreadable_event_lines: stored.unreadable
+        });
+        const list = parts => ['[', ...parts.flatMap((part, index) => index ? [',', part] : [part]), ']'];
+        const fields = {
+          events: list(stored.parts), artifacts: list(catalog.parts),
+          trace_edges: list(traceEdges.map(edge => JSON.stringify(edge))),
+          signal_profiles: list(signalProfiles.map(profile => JSON.stringify(profile))),
+          vm_analysis: [JSON.stringify(vmAnalysis)],
+          selected_artifact: [JSON.stringify(selected ? {artifact_id: selected.artifact_id, sha256: selected.sha256} : null)],
+          summary: [JSON.stringify(summary)]
         };
+        return {summary, parts: ['{', ...Object.entries(fields).flatMap(([name, parts], index) =>
+          [`${index ? ',' : ''}"${name}":`, ...parts]), '}']};
+      }
+
+      // The run request, sent as the parts it was read in. The packaged app's
+      // reb:// handler is never given a Blob's bytes, so there it is an array.
+      async function analystRunBody(run, evidence) {
+        const body = new Blob([JSON.stringify(run).slice(0, -1), ',"evidence":', ...evidence.parts, '}'], {type: 'application/json'});
+        return location.protocol === 'reb:' ? body.arrayBuffer() : body;
       }
 
       // What keeps the chosen script from starting, and the field that
@@ -376,7 +392,8 @@
         // The page can hold less than the store; a run then reads more than this.
         const more = (analystElements.includeEvents.checked && state.eventsLimited) ||
           (analystElements.includeArtifacts.checked && state.artifactCatalogLimit > 0);
-        analystElements.snapshotBadge.textContent = `${snapshotCount.toLocaleString()}${more ? '+' : ''} records`;
+        analystElements.snapshotBadge.textContent = more
+          ? `${snapshotCount.toLocaleString('en-US')}+ records` : countText(snapshotCount, 'record');
         analystElements.snapshotBadge.title = more ? 'Loaded in this window so far. A run also reads the older stored records.' : '';
         renderAnalystSnapshot(selected);
         // A refusal belongs to the script it was about.

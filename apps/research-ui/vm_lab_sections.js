@@ -337,7 +337,7 @@
             // A site lists the first 32 slots of the set its table and type share.
             const more = (site.table.matching_slot_count ?? 0) - (site.table.matching_slots?.length ?? 0);
             const slots = site.table.matching_slots === null ? 'table layout unknown'
-              : `${site.table.matching_slot_count} of ${site.table.populated_slot_count} placed slots match type ${site.table.type_index}: ${site.table.matching_slots.join(', ') || 'none'}${more > 0 ? `, and ${more} more` : ''}`;
+              : `${site.table.matching_slot_count} of ${countText(site.table.populated_slot_count, 'placed slot')} match type ${site.table.type_index}: ${site.table.matching_slots.join(', ') || 'none'}${more > 0 ? `, and ${more} more` : ''}`;
             row.append(textElement('p', 'vm-effect-detail', `Table ${site.table.table_index} · ${slots}`));
           }
           return row;
@@ -357,9 +357,9 @@
         appendVmPagedRows(section, tables, 'handler tables', table => {
           const row = document.createElement('details'); row.className = 'vm-effect-row';
           const count = table.kind === 'br_table'
-            ? `${table.arm_count} arms, ${table.unique_target_count} unique targets`
+            ? `${countText(table.arm_count, 'arm')}, ${countText(table.unique_target_count, 'unique target')}`
             : table.kind === 'element'
-              ? `${table.entry_count} slots, ${table.unique_target_count} unique functions`
+              ? `${countText(table.entry_count, 'slot')}, ${countText(table.unique_target_count, 'unique function')}`
               : 'dynamic target';
           const shape = table.byte_offset === null ? '' : vmDispatchShapeSuffix(workspace, table.byte_offset);
           row.append(textElement('summary', '', `${table.kind} · ${table.evidence_class} · ${count}${shape}`));
@@ -368,18 +368,18 @@
             const more = cluster.selectors.length < cluster.selector_count ? ` · listed ${cluster.selectors.length} of ${cluster.selector_count}` : '';
             return `${noun} ${cluster.target} · selectors ${cluster.selectors.join(', ') || 'none'}${more}`;
           });
-          if (table.omitted_cluster_count) clusters.push(`${table.omitted_cluster_count} additional target clusters omitted`);
+          if (table.omitted_cluster_count) clusters.push(`${countText(table.omitted_cluster_count, 'additional target cluster')} omitted`);
           row.append(textElement('p', 'vm-effect-detail', clusters.join('; ') || 'No static targets.'));
           if (Array.isArray(table.segments) && table.segments.length) {
             row.append(textElement('p', 'vm-effect-detail', table.segments.map(segment => segment.placement === 'placed'
-              ? `segment ${segment.segment_index} at slot ${segment.offset} · ${segment.entry_count} entries`
+              ? `segment ${segment.segment_index} at slot ${segment.offset} · ${countText(segment.entry_count, 'entry', 'entries')}`
               : segment.placement === 'relative'
-                ? `segment ${segment.segment_index} relative to imported global ${segment.global_index} · ${segment.entry_count} entries, slots unknown`
+                ? `segment ${segment.segment_index} relative to imported global ${segment.global_index} · ${countText(segment.entry_count, 'entry', 'entries')}, slots unknown`
                 : segment.placement === 'out-of-range'
-                  ? `segment ${segment.segment_index} at slot ${segment.offset} ends past the declared table size · ${segment.entry_count} entries, not placed`
+                  ? `segment ${segment.segment_index} at slot ${segment.offset} ends past the declared table size · ${countText(segment.entry_count, 'entry', 'entries')}, not placed`
                   : segment.placement === 'unreached'
-                    ? `segment ${segment.segment_index} at slot ${segment.offset} follows an out-of-range segment · ${segment.entry_count} entries, never applied`
-                    : `segment ${segment.segment_index} offset unresolved · ${segment.entry_count} entries, slots unknown`).join('; ') +
+                    ? `segment ${segment.segment_index} at slot ${segment.offset} follows an out-of-range segment · ${countText(segment.entry_count, 'entry', 'entries')}, never applied`
+                    : `segment ${segment.segment_index} offset unresolved · ${countText(segment.entry_count, 'entry', 'entries')}, slots unknown`).join('; ') +
               (table.omitted_segment_count ? `; ${vmCountText(table.omitted_segment_count, 'more segment')} not listed` : '')));
           }
           return row;
@@ -424,8 +424,8 @@
           // every row is not usable once a module lists hundreds of sites.
           row.append(textElement('summary', '', `#${rank} · ${selected ? 'Default · ' : ''}f${site.function_index} · ${site.kind} · ${count} · byte ${site.byte_offset} · ${classification}${vmDispatchShapeSuffix(workspace, site.byte_offset)}`));
           if (selected) row.open = true;
-          row.append(textElement('p', 'vm-effect-detail', `${classification} · ${vmDispatchEvidenceText(site)} · body ${site.function_body_size} bytes · loop depth ${site.loop_depth} · IP-like read/write pattern ${site.ip_like ? 'present' : 'absent'}. ${honesty}`));
-          const retained = retainedRows.find(candidate => candidate.source === `${site.byte_offset} + ${site.byte_size} bytes`);
+          row.append(textElement('p', 'vm-effect-detail', `${classification} · ${vmDispatchEvidenceText(site)} · body ${countText(site.function_body_size, 'byte')} · loop depth ${site.loop_depth} · IP-like read/write pattern ${site.ip_like ? 'present' : 'absent'}. ${honesty}`));
+          const retained = retainedRows.find(candidate => candidate.source === `${site.byte_offset} + ${countText(site.byte_size, 'byte')}`);
           if (retained) {
             const select = textElement('button', 'secondary-button', 'Select retained site'); select.type = 'button';
             const chooseRetainedSite = () => {
@@ -509,7 +509,7 @@
           for (const position of rowData.positions) label.append(textElement('small', '', position));
           if (!rowData.positions.length) label.append(textElement('small', '', 'PC unknown · sampled handler unknown · bytecode unknown'));
           if (rowData.samples > rowData.positions.length) label.append(textElement('small', '',
-            `${rowData.samples - rowData.positions.length} additional accepted samples; ${rowData.retainedPositions} positions retained in the workspace.`));
+            `${countText(rowData.samples - rowData.positions.length, 'additional accepted sample')}; ${countText(rowData.retainedPositions, 'position')} retained in the workspace.`));
           const epistemic = textElement('span', 'vm-handler-state', rowData.state);
           epistemic.dataset.state = rowData.state;
           row.append(
@@ -606,14 +606,14 @@
             summary.textContent = `Opcode ${handler.opcode ?? 'unknown'} · ${effect.operation} · ${effect.evidence_class}`;
             row.append(summary);
             const fields = document.createElement('div'); fields.className = 'vm-fields';
-            const span = value => value === null ? 'unknown' : `${value.byte_offset} + ${value.byte_size} bytes`;
+            const span = value => value === null ? 'unknown' : `${value.byte_offset} + ${countText(value.byte_size, 'byte')}`;
             const target = effect.flow.target_operand === null ? effect.flow.target_offset ?? 'unknown' : `operand ${effect.flow.target_operand}`;
             fields.append(vmField('effect', effect.effect_id), vmField('instruction bytes', effect.instruction_size ?? 'unknown'),
               vmField('flow', `${effect.flow.kind}${['branch', 'jump', 'call'].includes(effect.flow.kind) ? ` → ${target}` : ''}`),
               vmField('atomic group', span(effect.atomic_group)), vmField('superoperator', span(effect.superoperator)));
             row.append(fields);
             const body = document.createElement('div'); body.className = 'vm-effect-detail';
-            body.append(textElement('div', '', `Operands: ${effect.operand_layout.length ? effect.operand_layout.map(operand => `${operand.name} (${operand.kind}): ${operand.byte_offset === null ? 'byte location unknown' : `+${operand.byte_offset}, ${operand.byte_size} bytes, little-endian`}`).join('; ') : 'none declared'}`),
+            body.append(textElement('div', '', `Operands: ${effect.operand_layout.length ? effect.operand_layout.map(operand => `${operand.name} (${operand.kind}): ${operand.byte_offset === null ? 'byte location unknown' : `+${operand.byte_offset}, ${countText(operand.byte_size, 'byte')}, little-endian`}`).join('; ') : 'none declared'}`),
               textElement('div', '', `Reads: ${effect.reads.length ? effect.reads.map(vmEffectCellText).join('; ') : 'none declared'}`),
               textElement('div', '', `Writes: ${effect.writes.length ? effect.writes.map(vmEffectCellText).join('; ') : 'none declared'}`));
             row.append(body);
@@ -629,7 +629,7 @@
         const section = document.createElement('section'); section.className = 'vm-workspace-card';
         section.setAttribute('aria-label', 'Reachable guest instructions');
         const heading = document.createElement('div'); heading.className = 'vm-workspace-heading';
-        heading.append(textElement('h4', '', 'Reachable instructions'), textElement('span', '', `${traversal.instructions.length} positions · ${traversal.complete ? 'walk complete' : 'frontier remains'}`));
+        heading.append(textElement('h4', '', 'Reachable instructions'), textElement('span', '', `${countText(traversal.instructions.length, 'position')} · ${traversal.complete ? 'walk complete' : 'frontier remains'}`));
         section.append(heading);
         section.append(textElement('div', 'vm-effect-detail', 'Declared static possibilities. Both branch edges are followed without executing captured source or modules.'));
         const rows = document.createElement('div'); rows.className = 'vm-reachable-list';
@@ -642,7 +642,7 @@
         appendVmPagedRows(rows, traversal.instructions, 'reachable instructions', instruction => {
           const row = document.createElement('details'); row.className = 'vm-effect-row';
           const title = document.createElement('summary');
-          title.textContent = `Artifact ${instruction.artifact_id} · byte ${instruction.byte_offset} · opcode ${instruction.opcode} · ${instruction.byte_size} bytes`;
+          title.textContent = `Artifact ${instruction.artifact_id} · byte ${instruction.byte_offset} · opcode ${instruction.opcode} · ${countText(instruction.byte_size, 'byte')}`;
           const edges = outgoing.get(`${instruction.artifact_id}:${instruction.byte_offset}`) ?? [];
           row.append(title, textElement('div', 'vm-effect-detail', `${instruction.effect_id}: ${edges.length ? edges.map(edge => `${edge.kind} → ${edge.to_offset ?? 'unknown'}`).join('; ') : 'halt, no successor'}`));
           return row;
@@ -663,7 +663,7 @@
         const previews = [...workspace.snapshots];
         if (workspace.captured_module_preview) previews.push({...workspace.captured_module_preview, origin: 'captured-module'});
         const selector = document.createElement('select'); selector.className = 'vm-snapshot-selector'; selector.setAttribute('aria-label', 'Retained byte evidence');
-        previews.forEach((snapshot, index) => { const option = document.createElement('option'); option.value = String(index); option.textContent = `Artifact ${snapshot.artifact_id} · ${snapshot.origin === 'captured-module' ? `dispatch at byte ${snapshot.byte_offset} · ` : ''}${snapshot.byte_count} bytes`; selector.append(option); });
+        previews.forEach((snapshot, index) => { const option = document.createElement('option'); option.value = String(index); option.textContent = `Artifact ${snapshot.artifact_id} · ${snapshot.origin === 'captured-module' ? `dispatch at byte ${snapshot.byte_offset} · ` : ''}${countText(snapshot.byte_count, 'byte')}`; selector.append(option); });
         if (!previews.length) selector.append(Object.assign(textElement('option', '', 'No retained byte evidence'), {value: '0'}));
         const initial = Math.max(0, previews.findIndex(snapshot => snapshot.artifact_id === workspace.bytecode_artifact_id));
         selector.value = String(initial); selector.disabled = previews.length === 0;
@@ -724,7 +724,7 @@
         bar.setAttribute('aria-valuemax', '100'); bar.setAttribute('aria-valuenow', String(percent));
         const fill = document.createElement('span'); fill.style.width = `${percent}%`; bar.append(fill);
         panel.append(line, bar, textElement('div', 'vm-coverage-counts',
-          `${coverage.uncharacterized_bytes} uncharacterized bytes · ${coverage.handler_count} handler candidates`));
+          `${countText(coverage.uncharacterized_bytes, 'uncharacterized byte')} · ${countText(coverage.handler_count, 'handler candidate')}`));
         const omissions = document.createElement('ul'); omissions.className = 'vm-coverage-omissions';
         if (coverage.omissions.length === 0) {
           omissions.append(textElement('li', '', coverage.complete ? 'No named omissions.' : 'Partial coverage has no named omission.'));
@@ -739,7 +739,7 @@
         section.append(heading, panel, omissions);
         section.append(textElement('h4', '', 'Characterized byte ranges'), textElement('p', 'vm-effect-detail', 'Source-bound attributed bytes, not execution coverage. Ranges may overlap; totals count their union.'));
         appendVmPagedRows(section, coverage.attributions, 'byte attributions', attribution =>
-          textElement('p', 'vm-effect-detail', `Artifact ${attribution.artifact_id} · bytes [${attribution.byte_offset}, ${attribution.byte_offset + attribution.byte_size}) · ${attribution.byte_size} bytes · opcode ${attribution.opcode} · ${attribution.kind} · ${attribution.evidence_class}`));
+          textElement('p', 'vm-effect-detail', `Artifact ${attribution.artifact_id} · bytes [${attribution.byte_offset}, ${attribution.byte_offset + attribution.byte_size}) · ${countText(attribution.byte_size, 'byte')} · opcode ${attribution.opcode} · ${attribution.kind} · ${attribution.evidence_class}`));
         return section;
       }
 

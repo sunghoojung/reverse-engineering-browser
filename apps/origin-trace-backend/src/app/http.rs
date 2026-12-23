@@ -309,14 +309,14 @@ pub(super) async fn handle(State(app): State<Arc<App>>, request: Request<Body>) 
                 })
                 .await?;
                 return match path {
-                    "/api/decoder/actions" => app.decoder.action(&value).await,
+                    "/api/api-collection/actions" => app.library_save(false, value).await,
                     "/api/local-analyst/actions" => app.analyst_action(value).await,
-                    _ => {
-                        let store = app.collection.clone();
-                        app.blocking(move || store.replace(&value)).await
-                    }
-                }
-                .map(|value| axum::Json(value).into_response());
+                    _ => app
+                        .decoder
+                        .action(&value)
+                        .await
+                        .map(|value| axum::Json(value).into_response()),
+                };
             }
             let bytes = tokio::time::timeout(body_deadline(length), to_bytes(body, maximum))
                 .await

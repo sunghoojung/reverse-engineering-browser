@@ -464,7 +464,7 @@ function createSourceFactsPanel({getSource, onNavigate, openSidebar}) {
   }
   function renderShell(model) {
     const content = [];
-    content.push(node('p', `Session ${model.source.session_id} · artifact ${model.source.artifact_id} · ${model.source.byte_size} original bytes`, 'source-facts-identity'));
+    content.push(node('p', `Session ${model.source.session_id} · artifact ${model.source.artifact_id} · ${countText(model.source.byte_size, 'original byte')}`, 'source-facts-identity'));
     content.push(node('p', `SHA-256 ${model.source.sha256}`, 'source-facts-identity'));
     content.push(node('p', 'Static lexical facts only. Shadowed declarations retain distinct IDs; ambiguous bindings remain candidates. Neither proves initialized values, dataflow or runtime call targets. Local order assumes region entry and normal completion.'));
     const actions = node('div', '', 'source-facts-actions');
@@ -536,7 +536,7 @@ function createSourceFactsPanel({getSource, onNavigate, openSidebar}) {
       input.addEventListener('input', apply);
       label.append(input); nodes.push(label);
       if (view.candidates) {
-        nodes.push(node('p', `${view.candidates.count} ambiguous declaration candidates. No unique binding is proven.`));
+        nodes.push(node('p', `${countText(view.candidates.count, 'ambiguous declaration candidate')}. No unique binding is proven.`));
         nodes.push(button('Show all declarations', () => show({candidates: null, name: '', offset: 0}), 'clear-candidates'));
       }
     }
@@ -577,7 +577,7 @@ function createSourceFactsPanel({getSource, onNavigate, openSidebar}) {
             if (declaration) {
               item.append(button(`Explore binding #${declaration.id} · ${declaration.name.slice(0, 128)}`, () => explore(declaration), 'explore-binding'));
             } else if (target.kind === 'ambiguous') {
-              item.append(button(`Choose declaration (${target.binding_ids.length} candidates)`, () => show({...sourceFactsDefaultView(), category: 'bindings',
+              item.append(button(`Choose declaration (${countText(target.binding_ids.length, 'candidate')})`, () => show({...sourceFactsDefaultView(), category: 'bindings',
                 candidates: {id: row.id, count: target.binding_ids.length}}), 'choose-candidate'));
             }
           }

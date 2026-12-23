@@ -296,7 +296,7 @@ async function sourceHistoryFixture(kind = 'artifact') {
     renderTools:noop,refreshDecoderEngine:noop,formatByteSize:String,applySourceSearch:noop,
     appendSourceSyntax(node,tokens){node.textContent=tokens.map(token=>token.text).join('');},
     fetch:async(url,options)=>{reads.push({url,signal:options.signal});if(url.startsWith('/api/artifacts?'))return Response.json({count:1,artifacts:[Object.fromEntries(sourceFactsUI.sourceFactsFields.filter(key=>Object.hasOwn(artifact,key)).map(key=>[key,artifact[key]]))]});return held.promise;},
-    productionFunctions:[...ownershipFunctionNames.filter(name=>!['renderSourceTabs','renderDeobfuscationReport'].includes(name)), 'renderSources','showScreen','loadWasmInspection'],
+    productionFunctions:[...ownershipFunctionNames.filter(name=>!['renderSourceTabs','renderDeobfuscationReport'].includes(name)), 'renderSources','showScreen','focusScreen','loadWasmInspection'],
     productionSource:sourceHistoryNavigation+'\ninvestigationNavigation=createInvestigationHistory({snapshot:investigationSnapshot,restore:restoreInvestigation,changed({back,forward}){document.querySelector("#investigation-back").disabled=!back;document.querySelector("#investigation-forward").disabled=!forward;}});',
     productionExports:['investigationSnapshot','restoreInvestigation','retireInvestigationReturn','history:investigationNavigation','pendingReturn:()=>investigationPendingReturn']});
   const {state,api}=fixture;

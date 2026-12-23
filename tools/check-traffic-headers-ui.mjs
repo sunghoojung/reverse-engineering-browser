@@ -9,12 +9,13 @@ import {createHash} from 'node:crypto';
 import {createRequire} from 'node:module';
 import {runInContext, createContext} from 'node:vm';
 import {setImmediate as nextTurn} from 'node:timers/promises';
+import {countTextSource} from './count-text-source.mjs';
 
 const require = createRequire(import.meta.url);
 const {parseHTML} = require('./ui-startup-deps/node_modules/linkedom');
 const source = (await Promise.all(['traffic_view.js', 'traffic_view_rows.js', 'traffic_view_coverage.js']
   .map(name => readFile(new URL('../apps/research-ui/' + name, import.meta.url), 'utf8')))).join('') +
-  await readFile(new URL('../apps/research-ui/traffic_headers.js', import.meta.url), 'utf8');
+  countTextSource + await readFile(new URL('../apps/research-ui/traffic_headers.js', import.meta.url), 'utf8');
 const {window, document} = parseHTML('<!doctype html><div id="panel"></div>');
 const reads = [], copied = [];
 const blobs = new Map();

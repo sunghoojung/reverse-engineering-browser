@@ -14,6 +14,7 @@
 //! and an `exclusion` when the omission was a setting. `unproven` can never
 //! read as complete: a session that predates these records is `unproven`
 //! for that reason alone.
+use crate::count_text::plural;
 use crate::event_index::{Ends, ReportedStream, Totals};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -220,17 +221,9 @@ fn listed(items: Vec<Value>) -> (Value, u64) {
     )
 }
 
-fn plural(count: u64, one: &str, many: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { many })
-}
-
 /// A count that may exceed 64 bits, as the contract writes one.
 fn wide(count: u128) -> String {
     count.to_string()
-}
-
-fn plural_wide(count: u128, one: &str, many: &str) -> String {
-    format!("{count} {}", if count == 1 { one } else { many })
 }
 
 fn exclusions(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {

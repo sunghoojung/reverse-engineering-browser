@@ -347,7 +347,12 @@ fn a_history_command_says_what_followed_it() {
     assert_eq!(moved["confirmed"], true);
     assert!(moved.get("unconfirmed").is_none());
     for (action, before, followed, said) in [
-        ("reload", &first, Followed::Nothing, "no navigation followed"),
+        (
+            "reload",
+            &first,
+            Followed::Nothing,
+            "no navigation followed",
+        ),
         ("back", &own, Followed::Nothing, "no navigation followed"),
         ("reload", &own, Followed::Nothing, "is not known"),
         ("back", &first, Followed::Asked, "answer_dialog"),

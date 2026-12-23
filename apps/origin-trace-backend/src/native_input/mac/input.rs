@@ -729,7 +729,9 @@ pub fn act(pid: i32, input: Input, until: Instant) -> Result<Value> {
     {
         return Err(held);
     }
-    let alert = open.as_ref().is_some_and(|(dialog, _)| dialog.holds_browser);
+    let alert = open
+        .as_ref()
+        .is_some_and(|(dialog, _)| dialog.holds_browser);
     let mut result = send(
         pid,
         app.retain(),

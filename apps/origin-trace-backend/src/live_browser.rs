@@ -672,11 +672,7 @@ fn page_requested(path: &Path, cursor: u64) -> Result<(bool, u64)> {
     Ok((count > 0, end))
 }
 
-fn counted_after(
-    path: &Path,
-    cursor: u64,
-    counts: impl Fn(&Value) -> bool,
-) -> Result<(u64, u64)> {
+fn counted_after(path: &Path, cursor: u64, counts: impl Fn(&Value) -> bool) -> Result<(u64, u64)> {
     let page = event_query::read_page(
         path,
         event_query::Cursor::After(cursor),
@@ -827,13 +823,20 @@ mod tests {
         let file = tempfile::NamedTempFile::new().unwrap();
         let store = |kinds: &[(&str, u64)]| {
             let lines = kinds.iter().map(|(kind, resource)| {
-                format!("{}\n", json!({"category": "network", "type": kind, "resource_type": resource}))
+                format!(
+                    "{}\n",
+                    json!({"category": "network", "type": kind, "resource_type": resource})
+                )
             });
             std::fs::write(file.path(), lines.collect::<String>()).unwrap();
         };
         // What a timer of another tab stores: a script, a fetch, and records
         // without a resource type of their own.
-        let others = [("request_started", 3), ("request_started", 13), ("request_target", 0)];
+        let others = [
+            ("request_started", 3),
+            ("request_started", 13),
+            ("request_target", 0),
+        ];
         store(&others);
         let (requested, end) = page_requested(file.path(), 0).unwrap();
         assert!(!requested);

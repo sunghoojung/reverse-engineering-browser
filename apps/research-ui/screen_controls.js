@@ -126,8 +126,11 @@
             else elements.requestFilter.focus({ preventScroll: true, focusVisible: true });
             return;
           }
-          const held = document.activeElement, lost = !held || held === document.body || held.closest('.screen[hidden]');
-          const code = () => screenName === 'sources' && lost && !globalThis.RebDebuggerSidebar?.revealing?.() ? elements.sourceCodeWrap : null;
+          const code = () => {
+            if (screenName !== 'sources' || globalThis.RebDebuggerSidebar?.revealing?.()) return null;
+            const held = document.activeElement;
+            return !held || held === document.body || held.closest('.screen[hidden]') ? elements.sourceCodeWrap : null;
+          };
           const main = () => (screenMainControls[screenName] ?? [])
             .map(selector => document.querySelector(`#screen-${screenName} ${selector}`)).find(node => node && usableControl(node));
           (main() ?? otherwise() ?? code())?.focus({ preventScroll: true, focusVisible: true });

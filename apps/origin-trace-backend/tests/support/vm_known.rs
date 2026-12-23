@@ -229,7 +229,7 @@ pub type Code = [i64; 4];
 /// what it gives in `r[a]`, give `r[a]` back, and the end.
 pub const LOAD: i64 = 0;
 pub const LESS: i64 = 6;
-/// Goes to `c` when what the page gives is not 0. Nothing of the machine shows that.
+/// Goes to `c` when what a test makes of `r[b]` is not 0.
 pub const LEAP: i64 = 96;
 pub const CALL: i64 = 97;
 pub const GIVE: i64 = 98;
@@ -334,8 +334,8 @@ impl Guest<'_> {
                         continue;
                     }
                     LEAP => {
-                        let none = Val::Whole(0);
-                        if (self.other)(op, *run, &none, &none).int() != 0 {
+                        let held = &registers[b as usize];
+                        if (self.other)(op, *run, held, held).int() != 0 {
                             at = c as usize;
                         }
                         continue;

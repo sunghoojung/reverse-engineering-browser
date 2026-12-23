@@ -513,8 +513,7 @@ fn a_jump_for_a_reason_that_is_not_seen_says_so() {
     let code = looped(300, &body, &[]);
     let (file, steps) = guest(other).run(&[&code]);
     let open = open(&file);
-    let both = "goes to 72 or 76, it is not known why";
-    for (nth, step) in steps.iter().enumerate().filter(|(_, step)| step.at == 17) {
+    for (nth, _) in steps.iter().enumerate().filter(|(_, step)| step.at == 17) {
         let row = row(&open, nth);
         let jumped = steps[nth + 1].at == 19;
         let said = jumped.then_some("goes to 76, it is not known why");
@@ -526,6 +525,38 @@ fn a_jump_for_a_reason_that_is_not_seen_says_so() {
     let does = program["rows"][0]["does"].as_str().unwrap();
     assert!(does.starts_with("goes to 7") && does.ends_with(", it is not known why"));
     assert!(does.contains("72") && does.contains("76"), "{does}");
+}
+
+#[test]
+fn a_condition_is_not_told_at_the_one_step_where_it_is_wrong() {
+    // Whether the register is 0 says it, but for one run of 9,000, which is not among
+    // those that a rule is worked out from.
+    const RARE: u64 = 4001;
+    let body = [
+        [40, 1, 2, 0],
+        [LEAP, 0, 1, 19],
+        [ADD, 2, 2, 15],
+        [XOR, 3, 2, 1],
+    ];
+    let other = |op: i64, run: u64, held: &Val, _: &Val| match (op, run) {
+        (LEAP, RARE) => Val::Whole(0),
+        (LEAP, _) => held.clone(),
+        (_, RARE) => Val::Whole(1),
+        _ => Val::Whole(((run * 2_654_435_761) >> 7) as i64 & 1),
+    };
+    let code = looped(9000, &body, &[]);
+    let (file, steps) = guest(other).run(&[&code]);
+    let open = open(&file);
+    let jumps = steps.iter().enumerate().filter(|(_, step)| step.at == 17);
+    for (run, (nth, _)) in jumps.enumerate() {
+        let row = row(&open, nth);
+        let does = row["does"].as_str().unwrap_or("nothing");
+        if run as u64 + 1 == RARE {
+            assert_eq!((does, &row["understood"]), ("nothing", &json!(false)));
+        } else if run % 100 == 0 {
+            assert!(does.ends_with(" if regs[1]"), "{row:#}");
+        }
+    }
 }
 
 #[test]

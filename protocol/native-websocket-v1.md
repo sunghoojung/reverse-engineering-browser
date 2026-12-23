@@ -415,11 +415,31 @@ stream shares (32 MiB, of which streams use 24): the pipe is then not read, so
 the page or the server is slowed by the flow control the protocol already has.
 Nothing is dropped to keep up.
 
-What waits in the browser process is bounded by the pipes: 131,000 bytes in each,
-a copy of as much, and 16 bytes for each message with a byte in it. Empty messages are not
-bounded: they take no room in a pipe, so flow control does not hold them back,
-here or in Chromium. A run of them of one type is one entry of 16 bytes however
-long it is, but a peer that sends text and binary ones in turn adds one for each.
+What waits in the browser process does not grow with the length of a message:
+
+| Where | At most |
+| --- | --- |
+| Frames of 64 KiB on their way to the receiver, until it has acknowledged them | 24 MiB for the streams of all connections and bodies together |
+| Two pipes in each direction | 131,000 bytes in each, 524,000 for a connection |
+| The part that is being looked at, a copy taken out of the pipe | 131,000 bytes in each direction |
+| What is collected for the next frame | 65,536 bytes and one part more |
+| Messages whose part has not come yet | 16 bytes for each message with a byte in it |
+
+That is 24 MiB, and about 1 MiB more for each connection. The digest is taken
+from the frames and keeps none. The process grows by a little more than that,
+since its allocator keeps the freed frames for a while: a message of 100 MB made
+a development build 31 MiB larger, and a second one 5 MiB on top.
+
+Empty messages are not bounded: they take no room in a pipe, so flow control does
+not hold them back, here or in Chromium. A run of them of one type is one entry
+of 16 bytes however long it is, but a peer that sends text and binary ones in
+turn adds one for each.
+
+A page that puts a message into a typed array can have it stored once more, as a
+[runtime buffer](../docs/product/vm-dynamic-debug-v1.md). That recorder is not
+part of this one and has its own limit: the browser process maps the page's
+whole copy while it stores it, so that the same 100 MB made the process 127 MiB
+larger.
 
 Once the connection has ended a full memory holds back the log alone. When the capture ends, connections go on and only the recording
 stops. What waited for room then is stored with the memory streams leave free, or

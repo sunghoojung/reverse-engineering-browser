@@ -21,7 +21,7 @@ const RebVmOpcodeLedgerView = (() => {
     let filterInput = null, listingBody = null, inspector = null, inspectorState = null, pageState = null, previousPage = null, nextPage = null;
     let filtered = [], entryByOpcode = new Map(), rowButtons = new Map(), inspectorTabButtons = new Map();
     const pending = {definition: false, ledger: false};
-    const notice = node('p', 'Import a definition, then add a ledger or create an empty one.', 'vm-tool-status');
+    const notice = node('p', 'Nothing here for the selected finding yet. Choose a VM definition JSON, then its evidence ledger, or create an empty one.', 'vm-tool-status');
     notice.setAttribute('role', 'status'); notice.setAttribute('aria-live', 'polite');
     const coverageState = node('p', '', 'vm-tool-subtitle');
     const results = node('section', '', 'vm-tool-results'); results.setAttribute('aria-label', 'Opcode ledger coverage');
@@ -66,7 +66,7 @@ const RebVmOpcodeLedgerView = (() => {
     const empty = () => {
       filterInput = null; listingBody = null; inspector = null; inspectorState = null;
       filtered = []; rowButtons = new Map(); selectedOpcode = null; page = 0;
-      results.replaceChildren(node('h3', 'No validated ledger yet'), node('p', 'Import local JSON above, or create an empty ledger from a definition. Validation will reveal opcode coverage here.', 'vm-tool-empty'));
+      results.replaceChildren(); results.hidden = true;
     };
     empty();
     // Locate the exact validated entry without reformatting or rewriting the draft.
@@ -225,7 +225,7 @@ const RebVmOpcodeLedgerView = (() => {
       renderListing(); renderInspector();
     }
     function render() {
-      results.replaceChildren(); entryByOpcode = new Map(report.ledger.entries.map(entry => [entry.opcode, entry]));
+      results.hidden = false; results.replaceChildren(); entryByOpcode = new Map(report.ledger.entries.map(entry => [entry.opcode, entry]));
       const counts = report.coverage.counts;
       results.append(node('h3', countText(report.coverage.total, 'declared opcode')));
       results.append(node('p', `${counts.observed} observed · ${counts.inferred} inferred · ${counts.unmodeled} unmodeled · ${countText(counts.missing_entries, 'missing entry', 'missing entries')}`, 'vm-tool-subtitle'));

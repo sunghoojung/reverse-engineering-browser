@@ -47,8 +47,19 @@ native-console: native-console-build
 native-console-check: native-console-build origin-trace-backend
 	python3 tools/check-native-console.py --binary $(NATIVE_CONSOLE_BINARY) --backend $(ORIGIN_TRACE_BACKEND)
 
-e2e: native-request-identity-check origin-trace-backend native-vm-fixture producer broker artifact-producer artifact-receiver recorder recording-verify decoder native-console-check $(RECORDING_THROUGHPUT)
+# The demo stores that e2e checks and the UI checks open.
+.PHONY: demo-evidence
+demo-evidence: origin-trace-backend producer broker artifact-producer artifact-receiver
 	@mkdir -p $(BUILD_DIR)/sessions
+	$(PRODUCER_BINARY) | $(BROKER_BINARY) \
+		--store $(BUILD_DIR)/sessions/demo.jsonl \
+		--trace-store $(BUILD_DIR)/sessions/origin-trace.jsonl \
+		--signal-store $(BUILD_DIR)/sessions/request-signals.jsonl
+	$(RM) -r "$(BUILD_DIR)/sessions/artifacts"
+	$(ARTIFACT_PRODUCER_BINARY) | $(ARTIFACT_RECEIVER_BINARY) --store $(BUILD_DIR)/sessions/artifacts
+	$(VM_ANALYZER) --artifacts $(BUILD_DIR)/sessions/artifacts --events $(BUILD_DIR)/sessions/demo.jsonl
+
+e2e: native-request-identity-check origin-trace-backend native-vm-fixture producer broker artifact-producer artifact-receiver recorder recording-verify decoder native-console-check demo-evidence $(RECORDING_THROUGHPUT)
 	$(RECORDING_THROUGHPUT)
 	python3 tools/check-native-request-identity.py --broker $(BROKER_BINARY) --backend $(ORIGIN_TRACE_BACKEND)
 	python3 tools/check-native-js-invocation.py --broker $(BROKER_BINARY) --backend $(ORIGIN_TRACE_BACKEND)
@@ -57,13 +68,6 @@ e2e: native-request-identity-check origin-trace-backend native-vm-fixture produc
 	python3 tools/check-twin-runs-stored.py --broker $(BROKER_BINARY) --backend $(ORIGIN_TRACE_BACKEND)
 	node tools/check-evidence-names.mjs --persistence $(ORIGIN_TRACE_BACKEND)
 	node tools/check-source-search.mjs --backend $(ORIGIN_TRACE_BACKEND)
-	$(PRODUCER_BINARY) | $(BROKER_BINARY) \
-		--store $(BUILD_DIR)/sessions/demo.jsonl \
-		--trace-store $(BUILD_DIR)/sessions/origin-trace.jsonl \
-		--signal-store $(BUILD_DIR)/sessions/request-signals.jsonl
-	$(RM) -r "$(BUILD_DIR)/sessions/artifacts"
-	$(ARTIFACT_PRODUCER_BINARY) | $(ARTIFACT_RECEIVER_BINARY) --store $(BUILD_DIR)/sessions/artifacts
-	$(VM_ANALYZER) --artifacts $(BUILD_DIR)/sessions/artifacts --events $(BUILD_DIR)/sessions/demo.jsonl
 	python3 tools/check-runtime-snapshot-producer.py --producer $(ARTIFACT_PRODUCER_BINARY) --receiver $(ARTIFACT_RECEIVER_BINARY) --analyzer $(VM_ANALYZER)
 	CXX="$(CXX)" python3 tools/check-runtime-snapshot-pipeline.py --receiver $(ARTIFACT_RECEIVER_BINARY) --broker $(BROKER_BINARY) --analyzer $(VM_ANALYZER) --backend $(ORIGIN_TRACE_BACKEND)
 	test "$$(wc -l < $(BUILD_DIR)/sessions/demo.jsonl | tr -d ' ')" = "14"
@@ -105,6 +109,12 @@ app-build: decoder broker artifact-receiver recorder recording-verify native-con
 # macOS and full Xcode only; screenshots land in build/rendered-ui-qa/screenshots.
 rendered-ui-check: app-build e2e native-wasm-golden-check vm-observed-evidence
 	node tools/check-origin-trace-rendered-ui.mjs
+
+# The layout of the same UI over the same evidence in an offscreen WebKit view:
+# no app build, no Xcode, no window and no focus, so it runs beside other work.
+# macOS only; it has no native input, so rendered-ui-check stays the acceptance.
+webkit-layout-check: demo-evidence native-wasm-golden-check vm-observed-evidence
+	node tools/check-webkit-layout.mjs --backend $(ORIGIN_TRACE_BACKEND)
 
 # The exact store the observed-claims analyzer test builds and validates.
 VM_OBSERVED_EVIDENCE := $(abspath $(BUILD_DIR)/vm-observed-evidence)

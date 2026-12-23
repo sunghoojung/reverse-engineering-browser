@@ -59,6 +59,8 @@ final class SettingsWindow: NSObject, NSToolbarDelegate {
   private var panes: [SettingsPane] = []
   private var current: SettingsPane!
   private let banners = NSStackView()
+  // Keeps the notices apart from the pane that scrolls below them.
+  private let bannerEdge = NSBox()
   private let host = NSView()
   private let problemLabel = SettingsPane.label("", id: "settings-problem", color: .systemOrange)
   private let saveErrorLabel = SettingsPane.label("", id: "settings-save-error", color: .systemRed)
@@ -165,8 +167,11 @@ final class SettingsWindow: NSObject, NSToolbarDelegate {
     banners.translatesAutoresizingMaskIntoConstraints = false
     for label in [problemLabel, saveErrorLabel, sessionLabel] { banners.addArrangedSubview(label) }
     host.translatesAutoresizingMaskIntoConstraints = false
+    bannerEdge.boxType = .separator
+    bannerEdge.translatesAutoresizingMaskIntoConstraints = false
     let content = NSView()
     content.addSubview(banners)
+    content.addSubview(bannerEdge)
     content.addSubview(host)
     NSLayoutConstraint.activate([
       banners.leadingAnchor.constraint(equalTo: content.leadingAnchor),
@@ -174,7 +179,11 @@ final class SettingsWindow: NSObject, NSToolbarDelegate {
       banners.topAnchor.constraint(equalTo: content.topAnchor),
       host.leadingAnchor.constraint(equalTo: content.leadingAnchor),
       host.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-      host.topAnchor.constraint(equalTo: banners.bottomAnchor),
+      bannerEdge.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+      bannerEdge.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+      bannerEdge.topAnchor.constraint(equalTo: banners.bottomAnchor),
+      bannerEdge.heightAnchor.constraint(equalToConstant: 1),
+      host.topAnchor.constraint(equalTo: bannerEdge.bottomAnchor),
       host.bottomAnchor.constraint(equalTo: content.bottomAnchor),
       content.widthAnchor.constraint(equalToConstant: SettingsPane.width),
     ])
@@ -201,7 +210,7 @@ final class SettingsWindow: NSObject, NSToolbarDelegate {
   private func fit() {
     guard let content = window.contentView else { return }
     content.layoutSubtreeIfNeeded()
-    let wanted = banners.fittingSize.height + current.document.fittingSize.height
+    let wanted = banners.fittingSize.height + 1 + current.document.fittingSize.height
     let chrome = window.frame.height - content.frame.height
     var frame = window.frame
     let visible = (window.screen ?? NSScreen.main)?.visibleFrame
@@ -237,7 +246,8 @@ final class SettingsWindow: NSObject, NSToolbarDelegate {
     saveErrorLabel.isHidden = errors.isEmpty
     sessionLabel.isHidden = !(now.sessionRunning && current.showsSessionNote)
     let shown = [problemLabel, saveErrorLabel, sessionLabel].contains { !$0.isHidden }
-    banners.edgeInsets = NSEdgeInsets(top: shown ? 16 : 0, left: SettingsPane.inset, bottom: 0, right: SettingsPane.inset)
+    banners.edgeInsets = NSEdgeInsets(top: shown ? 16 : 0, left: SettingsPane.inset, bottom: shown ? 12 : 0, right: SettingsPane.inset)
+    bannerEdge.isHidden = !shown
     for pane in panes { pane.refresh(now) }
     fit()
   }

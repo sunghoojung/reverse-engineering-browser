@@ -4,8 +4,6 @@
    Follows evidence_notebook.css in the cascade. */
 
 /* VM-local workspaces keep Findings mounted and give Execution the remaining height. */
-#screen-vm:not([hidden]) { grid-template-rows: auto minmax(0, 1fr); }
-#screen-vm > .screen-head { min-height: 60px; gap: 8px; flex-wrap: nowrap; }
 .vm-workspace-switch { display: flex; gap: 6px; flex-wrap: nowrap; min-width: 0; }
 .vm-workspace-switch [aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); }
 .vm-findings-workspace { min-height: 0; min-width: 0; display: grid; grid-template-rows: auto minmax(0, 1fr); }
@@ -323,8 +321,11 @@
   .vm-execution-body { min-height: 480px; }
 }
 
-/* Owned fixture controls stay reachable while inspecting imported evidence. */
-#screen-vm:not([hidden]) { grid-template-rows: auto auto minmax(0, 1fr); }
+/* Owned fixture controls stay reachable while inspecting imported evidence.
+   The rows are max-content, not auto: when the workspace gets narrower and the
+   tabs wrap, WebKit can keep the old height of an auto row, which is stretched,
+   and the capture notice then covers the second line of tabs. */
+#screen-vm:not([hidden]) { grid-template-rows: max-content max-content minmax(0, 1fr); }
 #vm-owned-controls { grid-row: 2; min-width: 0; max-height: 35vh; overflow: auto; }
 #vm-findings-workspace, #vm-semantics-workflow, #vm-owned-debugger { grid-row: 3; }
 #vm-owned-controls[hidden], #vm-owned-debugger[hidden], #vm-owned-debugger [hidden] { display: none !important; }

@@ -160,7 +160,7 @@
                   <span class="selection-target"><span id="selected-name" class="researcher-name selection-name" hidden></span><span id="selected-url" class="selection-url">https://checkout.acme.test/cart</span></span>
                   <button id="request-rename" class="icon-button selection-rename" type="button" aria-label="Rename request" aria-keyshortcuts="F2" title="Select a request to name it." disabled><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 3.5l2 2M3 13l.6-2.6L11 3l2 2-7.4 7.4z"/></svg></button>
                   <button id="request-copy-url" class="secondary-button" type="button" aria-haspopup="menu" aria-expanded="false" title="Copy the selected request as a URL, cURL or fetch, or export it as HAR">Copy</button>
-                  <button id="request-evidence-toggle" class="secondary-button" type="button" aria-expanded="false">Evidence</button>
+                  <button id="request-evidence-toggle" class="secondary-button" type="button" aria-pressed="false" title="Show this request's evidence, or go back to the tab before it">Evidence</button>
                   <button id="request-collection-pivot" class="secondary-button" type="button">Save to Collection</button>
                 </div>
                 <div id="request-name-host" class="evidence-name-host"></div>
@@ -218,12 +218,15 @@
               </div>
             </header>
             <div id="signal-notice" class="signal-notice" data-kind="loading" role="status" aria-live="polite">Loading fingerprint evidence…</div>
-            <div class="signal-scopebar">
-              <div id="signal-tab-scopes" class="signal-tab-scopes" role="tablist" aria-label="Captured browser tabs"></div>
+            <div id="signal-scopebar" class="signal-scopebar">
+              <div class="signal-tab-row">
+                <div id="signal-tab-scopes" class="signal-tab-scopes" role="tablist" aria-label="Captured browser tabs"></div>
+                <select id="signal-tab-more" class="request-tab-more" aria-label="More browser tabs" hidden></select>
+              </div>
               <span id="signal-live-tabs" class="signal-live-tabs" aria-live="polite">Live tabs unavailable</span>
               <div class="signal-capture-actions">
-                <button id="signal-stop-capture" type="button" title="Disable native probes for this session">Stop probes</button>
-                <button id="signal-clear-events" type="button" title="Clear current-session events after capture stops">Clear events</button>
+                <button id="signal-stop-capture" type="button" title="Disable native probes for this session" hidden>Stop probes</button>
+                <button id="signal-clear-events" type="button" title="Clear current-session events after capture stops" hidden>Clear events</button>
               </div>
             </div>
             <div class="signal-commandbar">
@@ -406,12 +409,12 @@
             <div id="vm-findings-workspace" class="vm-findings-workspace">
             <div id="vm-notice" class="vm-notice" data-kind="loading" role="status" aria-live="polite">Waiting for VM findings from the local evidence broker.</div>
             <div id="vm-wasm-sampling" class="vm-wasm-sampling" aria-label="Wasm sampling" hidden><span id="vm-wasm-sampling-policy" class="vm-wasm-sampling-policy"></span><span id="vm-wasm-sampling-status" class="vm-wasm-sampling-status" role="status" aria-live="polite"></span><button id="vm-wasm-sampling-reset" class="secondary-button" type="button">Reset sample budgets</button></div>
-            <button id="vm-analysis-toggle" type="button" aria-expanded="true" aria-controls="vm-analysis-tree vm-analysis-handlers">Program Trees and handlers</button>
+            <button id="vm-analysis-toggle" type="button" aria-expanded="true" aria-controls="vm-analysis-tree vm-analysis-handlers">Findings and handlers</button>
             <div class="vm-grid">
               <aside id="vm-analysis-tree" class="vm-list-pane" aria-label="VM findings">
-                <div class="vm-list-head">Program Trees <span id="vm-count">0</span></div>
-                <div id="vm-list" class="vm-list" role="listbox" aria-label="Captured VM findings"></div>
-                <section id="vm-symbol-dock" class="vm-symbol-dock" aria-label="Handler symbols"><div class="vm-list-head">Symbol Tree <span>Handlers</span></div><div id="vm-symbol-list" class="vm-symbol-list"><p>Select a finding to browse its retained handlers.</p></div></section>
+                <div class="vm-list-head">Findings <span id="vm-count">0</span></div>
+                <div id="vm-list" class="vm-list"></div>
+                <section id="vm-symbol-dock" class="vm-symbol-dock" aria-label="Handler symbols"><div class="vm-list-head">Handlers</div><div id="vm-symbol-list" class="vm-symbol-list"><p>Select a finding to browse its retained handlers.</p></div></section>
               </aside>
               <div id="vm-detail" class="vm-detail" tabindex="0"></div>
             </div>
@@ -638,7 +641,7 @@
               <div><h1>Analyst</h1><div class="screen-subtitle">Save a script or note to inspect captured evidence locally.</div></div>
               <div class="screen-head-actions"><span id="analyst-generation" class="memory-readonly">Generation 0</span><span id="analyst-runner-badge" class="memory-readonly">Runner checking</span></div>
             </header>
-            <div id="analyst-notice" class="analyst-notice" data-kind="loading" role="status" aria-live="polite">Loading your local analyst workspace…</div>
+            <div class="collection-statusbar"><div id="analyst-notice" class="analyst-notice" data-kind="loading" role="status" aria-live="polite">Loading your local analyst workspace…</div><button id="analyst-reload" class="secondary-button" type="button" hidden>Retry load</button></div>
             <div id="analyst-grid" class="analyst-grid">
               <aside class="analyst-pane" aria-label="Analyst library">
                 <div class="analyst-pane-head"><div><h2>Saved work</h2><p>Scripts run only when you choose Run; notes never execute.</p></div><span id="analyst-file-count" class="experiment-card-badge">0 files</span></div>
@@ -646,7 +649,6 @@
                   <button id="analyst-new-folder" class="secondary-button" type="button">New folder</button>
                   <button id="analyst-new-script" class="secondary-button" type="button">New script</button>
                   <button id="analyst-new-note" class="secondary-button" type="button">New note</button>
-                  <button id="analyst-reload" class="secondary-button" type="button">Retry load</button>
                 </div>
                 <div id="analyst-tree" class="analyst-tree" role="tree" aria-label="Analyst folders and files"></div>
                 <details class="analyst-storage"><summary class="workspace-disclosure-title">Folder settings</summary>
@@ -774,6 +776,8 @@
                         <label>Input format<select id="decoder-input-encoding"><option value="text">UTF-8 text</option><option value="base64">Base64 bytes</option><option value="hex">Hex bytes</option></select></label>
                         <label>Input<textarea id="decoder-input" spellcheck="false" placeholder="Paste a value, token segment, encoded string, or byte representation"></textarea></label>
                         <div class="decoder-input-actions"><button id="decoder-use-field" class="secondary-button" type="button">Use selected request value</button></div>
+                        <div class="decoder-run-row">
+                        <label id="decoder-source-row" hidden>Apply to<select id="decoder-source" aria-describedby="decoder-source-effect"></select></label>
                         <label>2. Transformation<select id="decoder-operation">
                             <optgroup label="Base64"><option value="base64-decode">Base64 decode</option><option value="base64-encode">Base64 encode</option><option value="base64url-decode">Base64URL decode</option><option value="base64url-encode">Base64URL encode</option></optgroup>
                             <optgroup label="Bytes and text"><option value="hex-decode">Hex decode</option><option value="hex-encode">Hex encode</option><option value="url-decode">URL component decode</option><option value="url-encode">URL component encode</option><option value="html-decode">HTML entity decode</option><option value="html-encode">HTML entity encode</option><option value="base36-decode">Base36 to decimal</option><option value="base36-encode">Decimal to Base36</option></optgroup>
@@ -781,12 +785,13 @@
                             <optgroup label="Identify and hash"><option value="magic-inspect">Magic: suggest encodings (no automatic decoding)</option><option value="sha256">SHA-256 digest (hex)</option><option value="sha384">SHA-384 digest (hex)</option><option value="sha512">SHA-512 digest (hex)</option></optgroup>
                             <optgroup label="Structured data"><option value="json-pretty">JSON pretty print</option><option value="json-minify">JSON minify</option><option value="protobuf-inspect">Protobuf wire inspection (no schema)</option><option value="grpc-web-inspect">gRPC-web envelope inspection</option><option value="grpc-web-text-inspect">gRPC-web text inspection (chunked Base64)</option></optgroup>
                           </select></label>
-                        <div class="decoder-actions"><button id="decoder-append" class="secondary-button decoder-primary" type="submit">Run transformation</button><button id="decoder-cancel" class="secondary-button" type="button" disabled>Cancel</button></div>
+                        </div>
+                        <div class="decoder-actions"><button id="decoder-append" class="secondary-button decoder-primary" type="submit">Run transformation</button><button id="decoder-cancel" class="secondary-button" type="button" disabled>Cancel</button><span id="decoder-source-effect" class="decoder-source-effect" hidden></span></div>
                         <details class="tool-detail-disclosure"><summary>Processing</summary><p class="experiment-privacy">A transformation runs in the native decoder until it finishes, however long its input needs; Cancel stops it. Steps, inputs and outputs have no fixed size, and every step's bytes stay in this page until you reset the chain.</p></details>
                       </form>
                     </article>
                     <details class="decoder-card"><summary class="workspace-disclosure-title">Transformation history</summary>
-                      <header><div><h2>Steps</h2><p>Select a step to see its output. The next transformation starts from that step.</p></div><span id="decoder-pipeline-badge" class="experiment-card-badge">0 steps</span></header>
+                      <header><div><h2>Steps</h2><p>Select a step to see its output. Apply to, above, chooses what the next run reads.</p></div><span id="decoder-pipeline-badge" class="experiment-card-badge">0 steps</span></header>
                       <div id="decoder-pipeline" class="decoder-pipeline" role="listbox" aria-label="Decoder transformation steps"><div class="analyst-empty" role="option" aria-disabled="true" aria-selected="false">Enter input and append the first transform.</div></div>
                       <div class="decoder-chain-actions"><button id="decoder-remove-after" class="secondary-button" type="button">Remove from selected step</button><button id="decoder-reset" class="secondary-button" type="button">Reset chain</button></div>
                     </details>

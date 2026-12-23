@@ -185,10 +185,34 @@
           row.className = 'field-row'; row.dataset.type = detail.type;
           const key = document.createElement('span'); key.className = 'field-key'; key.textContent = detail.key;
           const value = document.createElement('span'); value.className = 'field-value'; value.textContent = String(detail.value);
+          if (detail.title) value.title = detail.title;
           const type = document.createElement('span'); type.className = 'field-type'; type.textContent = detail.type;
           row.append(key, value, type);
           return row;
         });
+      }
+      // The lifecycle records of a request, in words.
+      const REQUEST_STEP_NAMES = Object.freeze({request_initiated: 'Requested', memory_cache_reuse: 'Reused from the memory cache',
+        request_started: 'Request started', request_redirected: 'Redirected', response_started: 'Response started',
+        response_completed: 'Completed', request_completed: 'Completed', request_failed: 'Failed'});
+      // Each recorded step and when it came after the first one, in ms. The
+      // tooltip keeps the record's own name and its time on the capture clock.
+      function requestTimingDetails(request) {
+        const at = (time, name, type, label = REQUEST_STEP_NAMES[name] ?? name) => ({key: label, value: formatMilliseconds(time - first),
+          type, title: `${name} · ${time} ns on the capture clock`});
+        const first = request.firstTimestamp, timed = typeof first === 'bigint', ended = request.time !== 'pending';
+        const events = (timed ? request.events ?? [] : []).map((event, index) => ({event, index, time: integerValue(event, 'monotonic_time_ns')}))
+          .sort((left, right) => left.time < right.time ? -1 : left.time > right.time ? 1 : left.index - right.index);
+        // A row known only from the request index has no records here, but their times.
+        const steps = events.length ? events.map(({event, time}) => at(time, event.type, browserContextToken(event) ? 'browser' : 'renderer',
+          event.type === 'request_failed' && request.interrupted && !request.failed ? 'Observation ended' : undefined))
+          : !timed ? [] : [at(first, 'request_started', 'time'),
+            ...(typeof request.responseTimestamp === 'bigint' ? [at(request.responseTimestamp, 'response_started', 'time')] : []),
+            ...(ended ? [at(request.lastTimestamp, request.operation, 'time')] : [])];
+        return [...steps,
+          {key: 'Duration', value: ended ? request.time : 'Not known: no end was recorded', type: ended ? 'total' : 'unavailable',
+            title: ended && timed ? `${request.lastTimestamp - first} ns` : undefined},
+          {key: 'Phases', value: 'DNS, connection, TLS, waiting and download times were not captured.', type: 'unavailable'}];
       }
       // get_request_stack positions are one-based; Sources reveals zero-based ones.
       function openResolvedFrame(resolution) {
@@ -223,8 +247,7 @@
         exchangeInspector.hidden = !showingGeneral;
         exchangeInspector.setAttribute('aria-labelledby', `inspector-tab-${state.inspectorTab}`);
         const evidenceToggle = document.querySelector('#request-evidence-toggle');
-        evidenceToggle.textContent = state.inspectorTab === 'evidence' ? 'General' : 'Evidence';
-        evidenceToggle.setAttribute('aria-expanded', String(state.inspectorTab === 'evidence'));
+        evidenceToggle.setAttribute('aria-pressed', String(state.inspectorTab === 'evidence'));
         evidenceToggle.disabled = !request;
         elements.requestCollectionPivot.disabled = !request;
         elements.requestInspector.hidden = showingGeneral;
@@ -375,15 +398,7 @@
           elements.fieldTabs.hidden = true;
           elements.traceDock.hidden = true;
           if (request?.origin === 'live') {
-            renderInspectorDetails([
-              { key: 'First event', value: request.firstTimestamp, type: 'ns' },
-              { key: 'Last event', value: request.lastTimestamp, type: 'ns' },
-              // Exact here; the Traffic column shows it compact.
-              { key: 'Duration', value: request.time === 'pending' ? trafficTimeLabel(request.time) : String(request.time), type: 'time' },
-              { key: 'Lifecycle', value: request.operation, type: 'state' },
-              { key: 'Events', value: request.events.length, type: 'count' },
-              { key: 'Phase breakdown', value: 'DNS, connection, TLS, waiting and download phases were not captured.', type: 'unavailable' }
-            ]);
+            renderInspectorDetails(requestTimingDetails(request));
           } else if (request) {
             renderInspectorDetails([
               { key: 'Duration', value: trafficTimeLabel(request.time), type: 'time' },

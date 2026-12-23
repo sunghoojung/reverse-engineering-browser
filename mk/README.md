@@ -68,4 +68,5 @@ installs the pinned `tools/ui-startup-deps` lockfile on first use) and runs each
 ignored Rust integration test by exact name, failing unless exactly one test
 passed. `make quickjs-binding-check` checks the pinned public QuickJS module.
 `make rendered-ui-check` is the macOS rendered acceptance of the packaged app;
-it needs full Xcode for XCTest.
+it needs full Xcode for XCTest. `make webkit-layout-check` checks the layout of
+the same UI in an offscreen WebKit view first, without a window or focus.

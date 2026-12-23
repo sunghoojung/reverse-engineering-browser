@@ -8,7 +8,7 @@ use super::{
         mime_class, network_target, resource, response_metadata, scoped_target, shields_outcome,
         tab_link, worker_end,
     },
-    text,
+    redirects, text,
 };
 use crate::{
     event_window::unsigned,
@@ -56,6 +56,7 @@ impl Row {
             response: None,
             bodies: Vec::new(),
             redirected: false,
+            redirects: None,
             scheme_only: false,
             worker_answer: None,
             worker_response: false,
@@ -259,10 +260,11 @@ pub(super) fn fold_lifecycle(
 ) {
     let payload =
         payload_text(&hex::decode(event["payload"].as_str().unwrap_or("")).unwrap_or_default());
+    let (payload, not_followed) = redirects::ending(kind, &payload);
     let reuse = memory_cache(event);
     let (target, scheme_only) = match &reuse {
         Some(reuse) => memory_cache_target(event, &reuse.host),
-        None => scoped_target(network_target(&payload, kind), &payload, event),
+        None => scoped_target(network_target(payload, kind), payload, event),
     };
     let version = event["protocol_version"].as_u64().unwrap_or(0);
     let time = unsigned(&event["monotonic_time_ns"]).unwrap_or(0);
@@ -271,7 +273,7 @@ pub(super) fn fold_lifecycle(
     let interruption = version >= 3
         && kind == "request_failed"
         && number(&event["error_code"]) == -3
-        && ["proxy_destroyed", "redirect_handoff"].contains(&payload.as_str());
+        && ["proxy_destroyed", "redirect_handoff"].contains(&payload);
     row.failed |= !interruption && (kind == "request_failed" || number(&event["error_code"]) != 0);
     row.interrupted |= interruption;
     let code = number(&event["status_code"]);
@@ -284,6 +286,7 @@ pub(super) fn fold_lifecycle(
     if worker_end(event) {
         row.worker_answer = Some((kind == "request_failed", code, number(&event["error_code"])));
     }
+    redirects::advance(row, kind);
     if let Some((method, value)) = target.filter(|_| incoming >= row.target_rank) {
         row.target_rank = incoming;
         row.path = value;
@@ -296,6 +299,10 @@ pub(super) fn fold_lifecycle(
             number(&event["process_id"]) as u32,
             text(&event["sequence_number"]),
         ));
+    }
+    // A loader that hands its redirect over has not followed it.
+    if not_followed || (interruption && payload == "redirect_handoff") {
+        redirects::stop(row);
     }
     let flags = number(&event["flags"]);
     if let Some(class) = event["scheme_class"]
@@ -332,11 +339,11 @@ pub(super) fn fold_lifecycle(
             loader_kind
         });
     }
-    let response = (kind == "response_started").then(|| response_metadata(&payload));
-    if let Some(shields) = shields_outcome(kind, version, &payload, event) {
+    let response = (kind == "response_started").then(|| response_metadata(payload));
+    if let Some(shields) = shields_outcome(kind, version, payload, event) {
         row.shields = Some(shields.into());
     }
-    if let Some(reason) = blocked_reason(kind, version, &payload) {
+    if let Some(reason) = blocked_reason(kind, version, payload) {
         row.blocked = Some(reason.into());
     }
     row.redirected |= kind == "request_redirected";

@@ -35,6 +35,7 @@ mod origin_trace;
 mod owned_vm;
 mod polling;
 mod recording;
+mod redirect_stops;
 mod request_har;
 mod requests;
 mod retired_cdp;

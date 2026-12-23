@@ -27,6 +27,7 @@ mod fold;
 mod lost_headers;
 mod query;
 mod records;
+mod redirects;
 mod selection;
 mod shared;
 mod sql;
@@ -45,6 +46,7 @@ pub(crate) use view::{reuse_host_differs, site};
 use batch::Batch;
 use lost_headers::{HeaderFacts, Lists};
 use query::TabScope;
+use redirects::Redirects;
 use sql::{SCHEMA, collect, register};
 
 pub const SIDECAR_SUFFIX: &str = ".requests-v2";
@@ -52,7 +54,7 @@ pub const SIDECAR_SUFFIX: &str = ".requests-v2";
 const LEGACY_SUFFIX: &str = ".requests-v1";
 const FORMAT: &str = "reb-request-index-v2";
 /// The index's row layout; an index of another layout is rebuilt from byte 0.
-const LAYOUT: &str = "reb-request-index-v2/11";
+const LAYOUT: &str = "reb-request-index-v2/12";
 const RECORD_BYTES: usize = 4096;
 /// How long a read folds new records before it answers from what is indexed.
 /// The backend's indexer folds the rest in the background, so a long store
@@ -239,6 +241,8 @@ struct Row {
     bodies: Vec<BodyChild>,
     /// The row has a `request_redirected` record.
     redirected: bool,
+    /// Where its loader is in the chain of redirects; None without one.
+    redirects: Option<Redirects>,
     /// The target names only a scheme (`data:`); its child then gives the URL.
     scheme_only: bool,
     /// A renderer completion with from_service_worker: what the page received,

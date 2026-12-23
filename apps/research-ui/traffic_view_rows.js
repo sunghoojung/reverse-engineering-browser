@@ -123,6 +123,7 @@ function trafficIndexRequest(row, origin) {
     firstTimestamp: BigInt(row.first_time_ns), lastTimestamp: BigInt(row.last_time_ns),
     transferSize: row.transfer_size, resourceSize: row.resource_size, fromCache: row.from_cache, shields: row.shields ?? null,
     blockedReason: row.blocked_reason ?? null, headersLost: row.headers_lost ?? [],
+    unfollowedRedirect: row.unfollowed_redirect ? {path: row.unfollowed_redirect.path, urlTruncated: row.unfollowed_redirect.url_truncated} : null,
     fromServiceWorker: row.from_service_worker, memoryCache: row.memory_cache === true, staticData: row.static_data === true,
     raceNetwork: row.race_network === true, endLost: row.end_lost === true, watch: trafficIndexWatch(row.watch),
     // Index-only facts: every row's body case, and the row a reuse names with its body.

@@ -52,11 +52,16 @@ pub(super) const MISSING_REASONS: [(&str, &str); 9] = [
     ),
 ];
 
+/// What the browser adds to the payload of a `request_failed` when nothing
+/// asked for the target of the redirect before it.
+pub(crate) const REDIRECT_NOT_FOLLOWED: &str = "; redirect_not_followed";
+
 /// What one request's browser records say about how it ended.
 #[derive(Default)]
 pub(crate) struct Lifecycle {
     pub(crate) ended: bool,
     pub(crate) failed: bool,
+    /// Its last hop was answered, by a response or a redirect not followed.
     pub(crate) responded: bool,
     pub(crate) from_cache: bool,
     pub(crate) from_service_worker: bool,
@@ -78,6 +83,9 @@ impl Lifecycle {
             Some("request_failed") => {
                 self.ended = true;
                 self.failed = true;
+                let payload = event["payload"].as_str().unwrap_or("");
+                self.responded |= payload == hex::encode("redirect_handoff")
+                    || payload.ends_with(&hex::encode(REDIRECT_NOT_FOLLOWED));
             }
             _ => {}
         }

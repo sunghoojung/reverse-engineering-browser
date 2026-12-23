@@ -166,7 +166,7 @@ function trafficHeadersGeneral(request, hops, targetView) {
   const provisional = hops[0]?.request.find(block => block.source === 'browser');
   const rows = [['Request URL', trafficRequestUrl(request, targetView)],
     ['Request method', request.method],
-    ['Status code', status ? String(status) : request.failed ? trafficFailureText(request)
+    ['Status code', request.unfollowedRedirect ? `${request.status}; ${trafficRedirectText(request)}` : status ? String(status) : request.failed ? trafficFailureText(request)
       : String(request.status ?? 'Not captured')],
     ['Remote address', response?.remoteAddress ? `${response.remoteAddress}:${response.remotePort}` : 'Not captured'],
     ['Referrer policy', provisional?.referrerPolicy ?? 'Not captured']];

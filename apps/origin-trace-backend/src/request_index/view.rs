@@ -1,21 +1,32 @@
 //! How a folded row reads in Traffic: its outcome, name, initiator, site,
 //! domain and response body case, ported from the Traffic model.
-use super::{BodyChild, Row, TYPES, UNIDENTIFIED, View, clamp, js_space, text};
+use super::{BodyChild, Row, TYPES, UNIDENTIFIED, View, clamp, js_space, redirects::stopped, text};
 use serde_json::{Value, json};
 
 /// Chromium's `net::ERR_ABORTED`: someone or something stopped the request.
 const ERR_ABORTED: i64 = -3;
+/// `net::ERR_FAILED`, a failure without a reason.
+const ERR_FAILED: i64 = -2;
 
 /// What the page received: failed, interrupted, status code and error. A
 /// renderer completion with from_service_worker decides over the browser's
 /// records, which on such a row are a race network request; port of the
-/// worker-answer pass in `requestsFromEvents`.
+/// worker-answer pass in `requestsFromEvents`. A request whose redirect was not
+/// followed has its answer. The browser ends one with ERR_ABORTED, or a
+/// keepalive one with ERR_FAILED: only another error says that it was refused.
 pub(super) fn outcome(row: &Row) -> (bool, bool, i64, i64) {
     match row.worker_answer {
         Some((failed, code, error)) => {
             (failed, false, if code > 0 { code } else { row.code }, error)
         }
-        None => (row.failed, row.interrupted, row.code, row.error),
+        None => match stopped(row) {
+            Some((code, target)) => {
+                let left =
+                    row.error == ERR_ABORTED || (row.error == ERR_FAILED && target.is_some());
+                (row.failed && !left, false, code, row.error)
+            }
+            None => (row.failed, row.interrupted, row.code, row.error),
+        },
     }
 }
 
@@ -162,6 +173,8 @@ pub(super) fn body_case(row: &Row) -> (&'static str, Option<&BodyChild>) {
         "memory_cache"
     } else if row.worker_served && !failed && !interrupted && row.rank >= 5 {
         "service_worker"
+    } else if stopped(row).is_some() {
+        "redirected"
     // A failure, an ended observation or an open request after a redirect is
     // that, not a redirect whose body was discarded.
     } else if failed {
@@ -275,13 +288,14 @@ fn saved_type(mime: &str) -> bool {
 /// Whether the row is a document its tab showed: a main-frame navigation that
 /// did not leave the tab on the page it was on, as `shownPage` for `mainFrame`
 /// of a `requestsFromEvents` row. A download, an answer without a page (204 No
-/// Content, 205 Reset Content) and a navigation stopped before any answer do.
+/// Content, 205 Reset Content) and a navigation stopped before any answer, or
+/// at a redirect, do.
 /// Another failure shows an error page in the tab.
 pub(super) fn main_frame(row: &Row) -> bool {
     let (_, _, code, error) = outcome(row);
     row.main_frame
         && !matches!(code, 204 | 205)
-        && (code != 0 || error != ERR_ABORTED)
+        && ((code != 0 && stopped(row).is_none()) || error != ERR_ABORTED)
         && !row.mime.as_deref().is_some_and(saved_type)
 }
 
@@ -366,19 +380,30 @@ fn domain(path: &str) -> String {
         }
     }
 }
-pub(super) fn view(row: &Row) -> View {
-    let mut path = row.path.clone();
-    let mut target_kind = if row.target_event.is_some() {
-        "host"
-    } else {
-        "unknown"
-    };
+/// A hop's target as far as its records name it: the host of its lifecycle
+/// record and, in a content session, the rest from that record's
+/// `request_target` child.
+pub(super) struct Place {
+    pub(super) path: String,
+    kind: &'static str,
+    host: Option<String>,
+    target: Option<String>,
+    pub(super) url_truncated: bool,
+    length: Option<u32>,
+    malformed: bool,
+}
+
+pub(super) fn place(
+    row: &Row,
+    path: &str,
+    event: Option<&(String, u32, String)>,
+    scheme_only: bool,
+) -> Place {
+    let mut path = path.to_owned();
+    let mut target_kind = if event.is_some() { "host" } else { "unknown" };
     let (mut host, mut target, mut url_truncated, mut target_length) = (None, None, false, None);
-    let child = row
-        .target_event
-        .as_ref()
-        .and_then(|parent| row.children.iter().find(|child| child.parent == *parent));
-    let target_malformed = child.is_some_and(|child| child.target.is_none());
+    let child = event.and_then(|parent| row.children.iter().find(|child| child.parent == *parent));
+    let malformed = child.is_some_and(|child| child.target.is_none());
     if let (Some(found), "host") = (child.and_then(|child| child.target.as_ref()), target_kind) {
         let base = path.clone();
         let port = if found.port != 0 {
@@ -391,7 +416,7 @@ pub(super) fn view(row: &Row) -> View {
             Some(scheme) => format!("{scheme}://{base}{port}{}", found.text),
             None => format!("{base}{}", found.text),
         };
-        target_kind = if found.scheme.is_some() || row.scheme_only {
+        target_kind = if found.scheme.is_some() || scheme_only {
             "url"
         } else {
             "path"
@@ -400,8 +425,31 @@ pub(super) fn view(row: &Row) -> View {
         url_truncated = found.length > 116;
         target_length = Some(found.length);
     }
+    Place {
+        path,
+        kind: target_kind,
+        host,
+        target,
+        url_truncated,
+        length: target_length,
+        malformed,
+    }
+}
+
+pub(super) fn view(row: &Row) -> View {
+    let Place {
+        path,
+        kind: target_kind,
+        host,
+        target,
+        url_truncated,
+        length: target_length,
+        malformed: target_malformed,
+    } = place(row, &row.path, row.target_event.as_ref(), row.scheme_only);
     let (failed, interrupted, code, _) = outcome(row);
-    let status = if failed {
+    let status = if let Some((code, _)) = stopped(row) {
+        json!(code)
+    } else if failed {
         json!("failed")
     } else if interrupted || (row.end_lost && row.rank < 5) {
         json!("incomplete")

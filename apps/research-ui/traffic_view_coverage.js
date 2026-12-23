@@ -75,6 +75,8 @@ function trafficRequestLifecycle(request) {
     } else if (['request_completed', 'response_completed'].includes(event.type)) life.ended = true;
     else if (event.type === 'request_failed') Object.assign(life, {ended: true, failed: true});
   }
+  // A redirect that was not followed answered its hop.
+  if (request?.refusedTarget) life.responded = true;
   return life;
 }
 

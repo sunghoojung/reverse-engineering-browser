@@ -2,7 +2,9 @@
 //! (protocol/http-api.md, "Request HAR export"). Each hop of a row is one
 //! entry: a redirect keeps its own entry, with its status and the next hop's
 //! URL, and a request that failed, was interrupted or is still open keeps its
-//! entry with status 0, labeled in `_reb`. Every value is what the capture
+//! entry with status 0, labeled in `_reb`. Where a redirect went that nothing
+//! followed is no request, so it is only the last entry's `redirectURL`. Every
+//! value is what the capture
 //! retained, joined only by exact lifecycle parents: targets from
 //! `request_target` children, headers from the hop's header blocks
 //! (`request_headers::build`, credential values only when asked), and bodies
@@ -107,7 +109,7 @@ fn entries(
     {
         lifecycle.clear();
     }
-    let hops: Vec<Hop> = lifecycle
+    let mut hops: Vec<Hop> = lifecycle
         .iter()
         .map(|record| {
             let payload = request_index::payload_text(
@@ -134,6 +136,16 @@ fn entries(
         let own: Vec<&Value> = records.iter().filter(|event| ours(event)).collect();
         return vec![unlinked(row, &own, &worker, artifacts, root, source_bodies)];
     }
+    // Nothing asked for the target of a redirect that was not followed.
+    let unfollowed = &row["unfollowed_redirect"];
+    let refused = match unfollowed["path"].is_string() && hops.len() > 1 {
+        true => hops.pop(),
+        false => None,
+    };
+    let refused = refused.map(|hop| {
+        let time = number(&hop.record["monotonic_time_ns"]);
+        (time, address::of_hop(&hop, artifacts, root))
+    });
     let headers = request_headers::build(
         records,
         drops,
@@ -214,6 +226,8 @@ fn entries(
                 "redirect"
             } else if row["failed"] == true {
                 "failed"
+            } else if !unfollowed.is_null() {
+                "redirect"
             } else if row["status"] == "incomplete" {
                 "incomplete"
             } else if row["status"] == "pending" {
@@ -226,9 +240,8 @@ fn entries(
                 None => end_ns.max(start),
             };
             let response_at = if final_hop {
-                row["response_time_ns"]
-                    .as_str()
-                    .and_then(|time| time.parse::<u64>().ok())
+                let answer = refused.as_ref().map(|(time, _)| *time);
+                Some(answer.unwrap_or_else(|| number(&row["response_time_ns"])))
                     .filter(|time| *time >= start && *time <= finish)
             } else {
                 None
@@ -251,7 +264,8 @@ fn entries(
                 absent,
             ));
             // The final hop of a request that never got a response has none.
-            let answered = !row["response_body"]["response_started"].is_null();
+            let answered =
+                !row["response_body"]["response_started"].is_null() || !unfollowed.is_null();
             if !final_hop || answered {
                 gaps.extend(bodies::header_gaps(
                     "response_headers",
@@ -326,9 +340,16 @@ fn entries(
                     None,
                 )
             };
-            let redirect_url = next
-                .map(|_| urls[index + 1].url.clone())
-                .unwrap_or_default();
+            let redirect_url = if next.is_some() {
+                urls[index + 1].url.clone()
+            } else if let Some((_, target)) = refused.as_ref().filter(|_| final_hop) {
+                gaps.extend(target.gap.clone());
+                target.url.clone()
+            } else if unfollowed.is_null() {
+                String::new()
+            } else {
+                address::of_location(&urls[index].url, &response_headers)
+            };
             let mut entry = json!({
                 "startedDateTime": iso_date(start),
                 "time": wait + receive,
@@ -355,6 +376,7 @@ fn entries(
                     "hops": hops.len(),
                     "outcome": outcome,
                     "error_code": if final_hop { row["error_code"].clone() } else { json!(0) },
+                    "redirect_not_followed": final_hop && !unfollowed.is_null(),
                     "from_cache": final_hop && row["from_cache"] == true,
                     "from_service_worker": final_hop && row["from_service_worker"] == true,
                     "race_network": final_hop && row["race_network"] == true,

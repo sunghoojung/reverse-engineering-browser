@@ -280,12 +280,12 @@
         elements.selectedMethod.textContent = request.method;
         if (elements.selectedMethod.dataset) elements.selectedMethod.dataset.method = typeof trafficMethodClass === 'function' ? trafficMethodClass(request.method) : 'safe';
         const ended = typeof trafficSocketEnd === 'function' ? trafficSocketEnd(request)?.toLowerCase() : undefined;
-        elements.selectedStatus.textContent = request.shields ?? (request.blockedReason ? 'blocked' : request.endLost ? 'end lost' : ended ?? request.status);
+        elements.selectedStatus.textContent = request.unfollowedRedirect ? request.status : request.shields ?? (request.blockedReason ? 'blocked' : request.endLost ? 'end lost' : ended ?? request.status);
         // Until an index answer holds the row, its Pending is the window's alone.
         elements.selectedStatus.title = request.status === 'pending' && !request.endLost &&
           typeof trafficIndexUnchecked === 'function' && trafficIndexUnchecked(request)
           ? 'Pending in the newest window. The request index, which alone records an end the renderer could not join (End lost), has not answered for this request yet.'
-          : '';
+          : request.unfollowedRedirect && typeof trafficStatusCell === 'function' ? trafficStatusCell(request).title : '';
         const numericStatus = Number(request.status);
         const failed = Boolean(request.failed) || Number.isFinite(numericStatus) && numericStatus >= 400;
         elements.selectedStatus.classList.toggle('status-error', failed);

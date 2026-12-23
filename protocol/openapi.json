@@ -28088,6 +28088,7 @@
           "from_service_worker",
           "shields",
           "blocked_reason",
+          "unfollowed_redirect",
           "headers_lost",
           "memory_cache",
           "static_data",
@@ -28422,6 +28423,30 @@
               null
             ],
             "description": "Why the page's own renderer refused the request before it was sent, so nothing reached the network; null for every other row, and in a session of a browser that did not record such attempts (Requests blocked before the network in protocol/native-network-v3.md)."
+          },
+          "unfollowed_redirect": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "url_truncated"
+            ],
+            "properties": {
+              "path": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Where the redirect went, as path names the request itself; null when the network service refused the redirect and named no target. Captured text: never interpret it as markup."
+              },
+              "url_truncated": {
+                "type": "boolean"
+              }
+            },
+            "description": "The request was answered with a redirect that nothing followed: the page asked for that (redirect: manual or error), its policy, Shields or the browser refused the target, or there was one redirect too many. The row is then the request that got the redirect: its method, its path and status, the redirect's own. failed and error_code say whether the redirect was refused. null for every other row, and for one whose browser did not record it, which shows the target instead (Redirects that are not followed in protocol/native-network-v3.md)."
           },
           "headers_lost": {
             "type": "array",
@@ -29275,6 +29300,10 @@
                   "null"
                 ],
                 "description": "The protocol TLS or QUIC negotiated for the final response, as the browser named it (h2), or null when it named none."
+              },
+              "redirect_not_followed": {
+                "type": "boolean",
+                "description": "The entry was answered with a redirect that nothing followed, so no entry has its target: response.redirectURL names it (unfollowed_redirect of get_requests)."
               },
               "url_complete": {
                 "type": "boolean",

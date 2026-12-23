@@ -28,7 +28,7 @@ golden.rows.forEach((row, index) => {
   for (const field of ['id', 'path', 'method', 'status', 'time', 'type', 'targetKind', 'hostOnly', 'failed', 'interrupted',
     'tabId', 'operation', 'targetMalformed', 'transferSize', 'resourceSize', 'fromCache', 'fromServiceWorker', 'memoryCache',
     'staticData', 'raceNetwork', 'endLost', 'mimeType', 'protocol', 'responseTimestamp', 'errorCode', 'loaderObserved', 'initiator', 'mainFrame',
-    'tabReason', 'memoryCacheSource', 'watch', 'preflightFor', 'preflights', 'shields', 'blockedReason']) {
+    'tabReason', 'memoryCacheSource', 'watch', 'preflightFor', 'preflights', 'shields', 'blockedReason', 'unfollowedRedirect']) {
     assert.deepEqual(shown[field], expected[field], `${expected.id} ${field}`);
   }
   // Why the body is or is not retained, decided from the row's own records.
@@ -82,6 +82,16 @@ for (const row of refusals) {
   assert.match(view.trafficStatusCell(row).title, row.socket ? /^Refused in the page: .+\. The browser was never asked\.$/
     : /^Blocked before it was sent: .+\. It never reached the network\.$/);
 }
+// A redirect that nothing followed is the answer of the request that got it.
+const unfollowed = shownRows.filter(row => row.unfollowedRedirect);
+assert.deepEqual(unfollowed.map(row => [row.method, view.trafficStatusCell(row).text, view.trafficStatusCell(row).title]), [
+  ['POST', '302', 'HTTP 302; its redirect to http://b.test/end was not followed.'],
+  ['GET', '301', 'HTTP 301; its redirect to http://b.test/third was not followed.'],
+  ['GET', '302', 'HTTP 302; Shields blocked its redirect to http://b.test/tracker.js.'],
+  ['GET', '303', 'HTTP 303; its redirect to settings was refused: the redirect was not safe · net::ERR_UNSAFE_REDIRECT (-311).'],
+  ['GET', '307', 'HTTP 307; its redirect was refused: there were too many redirects · net::ERR_TOO_MANY_REDIRECTS (-310).'],
+  ['GET', '302', 'HTTP 302; its redirect to http://b.test/over was not followed.'],
+  ['GET', '302', 'HTTP 302; its redirect to http://b.test/kept was not followed.']]);
 // What the index says was lost of a row reads in the words of the interface.
 const lossy = shownRows.filter(row => row.headersLost.length);
 assert(lossy.length >= 2, 'the golden holds rows that lost headers');

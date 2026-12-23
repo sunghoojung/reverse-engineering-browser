@@ -394,6 +394,15 @@ function trafficFailureText(request) {
   return request.errorCode ? `Failed: ${trafficNetError(request.errorCode)}` : 'Failed · no error code was recorded';
 }
 
+// What became of the redirect a request's chain stopped at. The network service
+// names no target for one it refused itself.
+function trafficRedirectText(request) {
+  const {path, urlTruncated} = request.unfollowedRedirect;
+  const redirect = path ? `redirect to ${path}${urlTruncated ? '…' : ''}` : 'redirect';
+  if (request.shields === 'blocked') return `Shields blocked its ${redirect}`;
+  return request.failed ? `its ${redirect} was refused: ${trafficNetError(request.errorCode)}` : `its ${redirect} was not followed`;
+}
+
 // What to call a connection whose own record says that it ended, when the
 // record that ends its row was lost and the row reads pending; else null.
 function trafficSocketEnd(request) {
@@ -410,6 +419,10 @@ function trafficStatusCell(request) {
       return {text: trafficSocketEnd(request) ?? String(request.status === 'pending' ? 'Pending' : request.status), className: 'status-neutral', title};
     }
     return {text: 'Failed', className: 'status-error', title};
+  }
+  if (request.unfollowedRedirect) {
+    return {text: String(request.status), className: request.failed ? 'status-error' : 'status-redirect',
+      title: `HTTP ${request.status}; ${trafficRedirectText(request)}.`};
   }
   if (request.shields === 'blocked') {
     return {text: 'Blocked', className: 'status-error', title: 'Blocked by Shields. The request never reached the server.'};
@@ -547,7 +560,8 @@ function renderTrafficDetails(container, request, notice = '', targetView = null
   if (!request) return;
   const fullTarget = request.urlTruncated && targetView?.status === 'ready' && targetView.complete;
   const values = [trafficRequestUrl(request, targetView),
-    request.documentUrl ?? 'Not captured', request.method, request.shields === 'replaced' ? 'Answered by Shields with a stand-in'
+    request.documentUrl ?? 'Not captured', request.method, request.unfollowedRedirect ? `${request.status}; ${trafficRedirectText(request)}`
+      : request.shields === 'replaced' ? 'Answered by Shields with a stand-in'
       : request.failed ? trafficFailureText(request) : request.endLost ? 'End lost'
       : request.status === 'finished' ? `Finished · no HTTP status${request.staticData ? ' (archive resource)' : ''}`
       : trafficSocketEnd(request) ? trafficSocketEnd(request)

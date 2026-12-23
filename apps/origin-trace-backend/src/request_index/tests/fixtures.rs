@@ -2,7 +2,7 @@
 //! reuse rows the index tests and the parity golden share.
 use super::*;
 
-fn target(scheme: u8, port: u16, text: &[u8], length: u32) -> Vec<u8> {
+pub(super) fn target(scheme: u8, port: u16, text: &[u8], length: u32) -> Vec<u8> {
     let mut bytes = vec![0; 128];
     bytes[0..2].copy_from_slice(&1u16.to_le_bytes());
     bytes[2..4].copy_from_slice(&128u16.to_le_bytes());

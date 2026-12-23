@@ -4,7 +4,7 @@ use super::{
     Member, NO_ALPN, RequestIndex, Row, Summary, TAB_DOMAINS, TIMELINE_BUCKETS, clamp,
     lost_headers::{self, lost},
     query::RequestQuery,
-    root, scheme_name,
+    redirects, root, scheme_name,
     sql::{Condition, asking_row, collect, load, load_id, matching, order, preflights, row_tabs},
     view::{
         body_document, duration, initiator, main_frame, milliseconds, outcome, sizes,
@@ -351,6 +351,7 @@ impl RequestIndex {
             "main_frame": main_frame(&row), "browser_internal": view.internal,
         });
         document["blocked_reason"] = json!(row.blocked);
+        document["unfollowed_redirect"] = redirects::document(&row);
         document["headers_lost"] = json!(
             lost(&row)
                 .named()

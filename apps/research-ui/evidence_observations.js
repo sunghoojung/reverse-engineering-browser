@@ -62,7 +62,10 @@ function evidencePayload(event) {
     return /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(text) ? {text: event.payload, encoding: 'hex'} : {text, encoding: 'UTF-8'};
   } catch { return {text: event.payload ?? '', encoding: 'hex'}; }
 }
+// The browser adds this to a request's end when nothing asked for the target of its last redirect.
+const evidenceRedirectNotFollowed = payload => payload.encoding === 'UTF-8' && payload.text.endsWith('; redirect_not_followed');
 function evidenceObservationLabel(event, payload) {
+  if (event.type === 'request_failed' && evidenceRedirectNotFollowed(payload)) return 'Redirect not followed';
   if (event.category === 'network' && event.type === 'request_failed' && event.protocol_version >= 3 &&
       event.error_code === -3 && payload.encoding === 'UTF-8' && ['proxy_destroyed', 'redirect_handoff'].includes(payload.text)) {
     return 'Network observation ended';
@@ -128,6 +131,9 @@ function evidenceObservationOutcome(event) {
     if (payload.encoding === 'UTF-8' && ['proxy_destroyed', 'redirect_handoff'].includes(payload.text)) {
       return `Observation ended · ${payload.text === 'redirect_handoff' ? 'redirect handoff' : 'proxy destroyed'}; final network outcome unavailable`;
     }
+  }
+  if (event.type === 'request_failed' && evidenceRedirectNotFollowed(evidencePayload(event))) {
+    return `Nothing asked for where the last redirect went · error ${event.error_code}`;
   }
   if (event.type === 'request_failed') return `Failure recorded · error ${event.error_code}`;
   if (event.type === 'request_completed' || event.type === 'response_completed') return `Completion record${event.status_code > 0 ? ` · HTTP ${event.status_code}` : ''}`;

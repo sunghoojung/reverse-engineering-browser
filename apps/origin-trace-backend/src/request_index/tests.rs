@@ -14,6 +14,7 @@ mod lost_headers;
 mod lost_starts;
 mod preflights;
 mod queries;
+mod redirects;
 mod rows;
 mod starters;
 mod stopped;
@@ -112,6 +113,7 @@ fn request_index_ui_parity_golden() {
     blocked::blocked(&mut store);
     blocked::refused(&mut store);
     lost_headers::lost_headers(&mut store);
+    redirects::redirects(&mut store);
     // A request a watch rule matched: the match is a child of its row.
     let initiated = store.push(
         41,

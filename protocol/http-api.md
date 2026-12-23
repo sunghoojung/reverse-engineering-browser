@@ -2236,7 +2236,11 @@ says so in its log: status 200 was already sent, so only an answer whose
 transfer ends as HTTP ends one is whole.
 
 - Each hop is one entry. A redirect keeps its own entry with the redirect
-  status and `redirectURL`, the next hop's URL. A request that failed, was
+  status and `redirectURL`, the next hop's URL. One that
+  [nothing followed](native-network-v3.md#redirects-that-are-not-followed) has
+  no next hop: its entry is the last, `redirectURL` still names the target, from
+  its record or the `location` header, and `_reb.redirect_not_followed` is true.
+  A request that failed, was
   interrupted or is still open keeps its entry with status 0. `_reb.outcome`
   says which: `redirect`, `failed`, `incomplete`, `pending`, `complete`, or
   `unlinked` for a row with no request start to join hops to, such as a

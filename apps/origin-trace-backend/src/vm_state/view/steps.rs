@@ -1,10 +1,34 @@
 //! The steps of a run, one line for each: what the instruction was and what it did.
-use super::{Cell, Event, GONE, Holds, Open, Part, Told, WROTE, Way, model, value_words};
-use crate::vm_state::value::{Tag, Value};
+use super::{Cell, Event, GONE, Holds, Open, Part, Told, Turn, WROTE, Way, model, value_words};
+use crate::vm_state::{
+    finder::window::is_write,
+    rows::{list_at, moves},
+    value::Value,
+};
 use serde_json::{Value as Json, json};
 
 /// Steps read for one page when only some are wanted.
 const READ: u32 = 2_000_000;
+
+/// Items that came at once and are still looked at one by one.
+const ONE_BY_ONE: u64 = 4096;
+
+enum Change {
+    One(Cell),
+    /// So many items of a place from one on.
+    Many(u32, u64, u64),
+    /// Of the position, or of what else the interpreter keeps for itself.
+    Interpreter,
+}
+
+/// What a row says that an instruction changed.
+#[derive(Default)]
+pub(super) struct Wrote {
+    pub rows: Vec<Json>,
+    /// Others that are not named, and those of the interpreter's own values.
+    pub more: usize,
+    pub interpreter: usize,
+}
 
 /// Which steps a page has.
 pub enum Wanted {
@@ -29,6 +53,7 @@ impl Open {
             _ => None,
         };
         let whole = whole.filter(|holds| !matches!(holds, Holds::Value(_)));
+        let moves = matches!(whole, Some(Holds::List(place)) if moves(&self.machine, place));
         if whole.is_none()
             && let Wanted::Writes(id) = wanted
         {
@@ -57,6 +82,12 @@ impl Open {
                     Wanted::Writes(_) => {
                         at < self.last()
                             && whole.is_some_and(|holds| {
+                                let holds = match holds {
+                                    Holds::List(place) if moves => Holds::List(
+                                        list_at(&self.machine, place, at + 1).unwrap_or(place),
+                                    ),
+                                    _ => holds,
+                                };
                                 let mut events = self.machine.events(at + 1);
                                 events.any(|event| self.is_inside(self.machine.event(event), holds))
                             })
@@ -129,38 +160,94 @@ impl Open {
     /// taken off a list does not count, and neither does what a function in
     /// WebAssembly keeps outside the machine's own slots.
     fn leaves_more(&self, step: u32, own: Option<Cell>) -> bool {
+        if step >= self.last() {
+            return false;
+        }
         let machine = &self.machine;
-        step < self.last() && machine.events(step + 1).any(|event| match machine.event(event) {
-            Event::Many(bulk) => {
-                let first = (bulk.place, Part::Item(bulk.from));
-                (own != Some(first) || bulk.count > 1) && !machine.at(first, step + 1).is_absent()
+        let mut more = false;
+        self.changes(step, |change| {
+            let cell = match change {
+                Change::Many(place, from, count) => {
+                    let first = (place, Part::Item(from));
+                    more |= (own != Some(first) || count > 1)
+                        && !machine.at(first, step + 1).is_absent();
+                    return;
+                }
+                Change::One(cell) => cell,
+                Change::Interpreter => return,
+            };
+            let outside = matches!(cell.1, Part::Item(word)
+                if machine.is_memory(cell.0) && self.model.slot_of(word as i64 * 4).is_none());
+            let own = own.is_some_and(|own| self.model.is_same(machine, own, cell));
+            more |= !outside && !own && !machine.at(cell, step + 1).is_absent();
+        });
+        more
+    }
+
+    /// What a step changed, without what only looks like it.
+    fn changes(&self, step: u32, mut see: impl FnMut(Change)) {
+        let (machine, after) = (&self.machine, step + 1);
+        let back = match self.frames().turn(step) {
+            Some(Turn::Return(call)) => Some(call),
+            _ => None,
+        };
+        // The caller has its own back.
+        let is_back =
+            |cell: Cell| back.is_some_and(|call| self.frames().is_back(machine, cell, call));
+        let (mut lengths, mut filled) = (Vec::new(), Vec::new());
+        for event in machine.events(after) {
+            let (cell, value) = match machine.event(event) {
+                Event::Many(bulk) => {
+                    let (place, from, count) = (bulk.place, bulk.from, bulk.count);
+                    filled.push(place);
+                    if back.is_some() && count <= ONE_BY_ONE {
+                        let cells = (from..from + count).map(|at| (place, Part::Item(at)));
+                        cells
+                            .filter(|cell| !is_back(*cell))
+                            .for_each(|cell| see(Change::One(cell)));
+                    } else {
+                        see(Change::Many(place, from, count));
+                    }
+                    continue;
+                }
+                Event::One(cell, value) => (cell, value),
+            };
+            let local = machine.site.wasm && !machine.is_memory(cell.0);
+            if self.noise.contains(&cell) || local {
+                see(Change::Interpreter);
+            } else if cell.1 == Part::Length {
+                lengths.push(cell);
+            } else {
+                if filled.last() != Some(&cell.0) {
+                    filled.push(cell.0);
+                }
+                // An object that is now nearer elsewhere was not written.
+                if is_write(machine, machine.at(cell, step), value, after) && !is_back(cell) {
+                    see(Change::One(cell));
+                }
             }
-            Event::One(cell, value) => {
-                let inside = |word: u64| self.model.slot_of(word as i64 * 4).is_some();
-                let counts = match cell.1 {
-                    Part::Length => false,
-                    Part::Item(word) if machine.is_memory(cell.0) => inside(word),
-                    _ => !machine.site.wasm,
-                };
-                let own = own.is_some_and(|own| self.model.is_same(machine, own, cell));
-                counts && !own && !value.is_absent() && !self.noise.contains(&cell)
+        }
+        // The length of a list changes with its items, and seldom alone.
+        for cell in lengths {
+            if !filled.contains(&cell.0) && !is_back(cell) {
+                see(Change::One(cell));
             }
-        })
+        }
     }
 
     pub fn step_answer(&self, step: u32) -> Json {
         let machine = &self.machine;
         let told = self.model.told(machine, step);
         let (word, bits) = machine.position(step);
-        let (wrote, more) = self.wrote(step, told.writes);
+        let wrote = self.wrote(step, told.writes);
         let jumped = (told.condition.is_some() || told.way == Way::Unknown)
             .then_some(told.jump.is_some());
         json!({
             "step": step, "code": self.model.code(step), "at": self.model.place(machine, step),
             "op": self.model.op(machine, step).map(|op| self.model.op_words(machine, op)),
-            "does": self.told_words(&told, step, &[]).or_else(|| self.wrote_words(&wrote)),
+            "does": self.told_words(&told, step, &[]).or_else(|| self.wrote_words(&wrote.rows)),
             "understood": self.explains(&told, step), "checks": told.checked(),
-            "wrote": wrote, "wrote_more": more,
+            "wrote": wrote.rows, "wrote_more": wrote.more, "interpreter_changes": wrote.interpreter,
             "reads": told.reads.iter().map(|cell| json!({
                 "cell": model::id(machine, *cell), "name": self.model.name(machine, *cell, step),
                 "value": value_words(self, *cell, step),
@@ -172,43 +259,32 @@ impl Open {
     }
 
     /// What the instruction of a step changed, what it is about first.
-    pub(super) fn wrote(&self, step: u32, own: Option<Cell>) -> (Vec<Json>, usize) {
+    pub(super) fn wrote(&self, step: u32, own: Option<Cell>) -> Wrote {
         let machine = &self.machine;
+        let mut wrote = Wrote::default();
         if step >= self.last() {
-            return (Vec::new(), 0);
+            return wrote;
         }
         let after = step + 1;
         let mut cells: Vec<Cell> = own.into_iter().collect();
-        let (mut many, mut more) = (Vec::new(), 0);
-        for event in machine.events(after) {
-            match machine.event(event) {
-                Event::Many(bulk) => many.push(json!({
-                    "cell": bulk.place.to_string(),
-                    "name": self.model.name(machine, (bulk.place, Part::Itself), step),
-                    "value": format!("{} items at once", bulk.count),
-                })),
-                Event::One(cell, value) => {
-                    let dull = self.noise.contains(&cell) || value.tag() == Tag::Same;
-                    let local = self.machine.site.wasm && !machine.is_memory(cell.0);
-                    // The length of a list changes with its items.
-                    let length = cell.1 == Part::Length;
-                    if dull || local || length {
-                        continue;
-                    }
-                    if cells
-                        .iter()
-                        .any(|one| self.model.is_same(machine, *one, cell))
-                    {
-                        continue;
-                    }
-                    if cells.len() < WROTE {
-                        cells.push(cell);
-                    } else {
-                        more += 1;
-                    }
+        let mut many = Vec::new();
+        self.changes(step, |change| match change {
+            Change::Many(place, _, count) => many.push(json!({
+                "cell": place.to_string(),
+                "name": self.model.name(machine, (place, Part::Itself), step),
+                "value": format!("{count} items at once"),
+            })),
+            Change::Interpreter => wrote.interpreter += 1,
+            Change::One(cell) => {
+                let is_there = |one: &Cell| self.model.is_same(machine, *one, cell);
+                if cells.iter().any(is_there) {
+                } else if cells.len() < WROTE {
+                    cells.push(cell);
+                } else {
+                    wrote.more += 1;
                 }
             }
-        }
+        });
         let row = |cell: &Cell| {
             let value = machine.at(*cell, after);
             json!({
@@ -216,8 +292,7 @@ impl Open {
                 "value": if value.is_absent() { GONE.into() } else { value_words(self, *cell, after) },
             })
         };
-        let mut out: Vec<Json> = cells.iter().map(row).collect();
-        out.extend(many);
-        (out, more)
+        wrote.rows = cells.iter().map(row).chain(many).collect();
+        wrote
     }
 }

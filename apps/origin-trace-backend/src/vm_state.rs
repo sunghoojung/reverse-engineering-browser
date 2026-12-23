@@ -7,6 +7,7 @@ mod column;
 pub mod file;
 pub mod finder;
 pub mod finder_wasm;
+mod frames;
 #[cfg(test)]
 #[path = "../tests/support/vm_states.rs"]
 pub mod guests;

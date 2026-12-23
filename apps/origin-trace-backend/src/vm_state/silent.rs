@@ -3,6 +3,7 @@
 //! the value came from all the same.
 use super::{
     finder::window::Map,
+    frames::Frames,
     machine::{Cell, Machine},
     model::Model,
 };
@@ -54,17 +55,25 @@ impl Silent {
         &self,
         model: &Model,
         machine: &Machine,
+        frames: &Frames,
         cell: Cell,
         before: u32,
     ) -> Option<u32> {
-        let changed = model
-            .last_write(machine, cell, before)
-            .and_then(|write| write.step.checked_sub(1));
+        let changed = frames.last_set(model, machine, cell, before);
         let steps = self.of(model, machine, cell);
-        let silent = steps
-            .partition_point(|step| *step < before)
-            .checked_sub(1)
-            .map(|at| steps[at]);
+        let mut end = before;
+        let silent = loop {
+            let nth = steps.partition_point(|step| *step < end).checked_sub(1);
+            let Some(step) = nth.map(|nth| steps[nth]) else {
+                break None;
+            };
+            match frames.between(machine, cell, before, step) {
+                None => break Some(step),
+                // Written in a call that has returned.
+                Some(call) if call.has(step) => end = call.from,
+                Some(_) => break None,
+            }
+        };
         changed.max(silent)
     }
 
@@ -73,16 +82,23 @@ impl Silent {
         &self,
         model: &Model,
         machine: &Machine,
+        frames: &Frames,
         cell: Cell,
         from: u32,
     ) -> Option<u32> {
-        let changed = model
-            .next_write(machine, cell, from)
-            .map(|write| write.step - 1);
+        let changed = frames.next_set(model, machine, cell, from);
         let steps = self.of(model, machine, cell);
-        let silent = steps
-            .get(steps.partition_point(|step| *step < from))
-            .copied();
+        let mut start = from;
+        let silent = loop {
+            let Some(step) = steps.get(steps.partition_point(|step| *step < start)) else {
+                break None;
+            };
+            match frames.between(machine, cell, from, *step) {
+                None => break Some(*step),
+                Some(call) if call.has(*step) => start = call.to,
+                Some(_) => break None,
+            }
+        };
         changed.into_iter().chain(silent).min()
     }
 

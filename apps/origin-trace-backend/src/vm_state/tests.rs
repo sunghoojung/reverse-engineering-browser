@@ -359,6 +359,7 @@ fn a_researcher_can_say_what_the_position_is() {
         Chosen {
             position: Some(position),
             program: Some(program),
+            offset: None,
         },
     );
     assert!(matches!(open.model.verdict().0, Verdict::Vm(Sure::Unsure)));

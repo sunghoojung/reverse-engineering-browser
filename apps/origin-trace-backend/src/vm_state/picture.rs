@@ -5,7 +5,7 @@ use super::{
     listing::Listing,
     machine::{Cell, Event, Machine, Part},
     model::Model,
-    rows::{Holds, Row},
+    rows::{self, Holds, Row, list_at},
     spread::spread,
     value::Value,
 };
@@ -61,22 +61,30 @@ pub fn of(model: &Model, machine: &Machine, listing: &Listing, row: &Row, span: 
             let memory = model.memory().unwrap_or(0);
             let first = region.from;
             let count = ((region.to - region.from) / region.size) as u64;
-            dots(machine, memory, span, count, |word| {
+            dots(machine, &|at, _| at == memory, span, count, |word| {
                 let at = word as i64 * 4 - first;
                 (at >= 0).then_some((at / region.size) as u64)
             })
         }
         Holds::Bytes(memory, from, to) if row.what == What::Program => {
             cover(listing, from as i64, to as i64).unwrap_or_else(|| {
-                dots(machine, memory, span, (to - from).div_ceil(4), |word| {
-                    (word * 4).checked_sub(from).map(|at| at / 4)
-                })
+                dots(
+                    machine,
+                    &|at, _| at == memory,
+                    span,
+                    (to - from).div_ceil(4),
+                    |word| (word * 4).checked_sub(from).map(|at| at / 4),
+                )
             })
         }
         Holds::Bytes(memory, from, to) => {
-            dots(machine, memory, span, (to - from).div_ceil(4), |word| {
-                (word * 4).checked_sub(from).map(|at| at / 4)
-            })
+            dots(
+                machine,
+                &|at, _| at == memory,
+                span,
+                (to - from).div_ceil(4),
+                |word| (word * 4).checked_sub(from).map(|at| at / 4),
+            )
         }
         // Which of several programs ran.
         Holds::List(_) | Holds::Value(_)
@@ -88,23 +96,28 @@ pub fn of(model: &Model, machine: &Machine, listing: &Listing, row: &Row, span: 
         Holds::List(place) => {
             if row.what == What::Program
                 && !row.also_memory
-                && let Some(cover) = cover(listing, 0, machine.length(place, span.from) as i64)
+                && let Some(cover) = cover(listing, 0, rows::length(machine, place, span.from) as i64)
             {
                 return cover;
             }
-            let grows = machine
-                .writes((place, Part::Length), span.from, span.to - 1)
-                .nth(1)
-                .is_some();
+            let moves = rows::moves(machine, place);
+            let grows = moves
+                || machine
+                    .writes((place, Part::Length), span.from, span.to - 1)
+                    .nth(1)
+                    .is_some();
             if grows && matches!(row.what, What::Stack | What::Output) {
                 return line("height", span, |step| {
-                    Some(machine.length(place, step) as f64)
+                    Some(rows::length(machine, place, step) as f64)
                 });
             }
-            let long = machine
-                .length(place, span.from)
-                .max(machine.length(place, span.to - 1));
-            dots(machine, place, span, long, Some)
+            let long = |step| rows::length(machine, place, step);
+            let is_own = |at: u32, event: u32| {
+                at == place
+                    || moves && Some(at) == list_at(machine, place, machine.step_of(event))
+            };
+            let slots = long(span.from).max(long(span.to - 1));
+            dots(machine, &is_own, span, slots, Some)
         }
     }
 }
@@ -166,7 +179,7 @@ fn value(machine: &Machine, cell: Cell, span: Span) -> Json {
 /// Which slots changed in which column.
 fn dots(
     machine: &Machine,
-    place: u32,
+    is_own: &dyn Fn(u32, u32) -> bool,
     span: Span,
     slots: u64,
     slot: impl Fn(u64) -> Option<u64>,
@@ -177,8 +190,8 @@ fn dots(
     let events = machine.events(span.from).end..machine.events(span.to - 1).end;
     for event in spread(events.len(), CHANGES).map(|nth| events.start + nth as u32) {
         let (at, value) = match machine.event(event) {
-            Event::One((one, Part::Item(at)), _) if one == place => (at, 1),
-            Event::Many(bulk) if bulk.place == place => (bulk.from, bulk.count),
+            Event::One((one, Part::Item(at)), _) if is_own(one, event) => (at, 1),
+            Event::Many(bulk) if is_own(bulk.place, event) => (bulk.from, bulk.count),
             _ => continue,
         };
         let column = span.column(machine.step_of(event));

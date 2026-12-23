@@ -20,7 +20,9 @@ use std::{
 const SCHEMA: &str = "vm-states-v1";
 const POLL: Duration = Duration::from_millis(100);
 /// What every question about one machine takes.
-const MACHINE: [&str; 4] = ["replay", "site", "position", "program"];
+const MACHINE: [&str; 5] = ["replay", "site", "position", "program", "operation_offset"];
+/// How far from the position the operation can be said to be.
+const MOST_OFFSET: i64 = 64;
 /// Rows of one page.
 const MAX_ROWS: usize = 1000;
 /// Items of each list one state shows.
@@ -158,7 +160,16 @@ impl App {
             site: q.number("site", Some("0"), 64, false)?,
             position: q.one("position")?.map(str::to_owned),
             program: q.one("program")?.map(str::to_owned),
+            operation_offset: optional_place(q, "operation_offset")?,
         };
+        if asked
+            .operation_offset
+            .is_some_and(|offset| offset.abs() > MOST_OFFSET)
+        {
+            return Err(Error::bad(format!(
+                "operation_offset is between -{MOST_OFFSET} and {MOST_OFFSET}"
+            )));
+        }
         let (session, states) = (self.session_folder()?, self.vm_replay.clone());
         self.blocking(move || {
             let open: Arc<Open> = states.machines.open(&session, &asked)?;

@@ -4,6 +4,7 @@
 //! each of these is another instruction, and so on back to a number the program
 //! has or to what was there before the first step.
 use super::{
+    frames::Frames,
     machine::{Cell, Machine},
     model::Model,
     silent::Silent,
@@ -25,6 +26,8 @@ pub struct Node {
     /// of it, and whether that is more than a guess.
     pub known: bool,
     pub sure: bool,
+    /// Whether it came with a guest call: what that got, or what it gave.
+    pub by_call: bool,
     /// Whether it was gone on from. It was not when the answer was full.
     pub followed: bool,
     pub depth: u32,
@@ -41,7 +44,7 @@ pub struct Trace {
 pub fn back(
     model: &Model,
     machine: &Machine,
-    silent: &Silent,
+    (frames, silent): (&Frames, &Silent),
     cell: Cell,
     step: u32,
     most: usize,
@@ -52,7 +55,7 @@ pub fn back(
     let mut add =
         |nodes: &mut Vec<Node>, left: &mut VecDeque<usize>, cell: Cell, step: u32, depth: u32| {
             // What a step finds was written by the instruction before it.
-            let by = silent.last_writer(model, machine, cell, step);
+            let by = silent.last_writer(model, machine, frames, cell, step);
             let nth = *known.entry((cell, by)).or_insert(nodes.len());
             if nth == nodes.len() {
                 let value = model.value(machine, cell, step);
@@ -63,6 +66,7 @@ pub fn back(
                     from: Vec::new(),
                     known: by.is_none(),
                     sure: by.is_none(),
+                    by_call: by.is_some_and(|by| frames.at(by) != frames.at(by + 1)),
                     followed: by.is_none(),
                     depth,
                 });
@@ -108,43 +112,51 @@ pub struct Uses {
     pub until: Option<u32>,
     /// Where to go on looking, when this answer did not get to the end.
     pub next: Option<u32>,
+    /// Steps in between that may have read it: it is not known what they did.
+    pub unread: u32,
+    pub first_unread: Option<u32>,
 }
 
 /// The instructions that read what a cell holds at a step, until it is written over.
 pub fn uses(
     model: &Model,
     machine: &Machine,
-    silent: &Silent,
+    (frames, silent): (&Frames, &Silent),
     cell: Cell,
     step: u32,
     most: usize,
 ) -> Uses {
-    let until = silent.next_writer(model, machine, cell, step);
+    let until = silent.next_writer(model, machine, frames, cell, step);
     // The instruction that writes over it can read it first.
     let last = until.unwrap_or(machine.steps().saturating_sub(2));
-    let mut steps = Vec::new();
-    let mut at = step;
+    let mut uses = Uses {
+        steps: Vec::new(),
+        until,
+        next: None,
+        unread: 0,
+        first_unread: None,
+    };
+    let (mut at, mut looked) = (step, 0);
     while at <= last {
-        if at - step >= LOOKED || steps.len() >= most {
-            return Uses {
-                steps,
-                until,
-                next: Some(at),
-            };
+        if looked >= LOOKED || uses.steps.len() >= most {
+            uses.next = Some(at);
+            break;
         }
-        if model
-            .told(machine, at)
-            .reads
-            .iter()
-            .any(|read| model.is_same(machine, *read, cell))
-        {
-            steps.push(at);
+        looked += 1;
+        // Another call has another value under this name.
+        if let Some(call) = frames.between(machine, cell, step, at) {
+            at = call.to;
+            continue;
+        }
+        let told = model.told(machine, at);
+        let is_it = |read: &Cell| model.is_same(machine, *read, cell);
+        if told.reads.iter().any(is_it) {
+            uses.steps.push(at);
+        } else if !told.is_sure() {
+            uses.unread += 1;
+            uses.first_unread.get_or_insert(at);
         }
         at += 1;
     }
-    Uses {
-        steps,
-        until,
-        next: None,
-    }
+    uses
 }

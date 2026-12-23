@@ -1,6 +1,9 @@
 //! Everything a machine held at one step, and what is new since another.
 use super::{Cell, Holds, Open, Part, Row, What, model, value_words};
-use crate::vm_state::{finder_wasm::Region, machine::Event, model::slot_name};
+use crate::vm_state::{
+    finder::window::standing, finder_wasm::Region, machine::Event, model::slot_name, rows::list_at,
+    value::Tag,
+};
 use serde_json::{Value as Json, json};
 use std::collections::BTreeSet;
 
@@ -37,6 +40,9 @@ impl Open {
             "instruction": self.step_answer(step),
             "before": (step > 0).then(|| self.step_answer(step - 1)),
             "last_here": self.last_here(step),
+            "call": self.frames().at(step).map(|call| json!({
+                "from": call.from, "to": (call.to < self.machine.steps()).then_some(call.to),
+            })),
             "rows": self.rows.iter().filter(|row| !is_whole_memory(self, row)).map(|row| self.row_at(row, &at)).collect::<Vec<_>>(),
         }))
     }
@@ -44,15 +50,11 @@ impl Open {
     fn row_at(&self, row: &Row, at: &At) -> Json {
         let mut answer = match row.holds {
             Holds::Value(cell) => self.cell_at(cell, at),
-            Holds::List(place) => {
-                let long = self.machine.length(place, at.step);
-                let shown = self.items_at(row, place, long, at);
-                let items: Vec<Json> = shown
-                    .iter()
-                    .map(|item| self.cell_at((place, Part::Item(*item)), at))
-                    .collect();
-                json!({"length": long, "items": items, "items_left": long - shown.len() as u64})
-            }
+            Holds::List(place) => match list_at(&self.machine, place, at.step) {
+                Some(place) => self.list_state(row, place, at),
+                // It holds something else at this step.
+                None => self.cell_at(standing(&self.machine, place), at),
+            },
             Holds::Slots(nth) => self.slots_at(&self.model.regions()[nth], at),
             Holds::Bytes(memory, from, to) => {
                 let place = self
@@ -71,6 +73,30 @@ impl Open {
         answer
     }
 
+    fn list_state(&self, row: &Row, place: u32, at: &At) -> Json {
+        let machine = &self.machine;
+        let long = machine.length(place, at.step);
+        let shown = self.items_at(row, place, long, at);
+        let there = if self.is_list(place, at.step) {
+            long
+        } else {
+            machine.items(place, at.step, 0, usize::MAX).0.len() as u64
+        };
+        let items = shown
+            .iter()
+            .map(|item| self.cell_at((place, Part::Item(*item)), at));
+        json!({
+            "length": long, "items": items.collect::<Vec<_>>(),
+            "items_left": there - shown.len() as u64,
+        })
+    }
+
+    /// Whether every number below its length is an item. An object has some of them.
+    fn is_list(&self, place: u32, step: u32) -> bool {
+        let machine = &self.machine;
+        machine.at(standing(machine, place), step).tag() == Tag::List
+    }
+
     /// Which items of a list are shown: all of a short one, of a program those around
     /// the position, and of a long one those that changed last.
     fn items_at(&self, row: &Row, place: u32, long: u64, at: &At) -> Vec<u64> {
@@ -84,9 +110,19 @@ impl Open {
             let from = position.saturating_sub(AROUND);
             return (from..long.min(from + (at.items as u64).min(AROUND + BEHIND))).collect();
         }
-        if long <= at.items as u64 {
-            return (0..long).collect();
+        let (machine, list) = (&self.machine, self.is_list(place, at.step));
+        let first = |most: usize| {
+            if list {
+                (0..long.min(most as u64)).collect()
+            } else {
+                machine.items(place, at.step, 0, most).0
+            }
+        };
+        let all = first(at.items + 1);
+        if all.len() <= at.items {
+            return all;
         }
+        let there = |item| list || !machine.at((place, Part::Item(item)), at.step).is_absent();
         let mut shown = BTreeSet::new();
         let end = self.machine.events(at.step).end;
         for event in (end.saturating_sub(EVENTS)..end).rev() {
@@ -96,11 +132,12 @@ impl Open {
             if let Event::One((one, Part::Item(item)), _) = self.machine.event(event)
                 && one == place
                 && item < long
+                && there(item)
             {
                 shown.insert(item);
             }
         }
-        for item in 0..long {
+        for item in all {
             if shown.len() >= at.items {
                 break;
             }
@@ -152,8 +189,7 @@ impl Open {
         let machine = &self.machine;
         let now = value_words(self, cell, at.step);
         let was = value_words(self, cell, at.against);
-        let set = self.model.last_write(machine, cell, at.step);
-        let next = self.model.next_write(machine, cell, at.step);
+        let (model, frames) = (&self.model, self.frames());
         let (low, high) = (at.step.min(at.against), at.step.max(at.against));
         let wrote = self
             .model
@@ -162,8 +198,8 @@ impl Open {
         json!({
             "id": model::id(machine, cell), "name": self.model.name(machine, cell, at.step), "value": now,
             "changed": wrote, "was": (wrote && was != now).then_some(was),
-            "set_by": set.and_then(|write| write.step.checked_sub(1)),
-            "next_change": next.map(|write| write.step - 1),
+            "set_by": frames.last_set(model, machine, cell, at.step),
+            "next_change": frames.next_set(model, machine, cell, at.step),
         })
     }
 

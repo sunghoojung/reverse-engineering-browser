@@ -11,6 +11,7 @@
 pub mod code;
 pub mod codes;
 mod pieces;
+mod rivals;
 mod roles;
 mod slots;
 pub mod tally;
@@ -34,6 +35,8 @@ use window::{List, Map, Window, standing};
 pub struct Chosen {
     pub position: Option<Cell>,
     pub program: Option<u32>,
+    /// Numbers from where the position points to the operation.
+    pub offset: Option<i64>,
 }
 
 /// A number that moves on most steps.
@@ -133,8 +136,18 @@ pub fn find(window: &Window, chosen: Chosen) -> Found {
     let forced = chosen.position.is_some() && chosen.program.is_some();
     let reading = best
         .filter(|_| forced || weight >= 2.0 && weight >= second * 1.5)
-        .map(|best| all.swap_remove(best));
-    let (verdict, mut note, reading) = finder.verdict(reading, forced);
+        .map(|best| finder.choose(&all, best));
+    let doubt = reading.as_ref().and_then(|reading| reading.1.clone());
+    let reading = reading.map(|(best, _)| all.swap_remove(best));
+    let (mut verdict, mut note, reading) = finder.verdict(reading, forced);
+    if let (Some(doubt), Verdict::Vm(sure)) = (doubt, &mut verdict) {
+        *sure = Sure::Unsure;
+        note = if note.is_empty() {
+            doubt
+        } else {
+            format!("{note} {doubt}")
+        };
+    }
     if reading.is_none() && (chosen.position.is_some() || chosen.program.is_some()) {
         note =
             "With what you chose, no number walks through a list and decides what each step does."
@@ -232,7 +245,9 @@ impl<'a> Finder<'a> {
                     continue;
                 }
                 let codes = self.codes(&one, mover);
-                for off in [0, -1, -2, -3, 1, 2] {
+                let usual = [0, -1, -2, -3, 1, 2];
+                let all = chosen.offset.map_or(usual.to_vec(), |off| vec![off]);
+                for off in all {
                     self.try_reading(&one, &codes, mover, off, &mut out);
                 }
             }

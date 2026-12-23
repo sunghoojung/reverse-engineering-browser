@@ -9,6 +9,7 @@ use super::{
     listing::{Line, Listing},
     machine::{Cell, Event, Machine, Part},
     meaning::{Told, Way},
+    frames::{Frames, Turn},
     model::{self, Kind, Model},
     picture::{self, Span},
     rows::{self, Holds, Row},
@@ -36,6 +37,7 @@ pub struct Open {
     noise: HashSet<Cell>,
     listing: OnceLock<Listing>,
     silent: OnceLock<Silent>,
+    frames: OnceLock<Frames>,
 }
 
 impl Open {
@@ -50,6 +52,7 @@ impl Open {
             noise,
             listing: OnceLock::new(),
             silent: OnceLock::new(),
+            frames: OnceLock::new(),
         }
     }
 
@@ -61,6 +64,11 @@ impl Open {
     fn silent(&self) -> &Silent {
         self.silent
             .get_or_init(|| Silent::new(&self.model, &self.machine))
+    }
+
+    fn frames(&self) -> &Frames {
+        self.frames
+            .get_or_init(|| Frames::new(&self.machine, &self.rows))
     }
 
     fn last(&self) -> u32 {
@@ -136,7 +144,7 @@ impl Open {
         let more = match row.holds {
             Holds::Value(_) => json!({"holds": "value"}),
             Holds::List(place) => {
-                json!({"holds": "list", "length": self.machine.length(place, self.model.looked().0)})
+                json!({"holds": "list", "length": rows::length(&self.machine, place, self.model.looked().0)})
             }
             Holds::Slots(nth) => {
                 let region = &self.model.regions()[nth];
@@ -244,7 +252,7 @@ impl Open {
             };
         }
         self.told_words(&told, step, next)
-            .or_else(|| self.wrote_words(&self.wrote(step, None).0))
+            .or_else(|| self.wrote_words(&self.wrote(step, None).rows))
     }
 
     /// What an instruction left behind, when it is not known how it came to it.
@@ -277,8 +285,23 @@ impl Open {
             }
             _ => {}
         }
-        parts.extend(way_words(told, next));
+        parts.extend(
+            self.call_words(told, step)
+                .or_else(|| way_words(told, next)),
+        );
         (!parts.is_empty()).then(|| parts.join(", "))
+    }
+
+    fn call_words(&self, told: &Told, step: u32) -> Option<String> {
+        let word = match self.frames().turn(step)? {
+            Turn::Call => "call",
+            Turn::Return(_) => "return to",
+        };
+        let to = told
+            .jump
+            .or_else(|| self.model.place(&self.machine, step + 1))?;
+        let of = told.code.map(|code| format!(" of program {code}"));
+        Some(format!("{word} {to}{}", of.unwrap_or_default()))
     }
 
     /// Where a value came from, or the instructions that read it.
@@ -288,15 +311,17 @@ impl Open {
             "cell": id, "step": step, "name": self.model.name(&self.machine, cell, step),
             "value": self.model.value(&self.machine, cell, step),
         });
+        let known = (self.frames(), self.silent());
         if forward {
-            let uses = trace::uses(&self.model, &self.machine, self.silent(), cell, step, limit);
+            let uses = trace::uses(&self.model, &self.machine, known, cell, step, limit);
             return Ok(json!({
                 "of": start, "direction": "forward",
                 "rows": uses.steps.iter().map(|step| self.step_answer(*step)).collect::<Vec<_>>(),
                 "written_over_by": uses.until, "next_step": uses.next,
+                "steps_unread": uses.unread, "first_unread": uses.first_unread,
             }));
         }
-        let trace = trace::back(&self.model, &self.machine, self.silent(), cell, step, limit);
+        let trace = trace::back(&self.model, &self.machine, known, cell, step, limit);
         let rows = trace.nodes.iter().enumerate().map(|(nth, node)| {
             let told = node.step.map(|step| self.model.told(&self.machine, step));
             json!({
@@ -311,6 +336,7 @@ impl Open {
                 "end": match node.step {
                     None => Some("start"),
                     _ if !node.followed => Some("not_followed"),
+                    _ if !node.known && node.by_call => Some("call"),
                     _ if !node.known => Some("unknown"),
                     _ => node.from.is_empty().then_some("constant"),
                 },

@@ -1,6 +1,9 @@
 //! What a machine is made of, one row for each thing that has a role.
 use super::{
-    finder::{Role, Sure, What, grouped},
+    finder::{
+        Role, Sure, What, grouped,
+        window::{behind, standing},
+    },
     finder_wasm::{Number, Region, WasmReading},
     machine::{Cell, Machine, Part},
     model::{self, Kind, Model},
@@ -11,7 +14,7 @@ use super::{
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Holds {
     Value(Cell),
-    /// The items of a list, by its place.
+    /// The items of a list, or of an object that has some, by its place.
     List(u32),
     /// The slots of a region of a memory, by its number.
     Slots(usize),
@@ -71,8 +74,8 @@ fn order(what: What) -> u8 {
 }
 
 fn of_role(machine: &Machine, role: &Role, step: u32) -> Row {
-    let value = machine.at(role.cell, step);
-    let list = model::place_of(machine, role.cell).filter(|_| value.tag() == Tag::List);
+    let place = model::place_of(machine, role.cell).filter(|_| role.what != What::Alias);
+    let list = place.filter(|place| has_items(machine, *place, step));
     Row {
         id: model::id(machine, role.cell),
         name: machine.path(role.cell),
@@ -83,6 +86,36 @@ fn of_role(machine: &Machine, role: &Role, step: u32) -> Row {
         twin: role.twin.map(|twin| model::id(machine, twin)),
         also_memory: role.also_memory,
     }
+}
+
+/// Whether a place has a list, or an object with items, such as registers kept in a
+/// `Map`.
+fn has_items(machine: &Machine, place: u32, step: u32) -> bool {
+    let (place, value) = behind(machine, place, step);
+    let lengths = || machine.writes((place, Part::Length), 0, machine.steps() - 1);
+    match value.tag() {
+        Tag::List => true,
+        Tag::Object => lengths().any(|write| write.value.as_whole() > Some(0)),
+        _ => false,
+    }
+}
+
+/// The place whose items a list has at a step. It can be the same as another one, and
+/// a variable can hold something else for a while.
+pub fn list_at(machine: &Machine, place: u32, step: u32) -> Option<u32> {
+    let (place, value) = behind(machine, place, step);
+    matches!(value.tag(), Tag::List | Tag::Object).then_some(place)
+}
+
+/// Whether a list is ever the same as one at another place.
+pub fn moves(machine: &Machine, place: u32) -> bool {
+    let mut writes = machine.writes(standing(machine, place), 0, machine.steps() - 1);
+    writes.any(|write| write.value.tag() == Tag::Same)
+}
+
+/// Items of a list at a step.
+pub fn length(machine: &Machine, place: u32, step: u32) -> u64 {
+    list_at(machine, place, step).map_or(0, |place| machine.length(place, step))
 }
 
 /// The number of a region in an answer.

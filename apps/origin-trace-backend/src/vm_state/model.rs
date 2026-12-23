@@ -14,6 +14,8 @@ pub const SHOWN: u64 = 120;
 /// Windows that are looked at when the first says little: the start of a run is
 /// often a loader that is another machine than the rest.
 const WINDOWS: u32 = 3;
+/// One of so many steps has to be understood for a reading to be likely.
+const FEW: u32 = 10;
 
 pub enum Kind {
     JavaScript {
@@ -63,9 +65,13 @@ impl Model {
         };
         if told * 2 >= steps {
             found.verdict = Verdict::Vm(Sure::Strong);
-        } else {
-            found.note = "What most of its instructions do was not worked out, so this rests on how the values move.".into();
+            return;
         }
+        // Then nothing says that the operation is the right number of the program.
+        if told * FEW < steps {
+            found.verdict = Verdict::Vm(Sure::Unsure);
+        }
+        found.note = "What most of its instructions do was not worked out, so this rests on how the values move.".into();
     }
 
     pub fn verdict(&self) -> (&Verdict, &str) {
@@ -411,33 +417,78 @@ const PREVIEW: u64 = 6;
 
 /// What a list or an object is, with the start of what it holds.
 fn holds_words(machine: &Machine, place: u32, list: bool, step: u32) -> String {
+    let inner = |name: &str| {
+        let child = machine.inner(place, name)?;
+        let value = machine.at((child, Part::Itself), step);
+        (!value.is_absent()).then_some(value)
+    };
+    if let (Some(source), Some(flags)) = (inner("source"), inner("flags")) {
+        let text = |value: Value| machine.texts.shown(value.bits(), SHOWN);
+        return format!("/{}/{}", text(source), text(flags));
+    }
+    let kind = kind(machine, place, step);
+    if let Some(value) = inner("value") {
+        return format!(
+            "{} {}",
+            kind.as_deref().unwrap_or("object"),
+            words(machine, value)
+        );
+    }
+    let cut = |out: Vec<String>| -> String {
+        let all = out.join(", ");
+        let mut cut: String = all.chars().take(SHOWN as usize).collect();
+        if cut.len() < all.len() {
+            cut.push_str("...");
+        }
+        cut
+    };
+    let item = |at: u64| words(machine, machine.at((place, Part::Item(at)), step));
     if list {
         let long = machine.length(place, step);
-        let mut out: Vec<String> = (0..long.min(PREVIEW))
-            .map(|at| words(machine, machine.at((place, Part::Item(at)), step)))
-            .collect();
+        let mut out: Vec<String> = (0..long.min(PREVIEW)).map(item).collect();
         if long > PREVIEW {
             out.push("...".into());
         }
-        let cut: String = out.join(", ").chars().take(SHOWN as usize).collect();
-        return format!("list of {long}: [{cut}]");
+        let kind = kind.as_deref().unwrap_or("list");
+        return format!("{kind} of {long}: [{}]", cut(out));
     }
-    let mut names = Vec::new();
-    for child in machine.children(place) {
-        let value = machine.at((*child, Part::Itself), step);
-        if matches!(
-            machine.place(*child).kind,
-            Key::Name | Key::Private | Key::Item
-        ) && !value.is_absent()
-        {
-            if names.len() as u64 == PREVIEW {
-                names.push("...".into());
-                break;
-            }
-            names.push(machine.own_name(*child));
-        }
+    let (items, more) = machine.items(place, step, 0, PREVIEW as usize);
+    let mut out: Vec<String> = items
+        .into_iter()
+        .map(|at| format!("{at}: {}", item(at)))
+        .collect();
+    let names = names(machine, place, step).map(|child| machine.own_name(child));
+    let left = PREVIEW as usize + 1 - out.len();
+    out.extend(names.take(left));
+    if out.len() > PREVIEW as usize || more.is_some() {
+        out.truncate(PREVIEW as usize);
+        out.push("...".into());
     }
-    format!("object {{{}}}", names.join(", "))
+    format!(
+        "{} {{{}}}",
+        kind.as_deref().unwrap_or("object"),
+        cut(out)
+    )
+}
+
+/// What an object is, when it is not a plain one: a kind of the language, such as
+/// `Map`, or the class that made it.
+pub fn kind(machine: &Machine, place: u32, step: u32) -> Option<String> {
+    let text = |name: &str| {
+        let value = machine.at((machine.inner(place, name)?, Part::Itself), step);
+        (value.tag() == Tag::Text).then(|| machine.texts.shown(value.bits(), SHOWN))
+    };
+    text("kind").or_else(|| text("class"))
+}
+
+/// What an object has besides its items at a step, by name or by another key.
+pub fn names(machine: &Machine, place: u32, step: u32) -> impl Iterator<Item = u32> + '_ {
+    let children = machine.children(place).iter().copied();
+    children.filter(move |child| {
+        machine.place(*child).kind != Key::Item
+            && !machine.is_note(*child)
+            && !machine.at((*child, Part::Itself), step).is_absent()
+    })
 }
 
 /// A value as a page would write it. What JSON has no word for is in words.

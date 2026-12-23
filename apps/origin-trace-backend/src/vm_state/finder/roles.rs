@@ -631,17 +631,38 @@ impl Said<'_> {
                 self.say(cell, What::Unknown, Sure::Unsure, why);
                 continue;
             };
-            self.follows(one, cell, at, &moved, held);
+            self.follows(one, cell, (finder.window.from, at), &moved, held);
         }
     }
 
+    /// Whether another frame of the dispatcher runs after a step.
+    fn is_call(&self, step: u32) -> bool {
+        self.machine.depth(step) != self.machine.depth(step + 1)
+    }
+
     /// A single variable, judged by the instructions it changes with.
-    fn follows(&mut self, one: &Reading, cell: Cell, at: &[Value], moved: &[usize], held: bool) {
+    fn follows(
+        &mut self,
+        one: &Reading,
+        cell: Cell,
+        (from, at): (u32, &[Value]),
+        moved: &[usize],
+        held: bool,
+    ) {
         let moves = one.ops.len();
-        let pairs: Vec<(i64, i64)> = (0..moves)
-            .filter_map(|t| at[t].as_whole().zip(one.ops[t]?.as_whole()))
-            .collect();
-        if pairs.len() * 100 >= moves * 97 {
+        // Where V8 pauses it has read this instruction, or still has the one before. A
+        // call of the interpreter to itself has a variable of its own.
+        for later in [false, true] {
+            let steps = (0..moves).filter(|t| !later || !self.is_call(from + *t as u32));
+            let of = |t: usize| at[t + usize::from(later)];
+            let mut all = 0;
+            let pairs: Vec<(i64, i64)> = steps
+                .inspect(|_| all += 1)
+                .filter_map(|t| of(t).as_whole().zip(one.ops[t]?.as_whole()))
+                .collect();
+            if pairs.len() * 100 < all * 97 {
+                continue;
+            }
             let keys: Tally<i64> = pairs
                 .iter()
                 .map(|(a, b)| i64::from(*a as i32 ^ *b as i32))
@@ -654,9 +675,14 @@ impl Said<'_> {
                 } else {
                     String::new()
                 };
+                let which = if later {
+                    "instruction that ran last"
+                } else {
+                    "current instruction"
+                };
                 let why = format!(
-                    "It holds the number of the current instruction{turn}, in {} steps.",
-                    of(count as usize, pairs.len())
+                    "It holds the number of the {which}{turn}, in {} steps.",
+                    self::of(count as usize, pairs.len())
                 );
                 self.say(cell, What::Instruction, Sure::Strong, why);
                 return;

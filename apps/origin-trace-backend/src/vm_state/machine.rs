@@ -33,6 +33,11 @@ const PAGE: u64 = 64;
 /// Items of a bulk that are stored with one width.
 const BLOCK: u64 = 4096;
 
+/// Items that are looked at one by one, however few of them are there.
+const NEAR: u64 = 1 << 16;
+/// Items that one read looks at.
+const LOOKED: u32 = 1 << 22;
+
 /// What a key is, as protocol/vm-states-v1.md numbers it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -451,6 +456,43 @@ impl Machine {
     /// Items of a list, or bytes of a memory.
     pub fn length(&self, place: u32, step: u32) -> u64 {
         self.at((place, Part::Length), step).as_whole().unwrap_or(0) as u64
+    }
+
+    /// The items that are there at a step, from a number on, and the number to go on
+    /// from when more can follow. The keys of a `Map` can be far apart, so only the
+    /// places that ever had an item are looked at.
+    pub fn items(&self, place: u32, step: u32, from: u64, most: usize) -> (Vec<u64>, Option<u64>) {
+        let long = self.length(place, step);
+        let ranges = if long <= NEAR {
+            vec![(0, long)]
+        } else {
+            let pages = self.pages.keys().filter(|page| page.0 == place);
+            let pages = pages.map(|page| (page.1 * PAGE, (page.1 + 1) * PAGE));
+            let bulks = self.bulks_of.get(&place).into_iter().flatten();
+            let bulks = bulks.map(|bulk| &self.bulks[*bulk as usize]);
+            let bulks = bulks
+                .filter(|bulk| !matches!(bulk.data, Data::Same(value) if value.is_absent()))
+                .map(|bulk| (bulk.from, bulk.from + bulk.count));
+            let mut ranges: Vec<(u64, u64)> = pages.chain(bulks).collect();
+            ranges.sort_unstable();
+            ranges
+        };
+        let (mut found, mut at, mut looked) = (Vec::new(), from, 0);
+        for (start, end) in ranges {
+            at = at.max(start);
+            while at < end.min(long) {
+                let there = !self.at((place, Part::Item(at)), step).is_absent();
+                if looked == LOOKED || there && found.len() == most {
+                    return (found, Some(at));
+                }
+                looked += 1;
+                if there {
+                    found.push(at);
+                }
+                at += 1;
+            }
+        }
+        (found, None)
     }
 
     /// A number of at most eight bytes at any place of a memory, the lowest byte

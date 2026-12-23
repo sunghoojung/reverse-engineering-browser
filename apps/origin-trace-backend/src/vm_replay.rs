@@ -69,6 +69,8 @@ pub struct Asked {
     /// The cell the researcher says is the position, and the place of the program.
     pub position: Option<String>,
     pub program: Option<String>,
+    /// How far from where the position points the operation is.
+    pub operation_offset: Option<i64>,
 }
 
 /// One file as it was when it was read: another one in its place is read again.
@@ -126,7 +128,7 @@ impl Machines {
                     let why = why.filter(|why| !why.is_empty()).map_or(String::new(), |why| format!(": {why}"));
                     format!("This replay has no states of site {}{why}", asked.site)
                 })?;
-            if machine.site.wasm && asked.program.is_some() {
+            if machine.site.wasm && (asked.program.is_some() || asked.operation_offset.is_some()) {
                 return Err("A machine in WebAssembly has its program where the position points; choose the position alone".into());
             }
             let cell = |id: &Option<String>| match id {
@@ -138,6 +140,7 @@ impl Machines {
             let chosen = Chosen {
                 position: cell(&asked.position)?,
                 program: cell(&asked.program)?.map(|cell| cell.0),
+                offset: asked.operation_offset,
             };
             Ok(Arc::new(Open::new(machine, chosen)))
         });

@@ -1,7 +1,11 @@
 //! One value in full: a text, the items of a list, the names of an object, or bytes
 //! of a memory.
 use super::{Cell, Holds, Open, Part, model, value_words};
-use crate::vm_state::{machine::Key, model::place_of, value::Tag};
+use crate::vm_state::{
+    finder::window::{behind, standing},
+    model::place_of,
+    value::Tag,
+};
 use serde_json::{Value as Json, json};
 
 impl Open {
@@ -57,55 +61,73 @@ impl Open {
             }
             return answer;
         }
-        let mut value = machine.at(cell, step);
+        // What is the same as something else stands there, at the shorter way.
         let mut place = place_of(machine, cell);
+        let mut value = machine.at(cell, step);
         if value.tag() == Tag::Same {
-            // What is there stands at the shorter way.
-            place = Some(value.bits() as u32);
-            value = machine.at((value.bits() as u32, Part::Itself), step);
+            let (there, held) = behind(machine, value.bits() as u32, step);
+            (place, value) = (Some(there), held);
         }
-        let mut answer =
-            match (value.tag(), place) {
-                (Tag::Text, _) => {
-                    let bytes = machine.texts.read(value.bits(), u64::MAX);
-                    let text = String::from_utf8_lossy(&bytes);
-                    let shown: String = text
-                        .chars()
-                        .skip(from as usize)
-                        .take(limit as usize)
-                        .collect();
-                    let (all, count) = (text.chars().count() as u64, shown.chars().count() as u64);
-                    let next = (from + count < all).then_some(from + count);
-                    json!({"kind": "text", "text": shown, "from": from, "total": all, "next": next})
+        let mut answer = match (value.tag(), place) {
+            (Tag::Text, _) => {
+                let bytes = machine.texts.read(value.bits(), u64::MAX);
+                let text = String::from_utf8_lossy(&bytes);
+                let shown: String = text
+                    .chars()
+                    .skip(from as usize)
+                    .take(limit as usize)
+                    .collect();
+                let (all, count) = (text.chars().count() as u64, shown.chars().count() as u64);
+                let next = (from + count < all).then_some(from + count);
+                json!({"kind": "text", "text": shown, "from": from, "total": all, "next": next})
+            }
+            (Tag::List | Tag::Object, Some(place)) => {
+                let mut answer = self.inside(place, step, from, limit);
+                let list = value.tag() == Tag::List;
+                answer["kind"] = json!(if list { "list" } else { "object" });
+                answer["is"] = json!(model::kind(machine, place, step));
+                if machine.at(cell, step).tag() == Tag::Same {
+                    let there = standing(machine, place);
+                    answer["stands_at"] =
+                        json!({"cell": model::id(machine, there), "name": machine.path(there)});
                 }
-                (Tag::List, Some(place)) => {
-                    let all = machine.length(place, step);
-                    let items = (from..all.min(from.saturating_add(limit)))
-                        .map(|at| self.item(at as i64, (place, Part::Item(at)), step));
-                    page("list", "items", items.collect(), from, all)
-                }
-                (Tag::Object, Some(place)) => {
-                    let children = machine.children(place).iter().copied();
-                    let there: Vec<u32> = children
-                        .filter(|child| machine.place(*child).kind != Key::Entry || limit > 0)
-                        .filter(|child| !machine.at((*child, Part::Itself), step).is_absent())
-                        .collect();
-                    let shown = there.iter().skip(from as usize).take(limit as usize).map(
-                        |child| {
-                            let cell = (*child, Part::Itself);
-                            json!({
-                                "cell": model::id(machine, cell), "name": machine.own_name(*child),
-                                "value": value_words(self, cell, step),
-                            })
-                        },
-                    );
-                    page("object", "items", shown.collect(), from, there.len() as u64)
-                }
-                _ => json!({"kind": "value"}),
-            };
+                answer
+            }
+            _ => json!({"kind": "value"}),
+        };
         answer["name"] = json!(machine.path(cell));
         answer["value"] = json!(value_words(self, cell, step));
         answer
+    }
+
+    /// The items that are there, by their numbers, and behind them what has a name.
+    fn inside(&self, place: u32, step: u32, from: u64, limit: u64) -> Json {
+        let machine = &self.machine;
+        let long = machine.length(place, step);
+        let names: Vec<u32> = model::names(machine, place, step).collect();
+        let (items, more) = machine.items(place, step, from, limit as usize);
+        let mut rows: Vec<Json> = items
+            .iter()
+            .map(|at| self.item(*at as i64, (place, Part::Item(*at)), step))
+            .collect();
+        let first = from.saturating_sub(long) as usize;
+        let room = if more.is_some() {
+            0
+        } else {
+            limit as usize - rows.len()
+        };
+        let shown = names.iter().enumerate().skip(first).take(room);
+        rows.extend(shown.map(|(nth, child)| {
+            let cell = (*child, Part::Itself);
+            json!({
+                "at": long + nth as u64, "cell": model::id(machine, cell),
+                "name": machine.own_name(*child), "value": value_words(self, cell, step),
+            })
+        }));
+        let end = long + (first + room) as u64;
+        let total = long + names.len() as u64;
+        let next = more.or((end < total).then_some(end));
+        json!({"items": rows, "from": from, "total": total, "next": next})
     }
 
     fn item(&self, at: i64, cell: Cell, step: u32) -> Json {

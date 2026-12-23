@@ -2028,7 +2028,9 @@ its artifact in 96 KiB pieces while it is written. So memory holds one batch, on
 row's records and one piece of a body, however long the session and however
 large the body is. At most two exports run at once; a third is refused with 429.
 An export whose client takes nothing for two seconds gives its place up, and
-waits for one when its client reads on.
+waits for one when its client reads on. When the backend fails while it writes,
+it breaks the transfer off and says so in its log: status 200 was already sent,
+so only an answer whose transfer ends as HTTP ends one is whole.
 
 - Each hop is one entry. A redirect keeps its own entry with the redirect
   status and `redirectURL`, the next hop's URL. A request that failed, was

@@ -96,7 +96,8 @@
         --evidence-unknown: var(--rp-gold);
         --evidence-contradicted: var(--rp-love);
         --vm-opcode-ink: var(--syntax-number);
-        /* Code: rose-pine/vscode 2.15.2 themes/rose-pine-moon-color-theme.json (MIT). */
+        /* Code: rose-pine/vscode 2.15.2 themes/rose-pine-moon-color-theme.json (MIT);
+           each kind keeps the hue the theme gives it. */
         --code-font: Menlo, Monaco, "Courier New", monospace;
         --code-bg: #232136;
         --code-text: #e0def4;
@@ -105,21 +106,25 @@
         --code-line-highlight: #817c9c14;
         --code-selection: #817c9c26;
         --code-indent-guide: #817c9c4d;
-        --syntax-comment: #6e6a86;
-        --syntax-punctuation: #908caa;
-        --syntax-keyword: #3e8fb0;
-        --syntax-string: #f6c177;
-        --syntax-number: #ea9a97;
-        --syntax-type: #9ccfd8;
-        --syntax-support-function: #eb6f92;
-        --syntax-parameter: #c4a7e7;
-        --syntax-tag-mark: #6e6a86;
-        --syntax-bracket-1: #eb6f9280;
-        --syntax-bracket-2: #3e8fb080;
-        --syntax-bracket-3: #f6c17780;
-        --syntax-bracket-4: #9ccfd880;
-        --syntax-bracket-5: #ea9a9780;
-        --syntax-bracket-6: #c4a7e780;
+        /* Token colors are the accents above, so the light theme's darker ones
+           carry over. Every one reads at 4.5:1 or better on the code view, its
+           current line and --panel; the published themes' comments, brackets
+           and Dawn strings do not. */
+        --syntax-comment: #928eac;
+        --syntax-punctuation: #a29ebb;
+        --syntax-keyword: var(--rp-pine-ink);
+        --syntax-string: var(--rp-gold);
+        --syntax-number: var(--rp-rose);
+        --syntax-type: var(--rp-foam);
+        --syntax-support-function: var(--rp-love);
+        --syntax-parameter: var(--rp-iris);
+        --syntax-tag-mark: var(--syntax-comment);
+        --syntax-bracket-1: var(--rp-love);
+        --syntax-bracket-2: var(--rp-pine-ink);
+        --syntax-bracket-3: var(--rp-gold);
+        --syntax-bracket-4: var(--rp-foam);
+        --syntax-bracket-5: var(--rp-rose);
+        --syntax-bracket-6: var(--rp-iris);
         --selection: #44415a;
         --stripe: #2a283e;
         --shadow: rgba(0, 0, 0, 0.34);
@@ -169,30 +174,16 @@
         --rp-pine-fill: #286983;
         --rp-foam-fill: #518b95;
         --rp-iris-fill: #8f78a8;
-        --vm-opcode-ink: var(--rp-rose);
-        /* Code: themes/rose-pine-dawn-color-theme.json. */
+        /* Code: themes/rose-pine-dawn-color-theme.json, with this theme's accents. */
         --code-bg: #faf4ed;
         --code-text: #575279;
-        --code-line-number: #797593;
+        --code-line-number: #6a6682;
         --code-line-number-active: #575279;
         --code-line-highlight: #6e6a860d;
         --code-selection: #6e6a8614;
         --code-indent-guide: #6e6a8626;
-        --syntax-comment: #9893a5;
-        --syntax-punctuation: #797593;
-        --syntax-keyword: #286983;
-        --syntax-string: #ea9d34;
-        --syntax-number: #d7827e;
-        --syntax-type: #56949f;
-        --syntax-support-function: #b4637a;
-        --syntax-parameter: #907aa9;
-        --syntax-tag-mark: #9893a5;
-        --syntax-bracket-1: #b4637a80;
-        --syntax-bracket-2: #28698380;
-        --syntax-bracket-3: #ea9d3480;
-        --syntax-bracket-4: #56949f80;
-        --syntax-bracket-5: #d7827e80;
-        --syntax-bracket-6: #907aa980;
+        --syntax-comment: #6a6682;
+        --syntax-punctuation: #66627e;
         --selection: #dfdad9;
         --stripe: #f4ede8;
         --shadow: rgba(87, 82, 121, 0.16);

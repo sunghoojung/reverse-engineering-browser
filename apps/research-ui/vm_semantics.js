@@ -246,7 +246,7 @@ function mountVmSemantics(root) {
   const pre=()=>{const e=node('pre');e.tabIndex=0;return e;};
   const audit=(label,body)=>{const e=node('details');e.className='vm-audit';e.append(node('summary',label),body);return e;};
   const title=node('h2','Retained execution listing');
-  const notice=node('p','Import a local execution trace. Supplied evidence does not establish native capture or semantic equivalence.');notice.setAttribute('role','status');
+  const notice=node('p','Nothing here for the selected finding yet. Import a recorded run (reb-vm-trace-v1 JSON) to step through it. An imported run is not proof of what the browser ran.');notice.setAttribute('role','status');
   const input=fileInput('Import VM execution trace'),comparisonInput=fileInput('Import comparison VM trace'),hypothesis=fileInput('Validate opcode hypothesis file');hypothesis.disabled=true;
   const selector=select('Execution step'),comparisonSelector=select('Comparison execution step');
   const identity=node('div'),comparisonIdentity=node('div'),map=node('div'),details=pre(),validation=pre(),stateView=node('div'),stepHeading=node('h3'),occurrences=node('div'),validationView=node('div'),comparisonView=node('div');
@@ -302,7 +302,7 @@ function mountVmSemantics(root) {
   const showSelectedState=()=>{setPanel('state');stepHeading.focus();};
   const chooseRow=(sequence,focus=false)=>{go(sequence,null,'listing');if(focus)focusSelectedRow();};
   const renderListing=(focusDirection=null)=>{
-    listingBody.replaceChildren();listingPager.replaceChildren();
+    listingBody.replaceChildren();listingPager.replaceChildren();root.setAttribute('data-empty',String(!current));
     if(!current){listingBody.append(node('p','Import a local reb-vm-trace-v1 JSON file to inspect supplied execution. No captured code is executed.'));listingStatus.textContent='No trace loaded.';filterStatus.textContent='';return;}
     const rows=matchingSteps(),selected=Number(selector.value),pages=Math.max(1,Math.ceil(rows.length/pageSize));listingPage=Math.min(listingPage,pages-1);
     const restore=pager(listingPager,'Retained steps',rows.length,listingPage,(page,direction)=>{listingPage=page;renderListing(direction);},focusDirection);
@@ -488,7 +488,7 @@ function mountVmSemantics(root) {
     const retained = matchingSteps(), index = retained.findIndex(step => step.sequence === Number(selector.value));
     return retained[index < 0 ? direction > 0 ? 0 : retained.length - 1 : index + direction];
   };
-  root.addEventListener('vm-workspace-query', event => Object.assign(event.detail, {search: true, previous: !!adjacent(-1), next: !!adjacent(1)}));
+  root.addEventListener('vm-workspace-query', event => Object.assign(event.detail, {search: !!current, previous: !!adjacent(-1), next: !!adjacent(1)}));
   root.addEventListener('vm-workspace-search', () => { setPanel('listing'); filter.focus(); });
   for (const [action, direction] of [['previous', -1], ['next', 1]]) root.addEventListener(`vm-workspace-${action}`, () => {
     const step = adjacent(direction); if (step) chooseRow(step.sequence, true);

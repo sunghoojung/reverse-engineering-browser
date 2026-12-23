@@ -7,7 +7,7 @@
 #screen-api-collection:not([hidden]) { grid-template-rows: auto auto minmax(0, 1fr); }
 #screen-api-collection .screen-head { min-height: 56px; height: auto; }
 .collection-statusbar { display: flex; align-items: center; min-width: 0; border-bottom: 1px solid var(--line); background: var(--panel-2); }
-.collection-statusbar .collection-notice { flex: 1; min-width: 0; border: 0; }
+.collection-statusbar :is(.collection-notice, .analyst-notice) { flex: 1; min-width: 0; border: 0; }
 .collection-statusbar > button { flex-shrink: 0; margin: 4px 10px 4px 0; }
 #collection-grid { grid-template-columns: minmax(200px, .6fr) minmax(320px, 1.15fr) minmax(290px, 1fr); }
 .collection-library { display: flex; flex-direction: column; }

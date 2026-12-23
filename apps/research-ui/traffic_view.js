@@ -693,7 +693,7 @@ const TRAFFIC_SHORT_SPLIT_HEIGHT = 800;
 // In a short split the tab and domain filters share the filter's line only
 // where they fit whole beside it (data-scope-inline): the filter at its
 // 130 px floor, the strip at its need (data-need, the selected tab beside the
-// "+N tabs" menu, from fitRequestTabScopes in traffic_list.js), the Domain filter at
+// "+N tabs" menu, from fitTabChips in traffic_list.js), the Domain filter at
 // its own width, and the 8 px margins and gaps around the three. A docked
 // workspace can leave the list 540 px, too narrow for that line.
 const TRAFFIC_SCOPE_INLINE_SPACE = 130 + 4 * 8;

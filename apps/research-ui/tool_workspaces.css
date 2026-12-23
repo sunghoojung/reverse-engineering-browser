@@ -290,6 +290,8 @@
       .decoder-form label { display: grid; gap: 4px; color: var(--faint); font: 11px var(--sans); text-transform: none; }
       .decoder-form input, .decoder-form textarea, .decoder-form select { width: 100%; min-height: 32px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 4px; background: var(--panel); color: var(--text); font: 11px/1.45 var(--mono); text-transform: none; }
       .decoder-form textarea { min-height: 100px; resize: vertical; tab-size: 2; }
+      .decoder-run-row { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; }
+      .decoder-source-effect { align-self: center; color: var(--muted); font: 11px/1.5 var(--sans); }
       .decoder-form-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(160px, .55fr); gap: 8px; }
       .decoder-actions { display: flex; flex-wrap: wrap; gap: 8px; }
       .decoder-actions button { min-height: 30px; }
@@ -339,7 +341,7 @@
       .jwt-json pre { max-height: 250px; margin: 0; padding: 8px; overflow: auto; border: 1px solid var(--line); background: var(--panel); color: var(--muted); font: 10px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
       .memory-readonly { margin-left: auto; padding: 3px 4px; border: 1px solid var(--line); border-radius: 4px; color: var(--green); font: 600 10px var(--mono); text-transform: none; }
 
-      #screen-vm:not([hidden]) { display: grid; grid-template-rows: 60px auto minmax(0, 1fr); }
+      #screen-vm:not([hidden]) { display: grid; }
       #screen-vm > .screen-head { grid-row: 1; }
       .vm-session-status { min-width: 0; flex: 0 1 280px; display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-left: auto; }
       .vm-session-chip { flex: 0 0 auto; padding: 3px 6px; border: 1px solid var(--line); border-radius: 4px; color: var(--accent); font: 600 10px var(--mono); text-transform: none; }

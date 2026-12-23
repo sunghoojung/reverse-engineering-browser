@@ -134,7 +134,7 @@ layout drops Size and Status, so it reads the row's accessible label and the
 Size tooltip.
 
 `test2SourcesRetainedArtifact` finds tree rows by their `data-artifact-id`,
-since file rows show plain names and the ID only in the meta column. It checks
+since file rows show plain names and the ID only in the meta column, as `#303`. It checks
 the Dynamic and WebAssembly groups, End/Home/type-ahead with visible focus, and
 that **Filter files** keeps only `glue.js` under its origin (screenshot
 `sources-tree-filter-*`) until Escape restores the tree.
@@ -159,6 +159,11 @@ citation must open its Traffic row in view with the keyboard on it
 (`backend-citation-*`).
 Screenshots are `backend-stack-*`, `backend-hosts-*` and the light theme's
 `backend-hosts-light-*`.
+
+`test47bVmHeaderFollowsItsTabs` moves the Cross-references dock beside the VM
+screen forty-eight times and checks that the VM header ends where its tabs end.
+WebKit can keep the height an `auto` grid row had at the last width; Chrome does
+not, so only this test sees it.
 
 `test47WorkspaceDividers` opens the Console at both window sizes and a
 1600x900 window, and the Cross-references and Agent docks beside it in the
@@ -667,10 +672,10 @@ verify that handler opcodes keep a readable gap before their operation labels.
 At all four window sizes, every dock tab must leave either a useful analysis
 pane with a complete heading and row or a complete collapsed analysis header,
 with no change in height between tabs. Compact cases also expand the header,
-navigate from the Symbol Tree to a complete handler row, and toggle it with
+navigate from Handlers to a complete handler row, and toggle it with
 Space. Retained-site buttons must open that same handler pane; both routes reject
-clipped tree fragments above it. Compact Program Trees settle on two complete
-finding rows after selection. Empty paragraphs check their text inset as well
+clipped list fragments above it. The compact Findings list settles on two
+complete rows after selection. Empty paragraphs check their text inset as well
 as their vertical spacing. A separate geometry check rejects a blank band between the Opcode
 workspace header and its evidence notice.
 
@@ -681,9 +686,9 @@ wait for it to settle before measuring it. Fixed chrome, the analysis pane at
 rest, and controls revealed by product navigation are checked without
 test-driven scrolling.
 
-Program Trees lists VM findings before the opcode workspace and its host links
+Findings lists VM findings before the opcode workspace and its host links
 arrive, and each arrival rebuilds the finding's detail. A VM test that selects
-a finding and reads its Symbol Tree, handler listing or analysis panels first
+a finding and reads its Handlers list, handler listing or analysis panels first
 waits for `#vm-detail` and `#vm-symbol-list` to report `aria-busy="false"`, not
 only for the finding rows; reading after the rows alone raced that load and
 failed `test4VmNativeGuestRows` with a missing symbol row on a slow runner.

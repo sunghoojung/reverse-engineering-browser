@@ -44,7 +44,7 @@ export async function checkMagicDecoderUI(run) {
   assert.deepEqual([...identityGroup[1].matchAll(/value="([^"]+)"/g)].map(match => match[1]),
     ['magic-inspect', 'sha256', 'sha384', 'sha512']);
 
-  const state = {decoderPending: false, jwtPending: false, decoderSteps: [], decoderSelectedStepId: null, decoderNoticeRevision: 0,
+  const state = {decoderPending: false, jwtPending: false, decoderSteps: [], decoderSelectedStepId: null, decoderSourceStepId: null, decoderNoticeRevision: 0,
     decoderInputSnapshot: null, decoderNextOperationId: 1, decoderEngine: {available: true}, toolsTab: 'decoder', decoderView: 'text',
     decoderEngineNotice: ['error', 'Decoder service unavailable: connection reset']};
   // Fields the page listens to keep their listeners, so an edit here runs the
@@ -63,12 +63,13 @@ export async function checkMagicDecoderUI(run) {
     section('      function startToolsOperation(', '      function renderJwt()') +
     section('      let decoderInputRenderFrame = 0;', '    function bindToolsControls()') +
     section("      toolsElements.input.addEventListener('input'", "      toolsElements.useField.addEventListener('click'") +
-    ';({isDecoderEngine, appendDecoderTransform, decoderBase64ToBytes, renderDecoder})', {
+    section('      function resetDecoderChain(', '      function useSelectedFieldInDecoder()') +
+    ';({resetDecoderChain, isDecoderEngine, appendDecoderTransform, decoderBase64ToBytes, renderDecoder})', {
       state, toolsElements, TextEncoder, TextDecoder, atob, btoa, setInterval, clearInterval, AbortController,
-      document: {createElement: node}, textElement: node, requestAnimationFrame: callback => { callback(); return 0; },
+      document: {createElement: node}, textElement: (tag, name, text) => ({...node(), textContent: text}), requestAnimationFrame: callback => { callback(); return 0; },
       isPlainObject: value => value !== null && typeof value === 'object' && !Array.isArray(value),
       isSafeIntegerInRange: (value, minimum, maximum) => Number.isSafeInteger(value) && value >= minimum && value <= maximum,
-      renderTools() {}, formatByteSize: value => `${value} bytes`,
+      renderTools() {}, formatByteSize: value => `${value} bytes`, investigationDecoderOrigin: null,
       fetch: async (url, options) => {
         assert.equal(url, '/api/decoder/actions'); assert.equal(options.method, 'POST');
         const request = JSON.parse(options.body), input = Buffer.from(request.input_base64, 'base64');
@@ -114,7 +115,10 @@ export async function checkMagicDecoderUI(run) {
   assert.equal(report.automatic_transforms, 0); assert.equal(report.meaning_verified, false);
   assert.equal(toolsElements.input.value, 'deadbeef');
   // Failure after a report retains the source, successful step and selection.
-  toolsElements.operation.value = 'base64-decode';
+  const applyTo = step => {
+    toolsElements.source.value = step ? String(step.id) : ''; toolsElements.source.listeners.change();
+  };
+  applyTo(magicStep); toolsElements.operation.value = 'base64-decode';
   await ui.appendDecoderTransform();
   assert.equal(state.decoderStatus, 'error'); assert.equal(state.decoderSteps.length, 1);
   assert.equal(state.decoderSteps[0], magicStep); assert.equal(state.decoderSelectedStepId, magicStep.id);
@@ -126,8 +130,12 @@ export async function checkMagicDecoderUI(run) {
   assert.equal(state.decoderSteps[1].utf8_text,
     createHash('sha256').update(Buffer.from(magicStep.output_base64, 'base64')).digest('hex'));
   assert.equal(state.decoderSteps[0], magicStep);
-  // Explicitly selecting the root branches from the original exact bytes.
-  state.decoderSelectedStepId = null; toolsElements.operation.value = 'sha512';
+  // The choice stays where it was put: again reads the same report again.
+  await ui.appendDecoderTransform();
+  assert.equal(state.decoderSteps.length, 2); assert.equal(calls.at(-1).input_base64, magicStep.output_base64);
+  // Looking at another step's output does not change what the next run reads.
+  // Choosing the input branches from the original exact bytes.
+  applyTo(null); toolsElements.operation.value = 'sha512';
   await ui.appendDecoderTransform();
   assert.equal(state.decoderSteps.length, 1);
   assert.equal(state.decoderSteps[0].utf8_text, createHash('sha512').update('deadbeef').digest('hex'));
@@ -201,16 +209,45 @@ export async function checkMagicDecoderUI(run) {
   state.decoderController.abort();
   await first;
   assert.equal(state.decoderInputSnapshot, null); assert.equal(state.decoderSteps.length, 0);
+  // Running the same transformation twice on one input decodes that input
+  // twice, never its own result. Going on from a result is a visible choice,
+  // which says what the next run does to the steps.
+  ui.resetDecoderChain(); toolsElements.input.value = 'aGVsbG8='; toolsElements.operation.value = 'base64-decode';
+  const options = []; toolsElements.source.replaceChildren = (...rows) => options.splice(0, options.length, ...rows);
+  ui.renderDecoder();
+  assert.equal(toolsElements.sourceRow.hidden, true, 'Without a result there is nothing to choose');
+  for (let again = 0; again < 2; again++) {
+    await ui.appendDecoderTransform(); ui.renderDecoder();
+    assert.equal(state.decoderStatus, 'ready', state.decoderMessage);
+    assert.deepEqual(Array.from(state.decoderSteps, step => step.utf8_text), ['hello']);
+    assert.equal(toolsElements.sourceRow.hidden, false);
+    assert.deepEqual(options.map(option => option.textContent), ['The input', 'Step 1: base64 decode']);
+    assert.equal(toolsElements.sourceEffect.textContent, 'Replaces step 1.');
+  }
+  applyTo(state.decoderSteps[0]); ui.renderDecoder();
+  assert.equal(toolsElements.sourceEffect.textContent, 'Adds step 2.');
+  toolsElements.operation.value = 'base64-encode';
+  await ui.appendDecoderTransform(); await ui.appendDecoderTransform(); ui.renderDecoder();
+  assert.deepEqual(Array.from(state.decoderSteps, step => step.utf8_text), ['hello', 'aGVsbG8=']);
+  assert.equal(toolsElements.sourceEffect.textContent, 'Replaces step 2.');
+  applyTo(null); ui.renderDecoder();
+  assert.equal(toolsElements.sourceEffect.textContent, 'Replaces steps 1 to 2.');
+  // A result of an earlier input is no longer offered, and is not read.
+  applyTo(state.decoderSteps[0]); edit(toolsElements.input, 'd29ybGQ='); toolsElements.operation.value = 'base64-decode'; ui.renderDecoder();
+  assert.equal(toolsElements.sourceRow.hidden, true); assert.equal(toolsElements.source.value, '');
+  await ui.appendDecoderTransform();
+  assert.deepEqual(Array.from(state.decoderSteps, step => step.utf8_text), ['world']);
+  ui.resetDecoderChain();
   // More than 1 MiB of input and more than 16 steps, both once refused.
   toolsElements.input.value = 'a'.repeat(2 * 1048576 + 1);
   for (let step = 0; step < 20; step++) {
-    toolsElements.operation.value = step % 2 ? 'base64-decode' : 'base64-encode';
+    toolsElements.operation.value = step % 2 ? 'base64-decode' : 'base64-encode'; applyTo(state.decoderSteps.at(-1));
     await ui.appendDecoderTransform();
   }
   assert.equal(state.decoderSteps.length, 20, state.decoderMessage);
   assert.equal(state.decoderInputSnapshot.bytes, 2 * 1048576 + 1);
   assert.equal(Buffer.from(state.decoderSteps.at(-1).output_base64, 'base64').toString(), 'a'.repeat(2 * 1048576 + 1));
-  console.log('PASS exact C++/Rust/Swift/UI/OpenAPI operation parity and production chain: explicit-only Magic, preserved root/history, failed-step retention, report-byte hashing, explicit branching, new chains from changed input, errors that end with their input, unavailable refusal, Cancel keeping the chain or rooting none, a 2 MiB input and 20 steps (not rendered QA)');
+  console.log('PASS exact C++/Rust/Swift/UI/OpenAPI operation parity and production chain: explicit-only Magic, preserved root/history, failed-step retention, report-byte hashing, explicit branching, running again on the same input, a visible choice to go on from a result, new chains from changed input, errors that end with their input, unavailable refusal, Cancel keeping the chain or rooting none, a 2 MiB input and 20 steps (not rendered QA)');
 
   // Engine availability is separate from the notice: a probe never replaces
   // an operation's outcome, never reports ready while one runs, and a failed

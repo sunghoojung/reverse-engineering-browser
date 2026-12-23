@@ -78,6 +78,13 @@
   .vm-static-listing { grid-template-rows: auto minmax(240px, 1fr) auto; overflow-y: auto; }
 }
 
+/* A tab without input is one line and its controls, not a frame of empty panes. */
+.vm-static-workspace[data-empty="true"] :is(.vm-static-body, .vm-static-panels), .vm-static-workspace[data-empty="true"] [data-vm-static-action="graph"],
+.vm-contextual-workspace[data-empty="true"] > .vm-contextual-panes,
+.vm-semantics-workflow[data-empty="true"] > :is(.vm-execution-body, .vm-context-launchers),
+.vm-semantics-workflow[data-empty="true"] > .vm-execution-toolbar > :not(.vm-file-control) { display: none !important; }
+#vm-static-workspace[data-empty="true"]:not([hidden]) { grid-template-rows: auto auto minmax(0, 1fr); }
+
 /* Comparison is bounded inert text; narrow sidebars stack both versions. */
 .static-cleanup-comparison { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 12px; min-width: 0; }
 .static-cleanup-comparison .deobfuscation-snippet { margin: 0; }
@@ -221,8 +228,8 @@
 #screen-vm .vm-sibling-samples { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding-block: 4px; }
 #screen-vm .vm-sibling-samples > span { flex: 1 1 320px; min-width: 0; }
 #screen-vm .vm-sibling-samples > .secondary-button { min-height: 22px; padding: 0 8px; font-size: 10px; white-space: nowrap; }
-#screen-vm .vm-workspace > .vm-workbench-body { flex: 1 1 110px; min-height: 104px; }
-#screen-vm .vm-workspace > .vm-workbench-inspector { flex: 1.4 1 130px; min-height: 120px; }
+#screen-vm .vm-workspace > .vm-workbench-body { flex: 1.3 1 120px; min-height: 104px; }
+#screen-vm .vm-workspace > .vm-workbench-inspector { flex: 1 1 110px; min-height: min-content; }
 #screen-vm .vm-workspace:has(> .vm-workspace-notice) { grid-template-rows: auto auto minmax(150px, 1.4fr) minmax(145px, 1fr); }
 #screen-vm .vm-workspace-title { display: flex; align-items: center; gap: 8px; padding: 8px 12px; font-size: 10px; background: var(--panel-2); border-bottom: 1px solid var(--line); }
 #screen-vm .vm-workspace-title span { font-size: 10px; }
@@ -258,7 +265,8 @@
 #screen-vm .vm-workbench-tabs { flex: none; gap: 0; padding: 0 8px; background: var(--chrome); }
 #screen-vm .vm-workbench-tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; padding: 8px 10px; background: none; font-size: 10px; color: var(--muted); }
 #screen-vm .vm-workbench-tabs button[aria-pressed="true"] { background: var(--panel); border-bottom-color: var(--accent); color: var(--text); }
-#screen-vm .vm-workbench-panels { flex: 1; min-height: 0; max-height: none; padding: 0; overflow: auto; }
+/* A heading and a whole row fit above the tabs, however many lines those take. */
+#screen-vm .vm-workbench-panels { flex: 1 1 0; min-height: 92px; max-height: none; padding: 0; overflow: auto; }
 #screen-vm .vm-workbench-panels .vm-workspace-card { background: var(--panel); }
 #screen-vm .vm-workbench-panels p { font-size: 11px; line-height: 1.5; }
 #screen-vm .vm-finding-provenance { flex: none; max-height: 200px; overflow: auto; border-top: 1px solid var(--line); background: var(--chrome); }
@@ -386,7 +394,25 @@
 #screen-vm .vm-list-pane { display: grid; grid-template-rows: 25px minmax(90px, 1fr) minmax(140px, 1fr); overflow: hidden; }
 #screen-vm .vm-list-head { min-height: 25px; box-sizing: border-box; padding: 4px 8px; background: var(--panel-2); border-bottom: 1px solid var(--line); color: var(--text); font: 600 11px var(--sans); text-transform: none; letter-spacing: 0; }
 #screen-vm .vm-list-head > span { color: var(--muted); font-size: 10px; font-weight: 400; }
+/* Without handlers the symbol dock keeps one line and the findings get the column. */
+#screen-vm .vm-list-pane[data-handlers="none"] { grid-template-rows: 25px minmax(90px, 1fr) auto; }
 #screen-vm .vm-list { min-height: 0; overflow: auto; align-content: start; grid-auto-rows: max-content; }
+.vm-list-rows { min-width: 0; display: grid; align-content: start; grid-auto-rows: max-content; }
+/* While the weak findings are folded, their line stays in view under the strong
+   ones, however long those run. Open, it heads its rows in the one scroller. */
+@media (min-width: 900.02px) and (min-height: 650.02px) {
+  #screen-vm .vm-list[data-weak="folded"] { display: flex; flex-direction: column; overflow: hidden; }
+  #screen-vm .vm-list[data-weak="folded"] > .vm-list-rows { min-height: 0; overflow: auto; }
+  #screen-vm .vm-list[data-weak="folded"] > .vm-weak-toggle { flex: none; }
+}
+#screen-vm .vm-weak-toggle { position: relative; display: grid; gap: 2px; align-content: center; width: 100%; min-width: 0; padding: 6px 8px 6px 28px; border: 0; border-top: 1px solid var(--line-soft); border-radius: 0; background: var(--panel); text-align: left; cursor: pointer; }
+#screen-vm .vm-weak-toggle:hover { background: var(--panel-3); }
+#screen-vm .vm-weak-toggle::before { content: '▸'; position: absolute; left: 11px; top: 4px; color: var(--muted); font: 13px/1.3 var(--sans); }
+#screen-vm .vm-weak-toggle[aria-expanded="true"]::before { content: '▾'; }
+#screen-vm .vm-weak-toggle .vm-row-title { font-weight: 500; }
+#screen-vm .vm-only-weak { align-content: center; gap: 8px; min-height: 160px; }
+#screen-vm .vm-only-weak h2 { margin: 0; color: var(--text); font-size: 13px; font-weight: 600; }
+#screen-vm .vm-only-weak p { max-width: 60ch; margin: 0 0 4px; font-size: 12px; line-height: 1.5; }
 #screen-vm .vm-row { padding: 4px 8px 4px 20px; gap: 2px; border-left: 1px solid var(--line-soft); margin-left: 8px; }
 #screen-vm .vm-row::before { top: 5px; left: 6px; }
 #screen-vm .vm-symbol-dock { display: flex; min-height: 0; flex-direction: column; border-top: 4px solid var(--line); }
@@ -400,6 +426,14 @@
 #screen-vm .vm-detail-head h2 { font-size: 11px; }
 #screen-vm .vm-detail-head p { margin-top: 2px; }
 #screen-vm .vm-detail > .vm-summary { padding: 0 8px; }
+#screen-vm .vm-finding-why { margin: 0; padding: 4px 8px; border-bottom: 1px solid var(--line-soft); color: var(--text); font-size: 11px; line-height: 1.5; }
+#screen-vm .vm-copy-picker { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--muted); font-size: 11px; }
+#screen-vm .vm-copy-picker select { max-width: 220px; min-height: 26px; }
+/* Evidence is the whole answer where no handlers were mapped: it follows the
+   notice and takes the remaining height, in two columns where they fit. */
+#screen-vm .vm-detail:has(> .vm-finding-provenance[data-alone="true"]) > .vm-workspace-host { flex: none; }
+#screen-vm .vm-finding-provenance[data-alone="true"] { flex: none; max-height: none; border-top: 0; }
+#screen-vm .vm-finding-provenance[data-alone="true"][open] { flex: 1 0 auto; }
 #screen-vm .vm-metric { padding: 3px 12px 3px 0; }
 #screen-vm .vm-workspace-title { padding: 4px 8px; min-height: 24px; box-sizing: border-box; }
 #screen-vm .vm-workbench-body { grid-template-columns: minmax(0, 1.5fr) minmax(240px, 1fr); }
@@ -420,6 +454,8 @@
 #screen-vm .vm-workbench-tabs { order: 2; padding: 0; border-top: 1px solid var(--line); border-bottom: 0; }
 #screen-vm .vm-workbench-tabs button { padding: 4px 8px; border: 1px solid var(--line); border-top: 0; margin-right: -1px; font-size: 11px; }
 #screen-vm .vm-workbench-tabs button[aria-pressed="true"] { border-bottom-color: var(--accent); }
+/* A panel with nothing for this finding stays reachable and says so by its look. */
+#screen-vm .vm-workbench-tabs button[data-empty="true"]:not([aria-pressed="true"]) { color: var(--faint); font-style: italic; }
 #screen-vm .vm-tool-import-card, #screen-vm .vm-tool-results { border-radius: 0; }
 @media (max-width: 1150px) {
   #screen-vm .vm-workbench-body { grid-template-columns: minmax(0, 1fr) 220px; }
@@ -429,6 +465,18 @@
    the listing and the selected handler stack where the detail itself is narrow,
    as the windows under 900 px do below. */
 #screen-vm .vm-detail { container: vm-detail / inline-size; }
+@container vm-detail (min-width: 640px) {
+  /* The listing's name and its filter share a line, which is one more handler. */
+  #screen-vm .vm-workbench-listing:has(> .vm-listing-toolbar) { display: grid; grid-template: auto auto minmax(0, 1fr) / auto minmax(0, 1fr); }
+  #screen-vm .vm-workbench-listing:has(> .vm-listing-toolbar) > .vm-workspace-heading { display: flex; align-items: center; border-bottom: 1px solid var(--line); background: var(--chrome); }
+  #screen-vm .vm-workbench-listing:has(> .vm-listing-toolbar) > .vm-workspace-heading > span { display: none; }
+  #screen-vm .vm-workbench-listing > :is(.vm-handler-head, .vm-handler-list) { grid-column: 1 / -1; }
+}
+@container vm-detail (min-width: 900px) {
+  .vm-provenance-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
+  .vm-provenance-body > .vm-analysis-evidence { border-top: 0; }
+  .vm-provenance-body > .vm-fields { border-left: 1px solid var(--line-soft); }
+}
 @container vm-detail (max-width: 560px) {
   #screen-vm .vm-workbench-body { grid-template-columns: minmax(0, 1fr); }
   #screen-vm .vm-workspace > .vm-workbench-body { min-height: 236px; }
@@ -441,11 +489,14 @@
   #screen-vm .vm-selection-inspector { border-left: 0; }
   /* Compact trees precede full-width evidence instead of reserving an empty
      sidebar alongside the entire vertically stacked workbench. */
-  #screen-vm .vm-list-pane { --vm-finding-row-height: 50px; height: calc(25px + 2 * var(--vm-finding-row-height)); max-height: none; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: 25px minmax(0, 1fr); border-right: 0; border-bottom: 1px solid var(--line); }
+  #screen-vm .vm-list-pane, #screen-vm .vm-list-pane[data-handlers="none"] { --vm-finding-row-height: 50px; height: calc(25px + 2 * var(--vm-finding-row-height)); max-height: none; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: 25px minmax(0, 1fr); border-right: 0; border-bottom: 1px solid var(--line); }
   #screen-vm .vm-list-pane > .vm-list-head { grid-column: 1; grid-row: 1; }
   /* Two complete findings fit at rest, including after keyboard selection. */
-  #screen-vm .vm-list { grid-column: 1; grid-row: 2; grid-auto-rows: var(--vm-finding-row-height); scroll-snap-type: y mandatory; }
-  #screen-vm .vm-list > .vm-row { align-content: center; scroll-snap-align: start; }
+  #screen-vm .vm-list { grid-column: 1; grid-row: 2; scroll-snap-type: y mandatory; }
+  #screen-vm .vm-list-rows { grid-auto-rows: var(--vm-finding-row-height); }
+  #screen-vm .vm-list :is(.vm-row, .vm-weak-toggle) { align-content: center; scroll-snap-align: start; }
+  /* Two rows fit here, so the fold scrolls with them instead of taking one's place. */
+  #screen-vm .vm-weak-toggle { height: var(--vm-finding-row-height); }
   /* Rows have one height here, so the pane holds two whole ones; the ID leads the line. */
   #screen-vm .vm-row-meta { white-space: nowrap; }
   #screen-vm .vm-symbol-dock { grid-column: 2; grid-row: 1 / 3; border-top: 0; border-left: 1px solid var(--line); }
@@ -455,6 +506,8 @@
   #screen-vm .vm-listing-toolbar { flex-wrap: wrap; }
   #screen-vm .vm-listing-count { flex-basis: 100%; padding: 1px 3px; }
 }
+/* A wide window has room for whole file names. */
+@media (min-width: 1400px) { #vm-findings-workspace > .vm-grid { grid-template-columns: 280px minmax(0, 1fr); } }
 /* A separate application menu row sits above the working workspace toolbar. */
 #screen-vm > .screen-head { grid-template-columns: minmax(0, 1fr) auto; padding: 0; gap: 0; overflow: visible; }
 #screen-vm .vm-window-title { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

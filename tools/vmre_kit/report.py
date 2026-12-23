@@ -209,8 +209,9 @@ def program(session: Session, machine: Machine, path: Path, characters: int, tab
     for source in dict.fromkeys(fit.buffer.source for _, _, fit in found.fits if fit.buffer.is_bytes):
         rows = programs.outside([fit for _, _, fit in found.fits if fit.buffer.source == source])
         if rows:
-            text += [f"\n---- {source}: bytes that are no instruction ----", *rows]
-            print(f"  {source} also holds constants or names outside its instructions; they are in the file")
+            text += [f"\n---- {source}: bytes outside the instructions above, such as constants, names or code after the last one that ran ----", *rows]
+            print(f"  {source} also holds bytes outside these instructions, such as constants, names or code after the last one that ran; "
+                  "they are in the file")
     write(path, text)
     print(f"  in {path}")
     return True
@@ -235,7 +236,9 @@ def ran_again(session: Session, machine: Machine, how: rerun.Reads, inputs: reru
         session.miss("the end of the run", "the backend keeps no more rows of one run")
     if result.outcome["status"] != "returned":
         session.miss("the rest of the run", ending)
-    if not same:
+    if same is None:
+        session.miss("whether the page made this run", "no whole order was recorded to compare it with; use complete_recording")
+    elif not same:
         session.miss("the run that the page made", "this is another one, as said above")
 
 

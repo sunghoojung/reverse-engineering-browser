@@ -248,6 +248,8 @@ def _operands(fit: place.Fit, line: place.Line, fields: list | None) -> str:
         return f"0x{values[line.position]:08x}" + _bits(values[line.position], fields)
     units = values[line.position + 1:line.position + line.size]
     length, rule = fit.lengths.get(line.handler), fit.jumps
+    if not line.sure:
+        return " ".join([PERHAPS, *map(str, units)]) if units else ""
     if not fit.buffer.is_bytes:
         out = " ".join(map(str, units))
         if rule and rule.kind == "xor" and rule.key and units:
@@ -261,6 +263,7 @@ def _operands(fit: place.Fit, line: place.Line, fields: list | None) -> str:
 
 
 BYTES = "bytes"         # stands before operands that are known only as bytes
+PERHAPS = "perhaps"     # stands before what follows an instruction whose length no step showed
 
 
 def _numbers(fit: place.Fit, line: place.Line, units: list) -> str:
@@ -314,7 +317,7 @@ def _readable(data: bytes) -> str:
 
 def listing(machine: Machine, fit: place.Fit) -> tuple[list[str], list[str]]:
     """The program as text, and what the captured numbers hold that the listing does not explain."""
-    lines, out, unseen, dark, unsure = place.listing(fit), [], [], [], False
+    lines, out, unseen, dark, unsure, open_ended = place.listing(fit), [], [], [], False, False
     names = {handler.key: handler.title if machine.unit == "arms" else handler.what.split(", line ")[0]
              for handler in machine.handlers}
     expected = lines[0].position
@@ -332,6 +335,7 @@ def listing(machine: Machine, fit: place.Fit) -> tuple[list[str], list[str]]:
         goes += f" or {beyond}" if ways and beyond in line.targets else ""
         operands = _operands(fit, line, machine.fields.get(line.handler))
         unsure = unsure or BYTES in operands.split("length ")[0]        # a text comes after its length
+        open_ended = open_ended or operands.startswith(PERHAPS)
         out.append(f"{line.position:6d}  {line.opcode:4d}  {str(names.get(line.handler, line.handler))}  "
                    f"{operands}".rstrip() + goes + (f"  x{line.count}" if line.count else "  never chosen"))
         if not line.count:
@@ -343,18 +347,22 @@ def listing(machine: Machine, fit: place.Fit) -> tuple[list[str], list[str]]:
     if unsure:
         notes.append(f"`{BYTES}` stands before operands whose widths are not known: the numbers after it are single bytes, "
                      "and the handler's code says which of them belong together")
+    if open_ended:
+        notes.append(f"`{PERHAPS}` stands before the numbers after an instruction from which the program never went straight on: "
+                     "how long it is was not seen, so they may be no part of it")
     if unseen:
         notes.append("never chosen: " + ", ".join(f"{first}-{last}" for first, last in unseen))
     if dark:
         notes.append("between instructions and not decoded: " + ", ".join(f"{first}-{last}" for first, last in dark))
     before, after = lines[0].position, len(fit.buffer.values) - expected
     if before or after:
-        notes.append(f"outside the program: {before} units before it and {after} after it")
+        notes.append(f"outside these instructions: {before} units before them and {after} after them"
+                     + (", where more of the program may stand that did not run" if after else ""))
     return out, notes
 
 
 def outside(fits: list[place.Fit]) -> list[str]:
-    """The bytes of one buffer that no instruction covers, where constants and names often stand."""
+    """The bytes of one buffer outside the listed instructions: constants, names, and code past the last one that ran."""
     values, covered = fits[0].buffer.values, set()
     for fit in fits:
         for line in place.listing(fit):

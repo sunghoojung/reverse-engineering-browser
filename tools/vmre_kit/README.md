@@ -66,6 +66,21 @@ The columns are the position in the program, the opcode, the handler as
 `handlers` names it, its operands, where it went when that was not the next
 instruction, and how often it ran.
 
+The numbers after the handler are its operands as that handler reads them: how
+many bytes each takes and in which order comes from the readers it calls or from
+its code, and a text is printed as text.
+
+```text
+       0    16  js:59  165 7  x1                       a one-byte and a four-byte number
+       6     1  js:63  164 length 19 'hardwareConcurrency'  x1
+     173    31  js:97  -112  -> 61  x10
+```
+
+`bytes 165 0 0 0 7` means that their widths are not known, so each number after
+it is one byte, and a note above the program says so again. `perhaps 5` stands
+after an instruction from which the program never went straight on, such as its
+last one: its length was not seen, so the 5 may be no part of it.
+
 A recording has the order of the handlers and no value, so it does not say where
 in the program a step was. The numbers of the program are often captured too: in
 a saved buffer, a number list or an encoded text of a script, or a response. The
@@ -79,8 +94,9 @@ the source hides them.
   of a library. They are named, and their order is above.
 - `never chosen` instructions are decoded from the lengths seen elsewhere. Other
   input would run them.
-- Bytes of the buffer that are no instruction, where constants and names often
-  stand, are in the file.
+- Bytes of the buffer outside the listed instructions are in the file. Constants
+  and names often stand there. So may code after the last instruction that ran:
+  nothing says where a program ends.
 
 ## What it looks for
 

@@ -218,11 +218,14 @@ fn an_alert_over_the_browser_holds_every_input_and_menu_command() {
     }
     assert!(held(&alert, Some(&escape)).is_none());
 
-    // A sheet holds its own window, where the wheel and the menu still work.
+    // A sheet holds its own window, where only the wheel still works.
     let sheet = with("AXSheet", None, vec![button("Cancel")]);
     let sheet = read(&with("AXWindow", Some("AXStandardWindow"), vec![sheet])).unwrap();
-    assert!(held(&sheet, Some(&click)).is_some());
-    for work in [None, Some(&wheel), Some(&escape)] {
+    for work in [None, Some(&click)] {
+        let said = held(&sheet, work).expect("the box takes it");
+        assert!(said.contains("Back, Forward and Reload"), "{said}");
+    }
+    for work in [Some(&wheel), Some(&escape)] {
         assert!(held(&sheet, work).is_none());
     }
 }

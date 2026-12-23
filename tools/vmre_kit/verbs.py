@@ -345,8 +345,11 @@ def inputs(session: Session, options: Options) -> None:
         raise Failed("this reloads the page and runs code in it; pass --confirm-page-code when that is authorized")
     listing = session.client.call("get_native_console")
     tops = [target for target in listing.get("targets", []) if target["frame"] == "top"]
-    if len(tops) != 1:
-        raise Failed("open exactly one page in the session first")
+    if not tops:
+        raise Failed(f"the Console lists no page: {listing.get('message') or 'open one in the session first'}")
+    if len(tops) > 1:
+        raise Failed("several pages are open and it reloads one: " + ", ".join(str(target.get("url") or target["origin"]) for target in tops)
+                     + ". Close the others first (browser_action close_tab)")
     session.check_origin(tops[0]["origin"])
     if not listing.get("document_start_supported"):
         raise Failed("this session cannot run a script before the page's own, and a later one would miss what the page reads first. "

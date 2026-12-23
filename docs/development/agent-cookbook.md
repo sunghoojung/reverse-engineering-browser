@@ -1149,9 +1149,10 @@ Read the message before you accept: a confirm may delete something. After a
 `navigate`, `close_tab` or `reload` that left the page where it was, look for
 `dialog` with kind `beforeunload`. Kind `browser` is the browser's own dialog, such as a
 permission request or a sign-in; ask the researcher to answer that one. A
-download asks where to save its file: that box has `holds_window`, clicks and
-keys answer `dialog_open` while it is open, and `press` with `Escape` cancels
-it, and the download with it. What had arrived by then stays recorded.
+download asks where to save its file: that box has `holds_window`. Clicks, keys,
+`back`, `forward` and `reload` answer `dialog_open` while it is open, and `press`
+with `Escape` cancels it, and the download with it. What had arrived by then
+stays recorded.
 An alert of macOS over the whole browser has `holds_browser`: every input and
 `back`, `forward` and `reload` answer `dialog_open` until it closes.
 

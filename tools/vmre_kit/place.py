@@ -596,6 +596,7 @@ class Line:
     size: int
     count: int
     targets: list
+    sure: bool = True       # False where no step showed its length, so `size` is only the most it can be
 
 
 def listing(found: Fit) -> list[Line]:
@@ -623,7 +624,7 @@ def listing(found: Fit) -> list[Line]:
     for position, following in zip(starts, [*starts[1:], len(values)]):
         if not lines[position].size:
             # Its length was never seen, because it always jumped. The next known instruction ends it at the latest.
-            lines[position].size = min(following - position, longest)
+            lines[position].size, lines[position].sure = min(following - position, longest), False
     # What lies between: decode on, and keep it only when it meets the next known instruction exactly.
     for position in starts:
         at, between = position + lines[position].size, []

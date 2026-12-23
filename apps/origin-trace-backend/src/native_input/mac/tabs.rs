@@ -398,7 +398,8 @@ pub fn close_tab(pid: i32, index: Option<usize>, until: Instant) -> Result<Value
 pub fn history(pid: i32, command: History, until: Instant) -> Result<Value> {
     ready()?;
     let (app, window) = browser(pid)?;
-    // Under an alert the menu takes the press and does nothing with it.
+    // Under an alert the menu takes the press and does nothing with it, and
+    // under a box on the window it is disabled for another reason than the page.
     if let Some((dialog, on)) = open_dialog(&app, &window)
         && let Some(held) = held_by(&dialog, None, on.same(&window))
     {

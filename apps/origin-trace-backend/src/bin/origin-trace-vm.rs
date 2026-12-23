@@ -13,6 +13,11 @@ struct Options {
     events: Option<PathBuf>,
     #[arg(long)]
     output: Option<PathBuf>,
+    /// Go on: analyze again each time the artifacts change, without analyzing a
+    /// content twice, until this process, which started the analyzer, ends. The
+    /// live session launcher uses this.
+    #[arg(long, value_name = "OWNER_PID", requires_all = ["artifacts", "events"], conflicts_with = "output")]
+    follow: Option<i32>,
     /// Instead of analyzing, check a native probe file and write the one
     /// spelling Brave accepts to --output. The live session launcher uses this.
     #[arg(long, value_enum, requires_all = ["input", "output"], conflicts_with_all = ["artifacts", "events"])]
@@ -74,6 +79,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (Some(artifacts), Some(events)) = (&options.artifacts, &options.events) else {
         unreachable!("clap requires both without --prepare and the launcher's other checks");
     };
+    #[cfg(unix)]
+    if let Some(owner) = options.follow {
+        origin_trace_backend::vm::follow(artifacts, events, owner);
+        return Ok(());
+    }
     let analysis = origin_trace_backend::vm::store_analysis(artifacts, events)?;
     // Copied as a stream: a long session's document is larger than memory.
     if let Some(path) = options.output {

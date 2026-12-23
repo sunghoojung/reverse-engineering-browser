@@ -3,7 +3,7 @@
 use super::{
     CHILD_TYPES, HELD_KEYS, HELD_ROWS, RECORD_BYTES, Row, clamp,
     fold::{fold_child, fold_lifecycle},
-    lost_headers::lists,
+    lost_headers::{lists, lost},
     number,
     records::{browser_key, correlated_identity, legacy_key, rank, renderer_identity, worker_end},
     root,
@@ -86,9 +86,10 @@ const INSERT_ROW: &str = "INSERT OR REPLACE INTO rows(ordinal, id, first_ns, las
     site, haystack, method, status_code, transfer, decoded, mime, protocol, name, name_fold,
     type_label, initiator_label, duration_us, root_session, root_process, root_sequence,
     body_case, body_withheld, body_earlier, first_offset, end_offset, loader, start_request,
-    cookie_lists)
+    cookie_lists, lost)
     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19,
-    ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38)";
+    ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38,
+    ?39)";
 const INSERT_STATE: &str = "INSERT OR REPLACE INTO states(ordinal, data) VALUES (?1, ?2)";
 
 /// Writes a row's state and the columns its queries filter, sort and count by.
@@ -157,6 +158,7 @@ fn write_row(transaction: &Transaction<'_>, ordinal: i64, row: &Row) -> Result<(
             row.loader,
             row.roots[0].as_ref().map(|root| &root.request),
             lists(row) as u8,
+            lost(row).bits(),
         ])
         .sql()?;
     for start in &row.later_starts {
@@ -427,7 +429,22 @@ impl Batch {
                 }
                 _ if CHILD_TYPES.contains(&kind) => {
                     let id = self.identity(transaction, &event)?;
-                    if let Some(ordinal) = self.ordinal(transaction, &id)? {
+                    let known = self.ordinal(transaction, &id)?;
+                    if known.is_none() && websocket::store::of_connection(&event) {
+                        // The start of this connection was lost and the end has
+                        // not come, or was lost too. What it says of itself makes
+                        // its row, so that no connection the session counts is
+                        // missing from Traffic.
+                        let ordinal = self.create(transaction, id, kind, start, end)?;
+                        fold_lifecycle(
+                            self.row(transaction, ordinal)?,
+                            &event,
+                            kind,
+                            0,
+                            start,
+                            end,
+                        );
+                    } else if let Some(ordinal) = known {
                         fold_child(self.row(transaction, ordinal)?, &event, kind, start, end);
                         if kind == "cookie_list" {
                             transaction

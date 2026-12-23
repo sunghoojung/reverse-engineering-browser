@@ -10,7 +10,10 @@ use super::{
     },
     text,
 };
-use crate::{event_window::unsigned, websocket::records::LOADER_KIND};
+use crate::{
+    event_window::unsigned,
+    websocket::{records::LOADER_KIND, store::of_connection},
+};
 use serde_json::Value;
 
 /// Loader kind of a CORS preflight, which the network service sends itself
@@ -118,6 +121,9 @@ fn member(row: &mut Row, event: &Value, start: u64, end: u64) {
 pub(super) fn fold_child(row: &mut Row, event: &Value, kind: &str, start: u64, end: u64) {
     member(row, event, start, end);
     lost_headers::fold_part(row, event, kind);
+    if of_connection(event) {
+        row.resource = "socket".into();
+    }
     if kind == "request_initiator_stack" {
         let bytes = hex::decode(event["payload"].as_str().unwrap_or("")).unwrap_or_default();
         row.stack_state = bytes.get(4).copied().unwrap_or(0);
@@ -225,9 +231,10 @@ pub(super) fn fold_child(row: &mut Row, event: &Value, kind: &str, start: u64, e
     }
 }
 
-/// Whether a lifecycle record is of a WebSocket: the browser's names its loader
-/// kind, and one the page's own security refused has only the renderer's, whose
-/// scheme says it.
+/// Whether the record that starts or ends a row is of a WebSocket: the browser's
+/// start names its loader kind, one the page's own security refused has only the
+/// renderer's, whose scheme says it, and one whose start was lost has those only
+/// a connection has.
 fn websocket(row: &Row, event: &Value, kind: &str) -> bool {
     match kind {
         "request_started" => event["loader_kind"].as_i64() == Some(LOADER_KIND),
@@ -236,11 +243,12 @@ fn websocket(row: &Row, event: &Value, kind: &str) -> bool {
                 && number(&event["initiator_process_id"]) == 0
                 && matches!(number(&event["scheme_class"]), 3 | 4)
         }
-        _ => false,
+        _ => of_connection(event),
     }
 }
 
-/// A lifecycle record of `incoming` rank.
+/// A lifecycle record of `incoming` rank, or the record of a connection that
+/// makes a row without one, of rank 0.
 pub(super) fn fold_lifecycle(
     row: &mut Row,
     event: &Value,

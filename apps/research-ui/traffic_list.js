@@ -134,7 +134,7 @@
         const domainCounts = new Map();
         for (const request of scoped) { const domain = requestDomain(request); domainCounts.set(domain, (domainCounts.get(domain) ?? 0) + 1); }
         return {total: state.requests.length, groups, scopedCount: scoped.length,
-          domains: [...domainCounts.keys()].sort((left, right) => left.localeCompare(right)).map(domain => [domain, domainCounts.get(domain)])};
+          domains: [...domainCounts.keys()].sort(trafficTextOrder).map(domain => [domain, domainCounts.get(domain)])};
       }
 
       function trafficIndexScopes(answer) {
@@ -465,7 +465,8 @@
       }
 
       // A null visible count is a query the request index has not answered yet.
-      // `totals`: the index's matching sizes, hidden browser-internal rows and rows without a tab.
+      // `totals`: the index's matching sizes, hidden browser-internal rows, rows that lost
+      // headers or cookies (null while they are not counted yet) and rows without a tab.
       function renderTrafficWindowStatus(visibleCount, totalCount, outside, note = '', totals = null) {
         const bytes = value => trafficBytesLabel(value).replace(' ', '\u00a0');
         // A count is [text, true]: it stays on one line. Other items may wrap, and one may have a tooltip.
@@ -515,10 +516,11 @@
         errors.hidden = unresolved === 0;
         errors.textContent = globalThis.RebRequestTabs?.unresolvedNotice(unresolved) ?? '';
         errors.setAttribute('aria-pressed', String(state.requestTabId === 'unresolved'));
-        // Header and cookie gaps are one footer item, with their reasons a click away.
-        if (typeof renderTrafficHeaderGaps === 'function') {
-          renderTrafficHeaderGaps(document.querySelector('#request-header-gaps'),
-            document.querySelector('#request-header-gaps-detail'), state.headerCoverage);
+        // Lost headers and cookies are one footer item, with their reasons a click
+        // away. Rows that wait for another query's answer keep the count of theirs.
+        if (typeof renderTrafficHeadersLost === 'function' && totals?.headersLost !== null) {
+          renderTrafficHeadersLost(document.querySelector('#request-header-gaps'),
+            document.querySelector('#request-header-gaps-detail'), totals?.headersLost, state.lateHeaderRecords);
         }
         renderTrafficNotKept();
       }

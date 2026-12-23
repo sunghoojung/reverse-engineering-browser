@@ -203,7 +203,7 @@ resolve_sessions_root() {
     return
   fi
   if [[ -n "${REB_LIVE_SESSION_ROOT:-}" ]]; then
-    printf '%s' "$REB_LIVE_SESSION_ROOT"
+    home_path "$REB_LIVE_SESSION_ROOT"
     return
   fi
   packaged="${HOME:-}/Library/Application Support/Origin Trace/sessions/live"

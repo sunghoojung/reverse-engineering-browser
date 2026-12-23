@@ -61221,6 +61221,10 @@
               "invocation_sites": {
                 "type": "string"
               },
+              "browser_profile": {
+                "type": "string",
+                "description": "Sign-ins made in it carry over to the next session that uses it. A fresh profile is inside session_dir."
+              },
               "not_used": {
                 "type": "array",
                 "items": {

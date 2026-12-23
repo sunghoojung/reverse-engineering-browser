@@ -39,10 +39,12 @@ write_session() {
   printf '%s\n' "$url" >"${root}/${id}/research-ui.endpoint"
 }
 
+# A root of the environment, for one test.
+named_root=""
 run_launcher() {
   rm -f "$log" "$out" "$err"
   set +e
-  env -u REB_LIVE_SESSION_ROOT \
+  env -u REB_LIVE_SESSION_ROOT ${named_root:+"REB_LIVE_SESSION_ROOT=${named_root}"} \
     HOME="$home" \
     REB_API="$fake" \
     REB_API_LOG="$log" \
@@ -210,6 +212,13 @@ for named in "--session-dir ~/shown/2" "--endpoint-file ~/shown/2/research-ui.en
   grep -q -F -- "--endpoint-file ${home}/shown/2/research-ui.endpoint" "$log" ||
     fail "${named}: $(cat "$log")"
 done
+
+named_root=\~/shown
+run_launcher --session-id 2
+assert_status 0
+grep -q -F -- "--endpoint-file ${home}/shown/2/research-ui.endpoint" "$log" ||
+  fail "~ in REB_LIVE_SESSION_ROOT: $(cat "$log")"
+named_root=""
 
 run_launcher --session-id 11 --sessions-root "$root"
 assert_status 2

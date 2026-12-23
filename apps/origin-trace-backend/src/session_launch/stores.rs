@@ -8,10 +8,11 @@ use std::path::{Path, PathBuf};
 
 /// The launcher's lines before its ready line, and the names the start answer
 /// gives them.
-const LINES: [(&str, &str); 3] = [
+const LINES: [(&str, &str); 4] = [
     ("Names and comments: ", "names_and_comments"),
     ("Saved API collection: ", "api_collection"),
     ("Saved invocation sites: ", "invocation_sites"),
+    ("Browser profile folder: ", "browser_profile"),
 ];
 const NOT_USED_LINE: &str = "Not used: ";
 

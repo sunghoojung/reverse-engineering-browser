@@ -59,6 +59,7 @@ fn the_answer_of_a_start_fits_its_contract() {
             "names_and_comments": "/sessions/local-analyst-workspace-v1.json",
             "api_collection": "/sessions/api-collection-v1.json",
             "invocation_sites": "/sessions/agent-sessions/js-invocation-sites-v1.json",
+            "browser_profile": "/sessions/agent-sessions/research-profiles/default",
             "not_used": ["/local-analyst-workspace-v1.json"],
         }),
     };

@@ -176,6 +176,7 @@ fn a_session_with_a_root_of_its_own_writes_nowhere_else() {
             "names_and_comments": stored("local-analyst-workspace-v1.json"),
             "api_collection": stored("api-collection-v1.json"),
             "invocation_sites": stored("agent-sessions/js-invocation-sites-v1.json"),
+            "browser_profile": stored("agent-sessions/research-profiles/default"),
         })
     );
     assert!(own.join("api-collection-v1.json").is_file());
@@ -342,4 +343,61 @@ fn the_window_of_a_session_gets_the_stores_of_the_session() {
     other[1] = "/owned/names.json".into();
     let store = ("REB_LOCAL_ANALYST_STORE", "/owned/names.json");
     assert_eq!(checkout.window(&[root, store]), other);
+}
+
+/// What the launcher is given by `reb-api session start` for a root and the two
+/// stores a setting can name.
+#[cfg(unix)]
+fn handed_to_the_launcher(arguments: &[&str], settings: &[(&str, &str)]) -> [String; 3] {
+    let folder = tempfile::tempdir().unwrap();
+    let here = folder.path().canonicalize().unwrap();
+    let launcher = here.join("launcher.sh");
+    let names = [
+        "REB_LIVE_SESSION_ROOT",
+        "REB_LOCAL_ANALYST_STORE",
+        "REB_API_COLLECTION_STORE",
+    ];
+    let given = names.map(|name| format!("${{{name}-unset}}")).join("|");
+    executable(
+        &launcher,
+        &format!("printf 'REB_LIVE_SESSION_FAILURE: given %s\\n' \"{given}\"\nexit 1\n"),
+    );
+    let mut command = Command::new(env!("CARGO_BIN_EXE_reb-api"));
+    for name in names {
+        command.env_remove(name);
+    }
+    let output = command
+        .args(["session", "start", "--request-content=false"])
+        .args(arguments)
+        .current_dir(&here)
+        .env("HOME", here.join("home"))
+        .env("REB_LIVE_SESSION_SCRIPT", &launcher)
+        .envs(settings.iter().copied())
+        .output()
+        .unwrap();
+    let said = String::from_utf8(output.stderr).unwrap();
+    let given = said
+        .lines()
+        .find_map(|line| line.split_once("given "))
+        .unwrap_or_else(|| panic!("{said}"))
+        .1;
+    let given = given.replace(&here.display().to_string(), ".");
+    let given = given.split('|').map(str::to_owned).collect::<Vec<_>>();
+    given.try_into().unwrap()
+}
+
+/// What the command line names beats what the environment brought along; two
+/// settings of the environment were named the same way, so both hold.
+#[cfg(unix)]
+#[test]
+fn a_root_on_the_command_line_beats_an_inherited_store() {
+    let stores = [
+        ("REB_LOCAL_ANALYST_STORE", "/theirs/names.json"),
+        ("REB_API_COLLECTION_STORE", "/theirs/collection.json"),
+    ];
+    let mine = handed_to_the_launcher(&["--sessions-root", "~/mine"], &stores);
+    assert_eq!(mine, ["./home/mine", "unset", "unset"]);
+    let root = ("REB_LIVE_SESSION_ROOT", "~/theirs");
+    let theirs = handed_to_the_launcher(&[], &[root, stores[0], stores[1]]);
+    assert_eq!(theirs, ["./home/theirs", stores[0].1, stores[1].1]);
 }

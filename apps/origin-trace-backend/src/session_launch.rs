@@ -9,7 +9,7 @@
 //! `options`, the launcher and helper set in `kit`, the session's private
 //! files in `session_files`, the launcher process and its log in `launcher`,
 //! and the started session's backend in `backend`.
-use crate::count_text::plural;
+use crate::{count_text::plural, home_path::home_path};
 use serde_json::{Value, json};
 use std::{
     io::Read,
@@ -136,7 +136,7 @@ pub async fn launch(options: &StartOptions) -> Result<Started, String> {
         .or_else(|| {
             std::env::var_os("REB_LIVE_SESSION_ROOT")
                 .filter(|root| !root.is_empty())
-                .map(PathBuf::from)
+                .map(home_path)
         })
         .or_else(|| kit.own_root.clone())
         .ok_or("REB_LIVE_SESSION_SCRIPT also needs REB_LIVE_SESSION_ROOT")?;
@@ -223,6 +223,14 @@ pub async fn launch(options: &StartOptions) -> Result<Started, String> {
         "REB_CAPTURE_DURATION_SECONDS",
     ] {
         command.env_remove(name);
+    }
+    // A root named for this start keeps its names and its collection: stores the
+    // environment brought along belong to other sessions. A root the environment
+    // names stands beside them, named the same way.
+    if options.sessions_root.is_some() {
+        command
+            .env_remove("REB_LOCAL_ANALYST_STORE")
+            .env_remove("REB_API_COLLECTION_STORE");
     }
     for (name, path) in &kit.env {
         command.env(name, path);

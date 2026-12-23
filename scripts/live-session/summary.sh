@@ -12,6 +12,7 @@
 echo "Names and comments: ${local_analyst_store}"
 echo "Saved API collection: ${api_collection_store}"
 echo "Saved invocation sites: ${js_invocation_site_store}"
+echo "Browser profile folder: ${profile_path}"
 # Before the rule in options.sh, a named session root kept them beside itself.
 if [[ "${root_store_folder}" == "${live_session_root}" ]]; then
   for earlier_store in "REB_LOCAL_ANALYST_STORE local-analyst-workspace-v1.json" \

@@ -868,7 +868,7 @@ agent session.
 | `complete_recording` | `REB_COMPLETE_RECORDING=1` | The complete recording experiment: Brave gets `--reb-complete-recording`, and the session keeps request content, request stacks and every step, and lets a page wait for room instead of dropping a record. It takes no Wasm dispatch samples, because its stream holds every branch (`wasm_sampling` is then `null`); `wasm_dispatch`, `wasm_call_indirect` or `wasm_every_record` set `true` samples as well, keeping every record. It sets `request_content` and `request_stacks`, so asking for it beside one of them `false`, beside sampling with `wasm_every_record` `false`, beside a Wasm count, filter or module allowlist, or beside a `category_mask` other than 4095, is refused with the contradicting name. It needs the consent (`confirm_sensitive_capture`), and a Brave without the recorder (it does not define `--reb-recorder-socket`) refuses the start with a message saying a newer build is needed. The page runs much slower, a script can notice that, and a busy page can fill the disk. Only for a target the researcher owns or is authorized to test, never for passive observation of public pages ([SAFETY.md](../SAFETY.md)). Off unless named; an inherited `REB_COMPLETE_RECORDING` never reaches an agent session. |
 | `light_recording` | `REB_LIGHT_RECORDING=1` | The light recording experiment: the recorder of `complete_recording` stores only what came into the page from outside (V8 flag `--reb-recording-inputs`), so the compilers stay on and no step is written. The recording says which inputs the page got, not what it ran; [a later replay](../docs/product/replay-tool-v1.md#a-light-recording) is the way to steps. It keeps request content, so asking for it beside `request_content: false`, beside `complete_recording`, beside either Wasm sampling switch `true` (sampling keeps Wasm out of the optimizing compiler) or beside a `category_mask` other than 4095 is refused with the contradicting name; left unset, both Wasm sampling switches are off. The same consent, browser requirement, owned-target rule and inheritance rule as `complete_recording` apply, and a Brave whose V8 lacks the flag refuses the start. |
 | `js_invocation_sites` | `REB_NATIVE_JS_INVOCATION_SITES` | Absolute path of a `native-js-invocation-sites-v1` file. Checked, then armed from a private copy under the agent session directory. Needs category bit 512. |
-| `js_invocation_saved_sites` | `REB_NATIVE_JS_INVOCATION_SITES` | Arms the agent sessions' own saved set, `~/.config/origin-trace/agent-sessions/js-invocation-sites-v1.json`, which `js_invocation_site_action` edits in an agent session, and follows it while the session runs: an empty set starts with nothing armed. Never the app's set. Not with `js_invocation_sites`. |
+| `js_invocation_saved_sites` | `REB_NATIVE_JS_INVOCATION_SITES` | Arms the agent sessions' own saved set, `js-invocation-sites-v1.json` in [the agents' folder](#which-stores-a-session-uses) of the session root, which `js_invocation_site_action` edits in an agent session, and follows it while the session runs: an empty set starts with nothing armed. Never the app's set. Not with `js_invocation_sites`. |
 | `js_invocation_digests` | `REB_NATIVE_JS_INVOCATION_DIGESTS=1` | Sensitive: needs named sites and the consent; on by default with both and request content. |
 | `canvas_images` | `REB_CAPTURE_CANVAS_IMAGES=1` | Sensitive: on by default with the consent and category bits 1 and 1024. |
 | `wasm_every_record` | `REB_NATIVE_WASM_EVERY_RECORD=1` | Every `br_table`, `call_indirect` and execution record the filters admit, with no one-second window, browser ceiling or per-function count. Needs `wasm_dispatch` or `wasm_call_indirect`; not with either count below. A hot loop can write millions of records. |
@@ -934,26 +934,34 @@ writes them.
 The files are `local-analyst-workspace-v1.json` (with the folder
 `local-analyst-workspace-v1.json.wasm-annotations-v1` for names and comments),
 `api-collection-v1.json`, `js-invocation-sites-v1.json` and the folder
-`research-profiles`. A setting that names a store, `REB_LOCAL_ANALYST_STORE` or
-`REB_API_COLLECTION_STORE`, always wins over the root.
+`research-profiles`. `REB_LOCAL_ANALYST_STORE` and `REB_API_COLLECTION_STORE`
+name a store itself and win over a root that is the default or comes from
+`REB_LIVE_SESSION_ROOT`. A root named by `--sessions-root` wins over both, as
+what the command line names beats what the environment brought along: the
+session then keeps its names and its collection in that root. `~` in
+`REB_LIVE_SESSION_ROOT` is the home folder, for the launcher, `reb-api` and the
+app. The window the launcher opens gets the root and the stores of its session,
+so what is opened or started in it later belongs to them too.
 
 Sessions started with `reb-api session start` or `start_live_session` keep the
 invocation sites, the browser profile and the private files of each start (its
 log, its endpoint, the site file it armed) in a folder of the agents' own, so
 that they never arm the app's captures or use the researcher's sign-ins:
 `~/.config/origin-trace/agent-sessions`, or `agent-sessions` inside a root of
-their own. `REB_JS_INVOCATION_SITE_STORE` and `REB_RESEARCH_PROFILE_ROOT` are
-the app's and are not inherited. So a session with a root of its own writes
-nothing outside that root, unless it names a store or a published endpoint. The
-one exception is the app itself: its browser profile stays in the app's folder,
-whatever the root, as the start panel says.
+their own. Before this rule every root used the folder in `~/.config`, so the
+sign-ins and saved sites made there are not in a named root: sign in again, or
+start without a root of its own. `REB_JS_INVOCATION_SITE_STORE` and
+`REB_RESEARCH_PROFILE_ROOT` are the app's and are not inherited. So a session
+with a root of its own writes nothing outside that root, unless it names a store
+or a published endpoint. The one exception is the app itself: its browser
+profile stays in the app's folder, whatever the root, as the start panel says.
 
 The launcher prints the stores it uses before its ready line, and the start
-result has them as `stores`: `names_and_comments`, `api_collection` and
-`invocation_sites`, null when a launcher of an older build did not say. Before
-this rule a root named to the launcher kept them beside itself. Such a store is
-not used any more; the launcher names it with the setting that goes on with it,
-and `stores.not_used` has those lines.
+result has them as `stores`: `names_and_comments`, `api_collection`,
+`invocation_sites` and `browser_profile`, null when a launcher of an older build
+did not say. Before this rule a root named to the launcher kept them beside
+itself. Such a store is not used any more; the launcher names it with the
+setting that goes on with it, and `stores.not_used` has those lines.
 
 `reb-api mcp --allow-session-start` requires `--allow-effects`. It lists
 `start_live_session`, `session_action` and the browser tools (the operations

@@ -1681,11 +1681,13 @@ start with a cause instead of recording less.
 ([how to prepare them](../../docs/development/brave-filter-lists.md)). Blocked
 scripts then do not run, so they are not recorded, and Brave runs scripts of its
 own in pages. It holds for the app run, as Fresh profile does, and is never
-saved. A missing or incomplete folder refuses the start with that cause. Every
+saved. A missing or incomplete folder, or a profile in which Shields would not
+block, refuses the start with that cause. Every
 live session's title bar says what it had, read from `/api/session/context`
 (`capture_options.shields_lists`): **Filter lists off**, **Filter lists** with
-the version of the default list, or **Filter lists not confirmed** when Brave did
-not report compiling them.
+the version of the default list and how many custom filters and subscribed lists
+the profile adds, or **Filter lists not confirmed** when Brave did not report
+compiling all of them.
 
 **Complete recording (experiment)** keeps request content, request stacks and
 every step its pages take, Wasm branches included, and lets the page wait for room instead of dropping a

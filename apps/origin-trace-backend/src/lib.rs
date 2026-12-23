@@ -28,7 +28,7 @@ mod evidence;
 pub mod evidence_comparison;
 pub mod evidence_package;
 mod file_stamp;
-pub mod filter_catalog;
+pub mod filter_lists;
 pub mod float32;
 mod flow_graph;
 mod gap_tally;

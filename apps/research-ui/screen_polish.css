@@ -21,6 +21,8 @@
 .titlebar > .session-mode { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .titlebar > .session-mode::before { display: inline-block; margin-right: 6px; vertical-align: middle; }
 .titlebar > #session-mode { flex: 0 0 auto; }
+/* The one label that grows. It gives way before the others are cut, and its title has all of it. */
+.titlebar > #session-lists { flex-shrink: 100000; }
 .experiment-card-badge { padding: 0; border: 0; border-radius: 0; color: var(--faint); font: 400 11px var(--mono); }
 .experiment-card-badge[data-kind="error"] { color: var(--red); }
 .memory-readonly + .memory-readonly { margin-left: 12px; }

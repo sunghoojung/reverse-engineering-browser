@@ -50,6 +50,12 @@ impl BrokerView {
     pub(super) fn json(&self) -> Value {
         self.stop.clone()
     }
+
+    /// Whether the session or its recorder still writes, so its files are not
+    /// final.
+    pub(super) fn live(&self, files: &super::Files) -> bool {
+        self.ending == Ending::Live || files.recording.recorder_active == Some(true)
+    }
 }
 
 /// A counter of a record that passed `stop_schema`, which holds every one of
@@ -324,10 +330,10 @@ fn connection_accounting(record: &Value, causes: &mut Vec<Cause>) {
                 "broker_records_unaccounted",
                 Certainty::Loss,
                 format!(
-                    "The broker read {} from the browser and its counters account for {}, so {} were neither stored nor counted as refused.",
+                    "The broker read {} from the browser and its counters account for {}, so {} neither stored nor counted as refused.",
                     plural(read, "record", "records"),
                     text(handled),
-                    plural(read - handled, "record", "records")
+                    plural(read - handled, "record was", "records were")
                 ),
             )
             .count(read - handled)
@@ -409,8 +415,9 @@ fn counters(record: &Value, named_in_drops: u64, causes: &mut Vec<Cause>) {
                 "records_expired",
                 Certainty::Loss,
                 format!(
-                    "{} records arrived after the session's deadline and were not stored.",
-                    text(expired)
+                    "{} arrived after the session's deadline and {} not stored.",
+                    plural(expired, "record", "records"),
+                    if expired == 1 { "was" } else { "were" }
                 ),
             )
             .count(expired),
@@ -423,8 +430,9 @@ fn counters(record: &Value, named_in_drops: u64, causes: &mut Vec<Cause>) {
                 "category_mask",
                 Certainty::Exclusion,
                 format!(
-                    "{} records belong to categories this session's category mask leaves out and were not stored, on purpose. This is a named exclusion, not a loss.",
-                    text(rejected)
+                    "{} to a category this session's category mask leaves out and {} not stored, on purpose. This is a named exclusion, not a loss.",
+                    plural(rejected, "record belongs", "records belong"),
+                    if rejected == 1 { "was" } else { "were" }
                 ),
             )
             .count(rejected),
@@ -498,7 +506,9 @@ fn size(record: &Value, inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
         causes.push(Cause::new(
             "store_missing",
             Certainty::Loss,
-            format!("The event store is gone; the broker wrote {recorded} bytes into it."),
+            format!(
+                "The event store events.jsonl is gone. The broker wrote {recorded} bytes into it, and every event of the session was there."
+            ),
         ));
         return;
     };
@@ -665,6 +675,7 @@ pub(super) fn configuration(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
     if index.present
         && broker_gone
         && index.stopped.is_none()
+        && !index.long_line
         && index.scanned_to >= index.file_end
         && index.file_end > index.indexed_to
     {

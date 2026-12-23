@@ -321,6 +321,10 @@
         if (state.localAnalystRefreshing || state.localAnalystSaving || location.protocol === 'file:') return false;
         state.localAnalystRefreshing = true;
         const version = state.localAnalystVersion;
+        // Only a first load, an asked-for one, or one that recovers from a
+        // failure says what it loaded. The re-check after a run or a visit
+        // keeps the notice that is there, such as the run's outcome.
+        const receipt = force || state.localAnalystEtag === null;
         if (!state.localAnalystLoaded) setAnalystNotice('loading', 'Loading the local analyst workspace…');
         const noticeRevision = state.localAnalystNoticeRevision ?? 0;
         let loaded = false;
@@ -342,7 +346,7 @@
                 // Admit fresh data, but a routine load receipt must not erase a
                 // newer interaction warning. Conflicts and recovery errors above
                 // still publish their actionable outcome through their own path.
-                if (noticeRevision === (state.localAnalystNoticeRevision ?? 0)) {
+                if (receipt && noticeRevision === (state.localAnalystNoticeRevision ?? 0)) {
                   setAnalystNotice(count ? 'ready' : 'empty', count
                     ? `${count} saved ${count === 1 ? 'file' : 'files'} loaded from the permission-restricted local workspace.`
                     : 'Start by saving a script or note.');
@@ -399,6 +403,13 @@
           // A transport may replay a request after losing its acknowledgement.
           // Even a 409 can follow the first attempt's commit. Reconcile the exact
           // submitted contents instead of assuming this generation never saved.
+          // A 400 is about the contents themselves, so no attempt can have
+          // saved them and the loaded library is still the stored one.
+          if (response.status === 400 && typeof body?.error === 'string') {
+            state.localAnalystPendingSave = null;
+            setAnalystNotice('error', `Not saved: ${body.error.replace(/\.$/u, '')}. The saved files are unchanged and your draft is kept.`);
+            return false;
+          }
           if (!response.ok) throw new Error(body?.error || `Analyst workspace store returned ${response.status}`);
           const expectedGeneration = pending.contents === pending.baseContents
             ? request.expected_generation : request.expected_generation + 1;

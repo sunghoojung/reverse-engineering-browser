@@ -259,8 +259,17 @@ const RebVmOpcodeLedgerView = (() => {
     root.addEventListener('vm-workspace-search', () => { filterInput?.focus(); });
     root.addEventListener('vm-workspace-next', () => moveSelection(1, true));
     root.addEventListener('vm-workspace-previous', () => moveSelection(-1, true));
+    // Says what is not loaded yet, instead of refusing empty text as bad JSON.
+    const missingInput = kinds => {
+      const missing = kinds.filter(kind => !editors[kind].value.trim());
+      if (!missing.length) return false;
+      notice.textContent = missing.length === 2 ? 'Load a definition and a ledger first.' :
+        missing[0] === 'definition' ? 'Load a definition first.' : 'Load a ledger first, or create an empty one.';
+      return true;
+    };
     async function validate() {
       if (pending.definition || pending.ledger) { notice.textContent = 'Wait for the selected file to finish loading.'; return; }
+      if (missingInput(['definition', 'ledger'])) return;
       const serial = ++revision; current = false; download.disabled = true;
       if (inspectorState) inspectorState.textContent = 'Stale validated snapshot · current draft has not been validated.';
       coverageState.textContent = report ? 'Previous coverage is stale and does not describe the current draft.' : '';
@@ -275,6 +284,7 @@ const RebVmOpcodeLedgerView = (() => {
     async function create() {
       if (pending.definition || pending.ledger) { notice.textContent = 'Wait for the selected file to finish loading.'; return; }
       if (editors.ledger.value.trim()) { notice.textContent = 'Clear the ledger editor deliberately before creating a new ledger; existing work was kept.'; return; }
+      if (missingInput(['definition'])) return;
       const serial = ++revision; current = false; download.disabled = true;
       if (inspectorState) inspectorState.textContent = 'Stale validated snapshot · current draft has not been validated.';
       coverageState.textContent = report ? 'Previous coverage is stale and does not describe the current draft.' : '';

@@ -86,16 +86,18 @@ pub(super) enum Action {
         /// Requires --allow-effects. Not authorization.
         #[arg(long, requires = "allow_effects")]
         allow_session_start: bool,
-        /// Leave captured content out of every response, whatever its size: rows
-        /// and identifiers stay; source, bytecode, bodies and long strings do
-        /// not. For clients that forward results to a provider.
+        /// Withhold captured content from every response: rows and identifiers
+        /// stay; source, bytecode, bodies, header and cookie values and page
+        /// text do not. This is what every connection without --allow-content
+        /// does; the flag states it.
         #[arg(long)]
         omit_content: bool,
         /// Also list the content reads (get_artifact_text, search_artifact_text,
         /// search_wasm_inspection, export_requests_har, and the offline Wasm
         /// runs run_wasm_function, get_wasm_runs and get_wasm_run_memory, the
         /// first of which also needs --allow-effects, and get_browser_screenshot,
-        /// which also needs --allow-session-start) and lay out request and
+        /// which also needs --allow-session-start, and
+        /// get_recording_function_source) and lay out request and
         /// response bodies with get_source_format. get_browser_snapshot then
         /// also returns page text. Their results are captured content that goes
         /// to the model provider. Not authorization.

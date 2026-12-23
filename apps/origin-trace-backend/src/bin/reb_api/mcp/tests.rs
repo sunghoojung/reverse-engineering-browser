@@ -2,9 +2,8 @@
 //! the tests share live here; each child module holds the tests of one topic.
 use super::super::{operations, read_only_eligible, specification};
 use super::call::call_tool;
-use super::content::{
-    drop_keys, hidden_parameters, omit_content_fields, policy_keys, researcher_text_key,
-};
+use super::content::{Boundary, content_number_name, content_string_name, hidden_parameters};
+use super::fields::Field;
 use super::guide::instructions;
 use super::listing::tools;
 use super::paging::{Pages, narrowing};
@@ -35,14 +34,27 @@ mod summary;
 fn test_connection(allow_effects: bool) -> Connection<'static> {
     Connection {
         base: "http://127.0.0.1:1/",
-        admission: Admission::flags(allow_effects, false, false, false),
+        admission: Admission::flags(allow_effects, false, false),
         timeout: 1.0,
         expected_instance: None,
     }
 }
 
+/// `document` as the answer of `operation` reaches a connection that has no
+/// content admission.
+fn withheld(operation: &str, document: &serde_json::Value) -> serde_json::Value {
+    let spec = specification().unwrap();
+    let ops = operations(&spec).unwrap();
+    let (_, _, definition) = &ops[operation];
+    Boundary::new(&spec, operation, definition, 200, 160).withhold(document)
+}
+
 /// Answers one request, then closes. Only used to prove what MCP returns.
 fn serve_once(body: serde_json::Value) -> String {
+    serve_status("200 OK", body)
+}
+
+fn serve_status(status: &'static str, body: serde_json::Value) -> String {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -53,7 +65,7 @@ fn serve_once(body: serde_json::Value) -> String {
         let body = body.to_string();
         write!(
             stream,
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         )
         .unwrap();

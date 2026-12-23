@@ -1,9 +1,12 @@
 //! Captured content kept from the model provider below Full access: the
 //! refusals, the parameters only the projection sets, and the omission of
 //! content fields from results.
+use super::fields::Field;
 use serde_json::{Value, json};
+use std::rc::Rc;
 
 pub(super) const ANALYST_ARTIFACT_REFUSED: &str = "An analyst run that names a selected artifact reads its stored bytes, which are captured content, so it needs --allow-content. Run it without selected_artifact, or open it in Origin Trace.";
+pub(super) const FLOAT32_ARTIFACT_REFUSED: &str = "compare_float32 returns the bytes of an artifact it reads as numbers, which are captured content, so an artifact source needs --allow-content (--permission full). Pass bits, or open the artifact in Origin Trace. No request was sent";
 pub(super) const SOURCE_FORMAT_BODY_REFUSED: &str = "get_source_format returns JavaScript artifacts only through MCP. A request or response body is not returned to a model; open it in Origin Trace.";
 
 /// Fails closed: only a layout that names a JavaScript artifact may be inlined.
@@ -31,7 +34,9 @@ pub(super) fn hidden_parameters<'a>(spec: &'a Value, name: &str) -> Vec<&'a str>
         .collect()
 }
 
-pub(super) fn omitted_content_key(name: &str) -> bool {
+/// Names of whole documents of content, withheld with everything in them
+/// unless the contract says otherwise.
+fn content_document_name(name: &str) -> bool {
     matches!(
         name,
         "original_source"
@@ -47,24 +52,42 @@ pub(super) fn omitted_content_key(name: &str) -> bool {
     )
 }
 
-pub(super) fn omitted_string_key(name: &str) -> bool {
-    omitted_content_key(name)
+/// The net under the contract: a string whose name, or the last word of it,
+/// reads as content is withheld where the contract does not say what the
+/// field is. A test requires every such field to be declared, so this only
+/// catches one that was added without a declaration.
+pub(super) fn content_string_name(name: &str) -> bool {
+    content_document_name(name)
+        || matches!(name, "code" | "value")
         || matches!(
-            name,
+            name.rsplit('_').next().unwrap_or(name),
             "text"
                 | "body"
                 | "source"
-                | "code"
                 | "script"
                 | "payload"
                 | "content"
                 | "hex"
+                | "base64"
                 | "preview"
+                | "snippet"
+                | "excerpt"
                 | "literal"
                 | "expression"
                 | "raw"
-                | "value"
         )
+}
+
+/// A number is content only under a name that holds a value itself; most
+/// names above also name counts and offsets.
+pub(super) fn content_number_name(name: &str) -> bool {
+    matches!(name, "value" | "raw" | "literal")
+}
+
+/// A withheld value with no trace of what it was: the length of a short
+/// value, or its digest, is enough to recover it.
+fn withheld() -> Value {
+    json!({"omitted": "content"})
 }
 
 pub(super) fn string_omission(text: &str) -> Value {
@@ -75,7 +98,7 @@ pub(super) fn string_omission(text: &str) -> Value {
     })
 }
 
-pub(super) fn content_omission(value: &Value) -> Value {
+fn content_omission(value: &Value) -> Value {
     match value {
         Value::String(text) => json!({
             "omitted": "content",
@@ -84,7 +107,7 @@ pub(super) fn content_omission(value: &Value) -> Value {
         }),
         Value::Array(items) => json!({"omitted": "content", "count": items.len()}),
         Value::Object(fields) => json!({"omitted": "content", "keys": fields.len()}),
-        other => other.clone(),
+        _ => withheld(),
     }
 }
 
@@ -102,69 +125,107 @@ pub(super) fn short_string(text: &str, limit: usize) -> bool {
     true
 }
 
-/// A document of any size without its captured content.
-/// Every row and identifier stays, so an in-app agent can still cite evidence,
-/// but source, bytecode, bodies and long strings never reach its provider. A
-/// small response is otherwise inlined whole.
-/// `page_keys` are the extra keys one operation declares as page content in
-/// `x-reb-mcp.paused_values`. A property name read out of a paused page can
-/// carry a secret as well as its value, so it is omitted with the values.
-/// `kept_key` is the member that holds a researcher's own text in this
-/// operation (`researcher_text_key`); it is kept whole.
-/// With `fields` false only those keys are omitted: that is the case of a
-/// caller that may read stored content but is not allowed values out of a
-/// paused page.
-pub(super) fn omit_content_fields(
-    value: &Value,
-    key: Option<&str>,
+/// A `data:` or `javascript:` URL is the script or document itself, not where
+/// one came from.
+fn inline_document(text: &str) -> bool {
+    ["data:", "javascript:"].iter().any(|scheme| {
+        text.len() > scheme.len()
+            && text
+                .get(..scheme.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    })
+}
+
+/// What one operation's answer may show without content admission. Every row
+/// and identifier stays, so an agent can still cite evidence, but captured
+/// content never reaches its provider. What a field is comes from the
+/// contract (`x-reb-content`, or a listed set of values), then from the
+/// operation's own policies in `x-reb-mcp`, and only then from its name.
+pub(super) struct Boundary<'a> {
+    answer: Rc<Field<'a>>,
     string_chars: usize,
-    page_keys: &[String],
-    kept_key: Option<&str>,
-    fields: bool,
-) -> Value {
-    if key.is_some() && key == kept_key {
-        return value.clone();
-    }
-    if fields && key.is_some_and(omitted_content_key) {
-        return content_omission(value);
-    }
-    let page_key = key.is_some_and(|name| page_keys.iter().any(|listed| listed == name));
-    match value {
-        Value::String(text)
-            if page_key
-                || (fields
-                    && (key.is_some_and(omitted_string_key)
-                        || !short_string(text, string_chars))) =>
-        {
-            string_omission(text)
+    /// Keys the operation's `paused_values` and `run_values` policies name.
+    dropped: Vec<String>,
+    /// The member that holds a researcher's own text (`researcher_text_key`).
+    kept: Option<&'a str>,
+}
+
+impl<'a> Boundary<'a> {
+    pub(super) fn new(
+        spec: &'a Value,
+        name: &str,
+        definition: &'a Value,
+        status: u16,
+        string_chars: usize,
+    ) -> Self {
+        let mut dropped = policy_keys(spec, "paused_values", name);
+        dropped.extend(policy_keys(spec, "run_values", name));
+        Self {
+            answer: Field::answer(spec, definition, status),
+            string_chars,
+            dropped,
+            kept: researcher_text_key(spec, name),
         }
-        Value::Array(items) => Value::Array(
-            items
-                .iter()
-                .map(|item| {
-                    omit_content_fields(item, key, string_chars, page_keys, kept_key, fields)
-                })
-                .collect(),
-        ),
-        Value::Object(fields_of) => Value::Object(
-            fields_of
-                .iter()
-                .map(|(name, child)| {
-                    (
-                        name.clone(),
-                        omit_content_fields(
-                            child,
-                            Some(name),
-                            string_chars,
-                            page_keys,
-                            kept_key,
-                            fields,
-                        ),
-                    )
-                })
-                .collect(),
-        ),
-        other => other.clone(),
+    }
+
+    pub(super) fn withhold(&self, value: &Value) -> Value {
+        self.place(value, None, &self.answer, false)
+    }
+
+    /// `plain` is true below a place the contract declares as no content; a
+    /// place inside it that is declared as content is still withheld.
+    fn place(&self, value: &Value, name: Option<&str>, field: &Field, plain: bool) -> Value {
+        if value.is_null() {
+            return Value::Null;
+        }
+        let declared = field.content();
+        if declared == Some(true)
+            || name.is_some_and(|name| self.dropped.iter().any(|key| key == name))
+        {
+            return withheld();
+        }
+        let plain = plain || declared == Some(false) || (name.is_some() && name == self.kept);
+        if !plain && !field.lists(value) {
+            if name.is_some_and(content_document_name) {
+                return content_omission(value);
+            }
+            match value {
+                Value::String(text)
+                    if name.is_some_and(content_string_name)
+                        || inline_document(text)
+                        || !short_string(text, self.string_chars) =>
+                {
+                    return string_omission(text);
+                }
+                Value::Number(_) if name.is_some_and(content_number_name) => return withheld(),
+                Value::Array(_) if name == Some("bytes") => return content_omission(value),
+                _ => {}
+            }
+        }
+        match value {
+            Value::Array(items) => {
+                let item = field.item();
+                Value::Array(
+                    items
+                        .iter()
+                        .map(|value| self.place(value, name, &item, plain))
+                        .collect(),
+                )
+            }
+            Value::Object(members) => Value::Object(
+                members
+                    .iter()
+                    .map(|(key, value)| {
+                        let member = field.member(key);
+                        // The key of a declared map is data, such as an
+                        // artifact kind, so it says nothing about the entry.
+                        let name = (!member.map_entry).then_some(key.as_str());
+                        (key.clone(), self.place(value, name, &member.field, plain))
+                    })
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
     }
 }
 
@@ -180,11 +241,6 @@ pub(super) fn researcher_text_key<'a>(spec: &'a Value, name: &str) -> Option<&'a
         .any(|listed| listed == name)
         .then(|| policy["key"].as_str())
         .flatten()
-}
-
-/// The page-content keys `name` declares, empty for every other operation.
-pub(super) fn paused_value_keys(spec: &Value, name: &str) -> Vec<String> {
-    policy_keys(spec, "paused_values", name)
 }
 
 /// The keys an `x-reb-mcp` policy gated on `--allow-content` declares for
@@ -204,29 +260,4 @@ pub(super) fn policy_keys(spec: &Value, policy: &str, name: &str) -> Vec<String>
         .flatten()
         .filter_map(|key| key.as_str().map(str::to_owned))
         .collect()
-}
-
-/// Replaces every value under one of `keys` with a bare content marker. Unlike
-/// a string omission it keeps no length: the length of a short return value,
-/// or the digest of a few memory bytes, is enough to recover it.
-pub(super) fn drop_keys(value: &Value, keys: &[String]) -> Value {
-    match value {
-        Value::Array(items) => {
-            Value::Array(items.iter().map(|item| drop_keys(item, keys)).collect())
-        }
-        Value::Object(fields) => Value::Object(
-            fields
-                .iter()
-                .map(|(name, child)| {
-                    let kept = if keys.iter().any(|key| key == name) {
-                        json!({"omitted": "content"})
-                    } else {
-                        drop_keys(child, keys)
-                    };
-                    (name.clone(), kept)
-                })
-                .collect(),
-        ),
-        other => other.clone(),
-    }
 }

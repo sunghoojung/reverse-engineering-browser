@@ -230,7 +230,7 @@ fn an_index_that_is_behind_reports_only_that_and_what_the_files_say() {
     case.index.caught_up = false;
     case.index.indexed_to = 300;
     case.index.scanned_to = 300;
-    case.exclusions = vec![("memory-cache reuses", 4)];
+    case.exclusions = vec![(REUSES, 4)];
     let verdict = case.verdict();
     let codes: Vec<_> = verdict["causes"]
         .as_array()

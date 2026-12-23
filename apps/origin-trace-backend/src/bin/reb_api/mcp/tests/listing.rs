@@ -2,6 +2,29 @@
 //! policy it requires.
 use super::*;
 
+/// A refused tool names the flag and the levels that list it.
+#[test]
+fn a_refusal_names_the_level() {
+    let spec = specification().unwrap();
+    let ops = operations(&spec).unwrap();
+    let refused = |allow_effects, name: &str| {
+        let admission = Admission::flags(allow_effects, false, false);
+        crate::mcp::admission::refusal(&spec, admission, name, &ops[name].2)
+    };
+    let effects = refused(false, "get_vm_analysis").unwrap();
+    assert!(
+        effects.contains("--permission ask, auto or full"),
+        "{effects}"
+    );
+    assert_eq!(refused(true, "get_vm_analysis"), None);
+    assert_eq!(refused(false, "get_events"), None);
+    // A content read with effects is not listed at ask either.
+    for allow_effects in [false, true] {
+        let content = refused(allow_effects, "run_wasm_function").unwrap();
+        assert!(content.contains("--permission full"), "{content}");
+    }
+}
+
 #[test]
 fn tools_follow_the_openapi_read_only_projection() {
     let spec = specification().unwrap();

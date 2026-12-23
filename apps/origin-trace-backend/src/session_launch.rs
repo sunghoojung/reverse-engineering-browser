@@ -32,7 +32,8 @@ use session_files::{invocation_sites, private_directory, wasm_module_allowlist_f
 
 const POLL: Duration = Duration::from_millis(200);
 
-/// A ready session. Paths are for local callers; the MCP tool omits them.
+/// A ready session. Paths are for local callers; the MCP tool gives only the
+/// evidence folder.
 #[derive(Debug)]
 pub struct Started {
     pub session_id: String,
@@ -44,6 +45,9 @@ pub struct Started {
     pub canonical_endpoint: bool,
     pub url_opened: Option<bool>,
     pub url_error: Option<String>,
+    /// What the page's tab shows. None without a url, or when the browser
+    /// could not be asked.
+    pub page_state: Option<String>,
     /// Whether a stored record followed the opened page. Null without a url.
     pub capture_observed: Option<bool>,
     /// How many invocation sites this session armed, when it armed any.
@@ -67,6 +71,9 @@ impl Started {
         });
         if let Some(error) = &self.url_error {
             value["url_error"] = json!(error);
+        }
+        if let Some(state) = &self.page_state {
+            value["page_state"] = json!(state);
         }
         if let Some(count) = self.js_invocation_sites_armed {
             value["js_invocation_sites_armed"] = json!(count);
@@ -408,6 +415,7 @@ pub async fn launch(options: &StartOptions) -> Result<Started, String> {
                         canonical_endpoint: options.publish_canonical_endpoint,
                         url_opened: None,
                         url_error: None,
+                        page_state: None,
                         capture_observed: None,
                         js_invocation_sites_armed: armed_sites.as_ref().map(|(_, count, _)| *count),
                         js_dispatch_sites_left_out: dispatch_sites_left_out(&text),
@@ -431,9 +439,11 @@ pub async fn launch(options: &StartOptions) -> Result<Started, String> {
     let mut started = started;
     if let Some(url) = &options.url {
         match open_url(&client, &started.endpoint, &started.instance_id, url).await {
-            Ok(observed) => {
-                started.url_opened = Some(true);
-                started.capture_observed = Some(observed);
+            Ok(page) => {
+                started.url_opened = Some(page.error.is_none());
+                started.url_error = page.error;
+                started.page_state = page.state;
+                started.capture_observed = Some(page.observed);
             }
             Err(error) => {
                 started.url_opened = Some(false);

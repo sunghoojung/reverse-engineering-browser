@@ -414,212 +414,6 @@ function createEvidencePackagePanel({getContext, protocol = location.protocol}) 
     setRange(events) { if (rangeEvents === events) return; rangeEvents = events; if (scope.value === 'retained') page = 0; listed = null; sync(); }};
 }
 
-// Investigation is a read-only projection of one range of stored records: the
-// newest window the poll keeps current, or an older range read by byte cursor
-// (GET /api/events before= or after=). Keep it separate from package
-// selection: highlighting a record never exports it.
-const evidenceObservationLimit = 5000;
-const evidenceObservationPage = 50;
-const evidenceRelationshipGroups = [
-  ['request', 'Request records', 'Native lifecycle records attached to this request'],
-  ['parent', 'Recorded parent links', 'Explicit parent identifiers; no value-flow claim'],
-  ['context', 'Same captured context', 'Correlation only; no recorded request link'],
-  ['unlinked', 'Unlinked records', 'No demonstrated relationship to the selected request']
-];
-function evidenceEventKey(event) {
-  const key = evidencePackageKey('event', event);
-  return key ? `${key.session_id}:${key.process_id}:${key.sequence_number}` : null;
-}
-function evidenceRequestKey(request) {
-  if (!request) return null;
-  const events = request.events ?? [];
-  const root = events.find(event => event.type === 'request_started') ?? events.find(event => event.type === 'request_initiated') ?? events[0];
-  return JSON.stringify(['native', request.id, evidenceEventKey(root), root?.request_id ?? null]);
-}
-function evidenceArtifactReference(event, artifacts, index = null) {
-  if (!event.artifact_id || event.artifact_id === '0') return {status: 'none', message: 'No artifact reference was recorded.'};
-  const matches = index?.byKey.get(`${event.session_id}:${event.artifact_id}`) ?? (index ? [] : artifacts.filter(value => value.session_id === event.session_id && value.artifact_id === event.artifact_id));
-  if (matches.length !== 1) return {status: matches.length ? 'ambiguous' : 'missing', message: matches.length ? 'More than one descriptor has this exact artifact identity.' : 'The referenced artifact is absent from the retained catalog.'};
-  const stored = matches[0];
-  // Source controllers attach cached text and analyses to descriptors. None of
-  // those payloads belong in this metadata projection or its render signatures.
-  const artifact = {session_id: stored.session_id, artifact_id: stored.artifact_id, sha256: stored.sha256, byte_size: stored.byte_size,
-    kind: artifactKinds.has(stored.kind) ? stored.kind : 'unknown', url: typeof stored.url === 'string' ? stored.url.slice(0, 2048) : '',
-    urlTruncated: typeof stored.url === 'string' && stored.url.length > 2048, capture_origin: artifactCaptureOrigins.has(stored.capture_origin) ? stored.capture_origin : 'unknown'};
-  const key = evidencePackageKey('artifact', artifact);
-  if (!key || !/^[0-9a-f]{64}$/.test(artifact.sha256) || !Number.isSafeInteger(artifact.byte_size) || artifact.byte_size < 0) return {status: 'unknown', message: 'The artifact hash or original byte size is unknown.'};
-  const identity = {type: 'captured-artifact', session: key.session_id, artifact: key.artifact_id, sha256: artifact.sha256, bytes: artifact.byte_size};
-  const ambiguous = (index?.idCounts.get(event.artifact_id) ?? artifacts.filter(value => value.artifact_id === event.artifact_id).length) !== 1;
-  return {status: ambiguous ? 'ambiguous' : 'ready', artifact, identity,
-    message: ambiguous ? 'The artifact ID is reused across retained sessions. Sources cannot select it unambiguously.' : 'Exact session and artifact reference. This does not establish which source produced the operation.'};
-}
-function evidencePayload(event) {
-  try {
-    const bytes = bytesFromHex(event.payload);
-    const text = new TextDecoder('utf-8', {fatal: true}).decode(bytes);
-    return /[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(text) ? {text: event.payload, encoding: 'hex'} : {text, encoding: 'UTF-8'};
-  } catch { return {text: event.payload ?? '', encoding: 'hex'}; }
-}
-function evidenceObservationLabel(event, payload) {
-  if (event.category === 'network' && event.type === 'request_failed' && event.protocol_version >= 3 &&
-      event.error_code === -3 && payload.encoding === 'UTF-8' && ['proxy_destroyed', 'redirect_handoff'].includes(payload.text)) {
-    return 'Network observation ended';
-  }
-  const labels = {request_initiated: 'Request initiated', request_started: 'Request started', request_redirected: 'Request redirected', response_started: 'Response started', response_completed: 'Response completed', request_completed: 'Request completed', request_failed: 'Request failed', artifact_captured: 'Artifact retained', artifact_capture_failed: 'Artifact capture failed', module_compiled: 'Module compiled', module_instantiated: 'Module instantiated', vm_finding: 'VM finding recorded', property_read: 'Property read', api_call: 'API operation marker'};
-  return ['api_call', 'property_read'].includes(event.type) && payload.encoding === 'UTF-8' && payload.text
-    ? payload.text.slice(0, 160) : labels[event.type] ?? event.type.replaceAll('_', ' ');
-}
-function evidenceObservationOutcome(event) {
-  if (event.type === 'api_call' || event.type === 'property_read') return 'Outcome not recorded';
-  if (event.category === 'network' && event.type === 'request_failed' && event.protocol_version >= 3 && event.error_code === -3) {
-    const payload = evidencePayload(event);
-    if (payload.encoding === 'UTF-8' && ['proxy_destroyed', 'redirect_handoff'].includes(payload.text)) {
-      return `Observation ended · ${payload.text === 'redirect_handoff' ? 'redirect handoff' : 'proxy destroyed'}; final network outcome unavailable`;
-    }
-  }
-  if (event.type === 'request_failed') return `Failure recorded · error ${event.error_code}`;
-  if (event.type === 'request_completed' || event.type === 'response_completed') return `Completion record${event.status_code > 0 ? ` · HTTP ${event.status_code}` : ''}`;
-  if (event.type === 'artifact_captured') return 'Receiver acknowledgment recorded';
-  if (event.type === 'artifact_capture_failed') return 'Capture failure recorded';
-  return 'This observation does not establish completion';
-}
-// The selected request's first lifecycle record, the zero of "after request start".
-function evidenceRequestStart(request) {
-  let start = null;
-  for (const event of request?.events ?? []) {
-    if (!['request_initiated', 'request_started'].includes(event?.type) || typeof event.monotonic_time_ns !== 'string' || !/^[0-9]{1,20}$/.test(event.monotonic_time_ns)) continue;
-    const time = BigInt(event.monotonic_time_ns);
-    if (start === null || time < start) start = time;
-  }
-  return start;
-}
-function evidenceSequenceObservations(events) {
-  const streams = new Map();
-  let arrivalDiscontinuities = 0, outOfOrderArrivals = 0, holes = 0n;
-  for (const event of events) {
-    const key = `${event.session_id}:${event.process_id}`, sequence = BigInt(event.sequence_number);
-    const stream = streams.get(key) ?? {ids: new Set(), high: null};
-    if (stream.high !== null && sequence > stream.high + 1n) arrivalDiscontinuities += 1;
-    if (stream.high !== null && sequence < stream.high) outOfOrderArrivals += 1;
-    stream.high = stream.high === null || sequence > stream.high ? sequence : stream.high;
-    stream.ids.add(sequence); streams.set(key, stream);
-  }
-  // Arrival order can be out of sequence. Only sorted unique retained identities
-  // establish numeric holes, and even these are not proof of capture loss.
-  for (const stream of streams.values()) {
-    const ids = [...stream.ids].sort((left, right) => left < right ? -1 : left > right ? 1 : 0);
-    for (let index = 1; index < ids.length; index += 1) holes += ids[index] - ids[index - 1] - 1n;
-  }
-  return {holes: String(holes), arrivalDiscontinuities, outOfOrderArrivals};
-}
-
-// The catalog can hold hundreds of thousands of descriptors and every poll
-// rebuilds the model, so its lookup is built once per catalog array. The app
-// replaces the array when the catalog changes; a length check covers appends.
-const evidenceArtifactIndexes = new WeakMap();
-function evidenceArtifactIndex(artifacts) {
-  const cached = evidenceArtifactIndexes.get(artifacts);
-  if (cached?.length === artifacts.length) return cached.index;
-  const index = {byKey: new Map(), idCounts: new Map()};
-  for (const artifact of artifacts) {
-    const key = `${artifact.session_id}:${artifact.artifact_id}`;
-    const matches = index.byKey.get(key) ?? []; matches.push(artifact); index.byKey.set(key, matches);
-    index.idCounts.set(artifact.artifact_id, (index.idCounts.get(artifact.artifact_id) ?? 0) + 1);
-  }
-  evidenceArtifactIndexes.set(artifacts, {length: artifacts.length, index});
-  return index;
-}
-const evidenceRecordFields = ['protocol_version', 'session_id', 'sequence_number', 'monotonic_time_ns', 'navigation_id', 'frame_id', 'artifact_id', 'parent_event_id', 'request_id', 'process_id', 'thread_id', 'browser_context_id_high', 'browser_context_id_low', 'tab_id', 'status_code', 'error_code', 'category', 'type', 'payload', 'payload_truncated'];
-const evidenceRecord = event => Object.fromEntries(evidenceRecordFields.filter(field => Object.hasOwn(event, field)).map(field => [field, event[field]]));
-
-function evidenceObservationModel(context) {
-  const window = (context.events ?? []).slice(-evidenceObservationLimit);
-  const artifacts = context.artifacts ?? [];
-  const artifactIndex = evidenceArtifactIndex(artifacts), artifactReferences = new Map();
-  const records = new Map(), sources = new Map(), duplicates = new Set();
-  let omitted = 0, queueMarkers = 0, namedMarkers = 0, refusalRecords = 0;
-  for (const event of window) {
-    if (!isBrokerEvent(event) || ![2, 3].includes(event.protocol_version)) { omitted += 1; continue; }
-    // A named reason is a capture limit in its own category, not a queue drop.
-    if (event.type === 'gap') { if (namedGapOf(event)) namedMarkers += 1; else queueMarkers += 1; continue; }
-    const key = evidenceEventKey(event);
-    if (!key) { omitted += 1; continue; }
-    if (records.has(key)) { duplicates.add(key); continue; }
-    sources.set(key, event);
-    records.set(key, evidenceRecord(event));
-    // A record in place of one the broker refused stays a row, and is counted.
-    if (event.type === 'broker_refusal') refusalRecords += 1;
-  }
-  // Sequence observations describe the range in view, not records joined from elsewhere.
-  const inView = [...records.values()];
-  const request = context.request;
-  // The selected request's lifecycle records are read by ID from the request
-  // index, so they are part of the view whichever range of the store it shows.
-  const requestKeys = new Set(), requestRank = new Map();
-  for (const event of ['live', 'demo'].includes(request?.origin) ? request.events ?? [] : []) {
-    if (event?.category !== 'network' || !networkLifecycleTypes.has(event.type)) continue;
-    const key = evidenceEventKey(event);
-    if (!key || requestKeys.has(key)) continue;
-    requestKeys.add(key); requestRank.set(key, requestRank.size);
-    if (!records.has(key) && isBrokerEvent(event) && [2, 3].includes(event.protocol_version)) {
-      sources.set(key, event); records.set(key, evidenceRecord(event));
-    }
-  }
-  const retainedRequest = new Set([...requestKeys].filter(key => records.has(key) && !duplicates.has(key)));
-  const parents = new Set(), missing = new Set();
-  let parentCycle = false;
-  // Only inspect ancestors of attached native request records. A chain ends at
-  // a root, a record not in view or a repeated identity, so it reads every link.
-  for (const start of retainedRequest) {
-    let key = start; const seen = new Set([key]);
-    while (true) {
-      const event = records.get(key);
-      if (!event?.parent_event_id || event.parent_event_id === '0') break;
-      const parent = `${event.session_id}:${event.process_id}:${event.parent_event_id}`;
-      if (seen.has(parent)) { parentCycle = true; break; }
-      if (!records.has(parent) || duplicates.has(parent)) { missing.add(parent); break; }
-      // A chain already walked from another request record ends as that one did.
-      if (parents.has(parent)) break;
-      seen.add(parent); parents.add(parent); key = parent;
-    }
-  }
-  const contexts = new Set([...retainedRequest].map(key => records.get(key)).filter(event => event.navigation_id !== '0' && event.frame_id !== '0')
-    .map(event => `${event.session_id}:${event.process_id}:${event.navigation_id}:${event.frame_id}`));
-  let rows = [...records].map(([key, event]) => {
-    const group = duplicates.has(key) ? 'unlinked' : retainedRequest.has(key) ? 'request' : parents.has(key) ? 'parent'
-      : event.navigation_id !== '0' && event.frame_id !== '0' && contexts.has(`${event.session_id}:${event.process_id}:${event.navigation_id}:${event.frame_id}`) ? 'context' : 'unlinked';
-    const artifactKey = `${event.session_id}:${event.artifact_id}`;
-    if (!artifactReferences.has(artifactKey)) artifactReferences.set(artifactKey, evidenceArtifactReference(event, artifacts, artifactIndex));
-    const payload = evidencePayload(event), artifact = artifactReferences.get(artifactKey);
-    return {key, event, group, payload, artifact, duplicate: duplicates.has(key), title: evidenceObservationLabel(event, payload), outcome: evidenceObservationOutcome(event)};
-  });
-  // Request records keep the request's own order, wherever each was read from.
-  const requestRows = rows.filter(row => row.group === 'request').sort((left, right) => requestRank.get(left.key) - requestRank.get(right.key));
-  rows = rows.map(row => row.group === 'request' ? requestRows.shift() : row);
-  const related = rows.filter(row => row.group !== 'unlinked');
-  return {request: request ? {id: request.id, origin: request.origin, method: request.method, path: String(request.path ?? '').slice(0, 2048), hostOnly: request.hostOnly} : null,
-    requestKey: evidenceRequestKey(request), rows, related, omitted, queueMarkers, namedMarkers, refusalRecords, sources,
-    missingParents: missing.size, duplicates: duplicates.size, parentCycle,
-    limited: Boolean(context.eventsLimited || (context.events?.length ?? 0) > evidenceObservationLimit),
-    sequence: evidenceSequenceObservations(inView),
-    linkedArtifacts: new Set(related.filter(row => row.artifact.status === 'ready').map(row => JSON.stringify(row.artifact.identity))).size};
-}
-
-// A canonical byte offset of a record boundary, or null at an end of the store.
-const evidenceCursor = value => value === null || (typeof value === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(value));
-function evidenceRangeAnswer(body) {
-  return Boolean(body && Array.isArray(body.events) && body.query && evidenceCursor(body.query.next_before) &&
-    evidenceCursor(body.query.next_after) && body.query.next_after !== null && evidenceCursor(body.query.store_end) && body.query.store_end !== null &&
-    evidenceCursor(body.event_window?.scan_start ?? null) && body.event_window?.scan_start != null);
-}
-// Byte position within the store, so a range says where in the session it lies.
-function evidenceStoreShare(offset, end) {
-  if (end <= 0n || offset <= 0n) return '0%';
-  if (offset >= end) return '100%';
-  const tenths = offset * 1000n / end;
-  return tenths === 0n ? '<0.1%' : `${tenths / 10n}${tenths % 10n ? `.${tenths % 10n}` : ''}%`;
-}
-
 function createEvidenceWorkspace({getContext, packagePanel, onTrace, onRequest, onSource, canOpenSource, comparisonApi = globalThis.RebEvidenceComparison, protocol = location.protocol, fetcher = (input, init) => fetch(input, init)}) {
   const find = id => document.querySelector(`#${id}`);
   const host = find('evidence-investigation'), list = find('evidence-rows'), inspector = find('evidence-inspector');
@@ -672,13 +466,21 @@ function createEvidenceWorkspace({getContext, packagePanel, onTrace, onRequest, 
   const button = (label, action, key) => {const result = node('button', label, 'secondary-button'); result.type = 'button'; if (key) result.dataset.evidenceAction = key; result.addEventListener('click', action); return result;};
   const renderNotice = () => {notice.textContent = [refreshNotice, rangeNotice, selectionNotice].filter(Boolean).join(' '); notice.hidden = !notice.textContent;};
   // The records in view: the poll's newest window, or the range read by cursor.
-  const viewContext = () => {const context = getContext(); return range ? {...context, events: range.events, eventsLimited: true} : context;};
+  // What a request's records name but the view lacks comes from its own read, and
+  // from the newest window while an older range is shown.
+  const requestReader = createEvidenceRequestReader({fetcher, onChange: () => { if (visible) sync(); }});
+  let requestRead = null;
+  const viewContext = () => {
+    const context = getContext();
+    const outsideEvents = [...(requestRead?.events ?? []), ...(range ? context.events ?? [] : [])];
+    return range ? {...context, events: range.events, eventsLimited: true, outsideEvents} : {...context, outsideEvents};
+  };
   function renderRange(context) {
     const end = context.storeEnd ?? null;
     rangeBar.hidden = !range && !context.nextBefore;
     const reading = rangeRead !== null;
     rangeBar.setAttribute('aria-busy', String(reading));
-    if (reading) rangeLabel.textContent = `Reading ${rangeRead.label} records…`;
+    if (reading) rangeLabel.textContent = rangeRead.record ? `Finding ${rangeRead.record} in the stored session…` : `Reading ${rangeRead.label} records…`;
     else if (range) rangeLabel.textContent = `${range.start === 0n ? 'Oldest records' : 'Earlier records'} · ${evidenceStoreShare(range.start, range.storeEnd)}–${evidenceStoreShare(range.end, range.storeEnd)} of the stored session`;
     // Only a running capture grows the store; a stored session stays as it is.
     else rangeLabel.textContent = `${context.nextBefore && end ? `Newest records · ${evidenceStoreShare(BigInt(context.nextBefore), BigInt(end))}–100% of the stored session` : 'Every stored record'}${context.mode === 'live' ? ' · updates live' : ''}`;
@@ -698,21 +500,16 @@ function createEvidenceWorkspace({getContext, packagePanel, onTrace, onRequest, 
     rangeNotice = '';
     if (direction === 'newest') {rangeRead = null; showRange(null); return;}
     const context = getContext();
-    const query = direction === 'oldest' ? 'after=0' : direction === 'later' ? `after=${range.end}`
-      : `before=${range ? range.nextBefore : context.nextBefore}`;
+    const cursor = direction === 'oldest' ? {after: '0'} : direction === 'later' ? {after: String(range.end)}
+      : {before: range ? range.nextBefore : context.nextBefore};
     const read = {controller: new AbortController(), label: direction === 'later' ? 'later' : direction === 'oldest' ? 'the oldest' : 'earlier'};
     rangeRead = read; renderRange(context);
     try {
-      const response = await fetcher(`/api/events?${query}&limit=${evidenceObservationLimit}`, {cache: 'no-store', signal: read.controller.signal});
-      const body = await response.json().catch(() => null);
-      if (!response.ok) throw new Error(body?.error ?? `the backend returned ${response.status}`);
-      if (!evidenceRangeAnswer(body)) throw new Error('the backend returned a malformed page');
+      const next = evidenceRangeOf(await evidenceEventPage({...cursor, limit: String(EVIDENCE_RANGE_LIMIT)}, {fetcher, signal: read.controller.signal}));
       if (rangeRead !== read) return;
       rangeRead = null;
-      const next = {events: body.events, start: BigInt(body.event_window.scan_start), end: BigInt(body.query.next_after),
-        nextBefore: body.query.next_before, storeEnd: BigInt(body.query.store_end)};
       // A read that reaches the end of the store holds what the newest window shows, live.
-      showRange(next.end >= BigInt(getContext().storeEnd ?? body.query.store_end) ? null : next);
+      showRange(next.end >= BigInt(getContext().storeEnd ?? next.storeEnd) ? null : next);
     } catch (error) {
       if (rangeRead !== read) return;
       rangeRead = null;
@@ -757,6 +554,91 @@ function createEvidenceWorkspace({getContext, packagePanel, onTrace, onRequest, 
     for (const tab of paneTabs) {const active = tab.dataset.evidencePane === value; tab.setAttribute('aria-selected', String(active)); tab.tabIndex = active ? 0 : -1;}
     if (focus) (value === 'detail' ? inspector : list.querySelector('[aria-current="true"]') ?? list).focus({preventScroll: true});
   };
+  // One stored record by exact identity, wherever in the session it is: the view
+  // that already holds it, else the range read around it. Nothing on screen
+  // changes until the record is found, accepted and still wanted.
+  async function openRecord(identity, {accept = () => true, still = () => true, reveal = null, saved = false, around = false} = {}) {
+    const key = evidenceEventKey(identity);
+    if (!key) return {status: 'unavailable', message: 'This record has no exact identity.'};
+    const name = `event ${identity.sequence_number} of process ${identity.process_id}`;
+    const ambiguous = {status: 'ambiguous', message: `More than one stored record is ${name}. Nothing was chosen.`};
+    rangeRead?.controller.abort(); rangeRead = null;
+    let next = range, event = null;
+    const current = evidenceObservationModel(viewContext()), row = current.rows.find(candidate => candidate.key === key);
+    if (row?.duplicate) return ambiguous;
+    if (row && (row.inRange || !around)) event = current.sources.get(key);
+    else if (range) {
+      const newest = (getContext().events ?? []).filter(value => value?.type !== 'gap' && evidenceEventKey(value) === key);
+      if (newest.length > 1) return ambiguous;
+      if (newest.length) {event = newest[0]; next = null;}
+    }
+    if (!event) {
+      const read = {controller: new AbortController(), record: name};
+      rangeRead = read; renderRange(getContext());
+      try {
+        const options = {fetcher, signal: read.controller.signal};
+        const {found, unreadable} = await readEvidenceRecord(identity, options);
+        if (rangeRead !== read) return {status: 'superseded', message: ''};
+        if (!found.length) {
+          return {status: 'missing', message: `${name[0].toUpperCase()}${name.slice(1)} is not in the stored session${unreadable ? `, and ${unreadable} damaged lines could not be read` : ''}.`};
+        }
+        next = await readEvidenceRangeAt(found[0].end, options);
+        if (rangeRead !== read) return {status: 'superseded', message: ''};
+        const held = next.events.filter(value => value?.type !== 'gap' && evidenceEventKey(value) === key);
+        if (held.length !== 1) return held.length ? ambiguous : {status: 'changed', message: `The stored session changed while ${name} was read.`};
+        event = held[0];
+        // The newest window shows the same records live, once it is known to hold this one.
+        if (next.end >= BigInt(getContext().storeEnd ?? next.storeEnd) && (getContext().events ?? []).some(value => evidenceEventKey(value) === key)) next = null;
+      } catch (error) {
+        if (rangeRead !== read) return {status: 'superseded', message: ''};
+        return {status: 'unavailable', message: `${name[0].toUpperCase()}${name.slice(1)} could not be read: ${error?.message ?? error}.`};
+      } finally {
+        if (rangeRead === read) {rangeRead = null; renderRange(getContext());}
+      }
+    }
+    if (!still()) return {status: 'superseded', message: ''};
+    if (!accept(event)) return {status: 'changed', message: `${name[0].toUpperCase()}${name.slice(1)} no longer matches what was saved.`};
+    reveal?.();
+    if (packages) showPackages(false, false);
+    rangeNotice = '';
+    if (next !== range) showRange(next); else sync();
+    // A link shows its record in the list. A saved pin keeps the filter and says when the record is outside it.
+    if (!saved && !filtered.some(candidate => candidate.key === key)) {
+      if (model.rows.some(candidate => candidate.key === key && candidate.group === 'unlinked')) {scope.value = 'all'; rebuild();}
+    }
+    setPane('detail'); select(key, true);
+    if (saved) {
+      const outside = !filtered.some(candidate => candidate.key === key);
+      message(outside ? 'The saved observation is outside the current filter. The pin preserves no request association.'
+        : 'Opened an exact saved observation. Request relationships describe the current retained context.', outside);
+    }
+    // A screen change focuses its Back button on the next frame; the record is what was asked for.
+    if (reveal) requestAnimationFrame(() => {if (visible && !packages && selectedKey === key) focusSelected();});
+    return {status: 'opened', message: ''};
+  }
+  // Links inside this screen: a record's parent, or the range around a request
+  // record that was read by its IDs.
+  async function openLinked(identity, options) {
+    const opened = await openRecord(identity, options);
+    if (opened.message) message(`${opened.message} The view is unchanged.`);
+  }
+  function openAround(key) {
+    const [session_id, process_id, sequence_number] = key.split(':');
+    return openLinked({session_id, process_id: Number(process_id), sequence_number}, {around: true});
+  }
+  // The filter covers the records in view, so an artifact ID it does not match is looked up in the whole session.
+  async function findArtifact(id) {
+    rangeRead?.controller.abort();
+    const read = rangeRead = {controller: new AbortController(), record: `artifact ${id}`};
+    rangeNotice = ''; renderRange(getContext());
+    let record = null, failure = '';
+    try {record = await readArtifactRecord(id, {fetcher, signal: read.controller.signal});}
+    catch (error) {failure = String(error?.message ?? error);}
+    if (rangeRead !== read) return;
+    rangeRead = null; renderRange(getContext());
+    if (record) await openLinked(record);
+    else message(failure ? `Artifact ${id} could not be looked up: ${failure}. The view is unchanged.` : `No stored record names artifact ${id}.`);
+  }
   const relation = row => row.duplicate ? 'Ambiguous identity' : row.group === 'request' ? 'Native request record'
     : row.group === 'parent' ? 'Recorded parent relationship'
       : row.group === 'context' ? 'Same context · correlation only' : 'No recorded request relationship';
@@ -782,6 +664,8 @@ function createEvidenceWorkspace({getContext, packagePanel, onTrace, onRequest, 
     const observation = node('section', '', 'evidence-detail-section');
     observation.append(node('h3', 'What was recorded'));
     const marker = ['api_call', 'property_read'].includes(event.type);
+    const decoded = evidenceDecodedFields(model.sources.get(row.key));
+    if (decoded.length) observation.append(facts(decoded), node('h4', `Raw ${row.payload.encoding} payload`));
     observation.append(node('div', row.payload.text || 'No inline payload was recorded.', 'evidence-value'));
     observation.append(node('p', marker ? 'An operation marker was seen. Arguments, returned values, exceptions and Promise settlement are not recorded by this marker.'
       : `Bounded ${row.payload.encoding} payload${event.payload_truncated ? ' · truncated at capture' : ''}. This is retained evidence, not reconstructed content.`, 'evidence-detail-hint'));
@@ -800,23 +684,29 @@ function createEvidenceWorkspace({getContext, packagePanel, onTrace, onRequest, 
       const supported = ['javascript', 'wasm', 'source_map', 'response_body', 'wasm_guest_adapter', 'bytecode_buffer'].includes(artifact.kind);
       sourceButton.disabled = row.artifact.status !== 'ready' || row.duplicate || !supported || !canOpenSource();
       card.append(sourceButton); source.append(card);
+      if (decoded.some(([name, value]) => name === 'Shared' || name === 'State' && value.endsWith('shared'))) source.append(node('p', 'Identical bytes are stored once: the URL above is the one they were first captured for.', 'evidence-detail-hint'));
       if (artifact.urlTruncated) source.append(node('p', 'Artifact URL display is limited to 2,048 characters. Navigation uses exact identity, never this text.', 'evidence-detail-hint'));
       if (!supported) source.append(node('p', 'This artifact kind has no Sources view.', 'evidence-detail-hint'));
       else if (!canOpenSource()) source.append(node('p', 'Safe source navigation is unavailable in this build. The exact reference is preserved below.', 'evidence-detail-hint'));
     }
     source.append(node('p', row.artifact.message, 'evidence-detail-hint'));
     const connection = node('section', '', 'evidence-detail-section'); connection.append(node('h3', 'Relationship to this request'));
-    connection.append(node('p', row.group === 'parent' ? 'A retained record names this event as a parent. That records a link between native observations; it does not establish how a value was computed.'
-      : row.group === 'request' ? 'This event is part of the selected native request’s recorded lifecycle.'
+    connection.append(node('p', row.group === 'parent' ? `${row.child ? 'This event names a record linked to this request as its parent.' : 'A retained record names this event as a parent.'} That records a link between native observations; it does not establish how a value was computed.`
+      : row.group === 'request' ? networkLifecycleTypes.has(event.type) ? 'This event is part of the selected native request’s recorded lifecycle.' : 'This event describes the selected native request: it names one of the request’s records as its parent.'
         : row.group === 'context' ? 'Session, renderer process, navigation and frame match. No parent or request link was recorded for this observation.' : 'No link to the selected request is established in the records in view.', 'evidence-detail-hint'));
     const actions = node('div', '', 'evidence-record-actions');
     if (model.request) actions.append(button('View request', onRequest, 'request'));
-    const parentKey = event.parent_event_id !== '0' ? `${event.session_id}:${event.process_id}:${event.parent_event_id}` : null;
-    if (parentKey) {
-      const parent = model.rows.find(candidate => candidate.key === parentKey && !candidate.duplicate);
-      if (parent) actions.append(button('Inspect recorded parent', () => select(parent.key, true, 'parent'), 'parent'));
-      else connection.append(node('p', 'The recorded parent is absent or ambiguous in the records in view. Earlier or Oldest may hold it.', 'evidence-detail-hint'));
+    if (row.parentKey) {
+      const parent = model.rows.find(candidate => candidate.key === row.parentKey);
+      const [session_id, process_id, sequence_number] = row.parentKey.split(':');
+      if (parent?.duplicate) connection.append(node('p', 'More than one record in view has the recorded parent’s identity, so none is chosen.', 'evidence-detail-hint'));
+      else {
+        if (!parent) connection.append(node('p', `The recorded parent, event ${sequence_number} of process ${process_id}, is not in the records in view. Inspecting it reads the part of the session that holds it.`, 'evidence-detail-hint'));
+        actions.append(button('Inspect recorded parent', () => parent ? select(parent.key, true, 'parent') : openLinked({session_id, process_id: Number(process_id), sequence_number}), 'parent'));
+      }
     }
+    // Read by the request's IDs, not with the range: its neighbors are elsewhere in the session.
+    if (!row.inRange) actions.append(button('Show the records around it', () => openAround(row.key), 'around'));
     connection.append(actions);
     const provenance = node('details', '', 'evidence-provenance'); provenance.open = Boolean(open);
     const summary = node('summary', 'Provenance & exact identifiers'); summary.dataset.evidenceAction = 'provenance'; provenance.append(summary);
@@ -832,17 +722,18 @@ function createEvidenceWorkspace({getContext, packagePanel, onTrace, onRequest, 
     if (index >= 0) page = Math.floor(index / evidenceObservationPage);
     message(index < 0 ? `The selected ${kind} is outside the current filter. Its details remain visible; your filter is unchanged.` : '', index < 0);
     listSignature = ''; renderList(); renderDetail();
-    if (focus) {
-      const narrowDetail = window.matchMedia('(max-width: 760px)').matches && pane === 'detail';
-      const row = !narrowDetail && [...list.querySelectorAll('[data-evidence-key]')].find(candidate => candidate.dataset.evidenceKey === key);
-      (row || inspector).focus({preventScroll: true});
-      if (row) row.scrollIntoView({block: 'nearest'});
-    }
+    if (focus) focusSelected();
+  }
+  function focusSelected() {
+    const narrowDetail = window.matchMedia('(max-width: 760px)').matches && pane === 'detail';
+    const row = !narrowDetail && [...list.querySelectorAll('[data-evidence-key]')].find(candidate => candidate.dataset.evidenceKey === selectedKey);
+    (row || inspector).focus({preventScroll: true});
+    if (row) row.scrollIntoView({block: 'nearest'});
   }
   function renderList() {
     page = Math.min(page, Math.max(0, Math.ceil(filtered.length / evidenceObservationPage) - 1));
     const start = page * evidenceObservationPage, rows = filtered.slice(start, start + evidenceObservationPage);
-    const signature = JSON.stringify([rows, selectedKey, page]);
+    const signature = JSON.stringify([rows, selectedKey, page, rows.length ? null : [search.value, model.limited]]);
     if (signature !== listSignature) {
       listSignature = signature;
       const focused = list.contains(document.activeElement) ? document.activeElement.dataset.evidenceKey : null;
@@ -857,7 +748,7 @@ function createEvidenceWorkspace({getContext, packagePanel, onTrace, onRequest, 
           element.dataset.category = row.event.category;
           element.setAttribute('aria-current', String(row.key === selectedKey));
           const line = node('span', '', 'evidence-observation-meta'); line.append(node('span', row.event.category.replaceAll('_', ' ')), RebEvidenceChips.timeElement(row.event.monotonic_time_ns));
-          element.append(line, node('strong', row.title, titleClass(row)), node('span', row.duplicate ? 'Duplicate event identity · relationship unknown' : row.artifact.artifact?.url || (row.payload.text === row.title ? row.outcome : row.payload.text) || row.outcome, 'evidence-observation-preview'));
+          element.append(line, node('strong', row.title, titleClass(row)), node('span', row.duplicate ? 'Duplicate event identity · relationship unknown' : evidenceDecodedSummary(row, model.sources.get(row.key)) || row.artifact.artifact?.url || (row.payload.text === row.title ? row.outcome : row.payload.text) || row.outcome, 'evidence-observation-preview'));
           element.addEventListener('click', () => {select(row.key); if (window.matchMedia('(max-width: 760px)').matches) setPane('detail', true);});
           element.addEventListener('keydown', event => {
             if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
@@ -869,7 +760,9 @@ function createEvidenceWorkspace({getContext, packagePanel, onTrace, onRequest, 
         }
         nodes.push(section);
       }
+      const artifactId = nodes.length || !model.limited ? null : /^(?:artifact\s+)?([1-9]\d{0,19})$/i.exec(search.value.trim())?.[1];
       if (!nodes.length) nodes.push(node('div', search.value ? 'No observations in view match this filter.' : model.rows.length ? 'No linked observations are in view for this request. Choose All records in view to inspect unlinked records.' : 'No native observations are in this range.', 'evidence-list-empty'));
+      if (artifactId) nodes.push(button(`Find artifact ${artifactId} in the stored session`, () => findArtifact(artifactId), 'find-artifact'));
       list.replaceChildren(...nodes);
       if (focused) ([...list.querySelectorAll('[data-evidence-key]')].find(candidate => candidate.dataset.evidenceKey === focused) ?? list).focus({preventScroll: true});
       list.scrollTop = top;
@@ -879,7 +772,7 @@ function createEvidenceWorkspace({getContext, packagePanel, onTrace, onRequest, 
   }
   function rebuild() {
     const needle = search.value.trim().toLowerCase().slice(0, 256);
-    filtered = evidenceRelationshipGroups.flatMap(([group]) => model.rows.filter(row => row.group === group && (scope.value === 'all' || !model.request || group !== 'unlinked') && (!needle || `${row.title}\n${row.payload.text}\n${row.artifact.artifact?.url ?? ''}\n${row.event.category}`.toLowerCase().includes(needle))));
+    filtered = evidenceRelationshipGroups.flatMap(([group]) => model.rows.filter(row => row.group === group && (scope.value === 'all' || !model.request || group !== 'unlinked') && (!needle || evidenceSearchText(row, model.sources.get(row.key)).includes(needle))));
     if (outsideFilterNotice && selectedKey && filtered.some(row => row.key === selectedKey)) message('');
   }
   function sync() {
@@ -891,6 +784,7 @@ function createEvidenceWorkspace({getContext, packagePanel, onTrace, onRequest, 
       range = null; rangeRead?.controller.abort(); rangeRead = null; packagePanel.setRange(null);
       rangeNotice = 'The stored session was cleared or replaced. Showing its newest records.';
     }
+    requestRead = requestReader.want(live.request, live.events);
     const context = viewContext(); model = evidenceObservationModel(context);
     renderRange(live);
     if (requestKey !== model.requestKey) {
@@ -904,7 +798,7 @@ function createEvidenceWorkspace({getContext, packagePanel, onTrace, onRequest, 
     find('evidence-context-kind').textContent = model.request ? model.related.length ? model.request.origin === 'demo' ? 'Demo native request' : 'Selected native request' : 'Selected request · native identity unavailable' : 'Stored evidence';
     find('evidence-context-title').textContent = model.request ? `${model.request.method} ${model.request.path}` : 'Explore recorded observations';
     find('evidence-context-title').title = find('evidence-context-title').textContent;
-    find('evidence-context-note').textContent = model.request ? `${model.request.hostOnly ? 'Host-only metadata · ' : ''}${model.related.length} related observations · ${model.linkedArtifacts} exact artifact references` : 'Choose a request in Traffic to separate recorded links from context-only correlations.';
+    find('evidence-context-note').textContent = model.request ? `${model.request.hostOnly ? 'Host-only metadata · ' : ''}${evidenceLinkedCounts(model)}${{reading: ' · reading its other stored records…', failed: ` · its other stored records could not be read: ${requestRead?.error}`}[requestRead?.status] ?? ''}${requestRead?.unreadable ? ` · ${requestRead.unreadable} damaged stored lines were skipped` : ''}` : 'Choose a request in Traffic to separate recorded links from context-only correlations.';
     find('evidence-count').textContent = `${model.rows.length.toLocaleString()} observations in view`;
     find('evidence-coverage-summary').textContent = `${model.missingParents} missing parent${model.missingParents === 1 ? '' : 's'} · coverage unknown`;
     // Coverage is always unknown; the warning color is kept for retained loss observations.
@@ -942,7 +836,7 @@ function createEvidenceWorkspace({getContext, packagePanel, onTrace, onRequest, 
   find('evidence-next').addEventListener('click', () => {page += 1; renderList(); list.scrollTop = 0;});
   return {sync, setVisible(value) {
       visible = value;
-      if (!value) showComparison(false, false);
+      if (!value) {showComparison(false, false); requestReader.stop();}
       packagePanel.setVisible(value && packages && !comparing); sync();
     }, showPackages, showComparison, disposeComparison,
     // Redraws times after the session's time origin moved.
@@ -956,31 +850,10 @@ function createEvidenceWorkspace({getContext, packagePanel, onTrace, onRequest, 
     // Bounded view state only. Shared navigation may restore this without
     // retaining payloads, source text, reports or package bytes in history.
     selectedEvent: () => model?.rows.some(row => row.key === selectedKey && !row.duplicate) ? model.sources.get(selectedKey) ?? null : null,
-    // A saved event pin has no historical request association. Keep the current
-    // context/filter and label an out-of-filter selection instead of inventing one.
-    openEvent(key) {
-      const current = evidenceObservationModel(viewContext());
-      if (!current.rows.some(row => row.key === key && !row.duplicate)) return false;
-      model = current; requestKey = current.requestKey; selectedKey = key;
-      listSignature = ''; detailSignature = 'restoring'; rebuild();
-      showPackages(false, false); setPane('detail'); sync();
-      const outside = !filtered.some(row => row.key === key);
-      message(outside ? 'The saved observation is outside the current filter. The pin preserves no request association.'
-        : 'Opened an exact saved observation. Request relationships describe the current retained context.', outside);
-      return true;
-    },
+    // A saved event pin has no historical request association. It keeps the
+    // current context and filter, and says when the record is outside the filter.
+    openRecord,
     snapshot: () => ({requestKey, selectedKey, page, pane, packages}),
-    // Opens one retained event by exact identity, for links from other panes.
-    openRecord(identity) {
-      const key = evidenceEventKey(identity);
-      if (!key) return false;
-      if (packages) showPackages(false, false);
-      sync();
-      if (!model.rows.some(row => row.key === key && !row.duplicate)) return false;
-      if (scope.value !== 'all' && !filtered.some(row => row.key === key)) {scope.value = 'all'; rebuild();}
-      select(key, true);
-      return true;
-    },
     canRestore(value, request = getContext().request) {const current = evidenceObservationModel({...viewContext(), request}); return Boolean(value && value.requestKey === current.requestKey && (!value.selectedKey || current.rows.some(row => row.key === value.selectedKey && !row.duplicate)));},
     restore(value) {
       if (!this.canRestore(value)) return false;

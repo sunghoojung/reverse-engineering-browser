@@ -1,9 +1,9 @@
 //! One tools/call: argument checks, the request, and the content rules and
 //! paging applied to its result before it is projected.
-use super::admission::{Admission, CONTENT_REFUSED, admitted};
+use super::admission::{Admission, refusal};
 use super::content::{
-    ANALYST_ARTIFACT_REFUSED, SOURCE_FORMAT_BODY_REFUSED, drop_keys, hidden_parameters,
-    omit_content_fields, paused_value_keys, policy_keys, researcher_text_key, source_format_body,
+    ANALYST_ARTIFACT_REFUSED, Boundary, FLOAT32_ARTIFACT_REFUSED, SOURCE_FORMAT_BODY_REFUSED,
+    hidden_parameters, source_format_body,
 };
 use super::listing::binary_response;
 use super::paging::{MAX_PAGE_ROUNDS, Pages, narrowing};
@@ -12,7 +12,7 @@ use super::results::{
 };
 use super::schema::{PART, defaults, input_schema, reads_parts, schema_violation};
 use super::summary::{CutCall, compact_len, read_part};
-use super::{Connection, Operation, Projection, missing_parameter, projection, read_only_eligible};
+use super::{Connection, Operation, missing_parameter, projection};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -38,12 +38,7 @@ pub(super) async fn call_tool(
         timeout,
         expected_instance,
     } = connection;
-    let Admission {
-        allow_effects,
-        omit_content,
-        allow_content,
-        ..
-    } = admission;
+    let allow_content = admission.allow_content;
     let projection = match projection(spec) {
         Ok(projection) => projection,
         Err(error) => return tool_message(error, true),
@@ -52,14 +47,8 @@ pub(super) async fn call_tool(
     let Some((method, path, definition)) = ops.get(name) else {
         return tool_message("Unknown OpenAPI operationId. No request was sent", true);
     };
-    if !allow_effects && !read_only_eligible(spec, definition) {
-        return tool_message(
-            "Operation is outside the read-only OpenAPI projection. No request was sent",
-            true,
-        );
-    }
-    if !admitted(spec, admission, name, definition) {
-        return tool_message(CONTENT_REFUSED, true);
+    if let Some(refusal) = refusal(spec, admission, name, definition) {
+        return tool_message(refusal, true);
     }
     let arguments = if params.get("arguments").is_none() {
         json!({})
@@ -154,6 +143,17 @@ pub(super) async fn call_tool(
             true,
         );
     }
+    // Its rows hold the samples themselves, so an artifact named here would
+    // come back byte for byte. Only what the caller sent may be compared.
+    if name == "compare_float32"
+        && !allow_content
+        && ["input", "reference"].iter().any(|side| {
+            let side = &arguments["body"][*side];
+            !side.is_null() && !matches!(side["source"]["kind"].as_str(), Some("bits" | "bytes"))
+        })
+    {
+        return tool_message(FLOAT32_ARTIFACT_REFUSED, true);
+    }
     // Only a body can be laid out as JSON, so that form needs no request.
     if name == "get_source_format"
         && !allow_content
@@ -210,20 +210,45 @@ pub(super) async fn call_tool(
             result["isError"] = json!(true);
             return result;
         }
-        if completed.status != 200 || completed.unreadable {
-            return project_completed(spec, &completed, limit);
+        if completed.unreadable || !(200..300).contains(&completed.status) {
+            return project_completed(spec, &completed);
         }
-        if name == "get_source_format" && !allow_content && source_format_body(&completed.bytes) {
+        if name == "get_source_format"
+            && !allow_content
+            && completed.status == 200
+            && source_format_body(&completed.bytes)
+        {
             return tool_message(SOURCE_FORMAT_BODY_REFUSED, true);
         }
         let document = match serde_json::from_slice::<Value>(&completed.bytes) {
             Ok(document) => document,
             Err(error) => return tool_message(error.to_string(), true),
         };
-        let document = admitted_document(spec, name, connection, document, &projection);
+        let document = admitted_document(
+            connection,
+            document,
+            &Boundary::new(
+                spec,
+                name,
+                definition,
+                completed.status,
+                projection.summary_string_chars,
+            ),
+            name,
+        );
+        // Such as a 202 that says work goes on: it is no page of anything.
+        if completed.status != 200 {
+            let call = CutCall {
+                arguments: None,
+                narrow: String::new(),
+                page: None,
+            };
+            return project_document(document, limit, &call);
+        }
         if let Some(pages) = smaller
             && let size = compact_len(&document)
             && size > limit
+            && pages.continues(&document)
             && let Some(mut shrunk) = pages.shrunk(&call_params, size, limit)
         {
             pages.pin(&document, &mut shrunk);
@@ -237,62 +262,46 @@ pub(super) async fn call_tool(
     if allow_content && let Some(policy) = image_policy(spec, name) {
         return project_image(document, &policy, limit);
     }
-    // Only a result that is cut or read in parts leaves the content rule of an
-    // inlined one, so there it holds whatever flags the connection has.
-    let omitted = |document: Value| {
-        if allow_content || omit_content {
-            return document;
-        }
-        omit_content_fields(
-            &document,
-            None,
-            projection.summary_string_chars,
-            &[],
-            researcher_text_key(spec, name),
-            true,
-        )
-    };
     if let Some(part) = part {
-        return match read_part(&omitted(document), limit, &part) {
+        return match read_part(&document, limit, &part) {
             Ok(part) => inline(part, limit),
             Err(error) => tool_message(error, true),
         };
     }
     let given = arguments.as_object().expect("checked arguments");
-    let page = pages.map(|pages| pages.describe(given, &call_params, &document));
-    let document = if compact_len(&document) > limit {
-        omitted(document)
-    } else {
-        document
-    };
     let settled = match pages {
         Some(pages) => pages.settled(given, &call_params, &document),
         None => given.clone(),
     };
+    let pages = pages.filter(|pages| pages.continues(&document));
+    let page = pages.map(|pages| pages.describe(given, &call_params, &document));
     project_document(
         document,
         limit,
         &CutCall {
             arguments: reads_parts(spec, definition).then_some(&settled),
-            narrow: narrowing(spec, definition, pages, given),
+            narrow: narrowing(spec, definition, pages, given, &call_params),
             page,
         },
     )
 }
 
-/// What a connection may read of a 200 document: the session context with this
-/// connection's own admission, and content omitted by its level.
+/// What a connection may read of an answer: the session context with this
+/// connection's own admission, and content only where it is admitted. The rule
+/// is content admission itself, never --omit-content: a connection that names
+/// neither flag is not one that may read content. It holds for the whole
+/// answer before it is paged, cut or read in parts, so none of those can show
+/// more than it.
 fn admitted_document(
-    spec: &Value,
-    name: &str,
     connection: Connection<'_>,
     mut document: Value,
-    projection: &Projection,
+    boundary: &Boundary<'_>,
+    name: &str,
 ) -> Value {
     let Admission {
         allow_effects,
-        omit_content,
         allow_content,
+        allow_session_start,
         ..
     } = connection.admission;
     if name == "get_session_context" && document.is_object() {
@@ -306,32 +315,14 @@ fn admitted_document(
         document["mcp_admission"] = json!({
             "permission": connection.admission.permission,
             "effects": allow_effects,
-            "session_start": connection.admission.allow_session_start,
+            "session_start": allow_session_start,
             "content_reads": allow_content,
-            "content_omitted": omit_content,
+            "content_omitted": !allow_content,
         });
     }
-    // Values read out of a paused page, and the page-derived names they are
-    // keyed by, are gated on content admission itself rather than on the omit
-    // flag: `--allow-effects` alone sets neither flag, and without this the
-    // raw-flag path would hand a model exactly what `--permission full` is
-    // required for.
-    let page_keys = paused_value_keys(spec, name);
-    if omit_content || (!allow_content && !page_keys.is_empty()) {
-        document = omit_content_fields(
-            &document,
-            None,
-            projection.summary_string_chars,
-            &page_keys,
-            researcher_text_key(spec, name),
-            omit_content,
-        );
+    if allow_content {
+        document
+    } else {
+        boundary.withhold(&document)
     }
-    // Values a captured module computed, and digests of its memory, are
-    // admitted with content itself, like paused values above.
-    let run_keys = policy_keys(spec, "run_values", name);
-    if !allow_content && !run_keys.is_empty() {
-        document = drop_keys(&document, &run_keys);
-    }
-    document
 }

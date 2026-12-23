@@ -21,6 +21,7 @@ sessions_root=""
 base_url=""
 allow_effects=0
 allow_session_start=0
+allow_content=0
 permission=""
 require_live=0
 timeout=""
@@ -48,6 +49,8 @@ Resolve one researcher-selected Origin Trace endpoint and exec `reb-api mcp`.
 The default tool list is read-only. `--allow-effects` also lists operations
 that can change browser or stored state. That flag is not authorization,
 capture redaction, or permission to send captured data to a model provider.
+Captured content (source, bytecode, bodies, header and cookie values, page
+text) is left out of every result unless `--allow-content` is set.
 
 Without an endpoint selection, use ~/.config/origin-trace/reb-api.endpoint
 and require live capture with a running or paused debugger. The live launcher
@@ -79,8 +82,8 @@ lists start_live_session and starts even when no live endpoint exists yet. A
 session started through it becomes that connection's endpoint; any other
 endpoint change still retires the connection.
 
---permission read-only|ask|auto|full is one ordered level in place of those
-flags, with the same meaning as the Origin Trace agent's setting. read-only,
+--permission read-only|ask|auto|full is one ordered level in place of the
+--allow flags, with the same meaning as the Origin Trace agent's setting. read-only,
 ask and auto omit captured content from results; ask and auto also list
 effectful tools (your client decides whether it asks before each); full adds
 live session start and the content reads, so captured source and bodies go to
@@ -91,6 +94,8 @@ Options:
   --allow-effects       Advertise effectful operations. Not authorization.
   --allow-session-start Also let the agent start live capture sessions.
                         Requires --allow-effects. Not authorization.
+  --allow-content       Return captured content and list the content reads. What
+                        they return goes to your client's model provider.
   --permission LEVEL    read-only, ask, auto or full, in place of the flags
                         above. Not authorization.
   --require-live        Refuse idle capture or a disconnected native capture broker.
@@ -353,6 +358,9 @@ build_mcp_args() {
   if [[ "$allow_session_start" == 1 ]]; then
     mcp_exec_args+=(--allow-session-start)
   fi
+  if [[ "$allow_content" == 1 ]]; then
+    mcp_exec_args+=(--allow-content)
+  fi
   if [[ "$require_live" == 1 ]]; then
     mcp_exec_args+=(--require-live)
   fi
@@ -408,6 +416,11 @@ effects_note() {
     fi
   else
     printf 'Read-only tool list. Add --allow-effects for write-capable tools. That flag is not authorization.\n' >&2
+  fi
+  if [[ "$allow_content" == 1 ]]; then
+    printf 'Content reads are listed; captured source and bodies go to the model provider.\n' >&2
+  else
+    printf 'Captured content is omitted. Add --allow-content to return it.\n' >&2
   fi
 }
 
@@ -612,6 +625,10 @@ parse_args() {
       allow_session_start=1
       shift
       ;;
+    --allow-content)
+      allow_content=1
+      shift
+      ;;
     --permission)
       [[ $# -ge 2 ]] || die "--permission needs a level: read-only, ask, auto or full."
       [[ -z "$permission" ]] || die "Pass --permission once."
@@ -673,8 +690,8 @@ main() {
   if [[ "$allow_session_start" == 1 && "$allow_effects" != 1 ]]; then
     die "--allow-session-start requires --allow-effects. No server was started."
   fi
-  if [[ -n "$permission" && ("$allow_effects" == 1 || "$allow_session_start" == 1) ]]; then
-    die "--permission replaces --allow-effects and --allow-session-start; pass one or the other. No server was started."
+  if [[ -n "$permission" && ("$allow_effects" == 1 || "$allow_session_start" == 1 || "$allow_content" == 1) ]]; then
+    die "--permission replaces --allow-effects, --allow-session-start and --allow-content; pass one or the other. No server was started."
   fi
   case "$mode" in
   list) run_list ;;

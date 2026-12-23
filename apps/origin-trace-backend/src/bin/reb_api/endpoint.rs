@@ -29,9 +29,21 @@ pub(super) fn endpoint_text(
     base_url: Option<String>,
     endpoint_file: Option<PathBuf>,
 ) -> Result<String, Box<dyn std::error::Error>> {
-    base_url
-        .or_else(|| endpoint_file.and_then(|path| std::fs::read_to_string(path).ok()))
-        .ok_or_else(|| "Cannot read endpoint file".into())
+    if let Some(url) = base_url {
+        return Ok(url);
+    }
+    let path = endpoint_file.ok_or("Pass --base-url or --endpoint-file. No request was sent.")?;
+    std::fs::read_to_string(&path).map_err(|error| {
+        let path = path.display();
+        if error.kind() == std::io::ErrorKind::NotFound {
+            format!(
+                "Cannot read endpoint file {path}: there is none, so the session that published it has ended or never started. Its evidence is kept. Start one with reb-api session start or the Origin Trace app, or name a running session with --base-url or --endpoint-file. No request was sent."
+            )
+        } else {
+            format!("Cannot read endpoint file {path}: {error}. No request was sent.")
+        }
+        .into()
+    })
 }
 
 pub(super) fn validated_loopback_root(text: &str) -> Result<String, Box<dyn std::error::Error>> {

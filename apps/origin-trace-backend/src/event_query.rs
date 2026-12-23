@@ -36,7 +36,7 @@ const MAX_NAME: usize = 64;
 
 /// Identity fields an event filter can match exactly. Values are compared as
 /// unsigned integers, whether the record stores a decimal string or a number.
-pub const EVENT_ID_FIELDS: [&str; 8] = [
+pub const EVENT_ID_FIELDS: [&str; 9] = [
     "session_id",
     "navigation_id",
     "frame_id",
@@ -45,6 +45,7 @@ pub const EVENT_ID_FIELDS: [&str; 8] = [
     "artifact_id",
     "request_id",
     "parent_event_id",
+    "sequence_number",
 ];
 
 /// Where a page starts. Offsets are record boundaries in the store this
@@ -325,7 +326,7 @@ impl EventFilter {
 }
 
 /// Filter and cursor keys accepted by the filtered event routes.
-pub const EVENT_QUERY_KEYS: [&str; 14] = [
+pub const EVENT_QUERY_KEYS: [&str; 15] = [
     "type",
     "category",
     "session_id",
@@ -336,6 +337,7 @@ pub const EVENT_QUERY_KEYS: [&str; 14] = [
     "artifact_id",
     "request_id",
     "parent_event_id",
+    "sequence_number",
     "since_ns",
     "until_ns",
     "after",
@@ -373,10 +375,6 @@ pub fn cursor(q: &Query) -> Result<Cursor> {
         (None, None) => Ok(Cursor::Tail),
     }
 }
-
-/// A damaged line is not bounded by the record size. This keeps its read
-/// bounded while still counting a torn or corrupted line of any likely size.
-pub const DAMAGED_LINE_BYTES: usize = 1024 * 1024;
 
 /// The event on one stored line, or `None` for a line that cannot be one.
 fn stored_event(line: &[u8]) -> Option<Value> {
@@ -437,7 +435,7 @@ pub fn read_tolerant(
         cursor,
         limit,
         budget,
-        DAMAGED_LINE_BYTES,
+        EVENT_RECORD_BYTES,
         tolerant_visitor(filter, &mut malformed),
     )?;
     Ok((page, malformed))
@@ -523,7 +521,7 @@ pub fn current_boundary(path: &Path) -> Result<u64> {
     if length == 0 {
         return Ok(0);
     }
-    last_boundary(&mut file, length, EVENT_RECORD_BYTES)
+    last_boundary(&mut file, length)
 }
 
 #[cfg(test)]

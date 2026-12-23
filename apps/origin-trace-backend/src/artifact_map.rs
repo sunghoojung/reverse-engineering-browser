@@ -71,21 +71,7 @@ fn boundary(index: u64, cells: u64, byte_length: u64) -> u64 {
 }
 
 fn open_blob(root: &Path, artifact: &Value) -> Result<(File, u64)> {
-    let root = root.canonicalize()?;
-    let path = root
-        .join(
-            artifact["content_path"]
-                .as_str()
-                .ok_or_else(|| Error::new(500, "Malformed artifact content path"))?,
-        )
-        .canonicalize()?;
-    if !path.starts_with(&root) {
-        return Err(Error::new(
-            500,
-            "Artifact content path escapes the artifact store",
-        ));
-    }
-    let file = evidence::regular_file(&path)?;
+    let file = evidence::open_content(root, artifact)?;
     let expected = artifact["byte_size"]
         .as_u64()
         .ok_or_else(|| Error::new(500, "Artifact content byte size is invalid"))?;

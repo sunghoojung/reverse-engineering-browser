@@ -169,12 +169,20 @@ impl WasmModule {
         self.bodies.len() as u32
     }
 
+    /// Whether the module holds the body of function `index`: an import has
+    /// none, and neither has an index past the last function.
+    pub fn defines(&self, index: u32) -> bool {
+        self.body(index).is_some()
+    }
+
+    fn body(&self, index: u32) -> Option<&std::ops::Range<usize>> {
+        self.bodies
+            .get(index.checked_sub(self.imported_functions)? as usize)
+    }
+
     /// The map of function `index` in the module's function index space.
     pub fn function(&self, index: u32) -> Result<WasmFn> {
-        let Some(range) = index
-            .checked_sub(self.imported_functions)
-            .and_then(|at| self.bodies.get(at as usize))
-        else {
+        let Some(range) = self.body(index) else {
             return Err(bad(format!(
                 "function {index} is not a defined function of its module"
             )));

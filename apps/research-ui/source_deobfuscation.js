@@ -349,7 +349,7 @@
         } else {
           const analysis = payload.analysis, summary = analysis.representation ?? {};
           const changes = inspection.changes;
-          nodes.push(textElement('strong', 'deobfuscation-title', `Static cleanup · ${changes.length ? `${changes.length} changed spans` : 'No safe rewrites found'}`));
+          nodes.push(textElement('strong', 'deobfuscation-title', `Static cleanup · ${changes.length ? `${changes.length} changed ${changes.length === 1 ? 'span' : 'spans'}` : 'No safe rewrites found'}`));
           nodes.push(deobfuscationRow('Bytes', `${formatByteSize(inspection.originalBytes)} → ${formatByteSize(inspection.derivedBytes)}`));
           nodes.push(deobfuscationRow('Source', `Captured artifact ${target.artifact_id}`));
           nodes.push(deobfuscationRow('Original SHA-256', analysis.source.sha256));
@@ -394,15 +394,19 @@
           nodes.push(cleanupControls);
           if (view.compare) {
             const comparison = document.createElement('div'); comparison.className = 'static-cleanup-comparison';
-            for (const [label, text] of [['Original', payload.original_source], ['Cleaned', payload.representation.text]]) {
-              let end = Math.min(text.length, 8192);
+            // Both start shortly before the first change: the text ahead of it is the same on each side.
+            for (const [label, text, change] of [['Original', payload.original_source, changes[0]?.original_start], ['Cleaned', payload.representation.text, changes[0]?.derived_start]]) {
+              let start = Math.max(0, (change ?? 0) - 512);
+              if (start && /[\uDC00-\uDFFF]/.test(text[start])) start--;
+              let end = Math.min(text.length, start + 8192);
               if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1])) end--;
+              const whole = !start && end === text.length;
               const block = document.createElement('section'); block.className = 'deobfuscation-snippet';
-              block.append(textElement('strong', '', `${label} · ${end < text.length ? 'prefix preview' : 'complete text'}`));
-              const code = textElement('pre', '', text.slice(0, end)); code.tabIndex = 0;
+              block.append(textElement('strong', '', `${label} · ${whole ? 'complete text' : start ? 'preview at the first change' : 'preview from the start'}`));
+              const code = textElement('pre', '', text.slice(start, end)); code.tabIndex = 0;
               code.dataset.deobControl = `comparison-${label.toLowerCase()}`;
               code.setAttribute('aria-label', `${label} static cleanup comparison`); block.append(code);
-              if (end < text.length) block.append(textElement('p', 'deobfuscation-note', `Preview shows ${end} of ${text.length} UTF-16 units. Use the source editor and changed-span inspector for the remaining text.`));
+              if (!whole) block.append(textElement('p', 'deobfuscation-note', `Preview shows ${end - start} of ${text.length} UTF-16 units, from unit ${start}. Use the source editor and changed-span inspector for the remaining text.`));
               comparison.append(block);
             }
             nodes.push(comparison);

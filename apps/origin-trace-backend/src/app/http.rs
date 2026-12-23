@@ -5,7 +5,7 @@
 use super::{App, PackageOperation};
 use crate::{
     error::{Code, Error, Phase, Reason, Result},
-    float32, validation,
+    float32, index_db, validation,
 };
 use axum::{
     body::{Body, Bytes, HttpBody, to_bytes},
@@ -216,8 +216,15 @@ pub(super) async fn handle(State(app): State<Arc<App>>, request: Request<Body>) 
             }
         }
         if parts.method == Method::GET {
-            app.get(path, parts.uri.query().unwrap_or(""), &parts.headers)
-                .await
+            let query = parts.uri.query().unwrap_or("");
+            let suspected = index_db::suspected();
+            match app.get(path, query, &parts.headers).await {
+                // The read found a damaged index, which its next use builds again.
+                Err(error) if error.status == 500 && index_db::suspected() != suspected => {
+                    app.get(path, query, &parts.headers).await
+                }
+                answer => answer,
+            }
         } else if parts.method == Method::POST {
             let maximum = validation::SPEC["paths"][path]["post"]["x-max-body-bytes"]
                 .as_u64()

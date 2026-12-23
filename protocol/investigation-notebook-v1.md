@@ -69,15 +69,20 @@ created by the UI. Pin opening uses the same guarded Sources adapter and the
 existing original-byte verification. It never treats pretty/derived offsets as
 original offsets. Artifacts whose ID is reused across sessions remain ambiguous
 because the current Sources selector is artifact-ID based. Uniqueness checks
-cover the admitted artifact window, including entries beyond the first 500.
+cover the whole loaded artifact catalog.
 
 Native events have exactly `type: "captured-event"`, `session`, `process`,
 `sequence` and `fingerprint`. Session/sequence are nonzero canonical decimal u64
 strings; process is a nonzero decimal u32 string. Only existing admitted protocol
 2/3 non-gap observations can be pinned. The full event's supported fields must
 be present with their existing types; unknown extension keys are rejected rather
-than ignored. Fingerprints include the original payload, flags, outcome, timing,
-context, relationship and other admitted fields, but persist only the digest.
+than ignored. Protocol 3 records keep `scheme_class` and `loader_kind`, which are
+stored fields. The fields the backend decodes from a record's own payload and sends
+beside it (`wasm_observation`, `wasm_overflow`, `js_invocation`, `compiled_script`,
+`broker_refusal` and `debugger_observation`, [local HTTP API](http-api.md)) are not
+in the stored record, so they are left out of its fingerprint. Fingerprints include
+the original payload, flags, outcome, timing, context, relationship and other
+admitted fields, but persist only the digest.
 
 The fingerprint is SHA-256 of UTF-8 bytes of the domain
 `REB\0notebook-event\0v1\0` followed by compact `JSON.stringify` of the full
@@ -97,13 +102,20 @@ credential, profile, capture setting or permission. Default names contain only
 artifact/event IDs. User-entered names and notes may themselves contain private
 information; nothing is exported or uploaded automatically.
 
-The reader resolves only currently retained, exact identities. Missing, changed,
-ambiguous and unsupported references stay visible and never substitute a URL,
-filename, neighbor, new session or live request. Reopening an event preserves the
-current Evidence filters and shows out-of-filter detail explicitly. A saved event
-has no saved request association: displayed request relationships refer to the
-current retained context and retain their existing correlation limitations.
-No full-store discovery, website refetch, analysis or runtime action is added.
+The reader resolves exact identities only. An event is looked for in the newest
+window first and, when that does not hold it, in the stored session with one
+`GET /api/events` read filtered by `session_id`, `process_id` and
+`sequence_number`, forward to the end of the store. A record is called missing
+only after that read finished; a read that failed is reported as unreadable, not
+as absence. Where no backend serves the window, only the newest window is
+checked and the message says so. Missing, changed, ambiguous and unsupported
+references stay visible and never substitute a URL, filename, neighbor, new
+session or live request. Reopening an event preserves the current Evidence
+filters and shows out-of-filter detail explicitly. A saved event has no saved
+request association: displayed request relationships refer to the current
+retained context and retain their existing correlation limitations. An older
+event opens in the range of records that holds it. No website refetch, analysis
+or runtime action is added.
 
 ## Transport and UI ownership
 
@@ -121,7 +133,8 @@ Cancel edits discards only the current local editor draft.
 
 `checkNotebookCore` in `tools/check-investigation-notebook.mjs` runs through the
 existing `make lint` JavaScript gate. It covers closed schemas, exact limits,
-full-event fingerprints, cross-session ambiguity, asynchronous replacement,
+full-event fingerprints, protocol 3 and derived fields, records read from the
+store, cross-session ambiguity, asynchronous replacement,
 non-executable files, unrelated library preservation, quotas, corrupt data,
 receipt identity, deadlines and cancellation uncertainty.
 

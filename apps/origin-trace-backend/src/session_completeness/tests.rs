@@ -1,7 +1,8 @@
 //! The verdict over built inputs: the one clean session reads complete, and
 //! each way a session can be short reads incomplete with a cause that names it.
 use super::{
-    ArtifactNames, ExclusionCount, ExclusionRecords, Files, IndexState, Inputs,
+    ArtifactNames, ExclusionCount, ExclusionRecords, Files, IndexState, Inputs, LeftOut,
+    Unattributed,
     artifact_store::{Manifest, Pass, Store},
     assess,
     files::{Clears, Record},
@@ -81,8 +82,15 @@ fn clean_files() -> Files {
         partial_streams: 0,
         artifact_store: stored(2, 1000),
         recording: Default::default(),
+        recording_files: Default::default(),
+        derived: Default::default(),
     }
 }
+
+const REUSES: LeftOut = LeftOut {
+    one: "memory-cache reuse",
+    many: "memory-cache reuses",
+};
 
 /// A store whose manifest is `bytes` long and lists `entries` artifacts, every
 /// blob in place and its contents read back.
@@ -109,6 +117,7 @@ fn totals() -> Totals {
         named_gaps: Vec::new(),
         broker_refusals: Vec::new(),
         malformed_lines: 0,
+        unreadable: Default::default(),
         lines: 101,
         duplicate_identities: 0,
     }
@@ -163,6 +172,7 @@ fn index() -> IndexState {
         indexed_to: 1000,
         scanned_to: 1000,
         file_end: 1000,
+        long_line: false,
         stopped: None,
     }
 }
@@ -171,7 +181,8 @@ struct Case {
     files: Files,
     totals: Totals,
     ends: Ends,
-    exclusions: Vec<(&'static str, u64)>,
+    exclusions: Vec<(LeftOut, u64)>,
+    unattributed: Unattributed,
     /// The exclusion records, by (session, carrier, process).
     exclusion_records: ExclusionRecords,
     names: Option<ArtifactNames>,
@@ -192,6 +203,7 @@ impl Case {
                 end_records: 1,
             },
             exclusions: Vec::new(),
+            unattributed: Unattributed::default(),
             exclusion_records: ExclusionRecords::new(),
             names: None,
             index: index(),
@@ -228,6 +240,7 @@ impl Case {
             totals: &self.totals,
             ends: &self.ends,
             exclusions: &self.exclusions,
+            unattributed: self.unattributed,
             exclusion_records: &self.exclusion_records,
             names: self.names.as_ref(),
             left_out: &[],
@@ -302,7 +315,7 @@ fn a_clean_session_whose_ledger_closes_reads_complete() {
 #[test]
 fn a_named_exclusion_is_not_a_loss() {
     let mut case = Case::complete();
-    case.exclusions = vec![("memory-cache reuses", 4)];
+    case.exclusions = vec![(REUSES, 4)];
     let verdict = case.verdict();
     assert_eq!(verdict["verdict"], "complete_with_named_exclusions");
     assert_eq!(codes(&verdict, "exclusion"), ["capture_exclusion"]);
@@ -1166,4 +1179,5 @@ fn the_digest_keeps_the_codes_that_decide_the_verdict() {
 mod excluded_events;
 mod recording;
 mod second_review;
+mod stored_files;
 mod third_review;

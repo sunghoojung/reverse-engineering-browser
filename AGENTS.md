@@ -62,19 +62,25 @@ authorization, redaction, or permission to send captured data to a model.
 levels in place of the individual flags, as `x-reb-mcp.permission` maps them.
 Binary responses are refused before a request. No result is larger than the
 inline limit: a list operation lowers its page until it fits and names the next
-one, and any other answer is cut to its start and read on in parts, which leave
-out source, bytecode and bodies. `--omit-content` (implied by `read-only`,
-`ask` and `auto`) leaves them out of every result. Only `--allow-content`
-(implied by `full`) lists the content reads and returns source, bytecode,
-disassembly and request and response bodies, in bounded pages, so that captured
-content goes to the client's model provider. It also lets an analyst run name a
-selected artifact, which the run reads whole. Credential header values, cookie
-values and the header blocks and cookie lists that hold them are returned only
-with `--allow-content`, as `x-reb-mcp.credential_values` declares; below it
-they stay withheld and no tool schema lets a model ask for them. Page text in
-`get_browser_snapshot` follows the same rule through the hidden `page_text`
-parameter (`x-reb-mcp.page_text`). One operation returns an image:
-`get_browser_screenshot`, a content read that also needs
+one, and any other answer is cut to its start and read on in parts. Every
+result, page and part withholds captured content unless `--allow-content`
+(implied by `full`) is set: source, bytecode, module bytes, disassembly, bodies,
+header and cookie values and page text, in any form, including the numbers,
+digests and previews they can be rebuilt from (`x-reb-mcp.withheld_content`).
+`--omit-content` states that default. Each schema in `protocol/openapi.json`
+says what its field is, so a new operation marks captured content
+`x-reb-content: true`, and text of this program or of the caller
+`x-reb-content: false`; `mcp_stdio::content_boundary` calls every tool below
+Full access against planted secrets. Only `--allow-content` lists the content
+reads and returns that content, in bounded pages, so that it goes to the
+client's model provider. It also lets an analyst run name a selected artifact
+and `compare_float32` read a stored one, since each reads it whole. The API
+itself withholds credential header values, cookie values and the header blocks
+and cookie lists that hold them unless a request passes the parameter
+`x-reb-mcp.credential_values` declares, and no tool schema lets a model ask for
+it. Page text in `get_browser_snapshot` follows the same rule through the
+hidden `page_text` parameter (`x-reb-mcp.page_text`). One operation returns an
+image: `get_browser_screenshot`, a content read that also needs
 `--allow-session-start`, whose JPEG or PNG is checked against its declared
 type, magic bytes and decoded size before it becomes an MCP image block
 (`x-reb-mcp.image_results`); every other binary response is still refused.

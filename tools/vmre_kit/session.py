@@ -3,15 +3,26 @@
 from __future__ import annotations
 
 import re
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
-from .mcp import Client, Refused, following, omitted
+from .javascript import Script
+from .mcp import Client, Refused, omitted
 
 LOOPBACK = re.compile(r"^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$")
 
 
 class NotAuthorized(Exception):
     """The session holds requests to a machine the caller did not name."""
+
+
+class Row(NamedTuple):
+    """One line of a function's readable code and the bytes it stands for."""
+
+    first: int
+    end: int
+    kind: str       # header, statement, open, middle, close, case or fallback
+    text: str
 
 
 class Session:
@@ -23,6 +34,15 @@ class Session:
         self.recorded = False       # the session has a recording, whole or not
         self.streams = 0            # how many streams it lists
         self.samples = 0            # dispatch samples read, usable or not
+        self.wait = 0.0             # seconds to wait for a recording's index
+        self._scripts: dict[str, dict] | None = None
+        self._texts: dict[str, Script | None] = {}
+        self._code: dict[tuple[str, int], list[Row] | None] = {}
+
+    @property
+    def shows_content(self) -> bool:
+        """Whether this permission level returns captured code and bytes at all."""
+        return "get_artifact_text" in self.client.tools
 
     def miss(self, what: str, why: str) -> None:
         line = f"{what}: {why}"
@@ -34,20 +54,12 @@ class Session:
         try:
             return self.client.call(tool, **arguments)
         except Refused as error:
-            self.miss(what, f"this permission level does not list {tool}" if tool not in self.client.tools
-                      else error.message)
+            self.miss(what, self.why(error))
             return None
 
-    def read_pages(self, what: str, tool: str, /, **arguments) -> list[dict] | None:
-        """Every page of the tool's list, or None after noting what could not be read."""
-        pages = []
-        while arguments is not None:
-            page = self.read(what, tool, **arguments)
-            if page is None:
-                return None
-            pages.append(page)
-            arguments = following(page)
-        return pages
+    def why(self, error: Refused) -> str:
+        """Why a tool gave no document, in terms of what the caller can change."""
+        return error.message if error.tool in self.client.tools else f"this permission level does not list {error.tool}"
 
     def allowed(self, host: str) -> bool:
         """This machine, or a host the caller named, with or without its port."""
@@ -129,6 +141,29 @@ class Session:
             found.setdefault(artifact["sha256"], artifact)
         return found
 
+    def scripts(self) -> list[dict]:
+        """Each captured script once, by digest, under its first artifact. The page's own come before the browser's."""
+        if self._scripts is None:
+            self._scripts = {}
+            for artifact in self.artifacts("javascript"):
+                self._scripts.setdefault(artifact["sha256"], artifact)
+        return sorted(self._scripts.values(), key=lambda one: not str(one.get("url", "")).startswith("http"))
+
+    def script_artifact(self, sha256: str) -> str:
+        """The artifact that holds a script's text, or nothing."""
+        self.scripts()
+        return self._scripts.get(sha256, {}).get("artifact_id", "")
+
+    def script(self, sha256: str) -> Script | None:
+        """A captured script's text and tokens. None when it was not stored or this level withholds it."""
+        if sha256 not in self._texts:
+            self.scripts()
+            artifact = self._scripts.get(sha256)
+            text = self.content("the page's scripts", artifact["artifact_id"], "utf-8", artifact["byte_size"]) \
+                if artifact else None
+            self._texts[sha256] = Script(text) if text is not None else None
+        return self._texts[sha256]
+
     def names(self, artifact: str) -> dict[int, str]:
         """What researchers and agents named in this module."""
         out, after = {}, {}
@@ -142,22 +177,29 @@ class Session:
                 return out
             after = {"after": page["next_after"]}
 
-    def elements(self, artifact: str) -> tuple[dict[int, dict[int, int | None]], int]:
-        """What the module's element segments place in each table: `{table: {slot: function or None}}`,
-        and how many items have no slot that can be read from the bytes."""
+    def inspect(self, artifact: str, sections: str) -> list[dict] | None:
+        """Every row the static decoder gives for some sections of a module."""
         rows, offset, limit = [], 0, 2048
         while offset is not None:
             try:
-                page = self.client.call("inspect_wasm", artifact_id=artifact, sections="table,element",
+                page = self.client.call("inspect_wasm", artifact_id=artifact, sections=sections,
                                         row_offset=offset, row_limit=limit)
             except Refused as error:
                 if error.kind == "oversized" and limit > 1:
                     limit //= 2
                     continue
-                self.miss(f"the table of artifact {artifact}", error.message)
-                return {}, 0
+                self.miss(f"the {sections.replace(',', ' and ')} sections of artifact {artifact}", self.why(error))
+                return None
             rows += page["rows"]
             offset = page["row_window"]["next_offset"]
+        return rows
+
+    def elements(self, artifact: str) -> tuple[dict[int, dict[int, int | None]], int]:
+        """What the module's element segments place in each table: `{table: {slot: function or None}}`,
+        and how many items have no slot that can be read from the bytes."""
+        rows = self.inspect(artifact, "table,element")
+        if rows is None:
+            return {}, 0
         tables: dict[int, dict[int, int | None]] = {}
         unplaced = 0
         for row in rows:
@@ -174,9 +216,10 @@ class Session:
                 tables[0].setdefault(slot, None)
         return tables, unplaced
 
-    def content(self, what: str, artifact: str, encoding: str, size: int, limit: int | None = None) -> str | None:
-        """Captured text or bytes, whole or up to `limit` bytes. None below content access."""
-        out, offset, end = "", 0, min(size, limit) if limit else size
+    def content(self, what: str, artifact: str, encoding: str, size: int, limit: int | None = None,
+                start: int = 0) -> str | None:
+        """Captured text or bytes from `start`, whole or up to `limit` bytes. None below content access."""
+        out, offset, end = "", start, min(size, start + limit) if limit else size
         while offset < end:
             page = self.read(what, "get_artifact_text", artifact_id=artifact, encoding=encoding, offset=offset,
                              length=min(end - offset, 32_768))
@@ -188,19 +231,42 @@ class Session:
             offset = page["next_offset"]
         return out
 
+    def code(self, artifact: str, function: int) -> list[Row] | None:
+        """One function's readable lines. None when they could not be read, which `missing` then says."""
+        try:
+            rows = self.read_code(artifact, function)
+        except Refused as error:
+            self.miss(f"readable code of function {function}", self.why(error))
+            return None
+        if rows is None:
+            self.miss(f"readable code of function {function}", "this permission level omits captured content")
+        return rows
+
+    def read_code(self, artifact: str, function: int) -> list[Row] | None:
+        """The same, but None at a level that withholds it, and `Refused` when there is no answer."""
+        if (artifact, function) in self._code:
+            return self._code[artifact, function]
+        offset, limit, out = 0, 2000, []
+        while offset is not None:
+            try:
+                page = self.client.call("get_wasm_pseudocode", artifact_id=artifact, function=function,
+                                        line_offset=offset, line_limit=limit)
+            except Refused as error:
+                if error.kind == "oversized" and limit > 1:
+                    limit //= 2
+                    continue
+                raise
+            if omitted(page["text"]):
+                out = None
+                break
+            for line, text in zip(page["lines"], page["text"].split("\n")):
+                first, end = line[3][0] if line[3] else (0, 0)
+                out.append(Row(first, end, page["line_kinds"][line[1]], text))
+            offset = page["window"]["next_line_offset"]
+        self._code[artifact, function] = out
+        return out
+
     def readable(self, artifact: str, function: int) -> list[tuple[tuple[int, int], str]] | None:
         """One function's readable lines as `((first byte, end byte), text)`."""
-        offset, out = 0, []
-        while offset is not None:
-            page = self.read(f"readable code of function {function}", "get_wasm_pseudocode", artifact_id=artifact,
-                             function=function, line_offset=offset)
-            if page is None:
-                return None
-            if omitted(page["text"]):
-                self.miss(f"readable code of function {function}", "this permission level omits captured content")
-                return None
-            texts = page["text"].split("\n")
-            out += [(tuple(line[3][0]) if line[3] else (0, 0), text.strip())
-                    for line, text in zip(page["lines"], texts)]
-            offset = page["window"]["next_line_offset"]
-        return out
+        rows = self.code(artifact, function)
+        return None if rows is None else [((row.first, row.end), row.text.strip()) for row in rows]

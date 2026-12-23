@@ -2,10 +2,11 @@
 //! read does not rescan the store for them on every call ("Missing final
 //! blocks" and `read_coverage` in protocol/native-network-v3.md). The first
 //! call reads the whole store, so a drop early in a long session still counts;
-//! later calls read only the bytes appended since, and none while the store's
-//! length is unchanged. A store that shrank, was replaced (another file) or
-//! was cleared and written again (the bytes before the last boundary changed)
-//! is read again, as the request index checks it.
+//! later calls read only the bytes appended since, and none while the store is
+//! unchanged. A store that shrank, was replaced (another file), was edited in
+//! place (as long as it was, and written since) or was cleared and written again (the
+//! bytes before the last boundary changed) is read again, as the request index
+//! checks it.
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::Mutex;
@@ -14,6 +15,8 @@ use crate::app::Query;
 use crate::error::Result;
 use crate::event_query::{self, RecordRange};
 use crate::event_window;
+use crate::file_stamp::Stamp;
+use crate::index_db;
 use crate::request_headers::Drops;
 
 /// Bytes before the last boundary that must be unchanged for it to stand.
@@ -21,7 +24,7 @@ const ANCHOR: u64 = 64;
 
 /// What the last scan saw of the store.
 struct Seen {
-    length: u64,
+    stamp: Stamp,
     /// The record boundary it read to, where the next scan resumes.
     boundary: u64,
     identity: String,
@@ -46,30 +49,32 @@ impl GapTally {
             .0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut file = match std::fs::File::open(store) {
+        let mut file = match crate::evidence::regular_file(store) {
             Ok(file) => Some(file),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(error) => return Err(error.into()),
         };
-        let (length, identity) = match &file {
+        let (stamp, identity) = match &file {
             Some(file) => {
                 let metadata = file.metadata()?;
-                (metadata.len(), crate::index_db::identity_of(&metadata))
+                (Stamp::of(&metadata), index_db::identity_of(&metadata))
             }
-            None => (0, String::new()),
+            None => Default::default(),
         };
+        let length = stamp.bytes;
         let still = match (&state.seen, file.as_mut()) {
             (Some(seen), Some(file)) => {
                 seen.identity == identity
-                    && length >= seen.length
+                    && length >= seen.stamp.bytes
+                    && !seen.stamp.changed_in_place(file, stamp)?
                     && anchor(file, seen.boundary)? == seen.anchor
             }
-            (Some(seen), None) => seen.length == 0,
+            (Some(seen), None) => seen.stamp.bytes == 0,
             (None, _) => false,
         };
         let filter = event_query::event_filter(&Query::new("type=gap"))?;
         let boundary = match (&state.seen, still) {
-            (Some(seen), true) if seen.length == length => seen.boundary,
+            (Some(seen), true) if seen.stamp.bytes == length => seen.boundary,
             // Appended bytes only, from the boundary the last scan stopped at;
             // on first use, or for a store that is no longer the one read, all
             // of it. Only gap records are kept, so no budget is needed.
@@ -101,7 +106,7 @@ impl GapTally {
             None => Vec::new(),
         };
         state.seen = Some(Seen {
-            length,
+            stamp,
             boundary,
             identity,
             anchor,
@@ -220,6 +225,16 @@ mod tests {
         let scans = tally.scans();
         assert_eq!(tally.drops(&store, "7").unwrap().between(0, None), 3);
         assert_eq!(tally.scans(), scans + 1);
+        // Edited in place, with the same length and the same last bytes.
+        std::fs::write(&store, gap(1, "7", "3") + &gap(2, "7", "1")).unwrap();
+        assert_eq!(tally.drops(&store, "7").unwrap().between(0, None), 4);
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&store)
+            .unwrap();
+        file.write_all(gap(1, "7", "6").as_bytes()).unwrap();
+        drop(file);
+        assert_eq!(tally.drops(&store, "7").unwrap().between(0, None), 7);
         // Cleared in place and written again past the old length: the bytes
         // before the old boundary changed, so it is read again, not resumed.
         let cleared = gap(1, "8", "9") + &gap(2, "8", "9") + &gap(3, "7", "1");

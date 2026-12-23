@@ -16,7 +16,7 @@ async fn browser_page_text_and_screenshots_need_allow_content() {
             &ops,
             Connection {
                 base,
-                admission: Admission::flags(true, true, false, allow_content),
+                admission: Admission::flags(true, true, allow_content),
                 timeout: 2.0,
                 expected_instance: None,
             },
@@ -93,7 +93,7 @@ async fn analyst_runs_that_read_an_artifact_need_allow_content() {
             &ops,
             Connection {
                 base,
-                admission: Admission::flags(true, false, !allow_content, allow_content),
+                admission: Admission::flags(true, false, allow_content),
                 timeout: 2.0,
                 expected_instance: None,
             },
@@ -129,13 +129,13 @@ async fn analyst_runs_that_read_an_artifact_need_allow_content() {
 async fn source_format_returns_javascript_and_refuses_bodies() {
     let spec = specification().unwrap();
     let ops = operations(&spec).unwrap();
-    let call = async |base: &str, arguments: serde_json::Value| {
+    let call = async |allow_content: bool, base: &str, arguments: serde_json::Value| {
         call_tool(
             &spec,
             &ops,
             Connection {
                 base,
-                admission: Admission::flags(true, false, false, false),
+                admission: Admission::flags(true, false, allow_content),
                 timeout: 2.0,
                 expected_instance: None,
             },
@@ -149,7 +149,7 @@ async fn source_format_returns_javascript_and_refuses_bodies() {
             "schema": "source-format-v2", "status": "formatted",
             "source": {"kind": kind}, "text": "{ \"access_token\": \"SECRET\" }"
         }));
-        let refused = call(&base, identity.clone()).await;
+        let refused = call(false, &base, identity.clone()).await;
         assert_eq!(refused["isError"], true, "{kind}");
         let text = refused.to_string();
         assert!(!text.contains("SECRET"), "{kind}: {text}");
@@ -157,22 +157,36 @@ async fn source_format_returns_javascript_and_refuses_bodies() {
         assert!(refused.get("structuredContent").is_none(), "{kind}");
     }
     // A document that names no kind cannot prove it is not a body.
-    let refused = call(&serve_once(json!({"text": "SECRET"})), identity.clone()).await;
+    let refused = call(
+        false,
+        &serve_once(json!({"text": "SECRET"})),
+        identity.clone(),
+    )
+    .await;
     assert_eq!(refused["isError"], true);
     assert!(!refused.to_string().contains("SECRET"));
 
-    let base = serve_once(json!({
-        "schema": "source-format-v2", "status": "formatted",
-        "source": {"kind": "javascript"}, "text": "var a = 1;\n"
-    }));
-    let laid = call(&base, identity.clone()).await;
-    assert_eq!(laid["isError"], false, "{laid}");
-    assert_eq!(laid["structuredContent"]["text"], "var a = 1;\n");
+    // JavaScript is laid out at every level, its text only with content.
+    for allow_content in [false, true] {
+        let base = serve_once(json!({
+            "schema": "source-format-v2", "status": "formatted",
+            "source": {"kind": "javascript"}, "text": "var a = 1;\n", "line_count": 1
+        }));
+        let laid = call(allow_content, &base, identity.clone()).await;
+        assert_eq!(laid["isError"], false, "{laid}");
+        assert_eq!(laid["structuredContent"]["line_count"], 1);
+        let text = &laid["structuredContent"]["text"];
+        if allow_content {
+            assert_eq!(text, "var a = 1;\n");
+        } else {
+            assert_eq!(text, &json!({"omitted": "content"}));
+        }
+    }
 
     // Asking for a JSON layout names a body, so no port is ever contacted.
     let mut json_layout = identity.clone();
     json_layout["language"] = json!("json");
-    let refused = call("http://127.0.0.1:1/", json_layout).await;
+    let refused = call(false, "http://127.0.0.1:1/", json_layout).await;
     assert_eq!(refused["isError"], true);
     assert!(
         refused["content"][0]["text"]
@@ -235,23 +249,6 @@ fn image_results_are_checked_before_they_become_image_blocks() {
 fn run_values_drop_digests_and_lengths_below_content_admission() {
     // A 1-byte read's sha256, or the length of a short result, recovers the
     // value, so below --allow-content these keys keep no trace at all.
-    let spec = specification().unwrap();
-    let keys = super::policy_keys(&spec, "run_values", "run_wasm_function");
-    assert_eq!(
-        keys,
-        [
-            "value",
-            "hex",
-            "sha256",
-            "results_match",
-            "match",
-            "inputs_digest"
-        ]
-    );
-    for operation in ["get_wasm_runs", "get_wasm_run_memory"] {
-        assert_eq!(super::policy_keys(&spec, "run_values", operation), keys);
-    }
-    assert!(super::policy_keys(&spec, "run_values", "inspect_wasm").is_empty());
     let record = json!({
         "outcome": {"status": "returned"},
         "results": [{"type": "i32", "value": "1234567"}],
@@ -260,8 +257,7 @@ fn run_values_drop_digests_and_lengths_below_content_admission() {
         "expectation": {"all_match": true},
         "provenance": {"module_sha256": "cd".repeat(32)}
     });
-    let omitted = super::omit_content_fields(&record, None, 160, &[], None, true);
-    let dropped = super::drop_keys(&omitted, &keys);
+    let dropped = withheld("run_wasm_function", &record);
     assert_eq!(
         dropped["results"][0]["value"],
         json!({"omitted": "content"})
@@ -286,4 +282,7 @@ fn run_values_drop_digests_and_lengths_below_content_admission() {
             && !text.contains("5a5a"),
         "{text}"
     );
+    // The same answer in a page of stored runs is held to the same keys.
+    let page = withheld("get_wasm_runs", &json!({"runs": [record]}));
+    assert_eq!(page["runs"][0], dropped);
 }

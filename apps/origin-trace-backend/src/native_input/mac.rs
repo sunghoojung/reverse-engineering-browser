@@ -9,14 +9,16 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod dialog;
 mod input;
 mod snapshot;
 mod tabs;
 
+pub use dialog::{dialog, refuse_under_dialog};
 pub use input::act;
 pub use snapshot::{screen_layout, snapshot};
 pub use tabs::{
-    close_tab, history, navigation_finish, navigation_start, page_loaded, switch_tab, tabs,
+    act_watching_tabs, answer_dialog, close_tab, history, opened, opening, sight, switch_tab, tabs,
 };
 
 type CFTypeRef = *const c_void;
@@ -24,6 +26,7 @@ type CFIndex = isize;
 const UTF8: u32 = 0x0800_0100;
 const AX_POINT: u32 = 1;
 const AX_SIZE: u32 = 2;
+const AX_RANGE: u32 = 4;
 const NUMBER_SINT64: CFIndex = 4;
 const HID_TAP: u32 = 0;
 const MOUSE_MOVED: u32 = 5;
@@ -33,10 +36,12 @@ const CLICK_STATE: u32 = 1;
 const SCROLL_PIXELS: u32 = 0;
 const ESCAPE: u16 = 53;
 const NUMBER_FLOAT64: CFIndex = 6;
-const KEY_A: u16 = 0;
 const BACKSPACE: u16 = 51;
 const ENTER: u16 = 36;
-const FLAG_COMMAND: u64 = 0x0010_0000;
+/// `kCGEventSourceStateCombinedSessionState`: what every app sees.
+const SESSION_STATE: i32 = 0;
+/// Text read back from one field, in UTF-16 units.
+const FIELD_UNITS: CFIndex = 1 << 22;
 const AX_SUCCESS: i32 = 0;
 const AX_ACTION_UNSUPPORTED: i32 = -25206;
 /// `kProcessTransformToUIElementApplication`: registered with the window
@@ -62,6 +67,7 @@ struct ProcessSerial {
     low: u32,
 }
 #[repr(C)]
+#[derive(Clone, Copy, Default)]
 struct CFRange {
     location: CFIndex,
     length: CFIndex,
@@ -74,12 +80,15 @@ struct Api {
     ax_application: unsafe extern "C" fn(i32) -> CFTypeRef,
     ax_system: unsafe extern "C" fn() -> CFTypeRef,
     ax_copy: unsafe extern "C" fn(CFTypeRef, CFTypeRef, *mut CFTypeRef) -> i32,
+    ax_attributes: unsafe extern "C" fn(CFTypeRef, *mut CFTypeRef) -> i32,
+    ax_actions: unsafe extern "C" fn(CFTypeRef, *mut CFTypeRef) -> i32,
     ax_set: unsafe extern "C" fn(CFTypeRef, CFTypeRef, CFTypeRef) -> i32,
     ax_perform: unsafe extern "C" fn(CFTypeRef, CFTypeRef) -> i32,
     ax_pid: unsafe extern "C" fn(CFTypeRef, *mut i32) -> i32,
     ax_timeout: unsafe extern "C" fn(CFTypeRef, f32) -> i32,
     ax_at: unsafe extern "C" fn(CFTypeRef, f32, f32, *mut CFTypeRef) -> i32,
     ax_value: unsafe extern "C" fn(CFTypeRef, u32, *mut c_void) -> u8,
+    ax_value_create: unsafe extern "C" fn(u32, *const c_void) -> CFTypeRef,
     cg_event: unsafe extern "C" fn(CFTypeRef) -> CFTypeRef,
     cg_location: unsafe extern "C" fn(CFTypeRef) -> CGPoint,
     cg_mouse: unsafe extern "C" fn(CFTypeRef, u32, CGPoint, u32) -> CFTypeRef,
@@ -89,6 +98,7 @@ struct Api {
     cg_field: unsafe extern "C" fn(CFTypeRef, u32, i64),
     cg_flags: unsafe extern "C" fn(CFTypeRef, u64),
     cg_post: unsafe extern "C" fn(u32, CFTypeRef),
+    cg_flags_state: unsafe extern "C" fn(i32) -> u64,
     cf_release: unsafe extern "C" fn(CFTypeRef),
     cf_hash: unsafe extern "C" fn(CFTypeRef) -> usize,
     cf_retain: unsafe extern "C" fn(CFTypeRef) -> CFTypeRef,
@@ -164,12 +174,15 @@ fn load() -> Option<Api> {
             ax_application: f!("AXUIElementCreateApplication"),
             ax_system: f!("AXUIElementCreateSystemWide"),
             ax_copy: f!("AXUIElementCopyAttributeValue"),
+            ax_attributes: f!("AXUIElementCopyAttributeNames"),
+            ax_actions: f!("AXUIElementCopyActionNames"),
             ax_set: f!("AXUIElementSetAttributeValue"),
             ax_perform: f!("AXUIElementPerformAction"),
             ax_pid: f!("AXUIElementGetPid"),
             ax_timeout: f!("AXUIElementSetMessagingTimeout"),
             ax_at: f!("AXUIElementCopyElementAtPosition"),
             ax_value: f!("AXValueGetValue"),
+            ax_value_create: f!("AXValueCreate"),
             cg_event: f!("CGEventCreate"),
             cg_location: f!("CGEventGetLocation"),
             cg_mouse: f!("CGEventCreateMouseEvent"),
@@ -179,6 +192,7 @@ fn load() -> Option<Api> {
             cg_field: f!("CGEventSetIntegerValueField"),
             cg_flags: f!("CGEventSetFlags"),
             cg_post: f!("CGEventPost"),
+            cg_flags_state: f!("CGEventSourceFlagsState"),
             cf_release: f!("CFRelease"),
             cf_hash: f!("CFHash"),
             cf_retain: f!("CFRetain"),
@@ -228,12 +242,15 @@ fn cfstr(text: &str) -> Cf {
 }
 /// A bounded prefix of a string; an unpaired surrogate becomes `?`.
 fn string(value: CFTypeRef) -> Option<String> {
+    string_of(value, 4096)
+}
+fn string_of(value: CFTypeRef, limit: CFIndex) -> Option<String> {
     let a = api();
     unsafe {
         if value.is_null() || (a.cf_type)(value) != (a.cf_string_type)() {
             return None;
         }
-        let length = (a.cf_length)(value).min(4096);
+        let length = (a.cf_length)(value).min(limit);
         let mut buffer = vec![0u8; length as usize * 4 + 4];
         let mut used: CFIndex = 0;
         (a.cf_bytes)(
@@ -254,6 +271,21 @@ fn string(value: CFTypeRef) -> Option<String> {
     }
 }
 
+/// The members of an array, each retained.
+fn members(array: &Cf) -> Vec<Cf> {
+    let a = api();
+    unsafe {
+        if (a.cf_type)(array.0) != (a.cf_array_type)() {
+            return Vec::new();
+        }
+        (0..(a.cf_count)(array.0).min(4096))
+            .map(|index| (a.cf_at)(array.0, index))
+            .filter(|member| !member.is_null())
+            .map(|member| Cf((a.cf_retain)(member)))
+            .collect()
+    }
+}
+
 /// A number value as a double.
 fn number(value: CFTypeRef) -> Option<f64> {
     let a = api();
@@ -266,6 +298,10 @@ fn number(value: CFTypeRef) -> Option<f64> {
             .then_some(number)
             .filter(|number| number.is_finite())
     }
+}
+
+fn center(frame: &Rect) -> (f64, f64) {
+    (frame.x + frame.width / 2.0, frame.y + frame.height / 2.0)
 }
 
 struct Ax(Cf);
@@ -287,9 +323,43 @@ impl Ax {
     fn element(&self, name: &str) -> Option<Ax> {
         self.attribute(name).map(Ax)
     }
-    fn set_true(&self, name: &str) -> bool {
+    fn elements(&self, name: &str) -> Vec<Ax> {
+        self.attribute(name)
+            .map(|array| members(&array).into_iter().map(Ax).collect())
+            .unwrap_or_default()
+    }
+    fn set(&self, name: &str, value: CFTypeRef) -> bool {
         let key = cfstr(name);
-        unsafe { (api().ax_set)((self.0).0, key.0, api().boolean_true) == 0 }
+        unsafe { (api().ax_set)((self.0).0, key.0, value) == 0 }
+    }
+    fn set_true(&self, name: &str) -> bool {
+        self.set(name, api().boolean_true)
+    }
+    /// Whether the element's attribute or action names include `name`.
+    fn lists(
+        &self,
+        names: unsafe extern "C" fn(CFTypeRef, *mut CFTypeRef) -> i32,
+        name: &str,
+    ) -> bool {
+        let mut array: CFTypeRef = null();
+        let error = unsafe { names((self.0).0, &mut array) };
+        error == 0
+            && !array.is_null()
+            && members(&Cf(array))
+                .iter()
+                .any(|item| string(item.0).as_deref() == Some(name))
+    }
+    /// The selected range of a field's text, in UTF-16 units.
+    fn selection(&self) -> Option<CFRange> {
+        let value = self.attribute("AXSelectedTextRange")?;
+        let mut range = CFRange::default();
+        (unsafe { (api().ax_value)(value.0, AX_RANGE, (&mut range as *mut CFRange).cast()) } != 0)
+            .then_some(range)
+    }
+    fn select(&self, range: CFRange) -> bool {
+        let value =
+            Cf(unsafe { (api().ax_value_create)(AX_RANGE, (&range as *const CFRange).cast()) });
+        !value.0.is_null() && self.set("AXSelectedTextRange", value.0)
     }
     fn perform(&self, action: &str) -> i32 {
         let key = cfstr(action);
@@ -432,20 +502,25 @@ impl Node for Ax {
         self.text("AXIdentifier")
     }
     fn children(&self) -> Vec<Self> {
-        let Some(array) = self.attribute("AXChildren") else {
-            return Vec::new();
-        };
-        let a = api();
-        unsafe {
-            if (a.cf_type)(array.0) != (a.cf_array_type)() {
-                return Vec::new();
-            }
-            (0..(a.cf_count)(array.0).min(4096))
-                .map(|index| (a.cf_at)(array.0, index))
-                .filter(|child| !child.is_null())
-                .map(|child| Ax(Cf((a.cf_retain)(child))))
-                .collect()
-        }
+        self.elements("AXChildren")
+    }
+    fn selected(&self) -> Option<bool> {
+        self.boolean("AXSelected")
+    }
+    /// Chromium answers "not expanded" for every element, so only one that
+    /// lists the attribute has a closed state.
+    fn expanded(&self) -> Option<bool> {
+        self.boolean("AXExpanded")
+            .filter(|open| *open || self.lists(api().ax_attributes, "AXExpanded"))
+    }
+    fn modal(&self) -> bool {
+        self.boolean("AXModal") == Some(true)
+    }
+    fn default_button(&self) -> Option<Self> {
+        self.element("AXDefaultButton")
+    }
+    fn cancel_button(&self) -> Option<Self> {
+        self.element("AXCancelButton")
     }
 }
 
@@ -515,19 +590,82 @@ fn browser(pid: i32) -> Result<(Ax, Ax)> {
     // reads the application's role. It refuses AXManualAccessibility, which
     // is Electron's request.
     let _ = app.role();
-    let window = app
-        .element("AXFocusedWindow")
-        .or_else(|| app.element("AXMainWindow"))
-        .ok_or_else(|| lost("The capture browser has no open window. No input was sent."))?;
+    // For such a client alone it leaves out what is checked and which
+    // controls can be pressed, and ignores a press sent to one. It adds them
+    // for a client that asks for this attribute, as a screen reader does. It
+    // answers the request with an error and carries it out all the same.
+    if app.boolean("AXEnhancedUserInterface") != Some(true) {
+        app.set_true("AXEnhancedUserInterface");
+    }
+    // A dialog is a window of its own and takes the focus. The page and the
+    // tabs are in the main window behind it.
+    let focused = app.element("AXFocusedWindow");
+    let standard = focused
+        .as_ref()
+        .is_some_and(|window| window.subrole().as_deref() == Some("AXStandardWindow"));
+    let window = if standard {
+        focused
+    } else {
+        app.element("AXMainWindow").or(focused)
+    };
+    let window =
+        window.ok_or_else(|| lost("The capture browser has no open window. No input was sent."))?;
     Ok((app, window))
+}
+
+/// The first controls of a page, enough to tell whether one can be pressed.
+fn pressable(page: &Ax, deadline: Instant) -> Option<bool> {
+    let (listing, nodes) = collect(page.retain(), Some(deadline))?;
+    let mut found = None;
+    for (element, node) in listing.elements.iter().zip(&nodes) {
+        if ["button", "link", "checkbox", "radio", "popup"].contains(&element.role)
+            && !element.state.disabled
+        {
+            if node.lists(api().ax_actions, "AXPress") {
+                return Some(true);
+            }
+            found = Some(false);
+        }
+    }
+    found
+}
+
+/// Waits, once per browser, until the page's controls carry the state that
+/// `browser` asked for: Chromium takes about two seconds to add it. A page
+/// without controls has no state to wait for.
+fn await_state(pid: i32, page: &Ax, until: Option<Instant>) {
+    static READY: std::sync::Mutex<Option<i32>> = std::sync::Mutex::new(None);
+    let ready = || {
+        READY
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    };
+    if *ready() == Some(pid) {
+        return;
+    }
+    let limit = Instant::now() + Duration::from_secs(5);
+    let deadline = until.map_or(limit, |until| until.min(limit));
+    loop {
+        match pressable(page, deadline) {
+            None => return,
+            Some(true) => break,
+            // Not asked again: a control whose state never comes says so.
+            Some(false) if Instant::now() >= limit => break,
+            Some(false) if Instant::now() >= deadline => return,
+            Some(false) => sleep(left(deadline, Duration::from_millis(200))),
+        }
+    }
+    *ready() = Some(pid);
 }
 
 /// The tab's web page. Its tree can take a moment to appear the first
 /// time it is requested, so it is looked for up to three seconds, never past
-/// an action's deadline `until`.
+/// an action's deadline `until`. A tab that shows something else for longer
+/// than a page takes to replace it is not waited for.
 fn page(window: &Ax, until: Option<Instant>) -> Result<Ax> {
     let limit = Instant::now() + Duration::from_secs(3);
     let deadline = until.map_or(limit, |until| until.min(limit));
+    let other = Instant::now() + Duration::from_millis(800);
     loop {
         if let Some(page) = find_page(window.retain(), Some(deadline)) {
             return Ok(page);
@@ -535,10 +673,12 @@ fn page(window: &Ax, until: Option<Instant>) -> Result<Ax> {
         if until.is_some_and(|until| Instant::now() >= until) {
             return Err(out_of_time("No input was sent."));
         }
-        if Instant::now() >= deadline {
-            return Err(lost(
-                "The capture browser's tab shows no HTTP(S) page. Open one with open_url. No input was sent.",
-            ));
+        let state = crate::browser_page::read_window(window.retain(), Some(deadline))
+            .sight()
+            .state;
+        let waits = state == crate::browser_page::PageState::Loading;
+        if Instant::now() >= if waits { deadline } else { other.min(deadline) } {
+            return Err(tabs::no_page(state));
         }
         sleep(Duration::from_millis(200).min(deadline.saturating_duration_since(Instant::now())));
     }
@@ -601,31 +741,50 @@ fn activate(app: &Ax, window: &Ax, pid: i32, until: Instant) -> Result<()> {
     ))
 }
 
-fn post(event: CFTypeRef) {
-    if !event.is_null() {
+/// The window server, which takes an action's events.
+struct Quartz;
+impl hands::Screen for Quartz {
+    fn post(&mut self, event: &hands::Event) {
+        use hands::What;
+        let at = |(x, y): (f64, f64)| CGPoint { x, y };
         unsafe {
-            (api().cg_post)(HID_TAP, event);
-            (api().cf_release)(event);
+            let made = match &event.what {
+                What::Key { code, down, text } => {
+                    let made = (api().cg_key)(null(), *code, u8::from(*down));
+                    if !text.is_empty() && !made.is_null() {
+                        (api().cg_unicode)(made, text.len() as c_ulong, text.as_ptr());
+                    }
+                    made
+                }
+                What::Button { down, point, click } => {
+                    let kind = if *down { LEFT_DOWN } else { LEFT_UP };
+                    let made = (api().cg_mouse)(null(), kind, at(*point), 0);
+                    if !made.is_null() {
+                        (api().cg_field)(made, CLICK_STATE, *click);
+                    }
+                    made
+                }
+                What::Move { point } => (api().cg_mouse)(null(), MOUSE_MOVED, at(*point), 0),
+                What::Wheel { dx, dy } => (api().cg_scroll)(null(), SCROLL_PIXELS, 2, -*dy, -*dx),
+            };
+            if !made.is_null() {
+                // Always set: an event made without flags takes the ones that
+                // are on at that moment.
+                (api().cg_flags)(made, event.flags);
+                (api().cg_post)(HID_TAP, made);
+                (api().cf_release)(made);
+            }
         }
     }
-}
-fn mouse(kind: u32, point: (f64, f64), clicks: i64) {
-    unsafe {
-        let event = (api().cg_mouse)(
-            null(),
-            kind,
-            CGPoint {
-                x: point.0,
-                y: point.1,
-            },
-            0,
-        );
-        if clicks > 0 && !event.is_null() {
-            (api().cg_field)(event, CLICK_STATE, clicks);
-        }
-        post(event);
+    fn flags(&self) -> u64 {
+        unsafe { (api().cg_flags_state)(SESSION_STATE) }
+    }
+    fn pause(&mut self, milliseconds: u64) {
+        sleep(Duration::from_millis(milliseconds));
     }
 }
+type Hands = hands::Hands<Quartz>;
+
 fn pointer() -> (f64, f64) {
     unsafe {
         let event = (api().cg_event)(null());
@@ -635,34 +794,6 @@ fn pointer() -> (f64, f64) {
         let point = (api().cg_location)(event);
         (api().cf_release)(event);
         (point.x, point.y)
-    }
-}
-fn move_to(point: (f64, f64)) {
-    for step in path(pointer(), point, 14) {
-        mouse(MOUSE_MOVED, step, 0);
-        sleep(Duration::from_millis(12));
-    }
-}
-fn key(code: u16, text: Option<&[u16]>) {
-    key_with(code, text, 0);
-}
-/// A key with modifier flags; only Command-A (select all in a field)
-/// uses one.
-fn key_with(code: u16, text: Option<&[u16]>, flags: u64) {
-    for down in [1u8, 0] {
-        unsafe {
-            let event = (api().cg_key)(null(), code, down);
-            if let Some(text) = text
-                && !event.is_null()
-            {
-                (api().cg_unicode)(event, text.len() as c_ulong, text.as_ptr());
-            }
-            if flags != 0 && !event.is_null() {
-                (api().cg_flags)(event, flags);
-            }
-            post(event);
-        }
-        sleep(Duration::from_millis(18));
     }
 }
 

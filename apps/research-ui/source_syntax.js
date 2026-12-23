@@ -122,26 +122,49 @@
           span: chunk => ({text, start: chunk * units, end: Math.min(text.length, (chunk + 1) * units), base: 0})};
       }
       // A hex view: one chunk per page of rows, formatted when it is scanned. A
-      // row ends in a newline, which no query holds, so no match leaves its page.
+      // row ends in a newline, which no text query holds, so its matches never
+      // leave their page. A byte string can run into the next rows, so a search
+      // for one asks for `tail` rows past the page.
       function sourceFindHexDocument(bytes) {
         const layout = sourceHexLayout(bytes.length), units = SOURCE_HEX_PAGE_ROWS * layout.rowUnits;
         let cached = null;
         return {kind: 'hex', source: bytes, chunkUnits: units, rowUnits: layout.rowUnits,
           chunks: Math.max(1, Math.ceil(sourceHexRows(bytes) / SOURCE_HEX_PAGE_ROWS)),
-          span: chunk => {
-            if (cached?.chunk !== chunk) {
-              const text = sourceHexText(bytes, chunk * SOURCE_HEX_PAGE_ROWS, SOURCE_HEX_PAGE_ROWS, layout);
-              cached = {chunk, span: {text, start: 0, end: text.length, base: chunk * units}};
+          span: (chunk, tail = 0) => {
+            if (cached?.chunk !== chunk || cached.tail !== tail) {
+              const text = sourceHexText(bytes, chunk * SOURCE_HEX_PAGE_ROWS, SOURCE_HEX_PAGE_ROWS + tail, layout);
+              cached = {chunk, tail, span: {text, start: 0, end: Math.min(text.length, units), base: chunk * units}};
             }
             return cached.span;
           }};
+      }
+      // Two or more bytes typed with or without spaces between them. One pair
+      // of digits stays text: it is as likely part of an address.
+      function sourceFindHexBytes(query) {
+        return /^\s*(?:[0-9a-f]{2}\s*){2,}$/i.test(query) ? query.match(/[0-9a-f]{2}/gi) : null;
+      }
+      // Finds the bytes in a hex view's cells, also where they continue on the
+      // next row (past the printable column and the address), or the query as
+      // printed. Every part has one fixed width, so a scan stays linear.
+      function sourceFindHexPattern(document, bytes, literal) {
+        const next = `(?: |  \\|[^\\n]{16}\\|\\n[0-9a-f]{${document.rowUnits - 70}}  )`;
+        return new RegExp(`${bytes.join(next)}|${literal.source}`, literal.flags);
+      }
+      // The cells a match covers, one part per row it runs over.
+      function sourceFindHexParts(document, match) {
+        const {rowUnits} = document, cells = rowUnits - 68, end = match.offset + match.length;
+        const first = Math.floor(match.offset / rowUnits), last = Math.floor((end - 1) / rowUnits);
+        return Array.from({length: last - first + 1}, (_, index) => {
+          const line = first + index, column = index ? cells : match.offset % rowUnits;
+          return {line, column, length: (line === last ? end - line * rowUnits : cells + 47) - column};
+        });
       }
       // Calls visit(offset, length) for each match that starts in the span,
       // from `from`, until visit returns false. The scanned text ends one
       // longest match past the span, so each exec stays within one chunk.
       function sourceFindSpan(search, chunk, visit) {
-        const span = search.document.span(chunk), {text} = span;
-        const from = Math.max(span.start, search.resume.get(chunk) ?? 0);
+        const span = search.document.span(chunk, search.tail), {text} = span;
+        const from = Math.max(span.start, (search.resume.get(chunk) ?? 0) - span.base);
         const stop = Math.min(text.length, span.end + search.margin);
         const window = from === 0 && stop === text.length ? text : text.slice(from, stop);
         const {pattern} = search;
@@ -149,7 +172,7 @@
         for (let match = pattern.exec(window); match !== null; match = pattern.exec(window)) {
           const index = from + match.index;
           if (index >= span.end) break;
-          if (index + match[0].length > span.end) search.resume.set(chunk + 1, index + match[0].length);
+          if (index + match[0].length > span.end) search.resume.set(chunk + 1, span.base + index + match[0].length);
           if (visit(span.base + index, match[0].length) === false) return;
         }
       }
@@ -157,11 +180,15 @@
       // later slice until the last chunk is counted.
       function startSourceFind(document, query, {matchCase = false, onProgress = () => {}, schedule = step => setTimeout(step, 0),
         now = () => (globalThis.performance ?? Date).now(), sliceMs = SOURCE_FIND_SLICE_MS} = {}) {
-        const {pattern, error} = sourceFindPattern(query, matchCase);
+        const {pattern: literal, error} = sourceFindPattern(query, matchCase);
+        const bytes = literal && document.kind === 'hex' ? sourceFindHexBytes(query) : null;
+        const pattern = bytes ? sourceFindHexPattern(document, bytes, literal) : literal;
+        // The rows a byte string can run into past its first one.
+        const tail = bytes ? Math.ceil((bytes.length - 1) / 16) : 0;
         const search = {document, query, matchCase, pattern, error, status: pattern ? 'running' : error ? 'error' : 'done',
-          counts: new Uint32Array(document.chunks), resume: new Map(), scanned: 0, total: 0,
+          counts: new Uint32Array(document.chunks), resume: new Map(), scanned: 0, total: 0, tail,
           // The longest match: case folding keeps a code point's count but may pair a BMP unit with a surrogate pair.
-          margin: 2 * query.length, cancelled: false};
+          margin: 2 * query.length + (bytes ? 3 * bytes.length + tail * document.rowUnits : 0), cancelled: false};
         if (!pattern) return search;
         const step = scheduled => {
           if (search.cancelled) return;

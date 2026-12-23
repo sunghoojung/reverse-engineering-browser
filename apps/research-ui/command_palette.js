@@ -1,13 +1,14 @@
-/* Command palette (Cmd/Ctrl + K): reach any workspace, action or retained
+/* Command palette (Cmd/Ctrl + K): reach any workspace, action or captured
  * evidence by name. It only calls each owner's existing navigation; it never
- * fetches, captures or runs page code, and every result is inserted as text.
+ * reads evidence itself, captures or runs page code, and every result is
+ * inserted as text. A provider may search a stored index and answer later.
  * The registry loads before every other module so any of them can add a
  * result group at load time, before or after app.js mounts the dialog. */
 (function () {
   'use strict';
   // Each group lists at most 50 results and states how many more matched.
-  // Providers are synchronous; scanning stops after 10,000 candidates so one
-  // large catalog cannot stall typing, and the group says so.
+  // Scanning stops after 10,000 candidates so one large catalog cannot stall
+  // typing, and the group says so.
   const GROUP_LIMIT = 50, CANDIDATE_LIMIT = 10000, QUERY_LIMIT = 256, TEXT_LIMIT = 1024;
   const external = new Map();
   let builtin = [];
@@ -18,7 +19,8 @@
     if (!provider || typeof provider !== 'object' || !label(provider.id, 64) || !label(provider.group, 64) || typeof provider.search !== 'function') {
       throw new TypeError('A palette provider needs {id, group, search(query)}: a non-empty id and group of at most 64 characters and a function.');
     }
-    return Object.freeze({id: provider.id, group: provider.group, search: provider.search, empty});
+    return Object.freeze({id: provider.id, group: provider.group, search: provider.search, empty,
+      stop: typeof provider.stop === 'function' ? provider.stop : null});
   }
 
   // Registering an existing id replaces that provider in place. The returned
@@ -48,19 +50,25 @@
     return inDetail < 0 ? -1 : inDetail === 2 ? 4 : 3;
   }
 
-  // Pure result model: groups in provider order, each ranked and capped. An
-  // empty query lists only the built-in groups marked for it (workspaces and
-  // actions); providers are not asked. A provider that throws or returns
-  // something other than a list becomes a note in its own group.
-  function results(rawQuery) {
+  // Result model: groups in provider order, each ranked and capped. An empty
+  // query lists only the built-in groups marked for it (workspaces and
+  // actions); providers are not asked. A provider returns a list, or
+  // {items, more, notes, searching} when it knows more than its items: `more`
+  // counts matches it did not list, and `searching` says that it is still
+  // reading and calls `changed` once its answer is there. An item marked
+  // `matched` was matched by the provider, so its text is ranked but never
+  // filtered. A provider that throws or returns anything else becomes a note
+  // in its own group.
+  function results(rawQuery, changed = () => {}) {
     const query = String(rawQuery ?? '').slice(0, QUERY_LIMIT).trim();
     const needle = query.toLowerCase();
     const groups = [];
     for (const provider of [...builtin, ...external.values()]) {
       if (!needle && !provider.empty) continue;
-      const group = {id: provider.id, label: provider.group, items: [], more: 0, notes: []};
+      const group = {id: provider.id, label: provider.group, items: [], more: 0, notes: [], searching: false};
       try {
-        const candidates = provider.search(query);
+        const found = provider.search(query, {changed});
+        const answer = Array.isArray(found) ? {items: found} : found, candidates = answer?.items;
         if (!Array.isArray(candidates)) throw new TypeError('The provider did not return a list.');
         const scanned = Math.min(candidates.length, CANDIDATE_LIMIT), ranked = [];
         let malformed = 0;
@@ -70,15 +78,17 @@
               (item.detail !== undefined && item.detail !== null && typeof item.detail !== 'string')) {malformed++; continue;}
           const title = item.title.slice(0, TEXT_LIMIT), detail = (item.detail ?? '').slice(0, TEXT_LIMIT);
           const rank = needle ? matchRank(needle, title, detail) : 0;
-          if (rank >= 0) ranked.push({rank, index, title, detail, run: item.run});
+          if (rank >= 0 || item.matched === true) ranked.push({rank: rank < 0 ? 5 : rank, index, title, detail, run: item.run});
         }
         ranked.sort((a, b) => a.rank - b.rank || a.index - b.index);
         group.items = ranked.slice(0, GROUP_LIMIT).map(({title, detail, run}) => ({title, detail, run}));
-        group.more = ranked.length - group.items.length;
+        group.more = ranked.length - group.items.length + (Number.isSafeInteger(answer.more) && answer.more > 0 ? answer.more : 0);
+        group.searching = answer.searching === true;
+        group.notes = (Array.isArray(answer.notes) ? answer.notes : []).map(note => String(note).slice(0, TEXT_LIMIT));
         if (candidates.length > scanned) group.notes.push(`Only the first ${CANDIDATE_LIMIT.toLocaleString('en-US')} of ${candidates.length.toLocaleString('en-US')} candidates were matched; refine the query.`);
         if (malformed) group.notes.push(`${malformed} malformed ${malformed === 1 ? 'result was' : 'results were'} ignored.`);
       } catch {
-        group.items = []; group.more = 0;
+        group.items = []; group.more = 0; group.searching = false;
         group.notes = ['This group is unavailable: its search failed. Other results are unaffected.'];
       }
       if (group.items.length || group.notes.length) groups.push(group);
@@ -94,7 +104,7 @@
     const status = document.getElementById('command-palette-status');
     if (!dialog || !input || !list || !status) return null;
     builtin = providers.map(provider => admit(provider, provider.empty === true));
-    let rows = [], active = -1, opener = null;
+    let rows = [], active = -1, opener = null, moved = false;
     const element = (tag, className, text) => {
       const node = document.createElement(tag); node.className = className;
       if (text !== undefined) node.textContent = text;
@@ -109,9 +119,23 @@
       input.setAttribute('aria-activedescendant', row.option.id);
       if (scroll) row.option.scrollIntoView?.({block: 'nearest'});
     }
+    const rowKey = row => row && JSON.stringify([row.group, row.item.title, row.item.detail]);
+    // A late answer redraws the list for the same text. The result the reader
+    // moved to stays the active one; otherwise the first is.
+    function refresh() {
+      if (!dialog.open) return;
+      const kept = moved ? rowKey(rows[active]) : null, top = list.scrollTop;
+      render();
+      const at = kept === null ? -1 : rows.findIndex(row => rowKey(row) === kept);
+      if (at < 0) return;
+      moved = true;
+      list.scrollTop = top;
+      activate(at);
+    }
     function render() {
-      const groups = results(input.value);
-      rows = []; active = -1;
+      const query = input.value;
+      const groups = results(query, () => { if (dialog.open && input.value === query) refresh(); });
+      rows = []; active = -1; moved = false;
       const sections = groups.map((group, groupIndex) => {
         const section = element('div', 'command-palette-group');
         const heading = element('div', 'command-palette-heading', group.label);
@@ -125,8 +149,8 @@
           option.append(element('span', 'command-palette-title', item.title));
           if (item.detail) option.append(element('span', 'command-palette-detail', item.detail));
           option.addEventListener('click', () => execute(index));
-          option.addEventListener('pointermove', () => { if (active !== index) activate(index, false); });
-          section.append(option); rows.push({option, item});
+          option.addEventListener('pointermove', () => { if (active !== index) {moved = true; activate(index, false);} });
+          section.append(option); rows.push({option, item, group: group.id});
         }
         const notes = [...(group.more ? [`${group.more} more, refine the query`] : []), ...group.notes];
         for (const note of notes) {
@@ -134,13 +158,14 @@
         }
         return section;
       });
-      const query = input.value.trim();
-      if (!sections.length) sections.push(element('p', 'command-palette-empty', `Nothing matches “${query}”. Workspaces, actions, retained requests, files and VM findings were searched.`));
+      const text = query.trim();
+      if (!sections.length) sections.push(element('p', 'command-palette-empty', `Nothing matches “${text}”. Workspaces, actions, requests, files and VM findings were searched.`));
       list.replaceChildren(...sections);
       activate(0);
       const capped = groups.filter(group => group.more).map(group => `${group.label} shows ${group.items.length} of ${group.items.length + group.more}`);
-      status.textContent = !query ? 'Type to search retained requests, files and findings.'
-        : `${rows.length} ${rows.length === 1 ? 'result' : 'results'}${capped.length ? ` · ${capped.join(', ')}; refine the query` : ''}`;
+      const searching = groups.some(group => group.searching);
+      status.textContent = !text ? 'Type to search requests, files and findings.'
+        : `${rows.length} ${rows.length === 1 ? 'result' : 'results'}${searching ? ' so far · still searching' : ''}${capped.length ? ` · ${capped.join(', ')}; refine the query` : ''}`;
     }
     function open(initialQuery) {
       if (!dialog.open) {
@@ -160,8 +185,10 @@
       if (!dialog.open) return;
       dialog.close();
       trigger?.setAttribute('aria-expanded', 'false');
-      // Results hold run() closures over evidence identities; drop them.
-      list.replaceChildren(); rows = []; active = -1;
+      // Results hold run() closures over evidence identities; drop them, and
+      // stop a search nobody waits for.
+      list.replaceChildren(); rows = []; active = -1; moved = false;
+      for (const provider of [...builtin, ...external.values()]) provider.stop?.();
       input.removeAttribute('aria-activedescendant');
       const target = opener; opener = null;
       if (target?.isConnected && typeof target.focus === 'function') target.focus({preventScroll: true});
@@ -184,7 +211,7 @@
       if (event.key === 'Tab') {event.preventDefault(); return;}
       if (event.altKey || event.ctrlKey || event.metaKey) return;
       const move = {ArrowDown: active + 1, ArrowUp: active - 1, Home: 0, End: rows.length - 1}[event.key];
-      if (move !== undefined) {event.preventDefault(); if (rows.length) activate(move); return;}
+      if (move !== undefined) {event.preventDefault(); if (rows.length) {moved = true; activate(move);} return;}
       if (event.key === 'Enter' && !event.isComposing) {event.preventDefault(); execute(active);}
     });
     dialog.addEventListener('cancel', event => {event.preventDefault(); close();});

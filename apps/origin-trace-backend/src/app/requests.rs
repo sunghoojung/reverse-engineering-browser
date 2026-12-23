@@ -256,6 +256,7 @@ impl App {
                             artifacts: &options.artifacts,
                             credentials: request_headers::Credentials::Returned,
                             page: None,
+                            source_bodies: false,
                         },
                         |row, entries| {
                             map.add_row(row, entries);
@@ -643,6 +644,7 @@ impl App {
                     artifacts: &options.artifacts,
                     credentials,
                     page,
+                    source_bodies: true,
                 },
             );
         });

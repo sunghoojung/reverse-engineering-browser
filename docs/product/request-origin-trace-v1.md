@@ -85,9 +85,12 @@ produce an ambiguous result instead of an arbitrary trace.
   record that parses as a whole object is read as written.
 - Event and edge records are capped at 4 KiB, and artifact records at the
   manifest's bound, which fits a 2 MiB URL.
-  An oversized, malformed or duplicate record anywhere in a store refuses every
-  trace over that store until it is cleared: a trace never walks past damaged
-  evidence.
+  A line that is longer, or is no valid record, hides only itself: a trace reads
+  the records around it and reports one `capture_gap` per store with the count
+  of such lines and the bytes of the first three, since a record the trace
+  misses may be one of them. A duplicate event identity anywhere in a store
+  still refuses every trace over it: a trace cannot tell which of the two an
+  edge names.
 - Traversal stops after 32 steps and reports `step_limit`. A time-adjacent row
   may occupy the last step without the limit being the reason traversal stopped.
 - Timestamp proximity is bounded to one millisecond, requires a different
@@ -113,7 +116,7 @@ produce an ambiguous result instead of an arbitrary trace.
   own sequence slot and is a sampling limit of its own category. Like Traffic,
   a request trace neither counts it as a `capture_gap` nor refuses the store
   over it. A gap whose payload is neither a count nor a reason identifier is
-  still malformed. Wasm executions past that cap are separate
+  malformed and named like any other line that cannot be read. Wasm executions past that cap are separate
   `wasm_dispatch_overflow` and `wasm_indirect_overflow` event-store records.
   A request trace does not turn them into parent edges or full observations.
 

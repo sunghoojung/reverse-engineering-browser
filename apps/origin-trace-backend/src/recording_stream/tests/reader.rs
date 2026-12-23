@@ -8,9 +8,9 @@ use super::{
 };
 use crate::recording_stream::{
     code_cache::CodeCache,
-    query::{Cursor, Detail, Item},
     reader::{Place, StreamReader},
     source::Recording,
+    steps::{Cursor, Detail, Item},
     walk::FuncKey,
 };
 use std::sync::Arc;
@@ -123,7 +123,7 @@ pub fn whole(words: Vec<u64>) -> (Disk, StreamReader) {
 fn triple(item: &Item) -> (u32, u32, u32) {
     (
         item.instance.expect("a Wasm step names its instance"),
-        item.function.function,
+        item.function.function.unwrap_or(0),
         item.offset.expect("an instruction has an offset"),
     )
 }
@@ -142,6 +142,52 @@ pub fn all_steps(reader: &StreamReader, detail: Detail, page: usize) -> Vec<Item
         match got.next {
             Some(next) => at = next,
             None => return out,
+        }
+    }
+}
+
+/// Wherever a forward page starts, `previous` leads back over exactly the
+/// items that stand before it.
+#[test]
+fn a_forward_page_says_where_the_page_before_it_ends() {
+    let place = |i: &Item| (i.step, i.kind, i.depth, i.offset);
+    for world in [
+        looped_world(4, 2),
+        super::js_cases::wasm_and_js(true, true),
+        super::js_cases::throwing_world(true),
+    ] {
+        let (words, _) = world.finish();
+        let count = words.len() as u64;
+        let (_disk, reader) = whole(words);
+        reader.build(None).unwrap();
+        for detail in [Detail::Call, Detail::Branch, Detail::Instruction] {
+            let one: Vec<_> = all_steps(&reader, detail, 1000).iter().map(place).collect();
+            let steps = one.last().unwrap().0;
+            let starts = (0..=steps + 2)
+                .flat_map(|step| (0..3).map(move |skip| (Place::Step(step), skip)))
+                .chain((0..=count).map(|word| (Place::Word(word), 0)));
+            for (start, skip) in starts {
+                let page = reader.steps(start, skip, detail, 4, BUDGET).unwrap();
+                let mut joined: Vec<_> = page.items.iter().map(place).collect();
+                let mut before = page.previous;
+                while let Some(cursor) = before {
+                    let back = reader.steps_before(cursor, detail, 5, BUDGET).unwrap();
+                    joined.splice(0..0, back.items.iter().map(place));
+                    before = back.previous;
+                }
+                assert_eq!(
+                    joined,
+                    one[..joined.len()],
+                    "{detail:?} from {start:?} after {skip}"
+                );
+                assert!(
+                    !page.items.is_empty() || joined.len() == one.len(),
+                    "{detail:?} from {start:?} after {skip}: {:?} leads to {} of {}",
+                    page.previous,
+                    joined.len(),
+                    one.len()
+                );
+            }
         }
     }
 }
@@ -256,7 +302,12 @@ fn a_whole_stream_has_a_whole_verdict_and_every_answer_matches_the_executor() {
     assert_eq!(summary.callees.len(), 1);
     assert_eq!(
         (
-            summary.callees[0].function.as_ref().unwrap().function,
+            summary.callees[0]
+                .function
+                .as_ref()
+                .unwrap()
+                .function
+                .unwrap_or(0),
             summary.callees[0].count
         ),
         (0, 900)
@@ -298,10 +349,25 @@ fn a_whole_stream_has_a_whole_verdict_and_every_answer_matches_the_executor() {
     assert_eq!(hits.iter().filter(|h| h.outcome == Some(0)).count(), 3);
     assert!(hits.iter().all(|h| h.outcome.is_some()));
 
-    // Branch and call detail are the same execution at coarser grain.
+    // Branch and call detail are the same execution at coarser grain: a
+    // branch page holds the calls and returns too.
+    let decided = |items: &[Item]| -> Vec<(u64, Option<u32>)> {
+        let own = items.iter().filter(|i| i.outcome.is_some());
+        own.map(|i| (i.step, i.outcome)).collect()
+    };
     let branches = all_steps(&reader, Detail::Branch, 100);
-    assert_eq!(branches.len(), 900);
+    assert_eq!(decided(&branches).len(), 900);
+    assert_eq!(decided(&branches), decided(&steps));
     let calls = all_steps(&reader, Detail::Call, 100);
+    let place = |i: &Item| (i.step, i.kind, i.depth, i.offset);
+    assert_eq!(
+        branches
+            .iter()
+            .filter(|i| i.kind != "branch")
+            .map(place)
+            .collect::<Vec<_>>(),
+        calls.iter().map(place).collect::<Vec<_>>()
+    );
     let mut kinds = std::collections::BTreeMap::new();
     for item in &calls {
         *kinds.entry(item.kind).or_insert(0) += 1;
@@ -332,8 +398,8 @@ fn an_event_is_found_in_the_flow_with_the_stack_around_it() {
         .expect("the second call's event");
     assert_eq!(at.event.sequence, 702);
     assert_eq!(at.stack.len(), 2);
-    assert_eq!(at.stack[0].function.function, 2);
-    assert_eq!(at.stack[1].function.function, 1);
+    assert_eq!(at.stack[0].function.function, Some(2));
+    assert_eq!(at.stack[1].function.function, Some(1));
     // Both calls of function 2 ran before the second event: its place is
     // after the instructions up to the second import call.
     assert!(at.step > 0 && (at.step as usize) < truth.len());
@@ -368,6 +434,20 @@ fn javascript_streams_answer_the_same_questions() {
     let looping: Vec<_> = summary.branches.iter().filter(|b| b.loop_site).collect();
     assert_eq!(looping.len(), 1, "{summary:#?}");
     assert_eq!(looping[0].outcomes, [(1, 40)]);
+    // The bit a return leaves in the stream is no decision.
+    let returned: Vec<_> = all_steps(&reader, Detail::Branch, 97)
+        .into_iter()
+        .filter(|i| i.kind == "return")
+        .collect();
+    assert_eq!(returned.len(), 41);
+    assert!(returned.iter().all(|i| i.outcome.is_none()));
+    for branch in &summary.branches {
+        assert!(
+            returned
+                .iter()
+                .all(|i| i.function.id != 0 || i.offset != Some(branch.offset))
+        );
+    }
     assert_eq!(summary.callees.len(), 1);
     assert_eq!(summary.callees[0].count, 40);
     assert!(summary.function.script_id.is_some());
@@ -379,7 +459,7 @@ pub fn summary_text(reader: &StreamReader) -> String {
         let key = FuncKey {
             wasm: desc.kind == "wasm",
             id: desc.id,
-            func: desc.function,
+            func: desc.function.unwrap_or(0),
         };
         let summary = reader.function_summary(key, 10).unwrap().unwrap();
         out.push_str(&format!(
@@ -456,11 +536,7 @@ fn pages_of_any_size_cut_the_same_walk_in_both_directions() {
         assert!(reader.verdict(None).unwrap().whole, "{name}");
         for detail in [Detail::Call, Detail::Branch, Detail::Instruction] {
             let one = all_steps(&reader, detail, 1000);
-            // A world with no branch decision has no branch steps to page.
-            assert!(
-                detail == Detail::Branch || !one.is_empty(),
-                "{name} {detail:?}"
-            );
+            assert!(!one.is_empty(), "{name} {detail:?}");
             for page in [1usize, 2, 3, 7, 50] {
                 let forward = all_steps(&reader, detail, page);
                 assert_eq!(

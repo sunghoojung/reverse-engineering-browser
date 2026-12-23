@@ -242,7 +242,8 @@ fn observation_sites_resolve_when_the_stack_holds_no_script() {
 
     // An unreadable manifest leaves the records and names why; nothing
     // unsettled is kept, so the next read tries again.
-    std::fs::write(artifacts.join("manifest.jsonl"), "not json\n").unwrap();
+    std::fs::remove_file(artifacts.join("manifest.jsonl")).unwrap();
+    std::fs::create_dir(artifacts.join("manifest.jsonl")).unwrap();
     let mut failed = raw[..2].to_vec();
     let failing = fresh();
     annotate(&failing, &mut failed, false);

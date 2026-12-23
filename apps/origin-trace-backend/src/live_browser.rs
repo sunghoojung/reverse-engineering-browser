@@ -3,7 +3,7 @@
 //! profile and launcher this backend was started with. Neither touches another
 //! browser, and neither runs page JavaScript.
 use crate::{
-    browser_page::{self, Action, PageRequest, Until},
+    browser_page::{self, Action, PageRequest, PageState, Until},
     config::Options,
     error::{Code, Error, Result},
     event_query, native_input, native_screen, validation,
@@ -14,6 +14,7 @@ use std::{
     os::unix::process::ExitStatusExt,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
@@ -55,6 +56,10 @@ pub struct LiveBrowser {
     launcher_pid: Option<i32>,
     store: PathBuf,
     wasm_budget_reset_file: Option<PathBuf>,
+    /// The browser held its profile once, so without it now it was closed.
+    seen: AtomicBool,
+    /// The session was asked to end.
+    ending: AtomicBool,
 }
 
 impl LiveBrowser {
@@ -65,6 +70,8 @@ impl LiveBrowser {
             launcher_pid: options.launcher_pid,
             store: options.store.clone(),
             wasm_budget_reset_file: options.wasm_budget_reset_file.clone(),
+            seen: AtomicBool::new(false),
+            ending: AtomicBool::new(false),
         }
     }
 
@@ -144,19 +151,48 @@ impl LiveBrowser {
     async fn open_url(&self, request: &Value) -> Result<Value> {
         validation::fields(request, &["action", "url"], "Open URL")?;
         let url = browser_page::web_url(&request["url"])?;
-        let observed = self.relay(&url).await?;
-        Ok(
-            json!({"ok": true, "action": "open_url", "opened": "new_tab",
-            "capture_observed": observed}),
-        )
+        if let Ok(pid) = self.browser_pid("") {
+            Self::blocking(move || native_input::refuse_under_dialog(pid)).await?;
+        }
+        let until = std::time::Instant::now() + browser_page::ACTION_BUDGET;
+        // The launcher opens a session's first page with it, when the browser
+        // may not have shown a window yet.
+        self.open_tab(&url, "open_url", Duration::from_secs(4), until)
+            .await
     }
 
     /// Hands a validated URL to this session's running capture browser, which
-    /// opens it in a new tab, and reports whether a new record reached the
-    /// store within `OBSERVE_DEADLINE`. Nothing types into the address bar.
-    async fn relay(&self, url: &url::Url) -> Result<bool> {
+    /// opens it in a new tab, and reports what the tab shows and whether a
+    /// new record reached the store within `OBSERVE_DEADLINE`. Nothing types
+    /// into the address bar.
+    async fn open_tab(
+        &self,
+        url: &url::Url,
+        action: &str,
+        patience: Duration,
+        until: std::time::Instant,
+    ) -> Result<Value> {
+        // Without Accessibility the page still opens, and only what it shows
+        // is not known.
+        let opening = match self.browser_pid("") {
+            Ok(pid) => {
+                Self::blocking(move || Ok((pid, native_input::opening(pid, patience, until)?)))
+                    .await
+                    .ok()
+            }
+            Err(_) => None,
+        };
         let (before, handed) = self.hand_over(url).await?;
-        Ok(self.observed(before, handed + OBSERVE_DEADLINE).await)
+        let mut result = json!({"ok": true, "action": action, "opened": "new_tab"});
+        if let Some((pid, opening)) = opening {
+            let opened =
+                Self::blocking(move || Ok(native_input::opened(pid, opening, false, until)))
+                    .await?;
+            describe(&mut result, opened);
+        }
+        let deadline = tokio::time::Instant::from_std(until).min(handed + OBSERVE_DEADLINE);
+        result["capture_observed"] = json!(self.observed(before, deadline).await);
+        Ok(result)
     }
 
     /// The relay without its observation: returns the store boundary before
@@ -168,12 +204,7 @@ impl LiveBrowser {
             )
             .with_code(Code::DependencyUnavailable));
         };
-        let Some(holder) = Self::holder(profile) else {
-            return Err(Error::conflict(
-                "The capture browser is not running, so no URL was opened. Start a new live session.",
-            )
-            .with_code(Code::TargetUnavailable));
-        };
+        let holder = self.browser_pid("No URL was opened.")?;
         let before = event_query::current_boundary(&self.store).unwrap_or(0);
         let deadline = tokio::time::Instant::now() + RELAY_DEADLINE;
         let mut launches = 1;
@@ -244,9 +275,18 @@ impl LiveBrowser {
             ))
             .with_code(Code::DependencyUnavailable));
         };
-        Self::holder(profile).ok_or_else(|| {
-            Error::conflict(format!("The capture browser is not running. {nothing}"))
-                .with_code(Code::TargetUnavailable)
+        let holder = Self::holder(profile);
+        let seen = self.seen.fetch_or(holder.is_some(), Ordering::Relaxed);
+        holder.ok_or_else(|| {
+            let why = if seen {
+                "it was closed, so this session is ending. What it recorded is kept"
+            } else {
+                "it has not finished starting. Try again in a moment"
+            };
+            Error::conflict(format!(
+                "The capture browser is not running: {why}. {nothing}"
+            ))
+            .with_code(Code::TargetUnavailable)
         })
     }
 
@@ -261,7 +301,24 @@ impl LiveBrowser {
     /// The tab strip of this session's capture browser.
     pub async fn tabs(&self) -> Result<Value> {
         let pid = self.browser_pid("Nothing was read.")?;
-        Self::blocking(move || native_input::tabs(pid)).await
+        Self::blocking(move || {
+            let mut tabs = native_input::tabs(pid)?;
+            if let Some(dialog) = native_input::dialog(pid)? {
+                tabs["dialog"] = dialog;
+            }
+            Ok(tabs)
+        })
+        .await
+    }
+
+    /// The dialog that is open in the capture browser, for work that found it
+    /// not answering. `None` also when that cannot be read.
+    pub async fn dialog(&self) -> Option<Value> {
+        let pid = self.browser_pid("").ok()?;
+        Self::blocking(move || native_input::dialog(pid))
+            .await
+            .ok()
+            .flatten()
     }
 
     /// A page snapshot of the active tab, or another page of the latest one.
@@ -276,12 +333,12 @@ impl LiveBrowser {
         let (layout, shot) = Self::blocking(move || {
             native_screen::granted()?;
             let layout = native_input::screen_layout(pid, request.refs)?;
-            let shot = native_screen::capture(pid, layout.viewport, &request, &layout.refs)?;
+            let shot = native_screen::capture(pid, &layout, &request)?;
             Ok((layout, shot))
         })
         .await?;
         let round = |value: f64| value.round();
-        Ok(json!({
+        let mut result = json!({
             "ok": true,
             "action": "screenshot",
             "url": layout.url,
@@ -296,7 +353,11 @@ impl LiveBrowser {
                 "bytes": shot.bytes.len(),
                 "base64": base64::engine::general_purpose::STANDARD.encode(&shot.bytes),
             },
-        }))
+        });
+        if let Some(dialog) = layout.dialog {
+            result["dialog"] = dialog;
+        }
+        Ok(result)
     }
 
     /// One `browser_action`. Every result carries `events_after`, the store
@@ -317,6 +378,15 @@ impl LiveBrowser {
         let before = event_query::current_boundary(&self.store).unwrap_or(0);
         let budget = std::time::Instant::now() + browser_page::ACTION_BUDGET;
         let deadline = tokio::time::Instant::from_std(budget);
+        // An input refuses under a dialog itself.
+        if !matches!(
+            action,
+            Action::Input(_) | Action::AnswerDialog { .. } | Action::Wait { .. }
+        ) {
+            Self::blocking(move || native_input::refuse_under_dialog(pid)).await?;
+        }
+        // And names the one it opened.
+        let names_dialog = matches!(action, Action::Input(_));
         let mut result = match action {
             Action::Input(_) => {
                 let request = request.clone();
@@ -326,36 +396,34 @@ impl LiveBrowser {
                 .await?
             }
             Action::NewTab(url) => {
-                let (start, handed) = self.hand_over(&url).await?;
-                let observed = self
-                    .observed(start, (handed + OBSERVE_DEADLINE).min(deadline))
-                    .await;
-                json!({"ok": true, "action": "new_tab", "opened": "new_tab", "capture_observed": observed})
+                self.open_tab(&url, "new_tab", Duration::ZERO, budget)
+                    .await?
             }
             Action::Navigate(url) => {
                 // Accessibility and the tab strip are checked before anything
                 // opens, so a refusal changes nothing.
-                let replaced =
-                    Self::blocking(move || native_input::navigation_start(pid, budget)).await?;
+                let opening =
+                    Self::blocking(move || native_input::opening(pid, Duration::ZERO, budget))
+                        .await?;
                 let (start, handed) = self.hand_over(&url).await?;
                 // The old tab is closed within the budget, and the store is
                 // checked after, by when the new page has usually recorded.
-                let (closed, reason, count) = Self::blocking(move || {
-                    Ok(native_input::navigation_finish(pid, replaced, budget))
-                })
-                .await?;
-                let observed = self
-                    .observed(start, (handed + OBSERVE_DEADLINE).min(deadline))
-                    .await;
-                json!({
+                let opened =
+                    Self::blocking(move || Ok(native_input::opened(pid, opening, true, budget)))
+                        .await?;
+                let mut result = json!({
                     "ok": true,
                     "action": "navigate",
                     "opened": "new_tab",
-                    "capture_observed": observed,
-                    "previous_tab_closed": closed,
-                    "previous_tab_kept": reason,
-                    "tab_count": count,
-                })
+                    "previous_tab_closed": opened.kept.is_none(),
+                    "previous_tab_kept": opened.kept,
+                });
+                describe(&mut result, opened);
+                result["capture_observed"] = json!(
+                    self.observed(start, (handed + OBSERVE_DEADLINE).min(deadline))
+                        .await
+                );
+                result
             }
             Action::History(command) => {
                 Self::blocking(move || native_input::history(pid, command, budget)).await?
@@ -366,12 +434,26 @@ impl LiveBrowser {
             Action::CloseTab(index) => {
                 Self::blocking(move || native_input::close_tab(pid, index, budget)).await?
             }
+            Action::AnswerDialog { accept, text } => {
+                Self::blocking(move || {
+                    native_input::answer_dialog(pid, accept, text.as_deref(), budget)
+                })
+                .await?
+            }
             Action::Wait {
                 until,
                 quiet_ms,
                 timeout_ms,
             } => self.wait(pid, until, quiet_ms, timeout_ms, before).await?,
         };
+        // What the action opened, or left open. Not worth failing a finished
+        // action for.
+        if !names_dialog
+            && std::time::Instant::now() < budget
+            && let Ok(Some(dialog)) = Self::blocking(move || native_input::dialog(pid)).await
+        {
+            result["dialog"] = dialog;
+        }
         result["events_after"] = json!(before.to_string());
         Ok(result)
     }
@@ -395,7 +477,7 @@ impl LiveBrowser {
         let mut cursor = start;
         let mut last_network = Duration::ZERO;
         let mut network_records = 0u64;
-        let mut loaded = None;
+        let mut sight = None;
         let settled = loop {
             let path = self.store.clone();
             let (count, end) = Self::blocking(move || network_after(&path, cursor)).await?;
@@ -406,12 +488,16 @@ impl LiveBrowser {
             }
             cursor = end;
             if until == Until::Load && std::time::Instant::now() < deadline {
-                loaded = Self::blocking(move || native_input::page_loaded(pid, deadline)).await?;
+                sight = Some(Self::blocking(move || native_input::sight(pid, deadline)).await?);
             }
-            if browser_page::settled(now, last_network, quiet)
-                && (until == Until::NetworkIdle || loaded == Some(true))
-            {
-                break true;
+            let state = sight.as_ref().map(|sight| sight.state);
+            if browser_page::settled(now, last_network, quiet) {
+                match (until, state) {
+                    (Until::NetworkIdle, _) | (_, Some(PageState::Loaded)) => break true,
+                    // It stays so however long this waits.
+                    (_, Some(state)) if state.failed() => break false,
+                    _ => {}
+                }
             }
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             if left.is_zero() {
@@ -430,7 +516,16 @@ impl LiveBrowser {
             "timeout_ms": timeout_ms,
         });
         if until == Until::Load {
-            result["loaded"] = json!(loaded);
+            result["loaded"] = json!(
+                sight
+                    .as_ref()
+                    .and_then(|sight| { sight.url.as_ref().map(|_| sight.loaded == Some(true)) })
+            );
+            let state = sight.map(|sight| sight.state);
+            result["page_state"] = json!(state.map(PageState::name));
+            if let Some(state) = state.filter(|_| !settled) {
+                result["note"] = json!(state.explained());
+            }
         }
         Ok(result)
     }
@@ -445,18 +540,7 @@ impl LiveBrowser {
             )
             .with_code(Code::NativeCaptureUnavailable));
         }
-        let Some(profile) = &self.profile else {
-            return Err(Error::conflict(
-                "This backend was not started with its capture browser profile. No input was sent.",
-            )
-            .with_code(Code::DependencyUnavailable));
-        };
-        let Some(pid) = Self::holder(profile) else {
-            return Err(
-                Error::conflict("The capture browser is not running. No input was sent.")
-                    .with_code(Code::TargetUnavailable),
-            );
-        };
+        let pid = self.browser_pid("No input was sent.")?;
         let request = request.clone();
         // The same deadline as a browser_action, so a session input answers
         // before the client gives up too.
@@ -500,7 +584,20 @@ impl LiveBrowser {
                 libc::kill(launcher, libc::SIGTERM);
             }
         });
-        Ok(json!({"ok": true, "action": "end", "ending": true}))
+        let mut result = json!({"ok": true, "action": "end", "ending": true});
+        if self.ending.swap(true, Ordering::Relaxed) {
+            result["already_ending"] = json!(true);
+        }
+        Ok(result)
+    }
+}
+
+/// Adds what the tab of a URL that was handed over shows, and which tab is in
+/// front now.
+fn describe(result: &mut Value, opened: native_input::Opened) {
+    browser_page::note_opened(result, opened.kept, opened.state, opened.url.as_deref());
+    if let (Some(result), Value::Object(place)) = (result.as_object_mut(), opened.place) {
+        result.extend(place);
     }
 }
 
@@ -512,7 +609,7 @@ fn network_after(path: &Path, cursor: u64) -> Result<(u64, u64)> {
         event_query::Cursor::After(cursor),
         5000,
         event_query::SCAN_BYTES,
-        event_query::DAMAGED_LINE_BYTES,
+        event_query::EVENT_RECORD_BYTES,
         |line| {
             let network = serde_json::from_slice::<Value>(line)
                 .is_ok_and(|event| event["category"] == "network");

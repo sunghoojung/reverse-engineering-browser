@@ -36,7 +36,7 @@ extension LocalContentHandler {
           try Data(contentsOf: indexURL.deletingLastPathComponent().appendingPathComponent(String(requestURL.path.dropFirst()))),
           "text/css; charset=utf-8", 200, [:]
         )
-      case "/block_graph.js", "/block_graph_view.js", "/block_graph_panels.js", "/wasm_readable.js", "/block_graph_model.js", "/block_graph_layout.js", "/wasm_diff_view.js", "/wasm_comments.js", "/wasm_carry.js", "/graph_layout_client.js", "/flow_graph.js", "/flow_graph_viewport.js", "/flow_graph_draw.js", "/flow_graph_select.js", "/flow_graph_details.js", "/flow_graph_input.js", "/flow_graph_model.js", "/flow_graph_layout_order.js", "/flow_graph_layout_place.js", "/flow_graph_layout_route.js", "/flow_graph_layout.js", "/flow_graph_worker.js", "/flow_timeline.js", "/flow_workspace.js", "/flow_workspace_cfg.js", "/flow_workspace_related.js", "/flow_workspace_keys.js", "/pane_layout.js", "/fingerprint_canvas.js", "/fingerprint_view.js", "/vm_lab_sections.js", "/vm_lab_workspace.js", "/vm_lab.js", "/traffic_list.js", "/traffic_requests.js", "/traffic_selection.js", "/request_inspector.js", "/origin_trace_view.js", "/api_collection.js", "/local_analyst.js", "/local_analyst_view.js", "/decoder_tools.js", "/local_analyst_actions.js", "/source_catalog.js", "/source_window.js", "/source_content.js", "/source_deobfuscation.js", "/source_loading.js", "/evidence_poll.js", "/screen_controls.js", "/app_start.js", "/app.js", "/agent_panel.js", "/agent_panel_model.js", "/agent_panel_choices.js", "/agent_panel_transcript.js", "/agent_panel_tools.js", "/agent_panel_loop.js", "/agent_panel_session.js", "/agent_panel_menus.js", "/agent_panel_surface.js", "/session_panel.js", "/command_palette.js", "/evidence_chips.js", "/app_state.js", "/evidence_models.js", "/evidence_models_vm_records.js", "/evidence_models_request_records.js", "/evidence_models_responses.js", "/evidence_models_requests.js", "/evidence_models_vm.js", "/evidence_models_vm_opcodes.js", "/evidence_models_vm_dispatch.js", "/evidence_models_vm_workspace.js", "/evidence_package.js", "/float32_inspector.js", "/evidence_comparison.js", "/source_syntax.js", "/source_syntax_mapping.js", "/source_syntax_pretty.js", "/source_syntax_tokens.js", "/source_syntax_highlight.js", "/source_format.js", "/code_view.js", "/source_facts.js", "/source_search.js", "/source_tree.js", "/investigation_navigation.js", "/investigation_notebook.js", "/evidence_names.js", "/wasm_function_names.js", "/invocation_sites.js", "/entropy_map.js", "/wasm_identification.js", "/backend_map.js", "/wasm_inspection.js", "/request_stack.js", "/traffic_view.js", "/traffic_view_rows.js", "/traffic_view_coverage.js", "/traffic_payload_model.js", "/traffic_payload.js", "/traffic_index.js", "/traffic_filter.js", "/traffic_columns.js", "/traffic_overview.js", "/traffic_copy.js", "/network_scope.js", "/request_tabs.js", "/traffic_response.js", "/traffic_headers.js", "/traffic_cookies.js", "/captured_client_templates.js", "/captured_client.js", "/captured_export_dialog.js", "/captured_export_formats.js", "/vm_semantics.js", "/vm_static.js", "/vm_static_view.js", "/vm_analysis_packs.js", "/vm_opcode_ledger.js", "/vm_opcode_ledger_view.js", "/vm_contextual.js", "/vm_contextual_evidence.js", "/vm_contextual_view.js", "/vm_debugger.js", "/vm_program_workspace.js", "/xrefs_view.js", "/value_flow_view.js", "/wasm_runner.js", "/native_console_completion.js", "/native_console_transcript.js", "/native_console_results.js", "/native_console_document_start.js", "/native_console.js", "/debugger_sidebar.js", "/debugger_sidebar_records.js", "/debugger_sidebar_dom.js", "/debugger_sidebar_threads.js", "/debugger_sidebar_watch.js", "/debugger_sidebar_observations.js", "/debugger_sidebar_mount.js", "/debugger_pause.js":
+      case "/block_graph.js", "/block_graph_view.js", "/block_graph_panels.js", "/wasm_readable.js", "/block_graph_model.js", "/block_graph_layout.js", "/wasm_diff_view.js", "/wasm_comments.js", "/wasm_carry.js", "/graph_layout_client.js", "/flow_graph.js", "/flow_graph_viewport.js", "/flow_graph_draw.js", "/flow_graph_select.js", "/flow_graph_details.js", "/flow_graph_input.js", "/flow_graph_model.js", "/flow_graph_layout_order.js", "/flow_graph_layout_place.js", "/flow_graph_layout_route.js", "/flow_graph_layout.js", "/flow_graph_worker.js", "/flow_timeline.js", "/flow_workspace.js", "/flow_workspace_cfg.js", "/flow_workspace_related.js", "/flow_workspace_keys.js", "/pane_layout.js", "/fingerprint_canvas.js", "/fingerprint_view.js", "/vm_lab_sections.js", "/vm_lab_workspace.js", "/vm_lab.js", "/traffic_list.js", "/traffic_requests.js", "/traffic_selection.js", "/request_inspector.js", "/origin_trace_view.js", "/api_collection.js", "/local_analyst.js", "/local_analyst_view.js", "/decoder_tools.js", "/local_analyst_actions.js", "/source_catalog.js", "/source_window.js", "/source_content.js", "/source_deobfuscation.js", "/source_loading.js", "/evidence_poll.js", "/screen_controls.js", "/app_start.js", "/app.js", "/agent_panel.js", "/agent_panel_model.js", "/agent_panel_choices.js", "/agent_panel_transcript.js", "/agent_panel_tools.js", "/agent_panel_loop.js", "/agent_panel_session.js", "/agent_panel_menus.js", "/agent_panel_surface.js", "/session_panel.js", "/command_palette.js", "/evidence_chips.js", "/app_state.js", "/evidence_models.js", "/evidence_models_vm_records.js", "/evidence_models_request_records.js", "/evidence_models_responses.js", "/evidence_models_requests.js", "/evidence_models_vm.js", "/evidence_models_vm_opcodes.js", "/evidence_models_vm_dispatch.js", "/evidence_models_vm_workspace.js", "/evidence_records.js", "/evidence_observations.js", "/evidence_package.js", "/float32_inspector.js", "/evidence_comparison.js", "/source_syntax.js", "/source_syntax_mapping.js", "/source_syntax_pretty.js", "/source_syntax_tokens.js", "/source_syntax_highlight.js", "/source_format.js", "/code_view.js", "/source_facts.js", "/source_search.js", "/source_tree.js", "/investigation_navigation.js", "/investigation_notebook.js", "/evidence_names.js", "/wasm_function_names.js", "/invocation_sites.js", "/entropy_map.js", "/wasm_identification.js", "/backend_map.js", "/wasm_inspection.js", "/request_stack.js", "/traffic_view.js", "/traffic_view_rows.js", "/traffic_view_coverage.js", "/traffic_payload_model.js", "/traffic_payload.js", "/traffic_index.js", "/traffic_filter.js", "/traffic_columns.js", "/traffic_overview.js", "/traffic_copy.js", "/network_scope.js", "/request_tabs.js", "/traffic_response.js", "/traffic_headers.js", "/traffic_cookies.js", "/captured_client_templates.js", "/captured_client.js", "/captured_export_dialog.js", "/captured_export_formats.js", "/vm_semantics.js", "/vm_static.js", "/vm_static_view.js", "/vm_analysis_packs.js", "/vm_opcode_ledger.js", "/vm_opcode_ledger_view.js", "/vm_contextual.js", "/vm_contextual_evidence.js", "/vm_contextual_view.js", "/vm_debugger.js", "/vm_program_workspace.js", "/xrefs_view.js", "/value_flow_view.js", "/wasm_runner.js", "/native_console_completion.js", "/native_console_transcript.js", "/native_console_results.js", "/native_console_document_start.js", "/native_console.js", "/debugger_sidebar.js", "/debugger_sidebar_records.js", "/debugger_sidebar_dom.js", "/debugger_sidebar_threads.js", "/debugger_sidebar_watch.js", "/debugger_sidebar_observations.js", "/debugger_sidebar_mount.js", "/debugger_pause.js":
         response = (
           try Data(contentsOf: indexURL.deletingLastPathComponent().appendingPathComponent(requestURL.lastPathComponent)),
           "text/javascript; charset=utf-8", 200, [:]
@@ -183,10 +183,10 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
   private(set) weak var webView: WKWebView?
   private(set) var contentHandler: LocalContentHandler?
   private(set) var closeGuard: NativeCloseGuard?
-  private(set) var clientProjectExport: NativeClientProjectExport?
+  private(set) var harSave: NativeHarSave?
   private(set) var agentBridge: NativeAgentBridge?
   private(set) var sessionPanel: NativeSessionPanel?
-  var clientProjectSmoke: ClientProjectExportSmoke?
+  var harSaveSmoke: HarSaveSmoke?
   var closeSmoke: NativeCloseGuardSmoke?
   let liveSessionCoordinator = LiveSessionCoordinator()
   let smokeTest = ProcessInfo.processInfo.environment["REB_APP_SMOKE_TEST"] == "1"
@@ -318,17 +318,14 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
     NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
       self?.settingsWindow?.window.close()
     }
-    let clientProjectExport = NativeClientProjectExport(webView: webView, window: window)
+    let harSave = NativeHarSave(webView: webView, window: window)
     configuration.userContentController.addScriptMessageHandler(
-      clientProjectExport, contentWorld: .page, name: NativeClientProjectExport.handlerName
-    )
-    configuration.userContentController.addScriptMessageHandler(
-      clientProjectExport, contentWorld: .page, name: NativeClientProjectExport.requestHandlerName
+      harSave, contentWorld: .page, name: NativeHarSave.handlerName
     )
     // The stored-evidence document reads the bundled backend; a live workspace
     // document is served by its own loopback backend, which answers it directly.
     let liveDownloads = StoredEvidenceBackend.loopbackSession()
-    clientProjectExport.download = { document, path, query, destination, done in
+    harSave.download = { document, path, query, destination, done in
       let reply: (StoredEvidenceBackend.Failure?) -> Void = { done($0?.message) }
       guard document.scheme == "http" else {
         storedBackend.download(path: path, query: query, to: destination, done: reply)
@@ -344,7 +341,7 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
       guard let url = target.url else { done("Invalid application URL"); return }
       StoredEvidenceBackend.download(url, to: destination, session: liveDownloads, done: reply)
     }
-    self.clientProjectExport = clientProjectExport
+    self.harSave = harSave
     let agentBridge = NativeAgentBridge(webView: webView, window: window)
     configuration.userContentController.addScriptMessageHandler(
       agentBridge, contentWorld: .page, name: NativeAgentBridge.handlerName
@@ -435,7 +432,7 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
   }
 
   func applicationWillTerminate(_ notification: Notification) {
-    clientProjectExport?.navigationWillStart()
+    harSave?.navigationWillStart()
     agentBridge?.navigationWillStart()
     closeSmoke?.willTerminate()
     liveSessionCoordinator.stop()
@@ -465,10 +462,10 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
   }
 
   // The only way the app replaces the window's document. The close guard and
-  // project export trust only the URL loaded here.
+  // HAR save trust only the URL loaded here.
   func load(_ url: URL) {
     closeGuard?.prepareForLoad(url)
-    clientProjectExport?.prepareForLoad(url)
+    harSave?.prepareForLoad(url)
     agentBridge?.prepareForLoad(url)
     sessionPanel?.prepareForLoad(url)
     webView?.load(URLRequest(url: url))

@@ -63,6 +63,9 @@ function createTrafficIndex({fetcher = (input, init) => fetch(input, init), onCh
       etag = response.headers.get('ETag');
       etagUrl = target;
       error = null;
+      // The backend reads the scripts of a page's rows for a bounded time per
+      // answer, and each answer names more of them than the last.
+      stale ||= document.requests.some(row => row.initiator_frame?.reason === 'not_resolved_yet');
     } catch (failure) {
       etag = null;
       error = deadline.aborted ? 'the request index did not answer within 10 seconds' : String(failure?.message ?? failure);
@@ -119,7 +122,7 @@ function createTrafficIndex({fetcher = (input, init) => fetch(input, init), onCh
         throw new Error('the request index answer is malformed');
       }
       // `capped`: more rows matched than the answer holds, so the rest were not read.
-      return {status: 'ready', capped: Number(document.matching) > document.requests.length,
+      return {status: 'ready', capped: Number(document.matching) > document.requests.length, matching: Number(document.matching),
         rows: document.requests.map(row => trafficIndexRequest(row, answer?.origin ?? 'live'))};
     },
     // Each member is read forward from the row's first offset, page by page,
@@ -165,5 +168,44 @@ function createTrafficIndex({fetcher = (input, init) => fetch(input, init), onCh
         return 0;
       })};
     }
+  };
+}
+
+// The newest rows that match one search text, for a list that is not the table
+// (the command palette). A newer text supersedes the read in flight, and typing
+// is let settle first. `status` is searching, ready, failed or unavailable (no
+// index in this window, with the reason in `error`).
+function createTrafficIndexSearch({getIndex, limit, delay = 120}) {
+  let asked = null, answer = null, timer = 0, controller = null;
+  function stop() {
+    clearTimeout(timer);
+    controller?.abort();
+    asked = answer = controller = null;
+  }
+  async function read(text, changed) {
+    const owner = controller = new AbortController(), deadline = AbortSignal.timeout(TRAFFIC_INDEX_DEADLINE_MS);
+    let next;
+    try {
+      next = await getIndex().search({sort: 'capture', order: 'desc', limit: String(limit), q: text}, AbortSignal.any([owner.signal, deadline]));
+      if (next.status === 'unavailable') next = {...next, error: 'this backend has no request index'};
+    } catch (error) {
+      next = {status: 'failed', rows: [], error: deadline.aborted ? `the request index did not answer within ${TRAFFIC_INDEX_DEADLINE_MS / 1000} seconds` : String(error?.message ?? error)};
+    }
+    if (controller !== owner) return;
+    controller = null;
+    answer = next;
+    changed();
+  }
+  return {
+    want(text, changed) {
+      if (asked === text) return answer;
+      stop();
+      asked = text;
+      if (!getIndex()) return answer = {status: 'unavailable', rows: [], error: 'this window has no request index'};
+      answer = {status: 'searching', rows: []};
+      timer = setTimeout(() => read(text, changed), delay);
+      return answer;
+    },
+    stop
   };
 }

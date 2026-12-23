@@ -115,6 +115,12 @@
         return `${toolsElements.inputEncoding.value}\u0000${toolsElements.input.value}`;
       }
 
+      // A chain stays rooted in the bytes it ran on. Once the form holds other
+      // input, the next run starts a new chain from it.
+      function decoderInputChanged() {
+        return state.decoderInputSnapshot !== null && state.decoderInputSnapshot.key !== decoderCurrentInputKey();
+      }
+
       function decoderSelectedBytes() {
         if (state.decoderSelectedStepId !== null) {
           const step = state.decoderSteps.find(candidate => candidate.id === state.decoderSelectedStepId);
@@ -134,6 +140,21 @@
         state.decoderStatus = kind;
         state.decoderMessage = message;
         state.decoderNoticeRevision += 1;
+      }
+
+      function toolsIdleNotice() {
+        if (!state.decoderEngine.available) return state.decoderEngineNotice;
+        return ['ready', state.toolsTab === 'jwt'
+          ? 'Paste a JWT to inspect its claims. Verify its signature separately before trusting them.'
+          : 'Enter a value, choose a transformation, then inspect the result or add another step.'];
+      }
+
+      // An edit makes the last operation's notice old: it described other input.
+      function renewToolsNotice() {
+        if (state.decoderPending || state.jwtPending) return;
+        if (state.toolsTab === 'decoder' && decoderInputChanged()) {
+          setToolsNotice('ready', 'Input changed. The next run starts a new chain; until then the result is from the earlier input.');
+        } else setToolsNotice(...toolsIdleNotice());
       }
 
       // Probes only an engine not yet known to work. A probe's result never
@@ -166,6 +187,7 @@
           }
         } finally {
           state.decoderRefreshing = false;
+          if (notice) state.decoderEngineNotice = notice;
           if (notice && noticeRevision === state.decoderNoticeRevision && !state.decoderPending && !state.jwtPending) {
             setToolsNotice(...notice);
           }
@@ -212,24 +234,16 @@
         if (state.decoderPending) return;
         const operation = toolsElements.operation.value;
         let run = null;
-        let pinned = false;
         try {
-          if (state.decoderInputSnapshot && state.decoderInputSnapshot.key !== decoderCurrentInputKey()) {
-            throw new TypeError('Input changed. Reset the chain before using the new bytes.');
-          }
+          let root = state.decoderInputSnapshot;
           let input;
-          let branchIndex = state.decoderSteps.length - 1;
-          if (state.decoderSelectedStepId !== null) {
+          let branchIndex = -1;
+          if (!root || decoderInputChanged()) {
+            input = decoderParseInput();
+            root = {key: decoderCurrentInputKey(), base64: decoderBytesToBase64(input), bytes: input.byteLength};
+          } else {
             branchIndex = state.decoderSteps.findIndex(step => step.id === state.decoderSelectedStepId);
-            input = branchIndex >= 0 ? decoderBase64ToBytes(state.decoderSteps[branchIndex].output_base64) : null;
-          }
-          if (!input) {
-            input = state.decoderInputSnapshot ? decoderBase64ToBytes(state.decoderInputSnapshot.base64) : decoderParseInput();
-            branchIndex = -1;
-          }
-          if (!state.decoderInputSnapshot) {
-            state.decoderInputSnapshot = {key: decoderCurrentInputKey(), base64: decoderBytesToBase64(input), bytes: input.byteLength};
-            pinned = true;
+            input = decoderBase64ToBytes(branchIndex >= 0 ? state.decoderSteps[branchIndex].output_base64 : root.base64);
           }
           const operationId = state.decoderNextOperationId;
           state.decoderPending = true;
@@ -251,14 +265,14 @@
           }
           const prefix = state.decoderSteps.slice(0, branchIndex + 1);
           const step = {...result, id: operationId};
+          // Only a finished step replaces the chain, so a first step that
+          // fails or is cancelled leaves the earlier chain and its result.
+          state.decoderInputSnapshot = root;
           state.decoderSteps = [...prefix, step];
           state.decoderNextOperationId += 1;
           state.decoderSelectedStepId = step.id;
           setToolsNotice('ready', `${operation.replaceAll('-', ' ')} completed: ${formatByteSize(result.input_bytes)} to ${formatByteSize(result.output_bytes)}.`);
         } catch (error) {
-          // A first step that fails or is cancelled leaves no chain, so the
-          // input it would have rooted stays editable.
-          if (pinned) state.decoderInputSnapshot = null;
           if (error?.name === 'AbortError') setToolsNotice('ready', `${operation.replaceAll('-', ' ')} was cancelled. The chain is unchanged.`);
           else setToolsNotice('error', error.message);
         } finally {
@@ -303,9 +317,10 @@
         const engineBusy = state.decoderEngine.busy || state.decoderPending || state.jwtPending;
         toolsElements.engineBadge.textContent = state.decoderEngine.available ? (engineBusy ? 'Engine busy' : 'Native engine ready') : 'Engine unavailable';
         toolsElements.engineBadge.dataset.kind = state.decoderEngine.available ? engineBusy ? 'busy' : '' : 'offline';
+        const changed = decoderInputChanged();
         let parsedInput = null;
         let inputError = null;
-        try { parsedInput = state.decoderInputSnapshot ? decoderBase64ToBytes(state.decoderInputSnapshot.base64) : decoderParseInput(); }
+        try { parsedInput = state.decoderInputSnapshot && !changed ? decoderBase64ToBytes(state.decoderInputSnapshot.base64) : decoderParseInput(); }
         catch (error) { inputError = error.message; }
         toolsElements.inputBadge.textContent = inputError ? 'Invalid input' : formatByteSize(parsedInput.byteLength);
         toolsElements.inputBadge.dataset.kind = inputError ? 'error' : '';
@@ -320,7 +335,7 @@
         const root = document.createElement('button'); root.type = 'button'; root.className = 'decoder-step'; root.setAttribute('role', 'option');
         root.setAttribute('aria-selected', String(state.decoderSelectedStepId === null)); root.tabIndex = state.decoderSelectedStepId === null ? 0 : -1;
         root.append(textElement('strong', '', 'Input bytes'), textElement('span', '', state.decoderInputSnapshot
-          ? `${formatByteSize(state.decoderInputSnapshot.bytes)} · immutable chain root` : inputError ? inputError : `${formatByteSize(parsedInput.byteLength)} · current input`));
+          ? `${formatByteSize(state.decoderInputSnapshot.bytes)} · ${changed ? 'earlier input, chain root' : 'immutable chain root'}` : inputError ? inputError : `${formatByteSize(parsedInput.byteLength)} · current input`));
         root.addEventListener('click', () => { state.decoderSelectedStepId = null; renderDecoder(); });
         rows.push(root);
         state.decoderSteps.forEach((step, index) => {
@@ -336,8 +351,11 @@
         try { selected = decoderSelectedBytes(); } catch { selected = null; }
         const step = state.decoderSteps.find(candidate => candidate.id === state.decoderSelectedStepId);
         toolsElements.output.textContent = selected ? decoderVisibleOutput(selected) : 'Input could not be parsed.';
-        toolsElements.outputMeta.textContent = selected ? (step
-          ? `Step ${state.decoderSteps.indexOf(step) + 1}: ${step.operation.replaceAll('-', ' ')}` : 'Original input bytes') : (inputError ?? 'No bytes selected.');
+        const shown = selected ? (step
+          ? `Step ${state.decoderSteps.indexOf(step) + 1}: ${step.operation.replaceAll('-', ' ')}` : 'Original input bytes') : null;
+        toolsElements.outputMeta.textContent = changed
+          ? `${shown}, from the earlier input.${inputError ? ` The new input cannot run: ${inputError}` : ''}`
+          : shown ?? inputError ?? 'No bytes selected.';
         toolsElements.outputBadge.textContent = selected ? formatByteSize(selected.byteLength) : 'No output';
         toolsElements.outputBadge.dataset.kind = selected ? '' : 'offline';
         toolsElements.selectedBytes.textContent = selected ? formatByteSize(selected.byteLength) : '0 B';
@@ -438,12 +456,9 @@
       function setToolsTab(tab) {
         const next = ['jwt', 'float32'].includes(tab) ? tab : 'decoder';
         if (next !== 'float32') float32Panel.cancel();
-        if (next !== state.toolsTab && !state.decoderPending && !state.jwtPending && state.decoderEngine.available) {
-          setToolsNotice('ready', next === 'jwt'
-            ? 'Paste a JWT to inspect its claims. Verify its signature separately before trusting them.'
-            : 'Enter a value, choose a transformation, then inspect the result or add another step.');
-        }
+        const switched = next !== state.toolsTab;
         state.toolsTab = next;
+        if (switched) renewToolsNotice();
         renderTools();
       }
 

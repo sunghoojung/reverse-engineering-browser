@@ -26,6 +26,7 @@ mod event_window;
 mod evidence;
 pub mod evidence_comparison;
 pub mod evidence_package;
+mod file_stamp;
 pub mod filter_catalog;
 pub mod float32;
 mod flow_graph;
@@ -100,6 +101,7 @@ mod workspace;
 mod workspace_lease;
 mod xrefs;
 pub use app::App;
+pub use artifact_lookup::close as close_artifact_indexes;
 pub use config::Options;
 pub use endpoint::{PublishedEndpoint, has_live_publisher};
 

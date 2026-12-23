@@ -238,7 +238,7 @@ async fn cut_answers_and_parts_omit_captured_content() {
         let base = serve_once(document.clone());
         let connection = Connection {
             base: &base,
-            admission: Admission::flags(true, false, false, false),
+            admission: Admission::flags(true, false, false),
             timeout: 5.0,
             expected_instance: None,
         };
@@ -270,26 +270,45 @@ fn not_modified_is_a_status_object_and_errors_do_not_echo_bodies() {
         too_large: false,
     };
     let etag = [("etag", "\"events-1\"".to_owned())];
-    let result = project_completed(&spec, &completed(304, &etag, b"SECRET"), 131_072);
+    let result = project_completed(&spec, &completed(304, &etag, b"SECRET"));
     assert_eq!(result["isError"], false);
     assert_eq!(result["structuredContent"]["http_status"], 304);
     assert_eq!(result["structuredContent"]["etag"], "\"events-1\"");
     assert!(!result.to_string().contains("SECRET"));
     let long = [("ETag", format!("\"{}\"", "x".repeat(300)))];
-    let dropped = project_completed(&spec, &completed(304, &long, b""), 128);
+    let dropped = project_completed(&spec, &completed(304, &long, b""));
     assert_eq!(dropped["structuredContent"]["http_status"], 304);
     assert!(dropped["structuredContent"].get("etag").is_none());
     let body = br#"{"error":{"secret":"LEAKED_BODY"}}"#;
-    let error = project_completed(&spec, &completed(500, &[], body), 131_072);
+    let error = project_completed(&spec, &completed(500, &[], body));
     let text = error["content"][0]["text"].as_str().unwrap();
     assert_eq!(error["isError"], true, "{text}");
     assert!(text.contains("\"http_status\":500"), "{text}");
     assert!(!text.contains("LEAKED_BODY"), "{text}");
-    // Work that is still running is an answer, not an error.
-    let running = br#"{"status":"running","next_step":"Call it again"}"#;
-    let running = project_completed(&spec, &completed(202, &[], running), 131_072);
-    assert_eq!(running["isError"], false);
-    assert_eq!(running["structuredContent"]["status"], "running");
+}
+
+/// Work that is still running is an answer and not an error. It is no page, and
+/// it goes through the content rule like a document.
+#[tokio::test]
+async fn a_running_answer_is_returned_without_a_page() {
+    let spec = specification().unwrap();
+    let ops = operations(&spec).unwrap();
+    let running = json!({"status": "running", "progress": {"phase": "events"},
+        "next_step": "Call it again. ".repeat(20), "original_source": "SENTINEL_SOURCE"});
+    let base = serve_status("202 Accepted", running.clone());
+    let connection = Connection {
+        base: &base,
+        admission: Admission::flags(true, false, false),
+        timeout: 5.0,
+        expected_instance: None,
+    };
+    let call = json!({"name": "get_vm_analysis", "arguments": {"wait_ms": 0}});
+    let result = call_tool(&spec, &ops, connection, &call).await;
+    assert_eq!(result["isError"], false, "{result}");
+    let answer = &result["structuredContent"];
+    assert_eq!(answer["next_step"], running["next_step"]);
+    assert!(answer.get("mcp_page").is_none(), "{answer}");
+    assert!(!result.to_string().contains("SENTINEL_SOURCE"), "{result}");
 }
 
 #[test]

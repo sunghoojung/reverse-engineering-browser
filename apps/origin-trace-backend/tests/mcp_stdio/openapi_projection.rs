@@ -67,7 +67,8 @@ async fn openapi_mcp_matches_the_live_loopback_api() {
             "get_wasm_runs",
             "get_wasm_run_memory",
             "export_requests_har",
-            "get_browser_screenshot"
+            "get_browser_screenshot",
+            "get_recording_function_source"
         ])
     );
     let mut mcp = Mcp::start(&server.url, false);
@@ -165,7 +166,7 @@ async fn openapi_mcp_matches_the_live_loopback_api() {
             );
             direct["mcp_admission"] = json!({
                 "permission": null, "effects": false, "session_start": false,
-                "content_reads": false, "content_omitted": false
+                "content_reads": false, "content_omitted": true
             });
         }
         if name == "wait_for_events" {
@@ -179,11 +180,9 @@ async fn openapi_mcp_matches_the_live_loopback_api() {
         let page = body
             .as_object_mut()
             .and_then(|fields| fields.remove("mcp_page"));
-        assert_eq!(
-            page.is_some(),
-            definition["x-reb-mcp-page"].is_object(),
-            "{name}"
-        );
+        // Without an artifact get_wasm_annotations lists the modules, whole.
+        let paged = definition["x-reb-mcp-page"].is_object() && name != "get_wasm_annotations";
+        assert_eq!(page.is_some(), paged, "{name}");
         assert!(page.is_none_or(|page| page["next"].is_null()), "{name}");
         assert_eq!(body, direct, "{name} MCP body differs from HTTP");
         let schema = response_schema(&spec, definition);

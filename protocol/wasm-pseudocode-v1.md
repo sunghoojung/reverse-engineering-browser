@@ -243,12 +243,11 @@ without `frames`, `lines` and `callees`, which are several times its size.
 ## Permission levels
 
 The lifted `text` is captured content, like an `inspect_wasm` row's text:
-through `reb-api mcp` it is omitted below `--allow-content` (`--permission
-full`), as `--omit-content` omits every `text` field. Everything else is
-structure and is returned at every level, read-only included: counts, the
-nesting summary and frames, each line's depth, kind, owned count and byte
-ranges, and the callee table. Callee names are module names, which
-`get_wasm_functions` also returns at every level.
+through `reb-api mcp` it is withheld below `--allow-content` (`--permission
+full`). Everything else is structure and is returned at every level, read-only
+included: counts, the nesting summary and frames, each line's depth, kind,
+owned count and byte ranges, and the callee table. Callee names are module
+names, which `get_wasm_functions` also returns at every level.
 
 ## Bounds
 

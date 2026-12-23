@@ -98,7 +98,7 @@ function createAgentPanelTranscript(ctx) {
     const identity = investigationEventIdentity(known.event);
     const request = state.requests.find(item => investigationSame(investigationEventIdentity(requestTraceRoot(item)), identity));
     if (request) { openInvestigation({kind: 'request', identity: investigationRequestIdentity(request), relation: notice}); return; }
-    if (fingerprintEventsFromEvents([known.event]).length) {
+    if (fingerprintLists(signalEventKey(known.event))) {
       state.selectedSignalEventKey = signalEventKey(known.event);
       showScreen('signals');
       renderFingerprintActivity();
@@ -110,9 +110,14 @@ function createAgentPanelTranscript(ctx) {
       investigationNotice(`${notice} This event opens the VM workspace; exact VM rows are selected there.`);
       return;
     }
-    showScreen('evidence');
-    evidenceWorkspace.openEvent(`${fields.session}:${fields.process}:${fields.sequence}`);
-    investigationNotice(notice);
+    // The record can be older than the newest window: the screen changes once it is found.
+    const screen = investigationScreen(), revision = investigationRevision;
+    void evidenceWorkspace.openRecord(known.event, {
+      still: () => revision === investigationRevision && screen === investigationScreen(), reveal: () => showScreen('evidence')
+    }).then(opened => {
+      if (opened.status === 'opened') investigationNotice(notice);
+      else if (opened.message) investigationNotice(`${opened.message} Nothing was opened.`, 'unavailable');
+    });
   }
 
   // One element per block, so a streamed reply can keep the blocks it already drew (mountRow).

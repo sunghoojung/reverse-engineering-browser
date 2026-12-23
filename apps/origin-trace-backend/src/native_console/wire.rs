@@ -39,6 +39,34 @@ pub(super) fn answer_deadline(first: bool, command_bytes: usize) -> Duration {
     Duration::from_secs(if first { 35 } else { 6 } + (command_bytes >> 22) as u64)
 }
 
+// How long a request waits for the answer an earlier one is still owed. The
+// earlier one waited its whole deadline already.
+pub(super) const LATE_WAIT: Option<Duration> = Some(Duration::from_secs(1));
+
+// What keeps the browser from answering while the connection is sound.
+const HELD: &str = "The browser answers the Console once every open page has answered it, and a page does not while a dialog is open or while one of its scripts keeps running. The Console connection is kept";
+
+// Refused before anything was sent.
+pub(super) fn still_waiting() -> Error {
+    Error::new(
+        408,
+        format!("The capture browser is not answering the Console yet. {HELD}, and nothing was sent: try again once the page goes on."),
+    )
+    .with_code(Code::Timeout)
+}
+
+// A request that was sent and is still unanswered.
+pub(super) fn no_answer(operation: u16) -> Error {
+    if operation == 1 {
+        return still_waiting();
+    }
+    Error::new(
+        408,
+        format!("The capture browser has not confirmed this yet, so it may still happen. {HELD}: read the state again once the page goes on."),
+    )
+    .with_reason(Reason::uncertain(Cause::Timeout))
+}
+
 pub(super) fn timed_out() -> Error {
     Error::new(
         408,
@@ -60,6 +88,32 @@ pub(super) async fn write_moving(input: &mut ChildStdin, bytes: &[u8]) -> Result
         stalled(input.write_all(chunk)).await??;
     }
     Ok(())
+}
+
+// Reads an answer's header, waiting at most `limit` for it to begin. `None`
+// says no byte of it came, so whoever reads next gets it whole.
+pub(super) async fn read_head(
+    output: &mut ChildStdout,
+    limit: Option<Duration>,
+) -> Result<Option<[u8; 32]>> {
+    let mut head = [0u8; 32];
+    let mut filled = match limit {
+        Some(limit) => match tokio::time::timeout(limit, output.read(&mut head)).await {
+            Ok(count) => count?,
+            Err(_) => return Ok(None),
+        },
+        None => output.read(&mut head).await?,
+    };
+    while filled > 0 && filled < head.len() {
+        match stalled(output.read(&mut head[filled..])).await?? {
+            0 => filled = 0,
+            count => filled += count,
+        }
+    }
+    if filled == 0 {
+        return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+    }
+    Ok(Some(head))
 }
 
 // Reads a `bytes`-long payload. The buffer grows with the bytes that actually

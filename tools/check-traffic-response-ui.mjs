@@ -228,6 +228,16 @@ assert.equal(copied.at(-1).replaceAll(/\s/g, ''), json.replaceAll(/\s/g, ''), 'C
 await press('hex');
 assert.match(panel.querySelector('.traffic-response-code').textContent, /^00000000  7b 22 63 68/);
 await press('hex');
+// Wrap is for text: with it on, hex rows still stay whole and the control says it does not apply.
+await press('wrap');
+assert(panel.querySelector('.traffic-response-code').classList.contains('is-wrapped'));
+await press('hex');
+const wrapControl = () => panel.querySelector('[data-control="wrap"]');
+assert(!panel.querySelector('.traffic-response-code').classList.contains('is-wrapped'), 'hex rows do not wrap');
+assert.deepEqual([wrapControl().disabled, wrapControl().getAttribute('aria-pressed')], [true, 'false']);
+await press('hex');
+assert(panel.querySelector('.traffic-response-code').classList.contains('is-wrapped'), 'text keeps the chosen wrap');
+await press('wrap');
 await press('pretty');
 // A body Oxc refuses is laid out in the page, with the reason.
 const broken = retain('{"a":1,}', 'application/json');

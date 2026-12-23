@@ -1993,7 +1993,8 @@ and SHA-256, and a received line as `line_withheld: true` with its length, like
 credential headers, unless the read passes `credential_values=1`: then each
 cookie has its `value` and each received line its `line`, invalid UTF-8
 replaced, beside the same length and digest. `reb-api mcp` passes it only with
-`--allow-content` (`--permission full`). A script write links to a sent cookie
+`--allow-content` (`--permission full`), and without that flag withholds the
+digest too, since a short value can be found from it. A script write links to a sent cookie
 when their value digests are equal. A `document.cookie` read joins a name by
 its version 3 name record. `read_coverage` counts the reads that may hold the
 name without naming it: `whole_jar_reads` (version 1 and 2 reads, recorded
@@ -2056,8 +2057,10 @@ their byte length unless the read passes `credential_values=1`, which returns
 each as `value` with `credential: true`. `reb-api mcp` never lets a model pass
 it and passes it only with `--allow-content` (`--permission full`), so below
 Full access those values stay in the binary artifact. Each document's
-`credential_values` says which it did. Withholding goes by name, so another
-value, such as a `Location` query, is returned as captured.
+`credential_values` says which it did. That withholding goes by name, so the
+API returns another value, such as a `Location` query, as captured. `reb-api
+mcp` withholds every header value without `--allow-content`
+([withheld content](http-api.md#withheld-content)).
 
 ### Missing final blocks
 

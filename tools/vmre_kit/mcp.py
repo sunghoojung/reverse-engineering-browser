@@ -108,7 +108,8 @@ class Client:
     def call(self, tool: str, /, **arguments) -> dict:
         """One tool's document. Raises `Refused` for everything that is not the document."""
         result = self.request("tools/call", {"name": tool, "arguments": arguments})
-        text = "".join(part.get("text", "") for part in result["content"] if part["type"] == "text")
+        # The document is the first text. Notes for a model, such as what an incomplete answer lacks, follow it.
+        text = next((part.get("text", "") for part in result["content"] if part["type"] == "text"), "")
         try:
             document = json.loads(text)
         except ValueError:

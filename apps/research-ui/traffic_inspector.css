@@ -92,6 +92,8 @@
       .network-notice::before { content: ""; width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: var(--faint); }
       .network-notice[data-kind="loading"]::before { background: var(--accent); }
       .network-notice[data-kind="empty"]::before { background: var(--faint); }
+      /* A lone failed count is no capture state, so no dot leads it. */
+      .network-notice[data-kind="empty"]:has(.ev-notice-chips)::before { display: none; }
       .network-notice[data-kind="disconnected"]::before,
       .network-notice[data-kind="malformed"]::before { background: var(--red); }
       .network-notice[data-kind="gap"]::before { background: var(--amber); }
@@ -223,12 +225,16 @@
       .request-rows { min-height: 0; overflow: auto; }
       .request-empty {
         min-height: 68px;
-        display: grid;
-        place-items: start center;
+        display: flex;
+        flex-wrap: wrap;
+        place-content: start center;
+        align-items: center;
+        gap: 8px 12px;
         padding: 18px 12px;
         color: var(--muted);
         text-align: center;
         line-height: 1.5;
+        overflow-wrap: anywhere;
       }
       .request-row {
         width: 100%;

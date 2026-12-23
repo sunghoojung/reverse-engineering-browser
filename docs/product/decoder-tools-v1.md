@@ -14,7 +14,11 @@ The Tools workspace has two explicit modes:
 1. Decoder chain accepts UTF-8 text, canonical Base64, or hex bytes. Each
    submitted transform becomes a selectable step. A researcher can inspect the
    original input or any result, remove a suffix, or branch from an earlier
-   result.
+   result. Running an operation after the input or its format changed starts a
+   new chain from the new input. Until that run finishes, the earlier chain stays
+   and is labeled as being from the earlier input; so does a run that fails. An
+   error is about the input and operation it ran on, and goes when either is
+   edited.
 2. JWT inspector decodes a compact token without presenting that action as
    verification. HMAC verification requires a separate click and secret.
    Creation supports HS256, HS384, HS512, and an explicitly confirmed unsigned

@@ -310,8 +310,8 @@ Structure is every field except two. `text` (the instruction's mnemonic and
 immediates, constants included) and `expression` (a bounded nested rendering
 of the value a node produces, such as a load with its address) are derived
 from captured bytes and are content, as inspection rows are.
-`reb-api mcp` omits both below Full access (`--omit-content`); kinds, offsets,
-indices, classes and edges stay readable at every level.
+`reb-api mcp` withholds both below Full access; kinds, offsets, indices,
+classes and edges stay readable at every level.
 
 ## Bounds and paging
 

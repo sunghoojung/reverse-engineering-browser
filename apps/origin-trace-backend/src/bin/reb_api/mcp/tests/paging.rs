@@ -7,7 +7,7 @@ use serde_json::{Map, Value};
 fn full(base: &str) -> Connection<'_> {
     Connection {
         base,
-        admission: Admission::flags(true, true, false, true),
+        admission: Admission::flags(true, true, true),
         timeout: 5.0,
         expected_instance: None,
     }
@@ -95,7 +95,12 @@ fn every_read_can_be_read_to_its_end() {
         for parameter in extension["parameters"].as_array().unwrap() {
             let parameter = parameter.as_str().unwrap();
             assert!(declared(parameter), "{name} pages undeclared {parameter}");
-            // Without a value to start from, a page could not be lowered.
+            // Without a value to start from, a page could not be lowered. This
+            // one has a default for each form of its answer; only a limit the
+            // call gave is lowered, and a page over the limit is cut otherwise.
+            if name == "get_recording_dispatchers" {
+                continue;
+            }
             let started = BTreeMap::from_iter(defaults(definition));
             let said = page.describe(&Map::new(), &started, &Value::Null);
             assert!(
@@ -120,6 +125,9 @@ fn every_read_can_be_read_to_its_end() {
         let rules = extension["next"].as_array().unwrap();
         assert!(!rules.is_empty(), "{name} says no next page");
         for rule in rules {
+            for parameter in rule["given"].as_object().into_iter().flat_map(Map::keys) {
+                assert!(declared(parameter), "{name} asks for {parameter}");
+            }
             for pointer in rule["when"].as_object().into_iter().flat_map(Map::keys) {
                 field(&json!(pointer));
             }
@@ -282,6 +290,31 @@ async fn a_page_over_the_memory_limit_is_lowered() {
     );
 }
 
+/// A ranking has no cursor, so a smaller page would drop places that nothing
+/// leads to. It is cut instead, and its parts hold every one.
+#[tokio::test]
+async fn an_answer_without_pages_is_cut_and_not_lowered() {
+    let spec = specification().unwrap();
+    let ops = operations(&spec).unwrap();
+    let places = vec![json!({"handlers": "h".repeat(10_000)}); 20];
+    let ranking = json!({"stream": "1", "dispatchers": places, "complete": true});
+    let (base, requests) = serve_recording(vec![ranking]);
+    let call = json!({"name": "get_recording_dispatchers",
+        "arguments": {"stream": "1", "limit": "20"}});
+    let result = call_tool(&spec, &ops, full(&base), &call).await;
+    assert_eq!(requests.try_iter().count(), 1);
+    let answer = &result["structuredContent"];
+    assert!(answer.get("mcp_page").is_none(), "{answer}");
+    let places = answer["document"]["dispatchers"].as_array().unwrap();
+    assert_eq!(places.len(), 20);
+    assert!(
+        places
+            .iter()
+            .all(|place| place["handlers"]["part"].is_string())
+    );
+    assert_eq!(answer["arguments"]["limit"], "20");
+}
+
 #[test]
 fn page_parameters_are_lowered_by_the_answer_size_down_to_one() {
     let spec = specification().unwrap();
@@ -388,6 +421,33 @@ fn the_next_page_follows_the_answers_own_cursor() {
                 "window": {"line_offset": 40, "next_line_offset": 240}}),
             json!({"artifact_id": "3", "view": "text", "function": 12, "line_offset": 240}),
         ),
+        // A recording is read on in the direction it was read in, and a place
+        // that only found the first page is left behind.
+        (
+            "get_recording_steps",
+            json!({"stream": "1", "from_word": "90"}),
+            json!({"next": {"step": 40, "skip": 1}, "previous": {"step": 7, "skip": 0}}),
+            json!({"stream": "1", "from_step": "40", "skip": "1"}),
+        ),
+        (
+            "get_recording_steps",
+            json!({"stream": "1", "before_step": "90"}),
+            json!({"next": {"step": 90, "skip": 0}, "previous": {"step": 7, "skip": 2}}),
+            json!({"stream": "1", "before_step": "7", "before_skip": "2"}),
+        ),
+        (
+            "get_recording_steps",
+            json!({"stream": "1", "before_step": "7"}),
+            json!({"next": {"step": 7, "skip": 0}, "previous": null}),
+            Value::Null,
+        ),
+        (
+            "get_recording_dispatchers",
+            json!({"stream": "1", "kind": "js", "id": "4", "offset": "9", "after_step": "30"}),
+            json!({"sequence": {"next_cursor": "77.0123456789abcdef"}}),
+            json!({"stream": "1", "kind": "js", "id": "4", "offset": "9",
+                "cursor": "77.0123456789abcdef"}),
+        ),
         (
             "get_wasm_pseudocode",
             json!({"artifact_id": "3", "function": 12}),
@@ -414,16 +474,27 @@ fn the_next_page_follows_the_answers_own_cursor() {
 fn a_cut_answer_names_the_filters_that_narrow_it() {
     let spec = specification().unwrap();
     let ops = operations(&spec).unwrap();
-    let narrow = |name: &str, arguments: Value| {
+    let narrow = |name: &str, arguments: Value, limit: &str| {
+        let params = BTreeMap::from([("limit".to_owned(), limit.to_owned())]);
         let definition = &ops[name].2;
         let pages = Pages::of(&spec, definition, "x-reb-mcp-page");
-        narrowing(&spec, definition, pages, arguments.as_object().unwrap())
+        narrowing(
+            &spec,
+            definition,
+            pages,
+            arguments.as_object().unwrap(),
+            &params,
+        )
     };
-    let text = narrow("get_events", json!({"type": "gap"}));
+    let text = narrow("get_events", json!({"type": "gap"}), "1");
     assert!(text.contains("limit cannot be lower"), "{text}");
     assert!(text.contains("category"), "{text}");
     for given in ["type,", "after", "before"] {
         assert!(!text.contains(given), "{given}: {text}");
     }
-    assert_eq!(narrow("get_health", json!({})), "");
+    // A page that can still be smaller names its size among what to set.
+    let text = narrow("get_events", json!({"type": "gap"}), "5");
+    assert!(!text.contains("cannot be lower"), "{text}");
+    assert!(text.contains("limit"), "{text}");
+    assert_eq!(narrow("get_health", json!({}), "1"), "");
 }

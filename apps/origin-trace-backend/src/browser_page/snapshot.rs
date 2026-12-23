@@ -1,6 +1,7 @@
 //! The page snapshot: a bounded walk of the active page's accessibility
 //! tree into nodes with refs that stay with their element, and its pages.
 use super::*;
+use crate::native_input::{State, Within};
 use std::collections::{HashMap, HashSet};
 
 /// Links, controls and frames kept for one snapshot. Paging serves them from
@@ -52,7 +53,7 @@ impl Kind {
     pub fn is_text(self) -> bool {
         matches!(self, Self::Heading | Self::Text | Self::Image)
     }
-    /// What a screenshot labels: things an agent clicks or types into.
+    /// Things an agent clicks or types into.
     pub fn actionable(self) -> bool {
         matches!(self, Self::Control(_) | Self::Link)
     }
@@ -75,8 +76,7 @@ pub struct PageNode {
     pub level: Option<u32>,
     /// A link's target or a frame's document address.
     pub url: Option<String>,
-    pub checked: Option<bool>,
-    pub disabled: bool,
+    pub state: State,
     pub focused: bool,
     pub frame: Rect,
     pub clip: Rect,
@@ -84,20 +84,28 @@ pub struct PageNode {
 }
 
 impl PageNode {
-    fn visible(&self) -> bool {
-        let frame = self.frame;
-        frame.width > 0.0
-            && frame.height > 0.0
-            && contains(
-                &self.clip,
-                frame.x + frame.width / 2.0,
-                frame.y + frame.height / 2.0,
-            )
+    /// What a screenshot labels: the things an agent acts on. macOS draws
+    /// the options of a select in a menu of its own, so where the page says
+    /// they are holds something else.
+    pub fn drawn(&self) -> bool {
+        self.kind.actionable()
+            && !(self.kind == Kind::Control("menuitem") && self.state.selected.is_some())
     }
-}
-
-fn contains(rect: &Rect, x: f64, y: f64) -> bool {
-    x >= rect.x && y >= rect.y && x < rect.x + rect.width && y < rect.y + rect.height
+    /// Where a checkbox's or a radio button's words are, when `frame` is
+    /// where it is now: the browser gives them as its name only, and pages
+    /// put them to its right. A guess, so only for keeping labels off them.
+    pub fn words(&self, frame: &Rect) -> Option<Rect> {
+        let beside = matches!(self.kind, Kind::Control("checkbox" | "radio" | "switch"));
+        (beside && !self.name.is_empty()).then(|| Rect {
+            x: frame.x + frame.width,
+            y: frame.y - 2.0,
+            width: self.name.chars().count().min(40) as f64 * 7.0,
+            height: frame.height + 4.0,
+        })
+    }
+    fn visible(&self) -> bool {
+        self.clip.shows(&self.frame)
+    }
 }
 
 fn intersect(a: &Rect, b: &Rect) -> Rect {
@@ -163,10 +171,11 @@ pub fn snapshot<N: Node>(
     };
     let mut handles = Vec::new();
     let mut texts = 0;
-    // (node, depth, frame depth, clip, root, inside a named node)
-    let mut stack = vec![(page, 0usize, 0u32, viewport, true, false)];
+    // (node, depth, frame depth, clip, root, inside a named node, inside a
+    // list or select)
+    let mut stack = vec![(page, 0usize, 0u32, viewport, true, false, Within::Page)];
     let mut visited = 0;
-    while let Some((node, depth, frame_depth, clip, root, named)) = stack.pop() {
+    while let Some((node, depth, frame_depth, clip, root, named, within)) = stack.pop() {
         visited += 1;
         if visited > WALK_NODES {
             snapshot.truncated = Some("nodes");
@@ -184,8 +193,10 @@ pub fn snapshot<N: Node>(
         } else {
             (frame_depth, clip)
         };
-        let control = native_input::short_role(&role, subrole.as_deref());
+        let control = within.control(&role, subrole.as_deref());
+        let inside = within.child(&node, &role, subrole.as_deref());
         let kind = match role.as_str() {
+            _ if control == Some(native_input::OPTION) => control.map(Kind::Control),
             "AXWebArea" if !root => Some(Kind::Frame),
             "AXHeading" => Some(Kind::Heading),
             "AXStaticText" if !named => Some(Kind::Text),
@@ -196,10 +207,10 @@ pub fn snapshot<N: Node>(
         let mut inside_named = named;
         if let Some(kind) = kind
             && let Some(frame) = node.frame()
-            && frame.width > 0.0
-            && frame.height > 0.0
+            // What is scrolled out of view may keep no height or no width.
+            && (frame.width > 0.0 || frame.height > 0.0)
         {
-            let item = describe(&node, kind, frame, clip, frame_depth);
+            let item = describe(&node, kind, frame, clip, frame_depth, within);
             if matches!(kind, Kind::Heading | Kind::Link | Kind::Control(_)) {
                 inside_named = true;
             }
@@ -233,6 +244,7 @@ pub fn snapshot<N: Node>(
                     clip,
                     false,
                     inside_named && role != "AXWebArea",
+                    inside,
                 )
             }));
         } else if snapshot.truncated.is_none() {
@@ -242,7 +254,14 @@ pub fn snapshot<N: Node>(
     Some((snapshot, handles))
 }
 
-fn describe<N: Node>(node: &N, kind: Kind, frame: Rect, clip: Rect, frame_depth: u32) -> PageNode {
+fn describe<N: Node>(
+    node: &N,
+    kind: Kind,
+    frame: Rect,
+    clip: Rect,
+    frame_depth: u32,
+    within: Within,
+) -> PageNode {
     let mut item = PageNode {
         kind,
         name: String::new(),
@@ -252,8 +271,7 @@ fn describe<N: Node>(node: &N, kind: Kind, frame: Rect, clip: Rect, frame_depth:
         masked: false,
         level: None,
         url: None,
-        checked: None,
-        disabled: false,
+        state: State::default(),
         focused: false,
         frame,
         clip,
@@ -292,10 +310,11 @@ fn describe<N: Node>(node: &N, kind: Kind, frame: Rect, clip: Rect, frame_depth:
                 .unwrap_or_else(|| descendant_text(node));
             item.name = native_input::clean_name(&name);
             item.url = node.url().map(|url| bounded_url(&url));
+            item.state = State::read(node, "link", within);
         }
         Kind::Control(role) => {
-            item.name = native_input::clean_name(&node.name());
-            item.disabled = node.enabled() == Some(false);
+            item.name = native_input::control_name(node, role);
+            item.state = State::read(node, role, within);
             item.focused = node.focused() == Some(true);
             match role {
                 "password" => item.masked = true,
@@ -307,7 +326,6 @@ fn describe<N: Node>(node: &N, kind: Kind, frame: Rect, clip: Rect, frame_depth:
                 "slider" => {
                     item.value = node.value_number().map(|value| format!("{value}"));
                 }
-                "checkbox" | "switch" | "radio" | "tab" => item.checked = node.checked(),
                 _ => {}
             }
         }
@@ -484,12 +502,7 @@ pub fn render_page(snapshot: &Snapshot, refs: &[u64], id: u64, request: &PageReq
         if let Some(level) = node.level {
             item["level"] = json!(level);
         }
-        if let Some(checked) = node.checked {
-            item["checked"] = json!(checked);
-        }
-        if node.disabled {
-            item["disabled"] = json!(true);
-        }
+        node.state.write(&mut item);
         if node.focused {
             item["focused"] = json!(true);
         }

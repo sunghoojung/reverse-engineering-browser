@@ -7,7 +7,7 @@ import WebKit
 // and Grok CLI drivers and the transcript file. Keys and tokens stay in the
 // Keychain and in the one outgoing request that needs them; CLI logins stay
 // with the CLI. The page can reach this bridge only from the exact main
-// document the app loaded, as with client-project export.
+// document the app loaded, as with the HAR save.
 @MainActor
 final class NativeAgentBridge: NSObject, WKScriptMessageHandlerWithReply {
   static let handlerName = "rebAgent"

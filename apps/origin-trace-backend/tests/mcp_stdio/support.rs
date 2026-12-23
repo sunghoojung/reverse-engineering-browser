@@ -37,6 +37,10 @@ impl Server {
             socket.display().to_string(),
         ])
     }
+    /// A backend that parses JavaScript with this worker.
+    pub(crate) fn start_with_worker(worker: &std::path::Path) -> Self {
+        Self::start_with_args(&["--deobfuscator".to_owned(), worker.display().to_string()])
+    }
     pub(crate) fn start_with_args(arguments: &[String]) -> Self {
         Self::start_config(0, None, arguments)
     }
@@ -71,6 +75,8 @@ impl Server {
             .arg(root.path().join("collection.json"))
             .args(["--local-analyst"])
             .arg(root.path().join("analyst.json"))
+            .args(["--js-invocation-site-store"])
+            .arg(root.path().join("js-invocation-sites.json"))
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()

@@ -64,7 +64,7 @@ impl<'a> Pages<'a> {
         params
             .get(name)
             .and_then(|value| value.parse().ok())
-            .or_else(|| self.declared(name)["default"].as_u64())
+            .or_else(|| plain(&self.declared(name)["default"])?.parse().ok())
     }
 
     /// `value` as the parameter's schema types it, so arguments built from a
@@ -248,22 +248,56 @@ impl<'a> Pages<'a> {
     }
 
     fn next(self, arguments: &Map<String, Value>, result: &Value) -> Value {
-        let Some(cursors) = self.cursors(result) else {
+        let Some(cursors) = self.cursors(arguments, result) else {
             return Value::Null;
         };
         let mut next = self.continued(arguments, result);
         for (name, value) in cursors {
-            next.insert(name.to_owned(), self.typed(name, value));
+            if value.is_null() {
+                next.remove(name);
+            } else {
+                next.insert(name.to_owned(), self.typed(name, value));
+            }
         }
         Value::Object(next)
     }
 
+    /// Whether `result` is of a form that pages: it has the cursor field of
+    /// some rule, null on the last page. A lowered page of any other form would
+    /// lose rows that nothing leads to.
+    pub(super) fn continues(self, result: &Value) -> bool {
+        let mut pointers = self.extension["next"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|rule| rule["cursor"].as_object())
+            .flat_map(Map::values)
+            .flat_map(|pointers| match pointers {
+                Value::Array(pointers) => pointers.iter().collect(),
+                pointer => vec![pointer],
+            })
+            .filter_map(Value::as_str);
+        pointers.any(|pointer| stands(result, pointer))
+    }
+
     /// The parameters of the next page, from the first `next` rule that
     /// continues. `None` when no rule does: this is the last page.
-    fn cursors(self, result: &'a Value) -> Option<Vec<(&'a str, &'a Value)>> {
+    fn cursors(
+        self,
+        arguments: &Map<String, Value>,
+        result: &'a Value,
+    ) -> Option<Vec<(&'a str, &'a Value)>> {
+        let asked = |rule: &Value| {
+            rule["given"].as_object().is_none_or(|given| {
+                given
+                    .iter()
+                    .all(|(name, wanted)| arguments.contains_key(name) == (*wanted == true))
+            })
+        };
         self.extension["next"]
             .as_array()?
             .iter()
+            .filter(|rule| asked(rule))
             .find_map(|rule| rule_cursors(rule, result))
     }
 }
@@ -303,6 +337,25 @@ fn rule_cursors<'a>(rule: &'a Value, result: &'a Value) -> Option<Vec<(&'a str, 
     continues.then_some(cursors)
 }
 
+/// Whether a result has the field of a cursor, which is null, or below a null,
+/// where the list has ended.
+fn stands(result: &Value, pointer: &str) -> bool {
+    let mut place = result;
+    for step in pointer.split('/').skip(1) {
+        if place.is_null() {
+            return true;
+        }
+        let below = if step == "*" {
+            place.get(0)
+        } else {
+            place.get(step)
+        };
+        let Some(below) = below else { return false };
+        place = below;
+    }
+    true
+}
+
 /// The value at a JSON pointer whose `*` step stands for the first row that
 /// has one.
 fn found<'a>(value: &'a Value, pointer: &str) -> Option<&'a Value> {
@@ -324,22 +377,32 @@ fn plain(value: &Value) -> Option<String> {
     }
 }
 
-/// What makes the answer smaller: the page parameters, which are at 1 when a
-/// paged answer is still cut, and the filters the call left out.
+/// What makes the answer smaller: the filters and page parameters the call left
+/// out. A paged answer that is still cut has its page parameters at 1.
 pub(super) fn narrowing(
     spec: &Value,
     definition: &Value,
     pages: Option<Pages<'_>>,
     arguments: &Map<String, Value>,
+    params: &BTreeMap<String, String>,
 ) -> String {
     let mut text = String::new();
-    if let Some(pages) = pages {
-        let names = pages.parameters().collect::<Vec<_>>().join(", ");
+    let lowest = |name: &str| pages.is_some_and(|pages| pages.current(params, name) == Some(1));
+    let names = pages
+        .into_iter()
+        .flat_map(Pages::parameters)
+        .filter(|name| lowest(name))
+        .collect::<Vec<_>>();
+    if !names.is_empty() {
+        let names = names.join(", ");
         text.push_str(&format!(
             " One row is this large, so {names} cannot be lower."
         ));
     }
     let hidden = hidden_parameters(spec, definition["operationId"].as_str().unwrap_or(""));
+    let sizes = |name: &str| {
+        pages.is_some_and(|pages| pages.parameters().any(|size| size == name)) && !lowest(name)
+    };
     let filters = definition["parameters"]
         .as_array()
         .into_iter()
@@ -348,7 +411,7 @@ pub(super) fn narrowing(
         .filter_map(|parameter| parameter["name"].as_str())
         .filter(|name| !arguments.contains_key(*name) && !hidden.contains(name))
         .filter(|name| definition["x-reb-mcp-defaults"].get(*name).is_none())
-        .filter(|name| !pages.is_some_and(|pages| pages.moves(name)))
+        .filter(|name| sizes(name) || !pages.is_some_and(|pages| pages.moves(name)))
         .collect::<Vec<_>>();
     if !filters.is_empty() {
         text.push_str(&format!(" To read less, set {}.", filters.join(", ")));

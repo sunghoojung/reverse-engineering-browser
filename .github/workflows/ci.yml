@@ -374,13 +374,13 @@ jobs:
         if: always() && steps.prep.outputs.mode == 'full'
         uses: actions/upload-artifact@v7
         with:
-          name: native-client-project-panels-${{ github.run_id }}
+          name: native-har-save-panels-${{ github.run_id }}
           path: |
-            build/package-qa/client-project-panels/*-panel.png
-            build/package-qa/client-project-panels/phase-attachments.json
-            build/package-qa/client-project-panels/result.json
-            build/package-qa/client-project-panels/attachment-export-error.log
-            build/package-qa/client-project-panels/native-smoke.log
+            build/package-qa/har-save-panels/*-panel.png
+            build/package-qa/har-save-panels/phase-attachments.json
+            build/package-qa/har-save-panels/result.json
+            build/package-qa/har-save-panels/attachment-export-error.log
+            build/package-qa/har-save-panels/native-smoke.log
           if-no-files-found: ignore
           retention-days: 3
 

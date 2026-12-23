@@ -537,7 +537,8 @@ extension OriginTraceRenderedUITests {
       XCTAssertFalse((signal["text"] as? String ?? "").contains("queue drop"), "\(size.name): \(signal)")
 
       try await show(ui, "vm")
-      try await ui.waitUntil("!document.querySelector('#vm-notice').hidden", "VM capture limits did not render")
+      // The notice says "Analyzing" until the first analysis answered.
+      try await ui.waitUntil("(notice => !notice.hidden && notice.dataset.kind !== 'loading')(document.querySelector('#vm-notice'))", "VM capture limits did not render")
       let vm = try await ui.json("""
         ({kind: document.querySelector('#vm-notice').dataset.kind, tone: document.querySelector('#vm-notice').dataset.tone,
           lead: document.querySelector('#vm-notice .ev-notice-lead')?.textContent,

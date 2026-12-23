@@ -55,7 +55,7 @@ function wasmRunRequest(source, fields) {
 function wasmRunOutcomeText(record) {
   const outcome = record.outcome ?? {};
   const label = {returned: 'Returned', trap: 'Trapped', import_trap: 'Import trapped', fuel_exhausted: 'Fuel exhausted', deadline_exceeded: 'Deadline exceeded',
-    call_depth_exceeded: 'Call depth exceeded', memory_limit: 'Memory limit', table_limit: 'Table limit', instantiation_failed: 'Instantiation failed',
+    call_depth_exceeded: 'Call depth exceeded', memory_limit: 'Memory limit', table_limit: 'Table limit', observation_limit: 'Observation limit', instantiation_failed: 'Instantiation failed',
     memory_write_out_of_bounds: 'Memory write out of bounds'}[outcome.status] ?? 'Unknown outcome';
   return `${label}${outcome.trap_kind ? ` (${outcome.trap_kind})` : ''} · ${outcome.phase ?? 'unknown'} phase`;
 }
@@ -127,7 +127,9 @@ function createWasmRunDialog({button, getSource}) {
   const sync = () => { run.disabled = !confirm.checked || !func.value || run.dataset.busy === 'true'; };
   confirm.addEventListener('change', sync);
   close.addEventListener('click', () => dialog.close());
-  dialog.addEventListener('close', () => { abort?.abort(); abort = null; generation += 1; run.dataset.busy = 'false'; button.focus({preventScroll: true}); });
+  // The button is an item of the More menu, which has closed and cannot take focus; its summary can.
+  const invoker = () => button.closest('details:not([open])')?.querySelector('summary') ?? button;
+  dialog.addEventListener('close', () => { abort?.abort(); abort = null; generation += 1; run.dataset.busy = 'false'; invoker().focus({preventScroll: true}); });
 
   async function loadFunctions(owner) {
     func.replaceChildren(); funcStatus.textContent = 'Reading the function index…'; sync();

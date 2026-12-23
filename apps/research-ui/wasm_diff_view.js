@@ -1,7 +1,8 @@
 /* Module comparison for one captured WASM artifact: "Compare with" another
  * captured module and read the function match table from /api/wasm/diff
  * (wasm-module-diff-v1). Matches are static hypotheses with a method and a
- * score; each function opens in Graph on its own module. Captured names are
+ * score; each function opens in Graph on its own module. Researcher names for
+ * the modules and their functions sit beside the captured ones. Names are
  * inserted as text only. */
 const WASM_DIFF_PAGE_ROWS = 200;
 /* Reports kept in the page, keyed by both identities and the filter. */
@@ -72,7 +73,7 @@ function wasmDiffSummaryText(doc) {
   return parts.length ? parts.join(' · ') : 'Neither module has functions to compare.';
 }
 
-function createWasmDiffPanel({button, root, split, exclusive = [], closeOn = [], getSource, nameOf = source => `artifact ${source.artifact_id}`, listModules, openFunction}) {
+function createWasmDiffPanel({button, root, split, exclusive = [], closeOn = [], getSource, nameOf = source => `artifact ${source.artifact_id}`, researcherOf = () => null, listModules, openFunction}) {
   root.hidden = true;
   let isOpen = false, source = null, other = null, filter = 'all', rows = [], doc = null, generation = 0, abort = null, lastPair = null, screenVisible = true;
   const cache = new Map();
@@ -130,9 +131,19 @@ function createWasmDiffPanel({button, root, split, exclusive = [], closeOn = [],
     retry.hidden = !canRetry;
     body.hidden = kind !== 'ready';
   }
+  // An option and the Carry dialog hold plain text, so there the researcher
+  // name comes first and the captured one stays after it.
+  const moduleName = (module, captured) => [researcherOf(module), captured].filter(Boolean).join(' · ');
   function moduleLabel(module) {
     const hash = typeof module.sha256 === 'string' ? module.sha256.slice(0, 8) : '';
-    return `#${module.artifact_id} ${module.name}${hash ? ` · ${hash}` : ''}`;
+    return `#${module.artifact_id} ${moduleName(module, module.name)}${hash ? ` · ${hash}` : ''}`;
+  }
+  const functionNames = () => globalThis.RebWasmFunctionNames ?? null;
+  const nameSlot = name => { const slot = el('span', 'researcher-name', name ?? ''); slot.hidden = !name; return slot; };
+  function showCurrent() {
+    const analyst = researcherOf(source);
+    current.replaceChildren(`#${source.artifact_id} `, ...(analyst ? [nameSlot(analyst), ' '] : []), nameOf(source));
+    current.title = `A: ${analyst ? `${analyst} (researcher name) · ` : ''}artifact ${source.artifact_id} · ${source.sha256 ?? ''}`;
   }
   function fillPicker() {
     const modules = wasmDiffCandidates(listModules() ?? [], source);
@@ -151,7 +162,7 @@ function createWasmDiffPanel({button, root, split, exclusive = [], closeOn = [],
     picker.disabled = !chosen;
     return modules;
   }
-  function sideButton(side, artifactId, tie = null) {
+  function sideButton(side, artifactId, sha256, tie = null) {
     const cell = el('td', 'wasm-diff-side');
     if (!side) {
       // A tie member's other side names the tie it shares instead of a dash.
@@ -159,18 +170,31 @@ function createWasmDiffPanel({button, root, split, exclusive = [], closeOn = [],
       cell.append(absent);
       return cell;
     }
-    cell.append(functionButton(side, artifactId));
+    cell.append(functionButton(side, artifactId, sha256));
     return cell;
   }
-  function functionButton(side, artifactId) {
-    const jump = el('button', 'wasm-diff-fn', wasmDiffFunctionLabel(side)); jump.type = 'button';
-    jump.title = `${wasmDiffFunctionLabel(side)}: ${wasmDiffFunctionDetail(side)}. ${side.import ? 'An import has no body to draw.' : 'Open in Graph.'}`;
+  // The buttons on screen that a changed name repaints in place.
+  let named = [];
+  function functionButton(side, artifactId, sha256) {
+    const jump = el('button', 'wasm-diff-fn'); jump.type = 'button';
+    const label = wasmDiffFunctionLabel(side), slot = nameSlot(null);
+    jump.append(slot, label);
+    // Marked, F2 on the row renames its function as it does in Inspect.
+    functionNames()?.mark(jump, sha256, side.function, label);
+    const paint = () => {
+      const name = functionNames()?.nameOf(sha256, side.function) ?? null;
+      slot.textContent = name ?? ''; slot.hidden = !name;
+      jump.title = `${name ? `${name} (researcher name) · ` : ''}${label}: ${wasmDiffFunctionDetail(side)}. ${side.import ? 'An import has no body to draw.' : 'Open in Graph.'}`;
+    };
+    paint(); named.push(paint);
     if (side.import) jump.disabled = true;
     else jump.addEventListener('click', () => openFunction(artifactId, side.function));
     return jump;
   }
+  functionNames()?.subscribe?.(() => { for (const paint of named) paint(); });
   function renderRows(pair) {
     const fragment = document.createDocumentFragment();
+    named = [];
     for (const row of rows) {
       const tr = el('tr', 'wasm-diff-row');
       if (tr.dataset) tr.dataset.status = row.status;
@@ -180,7 +204,7 @@ function createWasmDiffPanel({button, root, split, exclusive = [], closeOn = [],
       // Each member of a tie is its own row; its empty side names the tie.
       const tieA = row.group && !row.a ? wasmDiffGroupLabel(row.group, 'A') : null;
       const tieB = row.group && !row.b ? wasmDiffGroupLabel(row.group, 'B') : null;
-      tr.append(sideButton(row.a, pair.a, tieA), sideButton(row.b, pair.b, tieB));
+      tr.append(sideButton(row.a, pair.a, pair.aHash, tieA), sideButton(row.b, pair.b, pair.bHash, tieB));
       const method = el('td', 'wasm-diff-method', row.method ? WASM_DIFF_METHOD_LABEL[row.method] ?? row.method : '');
       if (row.group) {
         method.title = `Tied by ${method.textContent}: ${row.group.a} in A and ${row.group.b} in B; no pair was chosen`;
@@ -278,12 +302,11 @@ function createWasmDiffPanel({button, root, split, exclusive = [], closeOn = [],
   function open() {
     source = getSource();
     if (!isWasm(source)) return;
-    // Graph and Map draw over the same pane, so they close first.
+    // Graph, Readable and Map draw over the same pane, so they close first.
     for (const view of exclusive) if (view?.getAttribute('aria-pressed') === 'true') view.click();
     isOpen = true; root.hidden = false; split.hidden = true;
     button.setAttribute('aria-pressed', 'true');
-    current.textContent = `#${source.artifact_id} ${nameOf(source)}`;
-    current.title = `A: artifact ${source.artifact_id} · ${source.sha256 ?? ''}`;
+    showCurrent();
     const modules = fillPicker();
     if (!modules.length) {
       summary.textContent = '';
@@ -304,15 +327,17 @@ function createWasmDiffPanel({button, root, split, exclusive = [], closeOn = [],
   close.addEventListener('click', () => closeToMenu());
   carry.addEventListener('click', () => {
     if (!shown) return;
-    const side = (artifactId, sha256) => ({artifact_id: artifactId, sha256,
-      name: (listModules() ?? []).find(module => module.artifact_id === artifactId)?.name ?? (artifactId === source.artifact_id ? nameOf(source) : '')});
+    const side = (artifactId, sha256) => {
+      const module = (listModules() ?? []).find(candidate => candidate.artifact_id === artifactId);
+      return {artifact_id: artifactId, sha256, name: module ? moduleName(module, module.name) : artifactId === source.artifact_id ? moduleName(source, nameOf(source)) : ''};
+    };
     globalThis.openWasmCarry?.({from: side(shown.a, shown.aHash), to: side(shown.b, shown.bHash), restore: () => carry});
   });
   retry.addEventListener('click', () => load());
   more.addEventListener('click', () => loadMore());
   const pickerValue = () => [...picker.querySelectorAll('option')].find(option => option.selected)?.value ?? picker.value;
   picker.addEventListener('change', () => { other = (listModules() ?? []).find(module => module.artifact_id === pickerValue()) ?? null; load(); });
-  // Graph, Map and Inspect are other views of the same artifact; choosing one closes this.
+  // Graph, Readable, Map and Inspect are other views of the same artifact; choosing one closes this.
   for (const trigger of closeOn) trigger?.addEventListener('click', () => { if (isOpen) closePanel(); });
   const closeToMenu = () => { closePanel(); button.closest('details')?.querySelector('summary')?.focus(); };
   root.addEventListener('keydown', event => { if (event.key === 'Escape' && isOpen) { event.stopPropagation(); closeToMenu(); } });
@@ -322,6 +347,14 @@ function createWasmDiffPanel({button, root, split, exclusive = [], closeOn = [],
       const valid = isWasm(next);
       button.hidden = !valid; button.disabled = !valid;
       if (isOpen && (!valid || next.artifact_id !== source?.artifact_id || next.sha256 !== source?.sha256)) closePanel();
+      if (!isOpen) return;
+      // A module renamed meanwhile keeps its place in the picker.
+      showCurrent();
+      const modules = new Map((listModules() ?? []).map(module => [String(module.artifact_id), module]));
+      for (const option of picker.querySelectorAll('option')) {
+        const module = modules.get(option.value);
+        if (module && option.textContent !== moduleLabel(module)) option.textContent = moduleLabel(module);
+      }
     },
     setScreenVisible(visible) { if (screenVisible === visible) return; screenVisible = visible; if (!visible) closePanel(); },
     isOpen: () => isOpen,

@@ -52,6 +52,8 @@ check: native-wasm-golden-check wasm-readable-values-check wasm-flow-check nativ
 		REB_SOURCE_FACTS_TEST_WORKER="$(abspath $(or $(CARGO_TARGET_DIR),apps/deobfuscator-worker/target))/debug/reb-deobfuscator-worker")
 	$(call ignored-rust-test,--test http,js_invocation_sites::js_invocation_sites_real_worker_resolves_names_and_positions,\
 		REB_SOURCE_FACTS_TEST_WORKER="$(abspath $(or $(CARGO_TARGET_DIR),apps/deobfuscator-worker/target))/debug/reb-deobfuscator-worker")
+	$(call ignored-rust-test,--test mcp_stdio,content_boundary::parsed_scripts_are_returned_only_when_content_is_allowed,\
+		REB_SOURCE_FACTS_TEST_WORKER="$(abspath $(or $(CARGO_TARGET_DIR),apps/deobfuscator-worker/target))/debug/reb-deobfuscator-worker")
 	$(call ignored-rust-test,--test http,decoder::decoder_real_worker_holds_inputs_of_any_size_over_http_and_cli,\
 		REB_DECODER_TEST_WORKER="$(abspath $(DECODER_BINARY))")
 	$(call ignored-rust-test,--lib,session_completeness::tests::recording::real_reports_of_the_verifier_decide_the_verdict,\
@@ -100,6 +102,7 @@ vm-benchmark-check:
 .PHONY: agent-swarm-check agent-swarm-stress
 agent-swarm-check: origin-trace-backend
 	python3 tools/check-agent-swarm-test.py
+	python3 tools/check-vmre-machines-test.py
 	python3 tools/check-vmre-test.py
 
 agent-swarm-stress:
@@ -210,10 +213,12 @@ native-only-check: $(UI_STARTUP_DEPS)
 	node tools/check-agent-panel.mjs
 	node tools/check-session-panel.mjs
 	node tools/check-source-search.mjs
+	node tools/check-sources-controls.mjs
 	node tools/check-invocation-sites-ui.mjs
 	node tools/check-wasm-runner-ui.mjs
 	node tools/check-wasm-identification-ui.mjs
 	node tools/check-backend-map-ui.mjs
+	node tools/check-flow-workspace-ui.mjs
 	node tools/check-value-flow-ui.mjs
 	node tools/check-debugger-pause-ui.mjs
 	node tools/check-native-only-startup.cjs
@@ -425,6 +430,7 @@ javascript-check: capture-completeness-check $(UI_STARTUP_DEPS)
 	node tools/check-traffic-selection-work.mjs
 	node tools/check-event-window.mjs
 	node tools/check-completeness-footer.mjs
+	node tools/check-fingerprint-vm-session.mjs
 	node tools/check-event-poll-states.mjs
 	node tools/check-traffic-capture-qa.mjs
 	node tools/check-captured-client-project.mjs

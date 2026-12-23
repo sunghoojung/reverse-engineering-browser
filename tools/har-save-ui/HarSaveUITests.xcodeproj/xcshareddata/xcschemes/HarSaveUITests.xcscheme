@@ -3,14 +3,14 @@
   <BuildAction parallelizeBuildables="NO" buildImplicitDependencies="YES">
     <BuildActionEntries>
       <BuildActionEntry buildForTesting="YES" buildForRunning="NO" buildForProfiling="NO" buildForArchiving="NO" buildForAnalyzing="YES">
-        <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="A00000000000000000000009" BuildableName="ClientProjectUITests.xctest" BlueprintName="ClientProjectUITests" ReferencedContainer="container:ClientProjectUITests.xcodeproj"/>
+        <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="A00000000000000000000009" BuildableName="HarSaveUITests.xctest" BlueprintName="HarSaveUITests" ReferencedContainer="container:HarSaveUITests.xcodeproj"/>
       </BuildActionEntry>
     </BuildActionEntries>
   </BuildAction>
   <TestAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.IDEFoundation.Launcher.LLDB" shouldUseLaunchSchemeArgsEnv="YES">
     <Testables>
       <TestableReference skipped="NO" parallelizable="NO">
-        <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="A00000000000000000000009" BuildableName="ClientProjectUITests.xctest" BlueprintName="ClientProjectUITests" ReferencedContainer="container:ClientProjectUITests.xcodeproj"/>
+        <BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="A00000000000000000000009" BuildableName="HarSaveUITests.xctest" BlueprintName="HarSaveUITests" ReferencedContainer="container:HarSaveUITests.xcodeproj"/>
       </TestableReference>
     </Testables>
   </TestAction>

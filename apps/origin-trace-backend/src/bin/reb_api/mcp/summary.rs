@@ -1,7 +1,8 @@
 //! An answer too large to inline, cut to its first rows. Every list, object or
 //! text that was cut says how much it holds and names the `part` argument that
-//! reads the rest, so a cut answer is a first page and never a dead end.
-use super::content::{omitted_string_key, short_string};
+//! reads the rest, so a cut answer is a first page and never a dead end. Content
+//! a connection may not read is withheld before the cut (`content::Boundary`).
+use super::content::short_string;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -159,12 +160,7 @@ fn scalar_histograms(items: &[Value]) -> Map<String, Value> {
         let Some(object) = item.as_object() else {
             continue;
         };
-        for key in object.keys() {
-            if omitted_string_key(key) {
-                continue;
-            }
-            keys.insert(key.clone());
-        }
+        keys.extend(object.keys().cloned());
     }
     let mut histograms = Map::new();
     for key in &keys {

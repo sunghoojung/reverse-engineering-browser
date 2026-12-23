@@ -7,10 +7,9 @@ use crate::js_dispatch_quiet::tests::{
 const SOURCE: &str = "switch (a) {} switch (b) {}";
 const NEVER: &str = "switch (never) {}";
 
-fn state(store: &Path) -> CaptureState<'_> {
+fn state() -> CaptureState<'static> {
     CaptureState {
         instance_id: "1:2",
-        store,
         capture_mode: "stored",
         broker_connected: false,
         capture_stopped: false,
@@ -102,7 +101,7 @@ fn quiet_contexts_are_named_with_their_sites_in_every_kind_of_realm() {
             elsewhere,
         ],
     );
-    let summary = summarize(&store, &artifacts, &state(&store));
+    let summary = summarize(&store, &artifacts, &state());
     let sites = &summary["js_dispatch_sites"];
     assert_eq!(
         (&sites["armed"], &sites["without_compiled_script"]),
@@ -150,11 +149,11 @@ fn a_session_that_armed_nothing_or_heard_every_site_has_no_check() {
     std::fs::create_dir_all(&artifacts).unwrap();
     let worker = place(20, 6, 2);
     write(&store, &[compiled(1, SOURCE, worker)]);
-    let summary = summarize(&store, &artifacts, &state(&store));
+    let summary = summarize(&store, &artifacts, &state());
     assert!(summary.get("js_dispatch_sites").is_none() && quiet_check(&summary).is_none());
 
     arm(&store, &[(SOURCE, SOURCE.as_bytes(), 0)]);
-    let summary = summarize(&store, &artifacts, &state(&store));
+    let summary = summarize(&store, &artifacts, &state());
     assert_eq!(quiet_check(&summary).unwrap()["count"], "1");
     // A record that arrives later is folded onto the same index.
     write(
@@ -164,7 +163,7 @@ fn a_session_that_armed_nothing_or_heard_every_site_has_no_check() {
             dispatched(2, SOURCE, 0, worker),
         ],
     );
-    let summary = summarize(&store, &artifacts, &state(&store));
+    let summary = summarize(&store, &artifacts, &state());
     assert_eq!(summary["js_dispatch_sites"]["quiet_contexts"], "0");
     assert!(quiet_check(&summary).is_none());
 
@@ -173,7 +172,7 @@ fn a_session_that_armed_nothing_or_heard_every_site_has_no_check() {
         "not a site file",
     )
     .unwrap();
-    let summary = summarize(&store, &artifacts, &state(&store));
+    let summary = summarize(&store, &artifacts, &state());
     assert!(
         summary["checks"]
             .as_array()
@@ -216,7 +215,7 @@ fn a_stored_text_with_no_recorded_compile_is_said() {
             .find(|check| check["code"] == "js_dispatch_sites_compile_not_recorded")
             .map(|check| check["count"].clone())
     };
-    let summary = summarize(&store, &artifacts, &state(&store));
+    let summary = summarize(&store, &artifacts, &state());
     let sites = &summary["js_dispatch_sites"];
     assert_eq!(sites["without_compiled_script"], "2");
     assert_eq!(sites["stored_without_compile"], json!([1]));
@@ -230,7 +229,7 @@ fn a_stored_text_with_no_recorded_compile_is_said() {
             compiled(2, SOURCE, worker),
         ],
     );
-    let summary = summarize(&store, &artifacts, &state(&store));
+    let summary = summarize(&store, &artifacts, &state());
     assert_eq!(code(&summary), None);
     assert_eq!(summary["js_dispatch_sites"]["quiet_contexts"], "1");
 }

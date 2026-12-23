@@ -266,6 +266,34 @@ export async function checkConsoleCompletion(root) {
 
 // Behavioral DOM fixture only. Pixel, hit testing and keyboard coverage use the
 // same browser driver as Requests, through --console-ui-browser.
+// The open Console keeps the Traffic list in one order: every fixed row above
+// the table has its own track, so none takes the table's flexible one, and a
+// list too short for them turns compact as it does above an open request.
+export async function checkTrafficBesideConsole(root) {
+  const read=name=>readFile(join(root,'apps/research-ui',name),'utf8');
+  const [html,view,...sheets]=await Promise.all(['index.html','traffic_view.js','traffic_ledger.css','console_workbench.css'].map(read));
+  const pane=html.slice(html.indexOf('<div class="request-pane">'),html.indexOf('<div class="request-table"'));
+  const fixedRows=[...pane.matchAll(/^ {16}<div /gmu)].length;
+  assert.equal(fixedRows,4,'filters, notice, scope and time overview stand above the table');
+  for(const [index,sheet] of sheets.entries()){
+    const tracks=[...sheet.matchAll(/\.request-pane \{[^}]*grid-template-rows: repeat\((\d+), max-content\) minmax\(112px, 1fr\)/gu)].map(match=>Number(match[1]));
+    assert(tracks.length>0);assert.deepEqual(tracks,tracks.map(()=>fixedRows),`${['traffic_ledger','console_workbench'][index]}.css gives each fixed row a track`);
+  }
+  const start=view.indexOf('const TRAFFIC_SHORT_LIST_HEIGHT'),end=view.indexOf('// Reuse the explicit export-copy policy',start);assert(start>=0&&end>start);
+  const {watchTrafficSplit}=runInNewContext(view.slice(start,end)+';({watchTrafficSplit})',{ResizeObserver:class{observe(){}},MutationObserver:class{observe(){}}});
+  const shortAt=(height,detailTop=null)=>{
+    const box=(top,bottom,width=700)=>({getBoundingClientRect:()=>({top,bottom,height:bottom-top,width}),dataset:{},clientWidth:width});
+    const tabs={dataset:{}},domain=box(0,28,200),list={...box(0,detailTop||height),querySelector:selector=>selector==='.request-tab-row'?tabs:domain};
+    const detail={...box(detailTop??0,height),hidden:detailTop===null};
+    const grid={...box(0,height),style:{setProperty(){}},querySelector:selector=>selector==='.request-pane'?list:detail};
+    watchTrafficSplit(grid);assert.equal(grid.dataset.detailStacked,String(detailTop>0),'only a request below the list is stacked');return grid.dataset.shortSplit;
+  };
+  assert.equal(shortAt(244),'true','the least the Console leaves, 760x560');assert.equal(shortAt(346),'false','1180x679 beside the default Console');
+  assert.equal(shortAt(799,400),'true','stacked above an open request');assert.equal(shortAt(800,400),'false');
+  assert.equal(shortAt(345,0),'true','narrowed by an open request beside it, 1180x679 with the default Console');assert.equal(shortAt(400,0),'false');
+  console.log('PASS Traffic list beside the open Console: one grid track per fixed row, compact when too short (stylesheets and production watcher; not rendered QA)');
+}
+
 export async function checkConsoleDOM(root) {
   await checkConsoleCompletion(root);
   await checkConsolePaneScroll(root);

@@ -13,12 +13,13 @@
 //! a start function inside instantiation, where no deadline can stop it. So the
 //! module is rewritten before compilation: the start section is dropped, and
 //! the target function, the start function and memory 0 receive private export
-//! names. The rewrite adds and removes whole entries only; the original bytes,
-//! their SHA-256 and every byte offset this result reports stay those of the
-//! captured artifact. A run is a derived experiment record stored beside the
+//! names. A request may also name instructions to observe, and the copy then
+//! calls the runner before each. The original bytes, their SHA-256 and every
+//! byte offset this result reports stay those of the captured artifact. A run is a derived experiment record stored beside the
 //! other experiment outputs, never captured evidence.
 mod execute;
 mod host;
+mod observe;
 mod request;
 mod rewrite;
 mod store;
@@ -33,6 +34,7 @@ use crate::{
 use execute::execute;
 pub use request::{Limits, Request};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -55,6 +57,11 @@ const MAX_VALUES: usize = 1000;
 /// while the module runs, and a loop of import calls can make millions of
 /// them within its deadline. `import_calls_total` counts every call.
 const MAX_RECORDED_CALLS: usize = 256;
+/// Rows a run keeps of the instructions a request observes. They are held in
+/// memory while the module runs, and a loop makes gigabytes of them within its
+/// deadline, so a run that reaches this ends with a status that says so. It is
+/// as much as the largest linear memory a run may have.
+const MAX_OBSERVED_BYTES: usize = 64 * 1024 * 1024;
 /// The longest value literal; a float's shortest round-trip form is at most
 /// 24 characters and a v128 34.
 const MAX_LITERAL: usize = 64;
@@ -90,6 +97,10 @@ const MEMORY_PAGES: (u64, u64) = (256, 1024);
 const TABLE_ELEMENTS: (u64, u64) = (10_000, 1_000_000);
 const CALL_DEPTH: (u64, u64) = (1000, 10_000);
 const DEADLINE_MS: (u64, u64) = (2000, 10_000);
+
+fn digest(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
 
 /// Reads the artifact, verifies it, runs it, and builds the derived record
 /// and its memory snapshot.
@@ -140,7 +151,11 @@ fn run_blocking(
         },
         "limits": limits,
         "host_access": "none: every import is a stub; no filesystem, network, clock, randomness or host object is reachable",
-        "rewrite": "start section dropped; private exports added for the target, the start function when run, and memory 0",
+        "rewrite": if request.observe.is_some() {
+            "start section dropped; private exports added for the target, the start function when run, and memory 0; a call to the runner added before each observed instruction"
+        } else {
+            "start section dropped; private exports added for the target, the start function when run, and memory 0"
+        },
     });
     record["request"] = serde_json::to_value(request)?;
     record["notice"] = json!(
@@ -237,15 +252,20 @@ pub fn memory(root: &Path, run_id: &str, read: usize, start: u64, length: u64) -
         .iter()
         .find(|run| run["run_id"] == run_id)
         .ok_or_else(|| unavailable("No stored WASM run has this run_id"))?;
-    let entry = run["memory_reads"]
-        .get(read)
+    let observed = Some(&run["observed"]).filter(|rows| rows["read"].as_u64() == Some(read as u64));
+    let entry = observed
+        .or_else(|| run["memory_reads"].get(read))
         .ok_or_else(|| unavailable("The run made no memory read with this index"))?;
-    if entry["status"] != "read" {
+    if observed.is_none() && entry["status"] != "read" {
         return Err(unavailable(
             "This memory read was out of bounds or had no memory, so it holds no bytes",
         ));
     }
-    let offset = entry["offset"].as_u64().ok_or_else(unreadable)?;
+    // Observed rows are not a place in memory 0.
+    let offset = match observed {
+        Some(_) => 0,
+        None => entry["offset"].as_u64().ok_or_else(unreadable)?,
+    };
     let total = entry["length"].as_u64().ok_or_else(unreadable)?;
     if start > total {
         return Err(Error::bad("start is past the end of the memory read"));
@@ -256,6 +276,14 @@ pub fn memory(root: &Path, run_id: &str, read: usize, start: u64, length: u64) -
         hex.get(start as usize * 2..end as usize * 2)
             .ok_or_else(unreadable)?
             .to_owned()
+    } else if let Some(rows) = observed {
+        let at = rows["at"].as_u64().ok_or_else(unreadable)?;
+        if total == 0 {
+            String::new()
+        } else {
+            let size = run["memory_snapshot"]["byte_size"].as_u64();
+            snapshot_page(root, run_id, size, at + start, end - start)?
+        }
     } else {
         let snapshot = &run["memory_snapshot"];
         let range = snapshot["ranges"]

@@ -38,6 +38,7 @@ pub use completeness::{completeness, read_files as completeness_files};
 use event_counts::EventCounts;
 use exclusions::{Exclusions, exclusion_class};
 use header_coverage::{HeaderCoverage, missing_check};
+pub(crate) use meanings::counts_windows;
 use meanings::{
     body_case_meaning, content_meaning, exclusion_meaning, failure_meaning, gap_meaning,
     refusal_meaning,
@@ -61,9 +62,6 @@ pub const FOLD: Duration = Duration::from_secs(1);
 /// Live state the backend knows outside the stores.
 pub struct CaptureState<'a> {
     pub instance_id: &'a str,
-    /// The event store, which the completeness verdict reads the stop records
-    /// beside, and the artifact store's own records.
-    pub store: &'a Path,
     pub capture_mode: &'a str,
     pub broker_connected: bool,
     pub capture_stopped: bool,
@@ -202,7 +200,9 @@ pub fn build(
 ) -> Result<Value> {
     let manifest = artifact_lookup::summary(artifacts, ARTIFACTS, deadline)?;
     // Read before the event index is, as the verdict's own read does.
-    let files = completeness::read_files(state.store, artifacts, false);
+    let stores = indexes.stores(artifacts);
+    let files = completeness::read_files(&stores, false);
+    let store = stores.events.to_path_buf();
     let (position, stopped, stored, scripts, script_checks, dispatch, ends, names, indexed) =
         match indexes.summary_index(deadline)? {
             Some(index) => {
@@ -210,7 +210,7 @@ pub fn build(
                 let (scripts, script_checks) =
                     script_sources::document(index.connection, artifacts, deadline)?;
                 let dispatch =
-                    dispatch_sites::document(index.connection, state.store, artifacts, deadline)?;
+                    dispatch_sites::document(index.connection, &store, artifacts, deadline)?;
                 let ends = event_index::ends(index.connection)?;
                 let names = completeness::names(
                     index.connection,
@@ -236,6 +236,7 @@ pub fn build(
                     indexed_to: 0,
                     scanned_to: 0,
                     file_end: 0,
+                    long_line: false,
                     reopened: false,
                 },
                 None,
@@ -254,6 +255,20 @@ pub fn build(
         "store"
     } else {
         "indexing"
+    };
+    // The same position the counts below describe, so the two never disagree.
+    let verdict = if indexed {
+        completeness::assess(
+            &stored,
+            &ends,
+            &position,
+            stopped.as_ref().map(|error| error.message.as_str()),
+            names.as_ref(),
+            &files,
+            state.broker_connected,
+        )
+    } else {
+        completeness::without_store(&files, state.broker_connected)
     };
     let has_kind = |kind: &str| manifest.by_kind.iter().any(|(name, _)| name == kind);
     let mut checks = Vec::new();
@@ -287,11 +302,21 @@ pub fn build(
             "The artifact receiver is not connected; new scripts and Wasm modules are not being stored.",
         ));
     }
-    if stored.total == 0 {
+    // Without its file the store reads as empty, which its own check explains.
+    let missing_files = completeness::file_checks(&verdict);
+    let store_gone = missing_files
+        .iter()
+        .any(|check| check["code"] == "store_missing");
+    checks.extend(missing_files);
+    if stored.total == 0 && events_scope == "store" && !store_gone {
         checks.push(check(
             "no_events",
             "warning",
-            "No events are stored yet. Open a page in the capture browser, then wait for events.",
+            if live {
+                "No events are stored yet. Open a page in the capture browser, then wait for events."
+            } else {
+                "This session holds no events."
+            },
         ));
     }
     let compiled = stored.count("module_compiled");
@@ -534,19 +559,28 @@ pub fn build(
         checks.push(item);
     }
     if totals.malformed_lines > 0 {
+        let one = totals.malformed_lines == 1;
         let mut item = check(
             "malformed_lines",
             "warning",
             format!(
-                "{} stored lines are not valid events, so no count here includes them.",
-                totals.malformed_lines
+                "{} of the event store {} not a valid event, so no count here includes {}: {}. The records around {} are read.",
+                if one {
+                    "1 line".to_owned()
+                } else {
+                    format!("{} lines", totals.malformed_lines)
+                },
+                if one { "is" } else { "are each" },
+                if one { "it" } else { "them" },
+                totals.unreadable.places(),
+                if one { "it" } else { "them" },
             ),
         );
         item["count"] = json!(totals.malformed_lines.to_string());
         checks.push(item);
     }
-    // A record the index cannot read stops its counts for good: what follows
-    // it is in none of them.
+    // An index that cannot be brought up to its store counts none of what
+    // follows.
     let unreadable = |code: &str, error: &str, store: &str, to: u64, end: u64| {
         check(
             code,
@@ -577,15 +611,24 @@ pub fn build(
             manifest.file_end,
         ));
     }
-    if let Some(damage) = &manifest.damage {
-        checks.push(check(
+    if manifest.unreadable.lines > 0 {
+        let one = manifest.unreadable.lines == 1;
+        let mut item = check(
             "artifact_manifest_damaged",
             "warning",
             format!(
-                "{}. That record is in no count here, and reading an artifact by ID fails until the manifest is replaced.",
-                damage.trim_end_matches('.')
+                "{} of the artifact manifest {} not counted here: {}. Every other artifact is read as usual.",
+                if one {
+                    "1 line".to_owned()
+                } else {
+                    format!("{} lines", manifest.unreadable.lines)
+                },
+                if one { "is" } else { "are" },
+                manifest.unreadable.places()
             ),
-        ));
+        );
+        item["count"] = json!(manifest.unreadable.lines.to_string());
+        checks.push(item);
     }
     let mut indexing = Vec::new();
     if events_scope == "indexing" {
@@ -633,24 +676,10 @@ pub fn build(
             item
         })
         .collect::<Vec<_>>();
-    // The same position the counts above describe, so the two never disagree.
-    let completeness = session_completeness::digest(&if indexed {
-        completeness::assess(
-            &stored,
-            &ends,
-            &position,
-            stopped.as_ref().map(|error| error.message.as_str()),
-            names.as_ref(),
-            &files,
-            state.broker_connected,
-        )
-    } else {
-        session_completeness::no_store()
-    });
     let mut summary = json!({
         "protocol_version": 2,
         "instance_id": state.instance_id,
-        "completeness": completeness,
+        "completeness": session_completeness::digest(&verdict),
         "capture_mode": state.capture_mode,
         "live_admission": session_context::live_admission(state.capture_mode, state.broker_connected),
         "broker_connected": state.broker_connected,

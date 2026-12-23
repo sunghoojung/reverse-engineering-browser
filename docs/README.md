@@ -39,8 +39,8 @@ skills under `.agents/skills/`.
   needs, with what is not exposed and why.
 - [Agent swarm playbook](development/agent-swarm-playbook.md): how several
   agents split, test and merge the work on one captured virtual machine.
-- [vmre](../tools/vmre_kit/README.md): a few commands for the first questions
-  about an interpreter in a captured page.
+- [vmre](../tools/vmre_kit/README.md): a few commands from a captured page to
+  the handlers and the program of its interpreter, in JavaScript or Wasm.
 - [Twin runs](../tools/twin_runs/README.md): comparing two stored sessions of
   one page to see whether capture changed what it did, and what each capture
   costs a page that times itself
@@ -112,7 +112,7 @@ current product path.
 - [Local Analyst Workspace v1](./product/local-analyst-workspace-v1.md)
 - [Evidence names v1](./product/evidence-names-v1.md)
 - [Memory Origin Trace v1](./product/memory-origin-trace-v1.md)
-- [Repeater v1](./product/repeater-v1.md)
+- Retired: [Repeater v1](./product/repeater-v1.md)
 - [Request Interception v1](./product/request-interception-v1.md)
 - [Request Origin Trace v1](./product/request-origin-trace-v1.md)
 - Draft: [Flow graph v3: request lineage and VM evidence](./product/flow-graph-v3.md),

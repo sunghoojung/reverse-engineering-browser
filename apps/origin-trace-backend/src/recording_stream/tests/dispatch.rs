@@ -18,10 +18,10 @@ use super::{
 use crate::recording_stream::{
     code_cache::CodeCache,
     dispatch::{Choice, Dispatcher, From, PageCursor},
-    query::Detail,
     reader::StreamReader,
     registry::blob_bytes,
     source::Recording,
+    steps::Detail,
 };
 use std::{collections::BTreeMap, fs, path::Path, sync::Arc, time::Duration};
 
@@ -81,7 +81,7 @@ fn names(reader: &StreamReader, shape: &str, d: &Dispatcher) -> Vec<(String, Str
                     places.iter().position(|p| Some(*p) == h.offset).unwrap()
                 )
             } else if ["wasm-call-indirect", "wasm-tail-call"].contains(&shape) {
-                format!("op{}", h.function.as_ref().unwrap().function)
+                format!("op{}", h.function.as_ref().unwrap().function.unwrap_or(0))
             } else {
                 let own = h.function.as_ref().unwrap_or(&d.function);
                 let script = registry.script(own.script_id.unwrap()).unwrap();

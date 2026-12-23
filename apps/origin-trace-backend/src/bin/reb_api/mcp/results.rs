@@ -127,25 +127,13 @@ fn not_modified_result(headers: &BTreeMap<String, String>) -> Value {
     result
 }
 
-/// A result that is not a 200 document: a 304 status object, a bounded error,
-/// or a short success such as a 202 that says work is still running.
-pub(super) fn project_completed(
-    spec: &Value,
-    completed: &super::CompletedExchange,
-    limit: usize,
-) -> Value {
+/// A result that is not a document: a 304 status object or a bounded error.
+pub(super) fn project_completed(spec: &Value, completed: &super::CompletedExchange) -> Value {
     if completed.status == 304 {
         return not_modified_result(&completed.headers);
     }
-    if completed.unreadable || !(200..300).contains(&completed.status) {
-        let error = super::bounded_http_error(spec, completed.status, &completed.bytes);
-        return tool_message(error.to_string(), true);
-    }
-    match serde_json::from_slice::<Value>(&completed.bytes) {
-        Ok(value) if completed.bytes.len() <= limit => inline(value, limit),
-        Ok(_) => tool_message("The answer exceeds the inline limit", true),
-        Err(error) => tool_message(error.to_string(), true),
-    }
+    let error = super::bounded_http_error(spec, completed.status, &completed.bytes);
+    tool_message(error.to_string(), true)
 }
 
 /// A JSON value as a tool result, whose caller has checked that it fits.
@@ -157,8 +145,8 @@ pub(super) fn inline(value: Value, limit: usize) -> Value {
     result
 }
 
-/// A 200 document: inlined whole with its `mcp_page` when it fits the limit,
-/// else cut to its start.
+/// A document: inlined whole with its `mcp_page` when it fits the limit, else
+/// cut to its start.
 pub(super) fn project_document(document: Value, limit: usize, call: &CutCall<'_>) -> Value {
     let sentence = document["incomplete"].as_str().map(str::to_owned);
     let mut result = whole_or_cut(document, limit, call);

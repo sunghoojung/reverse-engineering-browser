@@ -759,6 +759,9 @@ these tests:
 - `widths`: every box after the dock changed a screen's width stands where a
   fresh layout at that width puts it. WebKit can keep the old height of a grid
   row whose content wraps again;
+- `console`: every screen beside the tallest Console, which leaves it 246 px;
+- `messages`: the WebSocket message chosen by key is in view, also in a lower
+  window, and nothing around it is covered or cut off;
 - `traffic-end`: a row chosen at the end of the Traffic list is whole after the
   inspector and the status line took their height;
 - `vm-live`: the state panel of the VM tab's Live fixture is as high as its

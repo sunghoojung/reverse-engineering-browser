@@ -645,7 +645,7 @@ def check_every_listed_test_file_runs():
         (("0037-skip-refused-wasm-dispatch.patch", "0041-shrink-wasm-capture-footprint.patch"),
          "wasm/test-reb-wasm-dispatch-skip", 8),
         (("0041-shrink-wasm-capture-footprint.patch",), "wasm/test-reb-wasm-footprint", 5),
-        (("0049-record-calls-at-one-cost-for-every-element.patch",), "test-reb-recording-cost", 9),
+        (("0049-record-calls-at-one-cost-for-every-element.patch",), "test-reb-recording-cost", 8),
     ):
         written = set()
         for patch_name in patch_names:

@@ -143,3 +143,19 @@ paths the default list names:
 
 Brave compiled the lists within a second. Before the launcher removed the compiled
 lists, the second session still blocked both scripts.
+
+On 2026-12-22 the v0.6.1 browser ran sessions as the app starts them, with
+synthetic lists under Brave's own catalog and an owned loopback page:
+
+| Folder and profile | Session |
+| --- | --- |
+| Complete folder, new profile | `loaded` after 7 to 12 seconds; the scripts named by the default list and by a list of the other group blocked |
+| One custom filter in the profile | `loaded`, `custom_filters` 1, its script blocked |
+| One subscribed list, downloaded | `loaded`, `subscribed_lists` 1, its script blocked |
+| Shields' blocking off for every site, or the default list turned off | refused with that cause; before, `loaded` and nothing blocked by the default list |
+| Folder without one of the lists that are on | refused by name; before, `loaded` or `not_confirmed` with part of the lists |
+
+Starts on one profile at one moment were run in 500 rounds each of two, three and
+four, and 100 of eight: never two holders. `REB_CLAIM_ROUNDS=500 node
+tools/check-shields-lists.mjs` repeats the first three. Of 80 launches stopped
+at a random moment, half of them killed, none kept the next one from starting.

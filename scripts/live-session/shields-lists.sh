@@ -208,7 +208,7 @@ if [[ -n "${brave_components}" ]]; then
   fi
   read -r shields_custom_filters shields_subscribed_lists <<<"${shields_answer}"
 fi
-start_took "waiting for the browser profile"
+start_took "reserving the browser profile"
 if ! clear_shields_lists; then
   release_profile
   fail_live_session 1 "Could not remove the filter lists of an earlier session from the browser profile, so Shields could still block by them: ${shields_lists_problem}, or start with a fresh profile (Fresh profile in New Live Session…, or REB_FRESH_PROFILE=1)."

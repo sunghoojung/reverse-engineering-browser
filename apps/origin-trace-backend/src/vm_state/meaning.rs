@@ -184,6 +184,8 @@ pub struct Told {
     pub sure: bool,
     /// Whether it writes something of which its rule, if any, does not say what.
     pub blank: bool,
+    /// Values it took off the stack that nothing said here has read.
+    pub dropped: u64,
     /// Where it went, when that is not the next instruction, and the number of the
     /// program when that is another.
     pub jump: Option<i64>,
@@ -204,7 +206,7 @@ pub struct Told {
 impl Told {
     /// Whether all of it is known and was checked at this step.
     pub fn is_sure(&self) -> bool {
-        let value = !self.blank && (self.right.is_none() || self.sure);
+        let value = !self.blank && self.dropped == 0 && (self.right.is_none() || self.sure);
         let says = self.right.is_some() || self.way == Way::Known;
         value && says && matches!(self.way, Way::On | Way::Known)
     }
@@ -345,6 +347,8 @@ impl Meanings {
             step,
             &mut told,
         );
+        let puts = meaning.target == Some(Target::Stack);
+        told.dropped = moves::dropped(&reader, puts, step, &told.reads);
         told
     }
 }

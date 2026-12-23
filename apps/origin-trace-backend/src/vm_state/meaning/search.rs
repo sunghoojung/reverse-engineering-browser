@@ -184,12 +184,12 @@ impl Reader<'_> {
         {
             return Some(Target::Memory);
         }
-        if let Some(first) = runs.first().and_then(|step| self.grew(*step)) {
+        if let Some(first) = runs.first().and_then(|step| self.grown(*step)) {
             let on = |step: u32| self.cell(Source::Stack(1), step + 1).is_some();
             let steady = first >= -1
                 && runs
                     .iter()
-                    .all(|step| on(*step) && self.grew(*step) == Some(first));
+                    .all(|step| on(*step) && self.grown(*step) == Some(first));
             // Taking something off and leaving the rest alone puts nothing there.
             if steady && (first > 0 || runs.iter().any(|step| self.put_on(*step))) {
                 return Some(Target::Stack);
@@ -338,7 +338,7 @@ impl Look for Reader<'_> {
     }
 
     fn is_taken(&self, source: Source, steps: &[u32]) -> bool {
-        let less = |step: &u32| self.grew(*step).is_some_and(|grew| grew < 0);
+        let less = |step: &u32| self.grown(*step).is_some_and(|grew| grew < 0);
         source == Source::Stack(1) && steps.iter().all(less)
     }
 
@@ -375,5 +375,17 @@ impl Look for Reader<'_> {
 
     fn stands(&self, source: Source, step: u32) -> Option<Cell> {
         self.cell(source, step)
+    }
+
+    fn grew(&self, step: u32) -> Option<i64> {
+        // Another one can stand there in a call.
+        let list = self.parts.stack?.list;
+        let stays = self.machine.depth(step) == self.machine.depth(step + 1)
+            && !is_swap(self.machine, list, step + 1);
+        self.grown(step).filter(|_| stays)
+    }
+
+    fn deep(&self, below: i64, step: u32) -> Option<Cell> {
+        self.cell(Source::Stack(below as u64 + 1), step)
     }
 }

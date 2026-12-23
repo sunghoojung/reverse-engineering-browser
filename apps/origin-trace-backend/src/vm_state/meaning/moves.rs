@@ -16,6 +16,8 @@ use std::{fmt::Debug, hash::BuildHasher};
 const LONGEST: i64 = 12;
 /// Runs of each way a condition is looked for on.
 const WAYS: usize = 120;
+/// Values on a stack that are looked at for whether an instruction read them.
+const DEEP: i64 = 16;
 /// Nearly every jump has the place it goes to in the program, so that one is taken on
 /// less than others.
 const GIVEN: f64 = 0.02;
@@ -74,6 +76,10 @@ pub(super) trait Look {
         operator.word()
     }
     fn stands(&self, source: Self::Source, step: u32) -> Option<Cell>;
+    /// How many more values the stack has after a step.
+    fn grew(&self, step: u32) -> Option<i64>;
+    /// The cell of the stack so far below its top.
+    fn deep(&self, below: i64, step: u32) -> Option<Cell>;
 }
 
 /// What a jump makes its place of.
@@ -117,15 +123,15 @@ struct Went {
 }
 
 impl<S: Copy> Moves<S> {
-    /// The two that are compared to decide, when that is known.
+    /// The two that are compared to decide, when it is known how.
     pub fn condition(&self) -> Option<(S, Operator, S)> {
-        match self.when {
-            Some(Claim {
-                rule: When::Two(a, operator, b),
-                sure: true,
-                ..
-            }) => Some((a, operator, b)),
-            _ => None,
+        let is_known = |claim: &Claim<When<S>>| {
+            let own = claim.rule.operator();
+            claim.sure && claim.other.is_none_or(|other| other.operator() == own)
+        };
+        match self.when.filter(is_known)?.rule {
+            When::Two(a, operator, b) => Some((a, operator, b)),
+            When::Is(..) => None,
         }
     }
 }
@@ -472,7 +478,7 @@ fn search_when<L: Look>(
             rule,
             other: other.map(|other| other.1),
             checks: runs.len(),
-            sure: chance <= SURE && other.is_none(),
+            sure: chance <= SURE,
         };
         if chance <= SURE {
             return Some(claim);
@@ -539,6 +545,16 @@ fn when_words<L: Look>(look: &L, when: When<L::Source>, step: u32) -> String {
     }
 }
 
+/// How many values a step took off the stack that nothing it is known to do has read.
+/// `puts` says whether it left its own on the stack, in the place of one of them.
+pub(super) fn dropped<L: Look>(look: &L, puts: bool, step: u32, reads: &[Cell]) -> u64 {
+    let gone = look.grew(step).map_or(0, |grew| -grew).max(0);
+    let all = (gone + i64::from(puts && gone > 0)).min(DEEP);
+    let cells = (0..all).filter_map(|below| look.deep(below, step));
+    let read = cells.filter(|cell| reads.contains(cell)).count();
+    (gone as u64).saturating_sub(read as u64)
+}
+
 /// Says where the instruction of a step went on, and why.
 pub(super) fn tell<L: Look>(
     look: &L,
@@ -589,18 +605,20 @@ pub(super) fn tell<L: Look>(
     let Some(when) = when.filter(|_| on || jumped == Some(true)) else {
         return;
     };
-    told.condition = Some(when_words(look, when.rule, step));
-    let other = when
-        .other
-        .filter(|other| holds(look, *other, step) == jumped);
-    told.or = other.map(|other| when_words(look, other, step));
+    let words = when_words(look, when.rule, step);
+    let is_right = |other: &When<L::Source>| holds(look, *other, step) == jumped;
+    let other = (when.other.filter(is_right)).map(|other| when_words(look, other, step));
+    // Two that are right here and that say the same are one.
+    let is_alone = when.other.is_none() || other.as_ref() == Some(&words);
+    told.or = other.filter(|_| !is_alone);
+    told.condition = Some(words);
     told.way_checks = when.checks;
     for source in when.rule.sources() {
         told.reads.extend(look.stands(source, step));
     }
     // Where one goes that jumped was seen. For one that went on it is worked out.
     let is_sure = jumped == Some(true) || moves.goal.is_some_and(|goal| goal.sure);
-    told.way = if when.sure && is_sure {
+    told.way = if when.sure && is_alone && is_sure {
         Way::Known
     } else {
         Way::Guess

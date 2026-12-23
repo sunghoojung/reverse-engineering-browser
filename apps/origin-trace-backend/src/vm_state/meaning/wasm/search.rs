@@ -387,4 +387,27 @@ impl Look for Reader<'_> {
     fn stands(&self, source: Source, step: u32) -> Option<Cell> {
         self.cell(self.place(source, step)?.0)
     }
+
+    fn grew(&self, step: u32) -> Option<i64> {
+        let depth = |step| self.depth(step);
+        Some(depth(step + 1)? - depth(step)?)
+    }
+
+    fn deep(&self, below: i64, step: u32) -> Option<Cell> {
+        let stack = self.stack()?;
+        self.cell(stack.top(self.machine, step)? - below * stack.way * stack.size)
+    }
+}
+
+impl Reader<'_> {
+    /// The stack whose direction is known.
+    fn stack(&self) -> Option<&Region> {
+        let mut all = self.reading.regions.iter();
+        all.find(|region| region.is_stack() && region.way != 0)
+    }
+
+    fn depth(&self, step: u32) -> Option<i64> {
+        let stack = self.stack()?;
+        Some(stack.depth(stack.top(self.machine, step)?))
+    }
 }

@@ -6,7 +6,7 @@ mod state;
 mod steps;
 
 use super::{
-    finder::{Chosen, Sure, Verdict, What, codes::One},
+    finder::{Chosen, Sure, Verdict, What, codes::One, grouped},
     frames::{Frames, Turn},
     listing::{Line, Listing},
     machine::{Cell, Event, Machine, Part},
@@ -334,6 +334,13 @@ impl Open {
             self.call_words(told, step)
                 .or_else(|| way_words(told, next)),
         );
+        // Of a value that nothing explains it is not known what was read for it, and a
+        // return takes the call off.
+        if told.dropped > 0 && !told.blank && self.frames().turn(step).is_none() {
+            let more = if told.reads.is_empty() { "" } else { " more" };
+            let count = grouped(told.dropped as usize);
+            parts.push(format!("takes {count}{more} off the stack"));
+        }
         (!parts.is_empty()).then(|| parts.join(", "))
     }
 

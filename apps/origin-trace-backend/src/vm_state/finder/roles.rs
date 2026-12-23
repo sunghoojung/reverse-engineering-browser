@@ -73,6 +73,9 @@ pub struct Role {
 
 /// Items of a list that are looked at for the numbers in it.
 const ITEMS: u64 = 4096;
+/// Steps that make a list shorter, and items that stay then, which are looked at for the
+/// end that the others go from.
+const LEFT: usize = 32;
 /// Items that can be a pointer: the busiest of those that changed.
 const POINTERS: usize = 2048;
 /// Writes for which every number the machine holds is looked at, and how many of those
@@ -352,7 +355,14 @@ impl Said<'_> {
     fn stack_or_output(&mut self, finder: &Finder, list: &List, link: Option<&Link>) {
         let moves = finder.moves();
         let often = |count: usize| count * 100 >= moves * 3;
-        if often(list.down) && often(list.up) {
+        if often(list.down) && often(list.up) && is_queue(finder.window, list) {
+            let why = format!(
+                "It is a queue: values are added at its end, on {}, and taken off its front, on {}.",
+                some(list.up, "step", "steps"),
+                grouped(list.down)
+            );
+            self.say(whole(list.place), What::Unknown, Sure::Unsure, why);
+        } else if often(list.down) && often(list.up) {
             let machine = self.machine;
             let deepest = spread(finder.window.steps, 64);
             let frames = deepest
@@ -828,6 +838,29 @@ fn counts(at: &[Value], moved: &[usize]) -> Option<(Sure, String)> {
         let why = format!("It {way} on {same} of {all} steps, whatever the instruction is.");
         (Sure::Likely, why)
     })
+}
+
+/// Whether what is taken off a list goes from its front: what stays moves up then, at
+/// nearly every step where that can be told. An instruction that leaves its result on a
+/// stack can look so now and then.
+fn is_queue(window: &Window, list: &List) -> bool {
+    let shorter = list.moves.iter().filter(|(_, one)| one.grew < 0);
+    let shorter: Vec<(usize, u64)> = shorter
+        .map(|(t, one)| (*t, one.grew.unsigned_abs()))
+        .collect();
+    let (mut front, mut all) = (0, 0);
+    for (t, gone) in some_of(&shorter, LEFT) {
+        let step = window.from + t as u32 + 1;
+        let stay = window.machine.length(list.place, step).min(LEFT as u64);
+        let at = |item: u64, t: usize| window.at((list.place, Part::Item(item)), t);
+        let moved = (0..stay).all(|item| at(item, t + 1) == at(item + gone, t));
+        let stayed = (0..stay).all(|item| at(item, t + 1) == at(item, t));
+        if !(moved && stayed) {
+            all += 1;
+            front += usize::from(moved);
+        }
+    }
+    all >= 3 && front * 10 >= all * 8
 }
 
 fn swapped(list: &List) -> String {

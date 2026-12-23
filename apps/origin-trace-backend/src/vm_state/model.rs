@@ -3,7 +3,7 @@
 //! WebAssembly.
 use super::{
     finder::{
-        self, Chosen, Found, Sure, Verdict, What,
+        self, Chosen, Found, Reading, Sure, Verdict, What,
         codes::{Codes, is_near},
         window::Window,
     },
@@ -72,6 +72,11 @@ impl Model {
             {
                 let told = told(self);
                 self.settle_js(told, steps);
+                self.add_reason(told, steps);
+            }
+            Kind::JavaScript { found, .. } if matches!(found.verdict, Verdict::Vm(_)) => {
+                let told = told(self);
+                self.add_reason(told, steps);
             }
             // That it runs a program is known there, as that is what the dispatcher read.
             Kind::WebAssembly { found, .. }
@@ -107,6 +112,19 @@ impl Model {
         }
         let more = "What most of its instructions do was not worked out, so this rests on how the values move.";
         finder::add_note(&mut found.note, more);
+    }
+
+    /// Says what can be the reason when next to nothing is understood of a program that
+    /// stays as it is.
+    fn add_reason(&mut self, told: u32, steps: u32) {
+        let Kind::JavaScript { found, .. } = &mut self.kind else {
+            return;
+        };
+        let is_still = |one: &Reading| one.away > 0 && one.codes.opened == 0 && one.codes.is_one();
+        if told * FEW < steps && found.reading.as_ref().is_some_and(is_still) {
+            let more = "The program may be decrypted as it runs. Then the operation is not a number that stands in it, and the one shown here is wrong.";
+            finder::add_note(&mut found.note, more);
+        }
     }
 
     pub fn verdict(&self) -> (&Verdict, &str) {

@@ -87,6 +87,8 @@ pub struct Reading {
     list: usize,
     /// Steps on which something in the program was written.
     writes: usize,
+    /// Steps that went back to another place than its start, as only a jump does.
+    pub away: usize,
     mover: usize,
     ops: Vec<Option<Value>>,
     /// Which program stood there at each step of the window.
@@ -426,6 +428,7 @@ impl<'a> Finder<'a> {
                 own: false,
                 list: candidate.list,
                 writes: codes.writes,
+                away: 0,
                 mover,
                 ops,
                 numbers: numbers.clone(),
@@ -622,7 +625,7 @@ impl<'a> Finder<'a> {
         forced: bool,
     ) -> (Verdict, String, Option<Reading>) {
         let machine = self.window.machine;
-        let Some(one) = reading else {
+        let Some(mut one) = reading else {
             let note =
                 "No number was found that walks through a list and decides what each step does.";
             return (Verdict::No, note.into(), None);
@@ -649,6 +652,7 @@ impl<'a> Finder<'a> {
                 away += usize::from(!started);
             }
         }
+        one.away = away;
         let position = machine.path(one.position);
         let program = machine.path((one.code.place, Part::Itself));
         let steps = grouped(self.moves());

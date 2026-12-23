@@ -270,7 +270,7 @@ impl Reader<'_> {
     }
 
     /// How many more items the stack has after a step, when that can be told.
-    pub(super) fn grew(&self, step: u32) -> Option<i64> {
+    pub(super) fn grown(&self, step: u32) -> Option<i64> {
         let stack = self.parts.stack?;
         match stack.top {
             None => Some(self.length(stack.list, step + 1) - self.length(stack.list, step)),

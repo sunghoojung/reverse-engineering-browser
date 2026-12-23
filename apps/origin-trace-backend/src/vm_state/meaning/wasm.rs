@@ -252,6 +252,8 @@ impl WasmMeanings {
             step,
             &mut told,
         );
+        let puts = |nth: usize| reading.regions[nth].is_stack();
+        told.dropped = moves::dropped(&reader, meaning.target.is_some_and(puts), step, &told.reads);
         told
     }
 }

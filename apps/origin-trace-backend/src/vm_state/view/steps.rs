@@ -159,8 +159,9 @@ impl Open {
     }
 
     /// Whether a step changed something besides what it is known to write. What was
-    /// taken off a list or cleared behind the top of a stack does not count, and neither do copies of what the instruction
-    /// worked with. What a function in WebAssembly has in its locals is not looked at.
+    /// taken off a list or cleared behind the top of a stack does not count, and neither
+    /// do copies of what the instruction worked with. The locals of a function in
+    /// WebAssembly are looked at only when the values of the program can be in them.
     fn leaves_more(&self, step: u32, own: Option<Cell>) -> bool {
         if step >= self.last() {
             return false;
@@ -188,7 +189,8 @@ impl Open {
             more |= !own
                 && !machine.at(cell, step + 1).is_absent()
                 && !self.model.is_off(machine, cell, step + 1)
-                && !(outside && self.copies.is_copy(self, cell, step));
+                && !((outside || self.locals.contains(&cell))
+                    && self.copies.is_copy(self, cell, step));
         });
         more
     }
@@ -227,7 +229,8 @@ impl Open {
                 }
                 Event::One(cell, value) => (cell, value),
             };
-            let local = machine.site.wasm && !machine.is_memory(cell.0);
+            let local =
+                machine.site.wasm && !machine.is_memory(cell.0) && !self.locals.contains(&cell);
             if self.scratch.contains(&cell) && !self.copies.is_copy(self, cell, step) {
                 see(Change::Another(cell));
             } else if self.noise.contains(&cell) || local {

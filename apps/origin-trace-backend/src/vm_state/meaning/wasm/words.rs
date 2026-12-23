@@ -13,10 +13,10 @@ impl Reader<'_> {
     pub(super) fn slot_words(&self, region: usize, at: i64, step: u32, after: u32) -> String {
         let one = self.region(region);
         if one.is_stack() {
-            return if one.top(self.machine, after) == Some(at) {
-                "top".into()
-            } else {
-                "next".into()
+            return match one.top(self.machine, after) {
+                Some(top) if top == at => "top".into(),
+                Some(top) if one.below(top) == Some(at) => "next".into(),
+                _ => format!("stack[{}]", one.depth(at)),
             };
         }
         match one.number(self.machine, step, at) {

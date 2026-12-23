@@ -42,6 +42,8 @@ pub struct Open {
     noise: HashSet<Cell>,
     /// Those of them that a second variable of the program looks like.
     scratch: HashSet<Cell>,
+    /// Locals of a function in WebAssembly that can be values of the program.
+    locals: HashSet<Cell>,
     copies: Copies,
     listing: OnceLock<Listing>,
     silent: OnceLock<Silent>,
@@ -60,17 +62,20 @@ impl Open {
         let model = Model::new(&machine, chosen, ended)?;
         let rows = rows::rows(&model, &machine);
         let noise = noise(&machine, &model, &rows);
+        let values = |what: What| {
+            let rows = rows.iter().filter(move |row| row.what == what);
+            rows.filter_map(|row| match row.holds {
+                Holds::Value(cell) => Some(cell),
+                _ => None,
+            })
+        };
         let open = Self {
+            scratch: values(What::Scratch).collect(),
+            locals: values(What::Unknown)
+                .filter(|cell| machine.site.wasm && !machine.is_memory(cell.0))
+                .collect(),
             machine,
             model,
-            scratch: rows
-                .iter()
-                .filter(|row| row.what == What::Scratch)
-                .filter_map(|row| match row.holds {
-                    Holds::Value(cell) => Some(cell),
-                    _ => None,
-                })
-                .collect(),
             copies: Copies::default(),
             rows,
             noise,

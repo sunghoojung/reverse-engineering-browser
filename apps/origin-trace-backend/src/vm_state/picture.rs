@@ -54,7 +54,7 @@ pub fn of(model: &Model, machine: &Machine, listing: &Listing, row: &Row, span: 
                 let top = |step| {
                     region
                         .top(machine, step)
-                        .map(|at| ((at - region.from) / region.size + 1) as f64)
+                        .map(|at| (region.depth(at) + 1) as f64)
                 };
                 return line("height", span, top);
             }

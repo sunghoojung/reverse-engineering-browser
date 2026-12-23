@@ -116,6 +116,20 @@ struct Went {
     to: i64,
 }
 
+impl<S: Copy> Moves<S> {
+    /// The two that are compared to decide, when that is known.
+    pub fn condition(&self) -> Option<(S, Operator, S)> {
+        match self.when {
+            Some(Claim {
+                rule: When::Two(a, operator, b),
+                sure: true,
+                ..
+            }) => Some((a, operator, b)),
+            _ => None,
+        }
+    }
+}
+
 impl Went {
     fn by(self) -> i64 {
         self.to - self.from

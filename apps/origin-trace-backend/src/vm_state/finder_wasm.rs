@@ -26,6 +26,9 @@ pub const STEPS: u32 = 4096;
 const LOCALS: usize = 1024;
 /// Words of a memory that can be a number of the machine, the busiest first.
 const NUMBERS: usize = 64;
+/// Locals and globals that are named when nothing says where the machine keeps its
+/// values, those that changed most often first.
+const NAMED: usize = 64;
 
 /// A number at each step: a local, a global, a word of the memory, or nothing but a
 /// fixed address.
@@ -153,6 +156,9 @@ pub struct WasmFound {
     /// but for the position and the pointers.
     pub told: usize,
     pub written: usize,
+    /// Locals and globals that can be values of the machine, as nothing in the memory
+    /// was found to be, and on how many steps each changed.
+    pub locals: Vec<(Cell, usize)>,
     pub weight: f64,
 }
 
@@ -307,6 +313,7 @@ impl<'a> Window<'a> {
             reading: None,
             told: 0,
             written: 0,
+            locals: Vec::new(),
             weight: 0.0,
         };
         let (mover, mut reading) = if let Some((mover, score, reading)) = self.position() {
@@ -343,15 +350,25 @@ impl<'a> Window<'a> {
             .any(|one| !one.is_stack() && one.sure == Sure::Strong);
         if again * 50 < self.steps && !named {
             found.verdict = Verdict::No;
-            found.note = "It hardly ever returns to a place it has read, and nothing it writes is named by what it reads. That is how a parser or a decoder works, not a program with loops.".into();
+            found.note = "It hardly ever returns to a place it has read, and what says where it writes was not found. That is how a parser or a decoder works, and a program without loops looks the same.".into();
             found.weight = 0.0;
             found.told = 0;
             return found;
         }
         if reading.regions.is_empty() {
             found.verdict = Verdict::Vm(Sure::Unsure);
-            found.note = "Nothing it writes to the memory is named by what it reads. It can keep its values in locals, or be a parser that reads its text more than once.".into();
+            found.note = "What says where it writes in the memory was not found. It can keep its values in locals, or be a parser that reads its text more than once.".into();
             found.weight /= 10.0;
+            found.locals = self.busy_locals(mover);
+            let more = found.locals.len().saturating_sub(NAMED);
+            found.locals.truncate(NAMED);
+            if more > 0 {
+                let more = format!(
+                    "{} more of its locals and globals changed than are listed here.",
+                    grouped(more)
+                );
+                add_note(&mut found.note, &more);
+            }
         }
         for region in &reading.regions {
             self.leave_out(region.pointer);
@@ -359,6 +376,26 @@ impl<'a> Window<'a> {
         found.written = self.wrote.iter().map(Vec::len).sum();
         found.reading = Some(reading);
         found
+    }
+}
+
+impl Window<'_> {
+    /// The locals and globals that changed, but for the position, with the number of
+    /// steps they did on.
+    fn busy_locals(&self, position: usize) -> Vec<(Cell, usize)> {
+        let movers = self.movers.iter().enumerate();
+        let movers = movers.filter(|(nth, one)| *nth != position && one.kinds > 1);
+        let mut out: Vec<(Cell, usize)> = movers
+            .filter_map(|(_, one)| match one.number {
+                Number::Cell(cell) if cell.0 != self.memory => {
+                    let changed = one.at.windows(2).filter(|two| two[0] != two[1]).count();
+                    Some((cell, changed))
+                }
+                _ => None,
+            })
+            .collect();
+        out.sort_by_key(|(cell, count)| (std::cmp::Reverse(*count), cell.0));
+        out
     }
 }
 

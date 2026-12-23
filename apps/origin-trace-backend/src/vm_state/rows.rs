@@ -4,7 +4,7 @@ use super::{
         Role, Sure, What, grouped,
         window::{behind, standing},
     },
-    finder_wasm::{Number, Region, WasmReading},
+    finder_wasm::{Number, Region, WasmFound, WasmReading},
     machine::{Cell, Machine, Part},
     model::{self, Kind, Model},
     value::Tag,
@@ -48,7 +48,7 @@ pub fn rows(model: &Model, machine: &Machine) -> Vec<Row> {
             rows
         }
         Kind::WebAssembly { found, .. } => match &found.reading {
-            Some(reading) => of_reading(machine, reading, found.from),
+            Some(reading) => of_reading(machine, reading, found),
             None => Vec::new(),
         },
         Kind::Unread => Vec::new(),
@@ -123,7 +123,8 @@ pub fn region_id(nth: usize) -> String {
     format!("slots{nth}")
 }
 
-fn of_reading(machine: &Machine, reading: &WasmReading, step: u32) -> Vec<Row> {
+fn of_reading(machine: &Machine, reading: &WasmReading, found: &WasmFound) -> Vec<Row> {
+    let step = found.from;
     let row = |id: String, name: String, what, why: String, holds| Row {
         id,
         name,
@@ -180,6 +181,16 @@ fn of_reading(machine: &Machine, reading: &WasmReading, step: u32) -> Vec<Row> {
             let (what, why) = pointer_words(region);
             rows.push(value(cell, what, why));
         }
+    }
+    for (cell, count) in &found.locals {
+        let why = format!(
+            "It changed on {} of the steps that were looked at. It can be a value of the VM, or one its handlers keep for themselves.",
+            grouped(*count)
+        );
+        rows.push(Row {
+            sure: Sure::Unsure,
+            ..value(*cell, What::Unknown, why)
+        });
     }
     let size = machine.length(memory, step);
     let why = "The whole memory of this instance.".into();

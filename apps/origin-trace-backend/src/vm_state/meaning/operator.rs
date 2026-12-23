@@ -179,6 +179,15 @@ impl Single {
             Self::Flipped => f64::from(!int(number)),
         }
     }
+
+    /// The same on a whole number of 64 bits.
+    pub fn of_whole(self, number: i64) -> i64 {
+        match self {
+            Self::Not => i64::from(number == 0),
+            Self::Negative => number.wrapping_neg(),
+            Self::Flipped => !number,
+        }
+    }
 }
 
 #[cfg(test)]

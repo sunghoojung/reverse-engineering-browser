@@ -115,7 +115,7 @@ impl Reader<'_> {
             let mut chance = 1.0;
             let all = places.iter().all(|(place, goals)| {
                 let read = |(step, goal): &(u32, Raw)| {
-                    let whole = goal.1 == 4 || is_tagged(*goal);
+                    let whole = goal.1 == 4 || self.is_tagged(*goal);
                     let number = self.read(source, *step)?.0 as u32;
                     whole.then_some((number, goal.0 as u32))
                 };
@@ -167,10 +167,11 @@ impl Reader<'_> {
         match rule {
             Hidden::Value(value) => value == goal.0,
             Hidden::Slot(region, at) => self.raw(at, self.region(region).size, step) == Some(goal),
-            Hidden::With(source, operator, number) => {
+            Hidden::With(source, operator, number) if goal.1 == 4 || self.is_tagged(goal) => {
                 let from = self.read(source, step).map(|from| from.0 as u32);
                 from.and_then(|from| operator.of_half(from, number)) == Some(goal.0 as u32)
             }
+            Hidden::With(..) => false,
         }
     }
 

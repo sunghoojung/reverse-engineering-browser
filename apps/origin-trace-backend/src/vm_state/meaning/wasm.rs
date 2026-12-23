@@ -5,6 +5,7 @@
 mod hidden;
 mod rules;
 mod search;
+mod view;
 mod words;
 
 use super::{
@@ -26,6 +27,7 @@ use std::{
     collections::{HashMap, HashSet},
     sync::atomic::{AtomicBool, Ordering},
 };
+use view::{View, Wide};
 
 /// Pointers that can be the start of a table or of a frame.
 const POINTERS: usize = 24;
@@ -45,7 +47,7 @@ enum Source {
     Table(usize, i64, Field),
     /// Always the same slot, so many bytes from a pointer.
     Fixed(usize, i64, i64),
-    /// The top of a stack, or the slot below it.
+    /// The top of a stack, or with 1 the slot below it.
     Stack(usize, i64),
     /// The slot of a region that the instruction writes to.
     Own(usize),
@@ -102,7 +104,7 @@ struct Meaning {
 pub struct WasmMeanings {
     pointers: Vec<Number>,
     ops: HashMap<i64, Meaning>,
-    boxed: u32,
+    view: View,
     pools: Pools,
 }
 
@@ -111,9 +113,7 @@ struct Reader<'a> {
     machine: &'a Machine,
     reading: &'a WasmReading,
     pointers: &'a [Number],
-    /// What the upper half of a floating number is stored less by, so that it cannot
-    /// be taken for the kind of another value.
-    boxed: u32,
+    view: View,
     pools: &'a Pools,
 }
 
@@ -150,38 +150,47 @@ impl WasmMeanings {
                 pointers.push(number);
             }
         }
+        let mut view = View::default();
         let mut reader = Reader {
             machine,
             reading: &reading,
             pointers: &pointers,
-            boxed: 0,
+            view,
             pools: &Pools::default(),
         };
         let mut pools = reader.pools();
         reader.pools = &pools;
         let mut ops = reader.learn(&runs, ended)?;
         let more = reader.variables(&runs, &ops);
-        let boxed = reader.find_box(&runs, &ops);
-        if boxed != 0 || !more.is_empty() {
+        view.wide = reader.wide(&runs, &ops);
+        if view.wide != Wide::Whole {
+            view.boxed = reader.find_box(&runs, &ops);
+        }
+        if view.boxed != 0 || view.wide == Wide::Whole || !more.is_empty() {
             reading.regions.extend(more);
             let mut reader = Reader {
                 machine,
                 reading: &reading,
                 pointers: &pointers,
-                boxed,
+                view,
                 pools: &Pools::default(),
             };
             pools = reader.pools();
             reader.pools = &pools;
             ops = reader.learn(&runs, ended)?;
+            if view.wide != Wide::Whole {
+                view.wide = reader.wide(&runs, &ops);
+            }
         }
-        let reader = Reader {
+        let mut reader = Reader {
             machine,
             reading: &reading,
             pointers: &pointers,
-            boxed,
+            view,
             pools: &pools,
         };
+        view.signed = reader.is_signed(&runs, &ops);
+        reader.view = view;
         for (region, (from, to)) in reader.reach(&runs, &ops) {
             let region = &mut reading.regions[region];
             (region.from, region.to) = (region.from.min(from), region.to.max(to));
@@ -195,7 +204,7 @@ impl WasmMeanings {
         Some(Self {
             pointers,
             ops,
-            boxed,
+            view,
             pools,
         })
     }
@@ -205,7 +214,7 @@ impl WasmMeanings {
             machine,
             reading,
             pointers: &self.pointers,
-            boxed: self.boxed,
+            view: self.view,
             pools: &self.pools,
         }
     }
@@ -307,11 +316,13 @@ impl Reader<'_> {
         let mut tables: Vec<(usize, i64)> = Vec::new();
         let mut ops: Vec<Meaning> = Vec::new();
         let find = |region: usize, all: &[u32], tables: Option<&[(usize, i64)]>| {
-            settle(
+            let mut claim = settle(
                 all,
                 |runs| self.find_rule(region, runs, tables),
                 |rule, runs| self.check(region, rule, runs),
-            )
+            )?;
+            claim.sure &= !self.is_half(claim.rule, region, all);
+            Some(claim)
         };
         for (_, all) in runs {
             if ended.load(Ordering::Relaxed) {
@@ -368,13 +379,14 @@ impl Reader<'_> {
         let floats = |(region, some): &&(usize, Vec<u32>)| {
             self.goals(*region, some)
                 .iter()
-                .any(|goal| !is_tagged(goal.1))
+                .any(|goal| !self.is_tagged(goal.1))
         };
         if !left.iter().any(|one| floats(&one)) {
             return 0;
         }
         let rules = |boxed: u32| {
-            let reader = Reader { boxed, ..*self };
+            let view = View { boxed, ..self.view };
+            let reader = Reader { view, ..*self };
             left.iter()
                 .filter(|(region, some)| {
                     let claim = reader.find_rule(*region, some, Some(&[]));
@@ -426,6 +438,7 @@ impl Reader<'_> {
                 pointer: number,
                 add,
                 size,
+                way: 0,
                 scale: size,
                 field: None,
                 by_op: Map::default(),
@@ -508,29 +521,6 @@ impl Reader<'_> {
         })
     }
 
-    /// A value as a number: the lower half when the upper one says its kind, else a
-    /// floating number.
-    fn float(&self, raw: Raw) -> f64 {
-        match raw.1 {
-            0 => raw.0 as i64 as f64,
-            4 => f64::from(raw.0 as u32 as i32),
-            _ if is_tagged(raw) => f64::from(raw.0 as u32 as i32),
-            _ => f64::from_bits(raw.0.wrapping_add(u64::from(self.boxed) << 32)),
-        }
-    }
-
-    fn raw_words(&self, raw: Raw) -> String {
-        let (low, kind) = (raw.0 as u32 as i32, (raw.0 >> 32) as u32 as i32);
-        let number = self.float(raw);
-        match raw.1 {
-            0 | 4 => (raw.0 as i64).to_string(),
-            _ if kind == 0 => low.to_string(),
-            _ if is_tagged(raw) => format!("{low} (kind {kind})"),
-            _ if number == 0.0 || number.is_normal() => model::number_words(number),
-            _ => format!("0x{:x}", raw.0),
-        }
-    }
-
     /// Whether two values and an operator give what was stored.
     fn result(&self, a: Raw, operator: Operator, b: Raw, goal: Raw) -> bool {
         let half = || operator.of_half(a.0 as u32, b.0 as u32) == Some(goal.0 as u32);
@@ -538,9 +528,12 @@ impl Reader<'_> {
             return half();
         }
         if operator.of_whole(a.0 as i64, b.0 as i64) == Some(goal.0 as i64)
-            || is_tagged(goal) && half()
+            || self.is_tagged(goal) && half()
         {
             return true;
+        }
+        if self.view.wide == Wide::Whole {
+            return false;
         }
         let (x, y, stored) = (self.float(a), self.float(b), self.float(goal));
         let plain = |number: f64| number == 0.0 || number.is_normal();
@@ -590,10 +583,9 @@ impl Reader<'_> {
             }
             Source::Stack(region, below) => {
                 let region = self.region(region);
-                Some((
-                    region.top(machine, step)? - below * region.size,
-                    region.size,
-                ))
+                let top = region.top(machine, step)?;
+                let at = if below == 0 { top } else { region.below(top)? };
+                Some((at, region.size))
             }
             Source::Own(region) => {
                 let region = self.region(region);
@@ -627,9 +619,4 @@ impl Reader<'_> {
         };
         Some(Raw(number as u64, 0))
     }
-}
-
-/// Whether the upper half of eight bytes can say what kind of value the lower is.
-fn is_tagged(goal: Raw) -> bool {
-    (-16..=16).contains(&((goal.0 >> 32) as u32 as i32))
 }

@@ -127,7 +127,8 @@ impl Reader<'_> {
         );
         for (nth, region) in regions.iter().enumerate() {
             if region.is_stack() {
-                out.extend([Source::Stack(nth, 0), Source::Stack(nth, 1)]);
+                out.push(Source::Stack(nth, 0));
+                out.extend((region.way != 0).then_some(Source::Stack(nth, 1)));
             } else if region.field.is_some() || region.what == What::Variables {
                 out.extend(slots.iter().map(|field| Source::Slot(nth, *field)));
             }
@@ -225,10 +226,14 @@ impl Reader<'_> {
             };
             let (a, b) = (values[nth(values.len(), 16)], values[nth(values.len(), 32)]);
             let operator = OPERATORS[nth(OPERATORS.len(), 48)];
-            let is_float = |raw: Raw| raw.1 == 8 && !is_tagged(raw);
+            let is_float = |raw: Raw| raw.1 == 8 && !self.is_tagged(raw);
             if is_float(a) || is_float(b) {
                 let number = operator.of(self.float(a), self.float(b));
-                out.add(number.to_bits().wrapping_sub(u64::from(self.boxed) << 32));
+                out.add(
+                    number
+                        .to_bits()
+                        .wrapping_sub(u64::from(self.view.boxed) << 32),
+                );
             } else if let Some(number) = operator.of_half(a.0 as u32, b.0 as u32) {
                 out.add(number.into());
             }
@@ -239,7 +244,8 @@ impl Reader<'_> {
 
 /// A value as one number, the same for the same.
 pub(super) fn key(raw: Raw) -> u64 {
-    if raw.1 == 8 && !is_tagged(raw) {
+    let small = (-16..=16).contains(&((raw.0 >> 32) as u32 as i32));
+    if raw.1 == 8 && !small {
         raw.0
     } else {
         raw.0 & 0xffff_ffff
@@ -324,8 +330,11 @@ impl Look for Reader<'_> {
             return false;
         };
         let region = self.region(region);
-        let less =
-            |step: &u32| region.top(self.machine, *step + 1) < region.top(self.machine, *step);
+        let top = |step| region.top(self.machine, step);
+        let less = |step: &u32| {
+            let both = top(*step).zip(top(*step + 1));
+            both.is_some_and(|(before, after)| (after - before) * region.way < 0)
+        };
         steps.iter().all(less)
     }
 
@@ -342,7 +351,7 @@ impl Look for Reader<'_> {
     }
 
     fn truth_of(&self, value: Raw) -> Option<bool> {
-        if value.1 == 8 && !is_tagged(value) {
+        if value.1 == 8 && !self.is_tagged(value) {
             let number = self.float(value);
             return Some(number != 0.0 && !number.is_nan());
         }
@@ -350,6 +359,9 @@ impl Look for Reader<'_> {
     }
 
     fn is(&self, a: Raw, operator: Operator, b: Raw) -> Option<bool> {
+        if self.view.wide == Wide::Whole && a.1 != 4 && b.1 != 4 {
+            return Some(operator.of_whole(a.0 as i64, b.0 as i64)? != 0);
+        }
         Some(operator.of(self.float(a), self.float(b)) != 0.0)
     }
 

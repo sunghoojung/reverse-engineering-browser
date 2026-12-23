@@ -119,12 +119,15 @@ impl Reader<'_> {
             Rule::One(_) => match (a.1, goal.1) {
                 (0, 8) => {
                     a.0 == goal.0
-                        || !is_tagged(goal) && self.float(goal) == a.0 as i64 as f64
-                        || a.0 as u32 == goal.0 as u32 && is_tagged(goal)
+                        || !self.is_tagged(goal) && self.float(goal) == a.0 as i64 as f64
+                        || a.0 as u32 == goal.0 as u32 && self.is_tagged(goal)
                 }
                 (0, _) => a.0 as u32 == goal.0 as u32,
                 _ => a.0 == goal.0,
             },
+            Rule::Turned(single, _) if self.view.wide == Wide::Whole && goal.1 == 8 => {
+                single.of_whole(a.0 as i64) == goal.0 as i64
+            }
             Rule::Turned(single, _) => {
                 let got = single.of(self.float(a));
                 got == self.float(goal) || goal.1 == 4 && got as i64 as u32 == goal.0 as u32

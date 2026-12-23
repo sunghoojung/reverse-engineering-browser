@@ -21,6 +21,8 @@ const FIRST: usize = 1024;
 const WAYS: usize = 6;
 /// Threads that look at the pointers.
 const THREADS: usize = 6;
+/// How seldom so many places have the right number by chance.
+const CHANCE: f64 = 1e-5;
 /// The highest number a slot can have.
 const SLOTS: i64 = 0xffff;
 
@@ -43,6 +45,8 @@ pub struct Region {
     pub add: i64,
     /// Bytes of a slot.
     pub size: i64,
+    /// Which way a stack grows: 1 or -1, or 0 when nothing says which.
+    pub way: i64,
     /// Bytes from one number of a field to the next: those of a slot, or one when
     /// the instruction has the number of the byte.
     pub scale: i64,
@@ -98,6 +102,21 @@ impl Region {
         Some(self.pointer.at(machine, step)? + self.add)
     }
 
+    /// The address of the slot below the one a stack has at another.
+    pub fn below(&self, at: i64) -> Option<i64> {
+        (self.way != 0).then_some(at - self.way * self.size)
+    }
+
+    /// Slots of a stack from the one that is filled first to an address.
+    pub fn depth(&self, at: i64) -> i64 {
+        let far = if self.way < 0 {
+            self.to - self.size - at
+        } else {
+            at - self.from
+        };
+        far / self.size
+    }
+
     /// The number of the slot at an address, as a frame counts it at a step.
     pub fn number(&self, machine: &Machine, step: u32, at: i64) -> Option<i64> {
         let first = self.pointer.at(machine, step)? + self.add;
@@ -128,12 +147,24 @@ struct Slots {
     at: Vec<Option<i64>>,
 }
 
+/// Writes to explain.
+struct Writes {
+    all: Vec<Hit>,
+    /// Some of them, from all over the window.
+    first: Vec<Hit>,
+}
+
+impl Writes {
+    fn new(all: Vec<Hit>) -> Self {
+        let first = some_of(&all, FIRST);
+        Self { all, first }
+    }
+}
+
 pub struct Regions<'a> {
     window: &'a Window<'a>,
     reading: &'a WasmReading,
-    writes: Vec<Hit>,
-    /// Some of them, from all over the window.
-    first: Vec<Hit>,
+    writes: Writes,
     pointers: Vec<&'a Mover>,
     fields: Vec<Slots>,
 }
@@ -151,7 +182,6 @@ impl<'a> Regions<'a> {
             .enumerate()
             .flat_map(|(t, wrote)| wrote.iter().map(move |at| (t as u32, *at)))
             .collect();
-        let first = some_of(&writes, FIRST);
         let is_pointer = |one: &Mover| {
             one.kinds * 10 < window.steps.max(4) * 6
                 && one
@@ -173,8 +203,7 @@ impl<'a> Regions<'a> {
         let mut out = Self {
             window,
             reading,
-            writes,
-            first,
+            writes: Writes::new(writes),
             pointers,
             fields: Vec::new(),
         };
@@ -247,31 +276,36 @@ impl<'a> Regions<'a> {
     }
 
     /// The writes that are always as far from a pointer and a slot number.
-    fn claims(&self, pointer: usize, field: Option<usize>, scale: i64) -> Vec<Claim> {
-        if self.writes.len() > 2 * FIRST {
+    fn claims(
+        &self,
+        writes: &Writes,
+        pointer: usize,
+        field: Option<usize>,
+        scale: i64,
+    ) -> Vec<Claim> {
+        if writes.all.len() > 2 * FIRST {
             // What explains one write in fifty is seen often enough in these.
-            let most = self.gaps(&self.first, pointer, field, scale).most(1);
+            let most = self.gaps(&writes.first, pointer, field, scale).most(1);
             if most
                 .first()
-                .is_none_or(|most| most.1 as usize * 75 < self.first.len())
+                .is_none_or(|most| most.1 as usize * 75 < writes.first.len())
             {
                 return Vec::new();
             }
         }
-        let gaps = self.gaps(&self.writes, pointer, field, scale);
+        let gaps = self.gaps(&writes.all, pointer, field, scale);
         // Words the handlers keep their own numbers in can be written more often than
         // the slots, so of all the memory several ways are followed.
         let most = gaps.most(if pointer == 0 { WAYS } else { 1 });
         most.into_iter()
-            .filter_map(|most| self.claim(pointer, field, scale, &gaps, most))
+            .filter_map(|most| self.claim(&writes.all, (pointer, field, scale), &gaps, most))
             .collect()
     }
 
     fn claim(
         &self,
-        pointer: usize,
-        field: Option<usize>,
-        scale: i64,
+        writes: &[Hit],
+        (pointer, field, scale): (usize, Option<usize>, i64),
         gaps: &Gaps,
         (mut add, most): (i64, u32),
     ) -> Option<Claim> {
@@ -301,7 +335,7 @@ impl<'a> Regions<'a> {
         let size = if scale < 4 { size } else { scale };
         let mut hits = Vec::new();
         let (mut slots, mut kinds) = (BTreeSet::new(), HashSet::new());
-        for (t, at) in &self.writes {
+        for (t, at) in writes {
             let Some(slot) = self.base(pointer, field, scale, *t).map(|base| base + add) else {
                 continue;
             };
@@ -337,23 +371,26 @@ impl<'a> Regions<'a> {
         })
     }
 
+    /// All that a pointer explains of some writes.
+    fn claims_of(&self, writes: &Writes, pointer: usize) -> Vec<Claim> {
+        let moves = self.pointers[pointer].kinds > 1;
+        let stack = moves
+            .then(|| self.claims(writes, pointer, None, 0))
+            .into_iter()
+            .flatten();
+        let fields =
+            (0..self.fields.len()).flat_map(|field| [1, 4, 8, 16].map(|scale| (field, scale)));
+        // Bits of a number as the number of a byte are the bits above them as that of a
+        // slot.
+        let fields =
+            fields.filter(|(field, scale)| *scale > 1 || self.fields[*field].field.cut.is_whole());
+        let slots =
+            fields.flat_map(|(field, scale)| self.claims(writes, pointer, Some(field), scale));
+        stack.chain(slots).collect()
+    }
+
     /// The regions, and how many writes they explain.
     pub fn find(&self) -> (Vec<Region>, usize) {
-        let of = &|pointer: usize| {
-            let moves = self.pointers[pointer].kinds > 1;
-            let stack = moves
-                .then(|| self.claims(pointer, None, 0))
-                .into_iter()
-                .flatten();
-            let fields =
-                (0..self.fields.len()).flat_map(|field| [1, 4, 8, 16].map(|scale| (field, scale)));
-            // Bits of a number as the number of a byte are the bits above them as that
-            // of a slot.
-            let fields = fields
-                .filter(|(field, scale)| *scale > 1 || self.fields[*field].field.cut.is_whole());
-            let slots = fields.flat_map(|(field, scale)| self.claims(pointer, Some(field), scale));
-            stack.chain(slots).collect::<Vec<_>>()
-        };
         // The pointers have nothing to do with each other.
         let each = self.pointers.len().div_ceil(THREADS);
         let pointers: Vec<usize> = (0..self.pointers.len()).collect();
@@ -362,7 +399,7 @@ impl<'a> Regions<'a> {
                 scope.spawn(move || {
                     part.iter()
                         .take_while(|_| !self.window.is_ended())
-                        .flat_map(|pointer| of(*pointer))
+                        .flat_map(|pointer| self.claims_of(&self.writes, *pointer))
                         .collect::<Vec<_>>()
                 })
             });
@@ -378,7 +415,8 @@ impl<'a> Regions<'a> {
     /// Keeps the claims that explain the most writes, each write once.
     fn choose(&self, mut left: Vec<Claim>) -> (Vec<Region>, usize) {
         let mut done: HashSet<Hit> = HashSet::new();
-        let mut by_place: Vec<(i64, u32)> = self.writes.iter().map(|(t, at)| (*at, *t)).collect();
+        let mut by_place: Vec<(i64, u32)> =
+            self.writes.all.iter().map(|(t, at)| (*at, *t)).collect();
         by_place.sort_unstable();
         let fewest = (self.window.steps as f64 * 0.02).max(FEWEST as f64);
         let mut out: Vec<Region> = Vec::new();
@@ -392,7 +430,13 @@ impl<'a> Regions<'a> {
                 .map(|(nth, own)| (own, nth))
                 .filter(|(own, _)| *own as f64 >= fewest)
                 .collect();
-            own.sort_by_key(|(own, nth)| (std::cmp::Reverse(*own), *nth));
+            // A number with the one behind it says as much as that alone, where the other
+            // is always the same.
+            let long = |nth: usize| {
+                let field = left[nth].field.map(|field| self.fields[field].field);
+                field.map(|field| field.width)
+            };
+            own.sort_by_key(|(own, nth)| (std::cmp::Reverse(*own), long(*nth), *nth));
             let mut best: Option<(f64, usize)> = None;
             for (own, nth) in own {
                 if best.is_some_and(|best| best.0 >= own as f64) {
@@ -409,7 +453,13 @@ impl<'a> Regions<'a> {
                 }
                 // Of two that explain the same, the one with the smaller slots.
                 let small = 1.0 - claim.size as f64 / 1000.0;
-                let kinds = if claim.kinds >= 4 { 1.0 } else { 0.7 };
+                // Few numbers of a slot fit by chance. The pointer of a stack does not
+                // move with each write by chance, however few slots it has.
+                let kinds = if claim.kinds >= 4 || self.is_pushed(claim) {
+                    1.0
+                } else {
+                    0.7
+                };
                 let score = own as f64 * rate * rate * kinds * small;
                 if best.is_none_or(|best| score > best.0 + 1e-9) {
                     best = Some((score, nth));
@@ -430,7 +480,19 @@ impl<'a> Regions<'a> {
                 told += hits.len();
                 out.push(region);
             }
+            if hits.is_empty() {
+                continue;
+            }
             done.extend(hits);
+            // Of all the memory only what is written most is followed, so what is left
+            // now shows more.
+            let rest = self.writes.all.iter().filter(|hit| !done.contains(*hit));
+            let rest = Writes::new(rest.copied().collect());
+            let apart = |one: &Claim| {
+                let mut all = out.iter();
+                all.all(|region| one.to <= region.from - 16 || one.from >= region.to + 16)
+            };
+            left.extend(self.claims_of(&rest, 0).into_iter().filter(apart));
         }
         if self.reading.sealed
             && let Some((region, hits)) = self.hidden(&done)
@@ -476,6 +538,11 @@ impl<'a> Regions<'a> {
             pointer,
             add: claim.add,
             size: claim.size,
+            way: if claim.field.is_none() {
+                self.way(claim)
+            } else {
+                0
+            },
             scale: claim.scale,
             field: claim.field.map(|field| self.fields[field].field),
             by_op: Map::default(),
@@ -490,7 +557,7 @@ impl<'a> Regions<'a> {
         let mut hits = Vec::new();
         let (mut steps, mut slots) = (HashSet::new(), HashSet::new());
         let mut last = None;
-        for hit in self.writes.iter().filter(|hit| !done.contains(*hit)) {
+        for hit in self.writes.all.iter().filter(|hit| !done.contains(*hit)) {
             let slot = match last {
                 Some((t, slot)) if t == hit.0 => slot,
                 _ => region.slot(machine, self.reading, from + hit.0),
@@ -506,7 +573,8 @@ impl<'a> Regions<'a> {
         let rate = told as f64 / near.len().max(1) as f64;
         // Of a sealed program only the number says that it is one.
         let sealed = self.reading.sealed && (region.field.is_none() || slots.len() < 3);
-        let loose = sealed || !self.is_told_by_number(claim, &hits);
+        let loose =
+            sealed || !self.is_told_by_number(claim, &hits) || self.is_chance(&region, &hits);
         region.sure = if slots.len() < 2
             || loose && !region.is_stack()
             || region.is_stack() && !self.is_steady(claim.pointer)
@@ -541,7 +609,7 @@ impl<'a> Regions<'a> {
         // Words the handlers keep their own numbers in are written by most of them.
         let handlers = self.window.picked.iter().collect::<HashSet<_>>().len();
         let mut by: Map<i64, HashSet<i64>> = Map::default();
-        for (t, at) in &self.writes {
+        for (t, at) in &self.writes.all {
             by.entry(*at)
                 .or_default()
                 .insert(self.window.picked[*t as usize]);
@@ -550,6 +618,7 @@ impl<'a> Regions<'a> {
         let mut places: Map<i64, Map<i64, BTreeSet<i64>>> = Map::default();
         for (t, at) in self
             .writes
+            .all
             .iter()
             .filter(|hit| !done.contains(*hit) && own(hit.1))
         {
@@ -581,7 +650,7 @@ impl<'a> Regions<'a> {
             .map(|(a, b)| b - a)
             .min()?
             .min(16);
-        let hits = self.writes.iter().filter(|(t, at)| {
+        let hits = self.writes.all.iter().filter(|(t, at)| {
             let place = self.reading.at(machine, from + t);
             !done.contains(&(*t, *at)) && place.and_then(|place| by_place.get(&place)) == Some(at)
         });
@@ -600,6 +669,7 @@ impl<'a> Regions<'a> {
                 pointer: Number::Fixed,
                 add: first,
                 size,
+                way: 0,
                 scale: size,
                 field: None,
                 by_op: Map::default(),
@@ -625,6 +695,84 @@ impl<'a> Regions<'a> {
             let slot = slots.at[*t as usize];
             *first.entry(self.window.picked[*t as usize]).or_insert(slot) != slot
         })
+    }
+
+    /// Which way a stack grows. What only takes something off writes nothing there, and
+    /// a stack starts empty, so its pointer does not get behind where it started.
+    fn way(&self, claim: &Claim) -> i64 {
+        let pointer = self.pointers[claim.pointer];
+        let wrote: HashSet<u32> = claim.hits.iter().map(|hit| hit.0).collect();
+        let mut taken = [0; 2];
+        for (t, two) in (0..).zip(pointer.at.windows(2)) {
+            if two[0] != two[1] && !wrote.contains(&t) {
+                taken[usize::from(two[1] > two[0])] += 1;
+            }
+        }
+        let popped = match taken {
+            [down, up] if down >= FEWEST && down > 4 * up => 1,
+            [down, up] if up >= FEWEST && up > 4 * down => -1,
+            _ => 0,
+        };
+        let started = pointer
+            .number
+            .at(self.window.machine, 0)
+            .map_or(0, |first| {
+                let is = |fits: &dyn Fn(i64) -> bool| pointer.at.iter().all(|at| fits(*at));
+                match (is(&|at| at >= first), is(&|at| at <= first)) {
+                    (true, false) => 1,
+                    (false, true) => -1,
+                    _ => 0,
+                }
+            });
+        match (started, popped) {
+            (0, way) | (way, 0) => way,
+            (a, b) if a == b => a,
+            _ => 0,
+        }
+    }
+
+    /// Whether the pointer of a stack moves with nearly all that is written there.
+    fn is_pushed(&self, claim: &Claim) -> bool {
+        let at = &self.pointers[claim.pointer].at;
+        let moved = |hit: &&Hit| at[hit.0 as usize] != at[hit.0 as usize + 1];
+        claim.field.is_none()
+            && claim.hits.iter().filter(moved).count() * 10 >= claim.hits.len() * 9
+            && self.is_steady(claim.pointer)
+    }
+
+    /// Whether the bytes of the instructions can be the numbers of the slots by chance.
+    /// At each place of the program the number is the same each time, and mostly the
+    /// slot too, so the places count and not the steps.
+    fn is_chance(&self, region: &Region, hits: &[Hit]) -> bool {
+        if region.is_stack() || self.reading.width >= 4 {
+            return false;
+        }
+        let (machine, from) = (self.window.machine, self.window.from);
+        let mut places: Map<i64, i64> = Map::default();
+        for (t, _) in hits {
+            let named = self.reading.op(machine, from + t);
+            let named = named.and_then(|op| region.by_op.get(&op));
+            if matches!(named, Some(Named::Field(..)))
+                && let Some(place) = self.reading.at(machine, from + t)
+                && let Some(slot) = region.slot(machine, self.reading, from + t)
+            {
+                places.insert(place, slot);
+            }
+        }
+        let mut slots: Tally<i64> = Tally::default();
+        for slot in places.values() {
+            slots.add(*slot);
+        }
+        let all = places.len() as f64;
+        let rates = slots.seen.iter().map(|(_, count)| {
+            let count = f64::from(*count);
+            count * (count / all).ln()
+        });
+        // Where the first of them is was worked out from one of the places.
+        let one = slots
+            .most()
+            .map_or(0.0, |most| (f64::from(most.1) / all).ln());
+        rates.sum::<f64>() - one > CHANCE.ln()
     }
 
     /// Whether a pointer moves as far each time the same handler runs, but for calls.
@@ -657,7 +805,7 @@ impl<'a> Regions<'a> {
         let room = 16 * claim.size;
         let mut writes: Map<i64, Vec<(u32, BTreeSet<i64>)>> = Map::default();
         let mut last = None;
-        for (t, at) in &self.writes {
+        for (t, at) in &self.writes.all {
             if !(claim.from - room..claim.to + room).contains(at) || done.contains(&(*t, *at)) {
                 continue;
             }
@@ -697,7 +845,7 @@ impl<'a> Regions<'a> {
                 .collect::<HashSet<_>>()
                 .len();
             adds.seen.retain(|(add, count)| {
-                add.abs() <= NEAR && *count as usize * 10 >= steps.len() * 9
+                (add - claim.add).abs() <= NEAR && *count as usize * 10 >= steps.len() * 9
             });
             (adds.seen, kinds)
         };

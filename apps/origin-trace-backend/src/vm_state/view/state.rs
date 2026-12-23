@@ -151,12 +151,16 @@ impl Open {
         let (mut from, mut to) = (region.from, region.to);
         let mut top = None;
         if region.is_stack() {
+            // An empty one points at the slot before its first.
             top = region
                 .top(machine, at.step)
-                .filter(|top| (from - region.size..to).contains(top));
+                .filter(|top| (from - region.size..=to).contains(top) && region.depth(*top) >= -1);
             // What is above the top is left over. The slot just taken off still shows.
-            to = top.map_or(to, |top| (top + region.size).min(to));
-            from = from.max(to - region.size * at.items as i64);
+            match (region.way, top) {
+                (1, Some(top)) => (from, to) = (from, (top + region.size).min(to)),
+                (-1, Some(top)) => (from, to) = (top.max(from), to),
+                _ => {}
+            }
         } else if let Some(first) = region
             .pointer
             .at(machine, at.step)
@@ -167,8 +171,20 @@ impl Open {
         }
         let all = (to - from) / region.size;
         let shown = all.min(at.items as i64);
+        if region.is_stack() {
+            // Those at the top.
+            match region.way {
+                -1 => to = from + shown * region.size,
+                _ => from = to - shown * region.size,
+            }
+        }
         let slots = (0..shown).map(|nth| {
-            let slot = from + nth * region.size;
+            // The one that is filled first stands first.
+            let slot = if region.way < 0 {
+                to - (nth + 1) * region.size
+            } else {
+                from + nth * region.size
+            };
             let cell = (
                 self.model.memory().unwrap_or(0),
                 Part::Item(slot as u64 / 4),

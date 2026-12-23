@@ -56,12 +56,35 @@ impl Model {
     /// A reading by which half of the instructions are understood is not one by chance.
     fn settle(&mut self, machine: &Machine) {
         let (from, steps) = self.looked();
-        let is_told = |step: &u32| self.told(machine, *step).is_sure();
-        let likely = |found: &Found| matches!(found.verdict, Verdict::Vm(Sure::Likely));
-        if !matches!(&self.kind, Kind::JavaScript { found, .. } if likely(found)) {
-            return;
+        let told = |model: &Self| {
+            let is_told = |step: &u32| model.told(machine, *step).is_sure();
+            (from..from + steps).filter(is_told).count() as u32
+        };
+        match &self.kind {
+            Kind::JavaScript { found, .. }
+                if matches!(found.verdict, Verdict::Vm(Sure::Likely)) =>
+            {
+                let told = told(self);
+                self.settle_js(told, steps);
+            }
+            // That it runs a program is known there, as that is what the dispatcher read.
+            Kind::WebAssembly { found, .. }
+                if matches!(found.verdict, Verdict::Vm(Sure::Strong)) =>
+            {
+                let few = told(self) * FEW < steps;
+                if let Kind::WebAssembly { found, .. } = &mut self.kind
+                    && few
+                {
+                    found.verdict = Verdict::Vm(Sure::Likely);
+                    let more = "What most of its instructions do was not worked out.";
+                    finder::add_note(&mut found.note, more);
+                }
+            }
+            _ => {}
         }
-        let told = (from..from + steps).filter(is_told).count() as u32;
+    }
+
+    fn settle_js(&mut self, told: u32, steps: u32) {
         let Kind::JavaScript { found, .. } = &mut self.kind else {
             return;
         };
@@ -396,7 +419,7 @@ impl Model {
 /// The name of the slot at an address, as the instructions of a step have it.
 pub fn slot_name(machine: &Machine, region: &Region, slot: i64, step: u32) -> String {
     let number = if region.is_stack() {
-        None
+        Some(region.depth(slot))
     } else {
         region.number(machine, step, slot)
     };

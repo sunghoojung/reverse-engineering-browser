@@ -31,8 +31,14 @@ fn bundle(root: &Path) -> PathBuf {
         ("OriginTraceEventBroker", root.join("socket-helper")),
         ("OriginTraceArtifactReceiver", root.join("socket-helper")),
         ("OriginTraceDecoder", root.join("unused-helper")),
-        ("OriginTraceBackend", env!("CARGO_BIN_EXE_origin-trace-backend").into()),
-        ("OriginTraceVMAnalyzer", env!("CARGO_BIN_EXE_origin-trace-vm").into()),
+        (
+            "OriginTraceBackend",
+            env!("CARGO_BIN_EXE_origin-trace-backend").into(),
+        ),
+        (
+            "OriginTraceVMAnalyzer",
+            env!("CARGO_BIN_EXE_origin-trace-vm").into(),
+        ),
         ("OriginTraceAPI", env!("CARGO_BIN_EXE_reb-api").into()),
     ] {
         let copy = macos.join(helper);
@@ -197,7 +203,10 @@ fn a_named_store_wins_and_the_apps_root_keeps_the_apps_stores() {
     assert!(bundle.path("mine.json.wasm-annotations-v1").is_dir());
     let after = tree(&bundle.path("home"));
     assert_eq!(
-        before.iter().filter(|path| in_app(path)).collect::<Vec<_>>(),
+        before
+            .iter()
+            .filter(|path| in_app(path))
+            .collect::<Vec<_>>(),
         after.iter().filter(|path| in_app(path)).collect::<Vec<_>>(),
         "the app's stores are untouched"
     );

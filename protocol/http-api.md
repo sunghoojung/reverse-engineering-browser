@@ -240,6 +240,37 @@ projection sets `binary_inline` to false. No result is larger than
 `inline_json_limit_bytes` (128 KiB). A larger answer is read in pages or in
 parts, and each result says what comes next.
 
+### Several calls in flight
+
+A connection may have several calls in flight, and each answer comes when it is
+ready, so a client matches answers by request id. `x-reb-mcp.calls` holds the
+numbers and lists of these rules:
+
+- Reads run side by side, `reads_in_flight` (8) of them at a time.
+- Calls with effects run one at a time, in the order they were sent. A read does
+  not wait for them: send a read that needs what an action did after that
+  action is answered.
+- `own_order` (the debugger tools) waits only for its own earlier calls, since a
+  page that stands in the debugger holds up everything else.
+- `at_once` waits for nothing: `native_console_action` `interrupt`,
+  `browser_action` `answer_dialog`, `cancel_local_analyst_script`, the VM
+  debugger's `pause`, `stop` and `close`, and `session_action` `end`. So an agent
+  can stop its own Console command, answer the dialog its click opened, or end
+  its session, over the connection that waits.
+- `start_live_session` waits for every call before it. Calls sent after it, or
+  after `session_action` `end`, wait until that is answered.
+- A call that still waits when its session ends is answered with that and is
+  never sent, neither to the ended session nor to the next one.
+- While 256 calls wait (`waiting_calls`), or `message_limit_bytes` of them, the
+  next message is read once one of them starts. No call is refused for being one
+  too many.
+
+`notifications/cancelled` takes out a call that waits. A call in flight is left:
+it gets no answer, and its request is dropped. That undoes nothing. A Console
+command goes on in the page until `interrupt`, a cancelled `end` still ends the
+session, and a session whose start was cancelled is ended once it stands. A
+client that closes its side of the pipe still gets the answer of every call.
+
 ### Pages and parts of a large answer
 
 A list operation is paged. `x-reb-mcp-page.parameters` names its page size

@@ -46,6 +46,34 @@
     ],
     "batching": false,
     "message_limit_bytes": 33554432,
+    "calls": {
+      "reads_in_flight": 8,
+      "waiting_calls": 256,
+      "own_order": [
+        "native_debugger_action",
+        "vm_debugger_action"
+      ],
+      "at_once": {
+        "analyst_action": [
+          "cancel_local_analyst_script"
+        ],
+        "browser_action": [
+          "answer_dialog"
+        ],
+        "native_console_action": [
+          "interrupt"
+        ],
+        "session_action": [
+          "end"
+        ],
+        "vm_debugger_action": [
+          "pause",
+          "stop",
+          "close"
+        ]
+      },
+      "description": "One connection may have several calls in flight, and each answer comes when it is ready, so answers may come in another order than the calls. A read starts at once, up to reads_in_flight of them at a time. A call with effects starts when every call with effects sent before it is answered, so effects happen one at a time in the order they were sent. A read does not wait for an effect: send a read that needs what an effect did after that effect is answered. An operation in own_order waits only for its own earlier calls, since a page that stands in the debugger holds up everything else. An action in at_once waits for nothing: it stops, answers or ends what another call waits for. start_live_session waits for every call sent before it. A call sent after start_live_session, or after session_action end, waits until that is answered. A call that still waits when its session ends is answered with that and is never sent. While waiting_calls calls wait, or message_limit_bytes of them, the next message is read once one of them starts. notifications/cancelled takes a call that waits out, and leaves one in flight without an answer. It undoes nothing: a Console command goes on in the page until native_console_action interrupt, a cancelled session_action end still ends the session, and a session whose start was cancelled is ended once it stands."
+    },
     "permission": {
       "flag": "--permission",
       "description": "One ordered setting for clients that let a model act. Each level names the individual flags it stands for, and the server applies exactly those. read-only, ask and auto leave captured content out of every result, as every connection without --allow-content does (withheld_content); --omit-content states that default and conflicts with --allow-content. ask and auto list the same tools: whether a person approves each effectful call is the client's own setting, and get_session_context reports the level so the model can say which applies. full adds starting, driving and ending its own live capture sessions and the content reads. Those sessions take the Origin Trace app's defaults, request content and its other sensitive capture included, so choosing full is the researcher's one consent to them; no start asks again. The levels are not authorization, and the individual flags keep working on their own.",

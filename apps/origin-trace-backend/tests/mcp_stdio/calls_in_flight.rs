@@ -1,0 +1,294 @@
+//! Several calls in flight on one connection: which pass, which wait, and
+//! what a cancellation does (`x-reb-mcp.calls`).
+#[cfg(unix)]
+use crate::support::agent::AgentFixture;
+use crate::support::{Mcp, tool_text};
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
+    sync::{Arc, Condvar, Mutex},
+    time::{Duration, Instant},
+};
+
+/// A stand-in backend that answers a request only once the test lets it go, so
+/// a test decides which call ends first.
+struct Held {
+    url: String,
+    state: Arc<(Mutex<State>, Condvar)>,
+}
+
+#[derive(Default)]
+struct State {
+    /// Every request in the order it came, by its action or its path.
+    came: Vec<String>,
+    released: Vec<String>,
+    /// Requests whose client went away before their answer.
+    left: Vec<String>,
+}
+
+impl Held {
+    /// Requests named in `at_once` are answered as they come.
+    fn start(at_once: &'static [&'static str]) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let state = Arc::new((Mutex::new(State::default()), Condvar::new()));
+        let shared = state.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { return };
+                let state = shared.clone();
+                std::thread::spawn(move || serve(stream, &state, at_once));
+            }
+        });
+        Self { url, state }
+    }
+
+    fn release(&self, name: &str) {
+        let mut state = self.state.0.lock().unwrap();
+        state.released.push(name.to_owned());
+        self.state.1.notify_all();
+    }
+
+    fn came(&self) -> Vec<String> {
+        self.state.0.lock().unwrap().came.clone()
+    }
+
+    fn wait_for(&self, what: &str, done: impl Fn(&State) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done(&self.state.0.lock().unwrap()) {
+            assert!(Instant::now() < deadline, "{what}: {:?}", self.came());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn wait_came(&self, name: &str) {
+        self.wait_for(name, |state| state.came.iter().any(|came| came == name));
+    }
+
+    fn mcp(&self) -> Mcp {
+        Mcp::start(&self.url, true)
+    }
+}
+
+fn serve(stream: TcpStream, shared: &(Mutex<State>, Condvar), at_once: &[&str]) {
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut stream = stream;
+    loop {
+        let mut first = String::new();
+        if reader.read_line(&mut first).unwrap_or(0) == 0 {
+            return;
+        }
+        let mut length = 0usize;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                return;
+            }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap();
+            }
+            if line == "\r\n" {
+                break;
+            }
+        }
+        let mut body = vec![0u8; length];
+        reader.read_exact(&mut body).unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+        let target = first.split(' ').nth(1).unwrap_or("");
+        let name = match body["ref"].as_str().or(body["source"].as_str()) {
+            Some(name) => name.to_owned(),
+            None => match body["action"].as_str() {
+                Some(action) => action.to_owned(),
+                None => target.trim_start_matches("/api/").to_owned(),
+            },
+        };
+        if name != "health" {
+            let mut state = shared.0.lock().unwrap();
+            state.came.push(name.clone());
+            while !at_once.contains(&name.as_str()) && !state.released.contains(&name) {
+                state = shared
+                    .1
+                    .wait_timeout(state, Duration::from_millis(20))
+                    .unwrap()
+                    .0;
+                if gone(&stream) {
+                    state.left.push(name);
+                    return;
+                }
+            }
+        }
+        let answer = json!({"status": "ok", "ok": true, "query": {}, "call": name}).to_string();
+        let sent = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{answer}",
+            answer.len()
+        );
+        if sent.is_err() {
+            return;
+        }
+    }
+}
+
+/// Whether the client closed its side.
+fn gone(stream: &TcpStream) -> bool {
+    stream.set_nonblocking(true).unwrap();
+    let gone = matches!(stream.peek(&mut [0u8; 1]), Ok(0));
+    stream.set_nonblocking(false).unwrap();
+    gone
+}
+
+fn evaluate(source: &str) -> Value {
+    json!({"body": {"action": "evaluate", "session_id": "7", "target_id": "9", "source": source}})
+}
+
+fn wait_after(after: usize) -> (Value, String) {
+    (
+        json!({"after": after.to_string(), "timeout_ms": 20_000}),
+        format!("events/wait?after={after}&timeout_ms=20000"),
+    )
+}
+
+/// The failure that was reported: an agent whose Console command does not
+/// return could not stop it, because the stop waited for the command.
+#[test]
+fn one_connection_can_interrupt_its_own_running_command() {
+    let backend = Held::start(&["interrupt", "resume", "native-debugger"]);
+    let mut mcp = backend.mcp();
+    let endless = mcp.begin_tool("native_console_action", evaluate("endless"));
+    let second = mcp.begin_tool("native_console_action", evaluate("second"));
+    backend.wait_came("endless");
+    let read = mcp.request(
+        "tools/call",
+        json!({"name": "get_native_debugger", "arguments": {}}),
+    );
+    assert_eq!(read["result"]["isError"], false, "{}", tool_text(&read));
+    let resumed = mcp.begin_tool(
+        "native_debugger_action",
+        json!({"body": {"action": "resume", "lease_id": "1", "pause_id": "1"}}),
+    );
+    mcp.answer(resumed);
+    let stopped = mcp.request(
+        "tools/call",
+        json!({"name": "native_console_action", "arguments":
+            {"body": {"action": "interrupt", "session_id": "7"}}}),
+    );
+    assert_eq!(
+        stopped["result"]["isError"],
+        false,
+        "{}",
+        tool_text(&stopped)
+    );
+    assert!(!mcp.answered(endless) && !mcp.answered(second));
+    // The second command is sent once the first one is answered, never beside it.
+    assert!(!backend.came().contains(&"second".to_owned()));
+    backend.release("endless");
+    let answer = mcp.answer(endless);
+    assert_eq!(answer["result"]["structuredContent"]["call"], "endless");
+    backend.wait_came("second");
+    backend.release("second");
+    let answer = mcp.answer(second);
+    assert_eq!(answer["result"]["structuredContent"]["call"], "second");
+}
+
+#[test]
+fn a_cancelled_call_is_left_without_an_answer() {
+    let backend = Held::start(&[]);
+    let mut mcp = backend.mcp();
+    let (arguments, waiting) = wait_after(1);
+    let wait = mcp.begin_tool("wait_for_events", arguments);
+    let first = mcp.begin_tool("native_console_action", evaluate("first"));
+    let dropped = mcp.begin_tool("native_console_action", evaluate("dropped"));
+    let third = mcp.begin_tool("native_console_action", evaluate("third"));
+    backend.wait_came("first");
+    backend.wait_came(&waiting);
+    mcp.cancel(wait);
+    mcp.cancel(dropped);
+    mcp.cancel(9_999);
+    // The backend sees the client of a cancelled read go away.
+    backend.wait_for("the read is dropped", |state| state.left.contains(&waiting));
+    backend.release("first");
+    mcp.answer(first);
+    backend.wait_came("third");
+    backend.release("third");
+    mcp.answer(third);
+    let (answers, code) = mcp.finish();
+    assert_eq!((answers, code), (Vec::new(), Some(0)));
+    assert!(!backend.came().contains(&"dropped".to_owned()));
+}
+
+/// More reads than run together are sent as others end, and a client that
+/// closes its side still gets every answer.
+#[test]
+fn reads_past_the_bound_wait_their_turn() {
+    let backend = Held::start(&["first"]);
+    let mut mcp = backend.mcp();
+    let mut sent = Vec::new();
+    for after in 0..20 {
+        sent.push(mcp.begin_tool("wait_for_events", wait_after(after).0));
+    }
+    backend.wait_for("eight reads", |state| state.came.len() == 8);
+    // An effect and a ping do not wait for the reads.
+    mcp.request("ping", json!({}));
+    let effect = mcp.begin_tool("native_console_action", evaluate("first"));
+    mcp.answer(effect);
+    assert_eq!(backend.came().len(), 9);
+    for after in 0..20 {
+        backend.release(&wait_after(after).1);
+    }
+    let (answers, code) = mcp.finish();
+    assert_eq!(code, Some(0));
+    let mut answered = answers
+        .iter()
+        .map(|answer| answer["id"].as_u64().unwrap())
+        .collect::<Vec<_>>();
+    answered.sort_unstable();
+    assert_eq!(answered, sent);
+}
+
+/// Ending a session passes what waits in it. What was sent before the end and
+/// not started is never sent, and what follows the end finds no session.
+#[cfg(unix)]
+#[test]
+fn a_session_ends_while_its_calls_wait() {
+    let fixture = AgentFixture::new();
+    let mut mcp = fixture.mcp_with(&["--permission", "full"]);
+    let start = json!({"name": "start_live_session", "arguments": {"timeout_seconds": 30}});
+    let started = mcp.request("tools/call", start.clone());
+    assert_eq!(
+        started["result"]["isError"],
+        false,
+        "{}",
+        tool_text(&started)
+    );
+    let wait = |text: &str, timeout: u32| json!({"body": {"action": "wait", "text": text, "timeout_ms": timeout}});
+    let running = mcp.begin_tool("browser_action", wait("first", 20_000));
+    let queued = mcp.begin_tool("browser_action", wait("second", 20_000));
+    let end = mcp.begin_tool(
+        "session_action",
+        json!({"body": {"action": "end", "confirm": true}}),
+    );
+    let after = mcp.begin_tool("get_health", json!({}));
+    let ended = mcp.answer(end);
+    assert_eq!(ended["result"]["isError"], false, "{}", tool_text(&ended));
+    let queued = mcp.answer(queued);
+    assert_eq!(queued["result"]["isError"], true);
+    let text = tool_text(&queued);
+    assert!(
+        text.contains("session_action end stopped it") && text.contains("No request was sent"),
+        "{text}"
+    );
+    let after = mcp.answer(after);
+    assert!(tool_text(&after).contains("(session_id 4242) is over"));
+    mcp.answer(running);
+    fixture.wait_ended("4242");
+    // A start that is cancelled leaves no session behind that nobody knows of.
+    let start = mcp.begin("tools/call", start);
+    mcp.cancel(start);
+    let health = mcp.request("tools/call", json!({"name": "get_health"}));
+    assert_eq!(health["result"]["isError"], true);
+    assert!(!mcp.answered(start));
+    if fixture.session("4243").exists() {
+        fixture.wait_ended("4243");
+    }
+}

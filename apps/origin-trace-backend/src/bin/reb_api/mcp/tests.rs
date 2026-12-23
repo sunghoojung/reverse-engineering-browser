@@ -26,6 +26,8 @@ mod arguments;
 mod content;
 #[path = "tests/cookbook.rs"]
 mod cookbook;
+#[path = "tests/flights.rs"]
+mod flights;
 #[path = "tests/guide.rs"]
 mod guide;
 #[path = "tests/listing.rs"]

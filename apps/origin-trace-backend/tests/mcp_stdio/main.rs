@@ -4,6 +4,7 @@
 //! support.rs.
 mod agent_sessions;
 mod annotations_at_scale;
+mod calls_in_flight;
 mod content_boundary;
 mod cookbook;
 mod debugger_observations;

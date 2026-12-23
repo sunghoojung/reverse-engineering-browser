@@ -31,7 +31,6 @@ use exchange::{ExchangeRequest, bounded_http_error, exchange, ignored_filters};
 use session::run_session;
 // The MCP server names these through `super::`.
 use catalog::{Operation, reference_target, resolve, schema_validator};
-use endpoint::probe_mcp_health;
 use exchange::{CompletedExchange, MEMORY_RESPONSE_BYTES};
 
 async fn run() -> Result<i32, Box<dyn std::error::Error>> {
@@ -116,7 +115,8 @@ async fn run() -> Result<i32, Box<dyn std::error::Error>> {
                 }
                 Err(error) => return Err(error),
             };
-            mcp::serve(&spec, &ops, base, admission, timeout, guard).await
+            let catalog = std::sync::Arc::new(mcp::Catalog { spec, ops });
+            mcp::serve(catalog, base, admission, timeout, guard).await
         }
         Action::Session { command } => run_session(command).await,
         Action::Describe {

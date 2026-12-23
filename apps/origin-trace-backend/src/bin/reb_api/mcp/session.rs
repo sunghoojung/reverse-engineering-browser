@@ -144,6 +144,8 @@ pub(super) enum Over {
     Ended,
     /// Its backend is gone and nothing here asked for that.
     Stopped,
+    /// This connection ended it to start another.
+    Replaced,
 }
 
 impl Session {
@@ -185,8 +187,11 @@ impl Session {
         let cause = match over {
             Over::Ended => "session_action end stopped it".to_owned(),
             Over::Stopped => self.cause(),
+            Over::Replaced => "start_live_session ended it to start another".to_owned(),
         };
-        let next = if home {
+        let next = if over == Over::Replaced {
+            "The calls after that start are for the new session."
+        } else if home {
             "This connection is back on the session it was opened with, so read get_session_context before you go on, or call start_live_session for a new session."
         } else {
             "This connection has no session now: call start_live_session to start a new one."

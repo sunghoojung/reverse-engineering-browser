@@ -112,9 +112,11 @@ impl Server {
 
 pub(crate) struct Mcp {
     child: Child,
-    stdin: ChildStdin,
+    stdin: Option<ChildStdin>,
     stdout: BufReader<std::process::ChildStdout>,
     next_id: u64,
+    /// Answers that came before the one that was waited for.
+    early: Vec<Value>,
 }
 
 impl Drop for Mcp {
@@ -151,13 +153,14 @@ impl Mcp {
 
     pub(crate) fn from_command(command: &mut Command) -> Self {
         let mut child = command.spawn().unwrap();
-        let stdin = child.stdin.take().unwrap();
+        let stdin = child.stdin.take();
         let stdout = BufReader::new(child.stdout.take().unwrap());
         let mut mcp = Self {
             child,
             stdin,
             stdout,
             next_id: 1,
+            early: Vec::new(),
         };
         let response = mcp.request(
             "initialize",
@@ -178,6 +181,12 @@ impl Mcp {
     }
 
     pub(crate) fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.begin(method, params);
+        self.answer(id)
+    }
+
+    /// Sends a request and returns its id without waiting for the answer.
+    pub(crate) fn begin(&mut self, method: &str, params: Value) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
         self.send(&json!({
@@ -186,7 +195,47 @@ impl Mcp {
             "method": method,
             "params": params
         }));
-        self.read_matching(id)
+        id
+    }
+
+    /// Calls a tool without waiting for its answer.
+    pub(crate) fn begin_tool(&mut self, name: &str, arguments: Value) -> u64 {
+        self.begin("tools/call", json!({"name": name, "arguments": arguments}))
+    }
+
+    pub(crate) fn cancel(&mut self, id: u64) {
+        self.notify(json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/cancelled",
+            "params": {"requestId": id, "reason": "not needed any more"}
+        }));
+    }
+
+    /// The answer to `id`. Answers to other calls that come first are kept.
+    pub(crate) fn answer(&mut self, id: u64) -> Value {
+        match self.early.iter().position(|message| message["id"] == id) {
+            Some(index) => self.early.remove(index),
+            None => self.read_matching(id),
+        }
+    }
+
+    /// Whether the answer to `id` has been read while waiting for another.
+    pub(crate) fn answered(&self, id: u64) -> bool {
+        self.early.iter().any(|message| message["id"] == id)
+    }
+
+    /// Ends the client's side and returns every answer that still comes, with
+    /// the exit code.
+    pub(crate) fn finish(mut self) -> (Vec<Value>, Option<i32>) {
+        drop(self.stdin.take());
+        let mut answers = std::mem::take(&mut self.early);
+        let mut line = String::new();
+        while self.stdout.read_line(&mut line).unwrap() > 0 {
+            answers.push(serde_json::from_str(line.trim()).unwrap());
+            line.clear();
+        }
+        let code = self.exit_code();
+        (answers, code)
     }
 
     fn notify(&mut self, message: Value) {
@@ -194,9 +243,10 @@ impl Mcp {
     }
 
     fn send(&mut self, message: &Value) {
-        serde_json::to_writer(&mut self.stdin, message).unwrap();
-        self.stdin.write_all(b"\n").unwrap();
-        self.stdin.flush().unwrap();
+        let stdin = self.stdin.as_mut().expect("the client's side is open");
+        serde_json::to_writer(&mut *stdin, message).unwrap();
+        stdin.write_all(b"\n").unwrap();
+        stdin.flush().unwrap();
     }
 
     fn read_matching(&mut self, id: u64) -> Value {
@@ -213,6 +263,7 @@ impl Mcp {
             if message["id"] == id {
                 return message;
             }
+            self.early.push(message);
         }
     }
 

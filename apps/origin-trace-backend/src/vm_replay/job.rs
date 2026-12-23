@@ -3,7 +3,7 @@
 //! a short look at each, and then every step of these.
 use super::{
     STATES, Tools,
-    kept::{keep, not_reached, take_the_place_of_older},
+    kept::{came_to, keep, not_reached, take_the_place_of_older},
     launch::Ended,
     open_file,
     recipe::{self, Site},
@@ -230,8 +230,11 @@ impl Jobs {
 
     /// Ends the job and waits until nothing of it is left.
     pub fn close(&self) {
+        // Whoever starts one holds this until it runs, and what is asked of it before
+        // that is lost.
+        let mut thread = self.thread.lock().unwrap();
         self.stop();
-        if let Some(thread) = self.thread.lock().unwrap().take() {
+        if let Some(thread) = thread.take() {
             let _ = thread.join();
         }
     }
@@ -239,8 +242,6 @@ impl Jobs {
     /// The same, and no other job can be started.
     pub fn shut(&self) {
         self.shut.store(true, Ordering::Relaxed);
-        self.close();
-        // One that was being started just then.
         self.close();
     }
 }
@@ -328,6 +329,16 @@ impl Job {
                     state.error = Some(why);
                 }
             }
+        }
+        if let Some(replay) = state.replay {
+            let folder = self.session.join(replays::FOLDER).join(replay.to_string());
+            came_to(
+                &folder,
+                json!({
+                    "outcome": state.outcome, "error": state.error,
+                    "not_looked_at": state.not_looked_at, "threads": state.threads,
+                }),
+            );
         }
     }
 

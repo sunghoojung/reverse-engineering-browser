@@ -10,8 +10,8 @@ use crate::vm_state::{machine::Part, meaning::Meanings, value::Value};
 /// Others that are looked at, and how far behind the best they can be.
 const OTHERS: usize = 5;
 const BEHIND: f64 = 0.2;
-/// The share of the steps that has to be understood by one to decide, and how many
-/// times that of any other.
+/// The share of the steps that a rule has to be worked out for by one to decide, and how
+/// many times that of any other.
 const ENOUGH: f64 = 0.2;
 /// The same is asked of what speaks for a reading of another number or another list.
 const AHEAD: f64 = 1.5;
@@ -86,7 +86,7 @@ impl Finder<'_> {
         (best, Some(Doubt { note, offset }))
     }
 
-    /// The share of the steps of the window that are understood by a reading.
+    /// The share of the steps of the window that a rule is worked out for by a reading.
     fn share(&self, one: &Reading) -> f64 {
         if self.is_ended() {
             return 0.0;
@@ -100,6 +100,7 @@ impl Finder<'_> {
             verdict,
             note: String::new(),
             reading: None,
+            doubted: false,
             other_offset: None,
             roles,
             constants,
@@ -108,7 +109,7 @@ impl Finder<'_> {
         let steps = window.from..window.from + self.moves() as u32;
         let (machine, end) = (window.machine, steps.end + 1);
         let meanings = Meanings::of_steps(machine, &found, one, (steps.start, end), self.ended);
-        let sure = |step: &u32| meanings.at(machine, one, *step).is_sure();
+        let sure = |step: &u32| meanings.at(machine, one, *step).is_worked_out();
         steps.clone().filter(sure).count() as f64 / steps.len().max(1) as f64
     }
 

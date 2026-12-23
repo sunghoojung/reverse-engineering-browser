@@ -6,6 +6,7 @@
 use super::{
     frames::Frames,
     machine::{Cell, Machine},
+    meaning::Told,
     model::Model,
     silent::Silent,
 };
@@ -90,7 +91,7 @@ pub fn back(
         if told.right.is_none() || !own {
             continue;
         }
-        (nodes[nth].known, nodes[nth].sure) = (true, told.sure);
+        (nodes[nth].known, nodes[nth].sure) = (true, told.sure && !model.is_doubted());
         let depth = nodes[nth].depth + 1;
         for read in told.reads {
             let from = add(&mut nodes, &mut left, read, by, depth);
@@ -112,18 +113,20 @@ pub struct Uses {
     pub until: Option<u32>,
     /// Where to go on looking, when this answer did not get to the end.
     pub next: Option<u32>,
-    /// Steps in between that may have read it: it is not known what they did.
+    /// Steps in between that may have read it: it is not known what they did, or not all
+    /// of it.
     pub unread: u32,
     pub first_unread: Option<u32>,
 }
 
 /// The instructions that read what a cell holds at a step, until it is written over.
+/// `explains` says whether all that a step did is known.
 pub fn uses(
     model: &Model,
     machine: &Machine,
     (frames, silent): (&Frames, &Silent),
-    cell: Cell,
-    step: u32,
+    explains: impl Fn(&Told, u32) -> bool,
+    (cell, step): (Cell, u32),
     most: usize,
 ) -> Uses {
     let until = silent.next_writer(model, machine, frames, cell, step);
@@ -152,7 +155,7 @@ pub fn uses(
         let is_it = |read: &Cell| model.is_same(machine, *read, cell);
         if told.reads.iter().any(is_it) {
             uses.steps.push(at);
-        } else if !told.is_sure() {
+        } else if !explains(&told, at) {
             uses.unread += 1;
             uses.first_unread.get_or_insert(at);
         }

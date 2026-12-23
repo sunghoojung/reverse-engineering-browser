@@ -42,6 +42,11 @@ one backend and on one session: a second backend on the same session is told so
 cannot be read, so the job removes it. When the backend or the launcher dies, the replay
 program ends with it.
 
+What a search came to is kept beside its replay: its outcome, the threads that could not be
+searched and the places that were not looked at. So that is still said after the backend
+was started again. Of a replay that has nothing of the kind only the places it followed are
+known, and the screen says no more than that.
+
 ## What is found, and how
 
 Names are never looked at: an obfuscated page has none that mean anything. What
@@ -53,7 +58,7 @@ counts is how values change over some thousand steps.
 | Program | The list, text or bytes it walks through |
 | Instruction | What was fetched from the program for this step |
 | Registers | A list whose changing slot is the one the instruction names, or variables of their own when each instruction names one of them |
-| Stack | A list that gets longer and shorter at its end, or the slots beside a pointer that goes up and down, whichever way it grows |
+| Stack | A list that gets longer and shorter at the same end, its last item, or the slots beside a pointer that goes up and down, whichever way it grows |
 | Variables | Slots that an instruction names and that are not where it computes |
 | Memory | A list or bytes where a register or a pointer says which slot changes |
 | Output, scratch, counter, flag, handlers | What only grows, what every instruction overwrites, what counts, what takes two values, and the table the dispatcher calls from |
@@ -92,9 +97,10 @@ and names it, and every role that rests on it is unsure too. That is so for a pr
 without a single jump, where nothing tells the operation from what stands beside it.
 
 A machine is never surer than what is known of its instructions. In JavaScript it is
-strong only when a rule is certain for half of its steps, and unsure below one in ten. In
-WebAssembly the dispatcher is seen to read the program, so below one in ten it is likely.
-`note` says so.
+strong only when a rule was worked out for half of its steps, and unsure below one in ten.
+In WebAssembly the dispatcher is seen to read the program, so below one in ten it is
+likely. `note` says so. Two rules that both fit count here: which of them it is says
+nothing about whether this is a machine.
 
 A kind of place that this reader does not know (a newer replay program may write one) is
 passed over with everything below it, and `passed_over` says how much that was.
@@ -109,19 +115,30 @@ instruction stored: a value, a conversion of one (`x | 0`, `x & 255`, `!x`), or 
 and an operator, such as `registers[3] = registers[1] ^ 77`. A rule is taken only when it
 gives the stored value on every run that was looked at, and it is computed again at each
 step that is shown. Where it does not give the value, or no rule was found, the answer
-says what changed and `understood` is false. It is also false when a second value of the
-program changed, and when more was taken off the stack than the rule used, which the
-answer then says.
+says what changed and `understood` is false. It is also false when anything else changed
+that is not known to be the interpreter's own: a second value of the program, a pointer
+that moved and that the words do not say (`tape[p++] = r`), a local of the dispatcher that
+nobody knows the use of. `wrote` names it. And it is false when more was taken off the
+stack than the rule used, which the answer then says.
 
 Many rules are tried, so one can fit by chance, above all after few runs or with small
 numbers. How likely that is follows from how many were tried and how many different
 results they had to give. Below one in a thousand the rule is told as a fact. Below one
-in two it is told with `maybe`, and with the second rule when two fit as well. Above
-that it is not told. Each answer has the number of runs behind it (`checks`).
+in two it is told with `maybe`. Above that it is not told. Each answer has the number of
+runs behind it (`checks`).
+
+Speaking against chance is not enough: `registers[3] % 129` cannot be told from
+`registers[3]` when the values were all smaller. So a rule that would be a fact is held
+against every other rule that such an instruction can have, on all of its runs. When one
+of them fits as well and says something else, both are told with `maybe`, and the step is
+not understood. A second rule that means the same, or that would leave a value on the
+stack without a use, does not count.
 
 A jump is held to the same: its condition is looked for among all the runs, those that
 jumped and those that did not. When none is found the answer says that it can jump and
-that it is not known why, and never that it always does.
+that it is not known why. One that jumped each time it ran is told as that (`goes to 36, as
+each time it ran`) and is not understood when it can have a condition all the same: when
+it ran fewer than 16 times, or when it names more than the place it goes to.
 
 That is also how a value is followed. `trace_vm_value` goes back over the
 instructions that made it, to the constants and inputs it came from, and forward to
@@ -183,17 +200,31 @@ that the other reads need.
   and `note` says that the program may be decrypted as it runs and that the operation
   shown is then the wrong one. What each step changed is right all the same, but nothing
   says which list is the registers.
-- A list from whose front values are taken, and at whose end they are put, is a queue. It
-  is listed as a value nobody knows the use of, and an instruction that takes from it is
-  never called understood.
+- A list that gets longer at one end and shorter at the other is a queue, and one where
+  both happen at its front is a stack with its top there. Each is listed as a value nobody
+  knows the use of, with that as the reason. An instruction that takes from it is never
+  called understood.
 - An instruction that changes two values of the program is told by one rule. The other
   value is named with what it became, and the step is not called understood.
-- Two instructions that always gave the same cannot be told apart. One that only ever
-  multiplied by 1, or added 0, is shown as the copy it looked like, and is called
-  understood.
-- A rule can still fit by chance. Guests built to provoke it had 32 such steps of 4,400 in
-  JavaScript and 6 of 480 in WebAssembly, called understood with a rule that is not the
-  one of the program. `checks` says how many runs speak for a rule.
+- Two rules that gave the same on every run cannot be told apart, so a short run, or one
+  whose values are all small, has more steps with a `maybe`. A sum that was never more than
+  65,535 is one of them: nothing says whether the machine keeps 8 or 16 bits of it or all
+  (`maybe top = next + top, or (next + top) & 255`). Where a loop ends by its count, `i < n`
+  and `i !== n` are the same as well. One thing is not said: whether a machine keeps 32 bits
+  of a sum, `(a + b) | 0`, shows only once one was more than that. Until then the rule is the
+  plain sum.
+- A rule can still fit by chance. Machines that were built to provoke it ran 1.9 million
+  steps, and none of the 1.36 million that were called understood had a wrong rule. That is
+  no proof for a machine nobody thought of: `checks` says how many runs speak for a rule.
+- A register that always held the same as a variable, when the number that names it is
+  always 0, cannot be told from that variable. Such a rule has a `maybe`.
+- An interpreter that a compiler made from C keeps much in locals of its function between
+  two steps. Each that changes, and is no copy of what the instruction worked with, is
+  named, and no such step is called understood. With the rules that few places in a program
+  leave open, that makes 2 steps in a hundred of a small loop in Lua, and 50 of a program in
+  QuickJS.
+- In a `sealed` program, numbers that the handlers keep beside the registers in the memory
+  can be taken for registers. Nothing that works on them is called understood.
 - A variable of a WebAssembly machine at a fixed address is found by how its writes line
   up with the instructions. In 1 of 15 runs of a made-up machine they did not suffice, and
   the variables were missing.

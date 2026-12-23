@@ -5,6 +5,7 @@ use super::{
         chance::{Run, SURE, by_chance},
         fits::{Fit, pick},
         moves::Look,
+        rivals::Taken,
     },
     search::{key, met},
     *,
@@ -37,6 +38,7 @@ struct Search<'a, 'r> {
     /// The place of the program at each of them, and how many there are.
     at: Vec<u64>,
     places: usize,
+    taken: Taken,
     here: [Pool; 2],
     tried: f64,
     guess: Option<(f64, Claim<Rule>)>,
@@ -79,6 +81,11 @@ impl Reader<'_> {
             goals: &goals,
             places: at.iter().collect::<HashSet<_>>().len(),
             at,
+            taken: Taken::new(
+                self,
+                self.region(region).is_stack(),
+                goals.iter().map(|goal| goal.0),
+            ),
             here: [met(&values), self.mixed(&values, HERE_RULES)],
             tried: 0.0,
             guess: None,
@@ -137,13 +144,14 @@ impl Reader<'_> {
     }
 
     /// Whether a source is a slot that lies outside of what was seen of its region.
-    fn is_outside(&self, source: Source, step: u32) -> bool {
+    pub(super) fn is_outside(&self, source: Source, step: u32) -> bool {
         let Source::Slot(region, _) = source else {
             return false;
         };
         let region = self.region(region);
-        self.place(source, step)
-            .is_none_or(|(at, _)| !(region.from..region.to).contains(&at))
+        self.place(source, step).is_none_or(|(at, _)| {
+            !(region.from..region.to).contains(&at) || (at - region.from) % region.size != 0
+        })
     }
 
     /// Says what the operation of a step wrote, and what of.
@@ -163,7 +171,8 @@ impl Reader<'_> {
             .at(self.machine, step)
             .and_then(|at| meaning.hidden.get(&at))
             .filter(|claim| goal.is_some_and(|goal| self.hidden_gives(claim.rule, step, goal)));
-        if let Some(claim) = claim.filter(|claim| claim.sure || hidden.is_none()) {
+        let is_told = |claim: &Claim<Rule>| claim.sure || hidden.is_none() || !self.reading.sealed;
+        if let Some(claim) = claim.filter(is_told) {
             let other = claim
                 .other
                 .filter(|other| goal.is_some_and(|goal| self.gives(*other, step, goal)));
@@ -171,6 +180,7 @@ impl Reader<'_> {
             told.other = other.map(|other| self.words(other, step));
             told.reads = self.reads(claim.rule, step);
             (told.checks, told.sure) = (claim.checks, claim.sure);
+            told.doubted = claim.doubted;
         } else if let Some(claim) = hidden {
             told.right = Some(self.hidden_words(claim.rule, region, step));
             told.other = claim
@@ -211,6 +221,7 @@ impl<'t> Search<'_, '_> {
                     other: None,
                     checks: self.goals.len(),
                     sure: chance <= SURE,
+                    doubted: false,
                 };
                 if claim.sure {
                     return Some(claim);
@@ -310,6 +321,13 @@ impl<'t> Search<'_, '_> {
                 },
                 chance,
             });
+        }
+        let is_read = |fit: &Fit<Rule, Source>| {
+            let stacked = self.reader.stacked(fit.sources, self.taken);
+            self.taken.is_read(stacked)
+        };
+        if fits.iter().any(|fit| fit.chance <= SURE && is_read(fit)) {
+            fits.retain(is_read);
         }
         let few = self.places < FEW;
         let differ = |a: [Option<Source>; 2], b: [Option<Source>; 2]| {

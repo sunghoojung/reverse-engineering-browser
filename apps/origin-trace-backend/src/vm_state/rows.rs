@@ -44,7 +44,7 @@ pub fn rows(model: &Model, machine: &Machine) -> Vec<Row> {
                 .iter()
                 .map(|role| of_role(machine, role, found.from))
                 .collect();
-            rows.sort_by_key(|row| order(row.what));
+            sort(&mut rows);
             rows
         }
         Kind::WebAssembly { found, .. } => match &found.reading {
@@ -53,6 +53,11 @@ pub fn rows(model: &Model, machine: &Machine) -> Vec<Row> {
         },
         Kind::Unread => Vec::new(),
     }
+}
+
+/// Puts what is known best first.
+pub fn sort(rows: &mut [Row]) {
+    rows.sort_by_key(|row| order(row.what));
 }
 
 fn order(what: What) -> u8 {
@@ -182,7 +187,8 @@ fn of_reading(machine: &Machine, reading: &WasmReading, found: &WasmFound) -> Ve
             rows.push(value(cell, what, why));
         }
     }
-    for (cell, count) in &found.locals {
+    let found = found.locals.iter();
+    for (cell, count) in found.filter(|(cell, _)| !pointers.contains(cell)) {
         let why = format!(
             "It changed on {} of the steps that were looked at. It can be a value of the VM, or one its handlers keep for themselves.",
             grouped(*count)
@@ -201,7 +207,7 @@ fn of_reading(machine: &Machine, reading: &WasmReading, found: &WasmFound) -> Ve
         why,
         Holds::Bytes(memory, 0, size),
     ));
-    rows.sort_by_key(|row| order(row.what));
+    sort(&mut rows);
     rows
 }
 

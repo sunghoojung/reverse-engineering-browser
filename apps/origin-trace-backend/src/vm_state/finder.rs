@@ -168,7 +168,9 @@ pub struct Found {
     pub verdict: Verdict,
     pub note: String,
     pub reading: Option<Reading>,
-    /// Where the operation can be as well, counted from the position.
+    /// Whether another number can be the operation just as well, and where that is,
+    /// counted from the position, when it is one of the same instruction.
+    pub doubted: bool,
     pub other_offset: Option<i64>,
     pub roles: Vec<Role>,
     /// Lists that never changed in the whole run and are neither of the above.
@@ -205,9 +207,10 @@ pub fn find(window: &Window, chosen: Chosen, ended: &AtomicBool) -> Option<Found
         (Some(all.swap_remove(best)), doubt)
     });
     let (mut verdict, mut note, reading) = finder.verdict(reading, forced);
-    let mut other_offset = None;
+    let (mut doubted, mut other_offset) = (false, None);
     if let (Some(doubt), Some(reading), Verdict::Vm(sure)) = (doubt, &reading, &mut verdict) {
         *sure = Sure::Unsure;
+        doubted = true;
         add_note(&mut note, &doubt.note);
         other_offset = doubt.offset.filter(|offset| *offset != reading.off);
     }
@@ -227,6 +230,7 @@ pub fn find(window: &Window, chosen: Chosen, ended: &AtomicBool) -> Option<Found
         verdict,
         note,
         reading,
+        doubted,
         other_offset,
         roles,
         constants,

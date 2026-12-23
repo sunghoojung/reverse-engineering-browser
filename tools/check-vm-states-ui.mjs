@@ -218,6 +218,11 @@ const ready = () => ({replays: [{replay: REPLAY, states_bytes: 9, sites: [SITE]}
   const times = run.filter(row => row.at === 2);
   await until('its runs', () => page.words('.vs-ran').length === times.length);
   assert.equal(page.words('.vs-ran .vs-does')[1], 'x = 6'); assert.equal(page.words('.vs-ran-read')[1], 'from 3');
+  // What the interpreter keeps for itself did change there.
+  page.all('.vs-instruction')[2].dispatchEvent(new page.window.Event('click', {bubbles: true}));
+  await until('runs of another place', () => page.words('.vs-ran .vs-does')[1] === 'changed nothing that is known');
+  page.all('.vs-instruction')[1].dispatchEvent(new page.window.Event('click', {bubbles: true}));
+  await until('the first runs again', () => page.words('.vs-ran .vs-does')[1] === 'x = 6');
   page.all('.vs-ran')[1].dispatchEvent(new page.window.Event('click', {bubbles: true}));
   await until('the step', () => page.all('.vs-step-input')[0]?.value === String(times[1].step));
   assert.equal(button(page, 'Steps').getAttribute('aria-pressed'), 'true');
@@ -379,10 +384,34 @@ for (const looked_at of [[], [{site: null, dispatcher: DISPATCHER, note: 'A toke
   assert.equal(page.words('.vs-looked li').length, looked_at.length);
   if (looked_at.length) page.click('Look again'); assert.ok(button(page, 'Find the VMs'));
 }
-// A VM that was found in one thread does not hide that another could not be searched.
-{
-  const page = screen({replays: [{replay: REPLAY, states_bytes: 9, sites: [SITE]}], job: job({running: false, outcome: 'followed', replay: 2, site: 0, threads: [{stream: 5, outcome: 'failed', error: 'It is damaged'}, {stream: 1, outcome: 'followed', error: null}]})});
+// A VM that was found in one thread does not hide that another could not be searched, nor
+// does it in a backend that did not run the search itself.
+for (const own of [true, false]) {
+  const search = {outcome: 'followed', error: null, not_looked_at: 0, threads: [{stream: 5, outcome: 'failed', error: 'It is damaged'}, {stream: 1, outcome: 'followed', error: null}]};
+  const page = screen({replays: [{replay: REPLAY, states_bytes: 9, search, sites: [SITE]}], job: own ? job({running: false, replay: 2, site: 0, ...search}) : null});
   page.view.setVisible(true); await until('the thread', () => page.words('.vs-strip').join(' ').includes(DAMAGED));
+}
+// After a restart only the replays are left, and what is not known of them is not said.
+{
+  const none = {...SITE, verdict: 'none', sure: null, note: 'A tokenizer'}, threads = [{stream: 1, outcome: 'no_machine', error: null}, {stream: 5, outcome: 'failed', error: 'It is damaged'}];
+  const after = async (replay, site, search) => {
+    const page = screen({replays: [{replay, states_bytes: 9, ...(search === undefined ? {} : {search}), sites: [site]}]});
+    page.view.setVisible(true); await until('the list', () => page.words('.vs-looked li').length); await settle();
+    const [title] = page.words('.vs-blank h2'), text = page.words('.vs-blank').join(' ');
+    page.click('Look again'); assert.ok(button(page, 'Find the VMs')); page.click('Back');
+    return {title, text};
+  };
+  const failed = await after(REPLAY, none, {outcome: 'failed', error: DAMAGED, not_looked_at: 3, threads});
+  assert.equal(failed.title, 'The search did not get to its end');
+  assert.ok(failed.text.includes(DAMAGED) && failed.text.includes('3 less likely places were not looked at.') && !failed.text.includes('No guest VM was found'), failed.text);
+  const whole = await after(REPLAY, none, {outcome: 'no_machine', error: null, not_looked_at: 1, threads: threads.slice(0, 1)});
+  assert.equal(whole.title, 'No guest VM was found'); assert.match(whole.text, /1 less likely place was not looked at\./);
+  for (const search of [undefined, null, {outcome: 'followed', error: null, not_looked_at: 0, threads: []}]) {
+    const old = await after(REPLAY, none, search);
+    assert.equal(old.title, 'No VM was found at these places'); assert.match(old.text, /a VM can still be at another place.*A tokenizer/);
+  }
+  assert.match((await after({...REPLAY, verdict: 'left', agreed_to_word: 7}, none)).text, /The replay left the recording\. It took another way at word 7/);
+  assert.match((await after(REPLAY, {...SITE, steps: 0, verdict: null, sure: null, note: null, problem: 'its states are damaged'})).text, /Nothing is known of this place: its states are damaged\./);
 }
 // What a page's recording cannot be played without is said before the click.
 {
@@ -482,7 +511,7 @@ for (const looked_at of [[], [{site: null, dispatcher: DISPATCHER, note: 'A toke
   assert.equal(page.all('.vs-now-line .vs-checked')[0].textContent, 'not all of it is understood');
   assert.match(page.all(`#vs-step-${LAST - 1}`)[0].title, /not all of it is understood.*and 1 value that the interpreter keeps for itself/s);
   assert.match(page.all(`#vs-step-${LAST - 2}`)[0].title, /checked on 1,200 runs/);
-  page.click('Where it goes'); await until('what could not be read', () => /1,204 steps on the way could not be read and may use it too, the first at 9\./.test(page.words('.vs-way').join(' ')));
+  page.click('Where it goes'); await until('what could not be read', () => /1,204 steps on the way are not understood and may use it too, the first at 9\./.test(page.words('.vs-way').join(' ')));
   click(page, page.all('.vs-cell[data-id="1"] .vs-cell-name')[0]); await until('where it stands', () => /The same as regs\./.test(page.words('.vs-whole')[0] ?? ''));
   Object.assign(pages, {'/trace': trace, '/value': value});
 }

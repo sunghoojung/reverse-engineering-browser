@@ -39,6 +39,11 @@ impl Ended {
     /// is gone is opened again: the files are still there.
     #[cfg(unix)]
     pub(super) async fn open(&self, guard: &mut McpEndpointGuard) -> Result<String, Refused> {
+        let started = self.session.started();
+        // Nothing is held here, so that calls sent together wait at the same time.
+        if !started.is_over(STORED).await {
+            return Err(Refused::Ending(self.session.ending()));
+        }
         let mut stored = self.stored.lock().await;
         if let Some(open) = &*stored {
             guard.rebind(open.endpoint_file.clone(), open.instance_id.clone());
@@ -47,10 +52,6 @@ impl Ended {
             }
         }
         *stored = None;
-        let started = self.session.started();
-        if !started.is_over(STORED).await {
-            return Err(Refused::Ending(self.session.ending()));
-        }
         let open = started
             .reopen()
             .await

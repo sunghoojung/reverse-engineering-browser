@@ -7,7 +7,7 @@ use super::{
         codes::{Codes, is_near},
         window::Window,
     },
-    finder_wasm::{self, Region, WasmFound},
+    finder_wasm::{self, Number, Region, WasmFound},
     machine::{Cell, Key, Machine, Part, Write},
     meaning::{Meanings, Told, wasm::WasmMeanings},
     value::{Tag, Value},
@@ -61,7 +61,7 @@ impl Model {
     fn settle(&mut self, machine: &Machine) {
         let (from, steps) = self.looked();
         let told = |model: &Self| {
-            let is_told = |step: &u32| model.told(machine, *step).is_sure();
+            let is_told = |step: &u32| model.told(machine, *step).is_worked_out();
             (from..from + steps).filter(is_told).count() as u32
         };
         match &self.kind {
@@ -182,6 +182,11 @@ impl Model {
             ],
             _ => [None, None],
         }
+    }
+
+    /// Whether the operation of the steps can be another number just as well.
+    pub fn is_doubted(&self) -> bool {
+        matches!(&self.kind, Kind::JavaScript { found, .. } if found.doubted)
     }
 
     /// Where in the program the instruction of a step stands.
@@ -327,6 +332,22 @@ impl Model {
                 reading.is_some_and(|one| meanings.is_off(machine, one, cell, step))
             }
             _ => false,
+        }
+    }
+
+    /// The number that says where the top of the stack is that a step is told of.
+    pub fn top_pointer(&self) -> Option<Cell> {
+        match &self.kind {
+            Kind::JavaScript { meanings, .. } => meanings.as_ref()?.top_pointer(),
+            _ => match self
+                .regions()
+                .iter()
+                .find(|region| region.has_top())?
+                .pointer
+            {
+                Number::Cell(cell) => Some(cell),
+                Number::Fixed => None,
+            },
         }
     }
 

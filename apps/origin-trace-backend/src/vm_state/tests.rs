@@ -9,6 +9,7 @@ use super::{
 use serde_json::{Value as Json, json};
 
 mod claims;
+mod doubts;
 mod limits;
 mod shapes;
 
@@ -78,7 +79,7 @@ fn a_stack_machine_is_read_as_the_program_it_runs() {
 1: vars[0] = top
 2: top = vars[1]
 0: top = 1
-3: top = next + top
+3: maybe top = next + top, or (next + top) & 255
 1: vars[1] = top
 6: go to 8
 2: top = vars[0]

@@ -114,7 +114,10 @@ pub fn list(session: &Path) -> Result<Vec<Value>> {
                 "sha256": site["module_sha256"].as_str().or(site["site"]["source_sha256"].as_str()),
             })
         });
-        out.push(json!({"replay": replay, "states_bytes": size.len(), "sites": sites.collect::<Vec<_>>()}));
+        out.push(json!({
+            "replay": replay, "states_bytes": size.len(), "search": known["search"],
+            "sites": sites.collect::<Vec<_>>(),
+        }));
     }
     Ok(out)
 }

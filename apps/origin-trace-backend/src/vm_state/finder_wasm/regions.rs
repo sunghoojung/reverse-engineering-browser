@@ -66,6 +66,11 @@ impl Region {
         self.what == What::Stack
     }
 
+    /// Whether it is a stack of which it is known where the top is.
+    pub fn has_top(&self) -> bool {
+        self.is_stack() && self.way != 0
+    }
+
     /// The address of the slot the instruction of a step writes to.
     pub fn slot(&self, machine: &Machine, reading: &WasmReading, step: u32) -> Option<i64> {
         if self.is_stack() {

@@ -45,9 +45,15 @@ with open(here + "/calls", "a") as file:
 for name in ["/fail", "/fail-%d" % calls, "/fail-stream-" + of("--stream")]:
     if os.path.exists(here + name):
         sys.exit(open(here + name).read() or "the program is not one of this browser")
+if os.path.exists(here + "/deaf"):
+    # Python loses the first one while it starts.
+    heard = []
+    signal.signal(signal.SIGINT, lambda *_: sys.exit(1) if heard else heard.append(1))
 if os.path.exists(here + "/wait"):
     open(here + "/waiting", "w").close()
-    time.sleep(600)
+    until = time.monotonic() + 600
+    while time.monotonic() < until:
+        time.sleep(1)
 replays = of("--session") + "/recording-replays"
 os.makedirs(replays, exist_ok=True)
 folder = "%s/%d" % (replays, 1 + max([int(name) for name in os.listdir(replays) if name.isdecimal()] or [0]))
@@ -149,6 +155,15 @@ impl Bench {
     fn run(&self, start: Start) -> Value {
         self.jobs.start(start).unwrap();
         self.wait()
+    }
+
+    /// Until the launcher runs that was told to wait.
+    fn waits(&self) {
+        let until = Instant::now() + Duration::from_secs(30);
+        while !self.tool("waiting").exists() {
+            assert!(Instant::now() < until, "{:#}", self.jobs.state());
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// The recipes the launcher was given.
@@ -536,11 +551,7 @@ fn a_launcher_that_fails_says_why_and_one_that_waits_is_ended() {
     std::fs::write(bench.tool("wait"), "").unwrap();
     bench.jobs.start(anything()).unwrap();
     assert!(bench.jobs.start(anything()).is_err(), "one at a time");
-    let until = Instant::now() + Duration::from_secs(30);
-    while !bench.tool("waiting").exists() {
-        assert!(Instant::now() < until, "{:#}", bench.jobs.state());
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    bench.waits();
     assert!(bench.jobs.stop());
     let state = bench.wait();
     assert_eq!(
@@ -548,6 +559,22 @@ fn a_launcher_that_fails_says_why_and_one_that_waits_is_ended() {
         (json!("stopped"), Value::Null)
     );
     assert!(state["seconds"].as_f64().unwrap() < 20.0);
+}
+
+#[test]
+fn a_launcher_that_does_not_hear_the_first_time_is_asked_again() {
+    let bench = Bench::new(1, &guests::register_machine(100).0);
+    for name in ["wait", "deaf"] {
+        std::fs::write(bench.tool(name), "").unwrap();
+    }
+    bench.jobs.start(anything()).unwrap();
+    bench.waits();
+    let asked = Instant::now();
+    bench.jobs.stop();
+    assert_eq!(bench.wait()["outcome"], "stopped");
+    // It has 10 seconds before it is killed.
+    let took = asked.elapsed();
+    assert!(took < Duration::from_secs(6), "{took:?}");
 }
 
 #[test]
@@ -745,6 +772,37 @@ fn a_new_search_takes_the_place_of_the_one_before() {
     assert_eq!(bench.numbers().len(), 2);
 }
 
+/// The steps behind the place where one left the recording are of no use to anyone, so
+/// that a whole one takes its place that has fewer.
+#[test]
+fn a_search_that_left_the_recording_is_replaced_by_one_with_fewer_steps() {
+    let bench = Bench::new(1, &guests::register_machine(100).0);
+    std::fs::write(bench.tool("leave-late"), "").unwrap();
+    assert_eq!(bench.run(anything())["replay"], 1);
+    std::fs::remove_file(bench.tool("leave-late")).unwrap();
+    std::fs::write(bench.tool("fewer"), "").unwrap();
+    assert_eq!(bench.run(anything())["replay"], 2);
+    assert_eq!(bench.numbers(), [json!(2)]);
+}
+
+/// What a search came to is not only in the backend that ran it.
+#[test]
+fn a_replay_says_what_its_search_came_to() {
+    let bench = Bench::of_threads(&[40, 3], &guests::reader_loop(30));
+    std::fs::write(bench.tool("fail-stream-2"), "").unwrap();
+    let state = bench.run(anything());
+    let search = bench.replays()[0]["search"].clone();
+    assert_eq!(search["outcome"], "failed", "{search:#}");
+    assert_eq!(search["not_looked_at"], 10);
+    for name in ["outcome", "error", "not_looked_at", "threads"] {
+        assert_eq!(search[name], state[name], "{name}");
+    }
+    // One that a person made with the command, or an older version, does not say it.
+    let folder = bench.session().join("recording-replays/1/followed.json");
+    std::fs::remove_file(folder).unwrap();
+    assert_eq!(bench.replays()[0]["search"], Value::Null);
+}
+
 #[test]
 fn a_session_is_replayed_only_once_nothing_writes_it() {
     let bench = Bench::new(1, &guests::register_machine(100).0);
@@ -868,6 +926,37 @@ fn no_job_starts_once_the_backend_closes() {
     bench.jobs.shut();
     let refused = bench.jobs.start(anything()).err().unwrap();
     assert!(refused.status == 409 && refused.message.contains("closing"));
+}
+
+#[test]
+fn a_backend_that_closes_while_a_job_starts_does_not_wait_for_all_of_it() {
+    let bench = Bench::new(1, &guests::register_machine(100).0);
+    std::fs::write(bench.tool("wait"), "").unwrap();
+    std::fs::create_dir(bench.session().join("recording-replays")).unwrap();
+    // As another backend does it: whoever starts one waits a moment for this.
+    let lock = bench.session().join("recording-replays/states-job.lock");
+    let lock = std::fs::File::create(lock).unwrap();
+    lock.lock().unwrap();
+    let took = std::thread::scope(|scope| {
+        let start = scope.spawn(|| bench.jobs.start(anything()));
+        std::thread::sleep(Duration::from_millis(150));
+        let shut = scope.spawn(|| {
+            let began = Instant::now();
+            bench.jobs.shut();
+            began.elapsed()
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        lock.unlock().unwrap();
+        assert!(start.join().unwrap().is_ok(), "it was being started");
+        let until = Instant::now() + Duration::from_secs(20);
+        while !shut.is_finished() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        bench.jobs.stop();
+        shut.join().unwrap()
+    });
+    assert!(took < Duration::from_secs(20), "{took:?}");
+    assert_eq!(bench.jobs.state()["outcome"], "stopped");
 }
 
 #[test]

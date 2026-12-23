@@ -288,7 +288,7 @@ const RebVmStatesSteps = (() => {
       if (!trace.rows.length) box.append(el('p', 'vs-pane-note vs-quiet', direction === 'forward' ? 'No instruction whose rule is known reads it.' : 'It was there before the first step.'));
       if (last) box.append(el('p', 'vs-pane-note vs-quiet', last));
       if (trace.steps_unread) {
-        const more = el('p', 'vs-pane-note vs-quiet', `${countText(trace.steps_unread, 'step')} on the way could not be read and may use it too, the first at `);
+        const more = el('p', 'vs-pane-note vs-quiet', `${countText(trace.steps_unread, 'step')} on the way ${countWord(trace.steps_unread, 'is', 'are')} not understood and may use it too, the first at `);
         more.append(button(model.number(trace.first_unread), 'vs-link', () => go(trace.first_unread)), '.'); box.append(more);
       }
       return box;

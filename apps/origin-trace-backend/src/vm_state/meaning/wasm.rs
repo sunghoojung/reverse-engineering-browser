@@ -3,6 +3,7 @@
 //! There a value is some bytes of the memory, and nothing says of what kind. So
 //! each rule is tried on them as a whole number and as a floating one.
 mod hidden;
+mod rivals;
 mod rules;
 mod search;
 mod view;
@@ -112,6 +113,8 @@ pub struct WasmMeanings {
 struct Reader<'a> {
     machine: &'a Machine,
     reading: &'a WasmReading,
+    /// Cells that change and have no use that is known.
+    loose: &'a [Cell],
     pointers: &'a [Number],
     view: View,
     pools: &'a Pools,
@@ -127,6 +130,7 @@ impl WasmMeanings {
     /// `None` when `ended` was set before it was done.
     pub fn new(machine: &Machine, found: &mut WasmFound, ended: &AtomicBool) -> Option<Self> {
         let mut reading = found.reading.take()?;
+        let loose = std::mem::take(&mut found.loose);
         let mut runs: Vec<(i64, Vec<u32>)> = Vec::new();
         let mut index: Map<i64, usize> = Map::default();
         for step in 0..machine.steps() - 1 {
@@ -154,6 +158,7 @@ impl WasmMeanings {
         let mut reader = Reader {
             machine,
             reading: &reading,
+            loose: &loose,
             pointers: &pointers,
             view,
             pools: &Pools::default(),
@@ -171,6 +176,7 @@ impl WasmMeanings {
             let mut reader = Reader {
                 machine,
                 reading: &reading,
+                loose: &loose,
                 pointers: &pointers,
                 view,
                 pools: &Pools::default(),
@@ -185,6 +191,7 @@ impl WasmMeanings {
         let mut reader = Reader {
             machine,
             reading: &reading,
+            loose: &loose,
             pointers: &pointers,
             view,
             pools: &pools,
@@ -213,6 +220,7 @@ impl WasmMeanings {
         Reader {
             machine,
             reading,
+            loose: &[],
             pointers: &self.pointers,
             view: self.view,
             pools: &self.pools,
@@ -253,7 +261,7 @@ impl WasmMeanings {
             &mut told,
         );
         let puts = |nth: usize| reading.regions[nth].is_stack();
-        told.dropped = moves::dropped(&reader, meaning.target.is_some_and(puts), step, &told.reads);
+        moves::tell_top(&reader, meaning.target.is_some_and(puts), step, &mut told);
         told
     }
 }
@@ -317,11 +325,12 @@ impl Reader<'_> {
         // First what only moves a value, which shows where the tables are.
         let mut tables: Vec<(usize, i64)> = Vec::new();
         let mut ops: Vec<Meaning> = Vec::new();
-        let find = |region: usize, all: &[u32], tables: Option<&[(usize, i64)]>| {
+        let find = |region: usize, all: &[u32], long: i64, tables: Option<&[(usize, i64)]>| {
             let mut claim = settle(
                 all,
                 |runs| self.find_rule(region, runs, tables),
                 |rule, runs| self.check(region, rule, runs),
+                |rule, runs| self.doubt(region, rule, runs, long),
             )?;
             claim.sure &= !self.is_half(claim.rule, region, all);
             Some(claim)
@@ -331,7 +340,8 @@ impl Reader<'_> {
                 return None;
             }
             let target = self.find_target(&some_of(all, RUNS));
-            let claim = target.and_then(|region| find(region, all, None));
+            let moves = moves::learn(self, all, target.is_some());
+            let claim = target.and_then(|region| find(region, all, moves.long, None));
             if let Some(Claim {
                 rule: Rule::One(Source::Table(pointer, size, _)),
                 ..
@@ -344,7 +354,7 @@ impl Reader<'_> {
                 target,
                 claim,
                 hidden: Map::default(),
-                moves: moves::learn(self, all, target.is_some()),
+                moves,
             });
         }
         let is_sure = |claim: Option<Claim<Rule>>| claim.is_some_and(|claim| claim.sure);
@@ -355,8 +365,14 @@ impl Reader<'_> {
             let Some(region) = meaning.target.filter(|_| !is_sure(meaning.claim)) else {
                 continue;
             };
-            let two = find(region, all, Some(&tables));
-            if is_sure(two) || meaning.claim.is_none() {
+            let two = find(region, all, meaning.moves.long, Some(&tables));
+            // One that only another rule speaks against names that one too, which is mostly
+            // the one that was found first.
+            let is_doubted = |claim: Option<Claim<Rule>>| claim.is_some_and(|one| one.doubted);
+            if is_sure(two)
+                || meaning.claim.is_none()
+                || is_doubted(two) && !is_doubted(meaning.claim)
+            {
                 meaning.claim = two;
             }
             if !is_sure(meaning.claim) {

@@ -10,7 +10,7 @@ use super::{
     operator::{COMPARISONS, Operator},
 };
 use crate::vm_state::{finder::window::Map, machine::Cell, spread::some_of};
-use std::{fmt::Debug, hash::BuildHasher};
+use std::{collections::HashSet, fmt::Debug, hash::BuildHasher};
 
 /// Numbers behind an instruction where the next one can stand.
 const LONGEST: i64 = 12;
@@ -25,6 +25,9 @@ const GIVEN: f64 = 0.02;
 /// stack.
 const NEAR: f64 = 0.1;
 const TAKEN: f64 = 0.02;
+/// Runs after which one that always jumped is said to do so. One with a condition can
+/// have jumped each time as well.
+const ALWAYS: usize = 16;
 
 /// How near a source of a place to go to is to what most programs have.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -58,7 +61,15 @@ pub(super) trait Look {
     fn units(&self) -> i64;
     /// Sources of what decides.
     fn deciders(&self, long: i64) -> Vec<Self::Source>;
+    /// Cells that change and have no use that is known, and what one holds.
+    fn loose(&self) -> &[Cell];
+    fn number_in(&self, cell: Cell, step: u32) -> Option<f64>;
     fn is_number(&self, source: Self::Source) -> bool;
+    /// Whether the program has it, as it is or in a table.
+    fn is_given(&self, source: Self::Source) -> bool;
+    /// Whether these instructions name something besides the place they go to, in the
+    /// numbers before that.
+    fn names_more(&self, goal: Self::Source, steps: &[u32]) -> bool;
     /// Whether nearly every instruction that uses it has it there.
     fn is_near(&self, source: Self::Source) -> bool;
     /// Whether it is the top of a stack that these steps took something off.
@@ -110,6 +121,8 @@ pub(super) struct Moves<S> {
     goal: Option<Claim<Goal<S>>>,
     /// Whether it went on at some runs and elsewhere at others, for one reason.
     splits: bool,
+    /// Whether one that never went on can have a condition nevertheless.
+    can_split: bool,
     when: Option<Claim<When<S>>>,
 }
 
@@ -194,17 +207,20 @@ fn goes<L: Look>(look: &L, goal: Goal<L::Source>, step: u32) -> Option<i64> {
 /// program.
 pub(super) fn learn<L: Look>(look: &L, steps: &[u32], stores: bool) -> Moves<L::Source> {
     let went: Vec<Went> = steps.iter().filter_map(|step| went(look, *step)).collect();
+    let next = |one: &Went| look.room(look.code(one.step), one.from);
+    // One that left out a place that ran did not go on to the one behind it. Where the
+    // last step stands is not among these places.
     let size = went
         .iter()
+        .filter(|one| (1..=LONGEST).contains(&one.by()) && one.by() <= next(one))
         .map(|one| one.by())
-        .filter(|by| (1..=LONGEST).contains(by))
         .min();
     let mut ways: Map<u64, i64> = Map::default();
     let mut both = false;
     let mut long = size.unwrap_or(i64::MAX);
     for one in &went {
         let known = *ways.entry(one.place).or_insert_with(|| {
-            long = long.min(look.room(look.code(one.step), one.from));
+            long = long.min(next(one));
             one.to
         });
         both |= known != one.to;
@@ -214,12 +230,12 @@ pub(super) fn learn<L: Look>(look: &L, steps: &[u32], stores: bool) -> Moves<L::
         size,
         goal: None,
         splits: both,
+        can_split: false,
         when: None,
     };
     let on = |one: &Went| {
         let by = one.by();
-        let next = || look.room(look.code(one.step), one.from) == by;
-        by > 0 && (Some(by) == size || stores && next())
+        by > 0 && (Some(by) == size || stores && next(one) == by)
     };
     let mut away: Vec<Went> = went.iter().copied().filter(|one| !on(one)).collect();
     // A short jump looks like going on, but for the number that says where to.
@@ -237,8 +253,20 @@ pub(super) fn learn<L: Look>(look: &L, steps: &[u32], stores: bool) -> Moves<L::
     }
     if moves.splits {
         moves.when = find_when(look, &went, &moves);
+    } else if let Some(goal) = moves.goal {
+        moves.can_split = can_split(look, goal.rule.source, &went);
     }
     moves
+}
+
+/// Whether one that always jumped can have a condition: when it ran too seldom to tell,
+/// or when it names what nothing says the use of. One that takes the place from what the
+/// machine held is a return, and one that puts something on the stack a call.
+fn can_split<L: Look>(look: &L, goal: L::Source, went: &[Went]) -> bool {
+    let some: Vec<u32> = some_of(went, CHECKED).iter().map(|one| one.step).collect();
+    let calls = || some.iter().all(|step| look.grew(*step) > Some(0));
+    let few = went.len() < ALWAYS;
+    (few || look.names_more(goal, &some)) && look.is_given(goal) && !calls()
 }
 
 /// `likely` is how much is taken off from what chance does for a place that the
@@ -339,6 +367,7 @@ fn find_goal<L: Look>(
         other: None,
         checks: right,
         sure: chance <= SURE && wrong == 0,
+        doubted: false,
     })
 }
 
@@ -392,7 +421,7 @@ fn find_when<L: Look>(
         };
         if wrong.is_empty() {
             let Some(other) = other else {
-                return Some(claim);
+                return Some(doubted(look, claim, &all, moves.long));
             };
             last = Some(Claim {
                 other: None,
@@ -406,16 +435,14 @@ fn find_when<L: Look>(
         }
         runs.extend(some_of(&wrong, WRONG));
     }
-    last
+    last.map(|claim| doubted(look, claim, &all, moves.long))
 }
 
-type Rules<'t, S, V> = Vec<(When<S>, [&'t Held<S, V>; 2])>;
+type Rule<'t, S, V> = (When<S>, [&'t Held<S, V>; 2]);
+type Rules<'t, S, V> = Vec<Rule<'t, S, V>>;
 
-fn search_when<L: Look>(
-    look: &L,
-    runs: &[(Went, bool)],
-    long: i64,
-) -> Option<Claim<When<L::Source>>> {
+/// What the sources of a condition held at each run.
+fn held<L: Look>(look: &L, runs: &[(Went, bool)], long: i64) -> Vec<Held<L::Source, L::Value>> {
     let hold = |source: L::Source| Held {
         source,
         values: runs
@@ -423,12 +450,19 @@ fn search_when<L: Look>(
             .map(|(one, _)| look.value(source, one.step))
             .collect(),
     };
-    let table: Vec<Held<L::Source, L::Value>> = look.deciders(long).into_iter().map(hold).collect();
-    let steps: Vec<u32> = runs.iter().map(|run| run.0.step).collect();
+    look.deciders(long).into_iter().map(hold).collect()
+}
+
+/// All conditions on these, those that are met most first.
+fn rules_of<'t, L: Look>(
+    look: &L,
+    table: &'t [Held<L::Source, L::Value>],
+    steps: &[u32],
+) -> [Rules<'t, L::Source, L::Value>; 5] {
     let mut rules: [Rules<L::Source, L::Value>; 5] = Default::default();
     for held in table.iter().filter(|held| !look.is_number(held.source)) {
         let class = match held.source {
-            source if look.is_taken(source, &steps) => 0,
+            source if look.is_taken(source, steps) => 0,
             source if look.is_near(source) => 1,
             _ => 3,
         };
@@ -450,6 +484,17 @@ fn search_when<L: Look>(
             }
         }
     }
+    rules
+}
+
+fn search_when<L: Look>(
+    look: &L,
+    runs: &[(Went, bool)],
+    long: i64,
+) -> Option<Claim<When<L::Source>>> {
+    let table = held(look, runs, long);
+    let steps: Vec<u32> = runs.iter().map(|run| run.0.step).collect();
+    let rules = rules_of(look, &table, &steps);
     let (mut tried, mut guess) = (0.0, None::<(f64, Claim<When<L::Source>>)>);
     // Most ask whether the value they take off the stack is true.
     for (rules, likely) in rules.into_iter().zip([TAKEN, NEAR, NEAR, 1.0, 1.0]) {
@@ -479,6 +524,7 @@ fn search_when<L: Look>(
             other: other.map(|other| other.1),
             checks: runs.len(),
             sure: chance <= SURE,
+            doubted: false,
         };
         if chance <= SURE {
             return Some(claim);
@@ -488,6 +534,125 @@ fn search_when<L: Look>(
         }
     }
     guess.map(|guess| guess.1)
+}
+
+/// Whether a condition asks only for the value an instruction takes off the stack,
+/// which is how nearly every machine with a stack jumps.
+fn is_popped<L: Look>(look: &L, when: When<L::Source>, runs: &[(Went, bool)]) -> bool {
+    let steps: Vec<u32> = runs.iter().map(|run| run.0.step).collect();
+    matches!(when, When::Is(source, _) if look.is_taken(source, &steps))
+}
+
+/// A condition with another one that is right on every run as well and says something
+/// else. When that is on something without a use that is known, it is only less sure.
+fn doubted<L: Look>(
+    look: &L,
+    claim: Claim<When<L::Source>>,
+    runs: &[(Went, bool)],
+    long: i64,
+) -> Claim<When<L::Source>> {
+    let steps: Vec<u32> = runs.iter().map(|run| run.0.step).collect();
+    // One that reads another number that is the same has the same words.
+    let is_apart = |other| says_other(look, claim.rule, other, &steps);
+    if !claim.sure || claim.other.is_some_and(is_apart) || is_popped(look, claim.rule, runs) {
+        return claim;
+    }
+    let other = rival(look, claim.rule, runs, long);
+    Claim {
+        other: other.or(claim.other),
+        sure: other.is_some() || !is_loose(look, runs),
+        ..claim
+    }
+}
+
+/// Whether something without a use that is known is above, below or at 0 just when an
+/// instruction jumps.
+fn is_loose<L: Look>(look: &L, runs: &[(Went, bool)]) -> bool {
+    look.loose().iter().any(|cell| {
+        COMPARISONS.iter().any(|operator| {
+            [false, true].into_iter().any(|turned| {
+                runs.iter().all(|(one, jumped)| {
+                    look.number_in(*cell, one.step).is_some_and(|number| {
+                        let (a, b) = if turned { (0.0, number) } else { (number, 0.0) };
+                        (operator.of(a, b) != 0.0) == *jumped
+                    })
+                })
+            })
+        })
+    })
+}
+
+fn rival<L: Look>(
+    look: &L,
+    rule: When<L::Source>,
+    runs: &[(Went, bool)],
+    long: i64,
+) -> Option<When<L::Source>> {
+    let table = held(look, runs, long);
+    let steps: Vec<u32> = runs.iter().map(|run| run.0.step).collect();
+    let is_right = |(when, held): &Rule<L::Source, L::Value>| {
+        runs.iter().enumerate().all(|(nth, (_, jumped))| {
+            decides(look, *when, held.map(|held| held.values[nth])) == Some(*jumped)
+        })
+    };
+    let rules = rules_of(look, &table, &steps);
+    let mut fits = rules.into_iter().flatten().filter(is_right);
+    fits.find(|fit| says_other(look, rule, fit.0, &steps))
+        .map(|fit| fit.0)
+}
+
+/// What a side of a condition is: a place, or a number of the program.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Side {
+    Number(i64),
+    Place(Cell),
+    /// Neither can be said.
+    Unknown,
+}
+
+/// Whether two conditions that fit the same runs are not one. A value that is true and
+/// one that is not 0 are, and so is one above 0 or at 1 when it is never anything but 0
+/// or 1.
+fn says_other<L: Look>(look: &L, a: When<L::Source>, b: When<L::Source>, steps: &[u32]) -> bool {
+    let side = |source: L::Source, step: u32| match look.is_number(source) {
+        true => look
+            .value(source, step)
+            .and_then(|value| look.whole(value))
+            .map(Side::Number),
+        false => look.stands(source, step).map(Side::Place),
+    };
+    let sides = |when: When<L::Source>, step: u32| {
+        let (operator, sides) = match when {
+            When::Is(source, yes) => {
+                let operator = if yes {
+                    Operator::Unequal
+                } else {
+                    Operator::Equal
+                };
+                (operator, [side(source, step), Some(Side::Number(0))])
+            }
+            When::Two(a, operator, b) => (operator, [side(a, step), side(b, step)]),
+        };
+        (operator, sides.map(|side| side.unwrap_or(Side::Unknown)))
+    };
+    let is_truth = |source: L::Source| {
+        let mut others = HashSet::new();
+        let mut values = steps.iter().filter_map(|step| look.value(source, *step));
+        let whole = values.all(|value| match look.whole(value) {
+            Some(whole) => (0..=1).contains(&whole),
+            None => others.insert(look.key_of(value)) || true,
+        });
+        whole && others.len() <= 2
+    };
+    let is_truth = matches!(a, When::Is(source, _) if is_truth(source));
+    steps.iter().any(|step| {
+        let ((own, sides), (other, [first, last])) = (sides(a, *step), sides(b, *step));
+        let turned = (own.swaps() || is_truth) && sides == [last, first];
+        let same = (own == other || is_truth) && (sides == [first, last] || turned);
+        let ones = [[sides[0], Side::Number(1)], [Side::Number(1), sides[0]]];
+        let same = same || is_truth && ones.contains(&[first, last]);
+        !same && !sides.contains(&Side::Unknown)
+    })
 }
 
 fn when_chance<L: Look>(
@@ -545,14 +710,17 @@ fn when_words<L: Look>(look: &L, when: When<L::Source>, step: u32) -> String {
     }
 }
 
-/// How many values a step took off the stack that nothing it is known to do has read.
-/// `puts` says whether it left its own on the stack, in the place of one of them.
-pub(super) fn dropped<L: Look>(look: &L, puts: bool, step: u32, reads: &[Cell]) -> u64 {
-    let gone = look.grew(step).map_or(0, |grew| -grew).max(0);
+/// Says whether the top of the stack went where the words have it, and how many values a
+/// step took off that nothing it is known to do has read. `puts` says whether it left its
+/// own on the stack, in the place of one of them.
+pub(super) fn tell_top<L: Look>(look: &L, puts: bool, step: u32, told: &mut Told) {
+    let grew = look.grew(step);
+    told.tells_top = grew.is_some_and(|grew| grew <= i64::from(puts));
+    let gone = grew.map_or(0, |grew| -grew).max(0);
     let all = (gone + i64::from(puts && gone > 0)).min(DEEP);
     let cells = (0..all).filter_map(|below| look.deep(below, step));
-    let read = cells.filter(|cell| reads.contains(cell)).count();
-    (gone as u64).saturating_sub(read as u64)
+    let read = cells.filter(|cell| told.reads.contains(cell)).count();
+    told.dropped = (gone as u64).saturating_sub(read as u64);
 }
 
 /// Says where the instruction of a step went on, and why.
@@ -579,7 +747,11 @@ pub(super) fn tell<L: Look>(
         match goal {
             Some((goal, goes)) if goes == to => {
                 told.jump = Some(look.shown(to));
-                told.way = if goal.sure { Way::Known } else { Way::Guess };
+                told.way = match goal.sure {
+                    true if moves.can_split => Way::Always,
+                    true => Way::Known,
+                    false => Way::Guess,
+                };
                 told.way_checks = goal.checks;
                 told.reads.extend(look.stands(goal.rule.source, step));
             }

@@ -3,6 +3,7 @@ use super::{
     chance::{Pool, Run, SURE, by_chance},
     fits::{Fit, pick},
     keep::{Keeps, possible},
+    rivals::{Taken, stacked},
     search::key,
     *,
 };
@@ -36,6 +37,7 @@ struct Search<'a, 'r> {
     goals: Vec<Goal>,
     /// Places of the program they are at.
     places: usize,
+    taken: Taken,
     ways: Keeps,
     /// The same as in the pools, at the runs that are looked at.
     here: [Pool; 2],
@@ -84,6 +86,11 @@ impl Reader<'_> {
                 .map(|goal| goal.place)
                 .collect::<HashSet<_>>()
                 .len(),
+            taken: Taken::new(
+                self,
+                target == Target::Stack,
+                goals.iter().map(|goal| goal.step),
+            ),
             goals,
             ways: possible(&values),
             here,
@@ -101,7 +108,7 @@ impl Reader<'_> {
 }
 
 /// Which of the ways a rule of this kind can be kept in.
-fn ways_of(make: Make) -> Keeps {
+pub(super) fn ways_of(make: Make) -> Keeps {
     let cuts = Keeps::PLAIN
         .or(Keep::Unsigned)
         .or(Keep::Byte)
@@ -239,6 +246,10 @@ impl<'t> Search<'_, '_> {
                     chance: self.chance(held),
                 });
             }
+        }
+        let is_read = |fit: &Fit<Rule, Source>| self.taken.is_read(stacked(fit.sources));
+        if fits.iter().any(|fit| fit.chance <= SURE && is_read(fit)) {
+            fits.retain(is_read);
         }
         let few = self.places < FEW;
         let (chance, claim) = pick(&fits, self.goals.len(), |a, b| {

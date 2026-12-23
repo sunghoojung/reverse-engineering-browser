@@ -590,6 +590,41 @@ fn a_start_that_fails_leaves_the_ended_session_to_read() {
     }
 }
 
+/// The launcher goes on after its backend to close and check a recording. Calls that
+/// come together in that time wait for it together, and not one after the other.
+#[cfg(unix)]
+#[test]
+fn calls_sent_while_a_recording_is_stored_wait_together() {
+    let fixture = AgentFixture::new();
+    let mut mcp = fixture.mcp_with(&["--permission", "full"]);
+    let started = mcp.begin_tool("start_live_session", json!({}));
+    assert_eq!(mcp.answer(started)["result"]["isError"], false);
+    let slow = fixture.home().join("storing-is-slow");
+    std::fs::write(&slow, "").unwrap();
+    let end = json!({"body": {"action": "end", "confirm": true}});
+    let ended = mcp.begin_tool("session_action", end);
+    assert_eq!(mcp.answer(ended)["result"]["isError"], false);
+    let sent = Instant::now();
+    let calls = [(); 3].map(|()| mcp.begin_tool("get_session_context", json!({})));
+    for call in calls {
+        let answer = mcp.answer(call);
+        let text = tool_text(&answer);
+        assert!(
+            text.contains("still ending") && text.contains("Send the same call again"),
+            "{text}"
+        );
+    }
+    // Each waits for 20 seconds.
+    let took = sent.elapsed();
+    assert!(took < Duration::from_secs(35), "{took:?}");
+    std::fs::remove_file(slow).unwrap();
+    let read = mcp.begin_tool("get_session_context", json!({}));
+    assert_eq!(
+        mcp.answer(read)["result"]["structuredContent"]["capture_mode"],
+        "idle"
+    );
+}
+
 /// A session that ends under a connection which only looks at it still ends
 /// that connection, and one that has its own to go back to goes back.
 #[cfg(unix)]

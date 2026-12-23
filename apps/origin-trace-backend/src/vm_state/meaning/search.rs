@@ -6,6 +6,7 @@ use super::{
     moves::{Holder, leaps, place_key},
     *,
 };
+use crate::vm_state::finder::code::Cut;
 use std::hash::BuildHasher;
 
 /// Steps whose values, and rules by which wrong values, say what is often met.
@@ -98,6 +99,7 @@ impl Reader<'_> {
                 &steps.all,
                 |runs| self.find_rule(target, runs, moves.long),
                 |rule, runs| self.check(rule, target, runs),
+                |rule, runs| self.doubt(rule, target, runs, moves.long),
             )
         });
         Meaning {
@@ -145,7 +147,7 @@ impl Reader<'_> {
             told.other = other.map(|other| self.words(other, step));
             told.reads = self.reads(claim.rule, step);
             told.checks = claim.checks;
-            told.sure = claim.sure;
+            (told.sure, told.doubted) = (claim.sure, claim.doubted);
         } else {
             told.blank = true;
             // Nothing says that it wrote there at all.
@@ -319,17 +321,51 @@ impl Look for Reader<'_> {
                 Source::Table(..) | Source::TableAtTop(_) | Source::Joined(_)
             )
         });
-        out.push(Source::Zero);
+        out.push(Source::Always(0));
         out
+    }
+
+    fn loose(&self) -> &[Cell] {
+        &self.parts.loose
+    }
+
+    fn number_in(&self, cell: Cell, step: u32) -> Option<f64> {
+        self.as_number(self.machine.at(cell, step))
     }
 
     fn is_number(&self, source: Source) -> bool {
         source.is_number()
     }
 
+    fn is_given(&self, source: Source) -> bool {
+        source.is_number() || matches!(source, Source::Table(..))
+    }
+
+    fn names_more(&self, goal: Source, steps: &[u32]) -> bool {
+        let apart = |a: Cut, b: Cut| a.shift + a.width <= b.shift || b.shift + b.width <= a.shift;
+        let is_other = |which: &&Operand| match goal {
+            Source::Number(own) | Source::Turned(own) | Source::Table(_, own) => {
+                let same = which.ahead == own.ahead && !which.cut.is_whole();
+                which.part == own.part
+                    && (which.ahead < own.ahead
+                        || own.part && which.ahead > own.ahead
+                        || same && apart(which.cut, own.cut))
+            }
+            Source::Joined(own) => !which.part && which.ahead < own.ahead,
+            _ => false,
+        };
+        let mut others = self.reading.operands.iter().filter(is_other);
+        others.any(|which| {
+            let number = |step: &u32| self.operand(*which, *step);
+            steps
+                .iter()
+                .any(|step| number(step).is_some_and(|number| number != 0))
+        })
+    }
+
     fn is_near(&self, source: Source) -> bool {
         match source {
-            Source::Stack(_) | Source::Zero => true,
+            Source::Stack(_) | Source::Always(_) => true,
             Source::Register(which) | Source::Number(which) => {
                 which.cut.is_whole() && which.ahead <= 3
             }

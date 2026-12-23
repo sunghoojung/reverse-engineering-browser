@@ -4,6 +4,7 @@ use super::{
     super::{
         chance::{Run, SURE, by_chance},
         moves::Look,
+        rivals::{SAME_VALUES, made_up},
     },
     search::key,
     *,
@@ -37,6 +38,10 @@ impl Hidden {
 
 /// Runs of one place, with what each stored.
 type Goals = Vec<(u32, Raw)>;
+/// The same as what each read and stored.
+type Pairs = Vec<(u32, u32)>;
+/// The number of each place, and a second one that would do as well.
+type Numbers = Vec<[Option<u32>; 2]>;
 
 impl Reader<'_> {
     /// What each place of a program takes: a slot that held on every run what was
@@ -68,8 +73,11 @@ impl Reader<'_> {
             .collect();
         let is_still = |goals: &Goals| goals.iter().all(|goal| goal.1 == goals[0].1);
         let values: HashSet<Raw> = places.values().map(|goals| goals[0].1).collect();
-        let steady = self.reading.sealed
-            && values.len() >= APART
+        // One that works on what was there can have had the same there each time.
+        let pushes = || runs.iter().all(|step| self.grew(*step) == Some(1));
+        let steady = values.len() >= APART
+            && self.region(region).is_stack()
+            && pushes()
             && places
                 .values()
                 .all(|goals| goals.len() > 1 && is_still(goals));
@@ -86,7 +94,9 @@ impl Reader<'_> {
                 rule,
                 other,
                 checks: goals.len(),
-                sure: sure && other.is_none(),
+                // In a program that can be read, what is taken shows in the instruction.
+                sure: sure && other.is_none() && self.reading.sealed,
+                doubted: false,
             };
             let claim = match slot {
                 _ if still => claim(Hidden::Value(goals[0].1.0), slot, steady),
@@ -111,66 +121,99 @@ impl Reader<'_> {
         by_chance(&runs, slots as f64, |value| self.pools.one.rate(value))
     }
 
-    /// A number at each place that with the slot below, by one operator, gives what
-    /// was stored: `top = top ^ 1234`.
+    /// A number at each place that with the value that was there before, by one operator,
+    /// gives what was stored: `top = top ^ 1234`. When another operator does so at every
+    /// place as well, nothing says which it is.
     fn find_number(&self, region: usize, places: &Map<i64, Goals>) -> Map<i64, Claim<Hidden>> {
         let source = if self.region(region).is_stack() {
             Source::Stack(region, 0)
         } else {
             Source::Own(region)
         };
-        let mut tried = 0.0;
-        for operator in NUMBERED {
-            let mut out: Map<i64, Claim<Hidden>> = Map::default();
-            let mut chance = 1.0;
-            let all = places.iter().all(|(place, goals)| {
-                let read = |(step, goal): &(u32, Raw)| {
-                    let whole = goal.1 == 4 || self.is_tagged(*goal);
-                    let number = self.read(source, *step)?.0 as u32;
-                    whole.then_some((number, goal.0 as u32))
-                };
-                let Some(read) = goals.iter().map(read).collect::<Option<Vec<_>>>() else {
-                    return false;
-                };
-                let fits = |number: &u32| {
-                    let mut all = read.iter();
-                    all.all(|(from, to)| operator.of_half(*from, *number) == Some(*to))
-                };
-                let (mut numbers, count) = numbers(operator, read[0].0, read[0].1);
-                let Some(number) = numbers.find(fits) else {
-                    return false;
-                };
-                // The first run is what the number was worked out from.
-                let others = read.iter().filter(|one| **one != read[0]);
-                let runs: Vec<Run> = others
-                    .map(|(from, to)| Run {
-                        place: 0,
-                        read: (*from).into(),
-                        gave: (*to).into(),
-                    })
-                    .collect();
-                if !runs.is_empty() {
-                    chance *= by_chance(&runs, count, |value| self.pools.two.rate(value)).min(1.0);
-                }
-                let claim = Claim {
-                    rule: Hidden::With(source, operator, number),
-                    other: None,
-                    checks: goals.len(),
-                    sure: !runs.is_empty(),
-                };
-                out.insert(*place, claim);
-                true
-            });
-            tried += 1.0;
-            if all {
-                let sure = chance * tried <= SURE;
-                for claim in out.values_mut() {
-                    claim.sure &= sure;
-                }
-                return out;
-            }
+        // What each place read and stored, as whole numbers.
+        let mut read: Vec<(i64, Pairs)> = Vec::new();
+        for (place, goals) in places {
+            let one = |(step, goal): &(u32, Raw)| {
+                let whole = goal.1 == 4 || self.is_tagged(*goal);
+                let number = self.read(source, *step)?.0 as u32;
+                whole.then_some((number, goal.0 as u32))
+            };
+            let Some(pairs) = goals.iter().map(one).collect::<Option<Vec<_>>>() else {
+                return Map::default();
+            };
+            read.push((*place, pairs));
         }
-        Map::default()
+        let mut fits: Vec<(Operator, Numbers, bool)> = Vec::new();
+        for (tried, operator) in (1..).zip(NUMBERED) {
+            let numbers = read.iter().map(|(_, pairs)| numbers(operator, pairs));
+            let Some(numbers) = numbers.collect::<Option<Numbers>>() else {
+                continue;
+            };
+            let chance: f64 = read
+                .iter()
+                .map(|(_, pairs)| self.number_chance(operator, pairs))
+                .product();
+            fits.push((operator, numbers, chance * f64::from(tried) <= SURE));
+        }
+        // Those behind the first are looked at for whether they fit too, but say little
+        // when they are alone.
+        let first = fits.iter().find(|fit| fit.2).or(fits.first());
+        let Some((operator, numbers, sure)) = first.filter(|fit| !is_loose(fit.0)) else {
+            return Map::default();
+        };
+        let is_same = |other: &[[Option<u32>; 2]], its: Operator| {
+            numbers.iter().zip(other).all(|(own, other)| {
+                (0..SAME_VALUES).all(|nth| {
+                    let value = made_up((region as u32, Part::Itself), nth) as u32;
+                    let give = |operator: Operator, number: Option<u32>| {
+                        operator.of_half(value, number.unwrap_or(0))
+                    };
+                    give(*operator, own[0]) == give(its, other[0])
+                })
+            })
+        };
+        let rival = fits.iter().find(|fit| !is_same(&fit.1, fit.0));
+        let with =
+            |operator, number: Option<u32>| Hidden::With(source, operator, number.unwrap_or(0));
+        let mut out = Map::default();
+        for (nth, (place, pairs)) in read.iter().enumerate() {
+            let [number, second] = numbers[nth];
+            let rival = rival.map(|(operator, numbers, _)| with(*operator, numbers[nth][0]));
+            let other = second.map(|second| with(*operator, Some(second))).or(rival);
+            let claim = Claim {
+                rule: with(*operator, number),
+                other,
+                checks: pairs.len(),
+                // The first run is what the number was worked out from.
+                sure: *sure
+                    && self.reading.sealed
+                    && other.is_none()
+                    && pairs.iter().any(|pair| *pair != pairs[0]),
+                doubted: false,
+            };
+            out.insert(*place, claim);
+        }
+        out
+    }
+
+    /// How likely it is that a wrong operator gives what one place stored.
+    fn number_chance(&self, operator: Operator, pairs: &Pairs) -> f64 {
+        let others = pairs.iter().filter(|one| **one != pairs[0]);
+        let run = |(from, to): &(u32, u32)| Run {
+            place: 0,
+            read: (*from).into(),
+            gave: (*to).into(),
+        };
+        let runs: Vec<Run> = others.map(run).collect();
+        if runs.is_empty() {
+            return 1.0;
+        }
+        let count = match operator {
+            Operator::Multiply if pairs[0].0 & 1 == 0 => f64::from(FACTORS),
+            Operator::Left | Operator::Right | Operator::RightSigned => 31.0,
+            _ => 1.0,
+        };
+        by_chance(&runs, count, |value| self.pools.two.rate(value)).min(1.0)
     }
 
     pub(super) fn hidden_gives(&self, rule: Hidden, step: u32, goal: Raw) -> bool {
@@ -209,30 +252,55 @@ impl Reader<'_> {
     }
 }
 
-/// Operators whose second number can be told from the first and the result.
-const NUMBERED: [Operator; 6] = [
+/// Operators whose second number can be told from the first and the result, those that
+/// are named first. Of the last two only some bits of the number can be told.
+const NUMBERED: [Operator; 8] = [
     Operator::Add,
     Operator::Xor,
     Operator::Multiply,
     Operator::Left,
     Operator::Right,
     Operator::RightSigned,
+    Operator::And,
+    Operator::Or,
 ];
 
-/// The numbers that turn one into the other, and how many there are to try.
-fn numbers(operator: Operator, from: u32, to: u32) -> (Box<dyn Iterator<Item = u32>>, f64) {
-    match operator {
-        Operator::Add => (Box::new(std::iter::once(to.wrapping_sub(from))), 1.0),
-        Operator::Xor => (Box::new(std::iter::once(from ^ to)), 1.0),
+/// Whether an operator leaves bits of its number open.
+fn is_loose(operator: Operator) -> bool {
+    matches!(operator, Operator::And | Operator::Or)
+}
+
+/// Numbers that an even value is tried to be multiplied with.
+const FACTORS: u32 = 4096;
+
+/// The number that turns the first of each pair into the second, and another one that
+/// does so as well.
+fn numbers(operator: Operator, pairs: &Pairs) -> Option<[Option<u32>; 2]> {
+    let (from, to) = pairs[0];
+    let all: Box<dyn Iterator<Item = u32>> = match operator {
+        Operator::Add => Box::new(std::iter::once(to.wrapping_sub(from))),
+        Operator::Xor => Box::new(std::iter::once(from ^ to)),
+        Operator::And => Box::new(std::iter::once(
+            !pairs.iter().fold(0, |bits, (from, to)| bits | from & !to),
+        )),
+        Operator::Or => Box::new(std::iter::once(
+            pairs.iter().fold(0, |bits, (from, to)| bits | to & !from),
+        )),
         Operator::Multiply if from & 1 == 1 => {
             // The number an odd one is multiplied with to be one, a few bits more each time.
             let mut turned = from;
             for _ in 0..5 {
                 turned = turned.wrapping_mul(2u32.wrapping_sub(from.wrapping_mul(turned)));
             }
-            (Box::new(std::iter::once(to.wrapping_mul(turned))), 1.0)
+            Box::new(std::iter::once(to.wrapping_mul(turned)))
         }
-        Operator::Multiply => (Box::new(0..4096), 4096.0),
-        _ => (Box::new(1..32), 31.0),
-    }
+        Operator::Multiply => Box::new(0..FACTORS),
+        _ => Box::new(1..32),
+    };
+    let mut fits = all.filter(|number| {
+        let mut all = pairs.iter();
+        all.all(|(from, to)| operator.of_half(*from, *number) == Some(*to))
+    });
+    let first = fits.next()?;
+    Some([Some(first), fits.next()])
 }

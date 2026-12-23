@@ -118,7 +118,7 @@ const RebVmStates = (() => {
       const {job} = states, own = job?.replay === machine.one.replay;
       const said = job && job.id !== hidden ? model.outcomeOf(job, own) : null;
       ended.hidden = !said; if (!said) return false;
-      const nodes = [el('p', '', [said, ...(own ? [] : model.unsearched(job))].join(' '))];
+      const nodes = [el('p', '', [said, ...(own && job.outcome !== 'failed' ? [] : model.unsearched(job))].join(' '))];
       if (own) nodes.push(...keepAll()); else if (job.looked_at.length) nodes.push(button('What it looked at', 'vs-link', () => { asking = 'looked'; draw(); }));
       nodes.push(button('Hide', 'vs-link', () => { hidden = job.id; draw(); picker.focus({preventScroll: true}); }));
       ended.replaceChildren(...nodes);
@@ -145,7 +145,8 @@ const RebVmStates = (() => {
         if (!said) { const cut = el('span', '', `Only its first ${countText(info.steps, 'step')} are here.`); cut.append(' ', ...keepAll()); notes.push(cut); }
       } else if (!info.whole) notes.push(el('span', '', 'The replay was stopped before its end, so the last steps are missing.'));
       if (info.passed_over) notes.push(el('span', '', `${countText(info.passed_over.places, 'place')} of a kind this version does not know ${countWord(info.passed_over.places, 'was', 'were')} passed over, with ${countText(info.passed_over.changes, 'change')}.`));
-      if (states.job?.replay === one.replay && states.job.outcome === 'followed') notes.push(...model.unsearched(states.job).map(text => el('span', '', text)));
+      const search = searchOf(one);
+      if (search?.outcome === 'followed') notes.push(...model.unsearched(search).map(text => el('span', '', text)));
       if (info.left_out) notes.push(el('span', '', `${countText(info.left_out, 'time')} something was too much to keep at one step.`));
       if (info.operations.steps_unread && info.verdict !== 'none') notes.push(el('span', '', `${countText(info.operations.steps_unread, 'step')} could not be read.`));
       if (machine.position || machine.program || machine.offset !== null) {
@@ -169,6 +170,10 @@ const RebVmStates = (() => {
         nodes.push(jobTitle, jobBar, jobFacts, button('Stop', 'secondary-button', () => void model.stop().catch(failed)));
       } else if (job?.outcome === 'no_machine' && asking !== 'find') {
         nodes.push(el('h2', '', 'No guest VM was found'), el('p', '', 'These places choose between many handlers, but what they work with does not behave like the registers, the stack or the program of a VM.'), lookedAt(job), findAgain(), ...goBack());
+      } else if (job?.outcome === 'looked' && asking !== 'find') {
+        const of = model.verdictOf(states.replays.at(-1).replay);
+        nodes.push(el('h2', '', 'No VM was found at these places'), el('p', '', 'An earlier replay followed them. It does not say what else was looked at, so a VM can still be at another place.'),
+          ...(of.tone === 'ok' ? [] : [el('p', 'vs-problem', `${of.title}. ${of.text}`)]), lookedAt(job), findAgain(), ...goBack());
       } else if (job?.outcome === 'failed' && job.looked_at.length && asking !== 'find') {
         nodes.push(el('h2', '', 'The search did not get to its end'), ...problems(job), el('p', '', 'What it looked at before is not a VM:'), lookedAt(job), findAgain(), ...goBack());
       } else if (job?.outcome === 'not_reached' && asking !== 'find') {
@@ -194,13 +199,17 @@ const RebVmStates = (() => {
     }
     /** Why a job came to nothing, a line for each reason. */
     const problems = job => (job.outcome === 'failed' ? (job.error ?? 'The job failed.').split('\n') : job.outcome === 'stopped' ? ['It was stopped.'] : []).map(text => el('p', 'vs-problem', text));
-    /** What an earlier job came to, from the replay it left, when it found no VM. */
+    /** What an earlier search came to, as the replay it left says it, when it found no
+     * VM. A replay that says nothing of a search only shows the places it followed. */
     function earlier() {
       const last = states?.replays.at(-1);
       if (!last?.sites.length || machines.some(one => one.vm)) return null;
-      return {outcome: 'no_machine', replay: last.replay.number, stream: last.replay.recorded_stream, not_looked_at: 0,
-        looked_at: last.sites.map(({site, dispatcher, note, problem}) => ({site, dispatcher, note: note || problem || ''}))};
+      const {search} = last, says = ['no_machine', 'failed'].includes(search?.outcome);
+      return {error: null, threads: [], not_looked_at: 0, ...search, outcome: says ? search.outcome : 'looked', replay: last.replay.number, stream: last.replay.recorded_stream,
+        looked_at: last.sites.map(({site, dispatcher, verdict, note, problem}) => ({site, dispatcher, note: verdict ? note ?? '' : `Nothing is known of this place${problem ? `: ${problem}` : ''}.`}))};
     }
+    /** What the search came to that left the replay with the VM that is shown. */
+    const searchOf = one => states.job?.replay === one.replay ? states.job : states.replays.find(({replay}) => replay.number === one.replay)?.search;
     /** The way back to what was shown before the question. */
     const goBack = () => asking ? [button('Back', 'secondary-button', () => { asking = null; draw(); })] : [];
     const findAgain = () => button('Look again', 'secondary-button', () => { asking = 'find'; draw(); });

@@ -26,7 +26,7 @@ impl Reader<'_> {
                 let number = self.read(source, step).and_then(Value::as_whole);
                 number.map_or_else(|| "?".into(), |number| number.to_string())
             }
-            Source::Zero => "0".into(),
+            Source::Always(number) => number.to_string(),
             Source::Single(place) => self.name(place),
             _ => self
                 .cell(source, step)

@@ -364,7 +364,8 @@
         "get_vm_state.replay": "654f95984993",
         "get_vm_state.site": "b678f108b03d",
         "get_vm_states": "fe77ec2cec03",
-        "get_vm_steps": "c3bf711f745e",
+        "get_vm_states.wait_ms": "24c658f59a52",
+        "get_vm_steps": "24c353547773",
         "get_vm_steps.code": "a9cdba29c252",
         "get_vm_steps.operation_offset": "160038987ecd",
         "get_vm_steps.position": "fbcc6ed7233b",
@@ -431,7 +432,7 @@
         "start_live_session.wasm_module_allowlist": "e3b0c44298fc",
         "start_live_session.wasm_samples_per_function": "e3b0c44298fc",
         "start_live_session.wasm_samples_per_indirect_site": "e3b0c44298fc",
-        "trace_vm_value": "14a5b5e65ec4",
+        "trace_vm_value": "9722b47f3b3c",
         "trace_vm_value.operation_offset": "160038987ecd",
         "trace_vm_value.position": "fbcc6ed7233b",
         "trace_vm_value.program": "d2676ab3b7b0",
@@ -495,15 +496,15 @@
         "search_wasm_inspection": "Captured content: every case-insensitive occurrence of one line of text in the rows of inspect_wasm, with the same sections. total_matches is exact; match_offset and next_offset page. Each match names its row (a row_offset of inspect_wasm), the byte_offset of that row, and its UTF-16 column and length. Researcher names and raw bytes are not searched.",
         "get_session_context": "Read this first. live_admission ready means a live capture with its broker connected; it is availability, not authorization. capture_options says what the capture browser was started with, such as request_content, request_stacks, document_start and js_invocation. The 16 newest Wasm artifacts are listed with a count of the rest, which get_artifacts with kind=wasm pages. mcp_admission is what this connection may list and call. Next: get_session_summary.",
         "start_live_session": "Starts a visibly labeled live capture session: the capture browser, an Origin Trace window and every helper. Only for an authorized target. When it is ready this connection moves to that session, and starting again ends the one this connection started, once the new options are accepted. An option left out takes its default, and false turns a default off. Allowing this tool is the researcher's consent to its sensitive defaults: request_content keeps paths, queries, bodies and headers with their cookies and credentials, and canvas_images keeps Canvas pictures. The session runs until session_action end, until its browser is closed or for duration_seconds. With url the result reports capture_observed: false means nothing was recorded, so end the session. Next: get_session_context, then get_session_summary; get_native_console for the Console.",
-        "get_vm_states": "The replays that hold states, each with the VMs in it (site) and a verdict on each, and the job of vm_state_action: doing says what it does now, outcome is followed when there are states to read (job.replay and job.site name them), no_machine, no_dispatcher, not_reached, stopped or failed (job.error says why, such as a thread that could not be searched; with a replay its first steps are there). looked_at lists what the job looked at. tools.missing says why no job can start here. The reads of one VM take replay and site from here. Their position, program (each an id of get_vm_machine) and operation_offset (its other_offset) correct a VM that was read wrong, for that answer only.",
-        "get_vm_machine": "What each value of the VM is for (position, program, instruction, registers, variables, stack, memory and so on), found by how it behaves, with how sure that is and why, and operations: each kind of instruction with how often it ran and what it does (top is the top of the stack, next the value below; maybe marks what only fits). note says what was not told apart, and codes lists the programs when it ran several.",
-        "get_vm_program": "The instructions of the program that ran, in the order they stand in it: place, operation, what it did, how often it ran, the first step that ran it, and the places the program went on to. Go on with next_at as from.",
-        "get_vm_steps": "One row for each instruction the VM ran: its place in the program, its operation, what it did, and what it read and changed, with the values. Narrow it with operation, at (a place) or writes (a cell). understood true: all it did is known and was checked at this step, by a rule right on so many runs (checks). false: does says what changed, or maybe and what fits. Go on with next_step as step.",
-        "get_vm_state": "What the VM held before the instruction of a step ran: every value that has a role, each with the step that set it (set_by) and the one that changes it next. changed and was compare with the step before, or with compare_with. call is the guest's own call the step is in. last_here is the step before at the same place. items_left counts the items of a list that are not shown; get_vm_value reads any.",
-        "get_vm_value": "What stands at a cell at a step, in full and a page at a time: a text, the items of a list, the names of an object, the slots of a region, or the bytes of a memory in hex. Go on with next as offset.",
-        "trace_vm_value": "direction back gives the instructions that made what a cell holds at a step, the last one first; from names the rows a row was made of, and end says why a branch stops: constant, start (there before the first step), call (a call or its return put it there), unknown (the rule of that instruction is not known) or not_followed (limit was reached). forward gives the instructions that read the value until it is written over; steps_unread counts those on the way that may read it too.",
-        "get_vm_pictures": "How each cell or role behaves over a range of steps, in as few numbers as a picture has columns: low and high of a number or of a stack's height, how often it changed, which slots changed, or how often each part of the program ran.",
-        "vm_state_action": "start runs the recorded code again, one thread at a time, offline and in a sandbox, finds the guest VMs in it and keeps what each held at each step; get_vm_states with wait_ms follows it. The session must have ended, with a light or complete recording, of a target its authorization covers running again. stop ends the job. dispatcher follows one place of get_recording_dispatchers, whatever it looks like, and needs its stream. A search that finds a VM replaces the older ones of the same places."
+        "get_vm_states": "The replays that hold states, each with its VMs (site), a verdict on each and what its search came to (search), and the job of vm_state_action: doing says what it does, outcome is followed when there are states to read (job.replay and job.site), no_machine, no_dispatcher, not_reached, stopped or failed (error says why; a replay it names has the first steps). looked_at lists what it looked at. tools.missing says why no job can start here. The reads of one VM take replay and site from here. Their position, program (each an id of get_vm_machine) and operation_offset (its other_offset) correct a VM that was read wrong, for that answer only.",
+        "get_vm_machine": "Position, program, registers, variables, stack, memory and so on, found by how each behaves, with how sure that is and why. operations: each kind of instruction, how often it ran and what it does (top is the top of the stack, next the value below; maybe marks what only fits). note says what was not told apart; codes lists the programs when it ran several.",
+        "get_vm_program": "In the order they stand: place, operation, what it did, how often it ran, the first step that ran it, and the places it went on to. Go on with next_at as from.",
+        "get_vm_steps": "A row for each step: place, operation, what it did, and what it read and changed, with the values. Narrow it with operation, at (a place) or writes (a cell). understood true: all it did is known and was checked at this step, by a rule right on so many runs (checks). false: does says what changed, or maybe and what fits. Go on with next_step as step.",
+        "get_vm_state": "What the VM held before the instruction of a step ran: each value that has a role, with the step that set it (set_by) and the one that changes it next. changed and was compare with the step before, or with compare_with. call is the guest's own call the step is in, last_here the step before at the same place. items_left counts list items not shown; get_vm_value reads any.",
+        "get_vm_value": "A page at a time: a text, the items of a list, the names of an object, the slots of a region, or the bytes of a memory in hex. Go on with next as offset.",
+        "trace_vm_value": "direction back gives the instructions that made what a cell holds at a step, the last one first; from names the rows a row was made of, and end says why a branch stops: constant, start (there before the first step), call (a call or its return put it there), unknown (its rule is not known) or not_followed (limit was reached). forward gives the instructions that read the value until it is written over; steps_unread counts those on the way that may read it too.",
+        "get_vm_pictures": "For each cell or role, as many numbers as a picture has columns: low and high of a number or of a stack's height, how often it changed, which slots changed, or how often each part of the program ran.",
+        "vm_state_action": "start runs the recorded code again, one thread at a time, offline and in a sandbox, and keeps what each guest VM in it held at each step; get_vm_states with wait_ms follows it. The session must have ended, with a light or complete recording, of a target its authorization covers running again. A search that finds a VM replaces the older ones of the same places."
       },
       "fields": {
         "list_recording_streams": {
@@ -574,6 +575,9 @@
           "root_process_id": "With request_id: the process of its root event.",
           "root_sequence_number": "With request_id: the sequence number of its root event."
         },
+        "get_vm_states": {
+          "wait_ms": "Wait so long for a running job to end, one of at most eight waiting reads."
+        },
         "get_vm_machine": {
           "replay": "From get_vm_states.",
           "site": "Which VM of it.",
@@ -587,7 +591,7 @@
           "position": "Another position.",
           "program": "Another program.",
           "operation_offset": "Another distance.",
-          "code": "Which program, by codes of get_vm_machine (default 0)."
+          "code": "Which program, by codes of get_vm_machine."
         },
         "get_vm_steps": {
           "replay": "From get_vm_states.",
@@ -6378,7 +6382,7 @@
             "name": "limit",
             "in": "query",
             "required": false,
-            "description": "Operations to list, 1 to 1000 (default 1000), those that ran most first.",
+            "description": "Operations to list, those that ran most first.",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -6558,7 +6562,7 @@
             "name": "limit",
             "in": "query",
             "required": false,
-            "description": "Instructions wanted, 1 to 1000 (default 200).",
+            "description": "Instructions wanted.",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -6672,7 +6676,7 @@
       "get": {
         "operationId": "get_vm_steps",
         "summary": "Read the steps a guest VM ran, with what each read and wrote",
-        "description": "The run of the guest VM, one row for each instruction: its place in the program, its operation, what it did, what it read and what it left changed, with the values. Narrow it with one of operation, at (a place in the program) and writes (a cell, a list, a slots region or a memory: only the instructions that changed something in it). understood true means that all the instruction did is known and was checked at this step, and that nothing else of the program's values changed; checks says on how many runs the rule was right. An instruction that only ever ran with a value that changes nothing, such as a product with 1, is shown as a copy. When false, does says what changed, or maybe and what fits. stream_word and stream_bits are the place of the step in the replay's stream, for get_recording_steps with from_word. next_step continues; a filtered read looks at 2,000,000 steps at a time. A guest VM is an interpreter that a page brings along, in JavaScript or in WebAssembly, with a program, registers and a stack of its own. Reads a replay of the session's recording (protocol/vm-states-v1.md), which holds everything the dispatcher of such a VM can reach at each of its steps. Everything here was seen in a replay and not in the page: replay.verdict says whether that replay ran as the recording did. A step is one instruction of the guest VM, counted from 0. The state at a step is what the VM held before that instruction ran, and what the instruction did shows at the next step. Reading starts nothing and changes nothing. A cell is one thing that can change: 12 is what stands at place 12, 12.length the length of its list, 12[7] an item of it, and 12@4096 the four bytes at address 4096 of a memory. Copy the ids from an answer. Every value is captured content, so through reb-api mcp this read is listed only at Full access (--allow-content).",
+        "description": "The run of the guest VM, one row for each instruction: its place in the program, its operation, what it did, what it read and what it left changed, with the values. Narrow it with one of operation, at (a place in the program) and writes (a cell, a list, a slots region or a memory: only the instructions that changed something in it). understood true means that all the instruction did is known and was checked at this step, and that nothing else of the program's values changed; checks says on how many runs the rule was right. When false, does says what changed, or maybe and what fits: both rules when a second one fits every run as well, such as a copy and a product with what was always 1. stream_word and stream_bits are the place of the step in the replay's stream, for get_recording_steps with from_word. next_step continues; a filtered read looks at 2,000,000 steps at a time. A guest VM is an interpreter that a page brings along, in JavaScript or in WebAssembly, with a program, registers and a stack of its own. Reads a replay of the session's recording (protocol/vm-states-v1.md), which holds everything the dispatcher of such a VM can reach at each of its steps. Everything here was seen in a replay and not in the page: replay.verdict says whether that replay ran as the recording did. A step is one instruction of the guest VM, counted from 0. The state at a step is what the VM held before that instruction ran, and what the instruction did shows at the next step. Reading starts nothing and changes nothing. A cell is one thing that can change: 12 is what stands at place 12, 12.length the length of its list, 12[7] an item of it, and 12@4096 the four bytes at address 4096 of a memory. Copy the ids from an answer. Every value is captured content, so through reb-api mcp this read is listed only at Full access (--allow-content).",
         "tags": [
           "recording"
         ],
@@ -6730,7 +6734,7 @@
             "name": "step",
             "in": "query",
             "required": false,
-            "description": "First step to look at. Default 0. Copy next_step.",
+            "description": "First step to look at. Copy next_step.",
             "schema": {
               "type": "integer",
               "minimum": 0,
@@ -6741,7 +6745,7 @@
             "name": "limit",
             "in": "query",
             "required": false,
-            "description": "Steps wanted, 1 to 1000 (default 100).",
+            "description": "Steps wanted.",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -6970,7 +6974,7 @@
             "name": "items",
             "in": "query",
             "required": false,
-            "description": "Items shown of each list, 1 to 256 (default 64).",
+            "description": "Items shown of each list.",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -7149,7 +7153,7 @@
             "name": "offset",
             "in": "query",
             "required": false,
-            "description": "First character, item, name, slot or byte. Default 0. Copy next.",
+            "description": "First of them. Copy next.",
             "schema": {
               "type": "integer",
               "minimum": 0,
@@ -7160,7 +7164,7 @@
             "name": "limit",
             "in": "query",
             "required": false,
-            "description": "Characters, items, names, slots or bytes wanted, 1 to 65536 (default 256).",
+            "description": "Characters, items, names, slots or bytes wanted.",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -7274,7 +7278,7 @@
       "get": {
         "operationId": "trace_vm_value",
         "summary": "Follow a value of a guest VM back to where it came from, or on to where it is used",
-        "description": "With direction back, the instructions that made what a cell holds at a step, the last one first: each row is one value with the instruction that wrote it, and from names the rows it was made of. end says why a branch stops: constant is a number the program has, start what was there before the first step, unknown an instruction whose rule is not known, so what it read is not known either, and call a value that a call or its return put there. not_followed marks the values not gone on from because limit was reached, and unfinished counts them. With direction forward, the instructions that read the value until it is written over (written_over_by). Only instructions whose rule is known are found; steps_unread counts the steps on the way that may read it too, and first_unread is the first. A value is followed inside its own call. A guest VM is an interpreter that a page brings along, in JavaScript or in WebAssembly, with a program, registers and a stack of its own. Reads a replay of the session's recording (protocol/vm-states-v1.md), which holds everything the dispatcher of such a VM can reach at each of its steps. Everything here was seen in a replay and not in the page: replay.verdict says whether that replay ran as the recording did. A step is one instruction of the guest VM, counted from 0. The state at a step is what the VM held before that instruction ran, and what the instruction did shows at the next step. Reading starts nothing and changes nothing. A cell is one thing that can change: 12 is what stands at place 12, 12.length the length of its list, 12[7] an item of it, and 12@4096 the four bytes at address 4096 of a memory. Copy the ids from an answer. Every value is captured content, so through reb-api mcp this read is listed only at Full access (--allow-content).",
+        "description": "With direction back, the instructions that made what a cell holds at a step, the last one first: each row is one value with the instruction that wrote it, and from names the rows it was made of. end says why a branch stops: constant is a number the program has, start what was there before the first step, unknown an instruction whose rule is not known, so what it read is not known either, and call a value that a call or its return put there. not_followed marks the values not gone on from because limit was reached, and unfinished counts them. With direction forward, the instructions that read the value until it is written over (written_over_by). Only instructions whose rule is known are found; steps_unread counts the steps on the way that are not understood, so that they may read it too, and first_unread is the first. A value is followed inside its own call. A guest VM is an interpreter that a page brings along, in JavaScript or in WebAssembly, with a program, registers and a stack of its own. Reads a replay of the session's recording (protocol/vm-states-v1.md), which holds everything the dispatcher of such a VM can reach at each of its steps. Everything here was seen in a replay and not in the page: replay.verdict says whether that replay ran as the recording did. A step is one instruction of the guest VM, counted from 0. The state at a step is what the VM held before that instruction ran, and what the instruction did shows at the next step. Reading starts nothing and changes nothing. A cell is one thing that can change: 12 is what stands at place 12, 12.length the length of its list, 12[7] an item of it, and 12@4096 the four bytes at address 4096 of a memory. Copy the ids from an answer. Every value is captured content, so through reb-api mcp this read is listed only at Full access (--allow-content).",
         "tags": [
           "recording"
         ],
@@ -7364,7 +7368,7 @@
             "name": "limit",
             "in": "query",
             "required": false,
-            "description": "Values, or instructions, wanted, 1 to 1000 (default 100).",
+            "description": "Values, or instructions, wanted.",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -7566,7 +7570,7 @@
             "name": "columns",
             "in": "query",
             "required": false,
-            "description": "Columns, 1 to 2000 (default 240). A range with fewer steps has one for each.",
+            "description": "A range with fewer steps has a column for each.",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -37336,6 +37340,7 @@
               "required": [
                 "replay",
                 "states_bytes",
+                "search",
                 "sites"
               ],
               "properties": {
@@ -37345,6 +37350,38 @@
                 "states_bytes": {
                   "type": "integer",
                   "minimum": 0
+                },
+                "search": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "outcome",
+                        "error",
+                        "not_looked_at",
+                        "threads"
+                      ],
+                      "properties": {
+                        "outcome": {
+                          "$ref": "#/components/schemas/VmStateJob/properties/outcome"
+                        },
+                        "error": {
+                          "$ref": "#/components/schemas/VmStateJob/properties/error"
+                        },
+                        "not_looked_at": {
+                          "$ref": "#/components/schemas/VmStateJob/properties/not_looked_at"
+                        },
+                        "threads": {
+                          "$ref": "#/components/schemas/VmStateJob/properties/threads"
+                        }
+                      }
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "What the search came to that left this replay, as the job had it. It is still here when the backend that ran the job is gone. null when a person made the replay with the command, or an older version did."
                 },
                 "sites": {
                   "type": "array",
@@ -37694,7 +37731,7 @@
                     "minimum": 0
                   }
                 },
-                "description": "Follow this place, whatever it looks like: function.kind, function.id, function.function (for WebAssembly) and offset of a row of get_recording_dispatchers. Name its stream too when the recording has more than one."
+                "description": "Follow this place, whatever it looks like: function.kind, function.id, function.function (for WebAssembly) and offset of a row of get_recording_dispatchers. Name its stream too."
               }
             }
           },
@@ -38341,7 +38378,7 @@
           },
           "understood": {
             "type": "boolean",
-            "description": "All that the instruction did is known and was checked at this step: the rule is certain and gives what it left, a jump went where its condition says, nothing else of the program's values changed, and none was taken off the stack that does leaves out. When false, does says maybe before what only fits, and names both when two rules fit."
+            "description": "All that the instruction did is known and was checked at this step: the rule is certain and gives what it left, a jump went where its condition says, nothing else changed that can be the program's, and none was taken off the stack that does leaves out. When false, does says maybe before what only fits, and names both when two rules fit."
           },
           "checks": {
             "type": "integer",
@@ -38380,7 +38417,7 @@
           "interpreter_changes": {
             "type": "integer",
             "minimum": 0,
-            "description": "Changes of what the interpreter keeps for itself: its position, a copy of what the instruction worked with, an instruction it decrypts in its place, and in WebAssembly a local or global that no role was found for."
+            "description": "Changes of what the interpreter keeps for itself: its position, a copy of what the instruction worked with, an instruction it decrypts in its place, and in WebAssembly a local or global that only ever gets such a copy."
           },
           "reads": {
             "type": "array",
@@ -39108,7 +39145,7 @@
           "steps_unread": {
             "type": "integer",
             "minimum": 0,
-            "description": "Forward: steps on the way whose rule is not known, so that one of them may read the value too."
+            "description": "Forward: steps on the way that are not understood, so that one of them may read the value too."
           },
           "first_unread": {
             "anyOf": [

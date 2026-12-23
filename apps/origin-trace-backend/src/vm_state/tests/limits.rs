@@ -144,9 +144,11 @@ fn a_position_that_is_a_number_is_found_in_a_memory_of_megabytes() {
     let start = (3 << 20) + 4096;
     let open = open(&by_number(4 << 20, start, 0));
     let answer = open.overview(9);
+    // What it puts there is the number of the step, which no instruction has.
+    let note = "What most of its instructions do was not worked out.";
     assert_eq!(
         (&answer["verdict"], &answer["note"]),
-        (&json!("vm"), &json!(null))
+        (&json!("vm"), &json!(note))
     );
     for step in [0, 61, 1100] {
         let row = open.steps(step, 1, &Wanted::All).unwrap()["rows"][0].take();

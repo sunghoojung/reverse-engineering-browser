@@ -1,4 +1,5 @@
 //! What each value that changes is for, once the position and the program are known.
+mod ends;
 mod links;
 mod program;
 mod top;
@@ -21,7 +22,10 @@ use crate::vm_state::{
 use links::*;
 use program::NEVER;
 use serde::Serialize;
-use std::{collections::BTreeSet, ops::Range};
+use std::{
+    collections::{BTreeSet, HashSet},
+    ops::Range,
+};
 pub use top::Top;
 use top::top;
 
@@ -371,14 +375,11 @@ impl Said<'_> {
     fn stack_or_output(&mut self, finder: &Finder, list: &List, link: Option<&Link>) {
         let moves = finder.moves();
         let often = |count: usize| count * 100 >= moves * 3;
-        if often(list.down) && often(list.up) && is_queue(finder.window, list) {
-            let why = format!(
-                "It is a queue: values are added at its end, on {}, and taken off its front, on {}.",
-                some(list.up, "step", "steps"),
-                grouped(list.down)
-            );
+        let is_both = often(list.down) && often(list.up);
+        let not_stack = is_both.then(|| ends::not_stack(finder.window, list));
+        if let Some(why) = not_stack.flatten() {
             self.say(whole(list.place), What::Unknown, Sure::Unsure, why);
-        } else if often(list.down) && often(list.up) {
+        } else if is_both {
             let machine = self.machine;
             let deepest = spread(finder.window.steps, 64);
             let frames = deepest
@@ -461,15 +462,25 @@ impl Said<'_> {
         let path = machine.path(whole(list.place));
         if let Some((pointer, hits)) = best_pointer(search, list, slots) {
             // A push moves the pointer and writes in one step, up in some machines and
-            // down in others. A tape does one or the other.
+            // down in others. A tape does one or the other. What was there already can be
+            // pushed as well: an instruction that wrote as it moved so is a push each time.
             let wrote: BTreeSet<usize> = slots.iter().map(|slot| slot.t).collect();
+            let op = |t: usize| {
+                search
+                    .reading
+                    .map_or(Some(Value::whole(t as i64)), |one| one.ops[t])
+            };
+            let ways = pointer.at.windows(2).enumerate();
+            let ways = ways.filter(|(_, pair)| pair[1] != pair[0] && !pair.contains(&NOT_ONE));
+            let ways: Vec<(usize, usize)> = ways
+                .map(|(t, pair)| (t, usize::from(pair[1] > pair[0])))
+                .collect();
+            let writers = ways.iter().filter(|(t, _)| wrote.contains(t));
+            let writers: HashSet<_> = writers.map(|(t, up)| (op(*t), *up)).collect();
             let (mut moves, mut both) = ([0, 0], [0, 0]);
-            for (t, pair) in pointer.at.windows(2).enumerate() {
-                if pair[1] != pair[0] && !pair.contains(&NOT_ONE) {
-                    let up = usize::from(pair[1] > pair[0]);
-                    moves[up] += 1;
-                    both[up] += usize::from(wrote.contains(&t));
-                }
+            for (t, up) in ways {
+                moves[up] += 1;
+                both[up] += usize::from(writers.contains(&(op(t), up)));
             }
             let stack = (0..2).any(|way| moves[way] > 0 && both[way] * 2 >= moves[way]);
             let name = machine.path(pointer.cell);
@@ -854,29 +865,6 @@ fn counts(at: &[Value], moved: &[usize]) -> Option<(Sure, String)> {
         let why = format!("It {way} on {same} of {all} steps, whatever the instruction is.");
         (Sure::Likely, why)
     })
-}
-
-/// Whether what is taken off a list goes from its front: what stays moves up then, at
-/// nearly every step where that can be told. An instruction that leaves its result on a
-/// stack can look so now and then.
-fn is_queue(window: &Window, list: &List) -> bool {
-    let shorter = list.moves.iter().filter(|(_, one)| one.grew < 0);
-    let shorter: Vec<(usize, u64)> = shorter
-        .map(|(t, one)| (*t, one.grew.unsigned_abs()))
-        .collect();
-    let (mut front, mut all) = (0, 0);
-    for (t, gone) in some_of(&shorter, LEFT) {
-        let step = window.from + t as u32 + 1;
-        let stay = window.machine.length(list.place, step).min(LEFT as u64);
-        let at = |item: u64, t: usize| window.at((list.place, Part::Item(item)), t);
-        let moved = (0..stay).all(|item| at(item, t + 1) == at(item + gone, t));
-        let stayed = (0..stay).all(|item| at(item, t + 1) == at(item, t));
-        if !(moved && stayed) {
-            all += 1;
-            front += usize::from(moved);
-        }
-    }
-    all >= 3 && front * 10 >= all * 8
 }
 
 fn swapped(list: &List) -> String {

@@ -23,7 +23,7 @@ impl Reader<'_> {
     /// The cell a source reads.
     pub(super) fn cell(&self, source: Source, step: u32) -> Option<Cell> {
         match source {
-            Source::Number(_) | Source::Turned(_) | Source::Joined(_) | Source::Zero => None,
+            Source::Number(_) | Source::Turned(_) | Source::Joined(_) | Source::Always(_) => None,
             Source::Register(which) => self.register(which, step),
             Source::Table(list, which) => Some((
                 list,
@@ -103,7 +103,7 @@ impl Reader<'_> {
                 (number.trunc() == number && number.abs() <= 9e15)
                     .then(|| Value::whole(number as i64))
             }
-            Source::Zero => Some(Value::whole(0)),
+            Source::Always(number) => Some(Value::whole(number.into())),
             Source::Number(which) => self.operand(which, step).map(Value::whole),
             Source::Turned(which) => Some(Value::whole(
                 self.parts.turn().of(self.operand(which, step)?),

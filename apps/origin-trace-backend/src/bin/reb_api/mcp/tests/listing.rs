@@ -285,7 +285,7 @@ fn the_list_of_each_level_stays_small() {
         ("read-only", 95_000),
         ("ask", 165_000),
         ("auto", 165_000),
-        ("full", 224_000),
+        ("full", 222_000),
     ] {
         let admission = Admission::for_level(&spec, level).unwrap();
         let tools = crate::mcp::listing::listed_tools(&spec, &ops, admission).unwrap();

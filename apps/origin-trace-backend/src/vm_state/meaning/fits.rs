@@ -4,6 +4,7 @@ use super::{
     CHECKED, Claim, RUNS,
     chance::{MAYBE, SURE},
     operator::Operator,
+    rivals::Doubt,
 };
 use crate::vm_state::spread::some_of;
 use std::cmp::Reverse;
@@ -73,22 +74,42 @@ pub(super) fn pick<R: Copy, S: Copy + PartialEq>(
         other,
         checks,
         sure: sure.is_some() && other.is_none(),
+        doubted: false,
     };
     (fit.chance <= MAYBE).then_some((fit.chance, claim))
 }
 
 /// Finds a rule on some runs and computes it on many more. When it is wrong on some,
 /// or the other one that fits as well is, these are looked at too. One that is not
-/// right on all is a guess at most. `check` says how often a rule is right, and which
-/// runs it is wrong on.
+/// right on all is a guess at most, and so is one that `doubt` finds something against,
+/// from these runs and from all. `check` says how often a rule is right, and which runs
+/// it is wrong on.
 pub(super) fn settle<R: Copy>(
     all: &[u32],
     find: impl Fn(&[u32]) -> Option<Claim<R>>,
     check: impl Fn(R, &[u32]) -> (usize, Vec<u32>),
+    doubt: impl Fn(R, (&[u32], &[u32])) -> Option<Doubt<R>>,
 ) -> Option<Claim<R>> {
     let mut runs = some_of(all, RUNS);
     let all = some_of(all, CHECKED);
     let mut last: Option<(Reverse<usize>, Claim<R>)> = None;
+    let doubted = |claim: Claim<R>, runs: &[u32]| {
+        let doubt = claim
+            .sure
+            .then(|| doubt(claim.rule, (runs, &all)))
+            .flatten();
+        let other = match doubt {
+            None => return claim,
+            Some(Doubt::Rule(other)) => Some(other),
+            Some(Doubt::Elsewhere) => None,
+        };
+        Claim {
+            other,
+            sure: false,
+            doubted: true,
+            ..claim
+        }
+    };
     for _ in 0..ROUNDS {
         let Some(claim) = find(&runs) else { break };
         let (checks, wrong) = check(claim.rule, &all);
@@ -100,7 +121,7 @@ pub(super) fn settle<R: Copy>(
         if wrong.is_empty() {
             let other = claim.other.map(|other| check(other, &all).1);
             let Some(wrong) = other.filter(|wrong| !wrong.is_empty()) else {
-                return Some(claim);
+                return Some(doubted(claim, &runs));
             };
             let claim = Claim {
                 other: None,
@@ -116,5 +137,5 @@ pub(super) fn settle<R: Copy>(
         }
         runs.extend(some_of(&wrong, WRONG));
     }
-    last.map(|last| last.1)
+    last.map(|last| doubted(last.1, &runs))
 }

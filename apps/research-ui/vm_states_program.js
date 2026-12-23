@@ -147,7 +147,7 @@ const RebVmStatesProgram = (() => {
           const node = button('', 'vs-ran', () => actions.openSteps(one.step));
           const did = [...one.wrote.map(({name, value}) => `${name} = ${value}`)];
           if (one.jumped !== null) did.push(one.jumped ? 'jumped' : 'did not jump');
-          node.append(el('span', 'vs-num', model.number(one.step)), el('span', 'vs-does', did.join(', ') || 'changed nothing'), el('span', 'vs-ran-read', one.reads.length ? `from ${one.reads.map(({value}) => value).join(', ')}` : ''));
+          node.append(el('span', 'vs-num', model.number(one.step)), el('span', 'vs-does', did.join(', ') || 'changed nothing that is known'), el('span', 'vs-ran-read', one.reads.length ? `from ${one.reads.map(({value}) => value).join(', ')}` : ''));
           node.title = [`Step ${model.number(one.step)}`, ...one.reads.map(({name, value}) => `read ${name} = ${value}`), ...one.wrote.map(({name, value}) => `changed ${name} to ${value}`)].join('\n');
           table.append(node);
         }

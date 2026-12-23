@@ -281,7 +281,9 @@ async fn several_programs_with_calls_are_read_by_contract() {
         [&listing["code"], &listing["codes"]],
         [&json!(1), &json!(2)]
     );
-    assert_eq!(listing["rows"][1]["does"], "regs[1] = 10");
+    // It was 0 before, each time.
+    let both = "maybe regs[1] = 10, or 10 + regs[1]";
+    assert_eq!(listing["rows"][1]["does"], both);
     let at = |query: &str| format!("?replay=1&at=4&limit=9{query}");
     let both = ask.get("/steps", &at(""), 200).await;
     let own = ask.get("/steps", &at("&code=1"), 200).await;

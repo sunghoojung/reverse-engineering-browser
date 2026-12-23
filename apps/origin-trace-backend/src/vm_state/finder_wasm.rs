@@ -156,9 +156,11 @@ pub struct WasmFound {
     /// but for the position and the pointers.
     pub told: usize,
     pub written: usize,
-    /// Locals and globals that can be values of the machine, as nothing in the memory
-    /// was found to be, and on how many steps each changed.
+    /// Locals and globals that changed and have no use that is known, and on how many
+    /// steps each did.
     pub locals: Vec<(Cell, usize)>,
+    /// The same with the words of the memory outside of all regions that change often.
+    pub loose: Vec<Cell>,
     pub weight: f64,
 }
 
@@ -314,6 +316,7 @@ impl<'a> Window<'a> {
             told: 0,
             written: 0,
             locals: Vec::new(),
+            loose: Vec::new(),
             weight: 0.0,
         };
         let (mover, mut reading) = if let Some((mover, score, reading)) = self.position() {
@@ -359,16 +362,19 @@ impl<'a> Window<'a> {
             found.verdict = Verdict::Vm(Sure::Unsure);
             found.note = "What says where it writes in the memory was not found. It can keep its values in locals, or be a parser that reads its text more than once.".into();
             found.weight /= 10.0;
-            found.locals = self.busy_locals(mover);
-            let more = found.locals.len().saturating_sub(NAMED);
-            found.locals.truncate(NAMED);
-            if more > 0 {
-                let more = format!(
-                    "{} more of its locals and globals changed than are listed here.",
-                    grouped(more)
-                );
-                add_note(&mut found.note, &more);
-            }
+        }
+        let mut loose = self.without_use(mover, &reading);
+        found.loose = loose.iter().map(|one| one.0).collect();
+        loose.retain(|(cell, _)| cell.0 != self.memory);
+        found.locals = loose;
+        let more = found.locals.len().saturating_sub(NAMED);
+        found.locals.truncate(NAMED);
+        if more > 0 {
+            let more = format!(
+                "{} more of its locals and globals changed than are listed here.",
+                grouped(more)
+            );
+            add_note(&mut found.note, &more);
         }
         for region in &reading.regions {
             self.leave_out(region.pointer);
@@ -380,14 +386,26 @@ impl<'a> Window<'a> {
 }
 
 impl Window<'_> {
-    /// The locals and globals that changed, but for the position, with the number of
-    /// steps they did on.
-    fn busy_locals(&self, position: usize) -> Vec<(Cell, usize)> {
+    /// The locals, the globals and the busy words of the memory that changed, but for
+    /// the position, the pointers, the slots and the numbers a sealed program is worked
+    /// out to, with the number of steps they did on.
+    fn without_use(&self, position: usize, reading: &WasmReading) -> Vec<(Cell, usize)> {
+        let is_known = |number: Number| {
+            let mut pointers = reading.regions.iter().map(|region| region.pointer);
+            let mut scratch = reading.scratch.iter().map(|cell| Number::Cell(*cell));
+            pointers.any(|one| one == number) || scratch.any(|one| one == number)
+        };
+        let is_slot = |cell: Cell| {
+            let mut regions = reading.regions.iter();
+            matches!(cell.1, Part::Item(word) if cell.0 == self.memory
+                && regions.any(|region| (region.from..region.to).contains(&(word as i64 * 4))))
+        };
         let movers = self.movers.iter().enumerate();
-        let movers = movers.filter(|(nth, one)| *nth != position && one.kinds > 1);
+        let movers =
+            movers.filter(|(nth, one)| *nth != position && one.kinds > 1 && !is_known(one.number));
         let mut out: Vec<(Cell, usize)> = movers
             .filter_map(|(_, one)| match one.number {
-                Number::Cell(cell) if cell.0 != self.memory => {
+                Number::Cell(cell) if !is_slot(cell) => {
                     let changed = one.at.windows(2).filter(|two| two[0] != two[1]).count();
                     Some((cell, changed))
                 }

@@ -12,6 +12,7 @@ mod keep;
 mod moves;
 mod operator;
 mod read;
+mod rivals;
 mod rules;
 mod search;
 pub mod wasm;
@@ -57,8 +58,9 @@ enum Source {
     /// The last item of the stack, or the one before it.
     Stack(u64),
     Single(u32),
-    /// The number 0, which a value is compared with.
-    Zero,
+    /// A number the handler has itself: 0, which a value is compared with, or the bits
+    /// it keeps of one.
+    Always(u32),
 }
 
 /// Two, four or eight bytes of a program: a whole number, or with eight one of
@@ -75,7 +77,7 @@ impl Source {
     fn is_number(self) -> bool {
         matches!(
             self,
-            Self::Number(_) | Self::Turned(_) | Self::Joined(_) | Self::Zero
+            Self::Number(_) | Self::Turned(_) | Self::Joined(_) | Self::Always(_)
         )
     }
 }
@@ -86,6 +88,15 @@ enum Make {
     One(Source),
     Turned(Single, Source),
     Two(Source, Operator, Source),
+}
+
+impl Make {
+    fn sources(self) -> [Option<Source>; 2] {
+        match self {
+            Self::One(source) | Self::Turned(_, source) => [Some(source), None],
+            Self::Two(a, _, b) => [Some(a), Some(b)],
+        }
+    }
 }
 
 /// How a value is made and kept.
@@ -114,6 +125,8 @@ struct Claim<R> {
     checks: usize,
     /// Whether it is more than a guess.
     sure: bool,
+    /// Whether it is not sure only as another rule would have given the same.
+    doubted: bool,
 }
 
 /// What one instruction does.
@@ -144,6 +157,8 @@ struct Parts {
     tables: Vec<u32>,
     /// Whether it is only maybe state.
     singles: Vec<(u32, bool)>,
+    /// Cells that change and have no use that is known.
+    loose: Vec<Cell>,
 }
 
 pub struct Meanings {
@@ -160,6 +175,8 @@ pub enum Way {
     On,
     /// Where it is known to, and when.
     Known,
+    /// Where it is known to, each time that was seen, and it can have a condition.
+    Always,
     /// Where it seems to.
     Guess,
     /// It went to another place, and nothing found says why.
@@ -184,10 +201,15 @@ pub struct Told {
     /// Runs that what is said was right on, and whether it is more than a guess.
     pub checks: usize,
     pub sure: bool,
+    /// Whether it is not sure only as another rule would have given the same.
+    pub doubted: bool,
     /// Whether it writes something of which its rule, if any, does not say what.
     pub blank: bool,
     /// Values it took off the stack that nothing said here has read.
     pub dropped: u64,
+    /// Whether what is said here is all that the pointer of the stack did: the value it
+    /// writes is one more, or it took off some.
+    pub tells_top: bool,
     /// Where it went, when that is not the next instruction, and the number of the
     /// program when that is another.
     pub jump: Option<i64>,
@@ -211,6 +233,13 @@ impl Told {
         let value = !self.blank && self.dropped == 0 && (self.right.is_none() || self.sure);
         let says = self.right.is_some() || self.way == Way::Known;
         value && says && matches!(self.way, Way::On | Way::Known)
+    }
+
+    /// Whether this is no work of chance, though it can be another rule that did it. That
+    /// is enough to say that a machine runs here.
+    pub fn is_worked_out(&self) -> bool {
+        let value = !self.blank && self.dropped == 0 && (self.sure || self.doubted);
+        self.is_sure() || value && matches!(self.way, Way::On | Way::Known | Way::Always)
     }
 
     /// The fewest runs that anything it says was right on.
@@ -319,6 +348,11 @@ impl Meanings {
         reader.gives(claim.rule, step, goal).then_some(cell)
     }
 
+    /// The number that says where the top of the stack is.
+    pub fn top_pointer(&self) -> Option<Cell> {
+        Some(self.parts.stack?.top?.pointer)
+    }
+
     /// Whether a cell is a slot of the stack behind its top.
     pub fn is_off(&self, machine: &Machine, reading: &Reading, cell: Cell, step: u32) -> bool {
         let of_stack = self
@@ -350,7 +384,7 @@ impl Meanings {
             &mut told,
         );
         let puts = meaning.target == Some(Target::Stack);
-        told.dropped = moves::dropped(&reader, puts, step, &told.reads);
+        moves::tell_top(&reader, puts, step, &mut told);
         told
     }
 }
@@ -398,6 +432,7 @@ impl Parts {
         let singles = found.roles.iter().filter(|role| {
             singles.contains(&role.what) && Some(role.cell) != pointer && !is_named(role.cell.0)
         });
+        let loose = found.roles.iter().filter(|role| role.what == What::Unknown);
         let link = match registers {
             Some(place) => reading.links.get(&place),
             None => names.as_ref().map(|names| &names.link),
@@ -413,6 +448,7 @@ impl Parts {
                 .map(|role| (role.cell.0, role.what == What::Scratch))
                 .collect(),
             names,
+            loose: loose.map(|role| role.cell).collect(),
         }
     }
 

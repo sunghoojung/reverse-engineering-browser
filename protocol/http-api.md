@@ -2809,9 +2809,11 @@ with `--allow-content`; `vm_state_action` needs `--allow-effects` as well.
 
 - `GET /api/recording/states` (`get_vm_states`): the replays that hold states, each
   with its `sites` (a followed dispatcher each, with the verdict of the job's short
-  look), the `job`, and `tools`, which says whether a job can be started here and
-  what is missing. `wait_ms` (0 to 60000) waits for a running job to end; at most
-  eight reads wait at once, the event waits included.
+  look) and what the search that made it came to (`search`: its `outcome`, `error`,
+  `threads` and `not_looked_at`, or null when that is not known), the `job`, and
+  `tools`, which says whether a job can be started here and what is missing. `wait_ms`
+  (0 to 60000) waits for a running job to end; at most eight reads wait at once, the
+  event waits included.
 - `POST /api/recording/states/actions` (`vm_state_action`): `start` with
   `confirm_offline_execution: true` plays the recording again, offline, and answers
   at once with the job. Without the confirmation it is 400 and nothing is read. 409
@@ -2852,15 +2854,24 @@ An interpreter that ran several programs has one row for each in `codes` of
 says which it is of. A program that is decrypted where it stands, once or each time it
 runs, is one program.
 
-`does` says what an instruction did, and `understood` whether that is certain: the rule
-was computed at the step that is shown and gave what the instruction left, chance would
-hardly have found a rule that fits as often (`checks` runs), a jump went where its
-condition says, nothing else changed, and nothing was taken off the stack that `does`
-leaves out. Otherwise the words say `maybe`, name both rules when two fit, or say only
-what changed. `jumped` is null when nothing tells whether the instruction jumped.
+`does` says what an instruction did, and `understood` whether that is certain:
+
+- the rule was computed at the step that is shown and gave what the instruction left, and
+  chance would hardly have found one that fits as often (`checks` runs);
+- no other rule that such an instruction can have fits all of its runs as well and says
+  something else, but for a sum that is cut to 32 bits, which shows only once one was more;
+- a jump went where its condition says;
+- nothing else changed, and nothing was taken off the stack that `does` leaves out;
+- no `other_offset` names a second place where the operation can stand.
+
+Otherwise the words say `maybe`, name both rules when two fit, or say only what changed. A
+jump that was taken each time and can have a condition all the same `goes to 36, as each
+time it ran`. `jumped` is null when nothing tells whether the instruction jumped.
+
 `interpreter_changes` counts what changed and is taken for the interpreter's own: its
-position, a copy of what the instruction worked with, an instruction it decrypts where
-it stands, and in WebAssembly a local or global without a role.
+position, a copy of what the instruction worked with, and an instruction it decrypts where
+it stands. In WebAssembly, a local or global that nobody knows the use of is named in
+`wrote` when what it got is no such copy.
 
 A stack is listed from its bottom, `top` is its last item, and of a long list
 `items_left` counts what is not shown. A slot of eight bytes in WebAssembly is shown the
@@ -2869,8 +2880,9 @@ a floating one. When no rule tells, it is its sixteen digits after `0x`.
 
 `call` of `get_vm_state` is the call of the guest's own that the step is in. A register
 of another call is another value, so `set_by`, `next_change` and `trace_vm_value` stay
-inside it. A trace that had to stop has `unfinished`, and one that did not read every
-step `steps_unread` and `first_unread`, from where the next question goes on.
+inside it. A trace that had to stop has `unfinished`. `steps_unread` counts the steps on the
+way whose instruction is not understood, so that it can have read the value too, and
+`first_unread` is the first of them.
 
 A job ends with one `outcome`. `followed` has a VM and every step of it (or as many as
 `most_steps` asked for). `no_machine` and `no_dispatcher` are said only when every thread

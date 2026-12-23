@@ -12,9 +12,15 @@ use serde_json::{Value as Json, json};
 
 const SEEDS: std::ops::RangeInclusive<u64> = 1..=3;
 
+/// How many of a hundred steps of a register machine are understood. One of the three
+/// programs has no sum and no product of more than 16 bits, so that nothing says whether
+/// the machine keeps more of them, and each has one loop, which goes on while its count
+/// is less than a number and is as well not that number.
+const MOST: usize = 83;
+
 /// What was said of the steps of some runs.
 #[derive(Default, Debug)]
-struct Count {
+pub(super) struct Count {
     steps: usize,
     understood: usize,
     /// Understood, and not what the step did.
@@ -25,7 +31,7 @@ struct Count {
 
 impl Count {
     /// Every step of a run but the last, which only ends it.
-    fn add(&mut self, open: &Open, truth: &[Truth]) {
+    pub(super) fn add(&mut self, open: &Open, truth: &[Truth]) {
         let last = truth.len() - 1;
         for from in (0..last).step_by(500) {
             let some = (last - from).min(500);
@@ -52,7 +58,7 @@ impl Count {
 
     /// That nothing is wrong, and that so many of a hundred steps are understood.
     #[track_caller]
-    fn holds(&self, least: usize) {
+    pub(super) fn holds(&self, least: usize) {
         assert_eq!(self.misplaced, 0, "of {} steps", self.steps);
         assert!(self.wrong.is_empty(), "{:#?}", self.wrong);
         let (understood, steps) = (self.understood, self.steps);
@@ -101,7 +107,7 @@ fn one(shape: Shape) -> (Open, Vec<Truth>) {
 #[test]
 fn registers_in_a_list_or_with_names_of_their_own_are_read() {
     for shape in [Shape::Plain, Shape::Named] {
-        all_right(94, "strong", |seed| shapes::register_machine(shape, seed));
+        all_right(MOST, "strong", |seed| shapes::register_machine(shape, seed));
     }
     let (open, truth) = one(Shape::Named);
     let register = role(&open.overview(0), "register");
@@ -116,7 +122,7 @@ fn registers_in_a_list_or_with_names_of_their_own_are_read() {
 #[test]
 fn a_variable_for_where_it_was_is_not_the_position() {
     let shape = Shape::LastPosition;
-    all_right(94, "strong", |seed| shapes::register_machine(shape, seed));
+    all_right(MOST, "strong", |seed| shapes::register_machine(shape, seed));
     let answer = one(shape).0.overview(0);
     assert_eq!(role(&answer, "position")["name"], "pc");
 }
@@ -137,14 +143,14 @@ fn a_program_without_a_jump_is_unsure_and_not_denied() {
 fn an_instruction_in_one_number_is_taken_apart() {
     for (high, signed) in [(false, false), (false, true), (true, false), (true, true)] {
         let shape = Shape::Packed { high, signed };
-        all_right(94, "strong", |seed| shapes::register_machine(shape, seed));
+        all_right(MOST, "strong", |seed| shapes::register_machine(shape, seed));
     }
 }
 
 #[test]
 fn a_program_decrypted_where_it_stands_is_one_program() {
     for shape in [Shape::Opened, Shape::PutBack] {
-        all_right(94, "strong", |seed| shapes::register_machine(shape, seed));
+        all_right(MOST, "strong", |seed| shapes::register_machine(shape, seed));
         let program = role(&one(shape).0.overview(0), "program");
         let why = program["why"].as_str().unwrap();
         assert!(why.contains("it is encrypted until then"), "{why}");
@@ -169,7 +175,7 @@ fn a_program_decrypted_on_the_way_is_not_understood() {
 #[test]
 fn an_instruction_that_changes_a_second_variable_is_not_understood() {
     let shape = Shape::TwoVariables;
-    all_right(85, "strong", |seed| shapes::register_machine(shape, seed));
+    all_right(76, "strong", |seed| shapes::register_machine(shape, seed));
     let (open, truth) = one(shape);
     let both = truth.iter().position(|step| step.op == 7).unwrap();
     let row = row(&open, both);
@@ -181,7 +187,7 @@ fn an_instruction_that_changes_a_second_variable_is_not_understood() {
 #[test]
 fn a_condition_is_told_from_the_number_that_was_compared() {
     let shape = Shape::Flag;
-    all_right(85, "strong", |seed| shapes::register_machine(shape, seed));
+    all_right(77, "strong", |seed| shapes::register_machine(shape, seed));
     let (file, truth) = shapes::register_machine(shape, 2);
     let open = open(&file);
     let mut jumps = 0;
@@ -201,7 +207,7 @@ fn a_condition_is_told_from_the_number_that_was_compared() {
 #[test]
 fn a_queue_is_no_stack() {
     let shape = Shape::Queue;
-    all_right(70, "strong", |seed| shapes::register_machine(shape, seed));
+    all_right(51, "strong", |seed| shapes::register_machine(shape, seed));
     for seed in SEEDS {
         let (file, truth) = shapes::register_machine(shape, seed);
         let open = open(&file);
@@ -221,7 +227,7 @@ fn a_queue_is_no_stack() {
 #[test]
 fn a_value_taken_off_the_stack_and_not_used_is_said() {
     let shape = Shape::PopTwo;
-    all_right(85, "strong", |seed| shapes::register_machine(shape, seed));
+    all_right(70, "strong", |seed| shapes::register_machine(shape, seed));
     let (open, truth) = one(shape);
     let pop = truth.iter().position(|step| step.op == 13).unwrap();
     let row = row(&open, pop);
@@ -241,7 +247,7 @@ fn a_memory_that_starts_as_the_program_is_a_memory() {
         assert_eq!(role(&answer, "memory")["name"], "memory");
         count.add(&open, &truth);
     }
-    count.holds(93);
+    count.holds(77);
 }
 
 /// What was looked at is a part of the run, and what is said of the whole run is looked
@@ -258,17 +264,19 @@ fn a_program_that_changes_later_is_not_said_to_stay() {
 }
 
 /// What an instruction does is told from the values it had. No run shows that this one
-/// multiplies, so it is shown as a copy, 30 times in each run: this cannot be told.
+/// multiplies, and none that it copies, so both are told and neither is said to be it.
 #[test]
-fn a_product_with_what_is_always_one_is_shown_as_a_copy() {
-    let mut count = Count::default();
-    for seed in SEEDS {
-        let (file, truth) = shapes::register_machine(Shape::ByOne, seed);
-        count.add(&open(&file), &truth);
-    }
-    assert_eq!((count.wrong.len(), count.misplaced), (90, 0));
-    let is_copy = |one: &String| one.contains("regs[2] = regs[6], is");
-    assert!(count.wrong.iter().all(is_copy), "{:#?}", count.wrong);
+fn a_product_with_what_is_always_one_can_be_a_copy() {
+    let shape = Shape::ByOne;
+    all_right(MOST, "strong", |seed| shapes::register_machine(shape, seed));
+    let (open, truth) = one(shape);
+    let product = truth.iter().position(|step| step.op == 5).unwrap();
+    let row = row(&open, product);
+    let both = "maybe regs[2] = regs[6], or Math.imul(regs[9], regs[6])";
+    assert_eq!(
+        (&row["does"], &row["understood"]),
+        (&json!(both), &json!(false))
+    );
 }
 
 #[test]
@@ -276,7 +284,7 @@ fn a_stack_is_read_whichever_way_it_grows() {
     for pile in [Pile::Pushed, Pile::Up, Pile::Down] {
         for size in [(6, 2), (6, 4)] {
             let guest = |seed| shapes::stack_machine(pile, size, false, seed);
-            all_right(96, "strong", guest);
+            all_right(94, "strong", guest);
         }
     }
 }
@@ -305,7 +313,7 @@ fn numbers_of_both_sizes_in_webassembly_are_shown_as_they_are() {
         Registers::Wide { large: false },
         Registers::Wide { large: true },
     ] {
-        all_right(80, "strong", |seed| {
+        all_right(78, "strong", |seed| {
             let (file, truth, _) = shapes_wasm::register_machine(kind, seed);
             (file, truth)
         });

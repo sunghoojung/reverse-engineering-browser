@@ -9,15 +9,15 @@ use super::{
 
 const SIZE: usize = 65536;
 /// Where the program stands, and the registers or the variables behind it.
-const PROGRAM: usize = 1024;
-const SLOTS: usize = 4096;
+pub const PROGRAM: usize = 1024;
+pub const SLOTS: usize = 4096;
 /// Where the interpreter keeps numbers of its own.
 const OWN: usize = 512;
 /// The other end of the stack.
-const STACK: usize = 8192;
+pub const STACK: usize = 8192;
 
 /// Is told all locals and the memory at each step, and writes what changed.
-struct Run {
+pub struct Run {
     file: File,
     memory: Vec<u8>,
     before: Vec<u8>,
@@ -26,7 +26,7 @@ struct Run {
 }
 
 impl Run {
-    fn new(locals: usize, program: &[u8]) -> Self {
+    pub fn new(locals: usize, program: &[u8]) -> Self {
         let mut file = File::new();
         file.site(0, true);
         for local in 0..locals {
@@ -44,11 +44,11 @@ impl Run {
         }
     }
 
-    fn put(&mut self, at: usize, bytes: &[u8]) {
+    pub fn put(&mut self, at: usize, bytes: &[u8]) {
         self.memory[at..at + bytes.len()].copy_from_slice(bytes);
     }
 
-    fn step(&mut self, op: u8, locals: &[i64]) {
+    pub fn step(&mut self, op: u8, locals: &[i64]) {
         self.file.step(0, Some(op.into()));
         for (nth, value) in locals.iter().enumerate() {
             if self.locals[nth].replace(*value) != Some(*value) {
@@ -73,7 +73,7 @@ impl Run {
         self.steps += 1;
     }
 
-    fn end(mut self) -> File {
+    pub fn end(mut self) -> File {
         self.file.end(self.steps);
         self.file
     }

@@ -4,6 +4,9 @@
 //! `reb-replay` follows a dispatcher and writes `states.bin`
 //! (protocol/vm-states-v1.md). [`machine`] makes any step of it readable at once.
 mod column;
+#[cfg(test)]
+#[path = "../tests/support/vm_doubts.rs"]
+mod doubts;
 pub mod file;
 pub mod finder;
 pub mod finder_wasm;

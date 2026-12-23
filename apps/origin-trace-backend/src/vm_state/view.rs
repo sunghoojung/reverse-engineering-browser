@@ -21,7 +21,10 @@ use copies::Copies;
 use serde_json::{Value as Json, json};
 use std::{
     collections::HashSet,
-    sync::{OnceLock, atomic::AtomicBool},
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 pub use steps::Wanted;
 
@@ -40,9 +43,12 @@ pub struct Open {
     /// Cells that say nothing about the program: its position, and what the
     /// dispatcher itself works with.
     noise: HashSet<Cell>,
+    /// Those of them that say where in a list or a memory something is.
+    pointers: HashSet<Cell>,
     /// Those of them that a second variable of the program looks like.
     scratch: HashSet<Cell>,
-    /// Locals of a function in WebAssembly that can be values of the program.
+    /// Locals of a function in WebAssembly that can be the values of the program, as
+    /// nothing in the memory was found to be.
     locals: HashSet<Cell>,
     copies: Copies,
     listing: OnceLock<Listing>,
@@ -69,10 +75,16 @@ impl Open {
                 _ => None,
             })
         };
-        let open = Self {
+        let mut open = Self {
+            pointers: values(What::StackPointer)
+                .chain(values(What::Pointer))
+                .collect(),
             scratch: values(What::Scratch).collect(),
             locals: values(What::Unknown)
-                .filter(|cell| machine.site.wasm && !machine.is_memory(cell.0))
+                .filter(|cell| {
+                    let is_local = machine.site.wasm && !machine.is_memory(cell.0);
+                    is_local && model.regions().is_empty()
+                })
                 .collect(),
             machine,
             model,
@@ -83,9 +95,39 @@ impl Open {
             silent: OnceLock::new(),
             frames: OnceLock::new(),
         };
+        open.name_left_over(ended);
         // Every answer about the program needs it.
         open.listing();
         Some(open)
+    }
+
+    /// Says of the locals of a function in WebAssembly which ones only ever have copies of
+    /// what the instructions worked with.
+    fn name_left_over(&mut self, ended: &AtomicBool) {
+        let left: Vec<usize> = (0..self.rows.len())
+            .take_while(|_| !ended.load(Ordering::Relaxed))
+            .filter(|nth| {
+                let row = &self.rows[*nth];
+                matches!(row.holds, Holds::Value(cell) if row.what == What::Unknown
+                    && self.is_local(cell)
+                    && self.copies.is_all(self, cell))
+            })
+            .collect();
+        for nth in left {
+            let row = &mut self.rows[nth];
+            (row.what, row.sure) = (What::Scratch, Sure::Likely);
+            row.why = "What is left there is each time a copy of what the instruction worked with, so the handlers keep it for themselves.".into();
+        }
+        rows::sort(&mut self.rows);
+    }
+
+    /// Whether a cell is a local or a global of a function in WebAssembly without a use
+    /// that is known, where the values of the program are in the memory.
+    fn is_local(&self, cell: Cell) -> bool {
+        self.machine.site.wasm
+            && !self.machine.is_memory(cell.0)
+            && !self.locals.contains(&cell)
+            && !self.noise.contains(&cell)
     }
 
     pub fn listing(&self) -> &Listing {
@@ -295,7 +337,7 @@ impl Open {
             };
         }
         self.told_words(&told, step, next)
-            .or_else(|| self.wrote_words(&self.wrote(step, None).rows))
+            .or_else(|| self.wrote_words(&self.wrote(step, &told).rows))
     }
 
     /// What an instruction left behind, when it is not known how it came to it.
@@ -384,7 +426,9 @@ impl Open {
         });
         let known = (self.frames(), self.silent());
         if forward {
-            let uses = trace::uses(&self.model, &self.machine, known, cell, step, limit);
+            let explains = |told: &Told, step| self.explains(told, step);
+            let of = (cell, step);
+            let uses = trace::uses(&self.model, &self.machine, known, explains, of, limit);
             return Ok(json!({
                 "of": start, "direction": "forward",
                 "rows": uses.steps.iter().map(|step| self.step_answer(*step)).collect::<Vec<_>>(),
@@ -474,6 +518,7 @@ fn way_words(told: &Told, next: &[i64]) -> Option<String> {
     match (told.way, told.jump, told.code) {
         (_, Some(to), Some(code)) => Some(format!("goes to {to} of program {code}")),
         (Way::Known, Some(to), _) => Some(format!("go to {to}")),
+        (Way::Always, Some(to), _) => Some(format!("goes to {to}, as each time it ran")),
         (Way::Unknown, ..) if next.len() > 1 => {
             let all: Vec<String> = next.iter().map(i64::to_string).collect();
             Some(format!("goes to {}, it is not known why", all.join(" or ")))

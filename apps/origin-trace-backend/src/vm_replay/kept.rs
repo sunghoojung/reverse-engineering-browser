@@ -1,6 +1,7 @@
 //! What the job knows of a replay it made, in a file beside the states: which places
-//! were followed, and which older replays it took the place of. A replay that a
-//! person made with the command has no such file, and is never touched.
+//! were followed, what the whole search came to, and which older replays it took the
+//! place of. A replay that a person made with the command has no such file, and is never
+//! touched.
 use super::read_report;
 use crate::recording_stream::replays::{self, FOLLOWED, Replay};
 use serde_json::{Value, json};
@@ -15,6 +16,16 @@ const SCHEMA: &str = "reb-vm-followed-v1";
 /// reads them: without it the sites have no names.
 pub fn keep(folder: &Path, sites: &[Value]) {
     write(folder, &json!({"schema": SCHEMA, "sites": sites}));
+}
+
+/// Writes there what the search came to that left this replay. The backend that ran it
+/// forgets that, and without it nobody knows later that a thread was not searched.
+pub fn came_to(folder: &Path, search: Value) {
+    let known = read_report(&folder.join(FOLLOWED));
+    if let Some(mut known) = known.filter(|known| known["schema"] == SCHEMA) {
+        known["search"] = search;
+        write(folder, &known);
+    }
 }
 
 fn write(folder: &Path, known: &Value) {

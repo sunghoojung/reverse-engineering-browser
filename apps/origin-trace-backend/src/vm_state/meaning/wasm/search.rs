@@ -313,8 +313,46 @@ impl Look for Reader<'_> {
         out
     }
 
+    fn loose(&self) -> &[Cell] {
+        self.loose
+    }
+
+    fn number_in(&self, cell: Cell, step: u32) -> Option<f64> {
+        let number = Number::Cell(cell).at(self.machine, step)?;
+        Some(f64::from(number as i32))
+    }
+
     fn is_number(&self, source: Source) -> bool {
         source.is_number()
+    }
+
+    fn is_given(&self, source: Source) -> bool {
+        source.is_number()
+    }
+
+    fn names_more(&self, goal: Source, steps: &[u32]) -> bool {
+        let Source::Number(goal) = goal else {
+            return false;
+        };
+        let reading = self.reading;
+        let bits = |cut: Cut, width: u8| match cut.is_whole() {
+            true => u64::MAX >> (64 - 8 * width),
+            false => ((1 << cut.width) - 1) << cut.shift,
+        };
+        (0..=goal.ahead).any(|ahead| {
+            // The numbers before the one with the place, and the rest of that.
+            let mut own = 0;
+            if ahead == 0 {
+                own |= bits(reading.view, reading.width);
+            }
+            if ahead == goal.ahead {
+                own |= bits(goal.cut, goal.width);
+            }
+            let number =
+                |step: &u32| reading.number(self.machine, *step, ahead.into(), reading.width);
+            let mut numbers = steps.iter().filter_map(number);
+            numbers.any(|number| number & !own != 0)
+        })
     }
 
     fn is_near(&self, source: Source) -> bool {
@@ -403,7 +441,7 @@ impl Reader<'_> {
     /// The stack whose direction is known.
     fn stack(&self) -> Option<&Region> {
         let mut all = self.reading.regions.iter();
-        all.find(|region| region.is_stack() && region.way != 0)
+        all.find(|region| region.has_top())
     }
 
     fn depth(&self, step: u32) -> Option<i64> {

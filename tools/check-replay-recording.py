@@ -196,6 +196,7 @@ def check(scratch):
         refused(done, session, "without a network")
         server.close()
         return False
+    assert done.returncode == 0, (done.stdout, done.stderr)
     shutil.rmtree(session / "recording-replays")
     before = snapshot(session)
     dump = scratch / "dump.json.gz"

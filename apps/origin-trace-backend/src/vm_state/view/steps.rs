@@ -17,6 +17,8 @@ enum Change {
     One(Cell),
     /// So many items of a place from one on.
     Many(u32, u64, u64),
+    /// Of a pointer, by more than the words of the step have it go.
+    Pointer(Cell),
     /// Of the position, or of what else the interpreter keeps for itself.
     Interpreter,
     /// Of a variable the interpreter keeps for itself, to what it had not worked with.
@@ -149,26 +151,27 @@ impl Open {
             .ok_or_else(|| format!("No step ran an operation {name}"))
     }
 
-    /// Whether all that a step did is known and was checked at it.
+    /// Whether all that a step did is known and was checked at it. Of a machine whose
+    /// operation can be another number just as well no step is.
     pub(super) fn is_understood(&self, step: u32) -> bool {
         self.explains(&self.model.told(&self.machine, step), step)
     }
 
-    fn explains(&self, told: &Told, step: u32) -> bool {
-        told.is_sure() && !self.leaves_more(step, told.writes)
+    pub(super) fn explains(&self, told: &Told, step: u32) -> bool {
+        told.is_sure() && !self.model.is_doubted() && !self.leaves_more(step, told)
     }
 
     /// Whether a step changed something besides what it is known to write. What was
     /// taken off a list or cleared behind the top of a stack does not count, and neither
     /// do copies of what the instruction worked with. The locals of a function in
     /// WebAssembly are looked at only when the values of the program can be in them.
-    fn leaves_more(&self, step: u32, own: Option<Cell>) -> bool {
+    fn leaves_more(&self, step: u32, told: &Told) -> bool {
         if step >= self.last() {
             return false;
         }
-        let machine = &self.machine;
+        let (machine, own) = (&self.machine, told.writes);
         let mut more = false;
-        self.changes(step, |change| {
+        self.changes(step, told, |change| {
             let cell = match change {
                 Change::Many(place, from, count) => {
                     let first = (place, Part::Item(from));
@@ -177,6 +180,10 @@ impl Open {
                     return;
                 }
                 Change::One(cell) => cell,
+                Change::Pointer(cell) => {
+                    more |= own != Some(cell);
+                    return;
+                }
                 Change::Another(_) => {
                     more = true;
                     return;
@@ -196,10 +203,14 @@ impl Open {
     }
 
     /// What a step changed, without what only looks like it.
-    fn changes(&self, step: u32, mut see: impl FnMut(Change)) {
+    fn changes(&self, step: u32, told: &Told, mut see: impl FnMut(Change)) {
         let (machine, after) = (&self.machine, step + 1);
-        let back = match self.frames().turn(step) {
-            Some(Turn::Return(call)) => Some(call),
+        let turn = self.frames().turn(step);
+        // A call or a return has pointers of its own.
+        let is_told =
+            |cell: Cell| turn.is_some() || told.tells_top && self.model.top_pointer() == Some(cell);
+        let back = match &turn {
+            Some(Turn::Return(call)) => Some(*call),
             _ => None,
         };
         // The caller has its own back.
@@ -235,11 +246,14 @@ impl Open {
                 see(Change::Interpreter);
                 continue;
             }
-            let local =
-                machine.site.wasm && !machine.is_memory(cell.0) && !self.locals.contains(&cell);
-            if self.scratch.contains(&cell) && !self.copies.is_copy(self, cell, step) {
+            // A local without a use that is known has what the dispatcher left there, or
+            // something of the guest's.
+            let local = self.is_local(cell);
+            if (local || self.scratch.contains(&cell)) && !self.copies.is_copy(self, cell, step) {
                 see(Change::Another(cell));
-            } else if self.noise.contains(&cell) || local {
+            } else if self.pointers.contains(&cell) && !is_told(cell) {
+                see(Change::Pointer(cell));
+            } else if local || self.noise.contains(&cell) {
                 see(Change::Interpreter);
             } else if cell.1 == Part::Length {
                 lengths.push(cell);
@@ -265,7 +279,7 @@ impl Open {
         let machine = &self.machine;
         let told = self.model.told(machine, step);
         let (word, bits) = machine.position(step);
-        let wrote = self.wrote(step, told.writes);
+        let wrote = self.wrote(step, &told);
         json!({
             "step": step, "code": self.model.code(step), "at": self.model.place(machine, step),
             "op": self.model.op(machine, step).map(|op| self.model.op_words(machine, op)),
@@ -283,16 +297,16 @@ impl Open {
     }
 
     /// What the instruction of a step changed, what it is about first.
-    pub(super) fn wrote(&self, step: u32, own: Option<Cell>) -> Wrote {
+    pub(super) fn wrote(&self, step: u32, told: &Told) -> Wrote {
         let machine = &self.machine;
         let mut wrote = Wrote::default();
         if step >= self.last() {
             return wrote;
         }
         let after = step + 1;
-        let mut cells: Vec<Cell> = own.into_iter().collect();
+        let mut cells: Vec<Cell> = told.writes.into_iter().collect();
         let (mut many, mut others) = (Vec::new(), Vec::new());
-        self.changes(step, |change| match change {
+        self.changes(step, told, |change| match change {
             Change::Many(place, _, count) => many.push(json!({
                 "cell": place.to_string(),
                 "name": self.model.name(machine, (place, Part::Itself), step),
@@ -300,6 +314,8 @@ impl Open {
             })),
             Change::Interpreter => wrote.interpreter += 1,
             Change::Another(cell) => others.push(cell),
+            Change::Pointer(cell) if told.writes == Some(cell) => {}
+            Change::Pointer(cell) => others.push(cell),
             Change::One(cell) => {
                 let is_there = |one: &Cell| self.model.is_same(machine, *one, cell);
                 if cells.iter().any(is_there) {

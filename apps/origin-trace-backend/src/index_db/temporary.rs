@@ -210,6 +210,9 @@ mod tests {
         let path = folder.folder.path().to_owned();
         let Folder { folder, _owner } = folder;
         let _ = folder.keep();
+        // A child that another test starts has a copy of the file until it
+        // runs, and would hold the lock on.
+        _owner.unlock().unwrap();
         path
     }
 

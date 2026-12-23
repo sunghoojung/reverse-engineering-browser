@@ -10,6 +10,7 @@ use std::{
 use serde_json::{Value, json};
 
 use crate::{
+    chromium_names::{self, NAMES},
     error::Result,
     event_index::Indexes,
     event_query::{self, Cursor, EventFilter},
@@ -51,39 +52,6 @@ pub(crate) const BUDGET_REASON: &str = "debugger_observation_budget";
 const TARGETS: [&str; 5] = ["element", "document", "window", "node", "other"];
 const EXCEPTIONS: [&str; 3] = ["uncaught", "caught", "unhandled_rejection"];
 const MUTATIONS: [&str; 3] = ["attribute", "subtree", "removal"];
-// network::mojom::CSPDirectiveName at the Chromium pin.
-const DIRECTIVES: [&str; 30] = [
-    "unknown",
-    "base-uri",
-    "block-all-mixed-content",
-    "child-src",
-    "connect-src",
-    "default-src",
-    "fenced-frame-src",
-    "font-src",
-    "form-action",
-    "frame-ancestors",
-    "frame-src",
-    "img-src",
-    "manifest-src",
-    "media-src",
-    "object-src",
-    "report-to",
-    "report-uri",
-    "require-trusted-types-for",
-    "sandbox",
-    "script-src",
-    "script-src-v2",
-    "script-src-attr",
-    "script-src-elem",
-    "style-src",
-    "style-src-attr",
-    "style-src-elem",
-    "treat-as-public-address",
-    "trusted-types",
-    "upgrade-insecure-requests",
-    "worker-src",
-];
 
 // Numbers 1 on, include/reb/debugger_pause.hpp.
 const CLEARS: [&str; 5] = ["navigated", "released", "replaced", "peer_lost", "idle"];
@@ -216,7 +184,7 @@ fn detail(kind: &str, t: &[u8]) -> Option<Value> {
             })
         }
         "csp_violation" if (1..=2).contains(&t[1]) => json!({
-            "directive": DIRECTIVES.get(usize::from(t[0])).copied().unwrap_or("unknown"),
+            "directive": chromium_names::name(&NAMES.csp_directives, i64::from(t[0])).unwrap_or("unknown"),
             "directive_value": t[0],
             "disposition": if t[1] == 1 { "enforce" } else { "report" },
             "blocked_host": name(&t[3..48], t[2], false)?,

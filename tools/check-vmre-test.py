@@ -23,7 +23,7 @@ from unittest import mock
 
 from agent_swarm import owned_vm
 from agent_swarm.backend import Backend
-from vmre_kit import bytecode, machine, pagereads, report, rerun, verbs
+from vmre_kit import bytecode, machine, pagereads, programs, report, rerun, verbs
 from vmre_kit.mcp import TARGET, Refused
 from vmre_kit.rerun import Inputs
 from vmre_kit.session import NotAuthorized, Session
@@ -132,7 +132,7 @@ def sealed_machine() -> tuple[bytes, int, list[int], list[int]]:
 def records(artifact: str, offset: int, chosen: list, indirect: bool = True):
     """A stand-in for get_events: samples of function 1, and what the sampler says it did not keep.
 
-    `chosen` holds `(sample index, slot, function)`, or "gap" and "omitted" for those two records."""
+    `chosen` holds `(sample index, slot, function)`, "gap" for that record, or `("omitted", window, count)`."""
     stream = "indirect" if indirect else "dispatch"
     rows = []
     for sequence, item in enumerate(chosen, 1):
@@ -141,8 +141,9 @@ def records(artifact: str, offset: int, chosen: list, indirect: bool = True):
         if item == "gap":
             row |= {"type": "gap", "artifact_id": "0",
                     "payload": f"native_wasm_{stream}_budget_incomplete".encode().hex()}
-        elif item == "omitted":
-            row |= {"type": f"wasm_{stream}_overflow", "wasm_overflow": {"kind": "omitted", "omitted_count": 9}}
+        elif item[0] == "omitted":
+            row |= {"type": f"wasm_{stream}_overflow", "monotonic_time_ns": str(item[1]),
+                    "wasm_overflow": {"kind": "omitted", "omitted_count": item[2]}}
         else:
             index, slot, function = item
             sample = {"status": "decoded", "function_index": 1, "module_byte_offset": offset, "sample_index": index}
@@ -281,6 +282,42 @@ class Pure(unittest.TestCase):
         self.assertIn("5000 requests that send data\n", text)
         self.assertNotIn("shown", text)
 
+    def test_what_came_over_a_websocket_is_shown_and_tried_as_a_program(self) -> None:
+        program = bytes(range(200)) * 3
+        row = {"id": "S1:7:281474976710657", "path": "/live", "root": {"session_id": "1", "request_id": "281474976710657", "process_id": "7"},
+               "members": [{"process_id": "300", "request_id": "12"}, {"process_id": "7", "request_id": "281474976710657"}],
+               "socket": {"state": "still_open", "sent": {"messages": 1}, "received": {"messages": 2}}}
+        held = [{"direction": "sent", "number": 0, "length": 5, "complete": True, "missing": None,
+                 "preview": {"encoding": "utf-8", "text": "hello", "whole": True}},
+                {"not_stored": {"sent": {"first": 1, "count": 0}, "received": {"first": 0, "count": 1}}, "missing": "disk_reserve"},
+                {"direction": "received", "number": 1, "length": 600, "complete": True, "missing": None,
+                 "preview": {"encoding": "hex", "text": program[:256].hex(), "whole": False}}]
+
+        def messages(offset=0, limit=100, direction=None, **_):
+            found = [one for one in held if direction in (None, one.get("direction"))][int(offset):][:int(limit)]
+            return {"messages": found, "next_offset": None}
+
+        def message(offset=0, **asked):
+            self.assertEqual((asked["direction"], asked["number"], asked["process_id"]), ("received", 1, "7"))
+            start = int(offset)
+            return {"text": program[start:start + 400].hex(), "next_offset": 400 if start == 0 else None}
+
+        def session(recorded: bool, rows: list) -> Session:
+            return Session(Overlay({
+                "get_requests": lambda **_: {"requests": rows, "connections": {"recorded": recorded}, "next_offset": None},
+                "get_request_stack": lambda **asked: {"frames": [], "status": f"none_of_{asked['request_id']}"}, "get_websocket_messages": messages,
+                "get_websocket_message": message}))
+        text = captured(lambda: verbs._sockets(session(True, [row]), verbs.Options(Path("unused"))))
+        self.assertIn("1 WebSockets\n  /live  still open: 1 sent, 2 received; request 281474976710657\n    from: none of 12\n", text)
+        self.assertIn("sent 0, 5 bytes: hello", text)
+        self.assertIn("messages that are not stored: disk_reserve", text)
+        found = programs._received(session(True, [row]))
+        self.assertEqual([bytes(one.values) for one in found], [program])
+        self.assertIn("message 1 received over WebSocket 281474976710657", found[0].source)
+        # An empty list is "none" only when the browser looked for them.
+        self.assertEqual(captured(lambda: verbs._sockets(session(True, []), verbs.Options(Path("unused")))), "no WebSocket\n")
+        self.assertIn("did not record them", captured(lambda: verbs._sockets(session(False, []), verbs.Options(Path("unused")))))
+
     def test_a_session_with_nothing_to_judge_by_says_what_it_looked_at(self) -> None:
         def page(key, rows):
             return lambda **_: {key: rows, "query": {"limited": False, "budget_exhausted": False}}
@@ -301,6 +338,66 @@ class Pure(unittest.TestCase):
         self.assertIn("0 JavaScript dispatch records", text)
         self.assertIn('start_live_session {"url": "...", "complete_recording": true}, cookbook recipe 34', text)
         self.assertEqual([line.split(":")[0] for line in session.missing], ["whether the page runs an interpreter"])
+
+    def light(self, replays: list[dict], **ranking) -> tuple[Session, list[dict]]:
+        """A session recorded light with these replays, whose dispatchers are read with the arguments that are returned."""
+        asked: list[dict] = []
+
+        def dispatchers(**arguments):
+            asked.append(arguments)
+            return {"complete": True, "index": {"error": None, "complete": True}, "dispatchers": [{
+                "function": {"kind": "js", "id": 17, "source_start": 10, "source_end": 90}, "offset": 249, "form": "call",
+                "executions": 763, "handler_count": 14, "handlers": []}], **ranking}
+        verdict = {"whole": False, "records": "inputs_only", "verdict": "inputs_complete"}
+        empty = {"query": {"limited": False, "budget_exhausted": False}}
+        return Session(Overlay({
+            "get_requests": lambda **_: {"facets": {"domains": []}, "matching": 0, "through": 9, "index": {"complete": True},
+                                         "requests": []},
+            "get_artifacts": lambda **_: {"artifacts": [], **empty}, "get_events": lambda **_: {"events": [], **empty},
+            "get_session_summary": lambda **_: {"events": {"by_type": []}},
+            "list_recording_streams": lambda **_: {
+                "recorded": True, "recording": {"verdict": "inputs_complete", "reasons": []}, "replays": replays,
+                "streams": [{"stream": 1, "verdict": verdict}]},
+            "get_recording_dispatchers": dispatchers})), asked
+
+    def test_a_light_recording_is_read_from_its_replay(self) -> None:
+        def replay(number, verdict, stream=1):
+            return {"number": number, "verdict": verdict, "recorded_stream": stream}
+        session, asked = self.light([replay(1, "matched"), replay(2, "left"), replay(3, "matched"), replay(4, "failed"),
+                                     replay(5, "matched", 9)])
+        text = captured(lambda: verbs.scan(session, verbs.Options(Path("unused"))))
+        self.assertEqual({(call["stream"], call["replay"]) for call in asked}, {("1", "3")})
+        self.assertIn("stream 1 was recorded light: its steps are those of replay 3 (matched), not captured from the page",
+                      text)
+        self.assertIn("js:17 at bytecode 249 of script artifact (not stored): 763 steps, 14 handlers, from recording", text)
+        self.assertNotIn("partial", text)
+        self.assertEqual(session.missing, [])
+        site = machine.sites(session)[0]
+        self.assertEqual((site.stream["stream"], site.stream["replay"], session.light), ("1", "3", 0))
+
+        # What a step calls is asked of that replay too: the light stream itself has no steps.
+        steps: list[dict] = []
+
+        def calls(**arguments):
+            steps.append(arguments)
+            return {"items": [{"kind": "call", "depth": 1, "callee": {"id": 5}}, {"kind": "call", "depth": 2, "callee": {"id": 6}}],
+                    "next": None, "at_end": True}
+        order = machine.call_order(Session(Overlay({"get_recording_steps": calls})), site.stream, 40, "js:5", {"js:6": 1})
+        self.assertEqual((order, steps), (["js:6"], [
+            {"stream": "1", "replay": "3", "detail": "call", "limit": "1000", "from_step": "40"}]))
+
+        session, _ = self.light([replay(2, "left")], complete=False, incomplete="Only its steps before step 40 are proven.")
+        text = captured(lambda: verbs.scan(session, verbs.Options(Path("unused"))))
+        self.assertIn("replay 2 (left)", text)
+        self.assertIn("from recording, partial", text)
+        self.assertEqual(session.missing, ["part of stream 1: Only its steps before step 40 are proven."])
+
+        session, asked = self.light([replay(4, "failed")])
+        text = captured(lambda: verbs.scan(session, verbs.Options(Path("unused"))))
+        self.assertEqual(asked, [])
+        self.assertIn("the page was recorded light, which keeps no step, and no replay of it can be read", text)
+        self.assertIn("tools/replay-recording.py --session", text)
+        self.assertNotIn("complete_recording", text)
 
     def test_builds_without_a_module_says_so(self) -> None:
         session = Session(Overlay({"get_artifacts": lambda **_: {
@@ -552,7 +649,7 @@ class OnASession(unittest.TestCase):
                 ([(0, 0, 2), (3, 1, 3)], "2 samples lost", "# GAP: 2 samples lost"),
                 ([(0, 0, 2), "gap", (1, 1, 3)], "gap native_wasm_indirect_budget_incomplete x1",
                  "# GAP: native_wasm_indirect_budget_incomplete"),
-                ([(0, 0, 2), "omitted", (1, 1, 3)], "9 executions refused", "# GAP: 9 executions refused in one window")):
+                ([(0, 0, 2), ("omitted", 1, 9), (1, 1, 3)], "9 executions refused", "# GAP: 9 executions refused in one window")):
             session, text, written = self.on_samples(records("11", 0, chosen), verbs.trace)
             self.assertIn("NOT the whole order: " + said, text)
             self.assertEqual(written.splitlines()[2:], ["0\tf2", line, "1\tf3"])
@@ -560,6 +657,14 @@ class OnASession(unittest.TestCase):
             _, text, written = self.on_samples(records("11", 0, chosen), verbs.handlers)
             self.assertIn("1 not sampled", text)
             self.assertNotIn("never chosen", text + written)
+
+    def test_a_repeated_count_of_one_window_is_not_added_up(self) -> None:
+        """A window's count can be written more than once, and only the largest is its count."""
+        chosen = [(0, 0, 2), ("omitted", 5, 40), ("omitted", 5, 100), ("omitted", 5, 3), (1, 1, 3), ("omitted", 9, 7)]
+        _, text, written = self.on_samples(records("11", 0, chosen), verbs.trace)
+        self.assertIn("NOT the whole order: 107 executions refused", text)
+        self.assertEqual(written.splitlines()[2:], ["0\tf2", "# GAP: 100 executions refused in one window", "1\tf3",
+                                                    "# GAP: 7 executions refused in one window"])
 
     def test_a_restarted_numbering_and_mixed_threads_are_said(self) -> None:
         _, text, _ = self.on_samples(records("11", 0, [(0, 0, 2), (0, 1, 3)]), verbs.trace)

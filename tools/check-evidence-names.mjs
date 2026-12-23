@@ -7,7 +7,7 @@ import {spawn} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {runInNewContext} from 'node:vm';
-import {evidenceModelsSource} from './evidence-models-source.mjs';
+import {chromiumNamesSource, evidenceModelsSource} from './evidence-models-source.mjs';
 import {readResearchUiApp} from './research-ui-app.mjs';
 
 const copy = value => JSON.parse(JSON.stringify(value));
@@ -590,7 +590,7 @@ ${app.slice(mountAt, mountEnd)}
   // and a hostile name is only text. Search also covers names.
   const traffic = (await Promise.all(['traffic_view.js', 'traffic_view_rows.js', 'traffic_view_coverage.js']
     .map(name => read('apps/research-ui/' + name)))).join('');
-  const rows = runInNewContext(traffic + ';({renderTrafficRows, trafficSearchRequests})', {document, URL, matchMedia: () => ({matches: true})});
+  const rows = runInNewContext(chromiumNamesSource + traffic + ';({renderTrafficRows, trafficSearchRequests})', {document, URL, matchMedia: () => ({matches: true})});
   const container = document.createElement('div'); document.body.append(container);
   const hostile = '<img src=x onerror="globalThis.__rebInjected=1">';
   const requests = [{...requestOf('a', {path: 'https://collector.example.test/mint'}), status: 200, type: 'xhr', time: 1},

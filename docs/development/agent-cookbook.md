@@ -36,10 +36,10 @@ call the level does not list is refused with the level that does.
 
 | Level | Recipes |
 | --- | --- |
-| Read only | 1 to 12, 23, 28 to 31, 36, and reading names in 26 |
+| Read only | 1 to 12, 23, 28 to 31, 36, 38, and reading names in 26 |
 | Ask for actions, or Auto-approve (the same tools) | 13, 18 to 20, 25, saving names in 26 |
 | Full access, or `--allow-effects --allow-session-start` | 14 to 17 and 32 to 35, which act on a session the agent started |
-| Full access, or `--allow-content` | 21 and 22, the text search in 23, the screenshot and page text in 33, and the handler source in 36; 27 needs `--allow-effects` too |
+| Full access, or `--allow-content` | 21 and 22, the text search in 23, the screenshot and page text in 33, the handler source in 36, and the text of messages and scripts in 38; 27 needs `--allow-effects` too |
 
 24 is about Full access itself, and 37 gives each agent its own level.
 
@@ -1282,8 +1282,11 @@ every thread offline and says for each whether it was the same run.
 `list_recording_streams` then lists it under `replays`, and `get_recording_steps`,
 `get_recording_functions`, `get_recording_site_executions`,
 `get_recording_dispatchers` and `get_recording_function_source` read it with
-`replay` and its number. Say in a report
-that such an answer comes from a replay, with its `verdict`.
+`replay` and its number, and `get_recording_values` what it read at the places it
+was asked for. Say in a report
+that such an answer comes from a replay, with its `verdict`. Trust all of its steps
+only when that is `matched`. When it is `left` or `refused`, use only the steps below
+`replay.proven_to_step`: the page never took the ones after it.
 
 ## 35. Check that capture did not change what the page did
 
@@ -1355,7 +1358,8 @@ get_recording_dispatchers {"stream": "<stream>", "kind": "wasm", "id": "<functio
 `wait_ms` waits for the index; without it a large recording answers from
 part of itself and the answer says so in `incomplete`. Ask again while
 `index.wait.timed_out` is true. Each ranked row has `sequence_call` and, for
-JavaScript, `source_call`: pass their `arguments` as they stand. `tools/vmre.py
+JavaScript, `source_call`: pass their `arguments` as they stand (they name the
+replay when the row came from one). `tools/vmre.py
 scan` and `trace` do all of this for you ([vmre](../../tools/vmre_kit/README.md)).
 
 The first `get_recording_dispatchers` ranks the places that chose between many
@@ -1385,6 +1389,24 @@ function are one handler, several steps glued into one are one handler, and
 `Math.imul`). Handlers that each call the next from a place of their own have
 no one dispatcher; the ranking then lists several places with a part each.
 
+The recording has no values. The researcher's replay reads them, at the places a
+[recipe](../product/replay-tool-v1.md#values) names: `anchor_offset` is the
+`source_position` of the ranked place, and `names` the variables to read there.
+Then each pause is a row (Full access):
+
+```text
+list_recording_streams {}
+get_recording_values {"stream": "<stream>", "replay": "<replays[0].number>", "limit": 1000}
+```
+
+Take the number of the replay that was asked to: one without values answers 404.
+`sites` names the values of a row, and its `step` is the one that was about to run
+in that replay, so `get_recording_steps` with the same `replay` and `from_step`
+shows what it did with them. An object in `values` describes what JSON has no word
+for, and its [`is`](../product/replay-tool-v1.md#the-lines) says what: `undefined`,
+`absent` for a name that is not there, a `Map` with its `entries`. Leave out a row
+whose `agreed` is false, and say so when `cut` gives a reason: rows are missing then.
+
 ## 37. Take a virtual machine apart with several agents
 
 The [agent swarm playbook](agent-swarm-playbook.md) has the steps, the note
@@ -1402,6 +1424,40 @@ python3 tools/vmre.py handlers --endpoint-file FILE --permission full
 python3 tools/vmre.py program  --endpoint-file FILE --permission full
 ```
 
+## 38. Read what a page said over a WebSocket
+
+From the connection to the script line that opened it, the messages, and the
+code that reads them:
+
+```text
+get_requests {"type": "socket", "wait_ms": 10000}
+get_websocket {"session_id": "<requests[0].root.session_id>", "request_id": "<requests[0].root.request_id>"}
+get_request_stack {"process_id": "<requests[0].root.process_id>", "request_id": "<requests[0].root.request_id>"}
+get_websocket_messages {"session_id": "<requests[0].root.session_id>", "request_id": "<requests[0].root.request_id>", "limit": 50}
+get_websocket_messages {"session_id": "<requests[0].root.session_id>", "request_id": "<requests[0].root.request_id>", "direction": "received", "min_size": 1}
+get_websocket_message {"session_id": "<requests[0].root.session_id>", "request_id": "<requests[0].root.request_id>", "direction": "received", "number": 0}
+search_artifact_text {"q": "onmessage|[\"']message[\"']", "regex": true, "kind": "javascript"}
+```
+
+Good: `request.socket` says how the connection stands: `state`, `closer`, `code`,
+and for `sent` and `received` the number of messages, their bytes and how many
+were `lost`. `messages` are both directions in the order they passed the
+browser. A message is named by its `direction` and `number`, both stay the same
+in every read. An item with `not_stored` stands for messages whose part of the
+log is missing and says why.
+
+`connections.recorded` false means the browser of this session did not look for
+WebSockets, so no row says nothing about the page. A connection that is still
+open is read while the page runs, a few seconds behind; call again with the last
+`next_offset`, or the same `offset`, for what came since.
+
+Sizes, times and directions read at every level. What a message held, its text
+search (`q`) and close reasons need Full access; `get_websocket_message` and
+`search_artifact_text` are listed only there. To find the code that parses a
+message, search the scripts for a field name you saw in one, then lay the script
+out with `get_source_format` around that line. The frame of `get_request_stack`
+is where the connection was opened, and the handler is usually set beside it.
+
 ## Response shapes at a glance
 
 | Tool | Look at |
@@ -1409,6 +1465,8 @@ python3 tools/vmre.py program  --endpoint-file FILE --permission full
 | `get_session_summary` | `checks`, `events.by_type`, `events.frames`, `artifacts.items` |
 | `get_events` | `events`, `named_gaps`, `query` |
 | `get_requests` | `incomplete`, `index.complete`, `index.wait`, `matching`, `requests` |
+| `get_websocket` | `request.socket` (`state`, `closer`, `code`, `sent`, `received`), `connection.ending`, `connection.log.missing`, `recorder` |
+| `get_websocket_messages` | `messages` (`direction`, `number`, `opcode`, `length`, `preview`, `not_stored`), `total`, `matching`, `search.complete`, `next_offset` |
 | `get_browser_snapshot` | `nodes` (`ref`, `role`, `name`, `visible`, `checked`), `dialog`, `next_offset`, `truncated`, `text_nodes_withheld` |
 | `browser_action` | `ok`, `confirmed`, `unconfirmed`, `dialog`, the action's own fields, `events_after` |
 | `get_artifacts` | `artifacts`, `query` |
@@ -1423,6 +1481,7 @@ python3 tools/vmre.py program  --endpoint-file FILE --permission full
 | `get_native_console` | `binding_id`, `targets` (`frame`, `origin`, `top_relation`, `out_of_process`), `selection` |
 | `native_console_action` `evaluate` | `status`, `type`, `text`, `truncated` |
 | `get_recording_dispatchers` | `dispatchers` (`form`, `executions`, `handler_count`, `score`, `handlers`), or `sequence.choices`, `sequence.next_cursor`, `sequence.exhausted`; `complete`, `index.error` |
+| `get_recording_values` | `sites` (`names`, `offset`, `states`, `problem`), `rows` (`site`, `step`, `agreed`, `values`), `cut`, `next_cursor`, `replay.verdict` |
 | `get_native_console_document_start` | `document_start.scripts`, `pending_renderer_processes`, `output.records` |
 | `get_live_wasm` | `availability`, `reason`, `attachments`, `budget`, `observations` |
 | `live_wasm_action` | `status`, `entered`, `memory`, `results` |

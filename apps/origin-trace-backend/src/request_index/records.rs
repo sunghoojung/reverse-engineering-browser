@@ -2,6 +2,7 @@
 //! renderer and browser identities, memory cache reuse and response body
 //! records.
 use super::{BodyRecord, Target, js_space, number, payload_text, query::token_char, text};
+use crate::chromium_names::{self, NAMES};
 use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
@@ -28,17 +29,10 @@ pub(super) fn rank(kind: &str) -> Option<u8> {
     })
 }
 
-/// Blink `ResourceType` at the pin, from a `memory_cache_reuse` record; port
-/// of `memoryCacheTypeFilter`.
+/// Traffic's class of the Blink `ResourceType` a `memory_cache_reuse` record
+/// holds.
 pub(super) fn memory_cache_resource(kind: u8) -> &'static str {
-    match kind {
-        1 => "img",
-        2 => "css",
-        3 => "js",
-        4 => "font",
-        10 | 11 => "media",
-        _ => "other",
-    }
+    chromium_names::name(&NAMES.memory_cache_type_classes, i64::from(kind)).unwrap_or("other")
 }
 /// Scheme class names of protocol/native-network-v3.md.
 pub(crate) fn scheme_name(class: u8) -> Option<&'static str> {
@@ -159,18 +153,9 @@ pub(super) fn scoped_target(
         },
     }
 }
-/// blink::mojom::ResourceType at the pin; port of `resourceTypeFilters`.
+/// Traffic's class of a `blink::mojom::ResourceType`.
 pub(super) fn resource(code: i64) -> &'static str {
-    match code {
-        0 | 1 | 19 | 20 => "doc",
-        2 => "css",
-        3 | 9 | 10 | 15 => "js",
-        4 | 12 => "img",
-        5 => "font",
-        8 => "media",
-        13 => "xhr",
-        _ => "other",
-    }
+    chromium_names::name(&NAMES.resource_type_classes, code).unwrap_or("other")
 }
 /// A resource type that says only "other" is classed by MIME; port of `mimeTypeFilter`.
 pub(super) fn mime_class(mime: &str) -> &'static str {

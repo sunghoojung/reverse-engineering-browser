@@ -73,7 +73,8 @@ readonly native_wasm_function_deny="${REB_NATIVE_WASM_FUNCTION_DENY:-}"
 readonly native_wasm_module_allowlist="${REB_NATIVE_WASM_MODULE_ALLOWLIST:-}"
 # Every Wasm record: no per-window pacing in the renderer and no browser
 # ceiling, so each execution the filters admit is a full record.
-# Empty takes the default below: on for a complete recording, else off.
+# Empty takes the default below, which is off unless a complete recording was
+# asked for samples as well.
 native_wasm_every_record="${REB_NATIVE_WASM_EVERY_RECORD:-}"
 # preflight.sh checks these two and points them at copies Brave can read.
 native_guest_adapter="${REB_NATIVE_WASM_GUEST_ADAPTER:-}"
@@ -94,8 +95,8 @@ readonly console_document_start="${REB_CONSOLE_DOCUMENT_START:-1}"
 # detect. Quiet mode still decides whether the page's own debugger; pauses.
 readonly native_debugger="${REB_NATIVE_DEBUGGER:-0}"
 # Complete recording (SAFETY.md, Observation and experiments): the visibly
-# enabled mode that keeps request content, request stacks, Wasm dispatch and
-# every Wasm record and lets the page wait for room. It slows the page, a
+# enabled mode that keeps request content, request stacks and every step, Wasm
+# branches included, and lets the page wait for room. It slows the page, a
 # script can notice that, and a busy page can fill the disk. Off unless a
 # session names it, only for a target the researcher owns or is authorized to
 # test, and never for passive observation. Brave gets --reb-complete-recording

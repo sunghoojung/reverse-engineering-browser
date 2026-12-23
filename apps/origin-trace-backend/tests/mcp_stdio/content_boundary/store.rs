@@ -138,23 +138,33 @@ fn cookie_list(sent: bool) -> Vec<u8> {
     out
 }
 
-struct Capture {
-    events: Vec<Value>,
+pub(super) struct Capture {
+    pub(super) events: Vec<Value>,
     manifest: Vec<Value>,
     artifacts: std::path::PathBuf,
+    /// The request its network records are of, and the sequence of its start.
+    pub(super) request: &'static str,
+    pub(super) start: u64,
 }
 
 impl Capture {
-    fn event(&mut self, category: &str, kind: &str, artifact: &str, payload: &[u8]) -> u64 {
+    pub(super) fn event(
+        &mut self,
+        category: &str,
+        kind: &str,
+        artifact: &str,
+        payload: &[u8],
+    ) -> u64 {
         let sequence = self.events.len() as u64 + 1;
         let network = category == "network" && kind != "script_cookie";
-        let parent = u64::from(network && sequence > 1);
+        let child = network && sequence > self.start;
+        let parent = if child { self.start } else { 0 };
         self.events
             .push(json!({"protocol_version": 3, "session_id": "1",
             "sequence_number": sequence.to_string(),
             "monotonic_time_ns": (1_000_000 * sequence).to_string(), "navigation_id": "0",
             "frame_id": "9", "artifact_id": artifact, "parent_event_id": parent.to_string(),
-            "request_id": if network { REQUEST } else { "0" }, "process_id": 7, "thread_id": 1,
+            "request_id": if network { self.request } else { "0" }, "process_id": 7, "thread_id": 1,
             "tab_id": 1, "category": category, "type": kind, "flags": 0,
             "status_code": if kind == "response_started" { 200 } else { 0 }, "error_code": 0,
             "encoded_data_length": "0", "decoded_body_length": "0", "resource_type": 0,
@@ -164,7 +174,14 @@ impl Capture {
         sequence
     }
 
-    fn artifact(&mut self, id: &str, kind: &str, origin: &str, creator: u64, bytes: &[u8]) {
+    pub(super) fn artifact(
+        &mut self,
+        id: &str,
+        kind: &str,
+        origin: &str,
+        creator: u64,
+        bytes: &[u8],
+    ) {
         let hash = hex::encode(Sha256::digest(bytes));
         std::fs::write(self.artifacts.join(format!("blobs/{hash}.bin")), bytes).unwrap();
         let sensitive = !matches!(
@@ -173,7 +190,7 @@ impl Capture {
         );
         let context = !matches!(
             origin,
-            "network_response" | "network_request" | "canvas_to_data_url"
+            "network_response" | "network_request" | "canvas_to_data_url" | "websocket"
         );
         self.manifest.push(
             json!({"protocol_version": 1, "artifact_id": id, "session_id": "1",
@@ -186,6 +203,7 @@ impl Capture {
                 "javascript" => "text/javascript",
                 "wasm" => "application/wasm",
                 "response_body" | "request_body" => "application/json",
+                "websocket_messages" => "application/x-reb-websocket-log",
                 _ => "text/plain",
             },
             "byte_size": bytes.len(), "sha256": hash, "sensitive": sensitive,
@@ -194,7 +212,7 @@ impl Capture {
     }
 
     /// A header block and its record: protocol/native-network-v3.md, hop 0.
-    fn headers(&mut self, id: &str, kind: &str, block: &str) {
+    pub(super) fn headers(&mut self, id: &str, kind: &str, block: &str) {
         let response = kind == "response_headers";
         let mut record = [0u8; 128];
         (record[0], record[2], record[4], record[5]) = (1, 128, if response { 1 } else { 2 }, 1);
@@ -248,6 +266,8 @@ pub(crate) fn plant(server: &Server) {
         events: Vec::new(),
         manifest: Vec::new(),
         artifacts: artifacts.clone(),
+        request: REQUEST,
+        start: 1,
     };
     let secret = SECRET.as_bytes();
     let json_body = format!(
@@ -384,7 +404,8 @@ pub(crate) fn plant(server: &Server) {
         .as_bytes(),
     );
 
-    super::recording::write(&root.join("recording"), &module(1));
+    super::sockets::plant(&mut capture);
+    super::recording::write(root, &module(1));
     sidecars(root);
     let lines = |records: &[Value]| {
         records

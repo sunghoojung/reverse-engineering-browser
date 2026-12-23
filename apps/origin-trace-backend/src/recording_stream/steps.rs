@@ -375,6 +375,18 @@ impl StreamReader {
         Ok((cursor != Cursor { step: 0, skip: 0 }).then_some(cursor))
     }
 
+    /// The number of the first step at or after a word: every step below it
+    /// stands before that word. `None` while the index does not reach the word,
+    /// which would then be looked for through the rest of the stream.
+    pub fn step_at_word(&self, word: u64) -> Result<Option<u64>> {
+        let progress = self.progress()?;
+        if !progress.complete && progress.indexed_words <= word {
+            return Ok(None);
+        }
+        let first = self.before_page(Place::Word(word), 0, Detail::Instruction)?;
+        Ok(Some(first.map_or(0, |cursor| cursor.step)))
+    }
+
     /// The last `limit` items that stand before `before`, oldest first. A
     /// cursor names a step and how many of that step's items come first, so
     /// a step with many items (a long unwinding) is read in parts.

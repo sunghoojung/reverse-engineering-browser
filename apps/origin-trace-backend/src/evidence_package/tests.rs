@@ -26,6 +26,10 @@ fn native_dispatch_observations_export_as_physical_metadata() {
         "exception_observation",
         "dom_mutation",
         "script_compiled",
+        "websocket_recorder",
+        "websocket_opened",
+        "websocket_messages",
+        "websocket_closed",
     ] {
         let mut event: Value = serde_json::from_slice(first).unwrap();
         event["type"] = json!(kind);

@@ -11,9 +11,9 @@ assert(path && fs.existsSync(path), 'set REB_REQUEST_INDEX_GOLDEN to the golden 
 const golden = JSON.parse(fs.readFileSync(path, 'utf8'));
 const load = (files, names) => new Function(`${files.map(file => fs.readFileSync(new URL(file, root), 'utf8')).join('\n')}\nreturn {${names}};`)();
 const {requestsFromEvents} = new Function(`${evidenceModelsSource()}\nreturn {requestsFromEvents};`)();
-const view = load(['apps/research-ui/request_stack.js', 'apps/research-ui/traffic_view.js', 'apps/research-ui/traffic_view_rows.js',
+const view = load(['apps/research-ui/count_text.js', 'apps/research-ui/evidence_models_chromium.js', 'apps/research-ui/request_stack.js', 'apps/research-ui/traffic_view.js', 'apps/research-ui/traffic_view_rows.js',
   'apps/research-ui/traffic_view_coverage.js', 'apps/research-ui/traffic_filter.js',
-  'apps/research-ui/traffic_response.js'], `trafficSortedRequests, trafficSearchRequests,
+  'apps/research-ui/traffic_response.js', 'apps/research-ui/traffic_messages.js'], `trafficSortedRequests, trafficSearchRequests,
   trafficRequestDomain, trafficIndexRequest, trafficParseFilter, trafficApplyFilter, trafficBrowserInternal, trafficSizeCell, trafficWaterfall,
   trafficInitiatorFrame, trafficStatusCell, responseBodyCase, trafficWatchText`);
 
@@ -87,6 +87,10 @@ const bare = requestsFromEvents(golden.events.map(({debugger_observation, ...eve
 assert.deepEqual({...bare.watch}, {...watched[0].watch, rule: null, methodMatched: null, ruleRead: false}, 'an undecoded match names the same record');
 assert.match(view.trafficWatchText(bare.watch), /not read here/, 'an undecoded rule reads as not read here');
 assert.match(view.trafficWatchText({...bare.watch, ruleRead: true}), /names no rule it could decode/, 'a refused record names no rule');
+// A WebSocket the browser opened, one that was lost and one the page refused
+// are rows of one type, and an end without a byte is known, not unknown.
+const sockets = shownRows.filter(row => row.type === 'socket');
+assert.deepEqual(sockets.map(row => [row.failed, row.transferSize]), [[false, 120], [true, 0], [true, 0]], 'three WebSockets');
 // An MHTML archive reuse has no HTTP status, yet it finished: never No loader.
 const archive = shownRows.find(row => row.memoryCache && row.status === 'finished');
 const archiveCell = archive && view.trafficStatusCell(archive);
@@ -97,7 +101,7 @@ assert(archiveCell && archiveCell.text === 'Finished' && archiveCell.title.start
 const cases = new Set(golden.rows.map(row => row.response_body.case));
 for (const kind of ['captured', 'not_modified', 'malformed', 'redirected', 'cancelled_before_response', 'service_worker',
   'memory_cache', 'failed_before_response', 'renderer_answered', 'pending', 'end_lost', 'no_record', 'partial',
-  'captured_truncated', 'aborted', 'cancelled', 'empty', 'no_response', 'not_captured_session_budget']) {
+  'captured_truncated', 'aborted', 'cancelled', 'empty', 'no_response', 'not_captured_session_budget', 'websocket']) {
   assert(cases.has(kind), `the fixture has a ${kind} row`);
 }
 const named = golden.rows.find(row => row.memory_cache_source);
@@ -140,7 +144,10 @@ let measured = 0;
 golden.rows.forEach(row => {
   const shown = view.trafficIndexRequest(row, 'live'), records = golden.events.filter(event => model.find(request => request.id === row.id).events.includes(event));
   const terminal = records.filter(event => ['request_completed', 'request_failed', 'response_completed'].includes(event.type)).at(-1);
-  if (terminal && BigInt(terminal.encoded_data_length) >= 0n && shown.transferSize !== null && !shown.fromCache && !shown.fromServiceWorker) {
+  if (shown.socket) {
+    // A WebSocket's size is what its messages held, not the bytes of its handshake.
+    assert.match(view.trafficSizeCell(shown).title, /^Received: 0 messages, 0 bytes\.\nSent: 0 messages, 0 bytes\.$/, `${row.id} messages`);
+  } else if (terminal && BigInt(terminal.encoded_data_length) >= 0n && shown.transferSize !== null && !shown.fromCache && !shown.fromServiceWorker) {
     assert.match(view.trafficSizeCell(shown).title, new RegExp(`Transferred: ${Number(terminal.encoded_data_length).toLocaleString('en-US')} byte`), `${row.id} transferred`);
     assert.match(view.trafficSizeCell(shown).title, new RegExp(`Resource: ${Number(terminal.decoded_body_length).toLocaleString('en-US')} byte`), `${row.id} resource`);
     measured += 1;

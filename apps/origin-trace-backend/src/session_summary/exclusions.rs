@@ -79,6 +79,8 @@ pub(super) fn exclusion_class(code: u8) -> Option<(&'static str, &'static str)> 
         69 => ("browser_prefetch", "requests"),
         70 => ("memory_cache_reuse", "reuses"),
         71 => ("non_ordinary_page_reuse", "reuses"),
+        73 => ("web_transport", "connections"),
+        74 => ("web_rtc_connection", "connections"),
         _ => return None,
     })
 }

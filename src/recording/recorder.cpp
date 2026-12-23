@@ -990,7 +990,11 @@ void Recorder::RetireStreams(const std::vector<std::shared_ptr<Stream>>& sealed)
         const std::lock_guard<std::mutex> record_lock(stream->mutex);
         retired_records_.push_back(stream->final_record);
       }
+      // From one list to the other under one lock: `Release` looks for the
+      // streams of a process in both, and one it finds in neither would be a
+      // process that never claimed a ring.
       streams_.erase(std::remove(streams_.begin(), streams_.end(), stream), streams_.end());
+      retired_streams_.push_back(stream);
       gone.push_back(stream);
     }
   }
@@ -1008,10 +1012,6 @@ void Recorder::RetireStreams(const std::vector<std::shared_ptr<Stream>>& sealed)
     }
     unlink(stream->ring_path.c_str());
     Trace("ring-unlinked:" + std::to_string(stream->number));
-  }
-  const std::lock_guard<std::mutex> lock(mutex_);
-  for (const auto& stream : gone) {
-    retired_streams_.push_back(stream);
   }
 }
 

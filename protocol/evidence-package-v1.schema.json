@@ -596,7 +596,11 @@
             "debugger_attached",
             "debugger_paused",
             "debugger_resumed",
-            "debugger_breakpoint"
+            "debugger_breakpoint",
+            "websocket_recorder",
+            "websocket_opened",
+            "websocket_messages",
+            "websocket_closed"
           ]
         },
         "status_code": {
@@ -807,7 +811,8 @@
             "webassembly_imported",
             "webassembly_deserialized",
             "webassembly_validate",
-            "shields_injected"
+            "shields_injected",
+            "websocket"
           ]
         },
         "kind": {
@@ -826,7 +831,8 @@
             "response_headers",
             "cookie_list",
             "stack",
-            "wasm_error"
+            "wasm_error",
+            "websocket_messages"
           ]
         },
         "byte_size": {

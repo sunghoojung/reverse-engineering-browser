@@ -3,7 +3,7 @@ import XCTest
 // Phrases of controls that belonged to removed CDP features. Native evidence
 // must not advertise them anywhere in the shipped UI.
 let removedFeaturePhrases = [
-  "WebSocket", "Breakpoint", "breakpoint", "Paused frame", "paused frame", "Call stack", "Live scripts",
+  "Breakpoint", "breakpoint", "Paused frame", "paused frame", "Call stack", "Live scripts",
   "Cookie import", "Import cookies", "Element screenshot", "Marker execution", "Run marker", "Local override",
   "Find in Memory", "Runtime hook", "Resume", "Step over", "Step into", "API catalog", "Passive security report", "Capture actions",
   "Include headers and bodies", "Use selected as baseline", "Clear baseline", "Field trace", "Live Debugger",
@@ -613,7 +613,7 @@ extension OriginTraceRenderedUITests {
         try await ui.click("#debugger-sidebar .debugger-sidebar-close")
       }
     }
-    for id in ["websocket-inspector", "runtime-hook-traffic", "request-memory-pivot", "screen-memory", "screen-experiments",
+    for id in ["runtime-hook-traffic", "request-memory-pivot", "screen-memory", "screen-experiments",
       "open-api-catalog", "api-catalog", "passive-security", "traffic-capture-export", "request-search-scope",
       "inspector-tab-compare", "traffic-comparison",
       "screen-field-provenance", "decoder-field-origin"] {

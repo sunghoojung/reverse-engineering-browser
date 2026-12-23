@@ -1,5 +1,6 @@
 //! The recordings of the sessions this backend serves: one reader per stream,
-//! kept open, and one worker that indexes the streams a little at a time.
+//! kept open, and one worker (`follow`) that indexes the streams a little at a
+//! time.
 //!
 //! A query never waits for an index to finish. It answers from what is
 //! indexed and says how much that is, and the worker goes on in the
@@ -7,6 +8,7 @@
 use super::{
     code_cache::CodeCache,
     error::Result,
+    follow::Follower,
     inputs::ByReason,
     reader::{Progress, StreamReader},
     replay_point::agreed_in_replay,
@@ -18,19 +20,11 @@ use crate::count_text::plural;
 use crate::index_db;
 use serde::Serialize;
 use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex, Weak,
-        atomic::{AtomicBool, Ordering},
-    },
+    path::Path,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
-/// How long the worker spends on one stream before it turns to the next.
-const SLICE: Duration = Duration::from_millis(200);
-/// How long it waits when every stream is as indexed as it can be.
-const IDLE: Duration = Duration::from_millis(400);
 /// How long one listing takes digests, for all its streams together. The chunks
 /// it did not reach are `pending`, and the worker goes on with them.
 const LISTING_HASHING: Duration = Duration::from_secs(2);
@@ -333,38 +327,19 @@ fn summarize(
     }
 }
 
-struct Inner {
-    readers: Mutex<HashMap<(PathBuf, u64), Arc<StreamReader>>>,
+#[derive(Default)]
+pub struct Service {
+    follower: Follower,
     codes: Arc<CodeCache>,
-    stop: AtomicBool,
-    worker: Mutex<bool>,
     /// Held while a reader is opened (which makes its index folder) and while
     /// an index is cleared, so a reader that a request opens as a clear goes
     /// by cannot leave an index behind for a recording that is gone.
     opening: Mutex<()>,
 }
 
-pub struct Service {
-    inner: Arc<Inner>,
-}
-
-impl Default for Service {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl Service {
     pub fn new() -> Self {
-        Self {
-            inner: Arc::new(Inner {
-                readers: Mutex::new(HashMap::new()),
-                codes: Arc::new(CodeCache::new()),
-                stop: AtomicBool::new(false),
-                worker: Mutex::new(false),
-                opening: Mutex::new(()),
-            }),
-        }
+        Self::default()
     }
 
     /// The recording folder of a session, if it has one.
@@ -374,13 +349,12 @@ impl Service {
 
     /// The reader of one stream, opened once and kept.
     pub fn reader(&self, session: &Path, stream: u64) -> Result<Arc<StreamReader>> {
-        let key = (session.to_path_buf(), stream);
-        if let Some(reader) = self.inner.readers.lock().unwrap().get(&key) {
-            return Ok(reader.clone());
+        if let Some(reader) = self.follower.reader(session, stream) {
+            return Ok(reader);
         }
-        let _opening = self.inner.opening.lock().unwrap();
-        if let Some(reader) = self.inner.readers.lock().unwrap().get(&key) {
-            return Ok(reader.clone());
+        let _opening = self.opening.lock().unwrap();
+        if let Some(reader) = self.follower.reader(session, stream) {
+            return Ok(reader);
         }
         let recording = Recording::open(session)?.ok_or_else(|| {
             super::error::StreamError::new(
@@ -392,15 +366,15 @@ impl Service {
             &recording,
             session,
             stream,
-            self.inner.codes.clone(),
+            self.codes.clone(),
         )?);
-        self.inner
-            .readers
-            .lock()
-            .unwrap()
-            .insert(key, reader.clone());
-        self.start_worker();
+        self.follower.insert(&reader);
         Ok(reader)
+    }
+
+    /// Has the worker bring the index of a stream up to its files now.
+    pub fn ask(&self, reader: &StreamReader) {
+        self.follower.ask(reader);
     }
 
     /// Every stream of a session with its verdict so far and how much of it
@@ -430,7 +404,11 @@ impl Service {
             let read = || -> Result<_> {
                 let reader = self.reader(session, stream)?;
                 let verdict = reader.verdict_by(Some(Duration::ZERO), Some(hashing))?;
-                Ok((verdict, reader.progress()?))
+                let progress = reader.progress()?;
+                if reader.is_behind(&progress) {
+                    self.ask(&reader);
+                }
+                Ok((verdict, progress))
             };
             match index_db::again(read) {
                 Ok((verdict, progress)) => {
@@ -482,27 +460,10 @@ impl Service {
         }))
     }
 
-    fn start_worker(&self) {
-        let mut started = self.inner.worker.lock().unwrap();
-        if *started {
-            return;
-        }
-        *started = true;
-        let inner: Weak<Inner> = Arc::downgrade(&self.inner);
-        std::thread::Builder::new()
-            .name("recording-index".into())
-            .spawn(move || work(inner))
-            .ok();
-    }
-
     /// Drops every reader of a session and of the replays beside its
     /// recording, so their files can be removed.
     pub fn forget(&self, session: &Path) {
-        self.inner
-            .readers
-            .lock()
-            .unwrap()
-            .retain(|(path, _), _| !path.starts_with(session));
+        self.follower.forget(session);
     }
 
     /// What `capture clear` does to what was made from the recording: the index
@@ -516,7 +477,7 @@ impl Service {
     /// that stopped halfway can be repeated. A link in a folder's place is
     /// removed, never followed.
     pub fn clear_derived(&self, session: &Path) -> std::io::Result<()> {
-        let _opening = self.inner.opening.lock().unwrap();
+        let _opening = self.opening.lock().unwrap();
         self.forget(session);
         for name in ["recording-index", replays::FOLDER] {
             let path = session.join(name);
@@ -531,42 +492,10 @@ impl Service {
     }
 }
 
-impl Drop for Service {
-    fn drop(&mut self) {
-        self.inner.stop.store(true, Ordering::Relaxed);
-    }
-}
-
-/// The index worker: one slice per stream that is not as indexed as it can
-/// be, until the service goes.
-fn work(inner: Weak<Inner>) {
-    loop {
-        let Some(inner) = inner.upgrade() else {
-            return;
-        };
-        if inner.stop.load(Ordering::Relaxed) {
-            return;
-        }
-        let readers: Vec<_> = inner.readers.lock().unwrap().values().cloned().collect();
-        let mut worked = false;
-        for reader in readers {
-            if inner.stop.load(Ordering::Relaxed) {
-                return;
-            }
-            if let Ok(progress) = reader.progress()
-                && progress.complete
-                && reader.is_final()
-            {
-                worked |= reader.take_digests(SLICE).unwrap_or(false);
-                continue;
-            }
-            if let Ok(report) = reader.build(Some(SLICE)) {
-                worked |= !report.reached_end && report.error.is_none();
-            }
-        }
-        drop(inner);
-        if !worked {
-            std::thread::sleep(IDLE);
-        }
+#[cfg(test)]
+impl Service {
+    /// How many slices of work the index worker has done.
+    pub fn slices(&self) -> u64 {
+        self.follower.slices()
     }
 }

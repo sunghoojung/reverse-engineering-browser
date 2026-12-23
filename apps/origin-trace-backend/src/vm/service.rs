@@ -39,6 +39,8 @@ pub(crate) struct Published {
     pub analysis: Arc<Analysis>,
     pub opcode_workspace: Result<Value>,
     pub host_links: Result<Value>,
+    /// They are here only, since the store is read-only.
+    pub unwritten: bool,
 }
 
 pub(crate) enum Answer {
@@ -107,6 +109,8 @@ struct State {
     forget: bool,
     closed: bool,
     worker: bool,
+    /// The log says that the documents of a read-only store are not written.
+    told_unwritten: bool,
 }
 
 struct Shared {
@@ -347,6 +351,14 @@ impl Shared {
             let run = state.begun;
             let replaced = match analyzed {
                 Ok(documents) => {
+                    if let Some(error) = &documents.unwritten
+                        && !std::mem::replace(&mut state.told_unwritten, true)
+                    {
+                        eprintln!(
+                            "The VM analysis is kept in memory until the backend stops: {}",
+                            error.message
+                        );
+                    }
                     // A caller that joined has seen the same state later.
                     let running = state.running.as_ref().and_then(|run| run.inputs.as_ref());
                     let seen_ms = running.map_or(seen_ms, |(_, seen_ms)| *seen_ms);
@@ -359,6 +371,7 @@ impl Shared {
                             analysis: Arc::new(documents.analysis),
                             opcode_workspace: documents.opcode_workspace,
                             host_links: documents.host_links,
+                            unwritten: documents.unwritten.is_some(),
                         }),
                     })
                 }

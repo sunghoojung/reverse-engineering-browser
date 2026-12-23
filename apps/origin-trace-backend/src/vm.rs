@@ -1,4 +1,7 @@
-use crate::{durable, error::Result};
+use crate::{
+    durable,
+    error::{Error, Result},
+};
 use regex::Regex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -31,6 +34,8 @@ pub(crate) use input::Runtime;
 mod artifact;
 mod build;
 mod contents;
+#[cfg(unix)]
+mod follow;
 mod js_rules;
 mod progress;
 mod publish;
@@ -45,6 +50,8 @@ pub(crate) use artifact::{
 };
 use build::Kept;
 use build::build_documents;
+#[cfg(unix)]
+pub use follow::follow;
 pub(crate) use js_rules::{closings, mask};
 use progress::Progress;
 use publish::publish;
@@ -233,6 +240,20 @@ pub(crate) struct Documents {
     pub analysis: Analysis,
     pub opcode_workspace: Result<Value>,
     pub host_links: Result<Value>,
+    /// Why they are here only: the store is read-only. They are whole.
+    pub unwritten: Option<Error>,
+}
+
+impl Documents {
+    /// Whether all three were made and written, as the CLI promises.
+    fn published(self) -> Result<Analysis> {
+        if let Some(error) = self.unwritten {
+            return Err(error);
+        }
+        self.opcode_workspace?;
+        self.host_links?;
+        Ok(self.analysis)
+    }
 }
 
 pub(crate) fn store_documents(root: &Path, event_store: &Path) -> Result<Documents> {
@@ -241,7 +262,8 @@ pub(crate) fn store_documents(root: &Path, event_store: &Path) -> Result<Documen
 }
 
 /// Analyzes the stores as they are now, going on from what `kept` holds of
-/// the last analysis, and publishes the documents.
+/// the last analysis, and publishes the documents, unless the store is
+/// read-only.
 fn analyze_again(
     kept: &mut Kept,
     root: &Path,
@@ -249,16 +271,21 @@ fn analyze_again(
     progress: &Progress,
 ) -> Result<Documents> {
     let mut documents = build_documents(kept, root, event_store, progress)?;
-    publish(root, &mut documents, &mut durable::write_private_from)?;
+    let first = root.join(publish::CHAIN[0]);
+    // Asked before anything is replaced: a folder that takes no file can still
+    // hold files that can be opened for writing.
+    match first.parent().and_then(durable::read_only) {
+        Some(error) => {
+            documents.unwritten = Some(durable::refused(&first, "written", error));
+        }
+        None => publish(root, &mut documents, &mut durable::write_private_from)?,
+    }
     Ok(documents)
 }
 
 /// Publishes the documents and returns the analysis, held by reference.
 pub fn store_analysis(root: &Path, event_store: &Path) -> Result<Analysis> {
-    let documents = store_documents(root, event_store)?;
-    documents.opcode_workspace?;
-    documents.host_links?;
-    Ok(documents.analysis)
+    store_documents(root, event_store)?.published()
 }
 
 pub fn store(root: &Path, event_store: &Path) -> Result<Value> {

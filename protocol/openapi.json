@@ -279,9 +279,114 @@
       ]
     },
     "list": {
-      "description": "What tools/list shows in place of a longer text of this document, so that a client reads each fact once before its first call. texts holds the description of a tool, fields the description of one of its arguments, and documents names a request document that a client passes on as it got it. A call is still checked against the full schema, and reb-api describe returns the full texts.",
+      "description": "What tools/list shows in place of a longer text of this document, so that a client reads each fact once before its first call. texts holds the description of a tool, fields the description of one of its arguments, documents names a request document that a client passes on as it got it, and written_for is the start of the SHA-256 of the longer text each short one was written for, so that a later change of it is noticed. A call is still checked against the full schema, and reb-api describe returns the full texts.",
       "documents": {
         "#/components/schemas/EvidencePackage": "The whole document that export_evidence_package returned."
+      },
+      "written_for": {
+        "browser_action": "6047dbd7b3a7",
+        "capture_action": "e8343d4649f6",
+        "compare_evidence_packages": "0353c2bcfece",
+        "export_evidence_package": "58399fa835f4",
+        "export_requests_har": "e414ff2d8fb8",
+        "get_artifact_text": "4d250fbf2b10",
+        "get_backend_map": "7a15b2e116ec",
+        "get_browser_screenshot": "bc2e697bc18d",
+        "get_browser_snapshot": "3d91a387f70b",
+        "get_browser_tabs": "438b6980d927",
+        "get_cookie_provenance": "fd308199ca65",
+        "get_events": "0ecb2f9e8d6f",
+        "get_flow_graph": "4d61198a5643",
+        "get_flow_graph_paths": "e42276e51d3e",
+        "get_native_console": "c87173775a43",
+        "get_native_debugger": "314531ed9a1c",
+        "get_origin_trace": "6c5a4106c9c9",
+        "get_recording_dispatchers": "438afb53bbed",
+        "get_recording_dispatchers.replay": "9ff482f1ab7d",
+        "get_recording_dispatchers.wait_ms": "196a2adfdd65",
+        "get_recording_function_source": "ce46cf68d08b",
+        "get_recording_function_source.replay": "9ff482f1ab7d",
+        "get_recording_function_source.wait_ms": "196a2adfdd65",
+        "get_recording_functions": "e7b7059469c1",
+        "get_recording_functions.replay": "9ff482f1ab7d",
+        "get_recording_functions.wait_ms": "196a2adfdd65",
+        "get_recording_site_executions": "cd7bb4b339a2",
+        "get_recording_site_executions.replay": "9ff482f1ab7d",
+        "get_recording_site_executions.wait_ms": "196a2adfdd65",
+        "get_recording_steps": "70440fdbbb56",
+        "get_recording_steps.replay": "9ff482f1ab7d",
+        "get_recording_values.wait_ms": "196a2adfdd65",
+        "get_request_cookies": "e899ed198df0",
+        "get_request_headers": "9723c358e1c9",
+        "get_request_stack": "2ffed2f1173f",
+        "get_requests": "0519376e6ff5",
+        "get_session_completeness": "1c6003a6448f",
+        "get_session_context": "4c44cce06ff1",
+        "get_session_summary": "978fefd7c65d",
+        "get_source_format": "fe4999a06fe4",
+        "get_vm_analysis": "93bdf1d5ea16",
+        "get_vm_analysis.request_id": "a2c98b967b23",
+        "get_vm_analysis.root_process_id": "8b0cbfa40e2c",
+        "get_vm_analysis.root_sequence_number": "2a2512b0d8c2",
+        "get_vm_analysis.session_id": "07abcb0d0f26",
+        "get_wasm_function_graph": "f3297199746e",
+        "get_wasm_identification": "f5d8b6b383f6",
+        "get_wasm_module_diff": "8cbf0150addd",
+        "get_wasm_pseudocode": "4497b4136c2e",
+        "get_wasm_value_flow": "35827a25bcd0",
+        "get_websocket": "edf461e86d89",
+        "get_websocket_message": "c80b023b74a4",
+        "get_websocket_messages": "2837f851e4bc",
+        "get_xrefs": "3f27fcf2b1bf",
+        "inspect_wasm": "5545c37e4ec9",
+        "list_recording_streams": "bd7f2e2b7421",
+        "list_recording_streams.replay": "9ff482f1ab7d",
+        "list_recording_streams.wait_ms": "196a2adfdd65",
+        "locate_recording_event": "55a542f4a080",
+        "locate_recording_event.wait_ms": "196a2adfdd65",
+        "post_graph_layout": "5466cd662825",
+        "run_wasm_function": "c161fd19e872",
+        "search_artifact_text": "c1c1e9873f94",
+        "search_wasm_inspection": "7aa6dd46dd54",
+        "session_action": "6047f08bb509",
+        "start_live_session": "aa691d484101",
+        "start_live_session.brave_binary": "e3b0c44298fc",
+        "start_live_session.browser_internal": "e3b0c44298fc",
+        "start_live_session.canvas_images": "e3b0c44298fc",
+        "start_live_session.category_mask": "e3b0c44298fc",
+        "start_live_session.complete_recording": "e3b0c44298fc",
+        "start_live_session.confirm_sensitive_capture": "e3b0c44298fc",
+        "start_live_session.document_start": "e3b0c44298fc",
+        "start_live_session.duration_seconds": "e3b0c44298fc",
+        "start_live_session.extension_traffic": "e3b0c44298fc",
+        "start_live_session.fresh_profile": "e3b0c44298fc",
+        "start_live_session.guest_adapter": "e3b0c44298fc",
+        "start_live_session.js_dispatch_sites": "e3b0c44298fc",
+        "start_live_session.js_invocation_digests": "e3b0c44298fc",
+        "start_live_session.js_invocation_saved_sites": "e3b0c44298fc",
+        "start_live_session.js_invocation_sites": "e3b0c44298fc",
+        "start_live_session.light_recording": "e3b0c44298fc",
+        "start_live_session.localhost_only": "e3b0c44298fc",
+        "start_live_session.native_debugger": "e3b0c44298fc",
+        "start_live_session.promise_stacks": "e3b0c44298fc",
+        "start_live_session.publish_canonical_endpoint": "e3b0c44298fc",
+        "start_live_session.quiet": "e3b0c44298fc",
+        "start_live_session.request_content": "e3b0c44298fc",
+        "start_live_session.request_stacks": "e3b0c44298fc",
+        "start_live_session.shields_lists": "e3b0c44298fc",
+        "start_live_session.timeout_seconds": "e3b0c44298fc",
+        "start_live_session.wasm_call_indirect": "e3b0c44298fc",
+        "start_live_session.wasm_dispatch": "e3b0c44298fc",
+        "start_live_session.wasm_every_record": "e3b0c44298fc",
+        "start_live_session.wasm_function_allow": "e3b0c44298fc",
+        "start_live_session.wasm_function_deny": "e3b0c44298fc",
+        "start_live_session.wasm_module_allowlist": "e3b0c44298fc",
+        "start_live_session.wasm_samples_per_function": "e3b0c44298fc",
+        "start_live_session.wasm_samples_per_indirect_site": "e3b0c44298fc",
+        "validate_evidence_package": "86e9ec17a4e7",
+        "wait_for_events": "0b2caf4451d8",
+        "wait_for_events.category": "b16dd8825bf5",
+        "wait_for_events.type": "567d1373a172"
       },
       "texts": {
         "get_websocket": "One WebSocket of the session, named by its request: its Traffic row with state, who closed it, close code, messages and bytes per direction and what was lost, then the handshake, every close with its reason in order, and the segments of its message log that are not stored. List the connections with get_requests and type=socket. recorder says when the browser did not look for WebSockets, so that none is never read as zero. The script line that opened it is in get_request_stack with the root of the row. Next: get_websocket_messages.",
@@ -334,26 +439,31 @@
         "get_xrefs": "What points at a selection and what it points at, from links the stores already hold: parent events, request initiators and lifecycle, host links of dispatch samples, artifact creators, and Wasm imports, exports and direct calls. A link that was not recorded is listed under gaps, and no caller is inferred. Rows come oldest first and are counted over the whole store; pass the snapshot of the first answer on later pages. A scan that passes 30 seconds answers coverage.status partial. A vm_handler selection needs a VM analysis this backend has already made and otherwise answers analysis-not-ready: call get_vm_analysis first.",
         "search_wasm_inspection": "Captured content: every case-insensitive occurrence of one line of text in the rows of inspect_wasm, with the same sections. total_matches is exact; match_offset and next_offset page. Each match names its row (a row_offset of inspect_wasm), the byte_offset of that row, and its UTF-16 column and length. Researcher names and raw bytes are not searched.",
         "get_session_context": "Read this first. live_admission ready means a live capture with its broker connected; it is availability, not authorization. capture_options says what the capture browser was started with, such as request_content, request_stacks, document_start and js_invocation. The 16 newest Wasm artifacts are listed with a count of the rest, which get_artifacts with kind=wasm pages. mcp_admission is what this connection may list and call. Next: get_session_summary.",
-        "start_live_session": "Starts a visibly labeled live capture session: the capture browser, an Origin Trace window and every helper. Only for an authorized target. When it is ready this connection moves to that session, and starting again first ends the one this connection started. An option left out takes its default, and false turns a default off. Allowing this tool is the researcher's consent to its sensitive defaults: request_content keeps paths, queries, bodies and headers with their cookies and credentials, and canvas_images keeps Canvas pictures. The session runs until session_action end, until its browser is closed or for duration_seconds. With url the result reports capture_observed: false means nothing was recorded, so end the session. Next: get_session_context, then get_session_summary; get_native_console for the Console."
+        "start_live_session": "Starts a visibly labeled live capture session: the capture browser, an Origin Trace window and every helper. Only for an authorized target. When it is ready this connection moves to that session, and starting again ends the one this connection started, once the new options are accepted. An option left out takes its default, and false turns a default off. Allowing this tool is the researcher's consent to its sensitive defaults: request_content keeps paths, queries, bodies and headers with their cookies and credentials, and canvas_images keeps Canvas pictures. The session runs until session_action end, until its browser is closed or for duration_seconds. With url the result reports capture_observed: false means nothing was recorded, so end the session. Next: get_session_context, then get_session_summary; get_native_console for the Console."
       },
       "fields": {
         "list_recording_streams": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
+          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven.",
+          "wait_ms": "Milliseconds to wait, 0..60000 (default 0), for the index to cover the whole stream. index.wait says whether it did."
         },
         "get_recording_functions": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
+          "replay": "A number from replays: read what that replay wrote, not the recording. list_recording_streams says how the two differ.",
+          "wait_ms": "Milliseconds to wait, 0..60000 (default 0), for the index to cover the whole stream. index.wait says whether it did."
         },
         "get_recording_steps": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
+          "replay": "A number from replays: read what that replay wrote, not the recording. list_recording_streams says how the two differ."
         },
         "get_recording_site_executions": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
+          "replay": "A number from replays: read what that replay wrote, not the recording. list_recording_streams says how the two differ.",
+          "wait_ms": "Milliseconds to wait, 0..60000 (default 0), for the index to cover the whole stream. index.wait says whether it did."
         },
         "get_recording_dispatchers": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
+          "replay": "A number from replays: read what that replay wrote, not the recording. list_recording_streams says how the two differ.",
+          "wait_ms": "Milliseconds to wait, 0..60000 (default 0), for the index to cover the whole stream. index.wait says whether it did."
         },
         "get_recording_function_source": {
-          "replay": "Read what this replay wrote, not the recording: a number from replays in list_recording_streams. It has every step, also of a light recording; nothing in it was captured from the page, which replay in the answer says, and its words and steps are counted anew. Of one that left the recording only the steps below replay.proven_to_step are proven."
+          "replay": "A number from replays: read what that replay wrote, not the recording. list_recording_streams says how the two differ.",
+          "wait_ms": "Milliseconds to wait, 0..60000 (default 0), for the index to cover the whole stream. index.wait says whether it did."
         },
         "start_live_session": {
           "wasm_dispatch": "Sample Wasm br_table dispatch, at most 1,024 full records a second in each renderer. The wasm_samples and filter options pace it.",
@@ -399,6 +509,12 @@
           "session_id": "With request_id: its session.",
           "root_process_id": "With request_id: the process of its root event.",
           "root_sequence_number": "With request_id: the sequence number of its root event."
+        },
+        "get_recording_values": {
+          "wait_ms": "Milliseconds to wait, 0..60000 (default 0), for the index to cover the whole stream. index.wait says whether it did."
+        },
+        "locate_recording_event": {
+          "wait_ms": "Milliseconds to wait, 0..60000 (default 0), for the index to cover the whole stream. index.wait says whether it did."
         }
       }
     }
@@ -29250,6 +29366,7 @@
           "facets",
           "index",
           "sizes",
+          "headers_lost",
           "hidden_internal",
           "timeline",
           "connections",
@@ -29350,6 +29467,55 @@
               "resources_unknown": {
                 "type": "integer",
                 "minimum": 0
+              }
+            }
+          },
+          "headers_lost": {
+            "type": "object",
+            "required": [
+              "requests",
+              "cookies_only",
+              "parts"
+            ],
+            "additionalProperties": false,
+            "description": "How many of the matching requests list something in headers_lost, and what.",
+            "properties": {
+              "requests": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "cookies_only": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Those of them that lost cookie lists and no headers."
+              },
+              "parts": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "part",
+                    "reason",
+                    "requests"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "part": {
+                      "x-reb-content": false,
+                      "type": "string",
+                      "description": "As in headers_lost of a request."
+                    },
+                    "reason": {
+                      "x-reb-content": false,
+                      "type": "string",
+                      "description": "As in headers_lost of a request."
+                    },
+                    "requests": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                }
               }
             }
           },

@@ -144,7 +144,7 @@ console.log('PASS saved reb-traffic-capture-v1 export copy: synthetic credential
   const scopes=runInNewContext(app.slice(first,last)+';({renderRequestScopes,trafficIndexScopes})',{
     state,elements,document:{activeElement:null,createElement:()=>new ScopeNode()},
     requestTabGroups:()=>[{id:'worker-a',requests:state.requests}],requestDomain:request=>request.path?.replace(/^https?:\/\//,'').split('/')[0],
-    RebRequestTabs,trafficShortName:runInNewContext(source+';trafficShortName')});
+    RebRequestTabs,...runInNewContext(source+';({trafficShortName, trafficTextOrder: typeof trafficTextOrder === "function" ? trafficTextOrder : undefined})')});
   const render=()=>scopes.renderRequestScopes();
   render();
   assert.equal(elements.requestTabScopes.children[0].children[0].textContent,'All tabs');
@@ -155,6 +155,11 @@ console.log('PASS saved reb-traffic-capture-v1 export copy: synthetic credential
     render();
     assert.equal(elements.requestTabScopes.children[1].children[0].textContent,'Tab worker-a', String(missing));
   }
+  // Until the index answers the page lists domains in its order, not in a language's.
+  state.requests=['localhost:8080','a_b.test','a-b.test','localhost.test'].map(host=>({tabId:'worker-a',path:`http://${host}/`}));
+  render();
+  assert.deepEqual(elements.requestDomain.children.map(option=>option.textContent),
+    ['All domains (4)','a-b.test (1)','a_b.test (1)','localhost.test (1)','localhost:8080 (1)']);
   // Request index facets count the whole session, not the retained window.
   scopes.renderRequestScopes(scopes.trafficIndexScopes({through:20000,facets:{tabs:[{tab_id:'7',count:19999,domains:['unknown','late.test']},
     {tab_id:'0',count:1,domains:['unknown']}],domains:[{domain:'late.test',count:19999},{domain:'unknown',count:1}]}}));

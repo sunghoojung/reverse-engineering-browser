@@ -15,7 +15,7 @@ const view = load(['apps/research-ui/count_text.js', 'apps/research-ui/evidence_
   'apps/research-ui/traffic_view_coverage.js', 'apps/research-ui/traffic_filter.js',
   'apps/research-ui/traffic_response.js', 'apps/research-ui/traffic_messages.js'], `trafficSortedRequests, trafficSearchRequests,
   trafficRequestDomain, trafficIndexRequest, trafficParseFilter, trafficApplyFilter, trafficBrowserInternal, trafficSizeCell, trafficWaterfall,
-  trafficInitiatorFrame, trafficStatusCell, trafficHeadersLostText, responseBodyCase, trafficWatchText`);
+  trafficInitiatorFrame, trafficStatusCell, trafficHeadersLostText, trafficHeadersLostTotal, responseBodyCase, trafficWatchText, trafficTargetParts`);
 
 const model = requestsFromEvents(golden.events, 'live');
 // Tabs and the unresolved reason come from tab sets and links, as Traffic attaches them.
@@ -110,9 +110,11 @@ assert.deepEqual({...bare.watch}, {...watched[0].watch, rule: null, methodMatche
 assert.match(view.trafficWatchText(bare.watch), /not read here/, 'an undecoded rule reads as not read here');
 assert.match(view.trafficWatchText({...bare.watch, ruleRead: true}), /names no rule it could decode/, 'a refused record names no rule');
 // A WebSocket the browser opened, one that was lost and one the page refused
-// are rows of one type, and an end without a byte is known, not unknown.
+// are rows of one type, and an end without a byte is known, not unknown. So are
+// three whose start was lost, which what a connection says of itself tells.
 const sockets = shownRows.filter(row => row.type === 'socket');
-assert.deepEqual(sockets.map(row => [row.failed, row.transferSize]), [[true, 0], [false, 120], [true, 0], [true, 0]], 'four WebSockets');
+assert.deepEqual(sockets.map(row => [row.failed, row.transferSize]), [[true, 0], [false, 120], [true, 0], [true, 0],
+  [false, null], [false, null], [false, 0]], 'seven WebSockets');
 // An MHTML archive reuse has no HTTP status, yet it finished: never No loader.
 const archive = shownRows.find(row => row.memoryCache && row.status === 'finished');
 const archiveCell = archive && view.trafficStatusCell(archive);
@@ -139,6 +141,9 @@ for (const [id, kind] of [['S1:R62:9', 'failed_before_response'], ['S1:R62:10', 
 }
 assert(golden.rows.some(row => row.response_body.earlier_snapshot?.artifact_id === '89'), 'a refused end keeps its newest snapshot');
 assert(golden.rows.some(row => row.response_body.snapshots_withheld), 'the fixture has a body whose snapshots were withheld');
+// The fixture's names sort differently in a language's order, so equal orders say both follow the contract's.
+const namesShown = view.trafficSortedRequests(model.filter(request => view.trafficRequestDomain(request) === 'names.example.test'), 'name').map(request => view.trafficTargetParts(request).name);
+assert.equal(namesShown.join(' '), '10.js 9.js a-b.js a.js a_b.js AB.js Ab.js ab.js B.js b.js z.js é.js ｚ.js 🙂.js', 'names by code point, folded first');
 for (const [sort, orders] of Object.entries(golden.orders)) {
   for (const [direction, sign] of [['asc', 1], ['desc', -1]]) {
     assert.deepEqual(orders[direction], view.trafficSortedRequests(model, sort, sign).map(request => request.id), `${sort} ${direction}`);
@@ -156,6 +161,10 @@ for (const [raw, expected] of Object.entries(golden.filters)) {
   assert.deepEqual([...result.matches.keys()], expected.ids, `filter ${raw}`);
   assert.deepEqual(result.sizes, expected.sizes, `filter ${raw} sizes`);
   assert.equal(result.hiddenInternal, expected.hidden_internal, `filter ${raw} hidden`);
+  // The footer's count is of the rows that are marked, whichever side counts them.
+  const parts = total => ({...total, parts: total.parts.map(({part, reason, requests}) => `${part} ${reason} ${requests}`).sort()});
+  assert.deepEqual(parts(expected.headers_lost), parts(view.trafficHeadersLostTotal(shownRows.filter(row => expected.ids.includes(row.id)))),
+    `filter ${raw} lost headers`);
   assert.deepEqual([result.timeline.first?.toString() ?? null, result.timeline.last?.toString() ?? null, result.timeline.buckets],
     [expected.timeline.first_time_ns, expected.timeline.last_time_ns, expected.timeline.buckets], `filter ${raw} timeline`);
 }

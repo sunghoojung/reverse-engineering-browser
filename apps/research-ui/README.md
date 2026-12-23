@@ -2233,7 +2233,9 @@ so every request is reachable. Each row names its place in the whole list
 through rows that are not mounted yet, and a focused row scrolled away leaves
 focus on the list until it returns. A request selected on another screen, by a
 citation, a link or Flow, is scrolled to once when Traffic shows, unless the
-filter hides it. Counts, the
+filter hides it. A selected row at the foot of the list stays in view when the
+inspector opens or the status line wraps and the list loses height
+(`make webkit-layout-check`, case `traffic-end`). Counts, the
 footer, tab chips, domain options, filters and search cover the
 whole session. Newest requests come first; rows that arrive above a scrolled
 viewport do not move it or the selection. Selecting a row whose records are not
@@ -2653,7 +2655,7 @@ capture, fetch anything or change a row.
 | `pane_layout.js` | Shared pointer and keyboard pane resizing, responsive constraints, and local size preferences |
 | `traffic_view.js` | Native request ledger cells (name, type, size, status, initiator, waterfall), request body record wording and artifact reads, the General coverage view, the stacked split, and the saved-capture export document |
 | `traffic_view_rows.js` | Row ordering, the read block and its mounted rows, request index rows in the row shape, selection, and URL/method/status/name search |
-| `traffic_view_coverage.js` | Header coverage of the loaded rows: missing final blocks and cookie lists by reason, possibly dropped records, and the footer's count of missing header sets |
+| `traffic_view_coverage.js` | Header coverage of the rows: missing final blocks and cookie lists by reason, possibly dropped records, what a row lost, and the footer's count of the rows that lost something |
 | `network_scope.js` | Counted browser-internal exclusions and the reversible browser-internal view filter |
 | `request_tabs.js` | Each Traffic row's tabs from tab sets and request tab links, tab page names and rows without a tab |
 | `traffic_body_view.js` | The code view of retained bytes that Response and a WebSocket message share: pretty print, wrap, hex windows, copy and find |
@@ -2739,16 +2741,18 @@ covers `chrome:`, `devtools:` and other internal schemes
 ([native network v3](../../protocol/native-network-v3.md)), and the footer
 reports what capture excluded, including memory-cache reuses past a renderer's
 budget ("N memory-cache reuses not recorded") and, apart, those in SVG images
-or popups that no tab owns. Header and cookie gaps of the loaded rows are one
-footer button, **N header sets missing**, so the footer keeps its size: it opens a
-breakdown below it (Space or Return; Escape closes it and returns focus) of
-header blocks and cookie lists that were not kept (with each reason: too large,
-past the limit of an older browser, a full queue, no file storage or no HTTP
-address), those that arrived too late to belong to a request, and requests that
-ended with only provisional headers, by reason (answered by the HTTP cache or a
-service worker, became a download, failed first, not reported). Each line's
-tooltip has the recorded reason names; `get_session_summary` has the same counts
-over the whole session. Sources reads retained artifact bytes only. A failed
+or popups that no tab owns. The rows marked **Headers lost** or **Cookies lost**
+are one footer button, such as **Headers lost in 31 requests**, so the footer keeps
+its size: it counts every such row that matches the filters (`headers_lost` of the
+[request index](../../protocol/request-index-v2.md)), and opens a breakdown below
+it (Space or Return; Escape closes it and returns focus) of how many requests lost
+which part and why (no record of it arrived, a download, too large, past the limit
+of an older browser, a full queue, no file storage or no HTTP address). Header
+blocks and cookie lists that arrived too late to belong to a request are on no
+row, so they have a line of their own and are not in the count; with no row
+marked the button names them. Each line's tooltip has the recorded names;
+`get_session_summary` also counts the requests that sent no headers by design.
+Sources reads retained artifact bytes only. A failed
 refresh preserves the last valid catalog, and a detached pending load is
 cancelled and cannot restore obsolete source text. Artifact loads, including
 Canvas previews, have no deadline: they show bytes read so far and can be

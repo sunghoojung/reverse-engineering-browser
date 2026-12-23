@@ -51,6 +51,8 @@ fn an_offset_past_every_end_gives_nothing() {
     for (open, cell) in [
         (&wasm, "1"),
         (&wasm, "1@1024"),
+        // A word that is in no region.
+        (&wasm, "1@65000"),
         (&wasm, "slots0"),
         (&list, "0"),
     ] {
@@ -83,13 +85,38 @@ fn a_search_ends_when_nobody_waits_for_it() {
     });
 }
 
+#[test]
+fn what_was_not_tried_is_told() {
+    let note = |lists| {
+        let open = open(&many_lists((lists, 40), 12, 400));
+        open.overview(0)["note"].to_string()
+    };
+    let (few, many) = (note(20), note(200));
+    assert!(!few.contains("left out"), "{few}");
+    assert!(many.contains("more lists and 0 more numbers"), "{many}");
+}
+
+#[test]
+fn what_was_not_tried_in_webassembly_is_told() {
+    let note = |locals| {
+        let open = open(&by_number(1 << 16, 4096, locals));
+        open.overview(9)["note"].to_string()
+    };
+    let (few, many) = (note(9), note(2000));
+    assert!(!few.contains("not every number"), "{few}");
+    assert!(many.contains("not every number"), "{many}");
+}
+
 /// A machine in WebAssembly whose position is the number of an instruction, in a
-/// memory of `size` bytes that is full of other things.
-fn by_number(size: u64, start: u64) -> File {
+/// memory of `size` bytes that is full of other things, beside `locals` more locals.
+fn by_number(size: u64, start: u64, locals: u64) -> File {
     let mut file = File::new();
     file.site(0, true)
         .place(None, 0, LOCAL, 0)
         .place(None, 0, MEMORY, 0);
+    for nth in 1..=locals {
+        file.place(None, 0, LOCAL, nth);
+    }
     let program: Vec<[u8; 4]> = (0..60u8)
         .map(|at| [at % 13 * 7 % 11, at % 8, at % 5, at % 3])
         .collect();
@@ -115,7 +142,7 @@ fn by_number(size: u64, start: u64) -> File {
 #[test]
 fn a_position_that_is_a_number_is_found_in_a_memory_of_megabytes() {
     let start = (3 << 20) + 4096;
-    let open = open(&by_number(4 << 20, start));
+    let open = open(&by_number(4 << 20, start, 0));
     let answer = open.overview(9);
     assert_eq!(
         (&answer["verdict"], &answer["note"]),

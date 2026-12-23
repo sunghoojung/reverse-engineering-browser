@@ -619,7 +619,9 @@ impl Job {
         }
         let best = looked.iter().max_by(|a, b| {
             let first = b.place().cmp(&a.place());
-            a.weight.total_cmp(&b.weight).then(first)
+            // A guess stays behind a sure one, however long it ran.
+            let sure = a.sure.cmp(&b.sure);
+            sure.then(a.weight.total_cmp(&b.weight)).then(first)
         });
         let Some(best) = best.filter(|one| one.weight > 0.0) else {
             // The first look stays: it shows what was looked at.

@@ -15,7 +15,10 @@ use crate::{
             files::{Disk, StreamSpec},
         },
     },
-    vm_state::guests::{self, File},
+    vm_state::{
+        guests::{self, File},
+        known::{Recorder, json_reader, json_text},
+    },
 };
 use serde_json::{Value, json};
 use std::{
@@ -309,6 +312,24 @@ fn less_likely_places_are_looked_at_when_the_likely_ones_are_no_machine() {
         looked[7]["note"],
         "No state could be kept at this place: this site was not reached."
     );
+}
+
+#[test]
+fn a_guess_does_not_stand_before_a_machine_however_long_it_ran() {
+    let (machine, steps, _) = guests::register_machine(20);
+    let record = Recorder::behind(machine, 2, steps.into());
+    let bench = Bench::new(2, &json_reader(record, &json_text(), 6));
+    let state = bench.run(anything());
+    let looked = |name: &str| {
+        let all = state["looked_at"].as_array().unwrap();
+        all.iter().map(|one| one[name].clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(looked("verdict"), ["vm", "vm"], "{state:#}");
+    assert_eq!(looked("sure")[1], "unsure", "{state:#}");
+    let ran = looked("steps").into_iter().map(|one| one.as_u64().unwrap());
+    let ran: Vec<u64> = ran.collect();
+    assert!(ran[1] > 5 * ran[0], "{ran:?}");
+    assert_eq!(state["site"], 0, "{state:#}");
 }
 
 #[test]

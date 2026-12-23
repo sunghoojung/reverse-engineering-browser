@@ -6,7 +6,7 @@ use crate::vm_state::{
     guests::File,
     known::{
         ADD, CALL, Code, END, GIVE, Guest, Holder, LESS, LOAD, MULTIPLY, Random, Recorder, Step,
-        Val, XOR, in_turns, no_other, plain, random_program, wasm_guest,
+        Val, XOR, in_turns, json_reader, json_text, no_other, plain, random_program, wasm_guest,
     },
     machine,
     view::{Open, Wanted},
@@ -736,64 +736,11 @@ fn a_search_for_uses_counts_the_steps_it_cannot_read() {
     assert!(uses["steps_unread"].as_u64().unwrap() >= 2, "{uses:#}");
 }
 
-/// A reader of JSON: it walks through a text and chooses by the letter it is at, takes
-/// numbers and names whole, and has a stack of the brackets.
-fn json_reader(text: &str, times: usize) -> File {
-    let mut record = Recorder::new();
-    let [place, i, stack_place, out_place, letter] =
-        ["text", "i", "stack", "out", "ch"].map(|name| record.name(None, name));
-    let mut last = Val::Undefined;
-    let bytes = text.as_bytes();
-    for _ in 0..times {
-        let (mut at, mut stack, mut out) = (0, Vec::new(), Vec::new());
-        while at < bytes.len() {
-            record.step(0);
-            record.set(place, Val::Text(text.into()));
-            record.set(i, Val::Whole(at as i64));
-            record.items(stack_place, Holder::List, &stack);
-            record.items(out_place, Holder::List, &out);
-            record.set(letter, last);
-            last = Val::Whole(bytes[at].into());
-            let rest = &bytes[at..];
-            at += match bytes[at] {
-                b'[' | b'{' => {
-                    stack.push(Val::Whole(bytes[at].into()));
-                    1
-                }
-                b']' | b'}' => {
-                    stack.pop();
-                    1
-                }
-                b'"' => {
-                    let long = rest[1..].iter().position(|one| *one == b'"').unwrap();
-                    out.push(Val::Text(text[at + 1..at + 1 + long].into()));
-                    long + 2
-                }
-                b'0'..=b'9' => {
-                    let long = rest.iter().position(|one| !one.is_ascii_digit()).unwrap();
-                    out.push(Val::Whole(text[at..at + long].parse().unwrap()));
-                    long
-                }
-                _ => 1,
-            };
-        }
-    }
-    record.end()
-}
-
 #[test]
 fn a_reader_of_one_text_is_no_machine_however_often_it_reads() {
-    let mut random = Random::new(9);
-    let rows: Vec<Json> = (0..24)
-        .map(|_| {
-            let mut any = |most| random.below(most);
-            let list: Vec<u64> = (0..1 + any(5)).map(|_| any(10_000)).collect();
-            json!({"name": "abcdefghij"[..1 + any(9) as usize], "at": any(500), "list": list})
-        })
-        .collect();
-    let text = json!(rows).to_string();
+    let text = json_text();
     for times in [1, 5] {
-        let open = open(&json_reader(&text, times));
+        let open = open(&json_reader(Recorder::new(), &text, times));
         assert!(!is_sure(&open), "{times}: {:#}", open.overview(5));
     }
 }

@@ -3,6 +3,7 @@
 //! does, and register machines whose operations a test makes up.
 #![allow(dead_code)]
 use super::guests::{File, LOCAL, MEMORY, NAME, REGISTERS};
+use serde_json::json;
 use std::collections::HashMap;
 
 /// A value of a guest in JavaScript.
@@ -60,6 +61,9 @@ pub enum Holder {
 #[derive(Default)]
 pub struct Recorder {
     file: File,
+    site: u64,
+    /// Places that the file had before.
+    before: u64,
     texts: HashMap<String, u64>,
     places: HashMap<(Option<u64>, u8, u64), u64>,
     values: HashMap<u64, Val>,
@@ -77,6 +81,22 @@ impl Recorder {
         one
     }
 
+    /// Writes a second site behind the first, whose guest had so many places, no texts
+    /// and so many steps.
+    pub fn behind(first: File, places: u64, steps: u64) -> Self {
+        let (mut file, mut end) = (first, File::default());
+        end.end(steps);
+        file.0.truncate(file.0.len() - end.0.len());
+        file.site(1, false);
+        Self {
+            file,
+            site: 1,
+            before: places,
+            steps,
+            ..Self::default()
+        }
+    }
+
     fn text(&mut self, text: &str) -> u64 {
         let next = self.texts.len() as u64;
         if let Some(known) = self.texts.get(text) {
@@ -88,11 +108,11 @@ impl Recorder {
     }
 
     pub fn place(&mut self, parent: Option<u64>, kind: u8, key: u64) -> u64 {
-        let next = self.places.len() as u64;
+        let next = self.before + self.places.len() as u64;
         if let Some(known) = self.places.get(&(parent, kind, key)) {
             return *known;
         }
-        self.file.place(parent, 0, kind, key);
+        self.file.place(parent, self.site, kind, key);
         self.places.insert((parent, kind, key), next);
         next
     }
@@ -105,7 +125,7 @@ impl Recorder {
     pub fn step(&mut self, depth: u64) {
         self.file.0.push(5);
         self.file
-            .unsigned(0)
+            .unsigned(self.site)
             .unsigned(1)
             .unsigned(3)
             .unsigned(depth);
@@ -483,4 +503,61 @@ pub fn wasm_guest(
         wrote = (value != registers[a]).then_some(a);
         registers[a] = value;
     }
+}
+
+/// Some JSON to read.
+pub fn json_text() -> String {
+    let mut random = Random::new(9);
+    let rows: Vec<serde_json::Value> = (0..24)
+        .map(|_| {
+            let mut any = |most| random.below(most);
+            let list: Vec<u64> = (0..1 + any(5)).map(|_| any(10_000)).collect();
+            json!({"name": "abcdefghij"[..1 + any(9) as usize], "at": any(500), "list": list})
+        })
+        .collect();
+    json!(rows).to_string()
+}
+
+/// A reader of JSON: it walks through a text and chooses by the letter it is at, takes
+/// numbers and names whole, and has a stack of the brackets.
+pub fn json_reader(mut record: Recorder, text: &str, times: usize) -> File {
+    let [place, i, stack_place, out_place, letter] =
+        ["text", "i", "stack", "out", "ch"].map(|name| record.name(None, name));
+    let mut last = Val::Undefined;
+    let bytes = text.as_bytes();
+    for _ in 0..times {
+        let (mut at, mut stack, mut out) = (0, Vec::new(), Vec::new());
+        while at < bytes.len() {
+            record.step(0);
+            record.set(place, Val::Text(text.into()));
+            record.set(i, Val::Whole(at as i64));
+            record.items(stack_place, Holder::List, &stack);
+            record.items(out_place, Holder::List, &out);
+            record.set(letter, last);
+            last = Val::Whole(bytes[at].into());
+            let rest = &bytes[at..];
+            at += match bytes[at] {
+                b'[' | b'{' => {
+                    stack.push(Val::Whole(bytes[at].into()));
+                    1
+                }
+                b']' | b'}' => {
+                    stack.pop();
+                    1
+                }
+                b'"' => {
+                    let long = rest[1..].iter().position(|one| *one == b'"').unwrap();
+                    out.push(Val::Text(text[at + 1..at + 1 + long].into()));
+                    long + 2
+                }
+                b'0'..=b'9' => {
+                    let long = rest.iter().position(|one| !one.is_ascii_digit()).unwrap();
+                    out.push(Val::Whole(text[at..at + long].parse().unwrap()));
+                    long
+                }
+                _ => 1,
+            };
+        }
+    }
+    record.end()
 }

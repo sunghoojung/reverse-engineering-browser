@@ -13,7 +13,7 @@ mod frames;
 pub mod guests;
 #[cfg(test)]
 #[path = "../tests/support/vm_known.rs"]
-mod known;
+pub(crate) mod known;
 pub mod listing;
 pub mod machine;
 pub mod meaning;

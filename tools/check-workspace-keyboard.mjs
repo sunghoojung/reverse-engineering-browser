@@ -96,6 +96,20 @@ const shortcut = digit => press(String(digit), {code: `Digit${digit}`, metaKey: 
   row.focus(); press('Tab', {altKey: true}); assert.equal(at(), 'inspector-tab-general', 'and so does Option+Tab, WebKit\'s Tab without Full Keyboard Access');
   run('state.trafficDetailOpen = false'); pane.hidden = true; row.remove();
 }
+// Sources opened by a control of another screen: the code takes the keyboard that
+// went away with it, but not while the debugger still reads the record that was
+// asked for, whose row takes it. The answer can come before or after that frame.
+{
+  const record = {type: 'request_watch_match', session_id: '1', process_id: 7, sequence_number: '3', frame_id: '9'};
+  context.record = record;
+  shortcut(1); find('#request-filter').focus();
+  run("showScreen('sources')"); settle(); assert.equal(at(), 'source-code-wrap');
+  shortcut(1); find('#request-filter').focus();
+  run("showScreen('sources')"); assert.equal(run('RebDebuggerSidebar.showObservation(record)'), true);
+  assert.equal(run('RebDebuggerSidebar.revealing()'), true);
+  settle(); assert.notEqual(at(), 'source-code-wrap', 'the record that is still read keeps its claim to the keyboard');
+  run('RebDebuggerSidebar.close()'); assert.equal(run('RebDebuggerSidebar.revealing()'), false);
+}
 // Escape closes a dock, the Console and History from anywhere outside a field.
 {
   shortcut(6);
@@ -154,4 +168,4 @@ const shortcut = digit => press(String(digit), {code: `Digit${digit}`, metaKey: 
 }
 assert.deepEqual(asyncErrors, []);
 release();
-console.log('PASS workspace keyboard: shortcuts reach each screen\'s main control, Tab enters the open request, Escape closes docks, Console and History, and arrows walk the menus (DOM model; focus rings and WebKit Tab order are rendered checks)');
+console.log('PASS workspace keyboard: shortcuts reach each screen\'s main control, Tab enters the open request, a record asked for in the debugger keeps the keyboard from the code, Escape closes docks, Console and History, and arrows walk the menus (DOM model; focus rings and WebKit Tab order are rendered checks)');

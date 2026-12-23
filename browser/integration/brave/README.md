@@ -362,9 +362,9 @@ is how a live session ends its browser, never gets there: Chromium answers it
 with `chrome::SessionEnding()`, which ends the process inside that function.
 `0028-flush-native-capture-at-session-end` therefore calls the same flush after
 `EndSession()` in `BraveBrowserProcessImpl`. The flush first asks each page
-process that paces its Wasm records for the omitted counts of its open window
-and waits up to 250 ms for them
-([the last window](../../../protocol/native-wasm-dispatch-v1.md#the-last-window)),
+process of a session with the `vm` category for the counts it still holds and
+waits up to 250 ms for them
+([the last counts](../../../protocol/native-stream-end-v1.md#the-last-counts)),
 then stops the session, which closes and drains every page process's queue and
 writes each stream's end record, then sends the ring and the spill, writes the
 browser stream's end record and closes the connection. It waits at most three

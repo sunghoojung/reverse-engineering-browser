@@ -48,6 +48,11 @@ pub(super) const LATE_WAIT: Option<Duration> = Some(Duration::from_secs(1));
 // answer a browser that still works gives.
 pub(super) const LATE_LIMIT: Duration = Duration::from_secs(300);
 
+// How long a request is made again while the browser is too busy to begin with
+// it, and how long after each refusal.
+pub(super) const BUSY_LIMIT: Duration = Duration::from_secs(6);
+pub(super) const BUSY_PAUSE: Duration = Duration::from_millis(200);
+
 // What keeps the browser from answering while the connection is sound.
 const HELD: &str = "A page does not answer while a dialog is open or while one of its scripts keeps running. The Console connection is kept";
 
@@ -56,6 +61,15 @@ pub(super) fn still_waiting() -> Error {
     Error::new(
         408,
         format!("The capture browser still owes the Console an earlier answer. {HELD}, and nothing was sent: try again in a few seconds."),
+    )
+    .with_code(Code::Timeout)
+}
+
+// The browser refused to begin for all of BUSY_LIMIT.
+pub(super) fn too_busy() -> Error {
+    Error::new(
+        408,
+        "The capture browser was too busy for the Console, as while a page opens many frames at once. Nothing was done and the Console connection is kept: try again in a few seconds.",
     )
     .with_code(Code::Timeout)
 }
@@ -201,7 +215,7 @@ impl ResponseHeader {
                 "Native console returned a malformed record",
             ));
         }
-        if operation == 1 && parsed.kind != 10 {
+        if operation == 1 && parsed.kind != 10 && !parsed.is_too_busy() {
             return Err(Error::conflict(
                 "Native document listing failed; restart the session",
             ));
@@ -221,6 +235,12 @@ impl ResponseHeader {
             })));
         }
         Ok(parsed)
+    }
+    // The browser did not begin with the request, because its own thread was
+    // busy for the half second it gives one (kNativeConsoleDispatchMillis). A
+    // command that was sent a Stop is answered the same way, but it had begun.
+    pub(super) fn is_too_busy(&self) -> bool {
+        self.status == 5 && self.bytes > 0
     }
     pub(super) fn value(&self, payload: &[u8], session: &str) -> Result<Value> {
         if self.kind == 10 {

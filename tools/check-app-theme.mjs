@@ -73,4 +73,11 @@ for (const [name, source] of [['dark', block(':root')], ['light', block(':root[d
   }
 }
 
+// Flow draws a request in the color a request has on every other screen. In the
+// light theme it once had the one of a script.
+const flow = await readFile(new URL('../apps/research-ui/flow_graph.css', import.meta.url), 'utf8');
+const lightFlow = flow.match(/:root\[data-theme="light"\] \{([^}]*)\}/)[1];
+assert.match(css, /--kind-request: var\(--rp-rose\);/);
+for (const name of ['request-ink', 'edge-sink', 'ink-sink']) assert.match(lightFlow, new RegExp(`--flow-${name}: var\\(--rp-rose\\);`), name);
+
 console.log('PASS app theme: one setting with the app appearance, System following macOS, a browser keeping its own choice, and disabled text apart from enabled in both themes');

@@ -51,10 +51,8 @@ fn accumulator(name: &str, class: JClass) -> Accumulator {
         "GetIterator",
         "GetNamedProperty",
     ];
-    if matches!(
-        class,
-        JClass::Jump | JClass::JumpLoop | JClass::TraceEnter
-    ) || KEEPS.contains(&name)
+    if matches!(class, JClass::Jump | JClass::JumpLoop | JClass::TraceEnter)
+        || KEEPS.contains(&name)
     {
         Accumulator::Keeps
     } else if name.starts_with("Lda") || REPLACES.contains(&name) {

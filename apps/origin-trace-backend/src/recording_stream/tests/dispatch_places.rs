@@ -6,10 +6,7 @@ use super::{
     js_ref::{Ins, JI, JI::*, func, i},
     reference::{NO_CALLER, World},
 };
-use crate::recording_stream::{
-    dispatch::Dispatcher,
-    js_place::NO_POSITION,
-};
+use crate::recording_stream::{dispatch::Dispatcher, js_place::NO_POSITION};
 
 /// The number of a turn, 6 to 1, is in register 0. Turns of 1, 2 and 3 have a
 /// case, whose body stands at 100 times the number; the others have none.
@@ -84,7 +81,11 @@ fn table(otherwise: usize) -> Vec<Ins> {
 /// Bodies in the order of `labels`, where 4 is `default`.
 fn bodies(labels: &[usize]) -> Vec<Ins> {
     let body = |label: usize| {
-        let at = if label == 4 { DEFAULT } else { 100 * label as u32 };
+        let at = if label == 4 {
+            DEFAULT
+        } else {
+            100 * label as u32
+        };
         let code = [Statement(at), Smi(1), Star(3), Statement(at + 5), Jump(9)];
         all([Label(label)].into_iter().chain(code))
     };
@@ -156,7 +157,12 @@ fn the_tests_v8_writes_before_a_table_are_part_of_the_choice() {
     selected.sort_unstable();
     assert_eq!(
         selected,
-        [(vec![], true), (vec![1], false), (vec![2], false), (vec![3], false)]
+        [
+            (vec![], true),
+            (vec![1], false),
+            (vec![2], false),
+            (vec![3], false)
+        ]
     );
 }
 

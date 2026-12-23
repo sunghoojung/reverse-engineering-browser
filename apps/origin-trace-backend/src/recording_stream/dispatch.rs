@@ -305,8 +305,7 @@ impl Places {
         // V8 tests a value before it looks in its table. What fails there is a
         // key the table does not hold, when it goes where such keys go.
         let default = self.default_of(plan).map(|(_, target)| target);
-        let recorded =
-            |at: &u32, to: &Target| self.keyed.contains_key(at) || Some(*to) == default;
+        let recorded = |at: &u32, to: &Target| self.keyed.contains_key(at) || Some(*to) == default;
         if !plan.calls.is_empty() {
             KEYS_CALL
         } else if plan.leaves.iter().all(|((at, _), to)| recorded(at, to)) {
@@ -573,8 +572,7 @@ impl StreamReader {
                     handler.offset = places.offsets.get(at as usize).copied();
                     if let Some((code, table)) = &script {
                         let joins = places.joins.get_or_init(|| js_place::joins(code));
-                        handler.source_position =
-                            js_place::source_position(code, table, joins, at);
+                        handler.source_position = js_place::source_position(code, table, joins, at);
                         if handler.source_position.is_none() {
                             handler.source_unavailable = Some(js_place::NO_POSITION);
                         }

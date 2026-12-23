@@ -318,6 +318,15 @@ pub(crate) struct Connection {
     pub(crate) bytes: [u64; 2],
 }
 
+impl Connection {
+    /// Of a connection without compression, where a message is as long on the wire
+    /// as in the log: whether the page sent one once the connection was gone. No
+    /// wire had it, and the log does not say which one it was.
+    pub(crate) fn sent_past_the_end(&self, direction: usize) -> bool {
+        direction == 0 && self.closed.as_ref().is_some_and(|end| !end.wire_complete)
+    }
+}
+
 const COLUMNS: &str = "session, process, request, refused, opened, closed, closed_sequence,
     payloads, records, expected, unstored, sent, sent_bytes, received, received_bytes";
 

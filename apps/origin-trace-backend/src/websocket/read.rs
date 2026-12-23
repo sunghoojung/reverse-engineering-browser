@@ -4,7 +4,7 @@
 //! names its segment without reading the ones before it. A message whose
 //! segment is not stored keeps its place and is said to be missing.
 use super::{
-    log::{self, DROPPED, Entries, FAILED, MESSAGE, PAGE_CLOSE, SERVER_CLOSE, header},
+    log::{self, DROPPED, Entries, FAILED, Missing, PAGE_CLOSE, SERVER_CLOSE, header},
     sizes::Wanted,
     store::{Connection, Part, RECORD_MISSING},
 };
@@ -60,6 +60,12 @@ pub(crate) enum Item {
     },
 }
 impl Item {
+    fn position(&self) -> u64 {
+        match self {
+            Self::Message(message) => message.position,
+            Self::Lost { position, .. } => *position,
+        }
+    }
     /// The position after the last message it stands for.
     pub(crate) fn end(&self) -> u64 {
         match self {
@@ -249,43 +255,44 @@ impl<'a> Log<'a> {
         items: &mut Vec<Item>,
     ) -> Result<()> {
         let part = self.parts[at].clone();
-        let (messages, found, reason) = match self.open(at)? {
-            Err(reason) => (Vec::new(), [0; 2], reason),
+        let (messages, missing, reason) = match self.open(at)? {
+            Err(reason) => {
+                let all = Missing::after([0; 2], &part.ranges);
+                (Vec::new(), vec![all], reason)
+            }
             Ok(bytes) => {
-                let (messages, found) =
+                let (messages, missing) =
                     messages(bytes, &part, wanted, limit - items.len(), preview);
-                let reason = if part.cut {
-                    "captured_cut"
-                } else {
-                    "log_damaged"
-                };
-                (messages, found, reason.to_owned())
+                (messages, missing, damage(&part).to_owned())
             }
         };
+        let before = items.len();
         items.extend(messages.into_iter().map(Item::Message));
-        // What follows the last message found: sent first, then received.
-        let there = found[0] + found[1];
-        let rest = [0, 1].map(|d| part.ranges[d].started.saturating_sub(found[d]));
-        for (from, end) in wanted.iter().filter(|run| run.1 > there) {
-            if items.len() == limit {
-                break;
+        for missing in &missing {
+            let first = wanted.partition_point(|run| run.1 <= missing.place);
+            let runs = wanted[first..].iter();
+            for (from, end) in runs.take_while(|run| run.0 < missing.end()).take(limit) {
+                let from = (*from).max(missing.place);
+                let (first, last) = (from - missing.place, end - missing.place);
+                let [sent, received] = missing.counts;
+                let last = last.min(sent + received);
+                let runs = [
+                    (first.min(sent), last.min(sent)),
+                    (first.max(sent) - sent, last.max(sent) - sent),
+                ];
+                items.push(Item::Lost {
+                    position: part.position() + from,
+                    ranges: [0, 1].map(|d| {
+                        let (first, last) = runs[d];
+                        let number = part.ranges[d].first + missing.before[d];
+                        (number + first, last - first)
+                    }),
+                    reason: reason.clone(),
+                });
             }
-            let from = (*from).max(there);
-            let (first, last) = (from - there, end - there);
-            let sent = (first.min(rest[0]), last.min(rest[0]));
-            let received = (first.max(rest[0]) - rest[0], last.max(rest[0]) - rest[0]);
-            items.push(Item::Lost {
-                position: part.position() + from,
-                ranges: [
-                    (part.ranges[0].first + found[0] + sent.0, sent.1 - sent.0),
-                    (
-                        part.ranges[1].first + found[1] + received.0,
-                        received.1 - received.0,
-                    ),
-                ],
-                reason: reason.clone(),
-            });
         }
+        items[before..].sort_by_key(Item::position);
+        items.truncate(limit);
         Ok(())
     }
 
@@ -310,6 +317,7 @@ impl<'a> Log<'a> {
         }
         let opened = self.connection.opened.as_ref();
         let deflate = opened.map(|opened| opened.deflate);
+        let past_the_end = [0, 1].map(|d| self.connection.sent_past_the_end(d));
         let recorded = opened.is_some_and(|opened| opened.deflate && opened.wire_observed);
         let wire = if self.wire && recorded {
             self.wire_sizes(&wanted)?
@@ -321,7 +329,8 @@ impl<'a> Log<'a> {
                 message.wire = match deflate {
                     Some(true) => wire.get(&(message.direction, message.number)).copied(),
                     // Without compression the two sizes are the same.
-                    Some(false) => message.finished.then_some(message.length),
+                    Some(false) => (message.finished && !past_the_end[message.direction])
+                        .then_some(message.length),
                     None => None,
                 };
             }
@@ -351,8 +360,8 @@ impl<'a> Log<'a> {
             if let Some(time) = piece.end_ns {
                 message.end_ns = time;
             }
-            if piece.last {
-                message.finished = true;
+            if let Some(finished) = piece.ends {
+                message.finished = finished;
                 return Ok(next);
             }
         }
@@ -374,7 +383,7 @@ impl<'a> Log<'a> {
             return Ok(Piece {
                 length: alone,
                 lost: part.lost.clone(),
-                last: range.started > 0 || range.finished > 0,
+                ends: (!runs_through).then_some(true),
                 end_ns: None,
             });
         }
@@ -383,28 +392,28 @@ impl<'a> Log<'a> {
             Err(reason) => Piece {
                 length: alone,
                 lost: Some(reason),
-                last: !runs_through,
+                ends: (!runs_through).then_some(true),
                 end_ns: None,
             },
             Ok(bytes) => {
                 let mut piece = Piece {
                     length: Some(0),
                     lost: None,
-                    last: false,
+                    ends: None,
                     end_ns: None,
                 };
-                for entry in Entries::new(bytes).filter(|entry| {
-                    entry.kind == MESSAGE && entry.direction == direction && entry.message == number
-                }) {
+                let mut parts = log::parts(bytes, direction, number, true);
+                for entry in parts.by_ref() {
                     piece.length = piece.length.map(|length| length + entry.length);
                     piece.end_ns = Some(entry.time_ns);
-                    piece.last = entry.last();
+                    piece.ends = entry.last().then_some(true);
                     if entry.kept() && (entry.held as u64) < entry.length {
                         piece.lost = Some("captured_cut".into());
                     }
                 }
-                if cut && !piece.last {
-                    piece.lost = Some("captured_cut".into());
+                if piece.ends.is_none() && (cut || parts.broken()) {
+                    piece.lost = Some(damage(&self.parts[at]).into());
+                    piece.ends = Some(false);
                 }
                 piece
             }
@@ -422,7 +431,7 @@ impl<'a> Log<'a> {
             Some(3) => (None, true),
             _ => (None, false),
         };
-        let (mut endings, mut lost) = (Vec::new(), false);
+        let (mut endings, mut lost, mut whole) = (Vec::new(), false, true);
         let (mut closed, mut ended) = (close.is_none(), !told);
         for at in (0..self.parts.len()).rev().take(ENDING_SEGMENTS) {
             let Ok(bytes) = self.open(at)? else {
@@ -430,7 +439,8 @@ impl<'a> Log<'a> {
                 continue;
             };
             let mut held = Vec::new();
-            for entry in Entries::new(bytes) {
+            let mut entries = Entries::new(bytes);
+            for entry in entries.by_ref() {
                 let (kind, network) = match entry.kind {
                     PAGE_CLOSE => ("page_close", false),
                     SERVER_CLOSE => ("server_close", false),
@@ -450,12 +460,14 @@ impl<'a> Log<'a> {
                         .then(|| String::from_utf8_lossy(entry.bytes(bytes)).into_owned()),
                 });
             }
+            // What was passed over may have been one of them.
+            whole &= entries.whole();
             endings.splice(0..0, held);
             if closed && ended {
                 break;
             }
         }
-        let searched = self.parts.len() <= ENDING_SEGMENTS;
+        let searched = whole && self.parts.len() <= ENDING_SEGMENTS;
         Ok((endings, !lost && (searched || (closed && ended))))
     }
 
@@ -492,12 +504,7 @@ impl<'a> Log<'a> {
             }),
         };
         let Some(place) = place else {
-            let reason = if part.cut {
-                "captured_cut"
-            } else {
-                "log_damaged"
-            };
-            return Ok(Err(reason.into()));
+            return Ok(Err(damage(&part).into()));
         };
         let mut items = Vec::new();
         self.items(at, &[(place, place + 1)], 1, 0, &mut items)?;
@@ -554,11 +561,8 @@ impl<'a> Log<'a> {
             match self.open(at)? {
                 Ok(bytes) => {
                     last = false;
-                    for entry in Entries::new(bytes).filter(|entry| {
-                        entry.kind == MESSAGE
-                            && entry.direction == direction
-                            && entry.message == number
-                    }) {
+                    let mut parts = log::parts(bytes, direction, number, at > start);
+                    for entry in parts.by_ref() {
                         let held = entry.bytes(bytes);
                         if open {
                             let from = offset.saturating_sub(reached).min(held.len() as u64);
@@ -579,6 +583,11 @@ impl<'a> Log<'a> {
                             open &= offset >= reached;
                         }
                         last = entry.last();
+                    }
+                    if parts.broken() && !self.parts[at].cut {
+                        // Where it goes on is not known.
+                        hole(&mut holes, reached, None, "log_damaged");
+                        break;
                     }
                     // Another message of the direction means this one ended.
                     last |= at > start && !through;
@@ -631,16 +640,27 @@ fn hole(holes: &mut Vec<Hole>, offset: u64, length: Option<u64>, reason: &str) {
     });
 }
 
+/// Why a part of the log that is stored does not hold all its record says.
+fn damage(part: &Part) -> &'static str {
+    if part.cut {
+        "captured_cut"
+    } else {
+        "log_damaged"
+    }
+}
+
 struct Piece {
     /// None where the record does not say.
     length: Option<u64>,
     lost: Option<String>,
-    last: bool,
+    /// The message goes no further: true when its end is in this part, false when
+    /// a part of it may be missing here and the rest cannot be told.
+    ends: Option<bool>,
     end_ns: Option<u64>,
 }
 
 /// The first `limit` messages that start in a segment at the places `wanted`,
-/// and how many of each direction start in it at all. A message that runs on is
+/// and those that should start in it and are not there. A message that runs on is
 /// not finished.
 fn messages(
     bytes: &[u8],
@@ -648,13 +668,16 @@ fn messages(
     mut wanted: &[(u64, u64)],
     limit: usize,
     preview: usize,
-) -> (Vec<Message>, [u64; 2]) {
+) -> (Vec<Message>, Vec<Missing>) {
     let mut messages: Vec<Message> = Vec::new();
-    let (mut found, mut current) = ([0u64; 2], [None::<usize>; 2]);
-    for (entry, place) in log::messages(bytes, part.ranges) {
+    let mut current = [None::<usize>; 2];
+    let mut entries = log::messages(bytes, part.ranges);
+    for (entry, place) in entries.by_ref() {
         let d = entry.direction;
+        if let Some(at) = current[d].take_if(|_| entry.broken) {
+            messages[at].lost = Some(damage(part).into());
+        }
         if let Some(place) = place {
-            found[d] += 1;
             current[d] = None;
             while wanted.first().is_some_and(|run| run.1 <= place) {
                 wanted = &wanted[1..];
@@ -700,5 +723,10 @@ fn messages(
             current[d] = None;
         }
     }
-    (messages, found)
+    for (d, open) in current.iter().enumerate() {
+        if let Some(at) = open.filter(|_| entries.gap(d)) {
+            messages[at].lost = Some(damage(part).into());
+        }
+    }
+    (messages, entries.missing())
 }

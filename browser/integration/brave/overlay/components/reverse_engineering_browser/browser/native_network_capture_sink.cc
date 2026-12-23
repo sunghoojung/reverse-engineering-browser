@@ -31,6 +31,7 @@
 #include "brave/components/reverse_engineering_browser/common/native_network_request.h"
 #include "brave/components/reverse_engineering_browser/common/native_network_response_body.h"
 #include "brave/components/reverse_engineering_browser/common/native_network_scope.h"
+#include "brave/components/reverse_engineering_browser/common/native_request_namespace.h"
 #include "brave/components/reverse_engineering_browser/common/native_request_stack.h"
 #include "content/public/browser/browser_context.h"
 #include "crypto/hash.h"
@@ -283,6 +284,10 @@ void ForwardNetworkHeaders(const NativeNetworkHeadersKind kind,
                                                        response_code);
 }
 
+void ForwardCorsPreflight(const NativeCorsPreflight& preflight) {
+  NativeNetworkCaptureSink::Get().RecordCorsPreflight(preflight);
+}
+
 std::uint8_t SameSiteCode(const net::CookieSameSite same_site) noexcept {
   switch (same_site) {
     case net::CookieSameSite::UNSPECIFIED:
@@ -459,6 +464,8 @@ void NativeNetworkCaptureSink::SetEmitter(const NativeProbeEmitter emitter,
     in_flight_header_blocks_.clear();
     unattributed_header_blocks_ = 0;
     unattributed_cookie_lists_ = 0;
+    open_preflights_.clear();
+    unclaimed_blocks_.clear();
   }
   // Header records are Network records, so without that category nothing
   // observes them; the expiry also closes the early-hints factory gate.
@@ -468,6 +475,10 @@ void NativeNetworkCaptureSink::SetEmitter(const NativeProbeEmitter emitter,
           ? &ForwardNetworkHeaders
           : nullptr,
       expires_at_monotonic_ns);
+  SetNativeCorsPreflightObserver(
+      emitter && (category_mask & NativeProbeCategoryMask(NativeProbeCategory::kNetwork)) != 0
+          ? &ForwardCorsPreflight
+          : nullptr);
   {
     base::AutoLock lock(navigation_lock_);
     navigation_initiators_ = {};
@@ -942,14 +953,16 @@ void NativeNetworkCaptureSink::RecordRequestStarted(
       static_cast<std::uint16_t>(std::clamp(request.resource_type, 0, 65535));
   event.header.scheme_class = static_cast<std::uint8_t>(ClassifyNativeScheme(request.url.scheme()));
   event.header.loader_kind = static_cast<std::uint8_t>(loader_kind);
+  event.header.parent_event_id = owner.asking_start;
   if (request.originated_from_service_worker) {
     event.header.flags |= static_cast<std::uint16_t>(NativeProbeFlag::kFromServiceWorker);
   }
   SetPayload(event, request.method, " ", request.url.host());
   // A renderer-issued record is linked through its renderer record instead.
   const NativeTabResolution clients =
-      loader_kind == NativeLoaderKind::kServiceWorkerScript && owner.service_worker_version >= 0 &&
-              !owner.extension
+      (loader_kind == NativeLoaderKind::kServiceWorkerScript ||
+       loader_kind == NativeLoaderKind::kCorsPreflight) &&
+              owner.service_worker_version >= 0 && !owner.extension
           ? NativeTabResolver::Get().ResolveVersion(owner.service_worker_version,
                                                     event.header.session_id)
           : NativeTabResolution{};
@@ -970,6 +983,9 @@ void NativeNetworkCaptureSink::RecordRequestStarted(
   }
   if (loader_kind == NativeLoaderKind::kNavigation && request.devtools_request_id) {
     EmitNavigationLink(emitter, event.header, *request.devtools_request_id);
+  }
+  if (loader_kind == NativeLoaderKind::kWorkerSubresource && frame_id == 0) {
+    CountUnreportedPreflight(request);
   }
   // Raw path and query are content; the body summary is metadata. Both follow
   // the start record as children so a dropped start cannot leave them unowned.
@@ -1012,6 +1028,8 @@ void NativeNetworkCaptureSink::RecordRequestStarted(
     }
     tracked = TrackedHeaders();
     tracked.open = HeaderHop{event.header, 0, std::move(url)};
+    tracked.start_sequence = event.header.sequence_number;
+    tracked.owner = owner;
   }
 }
 
@@ -1275,7 +1293,9 @@ std::uint64_t NativeNetworkCaptureSink::RecordResponseStarted(
     return sequence_number;
   }
   auto& bodies = NativeResponseBodyCapture::Get();
-  if (bodies.IsEnabled() && NativeArtifactCaptureSink::Get().IsEnabled()) {
+  if (IsNativePreflightRequest(request_id)) {
+    // The network service reads a preflight's headers and drops its body.
+  } else if (bodies.IsEnabled() && NativeArtifactCaptureSink::Get().IsEnabled()) {
     bodies.NoteResponseStarted(event.header);
   } else {
     EmitResponseBody(emitter, event.header, response_head,
@@ -1355,6 +1375,7 @@ void NativeNetworkCaptureSink::RecordRequestCompleted(
   emitter(event);
   if (capture_content_.load(std::memory_order_relaxed)) {
     NativeResponseBodyCapture::Get().OnCompleted(request_id, frame_id, status.error_code);
+    ExpirePreflightsOf(request_id);
   }
 }
 
@@ -1390,10 +1411,12 @@ void NativeNetworkCaptureSink::RecordNetworkHeaders(
     }
   };
   if (!tracked) {
-    // An unknown DevTools-owned ID, such as a CORS preflight's, is not this
-    // sink's request.
+    // An unknown DevTools-owned ID is a preflight whose request notification is
+    // still on its own pipe, or not this sink's request.
     if (RequestIdOfHeaderId(devtools_request_id) != 0) {
       lost();
+    } else {
+      KeepUnclaimedBlock(kind, devtools_request_id, headers, cookies, response_code);
     }
     return;
   }

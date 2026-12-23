@@ -4,7 +4,7 @@ use super::{
     Member, NO_ALPN, RequestIndex, Row, Summary, TAB_DOMAINS, TIMELINE_BUCKETS, clamp,
     query::RequestQuery,
     root, scheme_name,
-    sql::{Condition, collect, load, load_id, matching, order, row_tabs},
+    sql::{Condition, asking_row, collect, load, load_id, matching, order, preflights, row_tabs},
     view::{
         body_document, duration, initiator, main_frame, milliseconds, outcome, sizes,
         source_mismatch, view,
@@ -204,6 +204,19 @@ impl RequestIndex {
                     "type": shown.map(|row| row.resource.clone()), "mime_type": shown.and_then(|row| row.mime.clone())})
             }
         };
+        let named = |row: &Row| {
+            let view = super::view::view(row);
+            json!({"id": row.id, "method": view.method, "path": view.path, "status": view.status})
+        };
+        // The request a CORS preflight was sent for, null until the index holds
+        // it, and the preflights that were sent for this row.
+        document["preflight_for"] = json!(asking_row(db, &row)?.as_ref().map(named));
+        document["preflights"] = json!(
+            preflights(db, &row)?
+                .iter()
+                .map(named)
+                .collect::<Vec<_>>()
+        );
         let owned = row.extension.is_some() || !tabs.is_empty();
         document["tab_reason"] = json!((!owned).then(|| {
             crate::request_tabs::unresolved_reason(

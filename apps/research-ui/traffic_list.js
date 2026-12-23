@@ -60,6 +60,9 @@
         // stored-evidence window's own event window carries none).
         if (indexed.watch && (!request.watch || request.watch.ruleRead === false)) request.watch = indexed.watch;
         if (indexed.memoryCacheSourceRow) request.memoryCacheSourceRow = indexed.memoryCacheSourceRow;
+        // The other row of a CORS preflight, which a store copy or a window that lost it cannot name.
+        if (indexed.preflightFor) request.preflightFor = indexed.preflightFor;
+        if (indexed.preflights?.length) request.preflights = indexed.preflights;
         if (indexed.responseBodyIndex) request.responseBodyIndex = indexed.responseBodyIndex;
         // A window row without its response_started cannot tell that a
         // stopped request's zero lengths say nothing (requestSizes).
@@ -86,7 +89,8 @@
       // redraws the strip and the inspector, as the table already follows it.
       function trafficIndexFactsKey(request) {
         return request ? JSON.stringify([request.endLost, request.status, request.indexChecked, request.tabIds, request.tabLink,
-          request.extensionId, request.tabReason, request.shields, request.responseBodyIndex, request.memoryCacheSourceRow, request.watch]) : null;
+          request.extensionId, request.tabReason, request.shields, request.responseBodyIndex, request.memoryCacheSourceRow, request.watch,
+          request.preflightFor, request.preflights]) : null;
       }
 
       // Each index answer, first or later, reaches the rows retained for

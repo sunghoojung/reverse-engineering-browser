@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -24,6 +25,8 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/no_destructor.h"
 #include "base/synchronization/lock.h"
+#include "net/cookies/canonical_cookie.h"
+#include "net/cookies/cookie_access_result.h"
 
 #include "brave/components/reverse_engineering_browser/common/native_artifact_header.h"
 #include "brave/components/reverse_engineering_browser/common/native_navigation_initiator_hook.h"
@@ -163,6 +166,10 @@ class NativeNetworkCaptureSink final {
                             const std::vector<network::mojom::HttpRawHeaderPairPtr>& headers,
                             NativeNetworkCookies cookies = {},
                             std::int32_t response_code = 0) noexcept;
+  // The network_headers_hook preflight observer while a Network session is
+  // active: a CORS preflight becomes a request of its own, tied to the one it
+  // was sent for, or is counted (native_network_capture_preflights.cc).
+  void RecordCorsPreflight(const NativeCorsPreflight& preflight) noexcept;
   // Keeps a navigation's renderer stack by DevTools ID until its request starts.
   bool NoteNavigationInitiator(std::string_view devtools_request_id,
                                std::uint32_t renderer_process_id,
@@ -244,7 +251,44 @@ class NativeNetworkCaptureSink final {
     bool raw_response_due = false;
     // The loader pipe ended the request, whose blocks can still be on the other.
     bool ended = false;
+    // What a CORS preflight sent for this request takes from it.
+    std::uint64_t start_sequence = 0;
+    NativeBrowserRequestOwner owner{};
   };
+  // A preflight the network service reported and has not ended.
+  struct OpenPreflight final {
+    NativeProbeHeader row;
+    std::uint64_t asking_request_id = 0;
+    std::int64_t received_length = 0;
+  };
+  // A raw block that came before the notification that names its preflight:
+  // the two arrive on pipes that are not ordered with each other.
+  struct UnclaimedBlock final {
+    NativeNetworkHeadersKind kind = NativeNetworkHeadersKind::kRawRequest;
+    std::string devtools_id;
+    std::vector<network::mojom::HttpRawHeaderPairPtr> headers;
+    std::optional<std::vector<net::CookieWithAccessResult>> sent;
+    std::optional<std::vector<net::CookieAndLineWithAccessResult>> received;
+    std::int32_t response_code = 0;
+  };
+  void StartPreflight(const NativeCorsPreflight& preflight);
+  // Ends the open preflight `id` names, if any, and records its end.
+  void EndPreflight(std::string_view id,
+                    const network::URLLoaderCompletionStatus& status,
+                    std::string_view disposition);
+  // The network service reports nothing more of a preflight once the request it
+  // was sent for has ended, so an open one is ended after a wait for a report
+  // still on its way.
+  void ExpirePreflightsOf(std::uint64_t asking_request_id);
+  // A shared worker's factory has no DevTools observer, so nothing reports the
+  // preflights of its requests: each request that needs one is counted.
+  static void CountUnreportedPreflight(const network::ResourceRequest& request) noexcept;
+  // Requires header_lock_.
+  void KeepUnclaimedBlock(NativeNetworkHeadersKind kind,
+                          std::string_view devtools_request_id,
+                          const std::vector<network::mojom::HttpRawHeaderPairPtr>& headers,
+                          NativeNetworkCookies cookies,
+                          std::int32_t response_code);
   void EndHeaderHop(TrackedHeaders& tracked, bool emitted_extra_info);
   // The request a block the network service sent under this ID belongs to, or
   // null. Requires header_lock_.
@@ -295,6 +339,11 @@ class NativeNetworkCaptureSink final {
   std::map<std::uint64_t, std::array<std::uint8_t, 37>> in_flight_header_blocks_;
   std::uint32_t unattributed_header_blocks_ = 0;
   std::uint32_t unattributed_cookie_lists_ = 0;
+  // By the ID the network service gives each; header_lock_.
+  std::map<std::string, OpenPreflight, std::less<>> open_preflights_;
+  // Newest kept, oldest first; header_lock_.
+  std::deque<UnclaimedBlock> unclaimed_blocks_;
+  std::uint64_t preflights_ = 0;
   // Pending navigation links, newest kept.
   struct NavigationInitiator final {
     std::string devtools_id;

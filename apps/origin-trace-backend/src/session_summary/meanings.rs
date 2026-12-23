@@ -309,6 +309,9 @@ pub(super) fn body_case_meaning(case: &str) -> &'static str {
             "a service worker ended it, but its start slot was reused, so its outcome was not recorded"
         }
         "pending" => "no response or end yet",
+        "preflight" => {
+            "the answer to a CORS preflight, whose body the network service discards unread"
+        }
         "renderer_answered" => {
             "answered in the renderer without a URL loader (data:, blob: and other local schemes)"
         }

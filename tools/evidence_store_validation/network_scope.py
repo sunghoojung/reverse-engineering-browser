@@ -3,6 +3,17 @@
 from evidence_store_validation.schema import EXCLUSION_CLASSES, LOADER_KINDS
 
 
+# A CORS preflight (loader kind 11) names the request_started of the request it
+# was sent for, which came before it, and no renderer record.
+def valid_loader_kind(event: dict) -> bool:
+    kind = event["loader_kind"]
+    return (isinstance(kind, int) and not isinstance(kind, bool) and event["category"] == "network"
+            and kind in LOADER_KINDS.get(event["type"], ())
+            and (kind != 11 or event["request_id"] != "0" and event["initiator_process_id"] == 0
+                 and event["initiator_request_id"] == 0
+                 and 0 < int(event["parent_event_id"]) < int(event["sequence_number"])))
+
+
 def valid_capture_exclusion(event: dict, payload: bytes) -> bool:
     if (event["protocol_version"] != 3 or event["category"] != "network" or event["flags"] != 0
             or len(payload) != 16 or payload[:4] != bytes((1, 0, 16, 0)) or any(payload[5:8])
@@ -15,7 +26,7 @@ def valid_capture_exclusion(event: dict, payload: bytes) -> bool:
             and all(event[key] == "0" for key in zero) and event["process_id"] != 0
             and event["tab_id"] == 0 and event["status_code"] == 0 and event["error_code"] == 0
             and event["resource_type"] == 0 and event["initiator_request_id"] == 0
-            and (payload[4] not in (64, 66, 67, 69) or event["initiator_process_id"] == 0)
+            and (payload[4] not in (64, 66, 67, 69, 72) or event["initiator_process_id"] == 0)
             and (payload[4] not in (70, 71) or event["initiator_process_id"] != 0))
 
 
@@ -98,6 +109,6 @@ def valid_request_tab_link(event: dict, payload: bytes) -> bool:
 def valid_request_extension_link(event: dict, payload: bytes) -> bool:
     if len(payload) != 40 or not names_linked_record(event):
         return False
-    return (payload[:4] == bytes((1, 0, 40, 0)) and payload[4] in (4, 6, 17, 18, 19)
+    return (payload[:4] == bytes((1, 0, 40, 0)) and payload[4] in (4, 6, 11, 17, 18, 19)
             and not any(payload[5:8]) and all(ord("a") <= byte <= ord("p") for byte in payload[8:40])
-            and event["tab_id"] == 0 and names_browser_record(event) == (payload[4] in (4, 6)))
+            and event["tab_id"] == 0 and names_browser_record(event) == (payload[4] in (4, 6, 11)))

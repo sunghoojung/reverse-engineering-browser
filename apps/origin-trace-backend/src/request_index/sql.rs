@@ -8,7 +8,7 @@ use crate::{
     error::Result,
     index_db::{self, SqlResult},
 };
-use rusqlite::{Connection, OptionalExtension, types::Value as SqlValue};
+use rusqlite::{Connection, OptionalExtension, params, types::Value as SqlValue};
 
 /// One row per request: the columns queries filter, sort and count by,
 /// derived from its folded state at each write. The state itself is in
@@ -58,6 +58,16 @@ CREATE TABLE IF NOT EXISTS states(ordinal INTEGER PRIMARY KEY, data BLOB NOT NUL
 -- Third-party rows compare their site with their tab's latest document.
 CREATE INDEX IF NOT EXISTS rows_documents ON rows(tab, first_ns, ordinal)
     WHERE main_frame = 1 AND tab != 0;
+-- A CORS preflight names the request_started of the request it was sent for:
+-- the row that has it, and the preflights that name one.
+CREATE INDEX IF NOT EXISTS rows_starts ON rows(root_session, root_process, root_sequence)
+    WHERE start_request IS NOT NULL;
+CREATE TABLE IF NOT EXISTS preflights(
+    session TEXT NOT NULL,
+    process INTEGER NOT NULL,
+    sequence TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    PRIMARY KEY (session, process, sequence, ordinal)) WITHOUT ROWID;
 -- The session summary counts every row's body case from this compact index,
 -- without reading the rows or sorting them.
 CREATE INDEX IF NOT EXISTS rows_body_cases ON rows(body_case, body_withheld, body_earlier);
@@ -147,6 +157,46 @@ pub(super) fn row_tabs(connection: &Connection, row: &Row) -> Result<Vec<u64>> {
         tabs.sort_unstable();
     }
     Ok(tabs)
+}
+
+/// The row a CORS preflight was sent for, once the index holds it.
+pub(super) fn asking_row(connection: &Connection, row: &Row) -> Result<Option<Row>> {
+    let Some((session, process, sequence)) = &row.preflight_of else {
+        return Ok(None);
+    };
+    let ordinal: Option<i64> = connection
+        .prepare_cached(
+            "SELECT ordinal FROM rows WHERE start_request IS NOT NULL
+             AND root_session = ?1 AND root_process = ?2 AND root_sequence = ?3",
+        )
+        .sql()?
+        .query_row(params![session, process, sequence], |row| row.get(0))
+        .optional()
+        .sql()?;
+    ordinal.map(|ordinal| load(connection, ordinal)).transpose()
+}
+
+/// The CORS preflights sent for a row, one for each hop that needed one.
+pub(super) fn preflights(connection: &Connection, row: &Row) -> Result<Vec<Row>> {
+    let Some(start) = &row.roots[0] else {
+        return Ok(Vec::new());
+    };
+    let ordinals = collect(
+        connection
+            .prepare_cached(
+                "SELECT ordinal FROM preflights
+                 WHERE session = ?1 AND process = ?2 AND sequence = ?3 ORDER BY ordinal",
+            )
+            .sql()?
+            .query_map(
+                params![start.session, start.process, start.sequence],
+                |row| row.get::<_, i64>(0),
+            ),
+    )?;
+    ordinals
+        .into_iter()
+        .map(|ordinal| load(connection, ordinal))
+        .collect()
 }
 
 /// A query's condition over `rows r`, with its parameters in the order the

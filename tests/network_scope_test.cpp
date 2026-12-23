@@ -40,6 +40,8 @@ static_assert(static_cast<std::uint8_t>(reb::ExclusionClass::kMemoryCacheReuse) 
               reb::kNativeMemoryCacheReuseExclusion);
 static_assert(static_cast<std::uint8_t>(reb::ExclusionClass::kNonOrdinaryPageReuse) ==
               reb::kNativeNonOrdinaryPageReuseExclusion);
+static_assert(static_cast<std::uint8_t>(reb::ExclusionClass::kCorsPreflight) ==
+              reb::kNativeCorsPreflightExclusion);
 static_assert(reb::kMemoryCacheReusePayloadSize == reb::kNativeMemoryCacheReusePayloadSize &&
               reb::kMemoryCacheReuseHostSize == reb::kNativeMemoryCacheReuseHostSize &&
               reb::kMemoryCacheReuseStaticData == reb::kNativeMemoryCacheReuseStaticData &&
@@ -129,7 +131,9 @@ void Exclusions() {
   Case("memory-cache reuses with no renderer", Exclusion(70, 1, 0), false);
   Case("non-ordinary-page reuses of a renderer", Exclusion(71, 3, 4242), true);
   Case("non-ordinary-page reuses with no renderer", Exclusion(71, 1, 0), false);
-  Case("exclusion class above the table", Exclusion(72, 1, 4242), false);
+  Case("cors preflights at the browser", Exclusion(72, 2, 0), true);
+  Case("cors preflights with a producer", Exclusion(72, 1, 4242), false);
+  Case("exclusion class above the table", Exclusion(73, 1, 0), false);
   Case("zero count", Exclusion(16, 0, 4242), false);
   Case("unknown class", Exclusion(21, 1, 4242), false);
   Case("http is never excluded", Exclusion(2, 1, 4242), false);

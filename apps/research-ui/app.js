@@ -668,7 +668,8 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
         open: async id => { await selectTrafficRow(id); revealTrafficRow(id); }});
       const requestStackPanel = createRequestStackPanel({
         refresh: () => { if (state.inspectorTab === 'initiator') renderInspector(); },
-        open: frame => openResolvedFrame(frame.resolution)
+        open: frame => openResolvedFrame(frame.resolution),
+        openRequest: async id => { await selectTrafficRow(id); revealTrafficRow(id); }
       });
 
       const float32Panel = mountFloat32Inspector(document.querySelector('#tools-panel-float32'), {getArtifacts: () => state.artifacts});

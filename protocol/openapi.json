@@ -26664,6 +26664,8 @@
           "end_lost",
           "response_body",
           "memory_cache_source",
+          "preflight_for",
+          "preflights",
           "watch",
           "mime_type",
           "protocol",
@@ -26985,6 +26987,24 @@
             "response_body": {
               "$ref": "#/components/schemas/RequestRowResponseBody"
             },
+            "preflight_for": {
+              "description": "For a CORS preflight (initiator preflight), the request the browser sent it for. Null for every other row, and for a preflight whose request is not indexed.",
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/components/schemas/RequestRowPreflightPeer"
+                }
+              ]
+            },
+            "preflights": {
+              "type": "array",
+              "description": "The CORS preflights sent for this request, in capture order: one for each hop that needed one. Empty when the browser sent none, or used an answer it still held.",
+              "items": {
+                "$ref": "#/components/schemas/RequestRowPreflightPeer"
+              }
+            },
             "memory_cache_source": {
               "type": [
                 "object",
@@ -27147,6 +27167,7 @@
               "null"
             ],
             "enum": [
+              "preflight",
               "script",
               "parser",
               "renderer",
@@ -27157,7 +27178,7 @@
               "browser",
               null
             ],
-            "description": "Who started the request: script or the parser in a renderer (from its request_initiator_stack), script that started a navigation (a navigation_initiator_link), a renderer without a stack record, a service worker, or the browser process; null without a versioned record."
+            "description": "Who started the request: the network service for a CORS preflight (preflight; preflight_for names the request it asks for), script or the parser in a renderer (from its request_initiator_stack), script that started a navigation (a navigation_initiator_link), a renderer without a stack record, a service worker, or the browser process; null without a versioned record."
           },
           "initiator_frame": {
             "oneOf": [
@@ -53370,6 +53391,46 @@
         ],
         "description": "A filtered get_events document. event_window covers every byte read while waiting."
       },
+        "RequestRowPreflightPeer": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "The other row of a CORS preflight, named by its id for get_request_rows and Traffic.",
+          "required": [
+            "id",
+            "method",
+            "path",
+            "status"
+          ],
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "method": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "status": {
+              "description": "As the row's own status.",
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "failed",
+                    "incomplete",
+                    "finished"
+                  ]
+                }
+              ]
+            }
+          }
+        },
         "RequestRowResponseBody": {
           "type": "object",
           "additionalProperties": false,
@@ -53408,6 +53469,7 @@
                 "malformed",
                 "source_artifact",
                 "no_record",
+                "preflight",
                 "memory_cache",
                 "service_worker",
                 "failed_before_response",
@@ -54364,7 +54426,7 @@
           },
           "exclusions": {
             "type": "array",
-            "description": "Evidence the capture counted instead of recording, by class, from capture_exclusion records (protocol/native-network-v3.md). Requests are chrome, chrome_untrusted, brave, devtools and chrome_search scheme loads, webui_request requests WebUI renderers sent through the browser proxy, extension_worker requests of extension workers, devtools_load requests of the DevTools factory, service_worker_no_page requests of service workers no page used in this browser and browser_prefetch browser-initiated prefetches with no page; webui_renderer counts renderer processes with WebUI bindings or a WebUI process lock that were not admitted; memory_cache_reuse counts the memory-cache reuses a renderer from an earlier build did not record past its 4,096 per configuration, which would have been tab rows (current renderers record every reuse); non_ordinary_page_reuse counts its reuses in pages that are not ordinary (an SVG image's own document or a page popup), which no tab owns. These are named exclusions, never gaps or drops. Empty when nothing was excluded or REB_CAPTURE_BROWSER_INTERNAL=1 recorded browser-internal loads.",
+            "description": "Evidence the capture counted instead of recording, by class, from capture_exclusion records (protocol/native-network-v3.md). Requests are chrome, chrome_untrusted, brave, devtools and chrome_search scheme loads, webui_request requests WebUI renderers sent through the browser proxy, extension_worker requests of extension workers, devtools_load requests of the DevTools factory, service_worker_no_page requests of service workers no page used in this browser and browser_prefetch browser-initiated prefetches with no page; webui_renderer counts renderer processes with WebUI bindings or a WebUI process lock that were not admitted; memory_cache_reuse counts the memory-cache reuses a renderer from an earlier build did not record past its 4,096 per configuration, which would have been tab rows (current renderers record every reuse); non_ordinary_page_reuse counts its reuses in pages that are not ordinary (an SVG image's own document or a page popup), which no tab owns; cors_preflight counts the CORS preflights no recorded request names: all of them in a session without request content, those sent for a request the session does not record, and each request of a shared worker that needs one, also where an earlier answer still held, because the network service reports none of those. These are named exclusions, never gaps or drops. Empty when nothing was excluded or REB_CAPTURE_BROWSER_INTERNAL=1 recorded browser-internal loads.",
             "items": {
               "type": "object",
               "additionalProperties": false,
@@ -54389,7 +54451,8 @@
                     "service_worker_no_page",
                     "browser_prefetch",
                     "memory_cache_reuse",
-                    "non_ordinary_page_reuse"
+                    "non_ordinary_page_reuse",
+                    "cors_preflight"
                   ]
                 },
                 "unit": {
@@ -54631,6 +54694,7 @@
                           "malformed",
                           "source_artifact",
                           "no_record",
+                          "preflight",
                           "memory_cache",
                           "service_worker",
                           "failed_before_response",

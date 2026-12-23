@@ -29,6 +29,9 @@ headers=(
   services/network/public/mojom/http_raw_headers.mojom.h
   net/cookies/canonical_cookie.h net/cookies/cookie_access_result.h net/cookies/cookie_constants.h
   net/cookies/cookie_inclusion_status.h net/cookies/cookie_partition_key.h
+  base/location.h base/strings/string_util.h net/base/net_errors.h net/http/http_util.h
+  services/network/public/cpp/cors/cors.h services/network/public/mojom/devtools_observer.mojom.h
+  services/network/public/mojom/fetch_api.mojom.h
 )
 for header in "${headers[@]}"; do
   mkdir -p "$build/stubs/$(dirname "$header")"
@@ -42,6 +45,7 @@ sources="$root/browser/integration/brave/overlay/components/reverse_engineering_
 readonly sources
 "${CXX:-c++}" "${flags[@]}" -I"$fixture" -I"$build/stubs" -I"$root/tools/native-test-support" \
   -I"$build/include" -I"$root/include" "$fixture/main.cc" "$sources/browser/native_network_capture_sink.cc" \
+  "$sources/browser/native_network_capture_preflights.cc" \
   "$sources/common/native_network_headers_hook.cc" "$sources/common/native_navigation_initiator_hook.cc" \
   "$sources/common/native_probe_queue.cc" \
   "$sources/browser/native_tab_resolver.cc" \

@@ -9,6 +9,7 @@ use std::{fs, io::Write};
 mod bodies;
 mod body_fixtures;
 mod fixtures;
+mod preflights;
 mod queries;
 mod rows;
 mod stopped;
@@ -100,6 +101,7 @@ fn request_index_ui_parity_golden() {
     stopped::stopped(&mut store);
     stopped::saved(&mut store);
     stopped::left_in_place(&mut store);
+    preflights::preflights(&mut store);
     // A request a watch rule matched: the match is a child of its row.
     let initiated = store.push(
         41,

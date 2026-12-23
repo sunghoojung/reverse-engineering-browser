@@ -14,6 +14,7 @@ namespace reb {
 namespace {
 std::atomic<NativeNetworkHeadersObserver> g_observer{nullptr};
 std::atomic<std::uint64_t> g_expires_at_monotonic_ns{0};
+std::atomic<NativeCorsPreflightObserver> g_preflight_observer{nullptr};
 }  // namespace
 
 void SetNativeNetworkHeadersObserver(const NativeNetworkHeadersObserver observer,
@@ -41,6 +42,21 @@ void NotifyNativeNetworkHeaders(const NativeNetworkHeadersKind kind,
   if (const NativeNetworkHeadersObserver observer = g_observer.load(std::memory_order_acquire))
       [[unlikely]] {
     observer(kind, devtools_request_id, headers, cookies, response_code);
+  }
+}
+
+void SetNativeCorsPreflightObserver(const NativeCorsPreflightObserver observer) noexcept {
+  g_preflight_observer.store(observer, std::memory_order_release);
+}
+
+bool NativeCorsPreflightsObserved() noexcept {
+  return g_preflight_observer.load(std::memory_order_relaxed) != nullptr;
+}
+
+void NotifyNativeCorsPreflight(const NativeCorsPreflight& preflight) {
+  if (const NativeCorsPreflightObserver observer =
+          g_preflight_observer.load(std::memory_order_acquire)) [[unlikely]] {
+    observer(preflight);
   }
 }
 

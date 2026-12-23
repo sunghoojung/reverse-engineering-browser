@@ -49,6 +49,10 @@ inline constexpr std::uint8_t kNativeMemoryCacheReuseExclusion = 70;
 // Reuses in a page that is not ordinary (an SVG image's own document or a
 // page popup), which no tab owns.
 inline constexpr std::uint8_t kNativeNonOrdinaryPageReuseExclusion = 71;
+// CORS preflights the browser could put on no recorded request: those of a
+// session without content capture, of a request the session does not record,
+// and of a shared worker, whose requests that ask for one are counted.
+inline constexpr std::uint8_t kNativeCorsPreflightExclusion = 72;
 inline constexpr std::uint16_t kNativeCaptureExclusionPayloadVersion = 1;
 inline constexpr std::uint32_t kNativeCaptureExclusionPayloadSize = 16;
 // One counter per browser-internal scheme class, 16 to 20.

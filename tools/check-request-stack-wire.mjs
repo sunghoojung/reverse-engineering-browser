@@ -207,6 +207,22 @@ assert.match(tree.textContent, /Request call stack\s*Parser/);
 panel.render(tree, {events: [initiated], details: []}, [chain]);
 assert.match(tree.textContent, /No request call stack record/);
 
+// A CORS preflight names the request it was sent for, and that one its preflights; each opens the other.
+const shownRequests = [];
+const preflightPanel = createRequestStackPanel({load: () => assert.fail('a preflight has no stack to read'), refresh: () => {}, open: () => {},
+  openRequest: id => shownRequests.push(id)});
+const asking = {id: 'S1:R52:1', method: 'PUT', path: 'https://api.test/<b>', status: 200};
+preflightPanel.render(tree, {initiator: 'preflight', events: [], details: [], preflightFor: asking, preflights: []}, [chain]);
+assert.match(tree.textContent, /Sent for\s*PUT https:\/\/api\.test\/<b> · 200/);
+assert.doesNotMatch(tree.textContent, /call stack record/);
+tree.querySelector('button').click();
+preflightPanel.render(tree, {initiator: 'preflight', events: [], details: [], preflightFor: null, preflights: []}, [chain]);
+assert.match(tree.textContent, /not in the retained records/);
+preflightPanel.render(tree, {events: [initiated], details: [], preflights: [{id: 'S1:B7:9', method: 'OPTIONS', path: 'api.test', status: 'pending'}]}, [chain]);
+assert.match(tree.textContent, /CORS preflight\s*OPTIONS api\.test\s*Request initiator chain/);
+tree.querySelector('button').click();
+assert.deepEqual(shownRequests, ['S1:R52:1', 'S1:B7:9']);
+
 // A browser navigation row reads the renderer stack its link names.
 const linkCase = cases.find(item => item.name === 'navigation link');
 assert(linkCase?.valid, 'golden navigation link');
@@ -270,4 +286,4 @@ await outsidePending;
 await new Promise(resolve => setTimeout(resolve, 0));
 scriptOutside.render(tree, request, [chain]);
 assert.match(tree.textContent, /not in the scanned range/);
-console.log('PASS Initiator panel: frames as text, Wasm, unresolved reason, omitted marker, await, setTimeout and microtask segments, cut chain, worker stacks, Promise.then registrations, message segments from another process, no-script ends, promise stacks on with nothing remembered, rejected origins, per-thread budgets, the worker thread limit, navigation stacks, Parser, Worker loader, no record and an outside-scan status');
+console.log('PASS Initiator panel: frames as text, Wasm, unresolved reason, omitted marker, await, setTimeout and microtask segments, cut chain, worker stacks, Promise.then registrations, message segments from another process, no-script ends, promise stacks on with nothing remembered, rejected origins, per-thread budgets, the worker thread limit, navigation stacks, Parser, Worker loader, CORS preflights, no record and an outside-scan status');

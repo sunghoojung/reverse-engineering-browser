@@ -4,49 +4,26 @@ from __future__ import annotations
 
 import contextlib
 import http.client
-import io
 import json
 import os
 from pathlib import Path
 import tempfile
-import unittest
 from unittest import mock
 
 from live_acceptance import (bodies, cookies, debugger, driver, headers, limits, metadata, nostacks,
                              reserve, stacks, tabs, volume, wasm)
-from live_acceptance.evidence import (Api, ApiError, Session, decode_request_body, decode_request_target,
+from live_acceptance.evidence import (Api, ApiError, decode_request_body, decode_request_target,
                                       parse_header_block)
 from live_acceptance.fixture import payload, sha256
 from live_acceptance.pages import line_of, locate
 from live_acceptance.report import Report
-from live_acceptance.run import Run
-from live_acceptance_tests.fake_backend import Builder, FakeBackend, frame
-from live_acceptance_tests.support import INSTANCE, OPTIONS, fixture_for_all, header_values, request
+from live_acceptance_tests.evidence_case import EvidenceCase
+from live_acceptance_tests.fake_backend import frame
+from live_acceptance_tests.support import header_values
 
 
-class Evidence(unittest.TestCase):
+class Evidence(EvidenceCase):
     """The case checks pass on evidence that matches the server, and fail on a difference."""
-
-    def setUp(self):
-        self.backend = FakeBackend()
-        self.build = Builder(self.backend)
-        self.fx = fixture_for_all()
-        self.report = Report("test")
-        document = {"session_id": "1", "endpoint": self.backend.api.endpoint, "instance_id": INSTANCE,
-                    "log_file": "/nonexistent/launch.log", "session_dir": "/nonexistent"}
-        self.run_ = Run("content", self.fx, self.report, Session(document, self.backend.api), OPTIONS)
-        quiet = contextlib.ExitStack()
-        quiet.enter_context(contextlib.redirect_stdout(io.StringIO()))
-        quiet.enter_context(contextlib.redirect_stderr(io.StringIO()))
-        self.addCleanup(quiet.close)
-        self.addCleanup(self.fx.stop)
-        self.addCleanup(self.backend.stop)
-
-    def statuses(self):
-        return {line.case: line.status for line in self.report.lines}
-
-    def get(self, path, **kwargs):
-        return request(self.fx.port, path, **kwargs)
 
     def test_api_pages_rows_events_and_artifact_ranges(self):
         for index in range(1203):

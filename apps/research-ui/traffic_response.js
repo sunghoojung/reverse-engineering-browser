@@ -86,7 +86,7 @@ function responseBodyCase(request) {
   if (request.rank === undefined && !request.responseBody && !request.responseStarted) return 'unknown';
   const record = request.responseBody;
   if (record) return record.malformed ? 'malformed' : record.state;
-  if (request.responseStarted) return ['js', 'wasm'].includes(request.type) ? 'source_artifact' : 'no_record';
+  if (request.responseStarted) return request.initiator === 'preflight' ? 'preflight' : ['js', 'wasm'].includes(request.type) ? 'source_artifact' : 'no_record';
   if (request.memoryCache) return 'memory_cache';
   if (request.fromServiceWorker && !request.failed && !request.interrupted && request.rank >= 5) return 'service_worker';
   // A failure, an ended observation or an open request after a redirect is
@@ -116,6 +116,7 @@ function trafficResponseUnseen(request, contentSession, kind = responseBodyCase(
     no_record: contentSession
       ? 'No response body record. The body may still be arriving, or its record left the retained window.'
       : 'Response bodies are retained only in content capture sessions. Scripts and Wasm are retained in every session.',
+    preflight: 'The browser reads the status and headers of a CORS preflight and drops any body.',
     memory_cache: request?.staticData
       ? 'Decoded in the renderer: Blink decoded this data: URL or MHTML archive resource itself, so no request was made and no body passed the browser. A data: URL\'s content is the URL itself.'
       : 'Reused from the memory cache: Blink answered this load from a resource it already held, so no request was made and no body passed the browser.',
@@ -343,6 +344,7 @@ function trafficResponseCaseMeaning(kind) {
     source_artifact: 'retained as a source artifact', no_record: 'no body record', memory_cache: 'itself reused from the memory cache',
     service_worker: 'itself served by a service worker', failed_before_response: 'failed before any response',
     cancelled_before_response: 'cancelled before any response', interrupted: 'observation ended first', end_lost: 'its end was lost',
+    preflight: 'the answer to a CORS preflight, whose body the browser discards unread',
     pending: 'no response yet', renderer_answered: 'answered in the renderer', no_response: 'no response record'
   }[kind] ?? 'unknown';
 }

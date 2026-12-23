@@ -218,6 +218,11 @@ rings, `browser/native_probe_host.cc` sends them, and
 over it. The path, with the limits that keep a page from hanging, is in the
 [Brave integration guide](../../../README.md#native-recording-stream-opt-in-in-progress).
 
+A CORS preflight, which the network service sends itself, is a request of its
+own that names the one it was sent for
+(`browser/native_network_capture_preflights.cc`, Chromium patch `0079`,
+[contract](../../../../../../protocol/native-network-v3.md#cors-preflights)).
+
 Request records carry a scheme class (`common/native_network_scope.h`).
 Renderers count `chrome:`, `devtools:` and other internal-scheme requests in
 the shared queue instead of recording them, and the session does not admit

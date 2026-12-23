@@ -341,6 +341,9 @@
           const answered = response !== null || (versioned && ['request_completed', 'request_failed'].includes(event.type));
           // A memory-cache reuse is the renderer's own row; no loader made it.
           const rendererRow = event.type === 'request_initiated' || event.type === 'memory_cache_reuse';
+          // A CORS preflight, which the network service sent before the request its parent started.
+          const preflightOf = versioned && event.type === 'request_started' && event.loader_kind === 11
+            ? `${event.session_id}:${event.process_id}:${event.parent_event_id}` : previous?.preflightOf ?? null;
           // Initiator inputs: 1 renderer record, 2 service-worker start, 4 versioned record.
           const initiatorBits = (previous?.initiatorBits ?? 0) |
             (rendererRow || (versioned && event.initiator_process_id > 0) ? 1 : 0) |
@@ -407,10 +410,11 @@
             errorCode: versioned && event.error_code !== 0 ? event.error_code : previous?.errorCode ?? 0,
             loaderObserved,
             initiatorBits,
-            initiator: initiatorBits & 2 ? 'worker' : initiatorBits & 1 ? 'renderer' : initiatorBits & 4 && loaderObserved ? 'browser' : null,
+            preflightOf,
+            initiator: preflightOf ? 'preflight' : initiatorBits & 2 ? 'worker' : initiatorBits & 1 ? 'renderer' : initiatorBits & 4 && loaderObserved ? 'browser' : null,
             // Loader kind 2 is a download, which carries the main frame's type.
             mainFrame: Boolean(previous?.mainFrame) ||
-              (versioned && event.type === 'request_started' && event.resource_type === 0 && event.loader_kind !== 2)
+              (versioned && event.type === 'request_started' && event.resource_type === 0 && event.loader_kind !== 2 && !preflightOf)
           });
         });
         const rows = [...requests.values()];
@@ -442,6 +446,21 @@
           row.watch = requestWatchMatch(row.details);
           Object.assign(row, requestSizes(row));
           row.mainFrame = row.mainFrame && shownPage(row);
+        }
+        // A preflight and the request it was sent for name each other.
+        const summary = row => ({id: row.id, method: row.method, path: row.path, status: row.status});
+        const starts = new Map();
+        for (const row of rows) {
+          row.preflightFor = null;
+          row.preflights = [];
+          const start = row.events.find(event => event.type === 'request_started' && event.request_id !== '0');
+          if (start) starts.set(`${start.session_id}:${start.process_id}:${start.sequence_number}`, row);
+        }
+        for (const row of rows) {
+          const asking = row.preflightOf ? starts.get(row.preflightOf) : null;
+          if (!asking) continue;
+          row.preflightFor = summary(asking);
+          asking.preflights.push(summary(row));
         }
         // A walked initiator stack tells script starts from parser starts (protocol/native-network-v3.md).
         for (const row of rows) {

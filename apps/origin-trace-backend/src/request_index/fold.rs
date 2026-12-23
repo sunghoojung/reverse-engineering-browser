@@ -12,6 +12,10 @@ use super::{
 use crate::event_window::unsigned;
 use serde_json::Value;
 
+/// Loader kind of a CORS preflight, which the network service sends itself
+/// (protocol/native-network-v3.md "CORS preflights").
+const CORS_PREFLIGHT_KIND: u8 = 11;
+
 impl Row {
     pub(super) fn new(id: String, kind: &str, start: u64, end: u64) -> Self {
         Self {
@@ -70,6 +74,7 @@ impl Row {
             watch: None,
             renderer_start: None,
             browser_start: None,
+            preflight_of: None,
         }
     }
 }
@@ -278,7 +283,15 @@ pub(super) fn fold_lifecycle(
     if kind == "request_started" {
         row.worker_started |= flags & 4 != 0;
         // Kind 2 is a download, which carries the main frame's type.
-        row.main_frame |= number(&event["resource_type"]) == 0 && loader_kind != 2;
+        row.main_frame |= number(&event["resource_type"]) == 0
+            && !matches!(loader_kind, 2 | CORS_PREFLIGHT_KIND);
+        if loader_kind == CORS_PREFLIGHT_KIND {
+            row.preflight_of = Some((
+                text(&event["session_id"]),
+                number(&event["process_id"]) as u32,
+                text(&event["parent_event_id"]),
+            ));
+        }
         row.browser_start = Some(if loader_kind == 0 {
             row.browser_start.unwrap_or(0)
         } else {

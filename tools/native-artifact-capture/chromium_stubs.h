@@ -297,6 +297,7 @@ struct RedirectInfo {
   GURL new_url;
 };
 }  // namespace net
+#include "cors_preflight_stub.h"
 namespace network {
 struct ResourceRequest {
   int resource_type = 3;
@@ -308,8 +309,13 @@ struct ResourceRequest {
   net::HttpRequestHeaders cors_exempt_headers;
   std::shared_ptr<ResourceRequestBody> request_body;
   std::optional<std::string> devtools_request_id;
+  mojom::RequestMode mode = mojom::RequestMode::kNoCors;
+  std::optional<url::Origin> request_initiator;
+  bool is_revalidating = false;
 };
 struct URLLoaderCompletionStatus {
+  URLLoaderCompletionStatus() = default;
+  explicit URLLoaderCompletionStatus(int error) : error_code(error) {}
   int error_code = 0;
   base::ByteSize encoded_data_length;
   base::ByteSize decoded_body_length;
@@ -685,6 +691,10 @@ class NativeProbeSession {
   }
   void EmitExclusion(std::uint32_t process, std::uint8_t exclusion_class, std::uint64_t count) {
     exclusions.push_back({process, exclusion_class, count});
+  }
+  // Browser-wide counts name no renderer process.
+  void NoteBrowserRequestExcluded(std::uint8_t exclusion_class) {
+    exclusions.push_back({0, exclusion_class, 1});
   }
   const NativeWasmSampleBudgetPolicy& wasm_sample_budget() const { return wasm_budget; }
   void Emit(const NativeProbeEvent& event) const {

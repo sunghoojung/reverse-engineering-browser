@@ -113,6 +113,7 @@ function trafficIndexRequest(row, origin) {
     // Index-only facts: every row's body case, and the row a reuse names with its body.
     responseBodyIndex: row.response_body ?? null, memoryCacheSource: row.memory_cache_source?.id ?? null,
     memoryCacheSourceRow: row.memory_cache_source ?? null,
+    preflightFor: row.preflight_for ?? null, preflights: row.preflights ?? [],
     mimeType: row.mime_type, protocol: row.protocol,
     responseTimestamp: row.response_time_ns === null ? null : BigInt(row.response_time_ns), errorCode: row.error_code,
     loaderObserved: row.loader_observed, initiator: row.initiator, mainFrame: row.main_frame, browserInternal: row.browser_internal,

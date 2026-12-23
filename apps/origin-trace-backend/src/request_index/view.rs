@@ -34,7 +34,9 @@ fn short_name(target: &str) -> String {
 }
 
 pub(super) fn initiator(row: &Row) -> Option<&'static str> {
-    if row.worker_started {
+    if row.preflight_of.is_some() {
+        Some("preflight")
+    } else if row.worker_started {
         Some("worker")
     } else if row.renderer && (2..=4).contains(&row.stack_thread) && row.stack_state != 3 {
         // A version 3 stack from a worker's isolate (protocol/native-network-v3.md).
@@ -58,6 +60,7 @@ pub(super) fn initiator(row: &Row) -> Option<&'static str> {
 }
 pub(super) fn initiator_label(row: &Row) -> Option<&'static str> {
     initiator(row).map(|kind| match kind {
+        "preflight" => "Preflight",
         "worker" => "Service worker",
         "worker_script" => "Worker script",
         "worker_loader" => "Worker loader",
@@ -128,7 +131,9 @@ pub(super) fn body_case(row: &Row) -> (&'static str, Option<&BodyChild>) {
         return (case, Some(body));
     }
     let case = if row.response.is_some() {
-        if matches!(row.resource.as_str(), "js" | "wasm") {
+        if row.preflight_of.is_some() {
+            "preflight"
+        } else if matches!(row.resource.as_str(), "js" | "wasm") {
             "source_artifact"
         } else {
             "no_record"

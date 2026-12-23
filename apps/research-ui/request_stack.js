@@ -180,7 +180,7 @@ const REQUEST_STACK_NAVIGATIONS = Object.freeze({location: 'a location assignmen
 const REQUEST_STACK_RETRY_MS = 2000;
 const REQUEST_STACK_CACHE = 32;
 
-function createRequestStackPanel({open, refresh, load = null}) {
+function createRequestStackPanel({open, refresh, load = null, openRequest = null}) {
   const cache = new Map();
   const fetchStack = load ?? (async parameters => {
     const response = await fetch(`/api/request-stack?${new URLSearchParams(parameters)}`, {cache: 'no-store', signal: AbortSignal.timeout(10000)});
@@ -324,7 +324,39 @@ function createRequestStackPanel({open, refresh, load = null}) {
     return [...nodes, ...stackNodes(stack, null)];
   }
 
+  // A request named by another row, opened when this view can.
+  function requestItem({id, method, path, status}) {
+    const text = `${method} ${path}${status === 'pending' ? '' : ` · ${status}`}`;
+    if (!openRequest) return row(text, 'request-stack-frame');
+    const item = document.createElement('li');
+    item.className = 'request-stack-frame';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'request-stack-open';
+    button.textContent = text;
+    button.title = `Show this request in Traffic: ${id}`;
+    button.addEventListener('click', () => openRequest(id));
+    item.append(button);
+    return item;
+  }
+  function requestList(label, requests) {
+    const list = document.createElement('ol');
+    list.className = 'request-stack-frames';
+    list.setAttribute('aria-label', label);
+    list.append(...requests.map(requestItem));
+    return list;
+  }
+
+  // A CORS preflight has no caller of its own: it names the request it was sent for.
+  function preflightSection(request) {
+    return [heading('Sent for'), request.preflightFor
+      ? requestList('The request this preflight was sent for', [request.preflightFor])
+      : note('The request it was sent for is not in the retained records.'),
+    note('The browser sent this CORS preflight itself, to ask the server whether the page may send that request. The code that asked is on that request.')];
+  }
+
   function stackSection(request) {
+    if (request?.initiator === 'preflight') return preflightSection(request);
     const nodes = [heading('Request call stack')];
     const initiated = request?.events?.find(event => event.type === 'request_initiated') ?? null;
     const stackEvent = initiated ? (request.details ?? []).find(event => event.type === 'request_initiator_stack' &&
@@ -380,7 +412,9 @@ function createRequestStackPanel({open, refresh, load = null}) {
   }
 
   function render(container, request, chainNodes) {
-    container.replaceChildren(...stackSection(request), heading('Request initiator chain'), ...chainNodes);
+    const preflights = request?.preflights?.length
+      ? [heading('CORS preflight'), requestList('CORS preflights sent for this request', request.preflights)] : [];
+    container.replaceChildren(...stackSection(request), ...preflights, heading('Request initiator chain'), ...chainNodes);
   }
 
   return {render};

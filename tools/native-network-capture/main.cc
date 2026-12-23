@@ -121,6 +121,8 @@ constexpr auto kRaw = reb::NativeNetworkHeadersKind::kRawRequest;
 
 #include "cookie_lists_test.h"
 
+#include "cors_preflight_test.h"
+
 // A navigation's request start names the renderer stack its loader noted.
 void NavigationLinks() {
   auto& sink = reb::NativeNetworkCaptureSink::Get();
@@ -449,6 +451,7 @@ int main() {
   HeaderBlocks();
   LateHeaderBlocks();
   CookieLists();
+  CorsPreflights();
   NavigationLinks();
   FactoryOwners();
   // No path of the network sink, the response body capture or the tab links

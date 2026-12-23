@@ -42,6 +42,7 @@ fn label(class: u8) -> LeftOut {
         Some("memory_cache_reuse" | "non_ordinary_page_reuse") => {
             ("memory-cache reuse", "memory-cache reuses")
         }
+        Some("cors_preflight") => ("CORS preflight", "CORS preflights"),
         Some("webui_renderer" | "webui_request") => {
             ("browser-internal page", "browser-internal pages")
         }

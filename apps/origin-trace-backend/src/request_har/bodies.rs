@@ -243,7 +243,7 @@ pub(super) fn response_body(
         | "failed_before_response"
         | "cancelled_before_response" => None,
         "source_artifact" if !sources || bodiless => None,
-        "no_record" if bodiless => None,
+        "no_record" | "preflight" if bodiless => None,
         "source_artifact" => {
             let mut created = artifacts.iter().filter(|artifact| is_source(row, artifact));
             match (created.next(), created.next()) {

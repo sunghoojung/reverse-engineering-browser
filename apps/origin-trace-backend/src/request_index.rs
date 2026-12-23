@@ -46,7 +46,7 @@ pub const SIDECAR_SUFFIX: &str = ".requests-v2";
 const LEGACY_SUFFIX: &str = ".requests-v1";
 const FORMAT: &str = "reb-request-index-v2";
 /// The index's row layout; an index of another layout is rebuilt from byte 0.
-const LAYOUT: &str = "reb-request-index-v2/7";
+const LAYOUT: &str = "reb-request-index-v2/7+preflights";
 const RECORD_BYTES: usize = 4096;
 /// How long a read folds new records before it answers from what is indexed.
 /// The backend's indexer folds the rest in the background, so a long store
@@ -255,6 +255,8 @@ struct Row {
     /// why a row without an owner has none (`request_tabs::unresolved_reason`).
     renderer_start: Option<(u8, bool)>,
     browser_start: Option<u8>,
+    /// A CORS preflight: the `request_started` of the request it was sent for.
+    preflight_of: Option<(String, u32, String)>,
 }
 
 struct View {

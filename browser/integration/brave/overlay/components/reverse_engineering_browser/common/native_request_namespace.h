@@ -6,6 +6,8 @@
 #ifndef BRAVE_COMPONENTS_REVERSE_ENGINEERING_BROWSER_COMMON_NATIVE_REQUEST_NAMESPACE_H_
 #define BRAVE_COMPONENTS_REVERSE_ENGINEERING_BROWSER_COMMON_NATIVE_REQUEST_NAMESPACE_H_
 
+#include <cstdint>
+
 namespace reb {
 
 // Ordinals of content::ContentBrowserClient::URLLoaderFactoryType at pinned
@@ -24,6 +26,15 @@ enum class NativeUrlLoaderFactoryKind : int {
   kDevTools = 8,
   kEarlyHints = 9,
 };
+
+// A CORS preflight has no request ID of Brave's, whose counter starts at 1 for
+// each profile, so the sink numbers it from here: apart from every such ID and
+// below 2^53, where JavaScript still holds it exactly.
+inline constexpr std::uint64_t kNativePreflightRequestBase = std::uint64_t{1} << 52U;
+
+[[nodiscard]] constexpr bool IsNativePreflightRequest(const std::uint64_t request_id) noexcept {
+  return request_id > kNativePreflightRequestBase;
+}
 
 inline bool NativeRendererIssuedRequestId(int factory_type) noexcept {
   return factory_type == static_cast<int>(NativeUrlLoaderFactoryKind::kDocumentSubResource) ||

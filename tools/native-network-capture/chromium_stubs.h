@@ -140,8 +140,27 @@ struct ThreadPool {
   static inline std::vector<OnceCallback<void()>> pending;
 };
 using OnceClosure = OnceCallback<void()>;
+struct TimeDelta {
+  std::int64_t ns = 0;
+};
+inline TimeDelta Nanoseconds(std::int64_t value) {
+  return {value};
+}
 // The sink's own sequence: tasks posted back to it wait until a test runs them.
 struct SequencedTaskRunner {
+  static bool HasCurrentDefault() { return true; }
+  template <class Task>
+  void PostDelayedTask(const Location&, Task task, TimeDelta delay) {
+    delayed.emplace_back(delay.ns, OnceClosure(std::move(task)));
+  }
+  static std::size_t RunDelayed() {
+    auto due = std::exchange(delayed, {});
+    for (auto& [delay, task] : due) {
+      std::move(task).Run();
+    }
+    return due.size();
+  }
+  static inline std::vector<std::pair<std::int64_t, OnceClosure>> delayed;
   static std::shared_ptr<SequencedTaskRunner> GetCurrentDefault() {
     return std::make_shared<SequencedTaskRunner>();
   }
@@ -236,6 +255,7 @@ struct RedirectInfo {
   GURL new_url;
 };
 }  // namespace net
+#include "cors_preflight_stub.h"
 namespace network {
 struct ResourceRequest {
   int resource_type = 1;
@@ -247,8 +267,13 @@ struct ResourceRequest {
   net::HttpRequestHeaders cors_exempt_headers;
   std::shared_ptr<ResourceRequestBody> request_body;
   std::optional<std::string> devtools_request_id;
+  mojom::RequestMode mode = mojom::RequestMode::kNoCors;
+  std::optional<url::Origin> request_initiator;
+  bool is_revalidating = false;
 };
 struct URLLoaderCompletionStatus {
+  URLLoaderCompletionStatus() = default;
+  explicit URLLoaderCompletionStatus(int error) : error_code(error) {}
   int error_code = 0;
   base::ByteSize encoded_data_length;
   base::ByteSize decoded_body_length;
@@ -425,6 +450,10 @@ class NativeProbeSession {
     return session;
   }
   std::uint64_t NextBrowserSequence() { return ++sequence_; }
+  void NoteBrowserRequestExcluded(std::uint8_t exclusion_class) {
+    excluded.push_back(exclusion_class);
+  }
+  std::vector<std::uint8_t> excluded;
   // How many numbers the browser took so far.
   std::uint64_t Taken() const { return sequence_; }
 

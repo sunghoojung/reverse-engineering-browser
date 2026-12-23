@@ -54,6 +54,7 @@ stored v1 or v2 meaning. [SAFETY.md](../SAFETY.md) governs capture and export.
 | Exclusion class 68, 69 | `service_worker_no_page`, `browser_prefetch` | Request scope and tabs |
 | Exclusion class 70 | `memory_cache_reuse` | Request scope and tabs |
 | Exclusion class 71 | `non_ordinary_page_reuse` | Request scope and tabs |
+| Exclusion class 72, loader kind 11, Chromium patch 0079 | `cors_preflight`, `observe-cors-preflights` | [CORS preflights](#cors-preflights) |
 | Probe queue version 4 | the memory-cache counters | Request scope and tabs |
 | Chromium patch 0038 | `record-synchronous-requests-on-calling-thread` | Request scope and tabs |
 | Chromium patch 0039, 0040 | `finish-service-worker-ends`, `record-memory-cache-reuse` | Request scope and tabs |
@@ -176,7 +177,9 @@ Exclusion classes 16 to 20 count requests of that scheme class. Class 64
 `memory_cache_reuse` counts the [memory-cache reuses](#memory-cache-reuse) a
 renderer did not record past its budget, which would have been tab rows, and
 class 71 `non_ordinary_page_reuse` those in a page that is not ordinary, which
-no tab owns; both always have its `initiator_process_id`. Consumers keep 68
+no tab owns; both always have its `initiator_process_id`. Class 72
+`cors_preflight` counts the [preflights](#preflights-that-are-counted) no
+recorded request names, browser-wide. Consumers keep 68
 and 69 valid. The count is cumulative within the session for
 one `(initiator_process_id, class)`, so a later record supersedes an earlier
 one and a lost record loses nothing that a later one reports. Consumers take
@@ -489,7 +492,7 @@ new `WebContents`.
 #### Loader kind
 
 Byte 141 of the envelope, formerly reserved, is the request's loader kind. It
-is nonzero only on network `request_started` (browser, 1 to 10) and
+is nonzero only on network `request_started` (browser, 1 to 11) and
 `request_initiated` and `memory_cache_reuse` (renderer, 16 to 22). JSON carries
 it as `loader_kind`, written only when nonzero.
 
@@ -505,6 +508,7 @@ it as `loader_kind`, written only when nonzero.
 | 8 | `prefetch` | |
 | 9 | `devtools` | |
 | 10 | `early_hints` | |
+| 11 | `cors_preflight` | A [CORS preflight](#cors-preflights), which no factory of the proxy sees |
 | 16 | `document` | Renderer: the fetch's own `FetchContext` is a document; `frame_id` is its frame |
 | 17 | `dedicated_worker` | Renderer: `frame_id` is the fold of the `DedicatedWorkerToken` |
 | 18 | `shared_worker` | `frame_id` is the fold of the `SharedWorkerToken` |
@@ -691,7 +695,7 @@ extension whose context made one request. The envelope names the record as
 | ---: | ---: | --- |
 | 0 | 2 | payload version, `1` |
 | 2 | 2 | payload size, `40` |
-| 4 | 1 | the record's loader kind: 4 or 6 for a browser record, 17 to 19 for a renderer one |
+| 4 | 1 | the record's loader kind: 4, 6 or 11 for a browser record, 17 to 19 for a renderer one |
 | 5 | 3 | reserved, zero |
 | 8 | 32 | extension id, 32 ASCII letters `a` to `p` |
 
@@ -1012,6 +1016,62 @@ Still required before declaring this browser-ready:
    `non_ordinary_page_reuse` exclusion; a page that reuses more than 4,096
    resources reports the rest as `memory_cache_reuse` exclusions.
 
+## CORS preflights
+
+Before a cross-origin request that needs the server's permission, the network
+service sends an `OPTIONS` request of its own. No loader factory carries it, so
+the proxy never sees it; the service reports it to the DevTools observer of the
+request's factory instead ([binding](#network-service-binding-at-the-pinned-chromium)),
+with `OnCorsPreflightRequest`, `OnCorsPreflightResponse` and
+`OnCorsPreflightRequestCompleted`. Chromium patch
+`0079-observe-cors-preflights` hands each to `network_headers_hook`, and
+`browser/native_network_capture_preflights.cc` records it as a request:
+
+- `request_started` with loader kind 11, the method, the host, the asking
+  request's resource type, tab, frame and BrowserContext, and in
+  `parent_event_id` the sequence number of the **asking request's**
+  `request_started`. Its `initiator_process_id` and `initiator_request_id` are
+  zero: no renderer sent it. A redirected request can ask once per hop, so a
+  request can have several preflights, all naming its one start.
+- Its request ID is 2^52 plus a counter: apart from every ID the proxy takes,
+  and below 2^53, where JavaScript still holds it exactly.
+- The children any request has: `request_target`, `request_body` (`no_body`),
+  the header blocks of both sides, `browser` and `network`, and a
+  `response_started` with the status, protocol and address.
+- One end. `request_completed` says only that the server answered: a refusal the
+  CORS check found in that answer fails the asking request, not the preflight.
+  `request_failed` has the net error (a redirected preflight ends with
+  `ERR_INVALID_REDIRECT` and no response). When the asking request ended and
+  no end arrived for two seconds, the preflight ends as `proxy_destroyed`.
+- No `response_body`: the network service drops the body unread, and the row's
+  body case is `preflight`. An older browser recorded none of this.
+
+A preflight sent for a service worker's request, which has no tab of its own,
+is linked like that worker's script fetch: by a `request_tab_link` to the
+worker's tabs, or a `request_extension_link` for an extension's worker, each a
+child of the preflight's own start.
+
+An answer the network service still holds from an earlier preflight
+(`Access-Control-Max-Age`) sends nothing, so there is no row and nothing is
+missing.
+
+#### Preflights that are counted
+
+A preflight with no recorded request to name is counted in `capture_exclusion`
+class 72, never dropped in silence:
+
+- In a session without request content no request has the ID that would name it.
+- The request it was sent for is not recorded, for a reason that has its own
+  count (browser-internal traffic, an extension worker, a queue that was full).
+- A shared worker's factory has no observer at the pin, so the service reports
+  none of its preflights. The sink counts each request of a shared worker that
+  needs one by the rule of the network service's `NeedsPreflight`; one that an
+  earlier answer covered is counted too, so the count is an upper bound.
+
+`make native-network-capture-check` compiles the overlay's own sources over
+stubs and drives rows, order on the unordered pipes, redirects, failures and
+each count.
+
 ## What Shields did
 
 Two records name Shields, so their doing is not read as the server's or the
@@ -1262,6 +1322,7 @@ this order:
 | Case | The request |
 | --- | --- |
 | `source_artifact` | A script or Wasm response: kinds 1 and 2 are its body |
+| `preflight` | Is a [CORS preflight](#cors-preflights) with a response: the network service reads its status and headers and drops any body |
 | `no_record` | Has a response but no body record: a metadata session, a body still arriving, or a record outside what was read |
 | `memory_cache` | Is a `memory_cache_reuse`: Blink answered from a resource it held and made no request |
 | `service_worker` | Ended with a renderer completion flagged `from_service_worker`: the worker answered in the renderer |
@@ -1570,8 +1631,8 @@ ID the ID `reb-<request_id as 16 hex digits>`, and Chromium patch
 to the `network_headers_hook` component before DevTools dispatch, with the raw
 response's `http_status_code`. The ID changes no request bytes. It does make
 the network service send SSL info and transfer-size updates to the loader
-client, as with DevTools open. Unknown IDs, such as CORS preflights, are
-ignored.
+client, as with DevTools open. A block under an unknown ID is a
+[CORS preflight's](#cors-preflights) or is ignored.
 
 A request whose factory has no observer gets no `network` block and no cookie
 list, so its only response blocks are `browser` ones, without cookie headers.
@@ -1590,7 +1651,7 @@ At the pin these are the factories the proxy sees, and the observer each gets:
 | Early-hints preloads | `URLLoaderFactoryParamsHelper::CreateForEarlyHintsPreload` passes `mojo::NullRemote()` | No | Agentless observer |
 | Browser-initiated prefetch, or one whose initiating document is gone | `MaybeMakeSelfOwnedNetworkServiceDevToolsObserverForPrefetch` returns `mojo::NullRemote()` | No | Not changed (below) |
 | Downloads | `CreatePendingSharedURLLoaderFactory` wraps the storage partition's browser-process factory, whose params set none | No | Not changed (below) |
-| CORS preflights | The network service's `PreflightController`, with `credentials_mode = kOmit`: it sends no cookie and stores none | Reported through `OnCorsPreflightRequest`, not hooked | No Traffic row |
+| CORS preflights | The network service's `PreflightController`, with `credentials_mode = kOmit`: it sends no cookie and stores none | The observer of the request's own factory | [Rows of their own](#cors-preflights) |
 
 Capture never changes what a page or a real DevTools session observes, and an
 observer is observable: with any observer and a `devtools_request_id`,

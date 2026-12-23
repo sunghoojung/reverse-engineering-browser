@@ -559,6 +559,18 @@ pub fn build(
         item["count"] = json!(reuses.to_string());
         checks.push(item);
     }
+    if let Some(&preflights) = excluded.get(&72) {
+        let mut item = check(
+            "cors_preflight_not_recorded",
+            "info",
+            format!(
+                "{} counted, not recorded, because no recorded request names them: the session kept no request content, the request they were sent for is not recorded, or a shared worker sent it. The network service reports no preflight of a shared worker, so each of its requests that needs one is counted, also where an earlier answer still held. This is a named exclusion, not a gap.",
+                plural(preflights, "CORS preflight was", "CORS preflights were")
+            ),
+        );
+        item["count"] = json!(preflights.to_string());
+        checks.push(item);
+    }
     // Internal-scheme loads and the requests WebUI renderers sent through the proxy.
     let internal_request = |class: u8| class < 64 || class == 67;
     let requests: u64 = excluded

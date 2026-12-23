@@ -156,6 +156,16 @@ fn write_row(transaction: &Transaction<'_>, ordinal: i64, row: &Row) -> Result<(
             row.roots[0].as_ref().map(|root| &root.request),
         ])
         .sql()?;
+    if let Some((session, process, sequence)) = &row.preflight_of {
+        transaction
+            .prepare_cached(
+                "INSERT OR IGNORE INTO preflights(session, process, sequence, ordinal)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )
+            .sql()?
+            .execute(params![session, process, sequence, ordinal])
+            .sql()?;
+    }
     Ok(())
 }
 

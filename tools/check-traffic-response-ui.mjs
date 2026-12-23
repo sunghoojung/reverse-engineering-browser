@@ -102,6 +102,7 @@ const capture = api.trafficResponseCapture;
 const ended = {rank: 5, events: [{}]};
 for (const [input, expected] of [
   [{responseStarted: {}, type: 'xhr', events: [{}]}, 'no_record'], [{responseStarted: {}, type: 'js', events: [{}]}, 'source_artifact'],
+  [{responseStarted: {}, type: 'js', initiator: 'preflight', events: [{}]}, 'preflight'],
   [{memoryCache: true, ...ended}, 'memory_cache'], [{fromServiceWorker: true, ...ended}, 'service_worker'],
   [{fromServiceWorker: true, rank: 3, events: [{}]}, 'pending'], [{redirected: true, ...ended}, 'redirected'],
   // A redirect followed by a failure, a cancel, an ended observation or no end yet is that.

@@ -43,6 +43,7 @@ enum class ExclusionClass : std::uint8_t {
   kBrowserPrefetch = 69,
   kMemoryCacheReuse = 70,
   kNonOrdinaryPageReuse = 71,
+  kCorsPreflight = 72,
 };
 
 inline constexpr std::uint16_t kCaptureExclusionPayloadVersion = 1;
@@ -57,7 +58,7 @@ inline constexpr std::size_t kCaptureExclusionPayloadSize = 16;
 }
 
 [[nodiscard]] constexpr bool IsKnownExclusionClass(const std::uint8_t value) noexcept {
-  return IsBrowserInternalSchemeClass(value) || (value >= 64 && value <= 71);
+  return IsBrowserInternalSchemeClass(value) || (value >= 64 && value <= 72);
 }
 
 // The record types that may name the scheme of their request.
@@ -115,7 +116,8 @@ struct CaptureExclusionPayload final {
          ((value.exclusion_class != static_cast<std::uint8_t>(ExclusionClass::kWebUiRenderer) &&
            value.exclusion_class != static_cast<std::uint8_t>(ExclusionClass::kDevToolsLoad) &&
            value.exclusion_class != static_cast<std::uint8_t>(ExclusionClass::kWebUiRequest) &&
-           value.exclusion_class != static_cast<std::uint8_t>(ExclusionClass::kBrowserPrefetch)) ||
+           value.exclusion_class != static_cast<std::uint8_t>(ExclusionClass::kBrowserPrefetch) &&
+           value.exclusion_class != static_cast<std::uint8_t>(ExclusionClass::kCorsPreflight)) ||
           h.initiator_process_id == 0) &&
          // Only a renderer counts the reuses it did not record.
          ((value.exclusion_class != static_cast<std::uint8_t>(ExclusionClass::kMemoryCacheReuse) &&

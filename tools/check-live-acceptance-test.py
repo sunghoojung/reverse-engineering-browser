@@ -19,6 +19,7 @@ import unittest
 
 # unittest.main() runs the TestCase classes found in this module.
 from live_acceptance_tests.evidence import Evidence  # noqa: F401
+from live_acceptance_tests.exchanges import Exchanges  # noqa: F401
 from live_acceptance_tests.fixture_routes import FixtureRoutes  # noqa: F401
 from live_acceptance_tests.kinds import TablesKind, WasmEveryRecordStore  # noqa: F401
 from live_acceptance_tests.own_sessions import SamplingAccounts, StreamEnds, WorkerSites  # noqa: F401

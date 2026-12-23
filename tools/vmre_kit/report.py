@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from pathlib import Path
 
 from . import bytecode, dispatch, programs, rerun, scripts
@@ -146,7 +147,7 @@ def program(session: Session, machine: Machine, path: Path, characters: int, tab
     site = machine.site
     found = programs.find(session, machine)
     text = [f"{_origin(site)}, from {site.source}", *([machine.selected] if machine.selected else [])]
-    short = {handler.key: _step_name(handler, machine, table) for handler in machine.handlers}
+    short = _words(machine, table)
     folded = []
     for run in machine.runs:
         steps = [str(short.get(step.key, step.key)) if isinstance(step, Step) else f"({step})" for step in run.steps]
@@ -165,7 +166,7 @@ def program(session: Session, machine: Machine, path: Path, characters: int, tab
             same = all(run.steps == machine.runs[0].steps for run in machine.runs)
             print("  every run is the same" if same else "  the runs differ; each is in the file")
     if not found.fits:
-        slots = [f"{short[handler.key]}={numbers(handler.slots)}" for handler in machine.handlers
+        slots = [f"{handler.what}={numbers(handler.slots)}" for handler in machine.handlers
                  if handler.count and handler.slots and machine.unit == "handler functions"]
         if slots:
             text += ["", "table slots: " + "; ".join(slots)]
@@ -232,6 +233,14 @@ def ran_again(session: Session, machine: Machine, how: rerun.Reads, inputs: reru
         session.miss("the rest of the run", ending)
     if not same:
         session.miss("the run that the page made", "this is another one, as said above")
+
+
+def _words(machine: Machine, table: list | None) -> dict:
+    """One word for each handler. Functions of one name are told apart by their number."""
+    names = {handler.key: _step_name(handler, machine, table).replace(" ", "_") for handler in machine.handlers}
+    times = Counter(names.values())
+    return {handler.key: names[handler.key] if times[names[handler.key]] == 1 or machine.unit != "handler functions"
+            or machine.site.kind != "wasm" else handler.what.split(" ")[0] for handler in machine.handlers}
 
 
 def _step_name(handler: Handler, machine: Machine, table: list | None) -> str:

@@ -3,7 +3,7 @@
 //! profile and launcher this backend was started with. Neither touches another
 //! browser, and neither runs page JavaScript.
 use crate::{
-    browser_page::{self, Action, PageRequest, PageState, Until},
+    browser_page::{self, Action, Followed, PageRequest, PageState, Sight, Until},
     config::Options,
     error::{Code, Error, Result},
     event_query, native_input, native_screen, validation,
@@ -36,6 +36,8 @@ const END_GRACE: Duration = Duration::from_millis(300);
 /// How long an opened page has to produce its first stored record. Any new
 /// record shows the browser is a connected capture browser; none does not.
 const OBSERVE_DEADLINE: Duration = Duration::from_secs(10);
+/// How long a history command has to start a navigation.
+const NAVIGATION_DEADLINE: Duration = Duration::from_secs(5);
 /// Switches for the relay process. The running browser ignores them, since a
 /// relayed command line only names what to open. If the relay ever starts a
 /// browser of its own, they leave it with no network to reach.
@@ -274,6 +276,45 @@ impl LiveBrowser {
         }
     }
 
+    /// What followed a history command by `until`: the browser requested a
+    /// page, or the tab in front shows another one than `shown`, which a page
+    /// that comes back from memory does without a request.
+    async fn followed(
+        &self,
+        pid: i32,
+        before: u64,
+        shown: Option<&Sight>,
+        until: std::time::Instant,
+    ) -> Result<Followed> {
+        let mut cursor = before;
+        loop {
+            let path = self.store.clone();
+            let (requested, end) = Self::blocking(move || page_requested(&path, cursor)).await?;
+            cursor = end;
+            if requested {
+                return Ok(Followed::Navigation);
+            }
+            let now = Self::blocking(move || native_input::sight(pid, until)).await;
+            if let (Some(shown), Ok(now)) = (shown, now)
+                && shown.moved(&now)
+            {
+                return Ok(Followed::Navigation);
+            }
+            if self
+                .dialog()
+                .await
+                .is_some_and(|dialog| dialog["kind"] != "browser")
+            {
+                return Ok(Followed::Asked);
+            }
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Ok(Followed::Nothing);
+            }
+            tokio::time::sleep(Duration::from_millis(100).min(left)).await;
+        }
+    }
+
     /// The process holding this session's profile: its capture browser.
     fn browser_pid(&self, nothing: &str) -> Result<i32> {
         let Some(profile) = &self.profile else {
@@ -433,7 +474,15 @@ impl LiveBrowser {
                 result
             }
             Action::History(command) => {
-                Self::blocking(move || native_input::history(pid, command, budget)).await?
+                let shown = Self::blocking(move || native_input::sight(pid, budget))
+                    .await
+                    .ok();
+                let mut result =
+                    Self::blocking(move || native_input::history(pid, command, budget)).await?;
+                let until = budget.min(std::time::Instant::now() + NAVIGATION_DEADLINE);
+                let followed = self.followed(pid, before, shown.as_ref(), until).await?;
+                browser_page::note_followed(&mut result, shown.as_ref(), followed);
+                result
             }
             Action::SwitchTab(index) => {
                 Self::blocking(move || native_input::switch_tab(pid, index, budget)).await?
@@ -611,6 +660,23 @@ fn describe(result: &mut Value, opened: native_input::Opened) {
 /// Network records stored after `cursor`, and where the read stopped. One
 /// bounded page per call; a wait reads the rest on its next poll.
 fn network_after(path: &Path, cursor: u64) -> Result<(u64, u64)> {
+    counted_after(path, cursor, |event| event["category"] == "network")
+}
+
+/// Whether the browser requested the main document of a tab after `cursor`,
+/// and where the read stopped. `resource_type` is Blink's, and 0 a main frame.
+fn page_requested(path: &Path, cursor: u64) -> Result<(bool, u64)> {
+    let (count, end) = counted_after(path, cursor, |event| {
+        event["type"] == "request_started" && event["resource_type"] == 0
+    })?;
+    Ok((count > 0, end))
+}
+
+fn counted_after(
+    path: &Path,
+    cursor: u64,
+    counts: impl Fn(&Value) -> bool,
+) -> Result<(u64, u64)> {
     let page = event_query::read_page(
         path,
         event_query::Cursor::After(cursor),
@@ -618,9 +684,8 @@ fn network_after(path: &Path, cursor: u64) -> Result<(u64, u64)> {
         event_query::SCAN_BYTES,
         event_query::EVENT_RECORD_BYTES,
         |line| {
-            let network = serde_json::from_slice::<Value>(line)
-                .is_ok_and(|event| event["category"] == "network");
-            Ok(network.then_some(Value::Null))
+            let counted = serde_json::from_slice::<Value>(line).is_ok_and(|event| counts(&event));
+            Ok(counted.then_some(Value::Null))
         },
     )?;
     Ok((page.records.len() as u64, page.scan_end))
@@ -755,6 +820,26 @@ mod tests {
         std::os::unix::fs::symlink("host-2147483646", profile.path().join("SingletonLock"))
             .unwrap();
         assert_eq!(LiveBrowser::holder(profile.path()), None);
+    }
+
+    #[test]
+    fn only_a_tabs_main_document_is_a_page_that_was_requested() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let store = |kinds: &[(&str, u64)]| {
+            let lines = kinds.iter().map(|(kind, resource)| {
+                format!("{}\n", json!({"category": "network", "type": kind, "resource_type": resource}))
+            });
+            std::fs::write(file.path(), lines.collect::<String>()).unwrap();
+        };
+        // What a timer of another tab stores: a script, a fetch, and records
+        // without a resource type of their own.
+        let others = [("request_started", 3), ("request_started", 13), ("request_target", 0)];
+        store(&others);
+        let (requested, end) = page_requested(file.path(), 0).unwrap();
+        assert!(!requested);
+        store(&[&others[..], &[("request_started", 0)]].concat());
+        assert!(page_requested(file.path(), end).unwrap().0);
+        assert_eq!(network_after(file.path(), 0).unwrap().0, 4);
     }
 
     #[test]

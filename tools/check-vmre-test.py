@@ -479,8 +479,8 @@ class OnASession(unittest.TestCase):
                 verbs.program(session, verbs.Options(Path("unused"), function="999"))
         self.assertIn(f"function 1 at byte {self.site} (run) of artifact {BYTE_MACHINE}: 30 steps, 3 handlers, from samples, "
                       "by call_indirect\n", scanned)
-        self.assertIn("table slots: f0=5; f1=6; f2=7", listed)
-        self.assertIn("[x5: f0 f1 f2 f0 f1 f2]", listed)
+        self.assertIn("table slots: f0 page.report=5; f1 run=6; f2=7", listed)
+        self.assertIn("[x5: page.report run f2 page.report run f2]", listed)
 
     def test_recipe_reads_the_counter_and_the_program(self) -> None:
         _, path, text, written = self.recipe("full")

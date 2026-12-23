@@ -6,7 +6,8 @@ using SocketType = network::mojom::WebSocketMessageType;
 constexpr std::size_t kSocketPipe = 131'000;
 
 void SettleSockets() {
-  base::SequencedTaskRunner::RunPosted();
+  constexpr std::size_t kMost = 1'000'000;
+  Check(base::SequencedTaskRunner::RunPosted(kMost) < kMost, "The relay comes to rest");
 }
 // What was sent before arrives first, so that timers start now.
 void WaitSeconds(const std::uint64_t seconds) {

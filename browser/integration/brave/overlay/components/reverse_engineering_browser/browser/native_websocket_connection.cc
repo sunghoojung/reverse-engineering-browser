@@ -431,7 +431,8 @@ class Relay final : public network::mojom::WebSocketHandshakeClient,
       if (!source_) {
         return Pump::State::kClosed;
       }
-      return StateOf(source_->ReadData(MOJO_READ_DATA_FLAG_PEEK, into, size), size);
+      const MojoResult result = source_->ReadData(MOJO_READ_DATA_FLAG_PEEK, into, size);
+      return StateOf(result, size);
     }
     void Take(const std::size_t size) override {
       std::size_t taken = 0;

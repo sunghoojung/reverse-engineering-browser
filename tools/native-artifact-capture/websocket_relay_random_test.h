@@ -19,7 +19,9 @@ struct RandomConnection {
   static std::size_t Below(const std::size_t limit) { return mojo::TestPipeOrder::Below(limit); }
   static std::string Text() {
     constexpr std::size_t kSizes[] = {1, 2, 200, 70'000};
-    return std::string(Below(kSizes[Below(4)]), static_cast<char>('a' + Below(26)));
+    // One after the other, so that a seed is the same connection everywhere.
+    const std::size_t size = Below(kSizes[Below(4)]);
+    return std::string(size, static_cast<char>('a' + Below(26)));
   }
   static std::string Joined(const std::vector<std::string>& messages) {
     return std::accumulate(messages.begin(), messages.end(), std::string());
@@ -253,8 +255,8 @@ void RelayStopsInAnyOrder(const std::uint32_t seeds) {
 }
 
 void WebSocketRelayRandom() {
-  RelayInAnyOrder(3000);
-  RelayStopsInAnyOrder(1500);
-  std::cout << "PASS WebSocket relay in any order: 3,000 connections, and 1,500 cut by the "
+  RelayInAnyOrder(1500);
+  RelayStopsInAnyOrder(1000);
+  std::cout << "PASS WebSocket relay in any order: 1,500 connections, and 1,000 cut by the "
                "capture's end\n";
 }

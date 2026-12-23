@@ -1141,16 +1141,24 @@ modules of JSON, and what the console reads of the page's objects. Where the rec
 page code is played to its end, and a match says what of the page's run the recording
 does not hold.
 
-The patch also changes the recorder in three places, and the browser with it. A plain
-object that has a getter among its functions, such as `window.CSS`, is written whole:
-before, the getter was marked as not kept, and no replay could go on. And memory that the
-page itself lets go of, as a WebAssembly memory does when it grows, is no longer marked
-as unreadable, unless the browser still holds it. And what a module of JSON, text or a
-style sheet exports is recorded, as the contract always said. None of them changes the format of
-[the recording](../../../protocol/native-recording-stream-v1.md), and older recordings
-play as before. `test-reb-replay-pages` and `test-reb-replay-page-objects` record such
-pages complete and light, and replay them. The patch needs no Chromium change and applies
-on top of `0052`.
+The patch also changes the recorder in four places, and the browser with it:
+
+- A plain object that has a getter among its functions, such as `window.CSS`, is written
+  whole. Before, the getter was marked as not kept, and no replay could go on.
+- Memory that the page itself lets go of, as a WebAssembly memory does when it grows, is no
+  longer marked as unreadable, unless the browser still holds it.
+- What a module of JSON, text or a style sheet exports is recorded, as the contract always
+  said.
+- A buffer that the browser gives a detach key before the page has it, as WebGPU does with
+  the memory it maps, is written with its bytes. Before, it stood there as one the page had
+  made, without them.
+
+None of them changes the format of
+[the recording](../../../protocol/native-recording-stream-v1.md). Older recordings play as
+before, but for one with a mapped buffer of WebGPU, which leaves there.
+`test-reb-replay-pages`, `test-reb-replay-page-objects` and `test-reb-replay-page-memory`
+record such pages complete and light, and replay them. The patch needs no Chromium change
+and applies on top of `0052`.
 
 V8 patch `0039` moves the replaying code of those tests into a library,
 `src/reb-replay/`, and adds the program `reb-replay`, which replays a recording

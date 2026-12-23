@@ -132,8 +132,11 @@ and the program checks them first.
 A recording is written by the process that ran the page, so every word of it may
 be hostile. The program is built only with a hardened libc++, which checks each
 index, and it checks each range, cast and blob number it takes from a record.
-`buffers_with_unrecorded_writes` counts the buffers the recorder could not
-watch: a value read from one can differ under `matched`.
+`buffers_with_unrecorded_writes` counts the buffers whose later changes the
+recorder does not see: those it could not watch, and those the page let go of
+while the browser still held their memory. A value read from one can differ under
+`matched`. Recordings of before V8 patch `0053` have a mark for every buffer the
+page let go of, so the count is higher for them than it has to be.
 
 The browser writes records of its own into a stream, and each ends the branch
 word before it. A replay has none of them, so the two streams cut their words

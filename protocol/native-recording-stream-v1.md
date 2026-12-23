@@ -803,7 +803,10 @@ A buffer's bytes are `host_buffer` records. A buffer is an `ArrayBuffer`, a
 `SharedArrayBuffer` or the memory of a Wasm instance; a view stands for its
 buffer. A buffer that first crosses towards the page is written whole. For a
 buffer that first crosses from the page nothing is written at the start,
-because the page made its content.
+because the page made its content. A buffer that gets a detach key before it crossed
+crosses towards the page there: the embedder made it, as WebGPU does for
+`GPUBuffer.getMappedRange()`. Before V8 patch `0053` such a buffer has flag bit 3 and
+no bytes, as if the page had made it, and nothing says that the page read other ones.
 
 *The stream compares what the embedder was given, and nothing else.* A call
 gives the embedder the buffer or the memory it names as its receiver, as an

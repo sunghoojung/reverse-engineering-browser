@@ -510,9 +510,9 @@ answer = () => ({ok: true});
     [{state: 'off'}, 'Filter lists off', 'off'],
     [{state: 'loaded', default_list_version: '1.0.24557'}, 'Filter lists 1.0.24557', 'on'],
     [{state: 'loaded', default_list_version: '1.0.24557', custom_filters: 0, subscribed_lists: 0}, 'Filter lists 1.0.24557', 'on'],
-    [{state: 'loaded', default_list_version: '1.0.24557', custom_filters: 1, subscribed_lists: 0}, 'Filter lists 1.0.24557 + 1 custom filter', 'on'],
+    [{state: 'loaded', default_list_version: '1.0.24557', custom_filters: 1, subscribed_lists: 0}, 'Filter lists 1.0.24557 + 1 custom', 'on'],
     [{state: 'loaded', default_list_version: '1.0.24557', custom_filters: 3, subscribed_lists: 2},
-      'Filter lists 1.0.24557 + 3 custom filters and 2 subscribed lists', 'on'],
+      'Filter lists 1.0.24557 + 3 custom + 2 subscribed', 'on'],
     [{state: 'loaded', default_list_version: '1.0.24557', custom_filters: null, subscribed_lists: null}, 'Filter lists 1.0.24557', 'on'],
     [{state: 'not_confirmed', default_list_version: '1.0.24557'}, 'Filter lists not confirmed', 'unconfirmed'],
     [{state: 'loading', default_list_version: '1.0.24557'}, 'Filter lists not confirmed', 'unconfirmed'],
@@ -525,7 +525,10 @@ answer = () => ({ok: true});
     assert.equal(lists.textContent, expected);
     assert.equal(lists.dataset.state, state);
     assert(lists.getAttribute('aria-label').startsWith(`${expected}. `));
-    assert.equal(lists.title.includes('The browser profile adds'), shields_lists.custom_filters > 0, 'the profile’s own filters are named when it has any');
+    const {custom_filters:custom, subscribed_lists:subscribed} = shields_lists;
+    assert.equal(lists.title.includes('The browser profile adds'), custom > 0, 'the profile’s own filters are named when it has any');
+    if (custom === 1) assert.match(lists.title, /The browser profile adds 1 custom filter of its own\./);
+    if (subscribed) assert.match(lists.title, /The browser profile adds 3 custom filters and 2 subscribed lists of its own\./);
   }
   context.location.protocol = protocol;
 }

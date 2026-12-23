@@ -177,13 +177,17 @@ function createTrafficMessages({fetcher = (input, init) => fetch(input, init), r
       const at = next;
       const {value} = await json(api('/messages', identity, {...parameters(), offset: String(at), limit: String(from + count - at)}), signal);
       take(value);
-      value.messages.forEach((item, index) => {
-        if (!item.not_stored) { const place = (filtering() ? at + index : item.position) - from; if (place >= 0 && place < count) rows[place] = item; return; }
-        const run = item.not_stored.sent.count + item.not_stored.received.count;
-        for (let step = Math.max(0, from - item.position); step < run && item.position + step < from + count; step += 1) {
-          rows[item.position + step - from] = {...item, position: item.position + step, run: item.position};
+      // A row is a place in the log, or with a filter one among the matches. An
+      // item that is not stored stands for a run of them.
+      let place = at;
+      for (const item of value.messages) {
+        const run = item.not_stored ? item.not_stored.sent.count + item.not_stored.received.count : 1;
+        if (!filtering()) place = item.position;
+        for (let step = Math.max(0, from - place); step < run && place + step < from + count; step += 1) {
+          rows[place + step - from] = item.not_stored ? {...item, position: item.position + step, run: item.position} : item;
         }
-      });
+        place += run;
+      }
       next = value.next_offset === null || value.next_offset <= at ? null : value.next_offset;
       // A search that stopped for its time is asked again by `search` below.
       if (value.search && !value.search.complete && next !== null && next >= value.matching) next = null;

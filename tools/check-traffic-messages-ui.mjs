@@ -74,7 +74,7 @@ const START = 5_000_000_000n;
 const markup = '<img src=x onerror="window.__messageInjected=1">';
 // `at(position)` is {direction, number, opcode, bytes, stored, missing} or a run that is not stored.
 function backend({total, at, facts, ending = [], incomplete = null}) {
-  const held = {total, facts, reads: [], etag: 1, refuse: null, gate: null, searchStep: Infinity};
+  const held = {total, facts, at, reads: [], etag: 1, refuse: null, gate: null, searchStep: Infinity};
   const item = position => {
     const message = at(position);
     if (message.not_stored) return {position: message.position, not_stored: message.not_stored, missing: message.missing};
@@ -85,9 +85,24 @@ function backend({total, at, facts, ending = [], incomplete = null}) {
       preview: stored || !bytes.length ? {encoding: opcode === 'text' ? 'utf-8' : 'hex', text: opcode === 'text' ? new TextDecoder().decode(shown) : Buffer.from(shown).toString('hex'),
         whole: shown.length === bytes.length} : null};
   };
+  // Of a run that is not stored the sent messages come first.
+  const sideOf = (message, position) => position - message.position < message.not_stored.sent.count ? 'sent' : 'received';
+  // The found places as items: those of one run that is not stored are one.
+  const listed = (positions, limit) => {
+    const items = [];
+    for (let at = 0; at < positions.length && items.length < limit;) {
+      const message = at < positions.length && held.at(positions[at]);
+      if (!message.not_stored) { items.push(item(positions[at])); at += 1; continue; }
+      const run = [], {sent, received} = message.not_stored;
+      for (; at < positions.length && held.at(positions[at]).position === message.position && held.at(positions[at]).not_stored; at += 1) run.push(positions[at]);
+      const side = (name, {first}, before) => { const own = run.filter(position => sideOf(message, position) === name); return {first: first + Math.max(0, (own[0] ?? 0) - message.position - before), count: own.length}; };
+      items.push({position: run[0], not_stored: {sent: side('sent', sent, 0), received: side('received', received, sent.count)}, missing: message.missing});
+    }
+    return items;
+  };
   const matches = (query, position) => {
     const message = at(position);
-    if (message.not_stored) return !query.q && !query.direction && !query.opcode;
+    if (message.not_stored) return !query.q && !query.opcode && (!query.direction || query.direction === sideOf(message, position));
     return (!query.direction || message.direction === query.direction) && (!query.opcode || message.opcode === query.opcode) &&
       (!query.q || new TextDecoder().decode(message.bytes).includes(query.q));
   };
@@ -123,9 +138,10 @@ function backend({total, at, facts, ending = [], incomplete = null}) {
         const found = [];
         for (let position = 0; position < held.searched; position += 1) if (matches(query, position)) found.push(position);
         matching = found.length;
-        messages.push(...found.slice(offset, offset + limit).map(item));
+        messages.push(...listed(found.slice(offset), limit));
         search = {complete: held.searched === held.total, searched: held.searched, searched_segments: Math.ceil(held.searched / 100), not_judged: query.q ? held.notJudged ?? 0 : 0};
-        next = offset + messages.length < matching || !search.complete ? offset + messages.length : null;
+        const end = offset + messages.reduce((sum, entry) => sum + (entry.not_stored ? entry.not_stored.sent.count + entry.not_stored.received.count : 1), 0);
+        next = end < matching || !search.complete ? end : null;
       }
       return answer({incomplete, index: {complete: true}, total: held.total, matching, search, offset, returned: messages.length, next_offset: next, socket: held.facts, messages});
     }
@@ -273,6 +289,13 @@ assert.equal(store.reads.length, stood, 'nothing asks again by itself');
 store.searchStep = 1500;
 panel.querySelector('.traffic-message-error button').click();
 await until(() => text('.traffic-message-empty') === 'No message matches the filter.', 'the rest of the search');
+// What is not stored has a direction too, and stands among its own.
+filter.value = '';
+store.searched = 0; store.searchStep = Infinity;
+filter.dispatchEvent(new window.Event('input', {bubbles: true}));
+await until(() => row(3)?.textContent.includes('Not stored'), 'the messages of one direction that are not stored');
+assert.deepEqual([0, 1, 2, 3, 4, 5, 6].map(index => row(index).textContent.includes('Not stored')), [false, false, false, true, true, false, false]);
+assert(row(5).getAttribute('aria-label').startsWith('Received text message 5,'), row(5).getAttribute('aria-label'));
 
 // An open connection goes on: its totals move and the list grows in place.
 const live = socket('open', {sent: side(20, 400), received: side(20, 400)});

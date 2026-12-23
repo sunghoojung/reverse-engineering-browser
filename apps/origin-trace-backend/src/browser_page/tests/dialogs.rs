@@ -74,7 +74,8 @@ fn script_dialogs_name_their_kind_and_their_own_buttons() {
     // The message and the proposed answer are page text.
     assert_eq!(
         prompt.document(false),
-        json!({"kind": "prompt", "title": "An embedded page at widget.example says"})
+        json!({"kind": "prompt", "title": "An embedded page at widget.example says",
+            "blocks_input": true})
     );
     let full = prompt.document(true);
     assert_eq!(full["message"], "Your name?");
@@ -102,7 +103,7 @@ fn the_question_before_leaving_uses_the_buttons_macos_names() {
     assert_eq!(name(&dialog.dismiss), Some("Cancel"));
     assert_eq!(
         dialog.document(true),
-        json!({"kind": "beforeunload",
+        json!({"kind": "beforeunload", "blocks_input": true,
             "message": "Reload site? Changes you made may not be saved."})
     );
     // While it is open the browser's own window reports the same subrole.
@@ -116,11 +117,17 @@ fn the_question_before_leaving_uses_the_buttons_macos_names() {
 
 #[test]
 fn dialogs_of_the_browser_itself_are_named_and_never_taken_for_the_pages() {
-    let browser = |window: &Fake| {
+    let browser = |window: &Fake, own: Own| {
         let dialog = read(window).unwrap();
         assert_eq!(dialog.kind, DialogKind::Browser);
         assert!(!dialog.kind.is_from_page());
-        assert!(dialog.accept.is_none() && dialog.dismiss.is_none());
+        assert_eq!(dialog.own, Some(own));
+        // It can be cancelled at most.
+        assert!(dialog.accept.is_none());
+        assert_eq!(dialog.dismiss.is_some(), own.cancels(), "{own:?}");
+        let document = dialog.document(false);
+        assert_eq!(document["blocks_input"], json!(own.blocks_input()));
+        assert_eq!(document["note"], own.explained());
         dialog.title
     };
     // A permission request names the page, but is an alert with links.
@@ -131,38 +138,67 @@ fn dialogs_of_the_browser_itself_are_named_and_never_taken_for_the_pages() {
         vec![button("Allow"), button("Block")],
     );
     permission.children[0].subrole = Some("AXApplicationAlertDialog");
-    assert_eq!(browser(&permission), title);
+    assert_eq!(browser(&permission, Own::Question), title);
     // A sign-in has a password field.
     let mut secret = node("AXTextField", "Password", AREA);
     secret.subrole = Some("AXSecureTextField");
-    browser(&script_dialog(
-        "127.0.0.1:8471 says",
+    let sign_in = script_dialog(
+        "Sign in",
         vec![node("AXTextField", "Username", AREA), secret],
-        vec![button("Cancel"), button("Sign in")],
-    ));
+        vec![button("Cancel"), button("Sign In")],
+    );
+    browser(&sign_in, Own::SignIn);
+    assert_eq!(name(&read(&sign_in).unwrap().dismiss), Some("Cancel"));
     // A request to open another app offers a menu, or names no host.
-    browser(&script_dialog(
-        "127.0.0.1:8471 says",
-        vec![node("AXPopUpButton", "App", AREA)],
-        vec![button("Cancel"), button("Open")],
-    ));
-    browser(&script_dialog(
-        "Open Calculator?",
-        vec![text("A site wants to open this.", AREA)],
-        vec![button("Cancel"), button("Open Calculator")],
-    ));
+    for (title, asks, open) in [
+        (
+            "127.0.0.1:8471 says",
+            node("AXPopUpButton", "App", AREA),
+            "Open",
+        ),
+        (
+            "Open Calculator?",
+            text("A site wants to open this.", AREA),
+            "Open Calculator",
+        ),
+    ] {
+        let dialog = script_dialog(title, vec![asks], vec![button("Cancel"), button(open)]);
+        browser(&dialog, Own::Unknown);
+    }
+    // The print preview is a page of the browser's own in a plain group. A
+    // tooltip is a window without a name.
+    let mut preview = with("AXWebArea", None, vec![button("Print")]);
+    preview.url = Some("chrome://print/");
+    let mut group = with("AXGroup", None, vec![with("AXGroup", None, vec![preview])]);
+    group.name = "Print";
+    let print = with("AXWindow", Some("AXUnknown"), vec![group.clone()]);
+    let shown = read(&print).unwrap();
+    assert_eq!(
+        (shown.own, shown.title.as_str()),
+        (Some(Own::Print), "Print")
+    );
+    group.name = "";
+    assert!(read(&with("AXWindow", Some("AXUnknown"), vec![group])).is_none());
     // The question where to save a download is a sheet on the browser's window,
     // as a file picker is. The sheet names itself, and the window is not named
     // for it.
     let mut sheet = with("AXSheet", None, vec![button("Cancel"), button("Save")]);
     sheet.name = "save";
+    sheet.identifier = Some("save-panel");
+    sheet.named = vec![button("Save"), button("Cancel")];
     let mut standard = with("AXWindow", Some("AXStandardWindow"), vec![sheet]);
     standard.name = "Demo";
-    assert_eq!(browser(&standard), "save");
+    assert_eq!(browser(&standard, Own::Sheet { saves: true }), "save");
+    let saves = read(&standard).unwrap();
+    assert_eq!(name(&saves.dismiss), Some("Cancel"));
     assert_eq!(
-        read(&standard).unwrap().document(true),
-        json!({"kind": "browser", "title": "save", "holds_window": true, "message": ""})
+        saves.document(true),
+        json!({"kind": "browser", "title": "save", "holds_window": true, "message": "",
+            "blocks_input": true, "note": Own::Sheet { saves: true }.explained()})
     );
+    // The box that picks a file for the page is no download.
+    standard.children[0].identifier = Some("open-panel");
+    browser(&standard, Own::Sheet { saves: false });
     // The browser's own window is no dialog.
     standard.children.clear();
     assert!(read(&standard).is_none());
@@ -187,7 +223,7 @@ fn an_alert_over_the_browser_holds_every_input_and_menu_command() {
     let wheel = input(json!({"action": "scroll", "dx": 0, "dy": 100}));
     let escape = input(json!({"action": "press", "key": "Escape"}));
     let held = |dialog: &Dialog<Fake>, input: Option<&native_input::Input>| {
-        native_input::held_by(dialog, input, true).map(|error| error.to_string())
+        native_input::held_by(dialog, input, || true).map(|error| error.to_string())
     };
 
     let question = "The last time you opened Demo, it unexpectedly quit while reopening windows.";
@@ -206,11 +242,13 @@ fn an_alert_over_the_browser_holds_every_input_and_menu_command() {
     let alert = read(&alert).unwrap();
     assert_eq!(
         alert.document(true),
-        json!({"kind": "browser", "title": "alert", "holds_browser": true, "message": question})
+        json!({"kind": "browser", "title": "alert", "holds_browser": true,
+            "blocks_input": true, "note": Own::Alert.explained(), "message": question})
     );
     assert_eq!(
         alert.document(false),
-        json!({"kind": "browser", "title": "alert", "holds_browser": true})
+        json!({"kind": "browser", "title": "alert", "holds_browser": true,
+            "blocks_input": true, "note": Own::Alert.explained()})
     );
     for work in [None, Some(&click), Some(&wheel)] {
         let said = held(&alert, work).expect("nothing gets through the alert");
@@ -224,8 +262,56 @@ fn an_alert_over_the_browser_holds_every_input_and_menu_command() {
     for work in [None, Some(&click)] {
         let said = held(&sheet, work).expect("the box takes it");
         assert!(said.contains("Back, Forward and Reload"), "{said}");
+        assert!(said.contains("answer_dialog with accept false"), "{said}");
     }
     for work in [Some(&wheel), Some(&escape)] {
         assert!(held(&sheet, work).is_none());
     }
+
+    // The print preview takes everything, and the page is not loaded again
+    // under it. A sign-in takes inputs, and the menu can leave it.
+    let own = |own| {
+        let window = with("AXWindow", Some("AXDialog"), vec![]);
+        let mut dialog = read(&Fake {
+            modal: true,
+            ..window
+        })
+        .unwrap();
+        dialog.own = Some(own);
+        dialog
+    };
+    for work in [None, Some(&click), Some(&wheel)] {
+        assert!(held(&own(Own::Print), work).is_some());
+        assert_eq!(held(&own(Own::SignIn), work).is_some(), work.is_some());
+        // The page goes on under a permission request.
+        assert!(held(&own(Own::Question), work).is_none());
+        assert!(held(&own(Own::Unknown), work).is_none());
+    }
+    // One that lies on another window holds nothing here.
+    let elsewhere = |dialog: &Dialog<Fake>| native_input::held_by(dialog, Some(&click), || false);
+    assert!(elsewhere(&sheet).is_none() && elsewhere(&own(Own::Print)).is_none());
+    assert!(elsewhere(&alert).is_some());
+}
+
+/// The browser repeats a print preview and a sign-in in the window they lie on.
+#[test]
+fn a_dialog_with_a_window_of_its_own_lies_on_the_window_that_repeats_it() {
+    let place = (200.0, 80.0, 400.0, 300.0);
+    let mut preview = node("AXWebArea", "", place);
+    preview.url = Some("chrome://print/");
+    let mut group = node("AXGroup", "Print", place);
+    group.children = vec![preview];
+    let print = read(&with("AXWindow", Some("AXUnknown"), vec![group.clone()])).unwrap();
+    let window = |inside: Vec<Fake>| {
+        let views = with("AXGroup", None, inside);
+        with("AXWindow", Some("AXStandardWindow"), vec![views])
+    };
+    assert!(lies_on(window(vec![group.clone()]), &print, None));
+    // Another window, one with a group elsewhere, and a page that has a group
+    // like it.
+    assert!(!lies_on(window(vec![]), &print, None));
+    let moved = node("AXGroup", "Print", (0.0, 80.0, 400.0, 300.0));
+    assert!(!lies_on(window(vec![moved]), &print, None));
+    let page = with("AXWebArea", None, vec![group]);
+    assert!(!lies_on(window(vec![page]), &print, None));
 }

@@ -1,7 +1,7 @@
 //! The dialog open in the capture browser: naming it, refusing work it would
 //! hold up, and pressing its own buttons.
 use super::*;
-use crate::browser_page::{Dialog, page_hosts, read_dialog};
+use crate::browser_page::{Dialog, Own, lies_on, page_hosts, read_dialog};
 
 /// The open dialog and the window it is in. One of the page's comes before
 /// one of the browser's own.
@@ -28,6 +28,17 @@ pub(super) fn open_dialog(app: &Ax, window: &Ax) -> Option<(Dialog<Ax>, Ax)> {
         browsers.get_or_insert((dialog, candidate));
     }
     browsers
+}
+
+/// Whether the browser's dialog, found in `on`, lies on `window`. Asked of one
+/// that is known to hold the window it lies on.
+pub(super) fn covers(dialog: &Dialog<Ax>, on: &Ax, window: &Ax) -> bool {
+    on.same(window)
+        || lies_on(
+            window.retain(),
+            dialog,
+            Some(Instant::now() + Duration::from_secs(1)),
+        )
 }
 
 /// A failure while a dialog is open, with the dialog named: it is usually
@@ -97,15 +108,8 @@ pub fn answer_dialog(pid: i32, accept: bool, text: Option<&str>, until: Instant)
     let Some((dialog, shown)) = open_dialog(&app, &window) else {
         return Err(lost("No dialog is open. Nothing was pressed."));
     };
-    if !dialog.kind.is_from_page() {
-        return Err(lost(format!(
-            "The open dialog{} is the browser's own and not the page's, so it is not answered here. Nothing was pressed. press Escape closes some of them, such as a sign-in; otherwise ask the researcher to answer it.",
-            if dialog.title.is_empty() {
-                String::new()
-            } else {
-                format!(" ({})", dialog.title)
-            }
-        )));
+    if let Some(own) = dialog.own {
+        return answer_own(&app, &dialog, own, &shown, accept, until);
     }
     let kind = dialog.kind.name();
     if let Some(text) = text {
@@ -166,6 +170,77 @@ pub fn answer_dialog(pid: i32, accept: bool, text: Option<&str>, until: Instant)
     });
     if !closed {
         result["unconfirmed"] = json!("The button was pressed, but the dialog is still open.");
+    }
+    Ok(result)
+}
+
+/// Cancels a dialog of the browser's own that keeps input from the page. What
+/// one of them asks is the researcher's to decide, so none is ever accepted.
+fn answer_own(
+    app: &Ax,
+    dialog: &Dialog<Ax>,
+    own: Own,
+    shown: &Ax,
+    accept: bool,
+    until: Instant,
+) -> Result<Value> {
+    let named = if dialog.title.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", dialog.title)
+    };
+    if accept || !own.cancels() {
+        return Err(lost(format!(
+            "The open dialog{named} is the browser's own and not the page's, so nothing was pressed. {}",
+            own.explained()
+        )));
+    }
+    let open = || {
+        // A sheet is part of the window it holds; the others are windows.
+        read_dialog(shown, &[]).is_some_and(|now| now.own == Some(own))
+            && (matches!(own, Own::Sheet { .. })
+                || app
+                    .elements("AXWindows")
+                    .iter()
+                    .any(|window| window.same(shown)))
+    };
+    let closes = |limit: Duration| {
+        let deadline = Instant::now() + left(until, limit);
+        while open() {
+            if Instant::now() >= deadline {
+                return false;
+            }
+            sleep(Duration::from_millis(80));
+        }
+        true
+    };
+    let pid = app.pid().unwrap_or_default();
+    let pressed = dialog
+        .dismiss
+        .as_ref()
+        .is_some_and(|button| button.perform("AXPress") == AX_SUCCESS);
+    let mut closed = pressed && closes(Duration::from_millis(1500));
+    if !closed {
+        // Escape does the same, wherever the focus is in the browser.
+        if !focused_app(pid) {
+            activate(app, shown, pid, until)?;
+        }
+        Hands::new(Quartz).key(ESCAPE, &[]);
+        closed = closes(Duration::from_secs(3));
+    }
+    let mut result = json!({
+        "ok": closed,
+        "action": "answer_dialog",
+        "kind": dialog.kind.name(),
+        "accepted": false,
+        "confirmed": closed,
+    });
+    if closed {
+        result["note"] = json!(own.cancelled());
+    } else {
+        result["unconfirmed"] = json!(
+            "Cancel was pressed, but the browser's box is still open. Ask the researcher to close it."
+        );
     }
     Ok(result)
 }

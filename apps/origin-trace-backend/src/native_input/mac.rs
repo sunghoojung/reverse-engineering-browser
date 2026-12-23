@@ -9,10 +9,14 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod aim;
 mod dialog;
+mod hover;
 mod input;
 mod snapshot;
 mod tabs;
+mod typing;
+mod watch;
 
 pub use dialog::{dialog, refuse_under_dialog};
 pub use input::act;
@@ -26,6 +30,7 @@ type CFIndex = isize;
 const UTF8: u32 = 0x0800_0100;
 const AX_POINT: u32 = 1;
 const AX_SIZE: u32 = 2;
+const AX_RECT: u32 = 3;
 const AX_RANGE: u32 = 4;
 const NUMBER_SINT64: CFIndex = 4;
 const HID_TAP: u32 = 0;
@@ -67,9 +72,20 @@ struct ProcessSerial {
 }
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
+struct CGRect {
+    origin: CGPoint,
+    size: CGSize,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
 struct CFRange {
     location: CFIndex,
     length: CFIndex,
+}
+impl CFRange {
+    fn value(&self) -> Cf {
+        Cf(unsafe { (api().ax_value_create)(AX_RANGE, (self as *const CFRange).cast()) })
+    }
 }
 
 /// The framework entry points this module uses, resolved with `dlsym`.
@@ -79,6 +95,7 @@ struct Api {
     ax_application: unsafe extern "C" fn(i32) -> CFTypeRef,
     ax_system: unsafe extern "C" fn() -> CFTypeRef,
     ax_copy: unsafe extern "C" fn(CFTypeRef, CFTypeRef, *mut CFTypeRef) -> i32,
+    ax_parameter: unsafe extern "C" fn(CFTypeRef, CFTypeRef, CFTypeRef, *mut CFTypeRef) -> i32,
     ax_attributes: unsafe extern "C" fn(CFTypeRef, *mut CFTypeRef) -> i32,
     ax_actions: unsafe extern "C" fn(CFTypeRef, *mut CFTypeRef) -> i32,
     ax_set: unsafe extern "C" fn(CFTypeRef, CFTypeRef, CFTypeRef) -> i32,
@@ -173,6 +190,7 @@ fn load() -> Option<Api> {
             ax_application: f!("AXUIElementCreateApplication"),
             ax_system: f!("AXUIElementCreateSystemWide"),
             ax_copy: f!("AXUIElementCopyAttributeValue"),
+            ax_parameter: f!("AXUIElementCopyParameterizedAttributeValue"),
             ax_attributes: f!("AXUIElementCopyAttributeNames"),
             ax_actions: f!("AXUIElementCopyActionNames"),
             ax_set: f!("AXUIElementSetAttributeValue"),
@@ -356,9 +374,45 @@ impl Ax {
             .then_some(range)
     }
     fn select(&self, range: CFRange) -> bool {
-        let value =
-            Cf(unsafe { (api().ax_value_create)(AX_RANGE, (&range as *const CFRange).cast()) });
+        let value = range.value();
         !value.0.is_null() && self.set("AXSelectedTextRange", value.0)
+    }
+    /// An attribute of a part of the element's text.
+    fn of_range(&self, name: &str, range: CFRange) -> Option<Cf> {
+        let (key, range) = (cfstr(name), range.value());
+        if range.0.is_null() {
+            return None;
+        }
+        let mut value: CFTypeRef = null();
+        let error = unsafe { (api().ax_parameter)((self.0).0, key.0, range.0, &mut value) };
+        (error == 0 && !value.is_null()).then(|| Cf(value))
+    }
+    /// Where a part of a static text is on screen.
+    fn bounds(&self, range: CFRange) -> Option<Rect> {
+        let value = self.of_range("AXBoundsForRange", range)?;
+        let mut place = CGRect::default();
+        (unsafe { (api().ax_value)(value.0, AX_RECT, (&mut place as *mut CGRect).cast()) } != 0)
+            .then_some(Rect {
+                x: place.origin.x,
+                y: place.origin.y,
+                width: place.size.width,
+                height: place.size.height,
+            })
+    }
+    /// The text of a number field, whose value is a number that was rounded.
+    fn number_text(&self) -> Option<String> {
+        let length = self.number("AXNumberOfCharacters")? as CFIndex;
+        let whole = CFRange {
+            location: 0,
+            length: length.clamp(0, 4096),
+        };
+        self.of_range("AXStringForRange", whole)
+            .and_then(|text| string(text.0))
+            .filter(|text| !text.is_empty())
+    }
+    /// Whether the page or the browser still has this element.
+    fn lives(&self) -> bool {
+        self.role().is_some()
     }
     fn perform(&self, action: &str) -> i32 {
         let key = cfstr(action);
@@ -467,7 +521,11 @@ impl Node for Ax {
         self.retain()
     }
     fn value_text(&self) -> Option<String> {
-        self.text("AXValue")
+        self.text("AXValue").or_else(|| {
+            (self.role().as_deref() == Some("AXIncrementor"))
+                .then(|| self.number_text())
+                .flatten()
+        })
     }
     fn value_number(&self) -> Option<f64> {
         self.number("AXValue").or_else(|| {
@@ -499,6 +557,17 @@ impl Node for Ax {
     }
     fn identifier(&self) -> Option<String> {
         self.text("AXIdentifier")
+    }
+    fn dom_id(&self) -> Option<String> {
+        self.text("AXDOMIdentifier")
+    }
+    fn classes(&self) -> Vec<String> {
+        self.attribute("AXDOMClassList")
+            .map(|list| members(&list))
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|class| string(class.0))
+            .collect()
     }
     fn children(&self) -> Vec<Self> {
         self.elements("AXChildren")
@@ -539,9 +608,23 @@ fn out_of_time(done: &str) -> Error {
         408,
         format!(
             "The browser answered too slowly for this action to finish within its 25 seconds. {done}"
-        ),
+        )
+        .trim_end(),
     )
     .with_code(Code::Timeout)
+}
+
+/// Adds to a failure of a step before the first event that nothing was sent,
+/// unless it says so itself.
+fn unsent(error: Error) -> Error {
+    let said = ["o input was sent", "othing was sent"]
+        .iter()
+        .any(|said| error.message.contains(said));
+    if said {
+        error
+    } else {
+        error.with_note(" No input was sent.")
+    }
 }
 
 /// One input at a time on this machine: it moves the shared pointer.
@@ -583,8 +666,12 @@ impl Drop for InputLock {
     }
 }
 
+fn application(pid: i32) -> Ax {
+    Ax(Cf(unsafe { (api().ax_application)(pid) }))
+}
+
 fn browser(pid: i32) -> Result<(Ax, Ax)> {
-    let app = Ax(Cf(unsafe { (api().ax_application)(pid) }));
+    let app = application(pid);
     // Chromium builds its web accessibility tree only for a client that
     // reads the application's role. It refuses AXManualAccessibility, which
     // is Electron's request.
@@ -607,8 +694,7 @@ fn browser(pid: i32) -> Result<(Ax, Ax)> {
     } else {
         app.element("AXMainWindow").or(focused)
     };
-    let window =
-        window.ok_or_else(|| lost("The capture browser has no open window. No input was sent."))?;
+    let window = window.ok_or_else(|| lost("The capture browser has no open window."))?;
     Ok((app, window))
 }
 
@@ -661,7 +747,7 @@ fn await_state(pid: i32, page: &Ax, until: Option<Instant>) {
 /// time it is requested, so it is looked for up to three seconds, never past
 /// an action's deadline `until`. A tab that shows something else for longer
 /// than a page takes to replace it is not waited for.
-fn page(window: &Ax, until: Option<Instant>) -> Result<Ax> {
+fn page(app: &Ax, window: &Ax, until: Option<Instant>) -> Result<Ax> {
     let limit = Instant::now() + Duration::from_secs(3);
     let deadline = until.map_or(limit, |until| until.min(limit));
     let other = Instant::now() + Duration::from_millis(800);
@@ -670,14 +756,14 @@ fn page(window: &Ax, until: Option<Instant>) -> Result<Ax> {
             return Ok(page);
         }
         if until.is_some_and(|until| Instant::now() >= until) {
-            return Err(out_of_time("No input was sent."));
+            return Err(out_of_time(""));
         }
         let state = crate::browser_page::read_window(window.retain(), Some(deadline))
-            .sight()
+            .sight(tabs::busy(app, deadline))
             .state;
         let waits = state == crate::browser_page::PageState::Loading;
         if Instant::now() >= if waits { deadline } else { other.min(deadline) } {
-            return Err(tabs::no_page(state));
+            return Err(lost(state.explained()));
         }
         sleep(Duration::from_millis(200).min(deadline.saturating_duration_since(Instant::now())));
     }
@@ -692,16 +778,22 @@ fn controls(page: &Ax, until: Instant) -> Result<(Listing, Vec<Ax>)> {
         Some((Instant::now() + Duration::from_secs(4)).min(until)),
     );
     if Instant::now() >= until {
-        return Err(out_of_time("No input was sent."));
+        return Err(out_of_time(""));
     }
-    listing.ok_or_else(|| lost("The page has no position on screen. No input was sent."))
+    listing.ok_or_else(|| lost("The page has no position on screen."))
 }
 
+/// Whether this browser is the app in front. While its tab shows no page,
+/// macOS cannot say which app has the focus, and only the browser itself says
+/// that it is in front.
 fn focused_app(pid: i32) -> bool {
-    system()
+    match system()
         .element("AXFocusedApplication")
         .and_then(|focused| focused.pid())
-        == Some(pid)
+    {
+        Some(front) => front == pid,
+        None => application(pid).boolean("AXFrontmost") == Some(true),
+    }
 }
 
 /// The keyboard focus is in this browser and inside its page, not in the
@@ -726,7 +818,7 @@ fn hit(point: (f64, f64)) -> Option<Ax> {
 fn activate(app: &Ax, window: &Ax, pid: i32, until: Instant) -> Result<()> {
     for _ in 0..3 {
         if Instant::now() >= until {
-            return Err(out_of_time("No input was sent."));
+            return Err(out_of_time(""));
         }
         app.set_true("AXFrontmost");
         let _ = window.perform("AXRaise");
@@ -736,7 +828,7 @@ fn activate(app: &Ax, window: &Ax, pid: i32, until: Instant) -> Result<()> {
         }
     }
     Err(lost(
-        "The capture browser could not be brought to the front. No input was sent.",
+        "The capture browser could not be brought to the front: another app keeps the focus. Ask the researcher to leave that app, then try again.",
     ))
 }
 
@@ -794,12 +886,6 @@ fn pointer() -> (f64, f64) {
         (api().cf_release)(event);
         (point.x, point.y)
     }
-}
-
-/// The element under `point` must be this browser's and inside `scope`:
-/// the named control, or the page for a point click.
-fn hits(point: (f64, f64), pid: i32, scope: &Ax) -> bool {
-    hit(point).is_some_and(|element| element.pid() == Some(pid) && element.within(scope))
 }
 
 /// Registers this helper with the window server, once. Until a process is

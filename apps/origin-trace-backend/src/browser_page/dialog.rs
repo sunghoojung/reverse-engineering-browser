@@ -5,8 +5,10 @@
 //! The first three are drawn by Chromium in a window beside the page's, the
 //! last is a macOS alert. A dialog of the browser's own, such as a permission
 //! request, a sign-in or a request to open another app, is named and never
-//! answered: only a dialog that names a document of the page as its source,
-//! with a script dialog's parts and nothing more, counts as the page's.
+//! accepted: only a dialog that names a document of the page as its source,
+//! with a script dialog's parts and nothing more, counts as the page's. What
+//! one of the browser's own is (`Own`) says whether the page still takes input
+//! and whether it can be cancelled.
 use super::*;
 
 /// Nodes read of one dialog; a script dialog has about twenty.
@@ -14,6 +16,8 @@ const DIALOG_NODES: usize = 400;
 const MESSAGE_CHARS: usize = 2000;
 /// Nodes searched for the page's frames, whose hosts a dialog can name.
 const HOST_NODES: usize = 4000;
+/// Nodes above the web page that is the print preview.
+const PRINT_NODES: usize = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DialogKind {
@@ -21,7 +25,7 @@ pub enum DialogKind {
     Confirm,
     Prompt,
     BeforeUnload,
-    /// The browser's own, which these tools do not answer.
+    /// The browser's own, which these tools never accept.
     Browser,
 }
 impl DialogKind {
@@ -40,8 +44,86 @@ impl DialogKind {
     }
 }
 
+/// What a dialog of the browser's own is, as far as its parts tell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Own {
+    /// A question beside the page, such as a permission request. The page goes
+    /// on and takes input under it.
+    Question,
+    /// A macOS sheet on the browser's window, such as the question where to
+    /// save a download. The window takes no click and no key until it closes.
+    Sheet { saves: bool },
+    /// A macOS alert over the whole browser, such as the question about windows
+    /// of an earlier crash. No window and no menu takes anything until it
+    /// closes.
+    Alert,
+    /// The print preview, which `window.print()` opens over the page.
+    Print,
+    /// The question for a user name and a password a server asks with.
+    SignIn,
+    /// Any other, which may hold the page or not.
+    Unknown,
+}
+
+impl Own {
+    /// Whether a click or a key for the page is lost while this is open.
+    pub fn blocks_input(self) -> Option<bool> {
+        match self {
+            Self::Question => Some(false),
+            Self::Unknown => None,
+            _ => Some(true),
+        }
+    }
+    /// Whether `answer_dialog` with accept false closes it. Refusing a
+    /// permission is a decision the browser remembers, so it is not one.
+    pub fn cancels(self) -> bool {
+        matches!(self, Self::Sheet { .. } | Self::Print | Self::SignIn)
+    }
+    /// What cancelling it did.
+    pub fn cancelled(self) -> &'static str {
+        match self {
+            Self::Sheet { saves: true } => {
+                "The browser's question where to save a file was cancelled, and the download with it. No file was saved."
+            }
+            Self::Print => "The print preview was closed, and nothing was printed.",
+            Self::SignIn => {
+                "The sign-in was cancelled. The tab shows what the server sends without one."
+            }
+            _ => "The browser's own box was cancelled.",
+        }
+    }
+    /// What it is and what to do about it.
+    pub fn explained(self) -> &'static str {
+        match self {
+            Self::Question => {
+                "The browser asks the researcher, and the page goes on under it: clicks and keys still reach the page."
+            }
+            Self::Sheet { saves: true } => {
+                "The browser asks where to save a file the page sent, and no click or key reaches the page until this closes. browser_action answer_dialog with accept false cancels it, and the download with it; saving the file is for the researcher."
+            }
+            Self::Sheet { saves: false } => {
+                "The browser has a box of its own on this window, such as the one that picks a file for the page, and no click or key reaches the page until it closes. browser_action answer_dialog with accept false cancels it; answering it is for the researcher."
+            }
+            Self::Alert => {
+                "An alert of the browser's own is over every window, and nothing reaches a page until it closes. browser_action press Escape closes some of them; otherwise ask the researcher to answer it."
+            }
+            Self::Print => {
+                "The page opened the print preview, and no click or key reaches the page until it closes. browser_action answer_dialog with accept false closes it, and nothing is printed."
+            }
+            Self::SignIn => {
+                "The server asks for a user name and a password, and the page does not show until this closes. Signing in is for the researcher. browser_action answer_dialog with accept false goes on without, to the page the server shows then."
+            }
+            Self::Unknown => {
+                "This box is the browser's own. Whether the page takes input under it is not known; ask the researcher to answer it."
+            }
+        }
+    }
+}
+
 pub struct Dialog<N> {
     pub kind: DialogKind,
+    /// What one of the browser's own is.
+    pub own: Option<Own>,
     /// The dialog's own heading, which names the document it came from.
     pub title: String,
     message: String,
@@ -51,13 +133,8 @@ pub struct Dialog<N> {
     pub dismiss: Option<N>,
     /// A prompt's text field.
     pub field: Option<N>,
-    /// A macOS sheet on the browser's window, such as the question where to
-    /// save a download. The window takes no click and no key until it closes.
-    pub holds_window: bool,
-    /// A macOS alert over the whole browser, such as the question about windows
-    /// of an earlier crash. No window and no menu takes anything until it
-    /// closes.
-    pub holds_browser: bool,
+    /// Where it lies, which the window it lies on repeats.
+    frame: Option<Rect>,
 }
 
 impl<N> Dialog<N> {
@@ -68,11 +145,15 @@ impl<N> Dialog<N> {
         if !self.title.is_empty() {
             document["title"] = json!(self.title);
         }
-        if self.holds_window {
-            document["holds_window"] = json!(true);
+        match self.own {
+            Some(Own::Sheet { .. }) => document["holds_window"] = json!(true),
+            Some(Own::Alert) => document["holds_browser"] = json!(true),
+            _ => {}
         }
-        if self.holds_browser {
-            document["holds_browser"] = json!(true);
+        // One of the page's holds the page until it is answered.
+        document["blocks_input"] = json!(self.own.map_or(Some(true), Own::blocks_input));
+        if let Some(own) = self.own {
+            document["note"] = json!(own.explained());
         }
         if page_text {
             document["message"] = json!(self.message);
@@ -123,6 +204,8 @@ struct Parts<N> {
     headings: Vec<String>,
     /// A script dialog's message is always in a scroll area.
     scrolls: bool,
+    /// Asks for a password.
+    secret: bool,
     /// Holds something a script dialog never does.
     foreign: bool,
 }
@@ -134,6 +217,7 @@ fn parts<N: Node>(root: &N) -> Parts<N> {
         texts: Vec::new(),
         headings: Vec::new(),
         scrolls: false,
+        secret: false,
         foreign: false,
     };
     let mut stack = root.children();
@@ -151,7 +235,9 @@ fn parts<N: Node>(root: &N) -> Parts<N> {
                 continue;
             }
             Some("AXTextField") => {
-                parts.foreign |= node.subrole().is_some();
+                let subrole = node.subrole();
+                parts.secret |= subrole.as_deref() == Some("AXSecureTextField");
+                parts.foreign |= subrole.is_some();
                 parts.fields.push(node);
                 continue;
             }
@@ -184,20 +270,27 @@ pub fn read_dialog<N: Node>(window: &N, hosts: &[String]) -> Option<Dialog<N>> {
         .iter()
         .find(|child| child.role().as_deref() == Some("AXSheet"))
     {
+        // AppKit's name for its save panel. Its title is localized.
+        let saves = sheet.identifier().as_deref() == Some("save-panel");
         return Some(Dialog {
-            holds_window: true,
-            ..browser_dialog(sheet.name())
+            dismiss: sheet.cancel_button(),
+            ..browser_dialog(Own::Sheet { saves }, sheet, Vec::new())
         });
     }
     if subrole.as_deref() == Some("AXStandardWindow") {
         return None;
     }
-    let root = children.iter().find(|child| {
+    let Some(root) = children.iter().find(|child| {
         matches!(
             child.subrole().as_deref(),
             Some("AXApplicationDialog" | "AXApplicationAlertDialog")
         )
-    })?;
+    }) else {
+        return children
+            .iter()
+            .find(|child| previews_print(*child))
+            .map(|root| browser_dialog(Own::Print, root, Vec::new()));
+    };
     let title = root.name();
     let mut parts = parts(root);
     let from_page = root.subrole().as_deref() == Some("AXApplicationDialog")
@@ -209,7 +302,22 @@ pub fn read_dialog<N: Node>(window: &N, hosts: &[String]) -> Option<Dialog<N>> {
         (true, 1, 0) => DialogKind::Alert,
         (true, 2, 0) => DialogKind::Confirm,
         (true, 2, 1) => DialogKind::Prompt,
-        _ => return Some(browser_dialog(title)),
+        _ => {
+            let own = if root.subrole().as_deref() == Some("AXApplicationAlertDialog") {
+                Own::Question
+            } else if parts.secret {
+                Own::SignIn
+            } else {
+                Own::Unknown
+            };
+            // A sign-in's last button signs in, and Cancel is before it.
+            let cancel = (own == Own::SignIn && parts.buttons.len() == 2)
+                .then(|| parts.buttons.swap_remove(0));
+            return Some(Dialog {
+                dismiss: cancel,
+                ..browser_dialog(own, root, parts.texts)
+            });
+        }
     };
     // OK is the last button in the dialog's order and Cancel the one before
     // it, whatever language they are in.
@@ -223,6 +331,7 @@ pub fn read_dialog<N: Node>(window: &N, hosts: &[String]) -> Option<Dialog<N>> {
     let (message, message_cut) = native_input::clean_text(&message, MESSAGE_CHARS);
     Some(Dialog {
         kind,
+        own: None,
         title: native_input::clean_name(&title),
         message,
         message_cut,
@@ -233,9 +342,65 @@ pub fn read_dialog<N: Node>(window: &N, hosts: &[String]) -> Option<Dialog<N>> {
         accept,
         dismiss: parts.buttons.pop(),
         field,
-        holds_window: false,
-        holds_browser: false,
+        frame: root.frame(),
     })
+}
+
+/// Whether `root` holds the print preview, a page of the browser's own.
+fn previews_print<N: Node>(root: &N) -> bool {
+    // Tooltips and menus are windows without a name.
+    if root.name().trim().is_empty() {
+        return false;
+    }
+    let mut queue = std::collections::VecDeque::from(root.children());
+    for _ in 0..PRINT_NODES {
+        let Some(node) = queue.pop_front() else {
+            return false;
+        };
+        if node.role().as_deref() != Some("AXWebArea") {
+            queue.extend(node.children());
+        } else if node
+            .url()
+            .is_some_and(|url| url.starts_with("chrome://print/"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether a dialog that has a window of its own lies on `window`, which then
+/// holds a group of the same name and place outside its page. The print
+/// preview and a sign-in hold only the window they lie on.
+pub fn lies_on<N: Node>(
+    window: N,
+    dialog: &Dialog<N>,
+    deadline: Option<std::time::Instant>,
+) -> bool {
+    let mut queue = std::collections::VecDeque::from([(window, 0usize)]);
+    let mut visited = 0;
+    while let Some((node, depth)) = queue.pop_front() {
+        visited += 1;
+        if visited > 2000 || native_input::expired(deadline) {
+            break;
+        }
+        let role = node.role();
+        if role.as_deref() == Some("AXWebArea") {
+            continue;
+        }
+        if role.as_deref() == Some("AXGroup")
+            && node
+                .frame()
+                .is_some_and(|frame| Some(frame) == dialog.frame)
+            && native_input::clean_name(&node.name()) == dialog.title
+        {
+            return true;
+        }
+        if depth < 30 {
+            queue.extend(node.children().into_iter().map(|child| (child, depth + 1)));
+        }
+    }
+    false
 }
 
 /// A macOS alert that holds the whole browser. Chromium asks before leaving
@@ -250,6 +415,7 @@ fn app_alert<N: Node>(window: &N) -> Dialog<N> {
         {
             Dialog {
                 kind: DialogKind::BeforeUnload,
+                own: None,
                 title: String::new(),
                 message,
                 message_cut,
@@ -257,30 +423,26 @@ fn app_alert<N: Node>(window: &N) -> Dialog<N> {
                 accept: Some(accept),
                 dismiss: Some(dismiss),
                 field: None,
-                holds_window: false,
-                holds_browser: false,
+                frame: window.frame(),
             }
         }
-        _ => Dialog {
-            message,
-            message_cut,
-            holds_browser: true,
-            ..browser_dialog(window.name())
-        },
+        _ => browser_dialog(Own::Alert, window, parts.texts),
     }
 }
 
-fn browser_dialog<N>(title: String) -> Dialog<N> {
+/// What it asks is in its texts: a macOS alert has no title but "alert".
+fn browser_dialog<N: Node>(own: Own, root: &N, texts: Vec<String>) -> Dialog<N> {
+    let (message, message_cut) = native_input::clean_text(&texts.join(" "), MESSAGE_CHARS);
     Dialog {
         kind: DialogKind::Browser,
-        title: native_input::clean_name(&title),
-        message: String::new(),
-        message_cut: false,
+        own: Some(own),
+        title: native_input::clean_name(&root.name()),
+        message,
+        message_cut,
         default_text: None,
         accept: None,
         dismiss: None,
         field: None,
-        holds_window: false,
-        holds_browser: false,
+        frame: root.frame(),
     }
 }

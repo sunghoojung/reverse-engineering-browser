@@ -1,7 +1,7 @@
 //! The page snapshot: a bounded walk of the active page's accessibility
 //! tree into nodes with refs that stay with their element, and its pages.
 use super::*;
-use crate::native_input::{State, Within};
+use crate::native_input::{FieldKind, State, Within};
 use std::collections::{HashMap, HashSet};
 
 /// Links, controls and frames kept for one snapshot. Paging serves them from
@@ -59,6 +59,43 @@ impl Kind {
     }
 }
 
+/// What is known of a control the page gives no name, such as a button that is
+/// only an icon.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Hint {
+    /// The element's `id` in the page.
+    pub id: Option<String>,
+    /// Its classes, which often name the icon.
+    pub classes: Option<String>,
+    /// The first picture inside it, by its alternative text or file.
+    pub image: Option<String>,
+}
+
+impl Hint {
+    fn read<N: Node>(node: &N) -> Option<Self> {
+        let clean =
+            |text: String| Some(native_input::clean_name(&text)).filter(|text| !text.is_empty());
+        let mut queue = std::collections::VecDeque::from(node.children());
+        let mut image = None;
+        for _ in 0..DESCENDANT_NODES {
+            let Some(child) = queue.pop_front() else {
+                break;
+            };
+            if child.role().as_deref() == Some("AXImage") {
+                image = clean(child.name());
+                break;
+            }
+            queue.extend(child.children());
+        }
+        let hint = Self {
+            id: node.dom_id().and_then(clean),
+            classes: clean(node.classes().join(" ")),
+            image,
+        };
+        (hint != Self::default()).then_some(hint)
+    }
+}
+
 /// One node of a page snapshot. Frames are screen points.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageNode {
@@ -76,6 +113,8 @@ pub struct PageNode {
     pub level: Option<u32>,
     /// A link's target or a frame's document address.
     pub url: Option<String>,
+    /// What the page's markup says of a control without a name.
+    pub hint: Option<Hint>,
     pub state: State,
     pub focused: bool,
     pub frame: Rect,
@@ -103,7 +142,7 @@ impl PageNode {
             height: frame.height + 4.0,
         })
     }
-    fn visible(&self) -> bool {
+    pub fn visible(&self) -> bool {
         self.clip.shows(&self.frame)
     }
 }
@@ -271,6 +310,7 @@ fn describe<N: Node>(
         masked: false,
         level: None,
         url: None,
+        hint: None,
         state: State::default(),
         focused: false,
         frame,
@@ -326,9 +366,19 @@ fn describe<N: Node>(
                 "slider" => {
                     item.value = node.value_number().map(|value| format!("{value}"));
                 }
+                "color" => item.value = node.value_text().map(|value| native_input::hex(&value)),
+                role if FieldKind::of(role).is_some() => {
+                    let value = node
+                        .value_text()
+                        .or_else(|| node.value_number().map(|value| format!("{value}")));
+                    item.value = value.map(|value| text(value, &mut item));
+                }
                 _ => {}
             }
         }
+    }
+    if kind.actionable() && item.name.is_empty() {
+        item.hint = Hint::read(node);
     }
     item
 }
@@ -406,6 +456,80 @@ pub fn assign_refs<H>(
             }
         })
         .collect()
+}
+
+/// What shows in `after` and did not in `before`, both as nodes with their
+/// refs. A control the page only made anew looks as before and is not new.
+pub fn appeared(before: &[(u64, PageNode)], after: &[(u64, PageNode)]) -> Vec<(u64, PageNode)> {
+    let known = before
+        .iter()
+        .map(|(number, _)| *number)
+        .collect::<HashSet<_>>();
+    let looks = |one: &PageNode, other: &PageNode| {
+        one.kind == other.kind
+            && one.name == other.name
+            && one.text == other.text
+            && one.frame == other.frame
+    };
+    after
+        .iter()
+        .filter(|(number, node)| {
+            !known.contains(number) && !before.iter().any(|(_, old)| looks(old, node))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Which node of a new snapshot stands for `old[at]`, when the page has made
+/// its elements anew: the one with the same role, name, text and address. Of
+/// several such it is the one between the same neighbours, so that in a list
+/// where a row went away the button of another row is never taken for it, or
+/// the one in the same position while nothing else about them changed. `None`
+/// when that does not settle it.
+pub fn again(old: &[PageNode], at: usize, new: &[PageNode]) -> Option<usize> {
+    let same = |a: &PageNode, b: &PageNode| {
+        a.kind == b.kind
+            && a.name == b.name
+            && a.text == b.text
+            && a.url == b.url
+            && a.hint == b.hint
+    };
+    let wanted = old.get(at)?;
+    let alike = |nodes: &[PageNode]| {
+        (0..nodes.len())
+            .filter(|index| same(wanted, &nodes[*index]))
+            .collect::<Vec<_>>()
+    };
+    let (before, now) = (alike(old), alike(new));
+    if before.len() == 1 && now.len() == 1 {
+        return now.first().copied();
+    }
+    let beside = |nodes: &[PageNode], index: usize| {
+        let near = |index: Option<usize>| index.and_then(|index| nodes.get(index)).cloned();
+        [near(index.checked_sub(1)), near(index.checked_add(1))]
+    };
+    let [above, below] = beside(old, at);
+    let alike = |a: &Option<PageNode>, b: &Option<PageNode>| match (a, b) {
+        (Some(a), Some(b)) => same(a, b),
+        (None, None) => true,
+        _ => false,
+    };
+    let between = now
+        .iter()
+        .copied()
+        .filter(|index| {
+            let [over, under] = beside(new, *index);
+            alike(&above, &over) && alike(&below, &under)
+        })
+        .collect::<Vec<_>>();
+    if let [only] = between[..] {
+        return Some(only);
+    }
+    // A list of rows that all read alike, redrawn as it was.
+    let nth = before.iter().position(|index| *index == at)?;
+    now.get(nth)
+        .copied()
+        .filter(|index| before.len() == now.len() && new[*index].frame == wanted.frame)
 }
 
 pub fn ref_name(number: u64) -> String {
@@ -498,6 +622,17 @@ pub fn render_page(snapshot: &Snapshot, refs: &[u64], id: u64, request: &PageReq
         }
         if let Some(url) = &node.url {
             item["url"] = json!(url);
+        }
+        if let Some(hint) = &node.hint {
+            for (key, value) in [
+                ("dom_id", &hint.id),
+                ("dom_class", &hint.classes),
+                ("image", &hint.image),
+            ] {
+                if let Some(value) = value {
+                    item[key] = json!(value);
+                }
+            }
         }
         if let Some(level) = node.level {
             item["level"] = json!(level);

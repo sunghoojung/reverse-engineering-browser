@@ -13,6 +13,9 @@ pub(crate) enum Within {
     /// A closed select still reports its chosen option, which is its value
     /// and not something to act on.
     ClosedSelect,
+    /// A date or time field, whose parts are its value and not fields of their
+    /// own.
+    DateField,
 }
 
 impl Within {
@@ -23,6 +26,7 @@ impl Within {
             "AXList" if subrole.is_none() => Self::ListBox,
             "AXPopUpButton" if node.expanded() == Some(true) => Self::OpenSelect,
             "AXPopUpButton" => Self::ClosedSelect,
+            "AXDateField" | "AXTimeField" => Self::DateField,
             // The list of a select and the groups of options in a list.
             "AXMenu" | "AXGroup" => self,
             _ => Self::Page,
@@ -33,7 +37,7 @@ impl Within {
     pub fn control(self, role: &str, subrole: Option<&str>) -> Option<&'static str> {
         match (self, role) {
             (Self::ListBox, "AXStaticText") => Some(OPTION),
-            (Self::ClosedSelect, "AXMenuItem") => None,
+            (Self::ClosedSelect, "AXMenuItem") | (Self::DateField, "AXIncrementor") => None,
             _ => short_role(role, subrole),
         }
     }

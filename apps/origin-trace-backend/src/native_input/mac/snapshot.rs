@@ -35,7 +35,7 @@ fn refs() -> std::sync::MutexGuard<'static, Refs> {
 /// not a new session.
 pub(super) fn stale(number: u64) -> Error {
     Error::conflict(format!(
-        "{} is not in the latest page snapshot. Call get_browser_snapshot and use a ref from it. Nothing was sent.",
+        "{} is not in the latest page snapshot. Call get_browser_snapshot and use a ref from it.",
         crate::browser_page::ref_name(number)
     ))
     .with_code(Code::StateConflict)
@@ -47,6 +47,9 @@ pub(super) fn named_ref(input: &Input) -> Option<u64> {
         Input::Click {
             target: Target::Ref(number),
             ..
+        }
+        | Input::Hover {
+            target: Target::Ref(number),
         }
         | Input::Type {
             target: Some(number),
@@ -87,11 +90,78 @@ pub(super) fn element(pid: i32, number: u64) -> Result<Ax> {
         .ok_or_else(|| stale(number))
 }
 
+/// The ref of an element, or of the one around it that has one, in the latest
+/// snapshot of this browser.
+pub(super) fn ref_of(pid: i32, node: &Ax) -> Option<u64> {
+    let refs = refs();
+    let stored = refs.stored.as_ref().filter(|stored| stored.pid == pid)?;
+    let mut node = node.retain();
+    for _ in 0..8 {
+        if let Some(index) = stored.handles.iter().position(|handle| handle.same(&node)) {
+            return Some(stored.refs[index]);
+        }
+        node = node.element("AXParent")?;
+    }
+    None
+}
+
+/// The element that took the place of the one a ref names, which the page has
+/// made anew since the snapshot. The ref names the new one from then on.
+pub(super) fn again(pid: i32, number: u64, page: &Ax, until: Instant) -> Result<Ax> {
+    refs()
+        .stored
+        .as_ref()
+        .filter(|stored| stored.pid == pid && stored.page.same(page))
+        .ok_or_else(|| stale(number))?;
+    // Read without holding the refs every other browser tool waits on.
+    let limit = until.min(Instant::now() + Duration::from_secs(6));
+    let (now, handles) = crate::browser_page::snapshot(page.retain(), Some(limit))
+        .ok_or_else(|| lost("The page has no position on screen."))?;
+    if Instant::now() >= until {
+        return Err(out_of_time(""));
+    }
+    let mut refs = refs();
+    let stored = refs
+        .stored
+        .as_mut()
+        .filter(|stored| stored.pid == pid && stored.page.same(page))
+        .ok_or_else(|| stale(number))?;
+    let at = stored
+        .refs
+        .iter()
+        .position(|item| *item == number)
+        .ok_or_else(|| stale(number))?;
+    let found = Some(&now)
+        .filter(|now| now.truncated != Some("time"))
+        .and_then(|now| crate::browser_page::again(&stored.snapshot.nodes, at, &now.nodes))
+        .ok_or_else(|| {
+            Error::conflict(format!(
+                "The page has removed {} or made it anew since the snapshot, and nothing there now is certain to be the same control. Call get_browser_snapshot and use a ref from it.",
+                crate::browser_page::ref_name(number)
+            ))
+            .with_code(Code::StateConflict)
+        })?;
+    stored.handles[at] = handles[found].retain();
+    stored.snapshot.nodes[at].frame = now.nodes[found].frame;
+    Ok(handles[found].retain())
+}
+
+/// The address the tab in front shows, which the page's own accessibility
+/// element does not know after a step back within one document.
+fn shown_url(app: &Ax, window: &Ax, page: &Ax) -> Option<String> {
+    let deadline = Instant::now() + Duration::from_secs(1);
+    crate::browser_page::read_window(window.retain(), Some(deadline))
+        .sight(tabs::busy(app, deadline))
+        .url
+        .or_else(|| page.url())
+        .map(|url| crate::browser_page::bounded_url(&url))
+}
+
 pub fn snapshot(pid: i32, request: &crate::browser_page::PageRequest) -> Result<Value> {
     ready()?;
     let (app, window) = browser(pid)?;
     let mut document =
-        read(pid, &window, request).map_err(|error| name_dialog(error, &app, &window))?;
+        read(pid, &app, &window, request).map_err(|error| name_dialog(error, &app, &window))?;
     // Looked for on every page of a snapshot: one can open in between.
     if let Some((dialog, _)) = open_dialog(&app, &window) {
         document["dialog"] = dialog.document(request.page_text);
@@ -99,7 +169,12 @@ pub fn snapshot(pid: i32, request: &crate::browser_page::PageRequest) -> Result<
     Ok(document)
 }
 
-fn read(pid: i32, window: &Ax, request: &crate::browser_page::PageRequest) -> Result<Value> {
+fn read(
+    pid: i32,
+    app: &Ax,
+    window: &Ax,
+    request: &crate::browser_page::PageRequest,
+) -> Result<Value> {
     if let Some(id) = request.snapshot_id {
         let refs = refs();
         let stored = refs
@@ -119,12 +194,55 @@ fn read(pid: i32, window: &Ax, request: &crate::browser_page::PageRequest) -> Re
             request,
         ));
     }
-    let page = page(window, None)?;
+    let page = page(app, window, None)?;
     await_state(pid, &page, None);
+    let refs = take(
+        pid,
+        app,
+        window,
+        page,
+        Instant::now() + Duration::from_secs(6),
+    )?;
+    let stored = refs.stored.as_ref().expect("just stored");
+    Ok(crate::browser_page::render_page(
+        &stored.snapshot,
+        &stored.refs,
+        stored.id,
+        request,
+    ))
+}
+
+/// The nodes of the page that show now, with their refs. This is a snapshot
+/// like any other, so its refs work and it is the latest one from then on.
+pub(super) fn showing(
+    pid: i32,
+    app: &Ax,
+    window: &Ax,
+    page: &Ax,
+    until: Instant,
+) -> Result<Vec<(u64, crate::browser_page::PageNode)>> {
+    let limit = until.min(Instant::now() + Duration::from_secs(6));
+    let refs = take(pid, app, window, page.retain(), limit)?;
+    let stored = refs.stored.as_ref().expect("just stored");
+    let nodes = stored.refs.iter().copied().zip(&stored.snapshot.nodes);
+    Ok(nodes
+        .filter(|(_, node)| node.visible())
+        .map(|(number, node)| (number, node.clone()))
+        .collect())
+}
+
+/// Reads the page and keeps it as the latest snapshot.
+fn take(
+    pid: i32,
+    app: &Ax,
+    window: &Ax,
+    page: Ax,
+    limit: Instant,
+) -> Result<std::sync::MutexGuard<'static, Refs>> {
     let shown = page.retain();
-    let (snapshot, handles) =
-        crate::browser_page::snapshot(page, Some(Instant::now() + Duration::from_secs(6)))
-            .ok_or_else(|| lost("The page has no position on screen."))?;
+    let (mut snapshot, handles) = crate::browser_page::snapshot(page, Some(limit))
+        .ok_or_else(|| lost("The page has no position on screen."))?;
+    snapshot.url = shown_url(app, window, &shown);
     let mut refs = refs();
     let previous = refs
         .stored
@@ -144,7 +262,6 @@ fn read(pid: i32, window: &Ax, request: &crate::browser_page::PageRequest) -> Re
     refs.next_ref = next;
     let id = refs.next_id;
     refs.next_id += 1;
-    let document = crate::browser_page::render_page(&snapshot, &numbers, id, request);
     refs.stored = Some(Stored {
         pid,
         id,
@@ -153,19 +270,19 @@ fn read(pid: i32, window: &Ax, request: &crate::browser_page::PageRequest) -> Re
         handles,
         refs: numbers,
     });
-    Ok(document)
+    Ok(refs)
 }
 
 pub fn screen_layout(pid: i32, with_refs: bool) -> Result<ScreenLayout> {
     ready()?;
     let (app, window) = browser(pid)?;
-    let page = page(&window, None).map_err(|error| name_dialog(error, &app, &window))?;
+    let page = page(&app, &window, None).map_err(|error| name_dialog(error, &app, &window))?;
     let viewport = page
         .frame()
         .ok_or_else(|| lost("The page has no position on screen."))?;
     let mut layout = ScreenLayout {
         viewport,
-        url: page.url().map(|url| crate::browser_page::bounded_url(&url)),
+        url: shown_url(&app, &window, &page),
         refs: Vec::new(),
         texts: Vec::new(),
         snapshot_id: None,

@@ -22,6 +22,7 @@
 // The platform-independent parts below are used by the macOS layer and the
 // tests; other platforms only validate requests and refuse.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+use crate::browser_page::Own;
 use crate::error::{Code, Error, Result};
 use serde_json::{Value, json};
 
@@ -36,7 +37,7 @@ const MAX_SCROLL: i64 = 10_000;
 
 /// Apple accessibility roles of controls an agent can act on, with the short
 /// names agents use. A subrole can refine a role.
-const ROLES: [(&str, Option<&str>, &str); 16] = [
+const ROLES: [(&str, Option<&str>, &str); 20] = [
     ("AXCheckBox", Some("AXSwitch"), "switch"),
     ("AXCheckBox", None, "checkbox"),
     ("AXRadioButton", Some("AXTabButton"), "tab"),
@@ -52,6 +53,10 @@ const ROLES: [(&str, Option<&str>, &str); 16] = [
     ("AXMenuItem", None, "menuitem"),
     ("AXMenuButton", None, "menubutton"),
     ("AXSlider", None, "slider"),
+    ("AXIncrementor", None, "spinbutton"),
+    ("AXDateField", None, "datefield"),
+    ("AXTimeField", None, "timefield"),
+    ("AXColorWell", None, "color"),
     ("AXDisclosureTriangle", None, "disclosure"),
 ];
 
@@ -118,6 +123,20 @@ pub struct Element {
     pub clip: Rect,
     pub frame_depth: u32,
     pub state: State,
+}
+
+impl Element {
+    /// A box to tick that a page has shrunk to nothing, so that its label or a
+    /// drawing of the page's own stands for it. It is clicked through those.
+    fn is_hidden_box(&self) -> bool {
+        let (x, y) = (
+            self.frame.x + self.frame.width / 2.0,
+            self.frame.y + self.frame.height / 2.0,
+        );
+        matches!(self.role, "checkbox" | "radio" | "switch")
+            && (self.frame.width <= 1.0 || self.frame.height <= 1.0)
+            && self.clip.contains(x, y)
+    }
 }
 
 /// The controls of the page, and the page viewport in screen points.
@@ -193,6 +212,14 @@ pub trait Node: Sized {
     /// `AXIdentifier`, a name the app gives the element for automation.
     fn identifier(&self) -> Option<String> {
         None
+    }
+    /// The `id` and the classes an element of a page has in its markup, or the
+    /// view class of one of the browser's own.
+    fn dom_id(&self) -> Option<String> {
+        None
+    }
+    fn classes(&self) -> Vec<String> {
+        Vec::new()
     }
 }
 
@@ -370,12 +397,16 @@ impl Listing {
     }
 }
 
+mod aim;
+mod fill;
 mod grant;
 mod hands;
+mod motion;
 mod parse;
 mod readback;
 mod state;
 
+pub(crate) use fill::{FieldKind, hex};
 pub use grant::*;
 pub use parse::*;
 pub use state::*;
@@ -398,42 +429,61 @@ fn dialog_open(kind: crate::browser_page::DialogKind) -> Error {
     .with_code(Code::DialogOpen)
 }
 
-/// The browser's own box on its window, a macOS sheet, takes every click and
-/// key: one sent to the page behind it would vanish without a sign. The menu
-/// commands that act on the page are disabled.
-fn sheet_open(title: &str) -> Error {
+/// The refusal while a box of the browser's own takes what is meant for the
+/// page. Without it a click, a key and a menu command are all sent, answered as
+/// done, and dropped.
+fn own_dialog_open(own: Own, title: &str) -> Error {
     let named = if title.is_empty() {
         String::new()
     } else {
         format!(" ({title})")
     };
-    Error::conflict(format!(
-        "The browser has a box of its own open on this window{named}, which takes every click and key, and Back, Forward and Reload, until it closes, so nothing was sent. A download opens one to ask where to save its file. browser_action press Escape cancels it, and the download with it; otherwise ask the researcher to answer it."
-    ))
-    .with_code(Code::DialogOpen)
-}
-
-/// A macOS alert over the whole browser. Without this, a click, a key and a
-/// menu command are all sent, answered as done, and dropped.
-fn alert_open(title: &str) -> Error {
-    let named = if title.is_empty() {
-        String::new()
-    } else {
-        format!(" ({title})")
+    let what = match own {
+        // The menu commands that act on the page are disabled.
+        Own::Sheet { .. } => {
+            "The browser has a box of its own open on this window{named}, which takes every click and key, and Back, Forward and Reload, until it closes"
+        }
+        Own::Alert => {
+            "macOS shows an alert of the browser's own over every window{named}, which takes every click, key and menu command until it closes"
+        }
+        Own::Print => {
+            "The browser's print preview is open over the page{named} and takes every click, key and menu command until it closes"
+        }
+        Own::SignIn => {
+            "The browser asks for a user name and a password{named} before it shows this page, and takes every click and key until that is answered"
+        }
+        Own::Question | Own::Unknown => "The browser has a box of its own open{named}",
+    }
+    .replace("{named}", &named);
+    let next = match own {
+        Own::Sheet { saves: true } => {
+            "It asks where to save a file the page sent. browser_action answer_dialog with accept false cancels it, and the download with it; saving the file is for the researcher."
+        }
+        Own::Sheet { saves: false } => {
+            "browser_action answer_dialog with accept false cancels it; answering it is for the researcher."
+        }
+        Own::Alert => {
+            "get_browser_snapshot shows it under dialog. browser_action press Escape closes some alerts; otherwise ask the researcher to answer it."
+        }
+        Own::Print => {
+            "browser_action answer_dialog with accept false closes it, and nothing is printed."
+        }
+        Own::SignIn => {
+            "Signing in is for the researcher. browser_action answer_dialog with accept false goes on without, to the page the server shows then."
+        }
+        Own::Question | Own::Unknown => "Ask the researcher to answer it.",
     };
-    Error::conflict(format!(
-        "macOS shows an alert of the browser's own over every window{named}, which takes every click, key and menu command until it closes, so nothing was sent. get_browser_snapshot shows it under dialog. browser_action press Escape closes some alerts; otherwise ask the researcher to answer it."
-    ))
-    .with_code(Code::DialogOpen)
+    Error::conflict(format!("{what}, so nothing was sent. {next}")).with_code(Code::DialogOpen)
 }
 
 /// Why `dialog` keeps `input`, or a command of the browser's menu when that is
-/// `None`, from the page, or `None` when it gets through. `on_window` says the
-/// dialog lies on the window the work is for.
+/// `None`, from the page, or `None` when it gets through. `on_window` says
+/// whether the dialog lies on the window the work is for, and is asked only
+/// when that matters.
 pub(crate) fn held_by<N>(
     dialog: &crate::browser_page::Dialog<N>,
     input: Option<&Input>,
-    on_window: bool,
+    on_window: impl FnOnce() -> bool,
 ) -> Option<Error> {
     if dialog.kind.is_from_page() {
         return Some(dialog_open(dialog.kind));
@@ -442,13 +492,20 @@ pub(crate) fn held_by<N>(
     if matches!(input, Some(Input::Press(_, ESCAPE))) {
         return None;
     }
-    if dialog.holds_browser {
-        return Some(alert_open(&dialog.title));
-    }
-    // The wheel still scrolls the page behind a sheet. Back, Forward and Reload
-    // are disabled in the menu while it is open.
-    let through = matches!(input, Some(Input::Scroll { .. }));
-    (dialog.holds_window && on_window && !through).then(|| sheet_open(&dialog.title))
+    let own = dialog.own?;
+    let holds = match own {
+        Own::Alert => return Some(own_dialog_open(own, &dialog.title)),
+        // The wheel still scrolls the page behind a sheet. Back, Forward and
+        // Reload are disabled in the menu while it is open.
+        Own::Sheet { .. } => !matches!(input, Some(Input::Scroll { .. })),
+        // A page loaded again under its own print preview has crashed the
+        // browser.
+        Own::Print => true,
+        // The menu can leave the page that asks.
+        Own::SignIn => input.is_some(),
+        Own::Question | Own::Unknown => false,
+    };
+    (holds && on_window()).then(|| own_dialog_open(own, &dialog.title))
 }
 
 fn lost(message: impl Into<String>) -> Error {

@@ -92,6 +92,149 @@ fn controls_report_checked_selected_expanded_and_disabled() {
 }
 
 #[test]
+fn fields_of_numbers_dates_and_colours_have_refs_and_values() {
+    let area = (110.0, 200.0, 120.0, 20.0);
+    let field = |role, name, value| Fake {
+        value: Some(value),
+        ..node(role, name, area)
+    };
+    // The parts of a date are its value, and its button is a control.
+    let mut date = field("AXDateField", "Birthday", "2026-12-05");
+    let mut parts = node("AXGroup", "", area);
+    parts.children = vec![
+        node("AXIncrementor", "Month", area),
+        node("AXIncrementor", "Day", area),
+    ];
+    date.children = vec![parts, node("AXPopUpButton", "Show date picker", area)];
+    let stepper = Fake {
+        number: Some(7.0),
+        ..node("AXIncrementor", "Seats", area)
+    };
+    let mut page = page();
+    page.children = vec![
+        field("AXIncrementor", "Amount", "123456789012.50"),
+        stepper,
+        date,
+        field("AXTimeField", "Starts", "09:30"),
+        field("AXColorWell", "Tint", "rgb 1.00000 0.00000 0.00000 1"),
+    ];
+    let (snapshot, _) = snapshot(page, None).unwrap();
+    let read = snapshot
+        .nodes
+        .iter()
+        .map(|node| (node.kind.role(), node.name.as_str(), node.value.as_deref()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        read,
+        [
+            ("spinbutton", "Amount", Some("123456789012.50")),
+            ("spinbutton", "Seats", Some("7")),
+            ("datefield", "Birthday", Some("2026-12-05")),
+            ("popup", "Show date picker", None),
+            ("timefield", "Starts", Some("09:30")),
+            ("color", "Tint", Some("#ff0000")),
+        ]
+    );
+}
+
+#[test]
+fn a_control_without_a_name_says_what_the_markup_knows_of_it() {
+    let area = (110.0, 200.0, 20.0, 20.0);
+    let icon = Fake {
+        dom_id: Some("open-cart"),
+        classes: &["btn", "icon-cart"],
+        ..node("AXButton", "", area)
+    };
+    let mut link = node("AXLink", "", area);
+    link.url = Some("https://demo.example/cart");
+    link.children = vec![node("AXImage", "/img/cart.png", area)];
+    let named = Fake {
+        classes: &["btn"],
+        ..node("AXButton", "Buy", area)
+    };
+    let nodes = controls(vec![icon, link, named, node("AXButton", "", area)]);
+    assert_eq!(nodes[0]["dom_id"], "open-cart");
+    assert_eq!(nodes[0]["dom_class"], "btn icon-cart");
+    assert!(nodes[0].get("name").is_none());
+    assert_eq!(nodes[1]["image"], "/img/cart.png");
+    // One with a name needs no more, and of the last nothing is known.
+    for node in &nodes[2..] {
+        for key in ["dom_id", "dom_class", "image"] {
+            assert!(node.get(key).is_none(), "{node}");
+        }
+    }
+}
+
+/// What a pointer that rests on something opened, and nothing the page only
+/// drew again or scrolled.
+#[test]
+fn a_menu_that_opened_under_the_pointer_is_what_appeared() {
+    let at = |y: f64| (110.0, y, 80.0, 20.0);
+    let nodes = |children: Vec<Fake>, first: u64| {
+        let mut page = page();
+        page.children = children;
+        let nodes = snapshot(page, None).unwrap().0.nodes;
+        (first..).zip(nodes).collect::<Vec<_>>()
+    };
+    let bar = || {
+        vec![
+            node("AXButton", "Products", at(160.0)),
+            text("Hello", at(300.0)),
+        ]
+    };
+    let before = nodes(bar(), 1);
+    assert!(appeared(&before, &before).is_empty());
+    // Made anew, and the same to look at.
+    assert!(appeared(&before, &nodes(bar(), 10)).is_empty());
+    let mut open = bar();
+    open.push(node("AXLink", "Router", at(180.0)));
+    open.push(text("Two new ones", at(200.0)));
+    let new = appeared(&before, &nodes(open, 1));
+    assert_eq!(
+        new.iter()
+            .map(|(number, node)| (*number, node.kind))
+            .collect::<Vec<_>>(),
+        [(3, Kind::Link), (4, Kind::Text)]
+    );
+}
+
+/// A page that draws a list anew every half second made every ref of it
+/// useless, and the refusal named another reason.
+#[test]
+fn a_control_made_anew_is_found_by_its_name_and_its_neighbours() {
+    let row = |name: &'static str, y: f64| {
+        let area = (110.0, y, 80.0, 20.0);
+        [text(name, area), node("AXButton", "Delete", area)]
+    };
+    let nodes = |rows: &[&'static str]| {
+        let mut page = page();
+        page.children = rows
+            .iter()
+            .enumerate()
+            .flat_map(|(at, name)| row(name, 200.0 + 30.0 * at as f64))
+            .collect();
+        page.children
+            .push(node("AXButton", "Add", (110.0, 160.0, 80.0, 20.0)));
+        snapshot(page, None).unwrap().0.nodes
+    };
+    let old = nodes(&["One", "Two", "Three"]);
+    // Drawn again as it was, and with a row before it.
+    assert_eq!(again(&old, 3, &old), Some(3));
+    let longer = nodes(&["Zero", "One", "Two", "Three"]);
+    assert_eq!(again(&old, 3, &longer), Some(5));
+    assert_eq!(longer[4].text.as_deref(), Some("Two"));
+    assert_eq!(again(&old, 6, &longer), Some(8));
+    // The row is gone. The button of another one is never taken for it.
+    let shorter = nodes(&["One", "Three"]);
+    assert_eq!(again(&old, 3, &shorter), None);
+    assert_eq!(again(&old, 5, &shorter), Some(3));
+    // Rows that all read alike keep their places while nothing else changed.
+    let alike = nodes(&["Row", "Row", "Row"]);
+    assert_eq!(again(&alike, 3, &alike), Some(3));
+    assert_eq!(again(&alike, 3, &nodes(&["Row", "Row"])), None);
+}
+
+#[test]
 fn the_options_of_an_open_select_and_a_list_box_have_names_and_refs() {
     // Open, with a group of options and one that cannot be chosen.
     let area = (110.0, 220.0, 80.0, 60.0);

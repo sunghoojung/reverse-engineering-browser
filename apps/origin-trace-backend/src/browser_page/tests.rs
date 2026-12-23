@@ -22,6 +22,9 @@ struct Fake {
     selected: Option<bool>,
     expanded: Option<bool>,
     disabled: bool,
+    focused: bool,
+    dom_id: Option<&'static str>,
+    classes: &'static [&'static str],
     modal: bool,
     /// A window's default and cancelling buttons.
     named: Vec<Fake>,
@@ -72,6 +75,18 @@ impl Node for Fake {
     }
     fn enabled(&self) -> Option<bool> {
         Some(!self.disabled)
+    }
+    fn focused(&self) -> Option<bool> {
+        Some(self.focused)
+    }
+    fn dom_id(&self) -> Option<String> {
+        self.dom_id.map(str::to_owned)
+    }
+    fn classes(&self) -> Vec<String> {
+        self.classes
+            .iter()
+            .map(|class| (*class).to_owned())
+            .collect()
     }
     fn selected(&self) -> Option<bool> {
         self.selected
@@ -357,6 +372,7 @@ fn pages_continue_by_offset_and_stop_at_the_character_budget() {
             masked: false,
             level: None,
             url: None,
+            hint: None,
             state: native_input::State::default(),
             focused: false,
             frame: Rect {
@@ -532,6 +548,16 @@ fn browser_actions_are_validated_before_any_platform_call() {
         })
     ));
     assert_eq!(
+        parse_action(&json!({"action":"hover","role":"link","name":"Products"})).unwrap(),
+        Action::Input(native_input::Input::Hover {
+            target: native_input::Target::Element {
+                role: Some("link".into()),
+                name: Some("Products".into()),
+                nth: None
+            }
+        })
+    );
+    assert_eq!(
         parse_action(
             &json!({"action":"type","text":"hello","ref":"e2","clear":true,"submit":true})
         )
@@ -606,6 +632,8 @@ fn browser_actions_are_validated_before_any_platform_call() {
         json!({"action":"wait","timeout_ms":WAIT_MAX_MS + 1}),
         json!({"action":"click","ref":"e1","x":1,"y":1}),
         json!({"action":"click","ref":"button"}),
+        json!({"action":"hover"}),
+        json!({"action":"hover","ref":"e1","count":2}),
         json!({"action":"type","text":"a","clear":"yes"}),
         json!({"action":"scroll","ref":"e1","dy":5}),
         json!({"action":"navigate","url":"javascript:alert(1)"}),
@@ -627,13 +655,4 @@ fn browser_actions_are_validated_before_any_platform_call() {
     ] {
         assert_eq!(parse_action(&bad).unwrap_err().status, 400, "{bad}");
     }
-}
-
-#[test]
-fn network_quiet_needs_the_whole_quiet_period() {
-    use std::time::Duration;
-    let ms = Duration::from_millis;
-    assert!(!settled(ms(400), ms(0), ms(500)));
-    assert!(settled(ms(500), ms(0), ms(500)));
-    assert!(!settled(ms(900), ms(600), ms(500)));
 }

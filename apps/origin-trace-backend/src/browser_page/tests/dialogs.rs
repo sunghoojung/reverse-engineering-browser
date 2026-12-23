@@ -165,6 +165,26 @@ fn dialogs_of_the_browser_itself_are_named_and_never_taken_for_the_pages() {
         let dialog = script_dialog(title, vec![asks], vec![button("Cancel"), button(open)]);
         browser(&dialog, Own::Unknown);
     }
+    // The app can be called what the page's host is, with and without the box
+    // that allows it for good.
+    let host = ["zoom.us".to_owned()];
+    let always = "Always allow zoom.us to open links of this type in the associated app";
+    let asks = "https://zoom.us wants to open this application.";
+    for boxes in [vec![], vec![node("AXCheckBox", always, AREA)]] {
+        let buttons = [button("Cancel"), button("Open zoom.us")];
+        let buttons = boxes.into_iter().chain(buttons).collect();
+        let dialog = script_dialog("Open zoom.us?", vec![text(asks, AREA)], buttons);
+        let dialog = read_dialog(&dialog, &host).unwrap();
+        assert_eq!(dialog.own, Some(Own::Unknown));
+        assert!(dialog.accept.is_none() && dialog.dismiss.is_none());
+    }
+    let dialog = script_dialog(
+        "zoom.us says",
+        vec![text(asks, AREA)],
+        vec![button("Cancel"), button("OK")],
+    );
+    let dialog = read_dialog(&dialog, &host).unwrap();
+    assert_eq!(dialog.kind, DialogKind::Confirm);
     // The print preview is a page of the browser's own in a plain group. A
     // tooltip is a window without a name.
     let mut preview = with("AXWebArea", None, vec![button("Print")]);

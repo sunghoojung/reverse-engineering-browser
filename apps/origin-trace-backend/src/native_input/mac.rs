@@ -1,5 +1,6 @@
 //! The macOS layer: accessibility and Quartz event calls through frameworks
 //! loaded at run time, and what the platform-independent parts ask of them.
+use super::steps::{Live, out_of_time, unsent};
 use super::*;
 use std::{
     ffi::{c_ulong, c_void},
@@ -9,14 +10,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-mod aim;
+mod desk;
 mod dialog;
-mod hover;
 mod input;
 mod snapshot;
 mod tabs;
-mod typing;
-mod watch;
 
 pub use dialog::{dialog, refuse_under_dialog};
 pub use input::act;
@@ -40,8 +38,6 @@ const LEFT_UP: u32 = 2;
 const CLICK_STATE: u32 = 1;
 const SCROLL_PIXELS: u32 = 0;
 const NUMBER_FLOAT64: CFIndex = 6;
-const BACKSPACE: u16 = 51;
-const ENTER: u16 = 36;
 /// `kCGEventSourceStateCombinedSessionState`: what every app sees.
 const SESSION_STATE: i32 = 0;
 /// Text read back from one field, in UTF-16 units.
@@ -317,10 +313,6 @@ fn number(value: CFTypeRef) -> Option<f64> {
     }
 }
 
-fn center(frame: &Rect) -> (f64, f64) {
-    (frame.x + frame.width / 2.0, frame.y + frame.height / 2.0)
-}
-
 struct Ax(Cf);
 /// A kept accessibility element, for the tab a navigation replaces.
 pub struct Handle(Ax);
@@ -366,17 +358,6 @@ impl Ax {
                 .iter()
                 .any(|item| string(item.0).as_deref() == Some(name))
     }
-    /// The selected range of a field's text, in UTF-16 units.
-    fn selection(&self) -> Option<CFRange> {
-        let value = self.attribute("AXSelectedTextRange")?;
-        let mut range = CFRange::default();
-        (unsafe { (api().ax_value)(value.0, AX_RANGE, (&mut range as *mut CFRange).cast()) } != 0)
-            .then_some(range)
-    }
-    fn select(&self, range: CFRange) -> bool {
-        let value = range.value();
-        !value.0.is_null() && self.set("AXSelectedTextRange", value.0)
-    }
     /// An attribute of a part of the element's text.
     fn of_range(&self, name: &str, range: CFRange) -> Option<Cf> {
         let (key, range) = (cfstr(name), range.value());
@@ -386,18 +367,6 @@ impl Ax {
         let mut value: CFTypeRef = null();
         let error = unsafe { (api().ax_parameter)((self.0).0, key.0, range.0, &mut value) };
         (error == 0 && !value.is_null()).then(|| Cf(value))
-    }
-    /// Where a part of a static text is on screen.
-    fn bounds(&self, range: CFRange) -> Option<Rect> {
-        let value = self.of_range("AXBoundsForRange", range)?;
-        let mut place = CGRect::default();
-        (unsafe { (api().ax_value)(value.0, AX_RECT, (&mut place as *mut CGRect).cast()) } != 0)
-            .then_some(Rect {
-                x: place.origin.x,
-                y: place.origin.y,
-                width: place.size.width,
-                height: place.size.height,
-            })
     }
     /// The text of a number field, whose value is a number that was rounded.
     fn number_text(&self) -> Option<String> {
@@ -409,10 +378,6 @@ impl Ax {
         self.of_range("AXStringForRange", whole)
             .and_then(|text| string(text.0))
             .filter(|text| !text.is_empty())
-    }
-    /// Whether the page or the browser still has this element.
-    fn lives(&self) -> bool {
-        self.role().is_some()
     }
     fn perform(&self, action: &str) -> i32 {
         let key = cfstr(action);
@@ -439,23 +404,6 @@ impl Ax {
     fn pid(&self) -> Option<i32> {
         let mut pid = 0;
         (unsafe { (api().ax_pid)((self.0).0, &mut pid) } == 0).then_some(pid)
-    }
-    fn same(&self, other: &Ax) -> bool {
-        unsafe { (api().cf_equal)((self.0).0, (other.0).0) != 0 }
-    }
-    /// Whether `ancestor` is this element or encloses it.
-    fn within(&self, ancestor: &Ax) -> bool {
-        let mut current = self.retain();
-        for _ in 0..96 {
-            if current.same(ancestor) {
-                return true;
-            }
-            match current.element("AXParent") {
-                Some(parent) => current = parent,
-                None => return false,
-            }
-        }
-        false
     }
 }
 impl Node for Ax {
@@ -533,6 +481,9 @@ impl Node for Ax {
                 .map(|value| if value { 1.0 } else { 0.0 })
         })
     }
+    fn least(&self) -> Option<f64> {
+        self.number("AXMinValue")
+    }
     fn limit(&self) -> Option<f64> {
         self.number("AXMaxValue")
     }
@@ -563,6 +514,9 @@ impl Node for Ax {
     }
     fn identifier(&self) -> Option<String> {
         self.text("AXIdentifier")
+    }
+    fn identity(&self) -> Option<u64> {
+        Some(self.hash())
     }
     fn dom_id(&self) -> Option<String> {
         self.text("AXDOMIdentifier")
@@ -605,32 +559,6 @@ fn system() -> Ax {
 /// What is left of `most` before an action's deadline.
 fn left(until: Instant, most: Duration) -> Duration {
     most.min(until.saturating_duration_since(Instant::now()))
-}
-
-/// The answer when an action's deadline passed before a step could finish.
-/// `done` says what was or was not sent.
-fn out_of_time(done: &str) -> Error {
-    Error::new(
-        408,
-        format!(
-            "The browser answered too slowly for this action to finish within its 25 seconds. {done}"
-        )
-        .trim_end(),
-    )
-    .with_code(Code::Timeout)
-}
-
-/// Adds to a failure of a step before the first event that nothing was sent,
-/// unless it says so itself.
-fn unsent(error: Error) -> Error {
-    let said = ["o input was sent", "othing was sent"]
-        .iter()
-        .any(|said| error.message.contains(said));
-    if said {
-        error
-    } else {
-        error.with_note(" No input was sent.")
-    }
 }
 
 /// One input at a time on this machine: it moves the shared pointer.
@@ -777,20 +705,6 @@ fn page(app: &Ax, window: &Ax, until: Option<Instant>) -> Result<Ax> {
     }
 }
 
-/// The page's controls, read for up to four seconds and never past `until`.
-/// A listing cut short by the deadline is not resolved against, so a name
-/// is never matched in part of the page.
-fn controls(page: &Ax, until: Instant) -> Result<(Listing, Vec<Ax>)> {
-    let listing = collect(
-        page.retain(),
-        Some((Instant::now() + Duration::from_secs(4)).min(until)),
-    );
-    if Instant::now() >= until {
-        return Err(out_of_time(""));
-    }
-    listing.ok_or_else(|| lost("The page has no position on screen."))
-}
-
 /// Whether this browser is the app in front. While its tab shows no page,
 /// macOS cannot say which app has the focus, and only the browser itself says
 /// that it is in front.
@@ -802,23 +716,6 @@ fn focused_app(pid: i32) -> bool {
         Some(front) => front == pid,
         None => application(pid).boolean("AXFrontmost") == Some(true),
     }
-}
-
-/// The keyboard focus is in this browser and inside its page, not in the
-/// address bar, a browser dialog or a menu.
-fn focus_in_page(pid: i32, page: &Ax) -> bool {
-    focused_app(pid)
-        && system()
-            .element("AXFocusedUIElement")
-            .is_some_and(|focused| focused.pid() == Some(pid) && focused.within(page))
-}
-
-/// The topmost element at a screen point, across all applications.
-fn hit(point: (f64, f64)) -> Option<Ax> {
-    let mut value: CFTypeRef = null();
-    let error =
-        unsafe { (api().ax_at)((system().0).0, point.0 as f32, point.1 as f32, &mut value) };
-    (error == 0 && !value.is_null()).then(|| Ax(Cf(value)))
 }
 
 /// Brings the capture browser to the front and confirms it has the focus,
@@ -882,20 +779,6 @@ impl hands::Screen for Quartz {
         sleep(Duration::from_millis(milliseconds));
     }
 }
-type Hands = hands::Hands<Quartz>;
-
-fn pointer() -> (f64, f64) {
-    unsafe {
-        let event = (api().cg_event)(null());
-        if event.is_null() {
-            return (0.0, 0.0);
-        }
-        let point = (api().cg_location)(event);
-        (api().cf_release)(event);
-        (point.x, point.y)
-    }
-}
-
 /// Registers this helper with the window server, once. Until a process is
 /// registered, macOS answers no system-wide focus question, so every focus
 /// check before an input would fail. Registering as a UI element also keeps a

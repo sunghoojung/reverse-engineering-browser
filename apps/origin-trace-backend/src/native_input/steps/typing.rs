@@ -1,20 +1,18 @@
 //! Typing into fields: plain text one character at a time, a date or a time
 //! part by part, each read back from the field afterwards.
 use super::aim::texts_in;
-use super::dialog::await_dialog;
-use super::input::{DIALOG_WAIT, Scene, Seen, report, takes_text};
 use super::*;
 use crate::browser_page::{add_note, ref_name};
 use crate::count_text::plural;
 use crate::native_input::fill::{self, Part, Shown, segments};
 use crate::native_input::readback::Reading;
 
-fn is_date(node: &Ax) -> bool {
+fn is_date(node: &impl Node) -> bool {
     matches!(node.role().as_deref(), Some("AXDateField" | "AXTimeField"))
 }
 
 /// What a field holds now. A password field reports bullets, never its text.
-pub(super) fn reading(field: &Ax) -> Reading {
+pub(super) fn reading<N: Live>(field: &N) -> Reading {
     let role = field.role().unwrap_or_default();
     let counted = matches!(role.as_str(), "AXIncrementor" | "AXSlider");
     if is_date(field) {
@@ -24,40 +22,16 @@ pub(super) fn reading(field: &Ax) -> Reading {
             number: None,
         };
     }
-    let text = field
-        .attribute("AXValue")
-        .and_then(|value| string_of(value.0, FIELD_UNITS))
-        .filter(|text| !text.is_empty())
-        .or_else(|| {
-            (role == "AXIncrementor")
-                .then(|| field.number_text())
-                .flatten()
-        });
     Reading {
-        text: text.unwrap_or_default(),
+        text: field.whole_text().unwrap_or_default(),
         masked: field.subrole().as_deref() == Some("AXSecureTextField"),
         number: counted.then(|| field.value_number()).flatten(),
     }
 }
 
-/// Whether `done` holds within a second and a half: the browser reports a
-/// change to a field a moment after the page has it.
-pub(super) fn settles(until: Instant, done: impl Fn() -> bool) -> bool {
-    let deadline = Instant::now() + left(until, Duration::from_millis(1500));
-    loop {
-        if done() {
-            return true;
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        sleep(Duration::from_millis(60));
-    }
-}
-
 /// What to type into each part of `field`, or why its text is refused before
 /// anything is sent. `None` for a field that takes plain text.
-fn split(field: &Ax, text: &str) -> Result<Option<Vec<Part>>> {
+fn split<N: Live>(field: &N, text: &str) -> Result<Option<Vec<Part>>> {
     let role = field.role();
     if role.as_deref() == Some("AXColorWell") {
         return Err(lost(
@@ -67,15 +41,12 @@ fn split(field: &Ax, text: &str) -> Result<Option<Vec<Part>>> {
     if !is_date(field) {
         return Ok(None);
     }
-    let most = segments(field)
-        .iter()
-        .map(|part| Shown::read(part).most)
-        .collect::<Vec<_>>();
-    fill::parts(&most, text).map(Some).map_err(Error::bad)
+    let shown = segments(field).iter().map(Shown::read).collect::<Vec<_>>();
+    fill::parts(&shown, text).map(Some).map_err(Error::bad)
 }
 
 /// Whether `label`, a text or a group of the page, is what names `field`.
-fn names(label: &Ax, field: &Ax) -> bool {
+fn names<N: Live>(label: &N, field: &N) -> bool {
     let name = clean_name(&field.name());
     texts_in(label).iter().any(|text| {
         let text = clean_name(&text.value_text().unwrap_or_default());
@@ -83,17 +54,32 @@ fn names(label: &Ax, field: &Ax) -> bool {
     })
 }
 
-impl Scene {
+/// What a click on the element a ref names led to.
+struct Entered<N> {
+    node: N,
+    /// What to type into the parts of a date field, when the ref names one.
+    parts: Option<Vec<Part>>,
+    note: Option<&'static str>,
+}
+
+impl<N: Live> Entered<N> {
+    /// Whether `field` is what the ref names, or belongs to it.
+    fn is_for(&self, field: &N) -> bool {
+        field.within(&self.node) || self.node.within(field) || names(&self.node, field)
+    }
+}
+
+impl<D: Desk> Scene<D> {
     /// The field of the page that has the keyboard focus.
-    fn field(&self) -> Option<Ax> {
+    fn field(&self) -> Option<D::Node> {
         let focus = self.focus()?;
         // The focus is on one part of a date field.
-        let mut node = focus.retain();
+        let mut node = focus.clone_handle();
         for _ in 0..5 {
             if is_date(&node) {
                 return Some(node);
             }
-            let Some(parent) = node.element("AXParent") else {
+            let Some(parent) = node.parent() else {
                 break;
             };
             node = parent;
@@ -101,29 +87,36 @@ impl Scene {
         takes_text(&focus).then_some(focus)
     }
 
+    /// Presses a key while the focus is in `field`.
+    fn key_in(&mut self, field: &D::Node, code: u16) -> bool {
+        self.key(&mut None, (code, &[]), |scene, focus| {
+            scene.desk.in_front() && focus.within(field)
+        })
+    }
+
     /// Selects a field's text and deletes it. The selection is made through
     /// accessibility, so no Command key is ever pressed for it.
-    fn clear(&mut self, field: &Ax, until: Instant) -> Result<()> {
+    fn clear(&mut self, field: &D::Node, until: Instant) -> Result<()> {
         let before = reading(field);
         if before.is_empty() {
             return Ok(());
         }
-        let whole = CFRange {
-            location: 0,
-            length: before.units() as CFIndex,
-        };
+        let whole = before.units();
         field.select(whole);
-        if !settles(until, || {
-            field
-                .selection()
-                .is_some_and(|range| range.length >= whole.length)
+        if !self.settles(until, || {
+            field.selection().is_some_and(|(_, length)| length >= whole)
         }) {
             return Err(lost(
                 "The field's text could not be selected, so nothing was cleared or typed.",
             ));
         }
-        self.hands.key(BACKSPACE, &[]);
-        if !settles(until, || reading(field).is_empty()) {
+        self.refuse_under_dialog()?;
+        if !self.key_in(field, BACKSPACE) {
+            return Err(lost(
+                "The keyboard focus left the field, so nothing was cleared or typed.",
+            ));
+        }
+        if !self.settles(until, || reading(field).is_empty()) {
             return Err(lost(format!(
                 "The field still holds {} after it was cleared, so nothing was typed.",
                 plural(reading(field).characters(), "character", "characters")
@@ -133,38 +126,45 @@ impl Scene {
     }
 
     /// Clicks the element a ref names, so that its field has the focus.
-    /// `parts` are what to type, which can be known only by then.
-    fn enter(
-        &mut self,
-        number: u64,
-        text: &str,
-        until: Instant,
-    ) -> Result<(Option<Vec<Part>>, Option<&'static str>)> {
+    fn enter(&mut self, number: u64, text: &str, until: Instant) -> Result<Entered<D::Node>> {
         let mut mark = self.marked(number, until).map_err(unsent)?;
+        // Known only by then: what a date is typed as depends on the field.
         let parts = split(&mark.node, text)?;
         let before = self.focus();
-        let point = self.aim(&mut mark, until).map_err(unsent)?;
+        let (point, ..) = self
+            .ready_on(&mut mark, until, |_, _, _| Ok(()))
+            .map_err(unsent)?;
         self.hands.click(point, 1, mark.held());
-        sleep(Duration::from_millis(150));
+        self.desk.sleep(Duration::from_millis(150));
+        let entered = Entered {
+            note: mark.note(),
+            node: mark.node,
+            parts,
+        };
         // A widget may give the focus to a field of its own, but a click
         // that moved no focus would type into some other field.
         if let Some((before, after)) = before.zip(self.focus())
             && before.same(&after)
-            && !after.within(&mark.node)
-            && !mark.node.within(&after)
-            && !names(&mark.node, &self.field().unwrap_or(after))
+            && !entered.is_for(&self.field().unwrap_or(after))
         {
             return Err(lost(format!(
                 "{} was clicked, but the keyboard focus stayed in another control, so nothing was typed.",
                 ref_name(number)
             )));
         }
-        Ok((parts, mark.note()))
+        Ok(entered)
     }
 
     /// Types the digits of each part of a date or time field into it.
-    fn type_parts(&mut self, field: &Ax, parts: &[Part], until: Instant) -> Result<Seen> {
+    fn type_parts(&mut self, field: &D::Node, parts: &[Part], until: Instant) -> Result<Seen> {
         let segments = segments(field);
+        // Nothing to compare would count as a field that holds it all.
+        if parts.is_empty() || segments.len() != parts.len() {
+            return Err(lost(
+                "The date field changed its parts, so nothing was typed. Take a new snapshot.",
+            ));
+        }
+        self.refuse_under_dialog()?;
         for (done, (segment, part)) in segments.iter().zip(parts).enumerate() {
             let shows = || Shown::read(segment).value == Some(part.value);
             if shows() {
@@ -176,24 +176,35 @@ impl Scene {
                     parts.len()
                 )
             };
-            segment.set_true("AXFocused");
+            let refused = || {
+                lost(format!(
+                    "A part of the field did not take the keyboard focus, so {}.",
+                    stopped()
+                ))
+            };
+            segment.take_focus();
             let focused = || self.focus().is_some_and(|focus| focus.same(segment));
-            if !settles(until, focused) {
-                return Err(if Instant::now() >= until {
+            if !self.settles(until, focused) {
+                return Err(if self.desk.now() >= until {
                     out_of_time(&format!("In a date field, {}.", stopped()))
                 } else {
-                    lost(format!(
-                        "A part of the field did not take the keyboard focus, so {}.",
-                        stopped()
-                    ))
+                    refused()
                 });
             }
+            let mut known = Some(segment.clone_handle());
             let mut units = [0u16; 2];
-            for digit in part.digits.chars() {
-                self.hands.key(0, digit.encode_utf16(&mut units));
-                sleep(Duration::from_millis(20));
+            for (sent, digit) in part.digits.chars().enumerate() {
+                let digit = digit.encode_utf16(&mut units);
+                if !self.key(&mut known, (0, digit), |_, _| false) {
+                    if sent == 0 {
+                        return Err(refused());
+                    }
+                    // A part that is full gives the focus to the next one.
+                    break;
+                }
+                self.desk.sleep(Duration::from_millis(20));
             }
-            if !settles(until, shows) {
+            if !self.settles(until, shows) {
                 return Ok(Err(
                     "A part of the field did not take its number. The page may limit or change what the field holds; read the field before you go on.".into(),
                 ));
@@ -204,7 +215,7 @@ impl Scene {
             let mut both = segments.iter().zip(parts);
             both.all(|(segment, part)| Shown::read(segment).value == Some(part.value))
         };
-        Ok(if settles(until, holds) {
+        Ok(if self.settles(until, holds) {
             Ok(())
         } else {
             Err("The field does not hold that date or time. The page may limit or change what it holds; read the field before you go on.".into())
@@ -213,12 +224,14 @@ impl Scene {
 
     /// Types `text` character by character into what has the focus.
     fn type_plain(&mut self, text: &str, lead: &str, until: Instant) -> Result<()> {
+        self.refuse_under_dialog()?;
         let total = text.chars().count();
         let mut units = [0u16; 2];
+        let mut known = None;
         for (sent, character) in text.chars().enumerate() {
             // A browser slow to answer the focus check could hold the
             // answer past the client's timeout.
-            if Instant::now() >= until {
+            if self.desk.now() >= until {
                 return Err(Error::new(
                     408,
                     format!(
@@ -228,15 +241,30 @@ impl Scene {
                 )
                 .with_code(Code::Timeout));
             }
-            if !focus_in_page(self.pid, &self.page) {
+            let key = (0, &*character.encode_utf16(&mut units));
+            if !self.key(&mut known, key, |scene, focus| {
+                scene.desk.in_front() && scene.in_page(focus)
+            }) {
                 return Err(lost(format!(
                     "The keyboard focus left the page, so typing stopped after {sent} of {}. Click a field in the page first.",
                     plural(total, "character", "characters")
                 )));
             }
-            self.hands.key(0, character.encode_utf16(&mut units));
-            sleep(Duration::from_millis(20));
+            self.desk.sleep(Duration::from_millis(20));
         }
+        Ok(())
+    }
+
+    /// Presses Enter in a field that holds what was typed, or says why not.
+    /// Sending a form with the wrong text cannot be taken back.
+    fn submit(&mut self, field: &D::Node) -> Seen {
+        if self.refuse_under_dialog().is_err() {
+            return Err("The field holds the text, but a dialog opened then, so Enter was not pressed.".into());
+        }
+        if !self.key_in(field, ENTER) {
+            return Err("The field holds the text, but the keyboard focus had left it by then, so Enter was not pressed.".into());
+        }
+        self.await_dialog();
         Ok(())
     }
 
@@ -248,22 +276,54 @@ impl Scene {
         submit: bool,
         until: Instant,
     ) -> Result<Value> {
-        if Instant::now() >= until {
+        if self.desk.now() >= until {
             return Err(unsent(out_of_time("")));
         }
-        let (mut parts, note) = match target {
-            Some(number) => self.enter(number, text, until)?,
-            None => (None, None),
+        let entered = match target {
+            Some(number) => Some((number, self.enter(number, text, until)?)),
+            None => None,
+        };
+        // What a dialog that opens now keeps out is only the typing.
+        let after_click = |error: Error| {
+            if target.is_some() && error.reason.code == Code::DialogOpen {
+                error.with_note(" The field had been clicked before that.")
+            } else {
+                error
+            }
         };
         let field = self.field();
-        if let Some(field) = &field
-            && parts.is_none()
-        {
-            parts = split(field, text)?;
-        }
+        let mut elsewhere = None;
+        let parts = match &entered {
+            Some((number, entered)) if entered.parts.is_some() => {
+                let count = entered.parts.as_ref().map_or(0, Vec::len);
+                if !field.as_ref().is_some_and(|field| {
+                    field.within(&entered.node) && segments(field).len() == count
+                }) {
+                    return Err(lost(format!(
+                        "{0} was clicked, but the page moved the keyboard focus somewhere else than into {0}, so nothing was typed. Take a new snapshot: the page may have opened a picker of its own for the date.",
+                        ref_name(*number)
+                    )));
+                }
+                entered.parts.clone()
+            }
+            _ => {
+                if let Some((number, entered)) = &entered
+                    && field.as_ref().is_some_and(|field| !entered.is_for(field))
+                {
+                    elsewhere = Some(format!(
+                        "The page gave the keyboard focus to another field than {}, and the text was typed there.",
+                        ref_name(*number)
+                    ));
+                }
+                match &field {
+                    Some(field) => split(field, text)?,
+                    None => None,
+                }
+            }
+        };
         if clear && parts.is_none() {
             // The field is cleared only with time left to type into it.
-            if Instant::now() >= until {
+            if self.desk.now() >= until {
                 return Err(out_of_time(
                     "The field was clicked, but nothing was cleared or typed.",
                 ));
@@ -273,7 +333,7 @@ impl Scene {
                     "clear needs the keyboard focus in a text field of the page, so nothing was typed. Click the field or pass its ref.",
                 ));
             };
-            self.clear(field, until)?;
+            self.clear(field, until).map_err(after_click)?;
         }
         let total = text.chars().count();
         let mut result = json!({"ok": true, "action": "type", "characters": total});
@@ -285,7 +345,9 @@ impl Scene {
         }
         let mut seen = match (&field, parts) {
             (Some(field), Some(parts)) => {
-                let seen = self.type_parts(field, &parts, until)?;
+                let seen = self
+                    .type_parts(field, &parts, until)
+                    .map_err(after_click)?;
                 result["field_characters"] = json!(reading(field).characters());
                 seen
             }
@@ -293,8 +355,8 @@ impl Scene {
                 let before = field.as_ref().map(reading);
                 let selected = field
                     .as_ref()
-                    .and_then(Ax::selection)
-                    .map_or(0, |range| range.length.max(0) as usize);
+                    .and_then(Live::selection)
+                    .map_or(0, |(_, length)| length);
                 // What was already done to the field when typing stops early.
                 let lead = match (target.is_some(), clear) {
                     (true, true) => "The field was clicked and cleared, then typing",
@@ -302,14 +364,15 @@ impl Scene {
                     (false, true) => "The field was cleared, then typing",
                     (false, false) => "Typing",
                 };
-                self.type_plain(text, lead, until)?;
+                self.type_plain(text, lead, until).map_err(after_click)?;
                 match field.as_ref().zip(before) {
                     None => Err(
                         "No text field of the page had the focus, so what the page did with the keys could not be read."
                             .to_owned(),
                     ),
                     Some((field, before)) => {
-                        let took = settles(until, || reading(field).took(&before, selected, text));
+                        let took =
+                            self.settles(until, || reading(field).took(&before, selected, text));
                         let after = reading(field);
                         result["field_characters"] = json!(after.characters());
                         if took {
@@ -326,25 +389,27 @@ impl Scene {
             }
         };
         if submit {
-            // Sending a form with the wrong text cannot be taken back.
             if let Err(reason) = &mut seen {
                 reason.push_str(" So Enter was not pressed.");
                 result["submitted"] = json!(false);
-            } else {
-                if !focus_in_page(self.pid, &self.page) {
-                    return Err(lost(
-                        "The keyboard focus left the page after typing, so Enter was not pressed.",
-                    ));
-                }
-                self.hands.key(ENTER, &[]);
-                await_dialog(&self.app, &self.window, DIALOG_WAIT);
-                result["submitted"] = json!(true);
+            } else if let Some(field) = &field {
+                seen = self.submit(field);
+                result["submitted"] = json!(seen.is_ok());
             }
         }
         result["ok"] = json!(seen.is_ok());
         report(&mut result, seen);
-        if let Some(note) = note {
-            add_note(&mut result, note);
+        for note in [
+            entered
+                .as_ref()
+                .and_then(|(_, entered)| entered.note)
+                .map(str::to_owned),
+            elsewhere,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            add_note(&mut result, &note);
         }
         Ok(result)
     }

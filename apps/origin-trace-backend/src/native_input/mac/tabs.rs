@@ -446,11 +446,12 @@ pub fn history(pid: i32, command: History, until: Instant) -> Result<Value> {
     let (app, window) = browser(pid)?;
     // Under an alert the menu takes the press and does nothing with it, and
     // under a box on the window it is disabled for another reason than the page.
-    if let Some((dialog, on)) = open_dialog(&app, &window)
-        && let Some(held) = held_by(&dialog, None, || covers(&dialog, &on, &window))
-    {
-        return Err(held);
-    }
+    let refuse_under_dialog = || {
+        open_dialog(&app, &window)
+            .and_then(|(dialog, on)| held_by(&dialog, None, || covers(&dialog, &on, &window)))
+            .map_or(Ok(()), Err)
+    };
+    refuse_under_dialog()?;
     let _lock = InputLock::acquire_until(until)?;
     // A menu command acts on the key window, so the capture browser is
     // brought to the front first, as for input.
@@ -486,6 +487,8 @@ pub fn history(pid: i32, command: History, until: Instant) -> Result<Value> {
             }
         )));
     }
+    // One can have opened while the browser came to the front.
+    refuse_under_dialog()?;
     if item.perform("AXPress") != AX_SUCCESS {
         return Err(lost(format!(
             "The browser refused the {} command. Nothing changed.",

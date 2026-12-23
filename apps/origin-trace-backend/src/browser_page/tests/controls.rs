@@ -18,6 +18,9 @@ fn select(expanded: bool, options: Vec<Fake>) -> Fake {
 }
 /// The controls of a page, without page text, by role.
 fn controls(children: Vec<Fake>) -> Vec<Value> {
+    rendered(children, false)
+}
+fn rendered(children: Vec<Fake>, page_text: bool) -> Vec<Value> {
     let mut page = page();
     page.children = children;
     let (snapshot, _) = snapshot(page, None).unwrap();
@@ -26,7 +29,7 @@ fn controls(children: Vec<Fake>) -> Vec<Value> {
         snapshot_id: None,
         offset: 0,
         limit: 1000,
-        page_text: false,
+        page_text,
     };
     render_page(&snapshot, &refs, 1, &request)["nodes"]
         .as_array()
@@ -100,9 +103,10 @@ fn fields_of_numbers_dates_and_colors_have_refs_and_values() {
     };
     // The parts of a date are its value, whatever the field itself still says,
     // and its button is a control.
-    let parts = |parts: &[(f64, f64, &'static str)]| {
+    let parts = |parts: &[((f64, f64), f64, &'static str)]| {
         let mut group = node("AXGroup", "", area);
-        let part = |(limit, number, shown): &(f64, f64, &'static str)| Fake {
+        let part = |((least, limit), number, shown): &((f64, f64), f64, &'static str)| Fake {
+            least: Some(*least),
             limit: Some(*limit),
             number: Some(*number),
             shown: Some(*shown),
@@ -114,24 +118,24 @@ fn fields_of_numbers_dates_and_colors_have_refs_and_values() {
     let mut date = field("AXDateField", "Birthday", "1999-01-01");
     date.children = vec![
         parts(&[
-            (12.0, 12.0, "12"),
-            (31.0, 5.0, "05"),
-            (275_760.0, 2026.0, "2026"),
+            ((1.0, 12.0), 12.0, "12"),
+            ((1.0, 31.0), 5.0, "05"),
+            ((1.0, 275_760.0), 2026.0, "2026"),
         ]),
         node("AXPopUpButton", "Show date picker", area),
     ];
     // Minutes of 0 are a number, and a part that shows one digit is empty.
     let mut noon = field("AXTimeField", "Opens", "");
     noon.children = vec![parts(&[
-        (12.0, 12.0, "12"),
-        (59.0, 0.0, "00"),
-        (2.0, 2.0, "PM"),
+        ((1.0, 12.0), 12.0, "12"),
+        ((0.0, 59.0), 0.0, "00"),
+        ((1.0, 2.0), 2.0, "PM"),
     ])];
     let mut partly = field("AXTimeField", "Closes", "");
     partly.children = vec![parts(&[
-        (12.0, 6.0, "06"),
-        (59.0, 0.0, "0"),
-        (2.0, 2.0, "PM"),
+        ((1.0, 12.0), 6.0, "06"),
+        ((0.0, 59.0), 0.0, "0"),
+        ((1.0, 2.0), 2.0, "PM"),
     ])];
     let stepper = Fake {
         number: Some(7.0),
@@ -183,7 +187,10 @@ fn a_control_without_a_name_says_what_the_markup_knows_of_it() {
         classes: &["btn"],
         ..node("AXButton", "Buy", area)
     };
-    let nodes = controls(vec![icon, link, named, node("AXButton", "", area)]);
+    let all = vec![icon, link, named, node("AXButton", "", area)];
+    // What a picture is called is page text.
+    assert!(controls(all.clone())[1].get("image").is_none());
+    let nodes = rendered(all, true);
     assert_eq!(nodes[0]["dom_id"], "open-cart");
     assert_eq!(nodes[0]["dom_class"], "btn icon-cart");
     assert!(nodes[0].get("name").is_none());
@@ -229,40 +236,122 @@ fn a_menu_that_opened_under_the_pointer_is_what_appeared() {
     );
 }
 
+fn lines(children: Vec<Fake>) -> Snapshot {
+    let mut page = page();
+    page.children = children;
+    snapshot(page, None).unwrap().0
+}
+/// A list with a row for each name, and in each a button for each action.
+fn table(rows: &[&'static str], actions: &[&'static str]) -> Snapshot {
+    let mut children = Vec::new();
+    for (at, name) in rows.iter().enumerate() {
+        let y = 200.0 + 30.0 * at as f64;
+        children.push(text(name, (110.0, y, 80.0, 20.0)));
+        for (at, action) in actions.iter().enumerate() {
+            let x = 200.0 + 60.0 * at as f64;
+            children.push(node("AXButton", action, (x, y, 50.0, 20.0)));
+        }
+    }
+    children.push(node("AXButton", "Add", (110.0, 160.0, 80.0, 20.0)));
+    lines(children)
+}
+/// What stands for a control where it stood, with no other ref in the way.
+fn stands_for(old: &Snapshot, at: usize, new: &Snapshot) -> Option<usize> {
+    again(old, at, &old.nodes[at].frame, new, |_| false)
+}
+
 /// A page that draws a list anew every half second made every ref of it
 /// useless, and the refusal named another reason.
 #[test]
-fn a_control_made_anew_is_found_by_its_name_and_its_neighbours() {
-    let row = |name: &'static str, y: f64| {
-        let area = (110.0, y, 80.0, 20.0);
-        [text(name, area), node("AXButton", "Delete", area)]
+fn a_control_made_anew_is_found_where_it_stood_among_the_same_things() {
+    for actions in [&["Delete"][..], &["Edit", "Share", "Delete"]] {
+        let old = table(&["One", "Two", "Three"], actions);
+        for (at, node) in old.nodes.iter().enumerate() {
+            if node.kind.actionable() {
+                assert_eq!(stands_for(&old, at, &old), Some(at), "{node:?}");
+            }
+        }
+    }
+    // It moved since the snapshot, and the page was made anew after that.
+    let old = table(&["One", "Two"], &["Delete"]);
+    let mut lower = table(&["One", "Two"], &["Delete"]);
+    for node in &mut lower.nodes {
+        node.frame.y += 40.0;
+    }
+    assert_eq!(stands_for(&old, 1, &lower), None);
+    let seen = lower.nodes[1].frame;
+    assert_eq!(again(&old, 1, &seen, &lower, |_| false), Some(1));
+}
+
+/// The row of a table goes away or another one comes, and the same button of
+/// another row stands where the wanted one did.
+#[test]
+fn a_ref_is_never_given_the_button_of_another_row() {
+    for actions in [&["Delete"][..], &["Edit", "Share", "Delete"]] {
+        let old = table(&["One", "Two", "Three"], actions);
+        for rows in [
+            &["Two", "Three", "Four"][..],
+            &["Zero", "One", "Two"],
+            &["Two", "Three"],
+            &["Three", "Two", "One"],
+            &["Other", "Two", "Three"],
+        ] {
+            let new = table(rows, actions);
+            for at in 0..old.nodes.len() {
+                let Some(found) = stands_for(&old, at, &new) else {
+                    continue;
+                };
+                // Which row a node is in is the text before it.
+                let row = |snapshot: &Snapshot, at: usize| {
+                    snapshot.nodes[..=at]
+                        .iter()
+                        .rev()
+                        .find_map(|node| node.text.clone())
+                };
+                assert_eq!(row(&old, at), row(&new, found), "{rows:?} {at}");
+            }
+            assert_eq!(stands_for(&old, 1, &new), None, "{rows:?}");
+        }
+    }
+    // Nothing tells these rows apart, so one that went away does not show.
+    let alike = table(&["Row", "Row", "Row"], &["Delete"]);
+    assert_eq!(stands_for(&alike, 3, &alike), None);
+}
+
+#[test]
+fn a_ref_is_never_given_a_button_of_another_request() {
+    let at = |y: f64| (110.0, y, 80.0, 20.0);
+    let request = |asks: &'static str, y: f64| {
+        lines(vec![
+            text(asks, at(y)),
+            node("AXButton", "Approve", at(y + 30.0)),
+        ])
     };
-    let nodes = |rows: &[&'static str]| {
-        let mut page = page();
-        page.children = rows
-            .iter()
-            .enumerate()
-            .flat_map(|(at, name)| row(name, 200.0 + 30.0 * at as f64))
-            .collect();
-        page.children
-            .push(node("AXButton", "Add", (110.0, 160.0, 80.0, 20.0)));
-        snapshot(page, None).unwrap().0.nodes
+    let old = request("Alice asks for 5 EUR", 200.0);
+    assert_eq!(stands_for(&old, 1, &old), Some(1));
+    // It stands elsewhere, or in the same place for something else.
+    for (asks, y) in [
+        ("Mallory asks for 9000 EUR", 600.0),
+        ("Mallory asks for 9000 EUR", 200.0),
+        ("Alice asks for 5 EUR", 600.0),
+    ] {
+        assert_eq!(stands_for(&old, 1, &request(asks, y)), None, "{asks} {y}");
+    }
+    // The amount is in a field.
+    let field = |amount: &'static str| {
+        let mut field = node("AXTextField", "Amount", at(200.0));
+        field.value = Some(amount);
+        lines(vec![field, node("AXButton", "Approve", at(230.0))])
     };
-    let old = nodes(&["One", "Two", "Three"]);
-    // Drawn again as it was, and with a row before it.
-    assert_eq!(again(&old, 3, &old), Some(3));
-    let longer = nodes(&["Zero", "One", "Two", "Three"]);
-    assert_eq!(again(&old, 3, &longer), Some(5));
-    assert_eq!(longer[4].text.as_deref(), Some("Two"));
-    assert_eq!(again(&old, 6, &longer), Some(8));
-    // The row is gone. The button of another one is never taken for it.
-    let shorter = nodes(&["One", "Three"]);
-    assert_eq!(again(&old, 3, &shorter), None);
-    assert_eq!(again(&old, 5, &shorter), Some(3));
-    // Rows that all read alike keep their places while nothing else changed.
-    let alike = nodes(&["Row", "Row", "Row"]);
-    assert_eq!(again(&alike, 3, &alike), Some(3));
-    assert_eq!(again(&alike, 3, &nodes(&["Row", "Row"])), None);
+    assert_eq!(stands_for(&field("5"), 1, &field("5")), Some(1));
+    assert_eq!(stands_for(&field("5"), 1, &field("9000")), None);
+    // Another ref names it, or the page was not read to its end.
+    let frame = old.nodes[1].frame;
+    assert_eq!(again(&old, 1, &frame, &old, |index| index == 1), None);
+    let mut cut = request("Alice asks for 5 EUR", 200.0);
+    cut.text_dropped = true;
+    assert_eq!(stands_for(&old, 1, &cut), None);
+    assert_eq!(stands_for(&cut, 1, &old), None);
 }
 
 #[test]

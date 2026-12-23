@@ -308,9 +308,9 @@ impl LiveBrowser {
         }
     }
 
-    /// What followed a history command by `until`: the browser requested a
-    /// page, or the tab in front shows another one than `shown`, which a page
-    /// that comes back from memory does without a request.
+    /// What followed a history command by `until`: the tab in front shows
+    /// another page than `shown`, or it loads and a page was requested. Another
+    /// tab can request a page just then, so a request alone does not count.
     async fn followed(
         &self,
         pid: i32,
@@ -319,16 +319,15 @@ impl LiveBrowser {
         until: std::time::Instant,
     ) -> Result<Followed> {
         let mut cursor = before;
+        let mut requested = false;
         loop {
             let path = self.store.clone();
-            let (requested, end) = Self::blocking(move || page_requested(&path, cursor)).await?;
+            let (found, end) = Self::blocking(move || page_requested(&path, cursor)).await?;
             cursor = end;
-            if requested {
-                return Ok(Followed::Navigation);
-            }
+            requested |= found;
             let now = Self::blocking(move || native_input::sight(pid, until)).await;
             if let (Some(shown), Ok(now)) = (shown, now)
-                && shown.moved(&now)
+                && (shown.moved(&now) || requested && shown.began_to_load(&now))
             {
                 return Ok(Followed::Navigation);
             }
@@ -341,7 +340,11 @@ impl LiveBrowser {
             }
             let left = until.saturating_duration_since(std::time::Instant::now());
             if left.is_zero() {
-                return Ok(Followed::Nothing);
+                return Ok(if requested {
+                    Followed::Requested
+                } else {
+                    Followed::Nothing
+                });
             }
             tokio::time::sleep(Duration::from_millis(100).min(left)).await;
         }

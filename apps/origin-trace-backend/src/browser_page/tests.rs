@@ -12,6 +12,7 @@ struct Fake {
     name: &'static str,
     value: Option<&'static str>,
     number: Option<f64>,
+    least: Option<f64>,
     limit: Option<f64>,
     shown: Option<&'static str>,
     url: Option<&'static str>,
@@ -27,6 +28,7 @@ struct Fake {
     focused: bool,
     dom_id: Option<&'static str>,
     classes: &'static [&'static str],
+    identity: Option<u64>,
     modal: bool,
     /// A window's default and cancelling buttons.
     named: Vec<Fake>,
@@ -63,6 +65,9 @@ impl Node for Fake {
     fn value_number(&self) -> Option<f64> {
         self.number
     }
+    fn least(&self) -> Option<f64> {
+        self.least
+    }
     fn limit(&self) -> Option<f64> {
         self.limit
     }
@@ -80,6 +85,9 @@ impl Node for Fake {
     }
     fn clone_handle(&self) -> Self {
         self.clone()
+    }
+    fn identity(&self) -> Option<u64> {
+        self.identity
     }
     fn enabled(&self) -> Option<bool> {
         Some(!self.disabled)

@@ -90,6 +90,8 @@ pub struct Sight {
     /// Whether the browser says the tab loads something. The page it still
     /// shows can have finished long ago.
     pub busy: Option<bool>,
+    /// Which document it is. The same address loaded again is another one.
+    pub document: Option<u64>,
 }
 
 impl Sight {
@@ -98,10 +100,11 @@ impl Sight {
         url: None,
         loaded: None,
         busy: None,
+        document: None,
     };
     /// Whether the tab went somewhere between the two reads: it has another
-    /// address or one of the browser's own pages, or it had finished loading
-    /// and loads again.
+    /// address, another document, or one of the browser's own pages. That a
+    /// page loads something again says less: a timer can fill a frame of it.
     pub fn moved(&self, now: &Self) -> bool {
         let elsewhere = now.url != self.url
             && (now.url.is_some()
@@ -109,7 +112,12 @@ impl Sight {
                     now.state,
                     PageState::BrowserPage | PageState::NetworkError | PageState::SignIn
                 ));
-        elsewhere || self.loaded == Some(true) && now.loaded == Some(false)
+        let another = self.document.zip(now.document);
+        elsewhere || another.is_some_and(|(before, now)| before != now)
+    }
+    /// Whether the tab began to load something between the two reads.
+    pub fn began_to_load(&self, now: &Self) -> bool {
+        self.busy == Some(false) && now.busy == Some(true)
     }
     /// Whether the page shown has finished and nothing else is on its way.
     pub fn finished(&self) -> Option<bool> {
@@ -228,6 +236,7 @@ mod tests {
             url: Some("http://127.0.0.1:8471/old".into()),
             loaded,
             busy,
+            document: None,
         };
         let ends =
             |sight: &Sight, pending, silence| sight.settles(pending, millis(silence), millis(500));

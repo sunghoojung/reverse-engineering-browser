@@ -431,20 +431,32 @@ fn a_page_paused_in_the_debugger_is_said_beside_any_other_note() {
 
 #[test]
 fn a_history_command_says_what_followed_it() {
-    let page = |url: &'static str, loaded| state_of(vec![web("Demo", url, Some(loaded))]);
-    let own = state_of(vec![web("New Tab", "chrome://newtab/", Some(true))]);
-    let (first, second) = (
-        page("https://demo.example/", true),
-        page("https://demo.example/2", true),
-    );
-    // Another address, a load that began again, and a page of the browser.
-    assert!(first.moved(&second));
-    assert!(first.moved(&page("https://demo.example/", false)));
+    let while_busy = |url: &'static str, loaded, document, busy| {
+        let page = Fake {
+            identity: Some(document),
+            ..web("Demo", url, Some(loaded))
+        };
+        state_while(vec![page], Some(busy))
+    };
+    let page = |url: &'static str, loaded, document| while_busy(url, loaded, document, false);
+    let own = page("chrome://newtab/", true, 9);
+    let first = page("https://demo.example/", true, 1);
+    // Another address in the same document, the same one loaded again, and a
+    // page of the browser.
+    assert!(first.moved(&page("https://demo.example/2", true, 1)));
+    assert!(first.moved(&page("https://demo.example/", true, 2)));
     assert!(first.moved(&own) && own.moved(&first));
-    // The same page, a first load that ends, and a moment without a page.
+    assert!(own.moved(&page("chrome://newtab/", true, 10)));
+    // The same page, a first load that ends, a timer that fills a frame of it,
+    // and a moment without a page.
     assert!(!first.moved(&first.clone()) && !own.moved(&own.clone()));
-    assert!(!page("https://demo.example/", false).moved(&first));
+    assert!(!page("https://demo.example/", false, 1).moved(&first));
+    assert!(!first.moved(&page("https://demo.example/", false, 1)));
     assert!(!first.moved(&state_of(Vec::new())));
+    // The old page stays until the server of the next one answers.
+    let waits = while_busy("https://demo.example/", true, 1, true);
+    assert!(first.began_to_load(&waits) && !first.moved(&waits));
+    assert!(!waits.began_to_load(&waits) && !first.began_to_load(&first));
 
     let result = |action: &str, before: &Sight, followed| {
         let mut result = json!({"ok": true, "action": action, "pressed": true});
@@ -466,6 +478,12 @@ fn a_history_command_says_what_followed_it() {
         ),
         ("back", &own, Followed::Nothing, "no navigation followed"),
         ("reload", &own, Followed::Nothing, "is not known"),
+        (
+            "back",
+            &first,
+            Followed::Requested,
+            "another tab can have asked",
+        ),
         ("back", &first, Followed::Asked, "answer_dialog"),
     ] {
         let result = result(action, before, followed);

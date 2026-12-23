@@ -1,7 +1,5 @@
 //! Resting the pointer on something, and what the page shows for it: a menu or
 //! a hint that opens under the pointer.
-use super::input::{Scene, place, report, within};
-use super::snapshot::showing;
 use super::*;
 use crate::browser_page::{add_note, appeared, ref_name};
 
@@ -13,7 +11,7 @@ const LOOKS: [Duration; 3] = [
     Duration::from_millis(1800),
 ];
 
-impl Scene {
+impl<D: Desk> Scene<D> {
     pub(super) fn hover_action(&mut self, target: Target, until: Instant) -> Result<Value> {
         let mut result = json!({"ok": true, "action": "hover"});
         let mut mark = self.target(target, &mut result, until).map_err(unsent)?;
@@ -27,16 +25,21 @@ impl Scene {
         }
         // Scrolled first, so that nothing else counts as having appeared.
         self.reach(&mut mark, until).map_err(unsent)?;
-        let look = |scene: &Self| showing(scene.pid, &scene.app, &scene.window, &scene.page, until);
+        let look = |scene: &Self| scene.desk.showing(&scene.page, until);
         let before = look(self).map_err(unsent)?;
-        let point = self.aim(&mut mark, until).map_err(unsent)?;
+        let (point, _) = self.aim(&mut mark, until).map_err(unsent)?;
         place(&mut result, point, self.viewport()?);
-        let arrived = Instant::now();
+        let arrived = self.desk.now();
         let mut new = Vec::new();
+        let mut cut = before.cut;
         for wait in LOOKS {
-            sleep(left(until, wait.saturating_sub(arrived.elapsed())));
-            new = appeared(&before, &look(self)?);
-            if !new.is_empty() || Instant::now() >= until {
+            let passed = self.desk.now().saturating_duration_since(arrived);
+            self.desk
+                .sleep(self.left(until, wait.saturating_sub(passed)));
+            let after = look(self)?;
+            cut |= after.cut;
+            new = appeared(&before.nodes, &after.nodes);
+            if !new.is_empty() || self.desk.now() >= until {
                 break;
             }
         }
@@ -51,7 +54,10 @@ impl Scene {
         result["texts_appeared"] = json!(texts.len());
         report(
             &mut result,
-            if new.is_empty() {
+            if cut {
+                // Two reads of a page that is cut do not end at the same place.
+                Err("The pointer lies on it, but the page is too large to be read to its end, so what is listed as new can have been there before, and something new can be missing. The refs of what was not reached are gone: take a new snapshot before you use one.".into())
+            } else if new.is_empty() {
                 Err("The pointer lies on it, and no new link, control or text was seen. What is only drawn differently shows in get_browser_screenshot.".into())
             } else {
                 Ok(())

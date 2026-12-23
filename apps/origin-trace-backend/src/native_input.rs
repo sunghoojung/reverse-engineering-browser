@@ -10,7 +10,8 @@
 //! application, and must never leave a key or the mouse button down (see
 //! `hands`). So a click is sent only after a hit test shows the element
 //! under the point belongs to the page (and to the named control), and a key
-//! only while the keyboard focus is inside the page. Only left clicks exist,
+//! only while the keyboard focus is inside the page, each asked as the last
+//! thing before the event (see `steps`). Only left clicks exist,
 //! since a context menu would reach browser features. macOS must grant
 //! Accessibility to the app that started the session; without it nothing is
 //! sent. Input moves the real pointer, so one lock serializes it across every
@@ -65,13 +66,15 @@ pub(crate) const OPTION: &str = "option";
 
 const ESCAPE: u16 = 53;
 const SPACE: u16 = 49;
+const BACKSPACE: u16 = 51;
+const ENTER: u16 = 36;
 
 /// Named keys for `press`, with their macOS virtual key codes.
 pub const KEYS: [(&str, u16); 13] = [
-    ("Enter", 36),
+    ("Enter", ENTER),
     ("Tab", 48),
     ("Escape", ESCAPE),
-    ("Backspace", 51),
+    ("Backspace", BACKSPACE),
     ("Space", SPACE),
     ("ArrowLeft", 123),
     ("ArrowRight", 124),
@@ -162,6 +165,11 @@ pub trait Node: Sized {
     fn children(&self) -> Vec<Self>;
     /// Another reference to the same element, kept for refs.
     fn clone_handle(&self) -> Self;
+    /// A number that stays the same for one element. Two elements have two, but
+    /// for a rare chance.
+    fn identity(&self) -> Option<u64> {
+        None
+    }
     /// `AXValue` when it is text: static text, a field's value, a pop-up's
     /// selected item.
     fn value_text(&self) -> Option<String> {
@@ -171,7 +179,11 @@ pub trait Node: Sized {
     fn value_number(&self) -> Option<f64> {
         None
     }
-    /// The largest number it takes, and its value as the page words it.
+    /// The smallest and the largest number it takes, and its value as the page
+    /// words it.
+    fn least(&self) -> Option<f64> {
+        None
+    }
     fn limit(&self) -> Option<f64> {
         None
     }
@@ -413,6 +425,7 @@ mod motion;
 mod parse;
 mod readback;
 mod state;
+mod steps;
 
 pub(crate) use fill::{FieldKind, hex, moment};
 pub use grant::*;

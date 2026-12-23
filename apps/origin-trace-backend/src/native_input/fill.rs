@@ -29,19 +29,75 @@ impl FieldKind {
     }
 }
 
+/// What a part of a date or time field is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Unit {
     Year,
     Month,
     Week,
     Day,
-    Hour,
+    Hour(Clock),
     Minute,
     Second,
     Millisecond,
     /// Before or after noon.
     Half,
 }
+
+/// How a language counts the hours, from 0 or 1 to 11, 12, 23 or 24.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Clock {
+    To11,
+    To12,
+    To23,
+    To24,
+}
+
+impl Unit {
+    /// The numbers it takes in a field that the page does not limit.
+    fn range(self) -> (u32, u32) {
+        match self {
+            Self::Year => (1, 275_760),
+            Self::Month => (1, 12),
+            Self::Week => (1, 53),
+            Self::Day => (1, 31),
+            Self::Hour(Clock::To11) => (0, 11),
+            Self::Hour(Clock::To12) => (1, 12),
+            Self::Hour(Clock::To23) => (0, 23),
+            Self::Hour(Clock::To24) => (1, 24),
+            Self::Minute | Self::Second => (0, 59),
+            Self::Millisecond => (0, 999),
+            Self::Half => (1, 2),
+        }
+    }
+    /// The name the browser gives such a part, in English. Its other languages
+    /// are told by the numbers alone.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Year => "Year",
+            Self::Month => "Month",
+            Self::Week => "Week",
+            Self::Day => "Day",
+            Self::Hour(_) => "Hours",
+            Self::Minute => "Minutes",
+            Self::Second => "Seconds",
+            Self::Millisecond => "Milliseconds",
+            Self::Half => "AM/PM",
+        }
+    }
+}
+
+const NAMES: [&str; 9] = [
+    "Year",
+    "Month",
+    "Week",
+    "Day",
+    "Hours",
+    "Minutes",
+    "Seconds",
+    "Milliseconds",
+    "AM/PM",
+];
 
 /// A date, a time, or both, as the field's own value says it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -65,22 +121,18 @@ fn count(text: &str, digits: std::ops::RangeInclusive<usize>, most: u32) -> Opti
 }
 
 impl Moment {
-    /// The parts a field needs for all of it. Seconds count only when they say
-    /// something.
-    fn units(&self) -> Vec<Unit> {
-        [
-            (Unit::Year, self.year.is_some()),
-            (Unit::Month, self.month.is_some()),
-            (Unit::Week, self.week.is_some()),
-            (Unit::Day, self.day.is_some()),
-            (Unit::Hour, self.hour.is_some()),
-            (Unit::Minute, self.minute.is_some()),
-            (Unit::Second, self.second > Some(0)),
-            (Unit::Millisecond, self.millisecond > Some(0)),
-        ]
-        .into_iter()
-        .filter_map(|(unit, needed)| needed.then_some(unit))
-        .collect()
+    /// Whether a field with these parts holds all of it and nothing more.
+    /// Seconds count only when they say something.
+    fn fills(&self, units: &[Unit]) -> bool {
+        let has = |unit: Unit| units.contains(&unit);
+        let hour = units.iter().any(|unit| matches!(unit, Unit::Hour(_)));
+        has(Unit::Year) == self.year.is_some()
+            && has(Unit::Month) == self.month.is_some()
+            && has(Unit::Week) == self.week.is_some()
+            && has(Unit::Day) == self.day.is_some()
+            && hour == self.hour.is_some()
+            && (has(Unit::Second) || self.second.unwrap_or(0) == 0)
+            && (has(Unit::Millisecond) || self.millisecond.unwrap_or(0) == 0)
     }
 
     /// Reads the forms HTML gives a field's value: `2026-12-05`, `2026-12`,
@@ -131,33 +183,30 @@ impl Moment {
     }
 
     /// The same, from the number each part shows.
-    fn shown(parts: impl Iterator<Item = (Unit, u32, u32)>) -> Self {
+    fn shown(parts: impl Iterator<Item = (Unit, u32)>) -> Self {
         let mut moment = Self::default();
         let mut half = None;
-        let mut hours = (0, 0);
-        for (unit, most, value) in parts {
-            let part = match unit {
-                Unit::Year => &mut moment.year,
-                Unit::Month => &mut moment.month,
-                Unit::Week => &mut moment.week,
-                Unit::Day => &mut moment.day,
-                Unit::Hour => {
-                    hours = (value, most);
-                    &mut moment.hour
+        for (unit, value) in parts {
+            match unit {
+                Unit::Year => moment.year = Some(value),
+                Unit::Month => moment.month = Some(value),
+                Unit::Week => moment.week = Some(value),
+                Unit::Day => moment.day = Some(value),
+                Unit::Hour(clock) => {
+                    moment.hour = Some(match clock {
+                        Clock::To11 | Clock::To12 => value % 12,
+                        Clock::To23 => value,
+                        Clock::To24 => value % 24,
+                    });
                 }
-                Unit::Minute => &mut moment.minute,
-                Unit::Second => &mut moment.second,
-                Unit::Millisecond => &mut moment.millisecond,
-                Unit::Half => &mut half,
-            };
-            *part = Some(value);
+                Unit::Minute => moment.minute = Some(value),
+                Unit::Second => moment.second = Some(value),
+                Unit::Millisecond => moment.millisecond = Some(value),
+                Unit::Half => half = Some(value),
+            }
         }
-        if let Some(hour) = &mut moment.hour {
-            *hour = match (half, hours) {
-                (Some(half), (shown, _)) => shown % 12 + 12 * (half - 1).min(1),
-                (None, (shown, 24)) => shown % 24,
-                (None, (shown, _)) => shown,
-            };
+        if half == Some(2) {
+            moment.hour = moment.hour.map(|hour| hour + 12);
         }
         moment
     }
@@ -190,19 +239,19 @@ impl Moment {
     }
 
     /// What a part of this kind is given: its number, and how it is typed.
-    fn part(&self, unit: Unit, most: u32, halves: bool) -> Option<Part> {
+    fn part(&self, unit: Unit) -> Option<Part> {
         let (value, digits) = match unit {
             Unit::Year => (self.year?, 4),
             Unit::Month => (self.month?, 2),
             Unit::Week => (self.week?, 2),
             Unit::Day => (self.day?, 2),
-            Unit::Hour => {
+            Unit::Hour(clock) => {
                 let hour = self.hour?;
-                let shown = match (halves, most) {
-                    (_, 11) => hour % 12,
-                    (true, _) | (_, 12) => (hour + 11) % 12 + 1,
-                    (false, 24) => (hour + 23) % 24 + 1,
-                    (false, _) => hour,
+                let shown = match clock {
+                    Clock::To11 => hour % 12,
+                    Clock::To12 => (hour + 11) % 12 + 1,
+                    Clock::To23 => hour,
+                    Clock::To24 => (hour + 23) % 24 + 1,
                 };
                 (shown, 2)
             }
@@ -228,20 +277,32 @@ pub(super) struct Part {
 /// One part of a field as the browser shows it now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Shown {
-    /// The largest number it takes.
-    pub most: u32,
+    /// The smallest number it takes, when the browser said, and the largest.
+    least: Option<u32>,
+    most: u32,
     /// Its number, or `None` while it is empty.
     pub value: Option<u32>,
+    /// What the browser calls it, when it does so in English.
+    name: Option<&'static str>,
 }
 impl Shown {
     pub fn read(part: &impl Node) -> Self {
         let value = part.value_number().unwrap_or_default() as u32;
         // An empty part has the number 0 too, and says it with one digit.
         let filled = value > 0 || part.value_shown().is_some_and(|text| text.len() > 1);
+        // The browser puts its own word in front of the field's name.
+        let name = part.name();
+        let word = name.split_whitespace().next().unwrap_or_default();
         Self {
+            least: part.least().map(|least| least as u32),
             most: part.limit().unwrap_or_default() as u32,
             value: filled.then_some(value),
+            name: NAMES.into_iter().find(|name| *name == word),
         }
+    }
+    /// Whether it takes one number only, or may, when that was not said.
+    fn is_single(&self) -> bool {
+        self.least.is_none_or(|least| least == self.most)
     }
 }
 
@@ -263,106 +324,159 @@ pub(super) fn segments<N: Node>(field: &N) -> Vec<N> {
     found
 }
 
+/// The orders a field shows a date in.
+const DATES: [&[Unit]; 10] = [
+    &[Unit::Year, Unit::Month, Unit::Day],
+    &[Unit::Year, Unit::Day, Unit::Month],
+    &[Unit::Month, Unit::Day, Unit::Year],
+    &[Unit::Month, Unit::Year, Unit::Day],
+    &[Unit::Day, Unit::Month, Unit::Year],
+    &[Unit::Day, Unit::Year, Unit::Month],
+    &[Unit::Year, Unit::Month],
+    &[Unit::Month, Unit::Year],
+    &[Unit::Year, Unit::Week],
+    &[Unit::Week, Unit::Year],
+];
+
+/// The orders a field shows a time in.
+fn times() -> Vec<Vec<Unit>> {
+    let mut times = Vec::new();
+    let rest = [Unit::Minute, Unit::Second, Unit::Millisecond];
+    for clock in [Clock::To11, Clock::To12, Clock::To23, Clock::To24] {
+        for length in 1..=rest.len() {
+            let mut time = vec![Unit::Hour(clock)];
+            time.extend(&rest[..length]);
+            if matches!(clock, Clock::To23 | Clock::To24) {
+                times.push(time);
+            } else {
+                times.push([&[Unit::Half], &time[..]].concat());
+                times.push([&time[..], &[Unit::Half]].concat());
+            }
+        }
+    }
+    times
+}
+
+/// Whether a field can show `parts` for `units`. The browser narrows a part to
+/// what the page's `min` and `max` leave of it, and does so for one part only
+/// when they leave one number for the part above it.
+fn fits(units: &[Unit], parts: &[Shown]) -> bool {
+    let single = |wanted: &dyn Fn(Unit) -> bool| {
+        units
+            .iter()
+            .zip(parts)
+            .any(|(unit, part)| wanted(*unit) && part.is_single())
+    };
+    let is = |wanted: Unit| move |unit: Unit| unit == wanted;
+    units.iter().zip(parts).all(|(unit, part)| {
+        let (low, high) = unit.range();
+        let inside = part.least.is_none_or(|least| least >= low && least <= part.most)
+            && (low..=high).contains(&part.most);
+        let whole = part.most == high && part.least.is_none_or(|least| least == low);
+        let narrowed = || match unit {
+            // A year below 1000 is typed with zeros in front, and what is as
+            // small as a month is not taken for one.
+            Unit::Year => part.most >= 1000,
+            Unit::Month | Unit::Week => single(&is(Unit::Year)),
+            Unit::Day => single(&is(Unit::Year)) && single(&is(Unit::Month)),
+            Unit::Hour(_) => !units.contains(&Unit::Day) || single(&is(Unit::Day)),
+            Unit::Minute => single(&|unit| matches!(unit, Unit::Hour(_))),
+            Unit::Second => single(&is(Unit::Minute)),
+            Unit::Millisecond => single(&is(Unit::Second)),
+            Unit::Half => false,
+        };
+        part.name.is_none_or(|name| name == unit.name()) && inside && (whole || narrowed())
+    })
+}
+
+/// Everything the parts of a field can be, in the order it shows them.
+fn readings(parts: &[Shown]) -> Vec<Vec<Unit>> {
+    let times = times();
+    let days = DATES.iter().filter(|date| date.contains(&Unit::Day));
+    let both = days.flat_map(|date| {
+        times
+            .iter()
+            .flat_map(move |time| [[*date, time].concat(), [time, *date].concat()])
+    });
+    DATES
+        .iter()
+        .map(|date| date.to_vec())
+        .chain(both)
+        .chain(times.iter().cloned())
+        .filter(|units| units.len() == parts.len() && fits(units, parts))
+        .collect()
+}
+
+/// What `say` answers for every reading of a field, or `None` when it answers
+/// with different things or there is no reading.
+fn agreed<T: PartialEq>(readings: &[Vec<Unit>], say: impl Fn(&[Unit]) -> T) -> Option<T> {
+    let mut said = readings.iter().map(|units| say(units));
+    let first = said.next()?;
+    said.all(|next| next == first).then_some(first)
+}
+
 /// What the parts of a field say together: nothing while one of them is empty,
 /// as the page has it, and `None` when they do not say what they are.
 fn told(parts: &[Shown]) -> Option<String> {
-    let most = parts.iter().map(|part| part.most).collect::<Vec<_>>();
-    let units = units(&most, &Moment::default()).filter(|units| !units.is_empty())?;
     let values = parts
         .iter()
         .map(|part| part.value)
         .collect::<Option<Vec<_>>>();
-    Some(values.map_or_else(String::new, |values| {
-        let parts = units.into_iter().zip(most).zip(values);
-        Moment::shown(parts.map(|((unit, most), value)| (unit, most, value))).write()
-    }))
+    agreed(&readings(parts), |units| {
+        values.as_ref().map_or_else(String::new, |values| {
+            Moment::shown(units.iter().copied().zip(values.iter().copied())).write()
+        })
+    })
 }
 
-/// The value of a date or time field.
+/// The value of a date or time field, or `None` when its parts do not say what
+/// they are. What the browser says the field holds is then not it either.
 pub(crate) fn moment(field: &impl Node) -> Option<String> {
     let parts = segments(field).iter().map(Shown::read).collect::<Vec<_>>();
-    told(&parts).or_else(|| field.value_text())
-}
-
-/// What each part of a field is, from the largest number it takes, in the
-/// order it shows them. A field with a `min` and a `max` can narrow one part,
-/// which is then the one left over.
-fn units(most: &[u32], moment: &Moment) -> Option<Vec<Unit>> {
-    let mut found: Vec<Option<Unit>> = Vec::new();
-    for (index, limit) in most.iter().enumerate() {
-        found.push(match limit {
-            2 => Some(Unit::Half),
-            999 => Some(Unit::Millisecond),
-            1000.. => Some(Unit::Year),
-            52 | 53 => Some(Unit::Week),
-            28..=31 => Some(Unit::Day),
-            // Its minutes always follow an hour.
-            12 if most.get(index + 1) == Some(&59) => Some(Unit::Hour),
-            12 => Some(Unit::Month),
-            11 | 23 | 24 => Some(Unit::Hour),
-            59 if found.contains(&Some(Unit::Minute)) => Some(Unit::Second),
-            59 => Some(Unit::Minute),
-            _ => None,
-        });
+    if parts.is_empty() {
+        return field.value_text();
     }
-    let missing = moment
-        .units()
-        .into_iter()
-        .filter(|unit| !found.contains(&Some(*unit)))
-        .collect::<Vec<_>>();
-    match (
-        &missing[..],
-        found.iter().filter(|unit| unit.is_none()).count(),
-    ) {
-        ([], 0) => {}
-        ([unit], 1) => {
-            let left = found.iter_mut().find(|unit| unit.is_none())?;
-            *left = Some(*unit);
-        }
-        _ => return None,
-    }
-    let units = found.into_iter().collect::<Option<Vec<_>>>()?;
-    let once = (1..units.len()).all(|index| !units[..index].contains(&units[index]));
-    once.then_some(units)
+    told(&parts)
 }
 
 /// The form of text a field with these parts takes.
-fn form(most: &[u32]) -> &'static str {
-    let any = |range: std::ops::RangeInclusive<u32>| most.iter().any(|limit| range.contains(limit));
-    match (
-        any(1000..=u32::MAX),
-        any(52..=53),
-        any(28..=31),
-        any(59..=59),
-    ) {
-        (true, true, ..) => "a week, as 2026-W07",
-        (true, _, true, true) => "a date and a time, as 2026-12-05T09:30",
-        (true, _, true, false) => "a date, as 2026-12-05",
-        (true, ..) => "a month, as 2026-12",
+fn form(units: &[Unit]) -> &'static str {
+    let has = |unit: Unit| units.contains(&unit);
+    match (has(Unit::Week), has(Unit::Day), has(Unit::Minute)) {
+        (true, ..) => "a week, as 2026-W07",
+        (_, true, true) => "a date and a time, as 2026-12-05T09:30",
+        (_, true, false) => "a date, as 2026-12-05",
+        (_, _, false) => "a month, as 2026-12",
         _ => "a time of 24 hours, as 09:30",
     }
 }
 
 /// What to type into each part of a date or time field so that it holds
 /// `text`, or why nothing can be.
-pub(super) fn parts(most: &[u32], text: &str) -> std::result::Result<Vec<Part>, String> {
-    let split = || {
-        let moment = Moment::read(text)?;
-        let units = units(most, &moment)?;
-        let halves = units.contains(&Unit::Half);
+pub(super) fn parts(parts: &[Shown], text: &str) -> std::result::Result<Vec<Part>, String> {
+    let readings = readings(parts);
+    let moment = Moment::read(text);
+    let typed = agreed(&readings, |units| {
+        let moment = moment.as_ref().filter(|moment| moment.fills(units))?;
         units
             .iter()
-            .zip(most)
-            .map(|(unit, most)| moment.part(*unit, *most, halves))
+            .map(|unit| moment.part(*unit))
             .collect::<Option<Vec<_>>>()
-    };
-    split().ok_or_else(|| {
-        format!(
-            "This field takes {}, in that form whatever order it shows its parts in. Nothing was typed.",
-            form(most)
-        )
-    })
+    });
+    let form = typed
+        .is_some()
+        .then(|| agreed(&readings, form))
+        .flatten();
+    match (typed.flatten(), form) {
+        (Some(typed), _) => Ok(typed),
+        (None, Some(form)) => Err(format!(
+            "This field takes {form}, in that form whatever order it shows its parts in. Nothing was typed."
+        )),
+        (None, None) => Err(UNTOLD.to_owned()),
+    }
 }
+
+const UNTOLD: &str = "The page limits this field so far that its parts could not be told apart, such as the month from the day, so nothing was typed. Click a part of the field and set it with press ArrowUp or ArrowDown, then go to the next one with press ArrowRight.";
 
 /// A color field's value as the page has it. The browser says it as `rgb` and
 /// four numbers from 0 to 1.
@@ -381,126 +495,4 @@ pub(crate) fn hex(value: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn typed(most: &[u32], text: &str) -> Vec<String> {
-        parts(most, text)
-            .unwrap()
-            .into_iter()
-            .map(|part| part.digits)
-            .collect()
-    }
-
-    #[test]
-    fn a_date_is_typed_part_by_part_in_the_order_the_field_shows() {
-        const YEAR: u32 = 275_760;
-        assert_eq!(typed(&[12, 31, YEAR], "2026-12-05"), ["12", "05", "2026"]);
-        assert_eq!(typed(&[31, 12, YEAR], "2026-12-05"), ["05", "12", "2026"]);
-        assert_eq!(typed(&[YEAR, 12, 31], "2026-12-05"), ["2026", "12", "05"]);
-        assert_eq!(typed(&[12, YEAR], "2026-11"), ["11", "2026"]);
-        assert_eq!(typed(&[53, YEAR], "2026-W07"), ["07", "2026"]);
-        // Twelve hours with a half of the day, and twenty-four without.
-        assert_eq!(typed(&[12, 59, 2], "09:30"), ["09", "30", "1"]);
-        assert_eq!(typed(&[12, 59, 2], "00:05"), ["12", "05", "1"]);
-        assert_eq!(typed(&[12, 59, 2], "12:05"), ["12", "05", "2"]);
-        assert_eq!(typed(&[2, 12, 59], "23:59"), ["2", "11", "59"]);
-        assert_eq!(typed(&[23, 59], "23:59"), ["23", "59"]);
-        assert_eq!(typed(&[24, 59], "00:10"), ["24", "10"]);
-        assert_eq!(typed(&[23, 59, 59], "09:30"), ["09", "30", "00"]);
-        assert_eq!(
-            typed(&[23, 59, 59, 999], "09:30:15.25"),
-            ["09", "30", "15", "250"]
-        );
-        // Both, and with the time first, as some languages show it.
-        let both = "2026-12-05T09:30";
-        assert_eq!(
-            typed(&[12, 31, YEAR, 12, 59, 2], both),
-            ["12", "05", "2026", "09", "30", "1"]
-        );
-        assert_eq!(
-            typed(&[23, 59, 31, 12, YEAR], both),
-            ["09", "30", "05", "12", "2026"]
-        );
-        // A limit of the page narrows a part, which is then the one left over.
-        assert_eq!(typed(&[17, 59], "09:30"), ["09", "30"]);
-        assert_eq!(typed(&[12, 20, 2026], "2026-12-05"), ["12", "05", "2026"]);
-        assert_eq!(parts(&[12, 59, 2], "15:00").unwrap()[0].value, 3);
-    }
-
-    #[test]
-    fn a_field_says_what_its_parts_show() {
-        const YEAR: u32 = 275_760;
-        // What is typed into the parts is what they say together.
-        for (most, text) in [
-            (&[12, 31, YEAR][..], "2026-12-05"),
-            (&[31, 12, YEAR], "0987-01-31"),
-            (&[12, YEAR], "2026-11"),
-            (&[YEAR, 53], "2026-W07"),
-            (&[12, 59, 2], "09:30"),
-            (&[12, 59, 2], "00:00"),
-            (&[12, 59, 2], "12:05"),
-            (&[2, 11, 59], "12:05"),
-            (&[2, 11, 59], "23:59"),
-            (&[23, 59], "00:00"),
-            (&[24, 59], "00:10"),
-            (&[23, 59, 59], "09:30:15"),
-            (&[23, 59, 59, 999], "09:30:00.250"),
-            (&[12, 31, YEAR, 12, 59, 2], "2026-12-05T15:30"),
-        ] {
-            let shown = parts(most, text)
-                .unwrap()
-                .iter()
-                .zip(most)
-                .map(|(part, most)| Shown {
-                    most: *most,
-                    value: Some(part.value),
-                })
-                .collect::<Vec<_>>();
-            assert_eq!(told(&shown).as_deref(), Some(text));
-            let mut partly = shown.clone();
-            partly[1].value = None;
-            assert_eq!(told(&partly).as_deref(), Some(""));
-        }
-        // Parts that do not say what they are, and a field without any.
-        let unknown = Shown {
-            most: 17,
-            value: Some(3),
-        };
-        assert_eq!(told(&[unknown]), None);
-        assert_eq!(told(&[]), None);
-    }
-
-    #[test]
-    fn text_that_is_no_value_of_the_field_is_refused_with_its_form() {
-        const YEAR: u32 = 275_760;
-        for (most, text, form) in [
-            (&[12, 31, YEAR][..], "12/05/2026", "2026-12-05"),
-            (&[12, 31, YEAR], "2026-13-05", "2026-12-05"),
-            (&[12, 31, YEAR], "2026-12", "2026-12-05"),
-            (&[12, 31, YEAR], "2026-12-05T09:30", "2026-12-05"),
-            (&[12, 59, 2], "9:30", "09:30"),
-            (&[12, 59, 2], "9:30 AM", "09:30"),
-            (&[23, 59], "24:00", "09:30"),
-            (&[23, 59], "09:30:15", "09:30"),
-            (&[12, YEAR], "2026-W07", "2026-12"),
-            (&[53, YEAR], "2026-12", "2026-W07"),
-            (&[12, 31, YEAR, 23, 59], "2026-12-05", "2026-12-05T09:30"),
-            // Parts that cannot be told apart are not guessed at.
-            (&[17, 20], "09:30", "09:30"),
-        ] {
-            let said = parts(most, text).unwrap_err();
-            assert!(
-                said.contains(form) && said.contains("Nothing was typed"),
-                "{said}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_color_reads_as_the_page_has_it() {
-        assert_eq!(hex("rgb 0.00000 0.00000 0.00000 1"), "#000000");
-        assert_eq!(hex("rgb 1.00000 0.50196 0.00000 1"), "#ff8000");
-        assert_eq!(hex("something else"), "something else");
-    }
-}
+mod tests;

@@ -4,7 +4,9 @@ use super::*;
 use crate::browser_page::{Dialog, Own, lies_on, page_hosts, read_dialog};
 
 /// The open dialog and the window it is in. One of the page's comes before
-/// one of the browser's own.
+/// one of the browser's own. The page is searched for its hosts only for a box
+/// that can be the page's: this is asked again and again while an input runs,
+/// and a permission request can stay open for long.
 pub(super) fn open_dialog(app: &Ax, window: &Ax) -> Option<(Dialog<Ax>, Ax)> {
     let mut browsers = None;
     let mut hosts = None;
@@ -13,7 +15,7 @@ pub(super) fn open_dialog(app: &Ax, window: &Ax) -> Option<(Dialog<Ax>, Ax)> {
         let Some(mut dialog) = read_dialog(&candidate, &[]) else {
             continue;
         };
-        if !dialog.kind.is_from_page() {
+        if dialog.own == Some(Own::Unknown) {
             let hosts = hosts.get_or_insert_with(|| {
                 let deadline = Some(Instant::now() + Duration::from_secs(2));
                 find_page(window.retain(), deadline)
@@ -44,6 +46,10 @@ pub(super) fn covers(dialog: &Dialog<Ax>, on: &Ax, window: &Ax) -> bool {
 /// A failure while a dialog is open, with the dialog named: it is usually
 /// why.
 pub(super) fn name_dialog(error: Error, app: &Ax, window: &Ax) -> Error {
+    // One that a step found names it already.
+    if error.reason.code == Code::DialogOpen {
+        return error;
+    }
     let Some((dialog, _)) = open_dialog(app, window) else {
         return error;
     };
@@ -92,9 +98,8 @@ pub fn refuse_under_dialog(pid: i32) -> Result<()> {
     }
 }
 
-/// Waits up to `limit` for a dialog to open, as a click or a key can make
-/// the page do.
-pub(super) fn await_dialog(app: &Ax, window: &Ax, limit: Duration) -> bool {
+/// Waits up to `limit` for a dialog to open.
+fn await_dialog(app: &Ax, window: &Ax, limit: Duration) -> bool {
     let deadline = Instant::now() + limit;
     loop {
         if open_dialog(app, window).is_some() {
@@ -231,7 +236,7 @@ fn answer_own(
         if !focused_app(pid) {
             activate(app, shown, pid, until)?;
         }
-        Hands::new(Quartz).key(ESCAPE, &[]);
+        hands::Hands::new(Quartz).key(ESCAPE, &[]);
         closed = closes(Duration::from_secs(3));
     }
     let mut result = json!({

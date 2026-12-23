@@ -67,7 +67,8 @@ pub struct Hint {
     pub id: Option<String>,
     /// Its classes, which often name the icon.
     pub classes: Option<String>,
-    /// The first picture inside it, by its alternative text or file.
+    /// The first picture inside it, by its alternative text or file. An
+    /// image's description is page text, so it is returned only with that.
     pub image: Option<String>,
 }
 
@@ -168,6 +169,14 @@ pub struct Snapshot {
     pub truncated: Option<&'static str>,
     /// Text kinds past `TEXT_NODES` were left out while the walk went on.
     pub text_dropped: bool,
+}
+
+impl Snapshot {
+    /// Whether anything of the page was left out, so that two snapshots of the
+    /// same page can differ.
+    pub fn is_cut(&self) -> bool {
+        self.truncated.is_some() || self.text_dropped
+    }
 }
 
 /// Text from a nameless heading's or link's static text descendants.
@@ -483,61 +492,6 @@ pub fn appeared(before: &[(u64, PageNode)], after: &[(u64, PageNode)]) -> Vec<(u
         .collect()
 }
 
-/// Which node of a new snapshot stands for `old[at]`, when the page has made
-/// its elements anew: the one with the same role, name, text and address. Of
-/// several such it is the one between the same neighbours, so that in a list
-/// where a row went away the button of another row is never taken for it, or
-/// the one in the same position while nothing else about them changed. `None`
-/// when that does not settle it.
-pub fn again(old: &[PageNode], at: usize, new: &[PageNode]) -> Option<usize> {
-    let same = |a: &PageNode, b: &PageNode| {
-        a.kind == b.kind
-            && a.name == b.name
-            && a.text == b.text
-            && a.url == b.url
-            && a.hint == b.hint
-    };
-    let wanted = old.get(at)?;
-    let alike = |nodes: &[PageNode]| {
-        (0..nodes.len())
-            .filter(|index| same(wanted, &nodes[*index]))
-            .collect::<Vec<_>>()
-    };
-    let (before, now) = (alike(old), alike(new));
-    if before.len() == 1 && now.len() == 1 {
-        return now.first().copied();
-    }
-    let beside = |nodes: &[PageNode], index: usize| {
-        let near = |index: Option<usize>| index.and_then(|index| nodes.get(index)).cloned();
-        [near(index.checked_sub(1)), near(index.checked_add(1))]
-    };
-    let [above, below] = beside(old, at);
-    let alike = |a: &Option<PageNode>, b: &Option<PageNode>| match (a, b) {
-        (Some(a), Some(b)) => same(a, b),
-        (None, None) => true,
-        _ => false,
-    };
-    let between = |nodes: &[PageNode], found: &[usize]| {
-        found
-            .iter()
-            .copied()
-            .filter(|index| {
-                let [over, under] = beside(nodes, *index);
-                alike(&above, &over) && alike(&below, &under)
-            })
-            .collect::<Vec<_>>()
-    };
-    // Neighbours that several had before tell none of them from another.
-    if let ([_], [only]) = (&between(old, &before)[..], &between(new, &now)[..]) {
-        return Some(*only);
-    }
-    // A list of rows that all read alike, redrawn as it was.
-    let nth = before.iter().position(|index| *index == at)?;
-    now.get(nth)
-        .copied()
-        .filter(|index| before.len() == now.len() && new[*index].frame == wanted.frame)
-}
-
 pub fn ref_name(number: u64) -> String {
     format!("e{number}")
 }
@@ -635,7 +589,9 @@ pub fn render_page(snapshot: &Snapshot, refs: &[u64], id: u64, request: &PageReq
                 ("dom_class", &hint.classes),
                 ("image", &hint.image),
             ] {
-                if let Some(value) = value {
+                if let Some(value) = value
+                    && (request.page_text || key != "image")
+                {
                     item[key] = json!(value);
                 }
             }

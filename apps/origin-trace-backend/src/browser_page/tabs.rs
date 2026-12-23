@@ -181,6 +181,7 @@ impl<N: Node> View<N> {
             state,
             loaded,
             busy,
+            document: self.page.as_ref().and_then(Node::identity),
             url: url
                 .filter(|_| web)
                 .map(|url| shown_url(&url, self.address.as_ref(), busy)),
@@ -194,6 +195,8 @@ pub enum Followed {
     Navigation,
     /// The page asks before it is left.
     Asked,
+    /// Some tab requested a page, and nothing says that it was this one.
+    Requested,
     Nothing,
 }
 
@@ -208,11 +211,14 @@ pub fn note_followed(result: &mut Value, before: Option<&Sight>, followed: Follo
         Followed::Asked => {
             "The menu item was pressed, and the page asks before it is left. dialog names it: answer it with browser_action answer_dialog, where accept true goes on."
         }
+        Followed::Requested => {
+            "The menu item was pressed, and the browser requested a page since, but the tab in front shows no other page and does not load, so another tab can have asked for it. Look with get_browser_snapshot before you go on."
+        }
         Followed::Nothing if own && result["action"] == "reload" => {
             "The menu item was pressed. The tab shows one of the browser's own pages, whose loads are not recorded, so whether it loaded again is not known."
         }
         Followed::Nothing => {
-            "The menu item was pressed, and no navigation followed: the tab shows the same address, and no page was requested. If the result names a dialog, that can hold the browser. Look with get_browser_snapshot before you go on."
+            "The menu item was pressed, and no navigation followed: the tab still has the same page, and no page was requested. If the result names a dialog, that can hold the browser. Look with get_browser_snapshot before you go on."
         }
     };
     result["unconfirmed"] = json!(reason);

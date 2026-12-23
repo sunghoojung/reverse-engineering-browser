@@ -1,7 +1,9 @@
 //! The latest page snapshot and its refs, held per capture browser, and
 //! the page layout a screenshot crops and labels.
+use super::desk::Mac;
 use super::dialog::{name_dialog, open_dialog};
 use super::*;
+use crate::native_input::steps::{Showing, stale};
 
 /// The latest page snapshot of this backend's capture browser: its nodes,
 /// their accessibility elements and their refs.
@@ -28,17 +30,6 @@ static REFS: std::sync::Mutex<Refs> = std::sync::Mutex::new(Refs {
 
 fn refs() -> std::sync::MutexGuard<'static, Refs> {
     REFS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// A ref the latest snapshot does not hold, or whose element has left
-/// the page. The page is still there, so the answer is a new snapshot,
-/// not a new session.
-pub(super) fn stale(number: u64) -> Error {
-    Error::conflict(format!(
-        "{} is not in the latest page snapshot. Call get_browser_snapshot and use a ref from it.",
-        crate::browser_page::ref_name(number)
-    ))
-    .with_code(Code::StateConflict)
 }
 
 /// The ref an input names, if any.
@@ -107,7 +98,14 @@ pub(super) fn ref_of(pid: i32, node: &Ax) -> Option<u64> {
 
 /// The element that took the place of the one a ref names, which the page has
 /// made anew since the snapshot. The ref names the new one from then on.
-pub(super) fn again(pid: i32, number: u64, page: &Ax, until: Instant) -> Result<Ax> {
+/// `place` is where the old one was last seen, if it was since the snapshot.
+pub(super) fn again(
+    pid: i32,
+    number: u64,
+    page: &Ax,
+    place: Option<Rect>,
+    until: Instant,
+) -> Result<Ax> {
     refs()
         .stored
         .as_ref()
@@ -131,9 +129,12 @@ pub(super) fn again(pid: i32, number: u64, page: &Ax, until: Instant) -> Result<
         .iter()
         .position(|item| *item == number)
         .ok_or_else(|| stale(number))?;
-    let found = Some(&now)
-        .filter(|now| now.truncated != Some("time"))
-        .and_then(|now| crate::browser_page::again(&stored.snapshot.nodes, at, &now.nodes))
+    let place = place.unwrap_or(stored.snapshot.nodes[at].frame);
+    let named = |index: usize| {
+        let mut others = stored.handles.iter().enumerate();
+        others.any(|(other, handle)| other != at && handle.same(&handles[index]))
+    };
+    let found = crate::browser_page::again(&stored.snapshot, at, &place, &now, named)
         .ok_or_else(|| {
             Error::conflict(format!(
                 "The page has removed {} or made it anew since the snapshot, and nothing there now is certain to be the same control. Call get_browser_snapshot and use a ref from it.",
@@ -214,21 +215,24 @@ fn read(
 
 /// The nodes of the page that show now, with their refs. This is a snapshot
 /// like any other, so its refs work and it is the latest one from then on.
-pub(super) fn showing(
-    pid: i32,
-    app: &Ax,
-    window: &Ax,
-    page: &Ax,
-    until: Instant,
-) -> Result<Vec<(u64, crate::browser_page::PageNode)>> {
+pub(super) fn showing(browser: &Mac, page: &Ax, until: Instant) -> Result<Showing> {
     let limit = until.min(Instant::now() + Duration::from_secs(6));
-    let refs = take(pid, app, window, page.retain(), limit)?;
+    let refs = take(
+        browser.pid,
+        &browser.app,
+        &browser.window,
+        page.retain(),
+        limit,
+    )?;
     let stored = refs.stored.as_ref().expect("just stored");
     let nodes = stored.refs.iter().copied().zip(&stored.snapshot.nodes);
-    Ok(nodes
-        .filter(|(_, node)| node.visible())
-        .map(|(number, node)| (number, node.clone()))
-        .collect())
+    Ok(Showing {
+        nodes: nodes
+            .filter(|(_, node)| node.visible())
+            .map(|(number, node)| (number, node.clone()))
+            .collect(),
+        cut: stored.snapshot.is_cut(),
+    })
 }
 
 /// Reads the page and keeps it as the latest snapshot.

@@ -240,6 +240,7 @@ async fn a_response_open_at_the_end_is_lost_only_when_the_store_does_not_hold_it
     torn.extend_from_slice(b"{\"protocol_version\":9}\n");
     server.file("artifacts/manifest.jsonl", &torn);
     let verdict = completeness(&server).await;
+    check(&summary(&server).await, "artifact_answers_missing");
     let open = cause(&verdict, "artifact_answers_missing");
     assert_eq!(
         (&open["certainty"], &open["count"]),
@@ -311,4 +312,43 @@ async fn a_script_text_that_never_arrived_is_a_loss_of_the_session() {
     session(1, manifest.len()).write(&server);
     let verdict = completeness(&server).await;
     assert_eq!(verdict["verdict"], "complete", "{verdict:#}");
+}
+
+/// Chromium renumbers its cookie reasons and the like between versions, and
+/// there is one list of their names. A session of a browser built on another
+/// Chromium is read with it all the same, and the answers say so.
+#[tokio::test]
+async fn names_of_another_chromium_are_marked_where_they_are_read() {
+    const CODE: &str = "chromium_names_of_another_version";
+    let reads = [
+        "/api/request-headers?session_id=1&request_id=3",
+        "/api/request-cookies?session_id=1&request_id=3",
+        "/api/cookie-provenance?session_id=1&name=sid",
+    ];
+    // The pinned Chromium is of the major version the list names.
+    let names = include_str!("../../../research-ui/evidence_models_chromium.js");
+    let (_, rest) = names.split_once("\"chromium\": \"").unwrap();
+    let (major, _) = rest.split_once('.').unwrap();
+    for (version, marked) in [
+        (json!("151.1.95.0"), true),
+        (json!(format!("{major}.1.99.57")), false),
+        (Value::Null, false),
+    ] {
+        let server = Server::start().await;
+        let mut session = Session::honest();
+        session.configuration["browser_version"] = version.clone();
+        session.write(&server);
+        for read in reads {
+            let route = read.split('?').next().unwrap();
+            let note = &answer(&server, read, route, 200).await["chromium_names_note"];
+            let said = note
+                .as_str()
+                .is_some_and(|note| note.contains("151.1.95.0"));
+            assert_eq!(said, marked, "{read} for {version}: {note}");
+        }
+        let verdict = completeness(&server).await;
+        assert_eq!(verdict["verdict"], "complete", "{verdict:#}");
+        let checks = summary(&server).await["checks"].to_string();
+        assert_eq!(checks.contains(CODE), marked, "{checks}");
+    }
 }

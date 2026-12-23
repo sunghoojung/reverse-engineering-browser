@@ -899,8 +899,9 @@ console.log('PASS Traffic empty states name every active filter with one Clear f
   // outside the loaded rows and still show, exact, naming no control to raise.
   {
     const stored = footer({summary: {events: {scope: 'store'}, checks: [check('response_body', 'not_captured_session_budget', 5),
-      check('request_target', 'not_retained_session_budget', 2)]}});
+      check('request_target', 'not_retained_session_budget', 2), {code: 'chromium_names_of_another_version', severity: 'warning', message: ''}]}});
     stored.api.renderTrafficNotKept(); await settle();
+    assert.equal(stored.t.state.chromiumNamesDiffer, true, 'the Cookies tab is told from the same read');
     assert.equal(stored.notice.hidden, false);
     assert.equal(stored.line.textContent, `Older content budget: 7 bodies or URLs ${older}.`);
     assert.doesNotMatch(stored.line.textContent, /Raise|New Live Session|REB_|MiB/);
@@ -933,6 +934,7 @@ console.log('PASS Traffic empty states name every active filter with one Clear f
   // The summary's whole count, exact while the store is as it was when it was read.
   resume(); await settle();
   assert.deepEqual(reads, ['/api/session/summary']);
+  assert.equal(t.state.chromiumNamesDiffer, false);
   assert.equal(line.textContent, `Disk reserve reached: 2,430 bodies ${disk}.`);
   // More bodies are refused and 3 of them load: the store changed since the
   // summary was read, so its figure is a lower bound until the next read.

@@ -151,7 +151,10 @@ Chromium `blink::mojom::ResourceType` contract, which readers class from
 `apps/research-ui/evidence_models_chromium.js`; `make lint` fails when the pin
 moves past that list. Browser adapters must translate or version this field if
 upstream changes the number of a value. Protocol v2 uses value 13
-for XMLHttpRequest.
+for XMLHttpRequest. A session names its browser's version
+([the capture configuration](capture-completeness-v1.md#the-capture-configuration)),
+and the readers say so when it is of another Chromium than the list
+(`chromium_names_of_another_version` in the session summary).
 
 Default network payload prefixes contain only the request method and
 destination host. URL paths, queries, fragments, credentials, headers,

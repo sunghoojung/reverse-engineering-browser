@@ -1848,8 +1848,10 @@ has only its exclusion and warning reasons and its line, and every other field
 zero. Chromium renumbers the reasons whenever one is added or removed, so
 readers name them, and every other value that is Chromium's own number, from the
 one list `tools/update-chromium-names.py` takes from the pinned version's
-source. A bit that version does not have reads `bit_<n>`. The line is the `Set-Cookie` value as received and is empty for sent
-cookies. The partition site is `CookiePartitionKey::site()` serialized. The
+source. A bit that version does not have reads `bit_<n>`, and an answer about a
+session whose browser is of another Chromium version says that its names may be
+wrong (`chromium_names_note`). The line is the `Set-Cookie` value as received
+and is empty for sent cookies. The partition site is `CookiePartitionKey::site()` serialized. The
 list ends exactly after its last cookie. Sizes come from Chromium's limits:
 180 cookies per domain, 4,096 bytes of name and value and 1,024 per attribute,
 about 1.1 MiB; 2 MiB leaves room for excluded and partitioned cookies.

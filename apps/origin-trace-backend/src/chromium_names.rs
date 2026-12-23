@@ -1,11 +1,15 @@
 //! Names of the Chromium enum values the browser records by number. The one
 //! copy is the file the page loads, which tools/update-chromium-names.py
 //! writes from the pinned Chromium's source; `make lint` refuses it once the
-//! pin moves, because Chromium renumbers these enums.
+//! pin moves, because Chromium renumbers these enums. A session of a browser
+//! built on another Chromium is read with these names all the same, and the
+//! answers that hold them say so.
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use serde::Deserialize;
+
+use crate::session_completeness::files::Record;
 
 const SOURCE: &str = include_str!("../../research-ui/evidence_models_chromium.js");
 
@@ -13,6 +17,8 @@ type Table = HashMap<i64, String>;
 
 #[derive(Deserialize)]
 pub(crate) struct ChromiumNames {
+    /// The version whose names these are.
+    chromium: String,
     pub cookie_exclusions: Table,
     pub cookie_warnings: Table,
     pub cookie_priorities: Table,
@@ -37,9 +43,46 @@ pub(crate) fn name(table: &'static Table, value: i64) -> Option<&'static str> {
     table.get(&value).map(String::as_str)
 }
 
+/// What an answer with such names says when the session's `configuration`
+/// names a browser of another Chromium. Chromium keeps the numbers while a
+/// major version lasts. Nothing for a session from before the launcher wrote
+/// the version.
+pub(crate) fn of_another_version(configuration: &Record) -> Option<String> {
+    let Record::Present(configuration) = configuration else {
+        return None;
+    };
+    let major = |version: &str| {
+        let parts = version.split('.').map(|part| part.parse::<u32>().ok());
+        parts.collect::<Option<Vec<_>>>()?.first().copied()
+    };
+    let browser = configuration["browser_version"].as_str()?;
+    let names = &NAMES.chromium;
+    (major(browser)? != major(names)?).then(|| {
+        format!(
+            "This session's browser is version {browser}, and the names of Chromium's numbers here are those of Chromium {names}. Another version can number them otherwise, so a name can be wrong."
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn names_are_marked_for_a_browser_of_another_chromium_only() {
+        let note =
+            |version| of_another_version(&Record::Present(json!({ "browser_version": version })));
+        let (major, _) = NAMES.chromium.split_once('.').unwrap();
+        assert_eq!(note(json!(format!("{major}.1.99.57"))), None);
+        let said = note(json!("156.1.98.3")).unwrap();
+        assert!(said.contains("156.1.98.3") && said.contains(&NAMES.chromium));
+        // A session that does not say is not known to be of another one.
+        for unknown in [json!(null), json!(""), json!("nightly"), json!("156.x")] {
+            assert_eq!(note(unknown), None);
+        }
+        assert_eq!(of_another_version(&Record::Absent), None);
+    }
 
     /// Bits as the pinned net/cookies/cookie_inclusion_status.h counts them.
     #[test]

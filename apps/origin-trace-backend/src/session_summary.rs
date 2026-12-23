@@ -6,7 +6,7 @@
 //! summarized from a few rows. It is counts, identifiers and origin labels
 //! only; it never includes payloads, source or bodies.
 use crate::{
-    artifact_lookup,
+    artifact_lookup, chromium_names,
     config::JsDispatchWorkers,
     count_text::plural,
     error::Result,
@@ -302,6 +302,15 @@ pub fn build(
             "artifact_receiver_disconnected",
             "warning",
             "The artifact receiver is not connected; new scripts and Wasm modules are not being stored.",
+        ));
+    }
+    if let Some(note) = chromium_names::of_another_version(&files.configuration) {
+        checks.push(check(
+            "chromium_names_of_another_version",
+            "warning",
+            format!(
+                "{note} They name cookie reasons, priorities and schemes, referrer policies, resource types, CSP directives and network errors."
+            ),
         ));
     }
     // Without its file the store reads as empty, which its own check explains.

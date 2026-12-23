@@ -18142,6 +18142,11 @@
           }
         }
       },
+      "ChromiumNamesNote": {
+        "type": "string",
+        "x-reb-content": false,
+        "description": "Present only when the session's browser is built on another major version of Chromium than the names in this answer (capture-configuration-v1.json, browser_version). Chromium renumbers these lists between versions, so a name can be wrong. Absent for a session whose browser version is not known."
+      },
       "RequestHeaders": {
         "type": "object",
         "additionalProperties": false,
@@ -18155,6 +18160,9 @@
           "credential_values"
         ],
         "properties": {
+          "chromium_names_note": {
+            "$ref": "#/components/schemas/ChromiumNamesNote"
+          },
           "credential_values": {
             "enum": [
               "withheld",
@@ -18397,6 +18405,9 @@
           "credential_values"
         ],
         "properties": {
+          "chromium_names_note": {
+            "$ref": "#/components/schemas/ChromiumNamesNote"
+          },
           "credential_values": {
             "enum": [
               "withheld",
@@ -18772,6 +18783,9 @@
           "credential_values"
         ],
         "properties": {
+          "chromium_names_note": {
+            "$ref": "#/components/schemas/ChromiumNamesNote"
+          },
           "credential_values": {
             "enum": [
               "withheld",
@@ -55382,7 +55396,12 @@
                     "script_join_indexing",
                     "js_dispatch_sites_left_out",
                     "js_dispatch_workers_unsupported",
-                    "js_dispatch_workers_unknown"
+                    "js_dispatch_workers_unknown",
+                    "js_dispatch_sites_quiet",
+                    "js_dispatch_sites_compile_not_recorded",
+                    "js_dispatch_sites_unreadable",
+                    "artifact_answers_missing",
+                    "chromium_names_of_another_version"
                   ]
                 },
                 "severity": {

@@ -309,11 +309,13 @@ function trafficCookieSection(id, title, list, rerender, {received, onProvenance
   const summary = trafficNode('summary', '', title);
   summary.append(trafficNode('span', 'traffic-headers-count', String(list.cookieCount)));
   details.append(summary);
+  const differs = typeof state === 'object' && state.chromiumNamesDiffer === true;
   const notes = [trafficCookieStateNotes[list.state] ?? '',
-    list.state === 'captured_shared' ? 'Identical to an earlier list of this session, retained once.' : ''].filter(Boolean);
+    list.state === 'captured_shared' ? 'Identical to an earlier list of this session, retained once.' : '',
+    differs ? 'This session\'s browser is of another Chromium version than the names of the reasons here, so a reason can be wrong.' : ''].filter(Boolean);
   if (notes.length) details.append(trafficNode('p', 'traffic-headers-note', notes.join(' ')));
   const view = trafficCookieView(list, rerender);
-  let key = `${id}|${list.sequenceNumber}|${view?.status ?? list.state}`;
+  let key = `${id}|${list.sequenceNumber}|${view?.status ?? list.state}${differs ? '|names' : ''}`;
   if (view && view.status !== 'ready') {
     details.append(trafficNode('p', 'traffic-headers-note', view.status === 'loading' ? 'Loading retained cookies…'
       : view.status === 'refused' ? `The artifact receiver refused this list${view.reason ? `: ${view.reason}` : ''}.`

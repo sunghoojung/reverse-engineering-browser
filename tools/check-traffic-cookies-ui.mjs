@@ -216,6 +216,15 @@ const before = renders;
 api.renderTrafficCookies(panel, request, rerender, ui);
 await settle();
 assert.equal(renders, before, 'an unchanged view does not rerender');
+// The reasons are named here, so a session of another Chromium version says it here.
+const anotherVersion = /browser is of another Chromium version than the names of the reasons here/;
+assert.doesNotMatch(panel.textContent, anotherVersion);
+context.state.chromiumNamesDiffer = true;
+api.renderTrafficCookies(panel, request, rerender, ui);
+assert.match(panel.textContent, anotherVersion);
+context.state.chromiumNamesDiffer = false;
+api.renderTrafficCookies(panel, request, rerender, ui);
+assert.doesNotMatch(panel.textContent, anotherVersion);
 
 // Provenance: the response that set it, the script that wrote it, the requests that sent it.
 const sid = [...panel.querySelectorAll('.traffic-cookie-name')].find(node => node.textContent === 'sid');

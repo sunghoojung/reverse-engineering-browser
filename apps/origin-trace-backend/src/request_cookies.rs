@@ -29,7 +29,7 @@ pub(crate) use script::decode_script;
 /// Version 1's list limit; version 2 retains a list of any length.
 const LIST_LIMIT_V1: u32 = 2 * 1024 * 1024;
 const NAME_PREFIX: usize = 24;
-/// The probe\'s own codes, unlike the values `chromium_names` names.
+/// The probe's own codes, unlike the values `chromium_names` names.
 const SAME_SITE: [&str; 5] = ["", "Unspecified", "None", "Lax", "Strict"];
 pub(crate) const APIS: [&str; 7] = [
     "",

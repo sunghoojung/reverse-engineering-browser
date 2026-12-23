@@ -633,12 +633,13 @@ receiver is running) is not compared.
 
 `capture-configuration-v1.json` beside the event store, written by the
 launcher before the broker starts, whole or not at all (temporary file and
-rename). It holds booleans, numbers, the browser's reported support states and
-the SHA-256 of the module allowlist and invocation site files, never a path,
-socket, token or secret:
+rename). It holds booleans, numbers, the browser's version and reported support
+states and the SHA-256 of the module allowlist and invocation site files, never
+a path, socket, token or secret:
 
 ```json
-{"schema":"reb-capture-configuration-v1","complete_recording":false,
+{"schema":"reb-capture-configuration-v1","browser_version":"157.1.99.57",
+ "complete_recording":false,
  "light_recording":false,"artifact_receiver":true,"category_mask":4095,"category_mask_complete":true,
  "duration_limited":false,"duration_seconds":null,
  "shields_lists":{"state":"off","default_list_version":null,
@@ -656,6 +657,14 @@ socket, token or secret:
   "wasm_module_allowlist_sha256":null,"js_invocation_sites_sha256":null,
   "artifact_disk_reserve_mib":null}}
 ```
+
+`browser_version` is the version of Brave the launcher started, read from the
+browser itself. Its first number is Chromium's major version, and Chromium
+renumbers some of the values an event records (cookie reasons, for one) between
+major versions, so an answer that names them says when its names are of another
+one (`chromium_names_note`, [HTTP API](http-api.md)). It is null when it could not
+be read, and a configuration from before it has no such key. It does not change
+the verdict.
 
 `shields_lists` says whether Shields blocked by filter lists. The launcher writes
 it as `off` or `loading`, and replaces the file once with `loaded` or

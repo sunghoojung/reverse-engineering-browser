@@ -151,10 +151,12 @@ impl LiveBrowser {
     async fn open_url(&self, request: &Value) -> Result<Value> {
         validation::fields(request, &["action", "url"], "Open URL")?;
         let url = browser_page::web_url(&request["url"])?;
+        // Counted from here: a browser that is busy starting can take seconds
+        // to answer the first question.
+        let until = std::time::Instant::now() + browser_page::ACTION_BUDGET;
         if let Ok(pid) = self.browser_pid("") {
             Self::blocking(move || native_input::refuse_under_dialog(pid)).await?;
         }
-        let until = std::time::Instant::now() + browser_page::ACTION_BUDGET;
         // The launcher opens a session's first page with it, when the browser
         // may not have shown a window yet.
         self.open_tab(&url, "open_url", Duration::from_secs(4), until)
@@ -182,7 +184,7 @@ impl LiveBrowser {
             }
             Err(_) => None,
         };
-        let (before, handed) = self.hand_over(url).await?;
+        let (before, handed) = self.hand_over(url, until).await?;
         let mut result = json!({"ok": true, "action": action, "opened": "new_tab"});
         if let Some((pid, opening)) = opening {
             let opened =
@@ -197,7 +199,11 @@ impl LiveBrowser {
 
     /// The relay without its observation: returns the store boundary before
     /// the URL was handed over and when the browser took it.
-    async fn hand_over(&self, url: &url::Url) -> Result<(u64, tokio::time::Instant)> {
+    async fn hand_over(
+        &self,
+        url: &url::Url,
+        until: std::time::Instant,
+    ) -> Result<(u64, tokio::time::Instant)> {
         let (Some(binary), Some(profile)) = (&self.binary, &self.profile) else {
             return Err(Error::conflict(
                 "This backend was not started with its capture browser and profile. Restart the session with a current launcher.",
@@ -206,7 +212,8 @@ impl LiveBrowser {
         };
         let holder = self.browser_pid("No URL was opened.")?;
         let before = event_query::current_boundary(&self.store).unwrap_or(0);
-        let deadline = tokio::time::Instant::now() + RELAY_DEADLINE;
+        let deadline = tokio::time::Instant::from_std(until)
+            .min(tokio::time::Instant::now() + RELAY_DEADLINE);
         let mut launches = 1;
         loop {
             let mut relay = tokio::process::Command::new(binary)
@@ -236,7 +243,7 @@ impl LiveBrowser {
                 Err(_) => {
                     let _ = relay.kill().await;
                     return Err(Error::conflict(
-                        "The capture browser did not take the URL within 15 seconds, so the launch relaying it was stopped before Chromium could replace a busy browser. The page may still open, and the session is still running.",
+                        "The capture browser did not take the URL in time, so the launch relaying it was stopped before Chromium could replace a busy browser. The page may still open, and the session is still running.",
                     )
                     .with_code(Code::CommandOutcomeUnknown));
                 }
@@ -405,7 +412,7 @@ impl LiveBrowser {
                 let opening =
                     Self::blocking(move || native_input::opening(pid, Duration::ZERO, budget))
                         .await?;
-                let (start, handed) = self.hand_over(&url).await?;
+                let (start, handed) = self.hand_over(&url, budget).await?;
                 // The old tab is closed within the budget, and the store is
                 // checked after, by when the new page has usually recorded.
                 let opened =

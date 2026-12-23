@@ -511,6 +511,9 @@ pub fn opened(pid: i32, opening: Opening, close: bool, until: Instant) -> Opened
     if ready().is_err() {
         return unseen(Some("accessibility_unavailable"));
     }
+    if Instant::now() >= until {
+        return unseen(Some("new_tab_not_seen"));
+    }
     // The relay returns once the browser took the URL; the tab can appear a
     // moment later.
     let new = wait_for(pid, left(until, Duration::from_secs(5)), |tabs| {
@@ -528,7 +531,8 @@ pub fn opened(pid: i32, opening: Opening, close: bool, until: Instant) -> Opened
     });
     let Some(new) = new else {
         let mut opened = unseen(Some("new_tab_not_seen"));
-        if let Some(tabs) = seen(pid) {
+        // A browser that used up the time answers no further question soon.
+        if let Some(tabs) = (Instant::now() < until).then(|| seen(pid)).flatten() {
             opened.place = tabs.place();
         }
         return opened;
@@ -546,7 +550,7 @@ pub fn opened(pid: i32, opening: Opening, close: bool, until: Instant) -> Opened
     let shown = wait_for(pid, left(until, limit), |tabs| {
         in_front(tabs, &new) && (tabs.sight.url.is_some() || tabs.sight.state.failed())
     })
-    .or_else(|| seen(pid));
+    .or_else(|| (Instant::now() < until).then(|| seen(pid)).flatten());
     let sight = shown
         .as_ref()
         .filter(|tabs| in_front(tabs, &new))

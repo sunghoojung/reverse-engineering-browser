@@ -191,6 +191,7 @@ silently loses data.
 | 8 MiB pages | Keeps a backlog moving as several replies instead of one that every hop holds whole. A page always carries a record, so nothing is refused |
 | 16 properties a page | Paging, not a cap: **Next** reaches every member |
 | Dispatch 500 ms, record transfer stall 2 seconds, document check 250 ms, Stop answer 5 seconds | Liveness of the hand-offs around a command: one whose document went away, or that does not end after its Stop, is answered for by the browser. A command itself runs until it returns, and a transfer moves for as long as it keeps moving |
+| Asked again for 6 seconds | A browser whose own thread is busy for longer than the dispatch 500 ms, as while a page opens hundreds of frames, answers status 5 with a text and has begun with nothing. A listing, a document-start request and the clean-up of a Stop are then sent again every 200 ms, and after 6 seconds answered `408` with the connection kept. Until v0.6.1 one such answer to a listing ended the Console for the rest of the capture |
 | Browser answer 6 seconds plus a second per 4 MiB of command | Liveness of browser work, proportional to what it was handed |
 | URLs up to 2 MiB | Chromium's own URL limit; no document can have a longer one |
 | Transcript drawn within 16.7 million px | WebKit's layout coordinates end near 33.5 million px. A taller transcript is compressed into the extent, not cut: every entry stays reachable |

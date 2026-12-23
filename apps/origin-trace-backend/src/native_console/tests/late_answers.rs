@@ -226,3 +226,56 @@ async fn a_reader_with_a_limit_gets_the_last_list_and_leaves_one_read_going() {
     assert!(console.state().await.get("busy").is_none());
     console.stop().await;
 }
+
+/// Has the browser refuse to begin with the next `times` requests.
+fn too_busy(directory: &TempDir, times: usize) {
+    std::fs::write(directory.path().join("busy"), times.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn a_browser_too_busy_to_begin_is_asked_again() {
+    let (console, directory) = live_fixture().await;
+    std::fs::write(directory.path().join("document-start"), "").unwrap();
+    too_busy(&directory, 1);
+    let state = console.state().await;
+    assert_eq!(state["binding_state"], "ready", "{state}");
+    assert_eq!(state["targets"].as_array().unwrap().len(), 2);
+    too_busy(&directory, 2);
+    let identity = connect_fixture(&console, "22").await;
+    too_busy(&directory, 1);
+    let armed = console
+        .action(&json!({"action":"arm_document_start","session_id":identity,"confirm_document_start":true,
+            "scripts":[{"origin":"https://same.test","frame":"top","source":"report(1);"}]}))
+        .await
+        .unwrap();
+    assert_eq!(armed["document_start"]["scripts"][0]["script_id"], "1");
+    too_busy(&directory, 1);
+    let read = console.document_start(0).await.unwrap();
+    crate::validation::schema("NativeConsoleDocumentStart", &read, 500).unwrap();
+    assert_eq!(read["document_start"]["status"], "ok", "{read}");
+    too_busy(&directory, 2);
+    console.stop().await;
+}
+
+#[tokio::test]
+async fn a_browser_that_stays_too_busy_says_so_and_keeps_the_console() {
+    let (console, directory) = live_fixture().await;
+    std::fs::write(directory.path().join("document-start"), "").unwrap();
+    let identity = connect_fixture(&console, "22").await;
+    too_busy(&directory, 1_000);
+    let (read, state) = tokio::join!(console.document_start(0), async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        console.state().await
+    });
+    let error = read.unwrap_err();
+    assert_eq!((error.status, error.reason.code), (408, Code::Timeout));
+    assert!(error.message.contains("too busy"), "{}", error.message);
+    assert_eq!(state["binding_state"], "connected", "{state}");
+    assert_eq!(state["busy"], true);
+    assert_eq!(state["targets"].as_array().unwrap().len(), 2);
+    crate::validation::schema("NativeConsoleState", &state, 500).unwrap();
+    too_busy(&directory, 0);
+    let result = console.action(&evaluate(&identity)).await.unwrap();
+    assert_eq!(result["runtime"]["value"]["text"], "22", "{result}");
+    console.stop().await;
+}

@@ -1,7 +1,7 @@
 //! The page snapshot: a bounded walk of the active page's accessibility
 //! tree into nodes with refs that stay with their element, and its pages.
 use super::*;
-use crate::native_input::{State, Within};
+use crate::native_input::{FieldKind, State, Within};
 use std::collections::{HashMap, HashSet};
 
 /// Links, controls and frames kept for one snapshot. Paging serves them from
@@ -21,6 +21,7 @@ pub const PAGE_MAX: usize = 1000;
 pub const TEXT_CHARS: usize = 400;
 /// The page text one page may carry before it stops early with a next offset.
 pub const PAGE_TEXT_CHARS: usize = 60_000;
+const URL_CHARS: usize = 2048;
 /// Text gathered from a nameless heading's or link's descendants.
 const DESCENDANT_NODES: usize = 40;
 /// A screenshot draws at most this many refs, the visible actionable ones.
@@ -59,6 +60,44 @@ impl Kind {
     }
 }
 
+/// What is known of a control the page gives no name, such as a button that is
+/// only an icon.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Hint {
+    /// The element's `id` in the page.
+    pub id: Option<String>,
+    /// Its classes, which often name the icon.
+    pub classes: Option<String>,
+    /// The first picture inside it, by its alternative text or file. An
+    /// image's description is page text, so it is returned only with that.
+    pub image: Option<String>,
+}
+
+impl Hint {
+    fn read<N: Node>(node: &N) -> Option<Self> {
+        let clean =
+            |text: String| Some(native_input::clean_name(&text)).filter(|text| !text.is_empty());
+        let mut queue = std::collections::VecDeque::from(node.children());
+        let mut image = None;
+        for _ in 0..DESCENDANT_NODES {
+            let Some(child) = queue.pop_front() else {
+                break;
+            };
+            if child.role().as_deref() == Some("AXImage") {
+                image = clean(child.name());
+                break;
+            }
+            queue.extend(child.children());
+        }
+        let hint = Self {
+            id: node.dom_id().and_then(clean),
+            classes: clean(node.classes().join(" ")),
+            image,
+        };
+        (hint != Self::default()).then_some(hint)
+    }
+}
+
 /// One node of a page snapshot. Frames are screen points.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PageNode {
@@ -72,10 +111,16 @@ pub struct PageNode {
     pub value: Option<String>,
     /// The text or value was longer than `TEXT_CHARS` and was cut.
     pub cut: bool,
+    /// A digest of each name, text and address that was cut, in full, and one
+    /// of a value that was: two that begin alike can end differently.
+    pub whole: Option<u64>,
+    pub whole_value: Option<u64>,
     pub masked: bool,
     pub level: Option<u32>,
     /// A link's target or a frame's document address.
     pub url: Option<String>,
+    /// What the page's markup says of a control without a name.
+    pub hint: Option<Hint>,
     pub state: State,
     pub focused: bool,
     pub frame: Rect,
@@ -103,7 +148,7 @@ impl PageNode {
             height: frame.height + 4.0,
         })
     }
-    fn visible(&self) -> bool {
+    pub fn visible(&self) -> bool {
         self.clip.shows(&self.frame)
     }
 }
@@ -129,6 +174,14 @@ pub struct Snapshot {
     pub truncated: Option<&'static str>,
     /// Text kinds past `TEXT_NODES` were left out while the walk went on.
     pub text_dropped: bool,
+}
+
+impl Snapshot {
+    /// Whether anything of the page was left out, so that two snapshots of the
+    /// same page can differ.
+    pub fn is_cut(&self) -> bool {
+        self.truncated.is_some() || self.text_dropped
+    }
 }
 
 /// Text from a nameless heading's or link's static text descendants.
@@ -193,17 +246,13 @@ pub fn snapshot<N: Node>(
         } else {
             (frame_depth, clip)
         };
-        let control = within.control(&role, subrole.as_deref());
         let inside = within.child(&node, &role, subrole.as_deref());
-        let kind = match role.as_str() {
-            _ if control == Some(native_input::OPTION) => control.map(Kind::Control),
-            "AXWebArea" if !root => Some(Kind::Frame),
-            "AXHeading" => Some(Kind::Heading),
-            "AXStaticText" if !named => Some(Kind::Text),
-            "AXLink" => Some(Kind::Link),
-            "AXImage" => Some(Kind::Image),
-            _ => control.map(Kind::Control),
-        };
+        // The words inside a control are its name, and the page is no frame.
+        let kind = kind_of(&role, subrole.as_deref(), within).filter(|kind| match kind {
+            Kind::Text => !named,
+            Kind::Frame => !root,
+            _ => true,
+        });
         let mut inside_named = named;
         if let Some(kind) = kind
             && let Some(frame) = node.frame()
@@ -254,6 +303,21 @@ pub fn snapshot<N: Node>(
     Some((snapshot, handles))
 }
 
+/// What a node with this role is in a snapshot, or `None` for one that is left
+/// out of it.
+fn kind_of(role: &str, subrole: Option<&str>, within: Within) -> Option<Kind> {
+    let control = within.control(role, subrole).map(Kind::Control);
+    match role {
+        _ if control == Some(Kind::Control(native_input::OPTION)) => control,
+        "AXWebArea" => Some(Kind::Frame),
+        "AXHeading" => Some(Kind::Heading),
+        "AXStaticText" => Some(Kind::Text),
+        "AXLink" => Some(Kind::Link),
+        "AXImage" => Some(Kind::Image),
+        _ => control,
+    }
+}
+
 fn describe<N: Node>(
     node: &N,
     kind: Kind,
@@ -263,74 +327,199 @@ fn describe<N: Node>(
     within: Within,
 ) -> PageNode {
     let mut item = PageNode {
+        frame,
+        clip,
+        frame_depth,
+        ..read(node, kind)
+    };
+    match kind {
+        Kind::Link => item.state = State::read(node, "link", within),
+        Kind::Control(role) => {
+            item.state = State::read(node, role, within);
+            item.focused = node.focused() == Some(true);
+            read_value(node, role, &mut item);
+        }
+        _ => {}
+    }
+    item
+}
+
+/// Notes the digest of something that was cut.
+fn note_whole(whole: &mut Option<u64>, text: &str) {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    (*whole, text).hash(&mut hasher);
+    *whole = Some(hasher.finish());
+}
+
+/// What a node says of itself: its name or text, its address and, without a
+/// name, what the markup says of it. Its value, state and place are not in it.
+fn read<N: Node>(node: &N, kind: Kind) -> PageNode {
+    const NOWHERE: Rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: 0.0,
+        height: 0.0,
+    };
+    let mut item = PageNode {
         kind,
         name: String::new(),
         text: None,
         value: None,
         cut: false,
+        whole: None,
+        whole_value: None,
         masked: false,
         level: None,
         url: None,
+        hint: None,
         state: State::default(),
         focused: false,
-        frame,
-        clip,
-        frame_depth,
+        frame: NOWHERE,
+        clip: NOWHERE,
+        frame_depth: 0,
     };
-    let text = |raw: String, item: &mut PageNode| {
-        let (text, cut) = native_input::clean_text(&raw, TEXT_CHARS);
-        item.cut |= cut;
-        text
-    };
-    match kind {
-        Kind::Frame => {
-            item.name = native_input::clean_name(&node.name());
-            item.url = node.url().map(|url| bounded_url(&url));
+    let mut whole = None;
+    let mut clean = |raw: &str, limit: usize| {
+        let (text, cut) = native_input::clean_text(raw, limit);
+        if cut {
+            note_whole(&mut whole, raw);
         }
+        (text, cut)
+    };
+    let or_inside = || {
+        Some(node.name())
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| descendant_text(node))
+    };
+    let name = match kind {
+        Kind::Frame => Some(node.name()),
+        Kind::Link => Some(or_inside()),
+        Kind::Control(role) => Some(native_input::whole_name(node, role)),
+        _ => None,
+    };
+    if let Some(name) = name {
+        item.name = clean(&name, native_input::NAME_CHARS).0;
+    }
+    let text = match kind {
         Kind::Heading => {
-            let name = Some(node.name())
-                .filter(|name| !name.trim().is_empty())
-                .unwrap_or_else(|| descendant_text(node));
-            item.text = Some(text(name, &mut item));
             item.level = node.level();
+            Some(or_inside())
         }
-        Kind::Text => {
-            let raw = node
-                .value_text()
-                .filter(|text| !text.trim().is_empty())
-                .unwrap_or_else(|| node.name());
-            item.text = Some(text(raw, &mut item));
-        }
-        Kind::Image => {
-            item.text = Some(text(node.name(), &mut item));
-        }
-        Kind::Link => {
-            let name = Some(node.name())
-                .filter(|name| !name.trim().is_empty())
-                .unwrap_or_else(|| descendant_text(node));
-            item.name = native_input::clean_name(&name);
-            item.url = node.url().map(|url| bounded_url(&url));
-            item.state = State::read(node, "link", within);
-        }
-        Kind::Control(role) => {
-            item.name = native_input::control_name(node, role);
-            item.state = State::read(node, role, within);
-            item.focused = node.focused() == Some(true);
-            match role {
-                "password" => item.masked = true,
-                "textfield" | "searchfield" | "textarea" | "combobox" | "popup" => {
-                    if let Some(value) = node.value_text() {
-                        item.value = Some(text(value, &mut item));
-                    }
-                }
-                "slider" => {
-                    item.value = node.value_number().map(|value| format!("{value}"));
-                }
-                _ => {}
-            }
-        }
+        Kind::Text => node
+            .value_text()
+            .filter(|text| !text.trim().is_empty())
+            .or_else(|| Some(node.name())),
+        Kind::Image => Some(node.name()),
+        _ => None,
+    };
+    if let Some(text) = text {
+        let (text, cut) = clean(&text, TEXT_CHARS);
+        (item.text, item.cut) = (Some(text), cut);
+    }
+    if matches!(kind, Kind::Frame | Kind::Link) {
+        item.url = node.url().map(|url| {
+            let url = without_userinfo(&url);
+            clean(&url, URL_CHARS).0
+        });
+    }
+    item.whole = whole;
+    if kind.actionable() && item.name.is_empty() {
+        item.hint = Hint::read(node);
     }
     item
+}
+
+/// Adds a field's value, which is never read for a password.
+fn read_value<N: Node>(node: &N, role: &str, item: &mut PageNode) {
+    let value = match role {
+        "password" => {
+            item.masked = true;
+            None
+        }
+        "textfield" | "searchfield" | "textarea" | "combobox" | "popup" => node.value_text(),
+        "slider" => node.value_number().map(|value| format!("{value}")),
+        "color" => node.value_text().map(|value| native_input::hex(&value)),
+        "datefield" | "timefield" => native_input::moment(node),
+        role if FieldKind::of(role).is_some() => node
+            .value_text()
+            .or_else(|| node.value_number().map(|value| format!("{value}"))),
+        _ => None,
+    };
+    item.value = value.map(|value| {
+        let (text, cut) = native_input::clean_text(&value, TEXT_CHARS);
+        if cut {
+            item.cut = true;
+            note_whole(&mut item.whole_value, &value);
+        }
+        text
+    });
+}
+
+/// How an element that a snapshot read reads now.
+pub enum Now {
+    /// It has left the page.
+    Gone,
+    /// As it did.
+    Same,
+    /// As something else, or as nothing a snapshot has.
+    Other(Option<Box<PageNode>>),
+}
+
+/// Compares what `node` reads now with what it read in a snapshot: what it is,
+/// its name or text and its address, and its value when `was` has one. A page
+/// can keep an element and make another control of it. `within` says what it
+/// sits in, and is asked only when that decides what it is.
+pub fn reads_now<N: Node>(node: &N, was: &PageNode, within: impl FnOnce() -> Within) -> Now {
+    let Some(role) = node.role() else {
+        return Now::Gone;
+    };
+    let within = match was.kind {
+        Kind::Control(native_input::OPTION | "menuitem") => within(),
+        _ => Within::Page,
+    };
+    let subrole = node.subrole();
+    let kind = kind_of(&role, subrole.as_deref(), within);
+    // What is an option of a closed select is no control of its own.
+    let Some(kind) = kind.or((within == Within::ClosedSelect).then_some(was.kind)) else {
+        return Now::Other(None);
+    };
+    let mut now = read(node, kind);
+    if was.value.is_some()
+        && let Kind::Control(role) = kind
+    {
+        read_value(node, role, &mut now);
+    }
+    let same = was.kind == now.kind
+        && (&was.name, &was.text, &was.url) == (&now.name, &now.text, &now.url)
+        && was.whole == now.whole
+        && (&was.value, was.whole_value) == (&now.value, now.whole_value)
+        && keeps_hint(was.hint.as_ref(), now.hint.as_ref(), node);
+    // It can have left while it was read.
+    match (same, node.role()) {
+        (_, None) => Now::Gone,
+        (true, _) => Now::Same,
+        (false, _) => Now::Other(Some(Box::new(now))),
+    }
+}
+
+/// Whether a control without a name has the markup it had. A page adds classes
+/// to what the pointer or the focus is on, so only those it had count.
+fn keeps_hint<N: Node>(was: Option<&Hint>, now: Option<&Hint>, node: &N) -> bool {
+    let Some(was) = was else {
+        return now.is_none_or(|now| now.id.is_none() && now.image.is_none());
+    };
+    let had = was.classes.as_deref().unwrap_or_default();
+    let mut words = had.split(' ').collect::<Vec<_>>();
+    // The last one can have been cut.
+    if had.chars().count() >= native_input::NAME_CHARS {
+        words.pop();
+    }
+    let classes = node.classes();
+    let has = |word: &str| word.is_empty() || classes.iter().any(|class| class == word);
+    let known = |hint: Option<&Hint>| hint.map(|hint| (hint.id.clone(), hint.image.clone()));
+    words.into_iter().all(has)
+        && known(now).unwrap_or_default() == (was.id.clone(), was.image.clone())
 }
 
 /// Addresses are returned at every level, as elsewhere, but bounded and
@@ -338,7 +527,7 @@ fn describe<N: Node>(
 /// `user:pass@`, and a link, frame or tab address carrying one would
 /// otherwise reach the model even in the passive setup.
 pub(crate) fn bounded_url(url: &str) -> String {
-    native_input::clean_text(&without_userinfo(url), 2048).0
+    native_input::clean_text(&without_userinfo(url), URL_CHARS).0
 }
 
 /// The address with any `user:pass@` before its host removed and nothing
@@ -405,6 +594,28 @@ pub fn assign_refs<H>(
                 }
             }
         })
+        .collect()
+}
+
+/// What shows in `after` and did not in `before`, both as nodes with their
+/// refs. A control the page only made anew looks as before and is not new.
+pub fn appeared(before: &[(u64, PageNode)], after: &[(u64, PageNode)]) -> Vec<(u64, PageNode)> {
+    let known = before
+        .iter()
+        .map(|(number, _)| *number)
+        .collect::<HashSet<_>>();
+    let looks = |one: &PageNode, other: &PageNode| {
+        one.kind == other.kind
+            && one.name == other.name
+            && one.text == other.text
+            && one.frame == other.frame
+    };
+    after
+        .iter()
+        .filter(|(number, node)| {
+            !known.contains(number) && !before.iter().any(|(_, old)| looks(old, node))
+        })
+        .cloned()
         .collect()
 }
 
@@ -498,6 +709,19 @@ pub fn render_page(snapshot: &Snapshot, refs: &[u64], id: u64, request: &PageReq
         }
         if let Some(url) = &node.url {
             item["url"] = json!(url);
+        }
+        if let Some(hint) = &node.hint {
+            for (key, value) in [
+                ("dom_id", &hint.id),
+                ("dom_class", &hint.classes),
+                ("image", &hint.image),
+            ] {
+                if let Some(value) = value
+                    && (request.page_text || key != "image")
+                {
+                    item[key] = json!(value);
+                }
+            }
         }
         if let Some(level) = node.level {
             item["level"] = json!(level);

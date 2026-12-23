@@ -1,5 +1,6 @@
 //! The macOS layer: accessibility and Quartz event calls through frameworks
 //! loaded at run time, and what the platform-independent parts ask of them.
+use super::steps::{Live, out_of_time, unsent};
 use super::*;
 use std::{
     ffi::{c_ulong, c_void},
@@ -9,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod desk;
 mod dialog;
 mod input;
 mod snapshot;
@@ -26,6 +28,7 @@ type CFIndex = isize;
 const UTF8: u32 = 0x0800_0100;
 const AX_POINT: u32 = 1;
 const AX_SIZE: u32 = 2;
+const AX_RECT: u32 = 3;
 const AX_RANGE: u32 = 4;
 const NUMBER_SINT64: CFIndex = 4;
 const HID_TAP: u32 = 0;
@@ -35,12 +38,11 @@ const LEFT_UP: u32 = 2;
 const CLICK_STATE: u32 = 1;
 const SCROLL_PIXELS: u32 = 0;
 const NUMBER_FLOAT64: CFIndex = 6;
-const BACKSPACE: u16 = 51;
-const ENTER: u16 = 36;
 /// `kCGEventSourceStateCombinedSessionState`: what every app sees.
 const SESSION_STATE: i32 = 0;
-/// Text read back from one field, in UTF-16 units.
-const FIELD_UNITS: CFIndex = 1 << 22;
+/// The most of one text that is read, in UTF-16 units: a page's whole text, so
+/// that two that differ only near their end are not taken for the same.
+const TEXT_UNITS: CFIndex = 1 << 22;
 const AX_SUCCESS: i32 = 0;
 const AX_ACTION_UNSUPPORTED: i32 = -25206;
 /// `kProcessTransformToUIElementApplication`: registered with the window
@@ -67,9 +69,20 @@ struct ProcessSerial {
 }
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
+struct CGRect {
+    origin: CGPoint,
+    size: CGSize,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
 struct CFRange {
     location: CFIndex,
     length: CFIndex,
+}
+impl CFRange {
+    fn value(&self) -> Cf {
+        Cf(unsafe { (api().ax_value_create)(AX_RANGE, (self as *const CFRange).cast()) })
+    }
 }
 
 /// The framework entry points this module uses, resolved with `dlsym`.
@@ -79,6 +92,7 @@ struct Api {
     ax_application: unsafe extern "C" fn(i32) -> CFTypeRef,
     ax_system: unsafe extern "C" fn() -> CFTypeRef,
     ax_copy: unsafe extern "C" fn(CFTypeRef, CFTypeRef, *mut CFTypeRef) -> i32,
+    ax_parameter: unsafe extern "C" fn(CFTypeRef, CFTypeRef, CFTypeRef, *mut CFTypeRef) -> i32,
     ax_attributes: unsafe extern "C" fn(CFTypeRef, *mut CFTypeRef) -> i32,
     ax_actions: unsafe extern "C" fn(CFTypeRef, *mut CFTypeRef) -> i32,
     ax_set: unsafe extern "C" fn(CFTypeRef, CFTypeRef, CFTypeRef) -> i32,
@@ -173,6 +187,7 @@ fn load() -> Option<Api> {
             ax_application: f!("AXUIElementCreateApplication"),
             ax_system: f!("AXUIElementCreateSystemWide"),
             ax_copy: f!("AXUIElementCopyAttributeValue"),
+            ax_parameter: f!("AXUIElementCopyParameterizedAttributeValue"),
             ax_attributes: f!("AXUIElementCopyAttributeNames"),
             ax_actions: f!("AXUIElementCopyActionNames"),
             ax_set: f!("AXUIElementSetAttributeValue"),
@@ -239,17 +254,14 @@ impl Drop for Cf {
 fn cfstr(text: &str) -> Cf {
     Cf(unsafe { (api().cf_string)(null(), text.as_ptr(), text.len() as CFIndex, UTF8, 0) })
 }
-/// A bounded prefix of a string; an unpaired surrogate becomes `?`.
+/// A string of at most `TEXT_UNITS`; an unpaired surrogate becomes `?`.
 fn string(value: CFTypeRef) -> Option<String> {
-    string_of(value, 4096)
-}
-fn string_of(value: CFTypeRef, limit: CFIndex) -> Option<String> {
     let a = api();
     unsafe {
         if value.is_null() || (a.cf_type)(value) != (a.cf_string_type)() {
             return None;
         }
-        let length = (a.cf_length)(value).min(limit);
+        let length = (a.cf_length)(value).min(TEXT_UNITS);
         let mut buffer = vec![0u8; length as usize * 4 + 4];
         let mut used: CFIndex = 0;
         (a.cf_bytes)(
@@ -299,10 +311,6 @@ fn number(value: CFTypeRef) -> Option<f64> {
     }
 }
 
-fn center(frame: &Rect) -> (f64, f64) {
-    (frame.x + frame.width / 2.0, frame.y + frame.height / 2.0)
-}
-
 struct Ax(Cf);
 /// A kept accessibility element, for the tab a navigation replaces.
 pub struct Handle(Ax);
@@ -348,17 +356,26 @@ impl Ax {
                 .iter()
                 .any(|item| string(item.0).as_deref() == Some(name))
     }
-    /// The selected range of a field's text, in UTF-16 units.
-    fn selection(&self) -> Option<CFRange> {
-        let value = self.attribute("AXSelectedTextRange")?;
-        let mut range = CFRange::default();
-        (unsafe { (api().ax_value)(value.0, AX_RANGE, (&mut range as *mut CFRange).cast()) } != 0)
-            .then_some(range)
+    /// An attribute of a part of the element's text.
+    fn of_range(&self, name: &str, range: CFRange) -> Option<Cf> {
+        let (key, range) = (cfstr(name), range.value());
+        if range.0.is_null() {
+            return None;
+        }
+        let mut value: CFTypeRef = null();
+        let error = unsafe { (api().ax_parameter)((self.0).0, key.0, range.0, &mut value) };
+        (error == 0 && !value.is_null()).then(|| Cf(value))
     }
-    fn select(&self, range: CFRange) -> bool {
-        let value =
-            Cf(unsafe { (api().ax_value_create)(AX_RANGE, (&range as *const CFRange).cast()) });
-        !value.0.is_null() && self.set("AXSelectedTextRange", value.0)
+    /// The text of a number field, whose value is a number that was rounded.
+    fn number_text(&self) -> Option<String> {
+        let length = self.number("AXNumberOfCharacters")? as CFIndex;
+        let whole = CFRange {
+            location: 0,
+            length: length.clamp(0, 4096),
+        };
+        self.of_range("AXStringForRange", whole)
+            .and_then(|text| string(text.0))
+            .filter(|text| !text.is_empty())
     }
     fn perform(&self, action: &str) -> i32 {
         let key = cfstr(action);
@@ -385,23 +402,6 @@ impl Ax {
     fn pid(&self) -> Option<i32> {
         let mut pid = 0;
         (unsafe { (api().ax_pid)((self.0).0, &mut pid) } == 0).then_some(pid)
-    }
-    fn same(&self, other: &Ax) -> bool {
-        unsafe { (api().cf_equal)((self.0).0, (other.0).0) != 0 }
-    }
-    /// Whether `ancestor` is this element or encloses it.
-    fn within(&self, ancestor: &Ax) -> bool {
-        let mut current = self.retain();
-        for _ in 0..96 {
-            if current.same(ancestor) {
-                return true;
-            }
-            match current.element("AXParent") {
-                Some(parent) => current = parent,
-                None => return false,
-            }
-        }
-        false
     }
 }
 impl Node for Ax {
@@ -467,13 +467,26 @@ impl Node for Ax {
         self.retain()
     }
     fn value_text(&self) -> Option<String> {
-        self.text("AXValue")
+        self.text("AXValue").or_else(|| {
+            (self.role().as_deref() == Some("AXIncrementor"))
+                .then(|| self.number_text())
+                .flatten()
+        })
     }
     fn value_number(&self) -> Option<f64> {
         self.number("AXValue").or_else(|| {
             self.boolean("AXValue")
                 .map(|value| if value { 1.0 } else { 0.0 })
         })
+    }
+    fn least(&self) -> Option<f64> {
+        self.number("AXMinValue")
+    }
+    fn limit(&self) -> Option<f64> {
+        self.number("AXMaxValue")
+    }
+    fn value_shown(&self) -> Option<String> {
+        self.text("AXValueDescription")
     }
     /// Chromium exposes a heading's level as the 0-based disclosure level.
     fn level(&self) -> Option<u32> {
@@ -499,6 +512,20 @@ impl Node for Ax {
     }
     fn identifier(&self) -> Option<String> {
         self.text("AXIdentifier")
+    }
+    fn identity(&self) -> Option<u64> {
+        Some(self.hash())
+    }
+    fn dom_id(&self) -> Option<String> {
+        self.text("AXDOMIdentifier")
+    }
+    fn classes(&self) -> Vec<String> {
+        self.attribute("AXDOMClassList")
+            .map(|list| members(&list))
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|class| string(class.0))
+            .collect()
     }
     fn children(&self) -> Vec<Self> {
         self.elements("AXChildren")
@@ -530,18 +557,6 @@ fn system() -> Ax {
 /// What is left of `most` before an action's deadline.
 fn left(until: Instant, most: Duration) -> Duration {
     most.min(until.saturating_duration_since(Instant::now()))
-}
-
-/// The answer when an action's deadline passed before a step could finish.
-/// `done` says what was or was not sent.
-fn out_of_time(done: &str) -> Error {
-    Error::new(
-        408,
-        format!(
-            "The browser answered too slowly for this action to finish within its 25 seconds. {done}"
-        ),
-    )
-    .with_code(Code::Timeout)
 }
 
 /// One input at a time on this machine: it moves the shared pointer.
@@ -583,8 +598,12 @@ impl Drop for InputLock {
     }
 }
 
+fn application(pid: i32) -> Ax {
+    Ax(Cf(unsafe { (api().ax_application)(pid) }))
+}
+
 fn browser(pid: i32) -> Result<(Ax, Ax)> {
-    let app = Ax(Cf(unsafe { (api().ax_application)(pid) }));
+    let app = application(pid);
     // Chromium builds its web accessibility tree only for a client that
     // reads the application's role. It refuses AXManualAccessibility, which
     // is Electron's request.
@@ -607,8 +626,9 @@ fn browser(pid: i32) -> Result<(Ax, Ax)> {
     } else {
         app.element("AXMainWindow").or(focused)
     };
-    let window =
-        window.ok_or_else(|| lost("The capture browser has no open window. No input was sent."))?;
+    let window = window
+        .or_else(|| tabs::elsewhere(pid))
+        .ok_or_else(|| lost("The capture browser has no open window."))?;
     Ok((app, window))
 }
 
@@ -661,7 +681,7 @@ fn await_state(pid: i32, page: &Ax, until: Option<Instant>) {
 /// time it is requested, so it is looked for up to three seconds, never past
 /// an action's deadline `until`. A tab that shows something else for longer
 /// than a page takes to replace it is not waited for.
-fn page(window: &Ax, until: Option<Instant>) -> Result<Ax> {
+fn page(app: &Ax, window: &Ax, until: Option<Instant>) -> Result<Ax> {
     let limit = Instant::now() + Duration::from_secs(3);
     let deadline = until.map_or(limit, |until| until.min(limit));
     let other = Instant::now() + Duration::from_millis(800);
@@ -670,55 +690,30 @@ fn page(window: &Ax, until: Option<Instant>) -> Result<Ax> {
             return Ok(page);
         }
         if until.is_some_and(|until| Instant::now() >= until) {
-            return Err(out_of_time("No input was sent."));
+            return Err(out_of_time(""));
         }
         let state = crate::browser_page::read_window(window.retain(), Some(deadline))
-            .sight()
+            .sight(tabs::busy(app, deadline))
             .state;
         let waits = state == crate::browser_page::PageState::Loading;
         if Instant::now() >= if waits { deadline } else { other.min(deadline) } {
-            return Err(tabs::no_page(state));
+            return Err(lost(state.explained()));
         }
         sleep(Duration::from_millis(200).min(deadline.saturating_duration_since(Instant::now())));
     }
 }
 
-/// The page's controls, read for up to four seconds and never past `until`.
-/// A listing cut short by the deadline is not resolved against, so a name
-/// is never matched in part of the page.
-fn controls(page: &Ax, until: Instant) -> Result<(Listing, Vec<Ax>)> {
-    let listing = collect(
-        page.retain(),
-        Some((Instant::now() + Duration::from_secs(4)).min(until)),
-    );
-    if Instant::now() >= until {
-        return Err(out_of_time("No input was sent."));
-    }
-    listing.ok_or_else(|| lost("The page has no position on screen. No input was sent."))
-}
-
+/// Whether this browser is the app in front. While its tab shows no page,
+/// macOS cannot say which app has the focus, and only the browser itself says
+/// that it is in front.
 fn focused_app(pid: i32) -> bool {
-    system()
+    match system()
         .element("AXFocusedApplication")
         .and_then(|focused| focused.pid())
-        == Some(pid)
-}
-
-/// The keyboard focus is in this browser and inside its page, not in the
-/// address bar, a browser dialog or a menu.
-fn focus_in_page(pid: i32, page: &Ax) -> bool {
-    focused_app(pid)
-        && system()
-            .element("AXFocusedUIElement")
-            .is_some_and(|focused| focused.pid() == Some(pid) && focused.within(page))
-}
-
-/// The topmost element at a screen point, across all applications.
-fn hit(point: (f64, f64)) -> Option<Ax> {
-    let mut value: CFTypeRef = null();
-    let error =
-        unsafe { (api().ax_at)((system().0).0, point.0 as f32, point.1 as f32, &mut value) };
-    (error == 0 && !value.is_null()).then(|| Ax(Cf(value)))
+    {
+        Some(front) => front == pid,
+        None => application(pid).boolean("AXFrontmost") == Some(true),
+    }
 }
 
 /// Brings the capture browser to the front and confirms it has the focus,
@@ -726,7 +721,7 @@ fn hit(point: (f64, f64)) -> Option<Ax> {
 fn activate(app: &Ax, window: &Ax, pid: i32, until: Instant) -> Result<()> {
     for _ in 0..3 {
         if Instant::now() >= until {
-            return Err(out_of_time("No input was sent."));
+            return Err(out_of_time(""));
         }
         app.set_true("AXFrontmost");
         let _ = window.perform("AXRaise");
@@ -736,7 +731,7 @@ fn activate(app: &Ax, window: &Ax, pid: i32, until: Instant) -> Result<()> {
         }
     }
     Err(lost(
-        "The capture browser could not be brought to the front. No input was sent.",
+        "The capture browser could not be brought to the front: another app keeps the focus. Ask the researcher to leave that app, then try again.",
     ))
 }
 
@@ -782,26 +777,6 @@ impl hands::Screen for Quartz {
         sleep(Duration::from_millis(milliseconds));
     }
 }
-type Hands = hands::Hands<Quartz>;
-
-fn pointer() -> (f64, f64) {
-    unsafe {
-        let event = (api().cg_event)(null());
-        if event.is_null() {
-            return (0.0, 0.0);
-        }
-        let point = (api().cg_location)(event);
-        (api().cf_release)(event);
-        (point.x, point.y)
-    }
-}
-
-/// The element under `point` must be this browser's and inside `scope`:
-/// the named control, or the page for a point click.
-fn hits(point: (f64, f64), pid: i32, scope: &Ax) -> bool {
-    hit(point).is_some_and(|element| element.pid() == Some(pid) && element.within(scope))
-}
-
 /// Registers this helper with the window server, once. Until a process is
 /// registered, macOS answers no system-wide focus question, so every focus
 /// check before an input would fail. Registering as a UI element also keeps a

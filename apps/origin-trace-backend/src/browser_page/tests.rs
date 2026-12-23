@@ -12,6 +12,9 @@ struct Fake {
     name: &'static str,
     value: Option<&'static str>,
     number: Option<f64>,
+    least: Option<f64>,
+    limit: Option<f64>,
+    shown: Option<&'static str>,
     url: Option<&'static str>,
     frame: Option<Rect>,
     level: Option<u32>,
@@ -22,14 +25,19 @@ struct Fake {
     selected: Option<bool>,
     expanded: Option<bool>,
     disabled: bool,
+    focused: bool,
+    dom_id: Option<&'static str>,
+    classes: &'static [&'static str],
+    identity: Option<u64>,
     modal: bool,
     /// A window's default and cancelling buttons.
     named: Vec<Fake>,
     children: Vec<Fake>,
 }
 impl Node for Fake {
+    /// One without a role has left the page.
     fn role(&self) -> Option<String> {
-        Some(self.role.to_owned())
+        (!self.role.is_empty()).then(|| self.role.to_owned())
     }
     fn subrole(&self) -> Option<String> {
         self.subrole.map(str::to_owned)
@@ -58,6 +66,15 @@ impl Node for Fake {
     fn value_number(&self) -> Option<f64> {
         self.number
     }
+    fn least(&self) -> Option<f64> {
+        self.least
+    }
+    fn limit(&self) -> Option<f64> {
+        self.limit
+    }
+    fn value_shown(&self) -> Option<String> {
+        self.shown.map(str::to_owned)
+    }
     fn level(&self) -> Option<u32> {
         self.level
     }
@@ -70,8 +87,23 @@ impl Node for Fake {
     fn clone_handle(&self) -> Self {
         self.clone()
     }
+    fn identity(&self) -> Option<u64> {
+        self.identity
+    }
     fn enabled(&self) -> Option<bool> {
         Some(!self.disabled)
+    }
+    fn focused(&self) -> Option<bool> {
+        Some(self.focused)
+    }
+    fn dom_id(&self) -> Option<String> {
+        self.dom_id.map(str::to_owned)
+    }
+    fn classes(&self) -> Vec<String> {
+        self.classes
+            .iter()
+            .map(|class| (*class).to_owned())
+            .collect()
     }
     fn selected(&self) -> Option<bool> {
         self.selected
@@ -354,9 +386,12 @@ fn pages_continue_by_offset_and_stop_at_the_character_budget() {
             text: Some("x".repeat(TEXT_CHARS)),
             value: None,
             cut: false,
+            whole: None,
+            whole_value: None,
             masked: false,
             level: None,
             url: None,
+            hint: None,
             state: native_input::State::default(),
             focused: false,
             frame: Rect {
@@ -532,6 +567,16 @@ fn browser_actions_are_validated_before_any_platform_call() {
         })
     ));
     assert_eq!(
+        parse_action(&json!({"action":"hover","role":"link","name":"Products"})).unwrap(),
+        Action::Input(native_input::Input::Hover {
+            target: native_input::Target::Element {
+                role: Some("link".into()),
+                name: Some("Products".into()),
+                nth: None
+            }
+        })
+    );
+    assert_eq!(
         parse_action(
             &json!({"action":"type","text":"hello","ref":"e2","clear":true,"submit":true})
         )
@@ -606,6 +651,8 @@ fn browser_actions_are_validated_before_any_platform_call() {
         json!({"action":"wait","timeout_ms":WAIT_MAX_MS + 1}),
         json!({"action":"click","ref":"e1","x":1,"y":1}),
         json!({"action":"click","ref":"button"}),
+        json!({"action":"hover"}),
+        json!({"action":"hover","ref":"e1","count":2}),
         json!({"action":"type","text":"a","clear":"yes"}),
         json!({"action":"scroll","ref":"e1","dy":5}),
         json!({"action":"navigate","url":"javascript:alert(1)"}),
@@ -627,13 +674,4 @@ fn browser_actions_are_validated_before_any_platform_call() {
     ] {
         assert_eq!(parse_action(&bad).unwrap_err().status, 400, "{bad}");
     }
-}
-
-#[test]
-fn network_quiet_needs_the_whole_quiet_period() {
-    use std::time::Duration;
-    let ms = Duration::from_millis;
-    assert!(!settled(ms(400), ms(0), ms(500)));
-    assert!(settled(ms(500), ms(0), ms(500)));
-    assert!(!settled(ms(900), ms(600), ms(500)));
 }

@@ -275,7 +275,8 @@ client that closes its side of the pipe still gets the answer of every call.
 
 A list operation is paged. `x-reb-mcp-page.parameters` names its page size
 parameters, and the server lowers them by itself until the page fits, so a call
-with no `limit` always returns rows. Its result carries `mcp_page`:
+with no `limit` always returns rows. A page is measured as it is sent, with its
+`mcp_page`, so only a page of one row can be cut. Its result carries `mcp_page`:
 
 - `limits`: the page size it was read with, and `lowered_from` when a larger one
   was asked for.
@@ -300,9 +301,17 @@ Content that is [withheld](#withheld-content) is withheld from the whole answer
 first, so neither a page nor a part shows it. `next_step` says how to read on,
 and names the parameters that narrow the read. Each part reads the operation
 again. `sha256` is of the whole answer, so a part with another `sha256` belongs
-to an answer that has changed. A call with effects is never repeated, so its cut
-result has no parts. An `incomplete` sentence of the answer stays whole beside
-`document`.
+to an answer that has changed. An `incomplete` sentence of the answer stays whole
+beside `document`.
+
+A call with effects is never repeated to read its answer: a Console poll has
+taken its messages out of the page, and an evaluation has run. The connection
+keeps the whole answer instead, and the parts of its cut result start with the
+answer's name, such as `kept1:/runtime/messages@50`. The same tool with such a
+`part` reads from the kept answer and sends nothing, also when a session has
+ended since. `x-reb-mcp.kept_answers` says how many answers are kept (16, or 64
+MiB of them, and always the newest). An answer that takes the place of an older
+one names it, and a part of an answer that is gone is refused.
 
 A VM analysis or a [backend map](#backend-map) of a long session takes longer
 than one call may. When its `wait_ms` runs out, the answer says so: see

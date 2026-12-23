@@ -2,6 +2,7 @@
 //! allows, and one place writes every answer.
 use super::admission::Admission;
 use super::flights::{Cancelled, Flights, Rules};
+use super::kept::Kept;
 use super::link::{Admit, Done, Link};
 use super::listing::listed_tools;
 use super::results::tool_message;
@@ -176,6 +177,7 @@ impl Server {
             admission: self.admission,
             timeout: self.timeout,
             expected_instance: None,
+            kept: &Kept::new(),
         };
         let (spec, ops) = (&self.catalog.spec, &self.catalog.ops);
         let answer = dispatch(spec, ops, none, &mut self.initialized, &message).await;

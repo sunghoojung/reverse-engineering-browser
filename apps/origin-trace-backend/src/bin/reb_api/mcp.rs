@@ -25,6 +25,8 @@ mod fields;
 mod flights;
 #[path = "mcp/guide.rs"]
 mod guide;
+#[path = "mcp/kept.rs"]
+mod kept;
 #[path = "mcp/link.rs"]
 mod link;
 #[path = "mcp/listing.rs"]
@@ -66,6 +68,7 @@ struct Projection {
     message_limit: usize,
     /// The operation extension that names an operation's page parameters.
     page_extension: String,
+    kept: kept::Room,
 }
 
 fn supported_protocols() -> Value {
@@ -106,7 +109,18 @@ fn projection(spec: &Value) -> Result<Projection, String> {
         .as_str()
         .filter(|name| name.starts_with("x-") && name.len() <= 64)
         .ok_or("Unsupported MCP page policy")?;
+    let room = |name: &str| {
+        policy["kept_answers"][name]
+            .as_u64()
+            .and_then(|room| usize::try_from(room).ok())
+            .filter(|room| *room > 0)
+            .ok_or("Unsupported MCP kept answers")
+    };
     Ok(Projection {
+        kept: kept::Room {
+            answers: room("answers")?,
+            bytes: room("bytes")?,
+        },
         inline_limit: limit as usize,
         summary_string_chars: summary_string_chars as usize,
         message_limit: message_limit as usize,
@@ -120,6 +134,7 @@ struct Connection<'a> {
     admission: Admission,
     timeout: f64,
     expected_instance: Option<&'a str>,
+    kept: &'a kept::Kept,
 }
 
 /// The answer to one request, whichever session it is for.

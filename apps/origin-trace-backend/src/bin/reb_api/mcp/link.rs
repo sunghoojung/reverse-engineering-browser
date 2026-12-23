@@ -4,6 +4,7 @@
 use super::admission::{Admission, admitted};
 use super::arguments;
 use super::flights::{Call, ends_session, tool};
+use super::kept::Kept;
 use super::listing::binary_response;
 use super::results::tool_message;
 use super::schema::input_schema;
@@ -27,6 +28,7 @@ pub(super) struct Link {
     catalog: Arc<Catalog>,
     admission: Admission,
     timeout: f64,
+    kept: Arc<Kept>,
     /// The operations that act only on a session this connection started.
     gated: Vec<String>,
     base: Option<String>,
@@ -64,6 +66,7 @@ pub(super) enum Task {
 
 pub(super) struct CallTask {
     catalog: Arc<Catalog>,
+    kept: Arc<Kept>,
     admission: Admission,
     timeout: f64,
     base: Option<String>,
@@ -125,6 +128,7 @@ impl Link {
             catalog,
             admission,
             timeout,
+            kept: Arc::new(Kept::new()),
             home: base
                 .clone()
                 .map(|base| (base, guard.endpoint_file.clone(), guard.instance_id.clone())),
@@ -180,6 +184,10 @@ impl Link {
                 message: message.clone(),
             })));
         }
+        // The answer it reads on in is kept here, so it needs no session.
+        if call.reads_kept() {
+            return Admit::Run(self.task(call, None));
+        }
         let operation = tool.is_some_and(|name| self.catalog.ops.contains_key(name));
         // It waited for a session that is over, so it is never sent to another.
         if operation && call.number < self.since {
@@ -207,18 +215,23 @@ impl Link {
                 }
             }
         }
-        Admit::Run(Task::Call(Box::new(CallTask {
+        Admit::Run(self.task(call, self.base.clone()))
+    }
+
+    fn task(&self, call: &Call, base: Option<String>) -> Task {
+        Task::Call(Box::new(CallTask {
             catalog: self.catalog.clone(),
+            kept: self.kept.clone(),
             admission: self.admission,
             timeout: self.timeout,
-            base: self.base.clone(),
+            base,
             guard: self.guard.clone(),
             started_here: self.started_here,
             binding: self.binding,
             number: call.number,
-            id: id.clone(),
-            message: message.clone(),
-        })))
+            id: call.id.clone(),
+            message: call.message.clone(),
+        }))
     }
 
     /// Applies what a call found out. Returns its answer, and whether the
@@ -444,6 +457,7 @@ impl CallTask {
                 admission: self.admission,
                 timeout: self.timeout,
                 expected_instance: self.guard.instance_id.as_deref(),
+                kept: &self.kept,
             },
             &mut true,
             &self.message,

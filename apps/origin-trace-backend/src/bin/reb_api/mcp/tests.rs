@@ -30,10 +30,14 @@ mod cookbook;
 mod flights;
 #[path = "tests/guide.rs"]
 mod guide;
+#[path = "tests/kept.rs"]
+mod kept;
 #[path = "tests/listing.rs"]
 mod listing;
 #[path = "tests/omission.rs"]
 mod omission;
+#[path = "tests/page_walk.rs"]
+mod page_walk;
 #[path = "tests/paging.rs"]
 mod paging;
 #[path = "tests/protocol.rs"]
@@ -41,12 +45,16 @@ mod protocol;
 #[path = "tests/summary.rs"]
 mod summary;
 
+/// The cut answers the tests' connections keep.
+static KEPT: super::kept::Kept = super::kept::Kept::new();
+
 fn test_connection(allow_effects: bool) -> Connection<'static> {
     Connection {
         base: "http://127.0.0.1:1/",
         admission: Admission::flags(allow_effects, false, false),
         timeout: 1.0,
         expected_instance: None,
+        kept: &KEPT,
     }
 }
 

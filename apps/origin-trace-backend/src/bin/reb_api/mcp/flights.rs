@@ -2,6 +2,7 @@
 //! several at once: reads run side by side, effects keep the order they were
 //! sent in, and what stops another call passes it. `x-reb-mcp.calls` states
 //! the rules and holds their numbers and lists.
+use super::schema::PART;
 use super::session::START_TOOL;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -55,6 +56,9 @@ impl Rules {
         if name == START_TOOL {
             return Lane::Start;
         }
+        if effects && reads_kept(message) {
+            return Lane::Kept;
+        }
         if ends_session(message) {
             return Lane::End;
         }
@@ -90,12 +94,14 @@ fn action(message: &Value) -> &str {
 }
 
 pub(super) fn ends_session(message: &Value) -> bool {
-    tool(message) == Some("session_action") && action(message) == "end"
+    tool(message) == Some("session_action") && action(message) == "end" && !reads_kept(message)
 }
 
 #[derive(Clone, Debug, PartialEq)]
 enum Lane {
     Read,
+    /// Reads on in an answer that is kept here, and sends nothing.
+    Kept,
     /// In order with every call that has effects.
     Effect,
     /// In order with the calls of this operation alone.
@@ -109,11 +115,16 @@ enum Lane {
 
 impl Lane {
     fn has_effects(&self) -> bool {
-        *self != Self::Read
+        !matches!(self, Self::Read | Self::Kept)
     }
     fn changes_session(&self) -> bool {
         matches!(self, Self::Start | Self::End)
     }
+}
+
+/// Whether a call with effects only reads on in the answer of an earlier one.
+fn reads_kept(message: &Value) -> bool {
+    message["params"]["arguments"][PART].is_string()
 }
 
 pub(super) struct Call {
@@ -123,6 +134,12 @@ pub(super) struct Call {
     pub(super) message: Value,
     bytes: usize,
     lane: Lane,
+}
+
+impl Call {
+    pub(super) fn reads_kept(&self) -> bool {
+        self.lane == Lane::Kept
+    }
 }
 
 /// What stands for a call once it runs.
@@ -226,6 +243,7 @@ impl<H: Clone> Flights<H> {
                 Lane::Read => reads < self.rules.reads,
                 Lane::Effect => earlier.next().is_none(),
                 Lane::Own(_) => !earlier.any(|lane| *lane == call.lane),
+                Lane::Kept => true,
                 Lane::AtOnce => at_once < self.rules.reads,
                 Lane::End => true,
                 Lane::Start => index == 0 && earlier.next().is_none(),

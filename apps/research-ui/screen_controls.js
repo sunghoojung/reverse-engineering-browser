@@ -112,7 +112,8 @@
       // Puts the keyboard in a screen that a link or a shortcut opened: on
       // Traffic's selected row or its filter, elsewhere on the screen's main
       // control. Sources names none: the code takes the keyboard there when the
-      // control that had it went away with its screen.
+      // control that had it went away with its screen, unless the debugger was
+      // asked for a record, whose row takes it.
       function focusScreen(screenName, otherwise = () => null) {
         const revision = investigationRevision;
         requestAnimationFrame(() => {
@@ -125,7 +126,8 @@
             else elements.requestFilter.focus({ preventScroll: true, focusVisible: true });
             return;
           }
-          const held = document.activeElement, code = () => screenName === 'sources' && (!held || held === document.body || held.closest('.screen[hidden]')) ? elements.sourceCodeWrap : null;
+          const held = document.activeElement, lost = !held || held === document.body || held.closest('.screen[hidden]');
+          const code = () => screenName === 'sources' && lost && !globalThis.RebDebuggerSidebar?.revealing?.() ? elements.sourceCodeWrap : null;
           const main = () => (screenMainControls[screenName] ?? [])
             .map(selector => document.querySelector(`#screen-${screenName} ${selector}`)).find(node => node && usableControl(node));
           (main() ?? otherwise() ?? code())?.focus({ preventScroll: true, focusVisible: true });

@@ -208,8 +208,8 @@ pub fn build(
         match indexes.summary_index(deadline)? {
             Some(index) => {
                 let stored = Stored::read(index.connection, &index.position)?;
-                let (scripts, script_checks) =
-                    script_sources::document(index.connection, artifacts, deadline)?;
+                let texts = script_sources::join(index.connection, artifacts, deadline)?;
+                let (scripts, script_checks) = script_sources::document(index.connection, &texts)?;
                 let dispatch =
                     dispatch_sites::document(index.connection, &store, artifacts, deadline)?;
                 let ends = event_index::ends(index.connection)?;
@@ -218,6 +218,7 @@ pub fn build(
                     &index.position,
                     index.stopped.as_ref().map(|error| error.message.as_str()),
                     &files,
+                    texts.texts(),
                 )?;
                 (
                     index.position,

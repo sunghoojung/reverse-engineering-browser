@@ -168,6 +168,7 @@ impl App {
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 session_summary::completeness(
                     &mut indexes,
+                    &artifacts,
                     &files,
                     broker_connected,
                     std::time::Instant::now() + session_summary::FOLD,

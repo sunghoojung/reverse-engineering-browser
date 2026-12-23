@@ -250,3 +250,65 @@ async fn a_response_open_at_the_end_is_lost_only_when_the_store_does_not_hold_it
         "{verdict:#}"
     );
 }
+
+/// A page that ends right after an eval takes the text along: the record of
+/// the compile is stored, and no failure says that the text is not.
+#[tokio::test]
+async fn a_script_text_that_never_arrived_is_a_loss_of_the_session() {
+    let text = b"window.answer = 40 + 2;\n";
+    let sha256 = Sha256::digest(text);
+    let mut record = [0u8; 128];
+    record[0] = 3; // version
+    record[2] = 128; // size
+    record[4] = 1; // a classic script
+    record[5] = 1; // its text was sent
+    record[7] = 2; // written in the page
+    record[8..12].copy_from_slice(&7u32.to_le_bytes()); // V8's script ID
+    record[24..32].copy_from_slice(&99u64.to_le_bytes()); // execution context
+    record[32..40].copy_from_slice(&(text.len() as u64).to_le_bytes());
+    record[40..72].copy_from_slice(&sha256);
+    let mut compiled = window_event(11, "artifact", "script_compiled", "");
+    compiled["payload"] = json!(hex::encode(record));
+    compiled["payload_size"] = json!(record.len());
+    compiled["request_id"] = json!("0");
+    let digest = hex::encode(sha256);
+    let manifest = jsonl(&[
+        json!({"protocol_version": 1, "session_id": "1", "artifact_id": "35",
+        "navigation_id": "1", "creator_event_id": "11", "frame_id": "1", "parent_artifact_id": "0",
+        "kind": "javascript", "sensitive": false, "byte_size": text.len(), "sha256": digest,
+        "content_path": format!("blobs/{digest}.bin"), "url": "http://127.0.0.1/page",
+        "mime_type": "text/javascript"}),
+    ]);
+    let session = |stored: usize, bytes: usize| {
+        let mut events = events_except(1, 10, &[]);
+        events.push(compiled.clone());
+        events.push(end(12, 100, 1, 1, 11, [0; 4]));
+        let mut session = Session::of(events);
+        session.receiver["artifacts"] = json!({"accepted": stored, "manifest_bytes": bytes});
+        session
+    };
+    let server = Server::start().await;
+    session(0, 0).write(&server);
+    let verdict = completeness(&server).await;
+    assert_eq!(verdict["verdict"], "incomplete", "{verdict:#}");
+    let lost = cause(&verdict, "script_text_missing");
+    assert_eq!(
+        (&lost["certainty"], &lost["count"]),
+        (&json!("loss"), &json!("1"))
+    );
+    // The summary says the same, with the reason, and its verdict agrees.
+    let answer = summary(&server).await;
+    let named = check(&answer, "script_text_missing");
+    assert_eq!(named["reason"], "queued_text_missing");
+    assert_eq!(
+        answer["completeness"]["losses"],
+        json!(["script_text_missing"])
+    );
+
+    let server = Server::start().await;
+    server.file(&format!("artifacts/blobs/{digest}.bin"), text);
+    server.file("artifacts/manifest.jsonl", &manifest);
+    session(1, manifest.len()).write(&server);
+    let verdict = completeness(&server).await;
+    assert_eq!(verdict["verdict"], "complete", "{verdict:#}");
+}

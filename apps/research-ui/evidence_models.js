@@ -687,12 +687,14 @@
         artifact_manifest_damaged: 'The list of stored files is damaged', artifact_manifest_unreadable: 'The list of stored files could not be read',
         artifact_store_unchecked: 'Stored files not checked in time', artifact_capture_failed: 'Scripts, modules or buffers not stored',
         artifact_answers_missing: 'Files whose arrival is not confirmed',
+        script_text_missing: 'Script texts not stored', script_text_unchecked: 'Script texts not looked up',
         request_content_not_retained: 'Request content not kept', configuration_missing: 'The session\'s settings are gone',
         configuration_unreadable: 'The session\'s settings are not readable', configuration_contradicts_store: 'The session\'s settings and files disagree',
         recording_incomplete: 'The recording is not whole', recording_not_judged_yet: 'The recording is not checked yet',
         recording_report_missing: 'The recording was never checked', recording_report_unreadable: 'The recording\'s check is not readable',
         recording_of_another_session: 'The recording is of another session', recording_report_stale: 'The recording\'s check is out of date',
         recording_steps_not_recorded: 'Steps of a light recording', recording_renderers_excluded: 'The browser\'s own pages, in the recording',
+        rest_of_crashed_or_closed_page: 'What a page did after it crashed or was closed',
         no_event_store: 'No session file', captures_disabled: 'Captures that were switched off',
         captures_unsupported: 'Captures this browser does not have', capture_support_unconfirmed: 'Captures that may not have run',
         capture_limits: 'Limits set for this session', capture_exclusion: 'The browser\'s own activity',
@@ -704,7 +706,9 @@
         artifact_capture_failed: 'Not in this session. Each has a record that says why.',
         artifact_streams_aborted: 'The browser gave up sending these before their end, so they are not stored.',
         network_headers_unattributed: 'They arrived for requests the capture no longer followed, so they are on no row and not stored.',
-        request_content_not_retained: 'These requests are listed without it.'
+        request_content_not_retained: 'These requests are listed without it.',
+        script_text_missing: 'The record of each is here, its text is not. A page that ends right after it ran new code can take the text along.',
+        script_text_unchecked: 'Whether they are stored is not known.'
       };
       const COMPLETENESS_CONTENT = {request_body: 'Request bodies', response_body: 'Response bodies', request_headers: 'Request headers',
         response_headers: 'Response headers', cookie_list: 'Cookie lists', request_target: 'Request URLs'};

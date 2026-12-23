@@ -165,6 +165,20 @@ pub struct ArtifactNames {
     pub unaccounted: u64,
     /// The first few of them, lowest first.
     pub examples: Vec<u64>,
+    /// The script texts the events name by digest instead.
+    pub texts: ScriptTexts,
+}
+
+/// The script texts the `script_compiled` records say were sent to the artifact
+/// receiver, looked up by digest among what is stored
+/// (protocol/capture-completeness-v1.md, "Script texts the records name").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScriptTexts {
+    /// Distinct texts that no stored source or body holds.
+    pub missing: u64,
+    /// Distinct texts not looked up, or not found while the index of the
+    /// manifest was still behind it.
+    pub unchecked: u64,
 }
 
 /// What a capture exclusion left out, for one and for more of them.

@@ -2,7 +2,7 @@
 //! each way a session can be short reads incomplete with a cause that names it.
 use super::{
     ArtifactNames, ExclusionCount, ExclusionRecords, Files, IndexState, Inputs, LeftOut,
-    Unattributed,
+    ScriptTexts, Unattributed,
     artifact_store::{Manifest, Pass, Store},
     assess,
     files::{Clears, Record},

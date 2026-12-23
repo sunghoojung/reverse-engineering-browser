@@ -1,12 +1,12 @@
 //! The session's completeness verdict (session_completeness), fed from the
 //! same index position the summary reads, so the two never disagree.
-use super::{Stored, exclusion_class, exclusion_meaning, refusals::NO_ANSWER};
+use super::{Stored, exclusion_class, exclusion_meaning, refusals::NO_ANSWER, script_sources};
 use crate::{
     error::Result,
     event_index::{self, Ends, Indexes},
     index_db::{Position, SqlResult},
     session_completeness::{
-        self, ArtifactNames, Files, IndexState, Inputs, LeftOut, Unattributed,
+        self, ArtifactNames, Files, IndexState, Inputs, LeftOut, ScriptTexts, Unattributed,
         files::{self, Record, Stores},
     },
 };
@@ -14,6 +14,7 @@ use rusqlite::Connection;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashSet},
+    path::Path,
     sync::Mutex,
     time::{Duration, Instant},
 };
@@ -63,12 +64,14 @@ pub fn read_files(stores: &Stores<'_>, verify: bool) -> Files {
 /// The artifact ids the events name, against the manifest the receiver wrote.
 /// None while that cannot be said: the index has not read the whole store,
 /// the manifest was not read to its end, cannot be read or holds a line that
-/// is no artifact (the id may be in it).
+/// is no artifact (the id may be in it). `texts` is what the script join found
+/// for the texts they name by digest, on the same condition.
 pub(super) fn names(
     connection: &Connection,
     position: &Position,
     stopped: Option<&str>,
     files: &Files,
+    texts: ScriptTexts,
 ) -> Result<Option<ArtifactNames>> {
     use session_completeness::artifact_store::Manifest;
     let store = &files.artifact_store;
@@ -96,7 +99,10 @@ pub(super) fn names(
             .as_ref()
         && last == key
     {
-        return Ok(Some(names.clone()));
+        return Ok(Some(ArtifactNames {
+            texts,
+            ..names.clone()
+        }));
     }
     let manifest: HashSet<u64> = store.scan.ids.as_slice().iter().copied().collect();
     let mut names = ArtifactNames::default();
@@ -125,7 +131,7 @@ pub(super) fn names(
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((key, names.clone()));
     }
-    Ok(Some(names))
+    Ok(Some(ArtifactNames { texts, ..names }))
 }
 
 /// The `artifact_capture_failed` reasons that are failures, and how many
@@ -267,6 +273,7 @@ pub(super) fn file_checks(verdict: &Value) -> Vec<Value> {
 /// `deadline`, over the `files` read for it.
 pub fn completeness(
     indexes: &mut Indexes,
+    artifacts: &Path,
     files: &Files,
     broker_connected: bool,
     deadline: Instant,
@@ -277,7 +284,14 @@ pub fn completeness(
     let stored = Stored::read(index.connection, &index.position)?;
     let ends = event_index::ends(index.connection)?;
     let stopped = index.stopped.as_ref().map(|error| error.message.clone());
-    let named = names(index.connection, &index.position, stopped.as_deref(), files)?;
+    let texts = script_sources::join(index.connection, artifacts, deadline)?.texts();
+    let named = names(
+        index.connection,
+        &index.position,
+        stopped.as_deref(),
+        files,
+        texts,
+    )?;
     Ok(assess(
         &stored,
         &ends,

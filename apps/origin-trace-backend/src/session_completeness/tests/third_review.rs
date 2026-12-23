@@ -26,6 +26,7 @@ fn names(named: u64, stored: u64, failed: u64, unaccounted: u64) -> ArtifactName
         answered_late: 0,
         unaccounted,
         examples: (1..=unaccounted.min(8)).map(|id| 100 + id).collect(),
+        texts: ScriptTexts::default(),
     }
 }
 
@@ -58,6 +59,47 @@ fn an_artifact_the_events_name_that_nothing_holds_is_a_loss() {
     // Ids that could not be compared say nothing.
     case.names = None;
     assert!(!has(&case.verdict(), "artifact_ids_unaccounted"));
+}
+
+/// A `script_compiled` record names its text by digest, so no artifact id is
+/// missing when the text never arrived.
+#[test]
+fn a_script_text_the_records_name_that_nothing_holds_is_a_loss() {
+    let texts = |missing, unchecked| {
+        Some(ArtifactNames {
+            texts: ScriptTexts { missing, unchecked },
+            ..names(5, 5, 0, 0)
+        })
+    };
+    let mut case = Case::complete();
+    case.names = texts(1, 0);
+    let verdict = case.verdict();
+    assert_eq!(verdict["verdict"], "incomplete", "{verdict:#}");
+    let found = cause(&verdict, "script_text_missing");
+    assert_eq!(found["certainty"], "loss");
+    assert_eq!(found["count"], "1");
+    // One that was not looked up is neither lost nor there.
+    case.names = texts(0, 2);
+    let verdict = case.verdict();
+    assert_eq!(verdict["verdict"], "unproven", "{verdict:#}");
+    assert_eq!(cause(&verdict, "script_text_unchecked")["count"], "2");
+    // Texts are still arriving while the capture runs, and a lost channel is
+    // a loss of its own.
+    case.names = texts(1, 2);
+    let quiet = |case: &Case| {
+        let verdict = case.verdict();
+        !has(&verdict, "script_text_missing") && !has(&verdict, "script_text_unchecked")
+    };
+    case.connected = true;
+    assert!(quiet(&case));
+    case.connected = false;
+    assert!(!quiet(&case));
+    case.totals.named_gaps.push(NamedGap {
+        category: "artifact".to_owned(),
+        reason: "artifact_channel_lost".to_owned(),
+        count: 1,
+    });
+    assert!(quiet(&case));
 }
 
 #[test]

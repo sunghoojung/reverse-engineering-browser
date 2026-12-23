@@ -815,13 +815,27 @@ than the buffer's own, or that is shared: the embedder kept the memory past the
 call, or another agent can reach it. The stream looks when a call that was given
 the buffer ends, so a buffer that became held during the call is held from the
 end of that call. From then on it compares the ranges the embedder was given
-every time a call begins or the embedder enters page code, and writes each block
-that changed. That is the next crossing, not where the write happened. The
-embedder can write the rest of that memory with no call that was given it, and
-no crossing says when: where the stream starts to watch such a buffer it writes
-one `host_buffer` record of flag 2, reason 10, offset 0 and the length of the
-buffer, and the rest is not watched. A range given later is added to the ones
-watched, and joins them when they touch. A buffer detached through the API is a
+where the page gets control: when a call of the page's ends, before its
+`host_return`, and when the embedder enters page code, before the `host_enter`.
+It compares those of shared memory, which another agent can write as the page
+runs, when a call begins as well. It writes each block that changed since the
+last look, so the record stands where the stream saw the change, not where it was
+made. The block holds what the embedder wrote and also what the page wrote itself,
+which the page's code writes again in a replay. The embedder can write the rest of
+that memory with no call that was given it, and no crossing says when: where the
+stream starts to watch such a buffer it writes one `host_buffer` record of flag 2,
+reason 10, offset 0 and the length of the buffer, and the rest is not watched. A
+range given later is added to the ones watched, and joins them when they touch.
+
+Before V8 patch `0050` the stream looked where a call begins and where the embedder
+enters, and not where a call ends. In such a stream a `host_buffer` record with no
+flag 2, of memory that is not shared, can stand between a `host_return` or
+`host_enter` and the next `host_call`. It holds what the page wrote before that
+call, so a replay makes the change where the call begins and not sooner. It also
+holds what the embedder wrote in the call before, which the page may have read by
+then. The stream does not say which of the two it was.
+
+A buffer detached through the API is a
 `host_write` of kind 18 and needs nothing more; a buffer whose memory went by
 any other way, while a range of it is watched, is a `host_buffer` record of flag
 2 and reason 9 for each range, with the offset of the range and length 0.

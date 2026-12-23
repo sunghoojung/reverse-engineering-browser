@@ -1041,8 +1041,15 @@ new object its number with an allocation, and a build with V8's debug checks sto
 the page's process. While that question is open the recorder now allocates nothing on
 the heap, and a number given there goes into its table with the next object that
 crosses. `RebHostAccessCheckOfANewObjectAllocatesNothing` asks the question on that
-path, and a debug check stands where any hook gives a number. The patch needs no
-Chromium change and applies on top of `0046`.
+path, and a debug check stands where any hook gives a number.
+The patch also moves the place where the recorder looks for changes of memory the
+browser keeps, such as the pixels of an `ImageData`: from where a call of the page's
+begins to where it ends, before the page gets control back
+([the contract](../../../protocol/native-recording-stream-v1.md#entities)). Before,
+a change the browser made was recorded only after the page could have read it, and a
+page that painted its own pixels between two calls left the recording in a replay.
+`reb-replay` plays streams of both kinds. The patch needs no Chromium change and
+applies on top of `0046`.
 
 V8 patch `0039` moves the replaying code of those tests into a library,
 `src/reb-replay/`, and adds the program `reb-replay`, which replays a recording

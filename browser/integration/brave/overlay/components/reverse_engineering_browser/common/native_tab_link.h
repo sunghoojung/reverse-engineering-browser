@@ -37,6 +37,8 @@ enum class NativeLoaderKind : std::uint8_t {
   kPrefetch = 8,
   kDevTools = 9,
   kEarlyHints = 10,
+  // protocol/native-websocket-v1.md
+  kWebSocket = 12,
   kDocument = 16,
   kDedicatedWorker = 17,
   kSharedWorker = 18,

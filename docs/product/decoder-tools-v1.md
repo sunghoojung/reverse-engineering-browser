@@ -15,8 +15,11 @@ decoder:
 
 1. **Decoder chain** accepts UTF-8 text, canonical Base64, or hex bytes. Each
    submitted transform becomes a selectable step. A researcher can inspect the
-   original input or any result, remove a suffix, or branch from an earlier
-   result. Running an operation after the input or its format changed starts a
+   original input or any result, or remove a suffix. A run reads the input, so
+   running again gives the same answer; once there is a result, **Apply to**
+   lets the next run read that step's result instead, and the line beside
+   **Run transformation** says which steps the run adds or replaces. Running an
+   operation after the input or its format changed starts a
    new chain from the new input. Until that run finishes, the earlier chain stays
    and is labeled as being from the earlier input; so does a run that fails. An
    error is about the input and operation it ran on, and goes when either is

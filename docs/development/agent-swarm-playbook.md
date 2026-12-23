@@ -8,8 +8,16 @@ The agents share nothing but the backend. Names and comments
 ([Wasm annotations](../../protocol/wasm-annotations-v1.md)) are the shared board:
 who works on what, what was found, and whether it was checked.
 
-Run it on a finished session. For a page that is still open, only the agent
-that started the session can use its browser tools.
+Run it on a finished session. It has no endpoint file any more, so the lead opens
+it and leaves this running until everyone is done:
+
+```sh
+python3 tools/open-session.py SESSION_FOLDER    # serves it and writes SESSION_FOLDER/research-ui.endpoint
+```
+
+Every agent then connects with `scripts/reb-api-mcp.sh --session-dir SESSION_FOLDER`,
+and `FILE` below is that endpoint file. For a page that is still open, only the
+agent that started the session can use its browser tools.
 `python3 tools/agent-swarm.py playbook --workers 4` runs every step below with
 scripted roles on an owned machine; [its README](../../tools/agent_swarm/README.md)
 has the numbers.

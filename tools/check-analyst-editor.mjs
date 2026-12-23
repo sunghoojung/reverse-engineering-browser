@@ -150,8 +150,13 @@ export async function checkAnalystController(root) {
   // one and one that recovers from a failed load say what they loaded.
   f=await controllerFixture(root);f.state.localAnalystEtag='"local-analyst-1"';f.state.localAnalystMessage='Run 1 completed in 4 ms.';f.server.generation=2;
   assert.equal(await f.ui.refreshLocalAnalyst(),true);assert.equal(f.state.localAnalyst.generation,2);assert.equal(f.state.localAnalystMessage,'Run 1 completed in 4 ms.');
+  assert.equal(f.elements.reload.hidden,true,'Nothing failed, so there is nothing to retry');
   f.mode='read-fails';assert.equal(await f.ui.refreshLocalAnalyst(),false);assert.match(f.state.localAnalystMessage,/unavailable/);
+  assert.equal(f.elements.reload.hidden,false,'A failed load can be retried');assert.equal(f.elements.reload.disabled,false);
   f.mode='ready';assert.equal(await f.ui.refreshLocalAnalyst(),true);assert.match(f.state.localAnalystMessage,/2 saved files loaded/);
+  assert.equal(f.elements.reload.hidden,true);
+  f.mode='read-fails';await f.ui.refreshLocalAnalyst(true);f.mode='ready';f.server.generation=f.state.localAnalyst.generation;
+  assert.equal(f.elements.reload.hidden,false);assert.equal(await f.ui.refreshLocalAnalyst(),true);assert.equal(f.elements.reload.hidden,true);
 
   // Keep the disabled editor lock across lost-ack creation recovery, so its
   // continuation cannot replace edits typed into a different selected owner.
@@ -181,6 +186,7 @@ export async function checkAnalystController(root) {
   }
   f=await controllerFixture(root);f.edit('Retained uncertainty');f.mode='commit-drop-read-fails';
   assert.equal(await f.ui.saveAnalystFile(),false);assert(f.state.localAnalystPendingSave);assert(f.state.analystDraftDirty);assert.match(f.state.localAnalystMessage,/uncertain/);
+  assert.equal(f.elements.reload.hidden,false,'An uncertain save is settled by a retry');
   assert.equal(await f.ui.saveAnalystFile(),false);await f.ui.createAnalystFile('scratchpad');assert.equal(f.postCount(),1);
   f.mode='ready';assert.equal(await f.ui.refreshLocalAnalyst(true),true);assert.equal(f.state.analystDraftDirty,false);assert.equal(f.state.localAnalystPendingSave,null);assert.equal(f.postCount(),1);
 
@@ -210,7 +216,7 @@ export async function checkAnalystController(root) {
   // A real concurrent change never advances the dirty owner's original base.
   for(const mode of ['busy','ready']){
     f=await controllerFixture(root);f.edit('Local conclusion');f.server.files[0].content='Remote conclusion';f.server.files[0].content_bytes=17;f.server.generation=2;f.mode=mode;
-    if(mode==='busy'){assert.equal(await f.ui.saveAnalystFile(),false);assert(f.state.localAnalystNeedsReload);assert.match(f.state.localAnalystMessage,/^Not saved: Workspace busy or stale\. Your draft/);}
+    if(mode==='busy'){assert.equal(await f.ui.saveAnalystFile(),false);assert(f.state.localAnalystNeedsReload);assert.equal(f.elements.reload.hidden,false);assert.match(f.state.localAnalystMessage,/^Not saved: Workspace busy or stale\. Your draft/);}
     assert.equal(await f.ui.refreshLocalAnalyst(true),false);assert.equal(f.state.localAnalyst.generation,1);assert.equal(f.elements.content.value,'Local conclusion');
     const count=f.postCount();assert.equal(await f.ui.saveAnalystFile(),false);assert.equal(f.postCount(),count);
     f.ui.discardAnalystDraft();assert.equal(await f.ui.refreshLocalAnalyst(true),true);assert.equal(f.elements.content.value,'Remote conclusion');
@@ -332,6 +338,7 @@ async function checkAnalystCancel(root) {
     vmAnalysisStatus:'ready',vmFindings:[],analystReader:null,analystSender:null,analystReading:null,analystRunRefusal:null,eventsLimited:false,artifactCatalogLimit:0};
   const posts=[],notices=[],reads=[];
   const ticks=[];
+  let runnerRun=null;
   // A run's request keeps the text parts it was made of.
   class RunBlob extends Blob{constructor(parts,options){super(parts,options);this.parts=parts;}}
   const location={protocol:'http:'};
@@ -341,7 +348,9 @@ async function checkAnalystCancel(root) {
     analystFile:()=>({id:4,kind:'analyst-script',name:'probe.js',content:'return 1;'}),selectedSource:()=>null,AbortController,
     isPlainObject:value=>value!==null&&typeof value==='object'&&!Array.isArray(value),formatByteSize:value=>`${value} B`,
     document:{createElement:control},textElement:(tag,className,text)=>Object.assign(control(),{textContent:text}),
-    isLocalAnalystResult:()=>true,refreshLocalAnalyst:async()=>true,
+    isLocalAnalystResult:()=>true,isLocalAnalystRunner:()=>true,renderAnalystHistory(){},
+    // The runner names a run once its whole request arrived.
+    analystReadJSON:async path=>{assert.equal(path,'/api/local-analyst/runner');return {response:{ok:true},body:{active_run_id:runnerRun}};},refreshLocalAnalyst:async()=>true,
     setAnalystNotice:(kind,message)=>notices.push({kind,message}),
     fetch:(path,options)=>new Promise((resolve,reject)=>{
       if(!options.body){reads.push({path,resolve});options.signal.addEventListener('abort',()=>reject(options.signal.reason));return;}
@@ -392,6 +401,10 @@ async function checkAnalystCancel(root) {
   assert(wholePost.sent instanceof RunBlob);assert.equal(wholePost.sent.type,'application/json');
   for(const part of ['{"sequence_number":"1"},{"sequence_number":"2"}','{"sequence_number":"3"}','{"artifact_id":"7","kind":"wasm"}'])assert(wholePost.parts.includes(part),part);
   assert.equal(wholePost.body.evidence.summary.included.events,3);assert.equal(wholePost.body.evidence.summary.unreadable_event_lines,2);
+  // A sent run is not a running one: it is on its way until the runner has it.
+  const onItsWay=/^Run 1 is being sent to the runner\. Its script has not started · 0 s\. Cancel stops it\.$/;
+  assert.match(notices.at(-1).message,onItsWay);ticks.at(-1)();await settle();assert.match(notices.at(-1).message,onItsWay);
+  runnerRun=1;ticks.at(-1)();await settle();
   assert.match(notices.at(-1).message,/^Run 1 is running in a fresh isolated helper process/);
   wholePost.reply(200,result(1));await whole;
   assert.equal(ui.analystEvidenceText(state.analystRuns[0].evidence_summary),'read 3 events, 1 artifact, not 2 unreadable event lines');
@@ -437,6 +450,7 @@ async function checkAnalystCancel(root) {
   analystElements.confirm.checked=true;
   const run=ui.runLocalAnalystScript();await settle();
   assert.equal(analystElements.cancel.disabled,false);
+  ticks.shift()();await settle();
   assert.match(notices.at(-1).message,/^Run 1 is running in a fresh isolated helper process · 0 s\. Cancel stops it\.$/);
   state.analystRunStartedAt-=61000;ticks.shift()();
   assert.match(notices.at(-1).message,/· 61 s\./,'A run with no deadline counts its seconds');

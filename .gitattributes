@@ -1,3 +1,5 @@
 *.patch -whitespace
 # Byte-identical upstream copies; see apps/origin-trace-backend/vendor/README.md.
 apps/origin-trace-backend/vendor/** -whitespace
+# Recorded bytes: HTTP headers keep their CR, and a digest names each file.
+tools/fixtures/native-websocket/** -text -whitespace

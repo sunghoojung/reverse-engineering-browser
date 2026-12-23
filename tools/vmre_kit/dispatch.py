@@ -11,9 +11,10 @@ from dataclasses import dataclass, field
 from . import wasmcode
 from .machine import RUN_GAP_NS, Site, choices, outcomes
 from .machines import Handler, Helper, Machine, Run, Step
-from .mcp import Refused
+from .mcp import Refused, omitted
 from .place import View
 from .session import Session
+from .wasmbytes import Unread
 
 
 @dataclass
@@ -61,7 +62,11 @@ def samples(session: Session, site: Site) -> Sampled:
     for event in events:
         key = (event["session_id"], event["process_id"])
         if event["type"] == "gap":
-            reason = bytes.fromhex(event["payload"]).decode("utf-8", "replace")
+            data = event["payload"]
+            # Below content access a record does not name its reason. The session summary does, so an unnamed gap
+            # counts here when that names one of this sampler.
+            reason = bytes.fromhex(data).decode("utf-8", "replace") if not omitted(data) else \
+                "" if site.whole else f"native_wasm_{stream}, reason withheld"
             if reason.startswith(f"native_wasm_{stream}"):
                 out.gaps[reason] += 1
                 out.lines.append(f"GAP: {reason}")
@@ -113,32 +118,33 @@ def _index(handler: str) -> int:
     return int(handler.rsplit(":", 1)[1])
 
 
-def _text(session: Session, artifact: str, functions: list[int], what: str) -> dict[int, tuple[str | None, str]]:
-    """The code of functions, each with why there is none."""
-    out: dict[int, tuple[str | None, str]] = {}
+def _text(session: Session, artifact: str, functions: list[int], what: str) -> dict[int, tuple[str | None, str, list[int]]]:
+    """The code of functions, each with why there is none, and what it calls."""
+    out: dict[int, tuple[str | None, str, list[int]]] = {}
     for function in functions:
         try:
             rows = session.read_code(artifact, function)
         except Refused as error:
-            out[function] = None, session.why(error)
+            out[function] = None, session.why(error), []
             continue
-        out[function] = ("\n".join(row.text for row in rows), "") if rows is not None else (None, "")
-    if any(code is None and not why for code, why in out.values()):
+        out[function] = ("\n".join(row.text for row in rows), "", wasmcode.called(rows)) if rows is not None else (None, "", [])
+    if any(code is None and not why for code, why, _ in out.values()):
         session.miss(f"the code of {what}", "this permission level omits captured content")
-    failed = sum(1 for code, why in out.values() if code is None and why)
+    failed = sum(1 for code, why, _ in out.values() if code is None and why)
     if failed:
         session.miss(f"the code of {failed} {what.removeprefix('the ')}", "the file says why at each")
     return out
 
 
-def _helpers(session: Session, site: Site, machine: Machine, own: set[int]) -> None:
-    """What the handlers call and is no handler, each once."""
+def _helpers(session: Session, site: Site, machine: Machine, own: set[int], shared: set[int] = frozenset()) -> None:
+    """What the handlers call and is no handler, each once. `shared` is what the code calls that they go on in."""
     for handler in machine.handlers:
-        handler.calls = [function for function in wasmcode.called(handler.code or "") if function not in own]
-    named = session.names(site.artifact)
-    wanted = sorted({function for handler in machine.handlers for function in handler.calls}
-                    | {function for _, code in machine.shared for function in wasmcode.called(code) if function not in own})
-    for function, (code, why) in _text(session, site.artifact, wanted, "the helper functions").items():
+        handler.calls = [function for function in handler.calls if function not in own]
+    named, imported = session.names(site.artifact), session.functions(site.artifact).imported
+    wanted = sorted({function for handler in machine.handlers for function in handler.calls} | shared - own)
+    read = _text(session, site.artifact, [function for function in wanted if function >= imported], "the helper functions")
+    for function in wanted:
+        code, why, _ = read.get(function, ("(imported: the page runs it, not the module)", "", []))
         machine.helpers[function] = Helper(f"f{function}" + (f" {named[function]}" if function in named else ""), code, why)
 
 
@@ -198,7 +204,7 @@ def _table_machine(session: Session, site: Site, found: list[Site], limit: int, 
         for other in same(found, site):
             order, whole = choices(session, other, limit)
             runs.append(Run(f"stream {other.stream['stream']}", [
-                Step(_index(key) if key.startswith("wasm:") else key, depth) for key, depth in order], whole))
+                Step(_index(key) if key.startswith("wasm:") else key, depth) for key, depth, _ in order], whole))
         holes = _incomplete(site, runs)
         slots = _table(tables, {step.key for run in runs for step in run.steps if isinstance(step.key, int)})
     machine = Machine(site, [], runs, holes=holes)
@@ -223,9 +229,9 @@ def _table_machine(session: Session, site: Site, found: list[Site], limit: int, 
     if unplaced:
         session.miss(f"{unplaced} table items", "their slot cannot be read from the module's bytes")
     if code:
-        for function, (text, why) in _text(session, site.artifact, list(at), "the handlers").items():
+        for function, (text, why, called) in _text(session, site.artifact, list(at), "the handlers").items():
             handler = machine.handler(function)
-            handler.code, handler.note = text, why
+            handler.code, handler.note, handler.calls = text, why, called
         _helpers(session, site, machine, set(at))
     rows = session.read_code(site.artifact, site.function) if code else None
     if rows:
@@ -239,10 +245,11 @@ def _table_machine(session: Session, site: Site, found: list[Site], limit: int, 
     return machine
 
 
-def _number(machine: Machine, bits: wasmcode.Field | None, handlers: dict) -> None:
+def _number(machine: Machine, bits: wasmcode.Field | str, handlers: dict) -> None:
     """How the program's number is read, and which handler each number selects."""
     machine.view = None
-    if bits is None:
+    if isinstance(bits, str):
+        machine.unread = bits
         return
     machine.known = {number: handlers[slot] for number, slot in bits.slots.items() if slot in handlers}
     whole = bits.mask == (1 << 8 * bits.width) - 1
@@ -250,6 +257,8 @@ def _number(machine: Machine, bits: wasmcode.Field | None, handlers: dict) -> No
         # A whole number is one unit of the program. A few low bits of a word are the low bits of its first byte.
         machine.words = bits.width if whole else 1
         machine.view = View() if whole else View(bits.mask, bits.width)
+    else:
+        machine.unread = f"the program's number stands in the middle of a {bits.width}-byte word"
     for handler in machine.handlers:
         handler.opcodes = sorted(number for number, key in machine.known.items() if key == handler.key)
 
@@ -258,9 +267,13 @@ def _number(machine: Machine, bits: wasmcode.Field | None, handlers: dict) -> No
 
 def _arm_machine(session: Session, site: Site, found: list[Site], limit: int, code: bool) -> Machine:
     rows = session.code(site.artifact, site.function) if code else None
-    switch = wasmcode.switch(rows, site.offset) if rows else None
+    switch, why = None, f"the readable code of function {site.function} shows none at byte {site.offset}"
+    try:
+        switch = wasmcode.switch(rows, site.offset, session.module(site.artifact)) if rows else None
+    except Unread as error:
+        why = str(error)
     if rows and not switch:
-        session.miss("the arms of the br_table", f"the readable code of function {site.function} shows none at byte {site.offset}")
+        session.miss("the arms of the br_table", why)
     arms = {slot: arm for arm in (switch.arms if switch else []) for slot in arm.slots}
 
     def key(slot: int) -> object:
@@ -296,10 +309,11 @@ def _arm_machine(session: Session, site: Site, found: list[Site], limit: int, co
         else:
             what = f"`{arm.leaves}`"
         machine.handlers.append(Handler(name, what, " or ".join(own), slots, count=count, code=arm.piece.text if arm.piece else "",
+                                        calls=arm.piece.calls if arm.piece else [],
                                         split={slot: given[slot] for slot in slots} if len(slots) > 1 else {}))
     _number(machine, bits, {slot: key(slot) for slot in [*arms, wasmcode.DEFAULT] if slot in arms})
     machine.selected = f"the br_table is given `{switch.tested}`"
-    if bits:
+    if isinstance(bits, wasmcode.Field):
         where = "the loaded number" if bits.mask >= 1 << 16 else \
             f"bits {bits.shift} to {bits.shift + bits.mask.bit_length() - 1} of the {bits.width}-byte word" if bits.width > 1 else "one byte"
         machine.selected += f"; the program's number is {where}" + (
@@ -312,5 +326,5 @@ def _arm_machine(session: Session, site: Site, found: list[Site], limit: int, co
         users = [handler.title for handler, arm in zip(machine.handlers, switch.arms) if arm.piece and label in arm.piece.next]
         machine.shared.append((f"L{label}, code at {piece.at} to {piece.end}, where "
                                + (", ".join(users) if users else "other shared code") + " can go on", piece.text))
-    _helpers(session, site, machine, set())
+    _helpers(session, site, machine, set(), {function for piece in switch.shared.values() for function in piece.calls})
     return machine

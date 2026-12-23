@@ -49,7 +49,8 @@ bool IsRequestEvidence(const EventRecord& event) noexcept {
 }
 
 // Request target, body, response body, header, cookie list, initiator stack, link
-// and watch match records (protocol/native-network-v2.md and v3) are children of one lifecycle
+// and watch match records (protocol/native-network-v2.md and v3) and those of a
+// WebSocket (protocol/native-websocket-v1.md) are children of one lifecycle
 // record and join it only through their explicit parent. They never become the
 // request's latest lifecycle record, so the next lifecycle record links to the
 // previous lifecycle record, not to a child.
@@ -65,7 +66,10 @@ bool IsRequestChildRecord(const EventRecord& event) noexcept {
           event.header.type == EventType::kNavigationInitiatorLink ||
           event.header.type == EventType::kRequestWatchMatch ||
           event.header.type == EventType::kRequestTabLink ||
-          event.header.type == EventType::kRequestExtensionLink);
+          event.header.type == EventType::kRequestExtensionLink ||
+          event.header.type == EventType::kWebSocketOpened ||
+          event.header.type == EventType::kWebSocketMessages ||
+          event.header.type == EventType::kWebSocketClosed);
 }
 
 }  // namespace

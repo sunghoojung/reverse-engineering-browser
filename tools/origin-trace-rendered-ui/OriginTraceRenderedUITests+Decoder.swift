@@ -113,6 +113,34 @@ extension OriginTraceRenderedUITests {
     XCTAssertEqual(result["steps"] as? String, "1 step", "\(result)")
     XCTAssertFalse((result["retained"] as? String ?? "/").contains("/"), "retained bytes name no cap: \(result)")
     try await ui.screenshot("decoder-large-input")
+    // Return on Run, twice on one input: the same answer, one step and the focus
+    // still on Run. Apply to is what makes the next run read the result.
+    _ = try await ui.value(
+      """
+      (() => {
+        toolsElements.input.value = 'aGVsbG8gd29ybGQ=';
+        toolsElements.input.dispatchEvent(new Event('input'));
+        toolsElements.operation.value = 'base64-decode';
+        toolsElements.operation.dispatchEvent(new Event('change'));
+        toolsElements.append.focus();
+        return true;
+      })()
+      """)
+    let again =
+      "({steps: state.decoderSteps.length, output: toolsElements.output.textContent, ready: state.decoderStatus === 'ready', focus: document.activeElement?.id, offered: !toolsElements.sourceRow.hidden, effect: toolsElements.sourceEffect.textContent, next: state.decoderNextOperationId})"
+    for run in 1...2 {
+      let before = try await ui.json(again)["next"] as? Int ?? 0
+      try await ui.key(36, "\r")
+      try await ui.waitUntil("!state.decoderPending && state.decoderNextOperationId === \(before + 1)", "run \(run) did not finish")
+      let same = try await ui.json(again)
+      XCTAssertEqual(same["output"] as? String, "hello world", "run \(run): \(same)")
+      XCTAssertEqual(same["steps"] as? Int, 1, "run \(run): \(same)")
+      XCTAssertEqual(same["ready"] as? Bool, true, "run \(run): \(same)")
+      XCTAssertEqual(same["focus"] as? String, "decoder-append", "run \(run): \(same)")
+      XCTAssertEqual(same["offered"] as? Bool, true, "run \(run): \(same)")
+      XCTAssertEqual(same["effect"] as? String, "Replaces step 1.", "run \(run): \(same)")
+    }
+    try await ui.screenshot("decoder-run-again")
     try await returnToHarness(ui, harnessURL)
   }
 }

@@ -36,6 +36,8 @@ constexpr std::uint64_t kCredit = reb::kNativeRendererArtifactCreditBytes;
 std::vector<NativeProbeEvent> compiled_events;
 std::vector<CapturedScriptSource> compiled_sources;
 bool refuse_compiled_events = false;
+// A ring that takes everything but a failure reason, which finds it full.
+bool compiled_reasons_find_it_full = false;
 // The transport dropped the text (no host, or the capture changed).
 bool refuse_compiled_sources = false;
 // The harness plays the browser: it says each text it was sent is stored, as
@@ -47,6 +49,9 @@ reb::NativeProbeEmitStatus CaptureCompiledEvent(const NativeProbeEvent& event,
                                                 std::uint64_t) noexcept {
   if (refuse_compiled_events)
     return reb::NativeProbeEmitStatus::kRejected;
+  if (compiled_reasons_find_it_full &&
+      event.header.type == reb::NativeProbeType::kArtifactCaptureFailed)
+    return reb::NativeProbeEmitStatus::kQueueFull;
   compiled_events.push_back(event);
   return reb::NativeProbeEmitStatus::kAdmitted;
 }

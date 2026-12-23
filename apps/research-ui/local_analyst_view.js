@@ -435,9 +435,9 @@
       function renderAnalystResult(run) {
         if (!run || run.pending) {
           analystResultView?.dispose(); analystResultView = null;
-          analystElements.resultMeta.textContent = run ? `run ${run.run_id} is executing in a fresh helper process` : 'Select a completed run.';
+          analystElements.resultMeta.textContent = run ? analystRunPhaseText(run) : 'Select a completed run.';
           analystElements.resultBadge.dataset.kind = 'offline';
-          analystElements.resultBadge.textContent = run ? 'Running' : 'No result';
+          analystElements.resultBadge.textContent = run ? ANALYST_RUN_PHASES[run.phase] : 'No result';
           analystElements.result.replaceChildren(textElement('div', 'analyst-empty', run ? 'Waiting for the runner result…' : 'No run selected.'));
           return;
         }
@@ -503,7 +503,7 @@
           const row = document.createElement('button'); row.type = 'button'; row.className = 'analyst-history-row';
           row.setAttribute('role', 'option'); row.setAttribute('aria-selected', String(run.run_id === state.analystSelectedRunId));
           row.tabIndex = run.run_id === state.analystSelectedRunId ? 0 : -1;
-          const outcome = textElement('strong', '', run.pending ? 'running' : run.outcome.replaceAll('_', ' '));
+          const outcome = textElement('strong', '', run.pending ? ANALYST_RUN_PHASES[run.phase].toLowerCase() : run.outcome.replaceAll('_', ' '));
           if (!run.pending && !run.ok) outcome.dataset.kind = 'error';
           row.append(textElement('span', '', run.file_name), outcome,
             textElement('small', '', `run ${run.run_id} · script ${run.script_id} · generation ${run.library_generation} · ${analystEvidenceText(run.evidence_summary)}${run.completed_at_ms ? ` · ${new Date(run.completed_at_ms).toLocaleTimeString()}` : ''}`));
@@ -546,6 +546,8 @@
         const firstUse = state.localAnalyst.files.length === 0 && state.localAnalyst.folders.length === 1;
         analystElements.editorEmpty.parentElement?.parentElement?.setAttribute('data-state', firstUse ? 'empty' : 'ready');
         analystElements.reload.disabled = state.localAnalystSaving || state.localAnalystRefreshing;
+        analystElements.reload.hidden = !state.localAnalystLoadFailed && !state.localAnalystNeedsReload &&
+          (state.localAnalystSaving || !state.localAnalystPendingSave);
         analystElements.generation.textContent = `Generation ${state.localAnalyst.generation}`;
         const fileCount = state.localAnalyst.files.length, folderCount = state.localAnalyst.folders.length;
         analystElements.fileCount.textContent = `${fileCount.toLocaleString()} ${fileCount === 1 ? 'file' : 'files'}`;

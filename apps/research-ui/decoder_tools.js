@@ -121,6 +121,14 @@
         return state.decoderInputSnapshot !== null && state.decoderInputSnapshot.key !== decoderCurrentInputKey();
       }
 
+      // The step whose output the next run reads, or -1 for the input. A run
+      // leaves this choice alone, so running again reads the same bytes and
+      // gives the same answer; only the Apply to choice makes a run go on from
+      // an earlier result. Steps of an earlier input cannot be gone on from.
+      function decoderSourceIndex() {
+        return decoderInputChanged() ? -1 : state.decoderSteps.findIndex(step => step.id === state.decoderSourceStepId);
+      }
+
       function decoderSelectedBytes() {
         if (state.decoderSelectedStepId !== null) {
           const step = state.decoderSteps.find(candidate => candidate.id === state.decoderSelectedStepId);
@@ -146,7 +154,7 @@
         if (!state.decoderEngine.available) return state.decoderEngineNotice;
         return ['ready', state.toolsTab === 'jwt'
           ? 'Paste a JWT to inspect its claims. Verify its signature separately before trusting them.'
-          : 'Enter a value, choose a transformation, then inspect the result or add another step.'];
+          : 'Enter a value, choose a transformation, then inspect the result.'];
       }
 
       // An edit makes the last operation's notice old: it described other input.
@@ -233,6 +241,8 @@
       async function appendDecoderTransform() {
         if (state.decoderPending) return;
         const operation = toolsElements.operation.value;
+        // Run is off while it runs, which drops the focus it holds.
+        const focused = document.activeElement === toolsElements.append;
         let run = null;
         try {
           let root = state.decoderInputSnapshot;
@@ -242,7 +252,7 @@
             input = decoderParseInput();
             root = {key: decoderCurrentInputKey(), base64: decoderBytesToBase64(input), bytes: input.byteLength};
           } else {
-            branchIndex = state.decoderSteps.findIndex(step => step.id === state.decoderSelectedStepId);
+            branchIndex = decoderSourceIndex();
             input = decoderBase64ToBytes(branchIndex >= 0 ? state.decoderSteps[branchIndex].output_base64 : root.base64);
           }
           const operationId = state.decoderNextOperationId;
@@ -280,6 +290,7 @@
           state.decoderController = null;
           state.decoderPending = false;
           renderTools();
+          if (focused && document.activeElement === document.body) toolsElements.append.focus({preventScroll: true});
         }
       }
 
@@ -311,6 +322,28 @@
         }
       }
 
+      // What the next run reads, and what it does to the steps that are there.
+      function renderDecoderSource() {
+        const steps = decoderInputChanged() ? [] : state.decoderSteps, source = decoderSourceIndex();
+        const choices = [['', 'The input'], ...steps.map((step, index) =>
+          [String(step.id), `Step ${index + 1}: ${step.operation.replaceAll('-', ' ')}`])];
+        toolsElements.sourceRow.hidden = toolsElements.sourceEffect.hidden = steps.length === 0;
+        // An open menu keeps its options until the steps themselves change.
+        const key = choices.map(choice => choice.join(' ')).join('|');
+        if (toolsElements.source.dataset.key !== key) {
+          toolsElements.source.dataset.key = key;
+          toolsElements.source.replaceChildren(...choices.map(([value, text]) => {
+            const option = textElement('option', '', text); option.value = value;
+            return option;
+          }));
+        }
+        toolsElements.source.value = source < 0 ? '' : String(steps[source].id);
+        toolsElements.source.disabled = state.decoderPending;
+        const next = source + 2, last = steps.length;
+        toolsElements.sourceEffect.textContent = next > last ? `Adds step ${next}.`
+          : next === last ? `Replaces step ${next}.` : `Replaces steps ${next} to ${last}.`;
+      }
+
       function renderDecoder() {
         // The probe's busy flag is as old as the probe; this page's own
         // running request keeps the engine busy until it ends.
@@ -328,6 +361,7 @@
         toolsElements.append.disabled = state.decoderPending || Boolean(inputError) ||
           (!state.decoderEngine.available && !toolsElements.operation.value.startsWith('html-'));
         toolsElements.cancel.disabled = !state.decoderController;
+        renderDecoderSource();
         toolsElements.useField.disabled = !state.selectedField || state.decoderPending;
         toolsElements.reset.disabled = state.decoderPending || (!state.decoderInputSnapshot && !state.decoderSteps.length);
         toolsElements.removeAfter.disabled = state.decoderPending || state.decoderSelectedStepId === null;
@@ -484,6 +518,7 @@
         state.decoderInputSnapshot = null;
         state.decoderSteps = [];
         state.decoderSelectedStepId = null;
+        state.decoderSourceStepId = null;
         state.decoderNextOperationId = 1;
         if (message) setToolsNotice(state.decoderEngine.available ? 'ready' : 'error', message);
         renderTools();

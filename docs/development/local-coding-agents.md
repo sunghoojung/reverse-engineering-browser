@@ -494,6 +494,10 @@ The researcher must choose an endpoint belonging to the intended session:
   directory contains `research-ui.endpoint` with the root URL. Have the
   researcher identify that session and file; do not select the newest directory
   or search for arbitrary listening ports.
+- A **finished session** has no endpoint file, because its backend ended with it.
+  `python3 tools/open-session.py SESSION_FOLDER` serves the stored evidence until
+  Ctrl+C and puts `research-ui.endpoint` back in that folder. It captures nothing
+  and refuses a session that is open already.
 - The native coordinator's temporary handshake contains a UI URL with query
   parameters such as `native=1`. That is not the root URL accepted by the CLI;
   use the selected session's `research-ui.endpoint` instead.

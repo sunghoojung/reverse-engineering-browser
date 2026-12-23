@@ -14,10 +14,10 @@ name: Continuous integration
 #   test binary at once instead of one binary after another.
 # - Independent gates run on separate runners. `test (ubuntu-latest)` and
 #   `test (macos-latest)` keep their names and fail if any part fails: Linux
-#   `make check` and sanitizers; macOS `make check`, the packaged app with
-#   its native smoke and lifecycle checks, and the rendered UI. The rendered
-#   UI job builds the same bundle without the smoke checks, which the
-#   package job runs.
+#   `make check` and sanitizers; macOS `make check` with the offscreen layout
+#   check after it, the packaged app with its native smoke and lifecycle
+#   checks, and the rendered UI. The rendered UI job builds the same bundle
+#   without the smoke checks, which the package job runs.
 # - Documentation-only diffs skip native, Rust, and macOS gates. Rust-backend
 #   diffs still run those tests and skip the macOS app archive and rendered UI.
 #   Every other diff, plus push, schedule, and workflow_dispatch, runs the
@@ -279,7 +279,7 @@ jobs:
   macos-check:
     name: macos-check
     runs-on: macos-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - name: Check out repository
@@ -310,6 +310,21 @@ jobs:
       - name: Build and test native tools and Rust components
         if: success() && steps.prep.outputs.mode != 'docs'
         run: ./tools/ci-run-make.sh check
+
+      - name: Check the layout in an offscreen WebKit view
+        if: success() && steps.prep.outputs.mode == 'full'
+        run: make webkit-layout-check
+
+      - name: Keep the layout faults
+        if: failure() && steps.prep.outputs.mode == 'full'
+        uses: actions/upload-artifact@v7
+        with:
+          name: webkit-layout-${{ github.run_id }}
+          path: |
+            build/webkit-layout/*.txt
+            build/webkit-layout/*.png
+          if-no-files-found: ignore
+          retention-days: 3
 
       - name: Report compiler cache
         if: always() && steps.cache.outcome == 'success'

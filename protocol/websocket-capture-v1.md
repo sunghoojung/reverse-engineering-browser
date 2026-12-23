@@ -1,6 +1,6 @@
 # WebSocket message capture v1
 
-> **Retired.** WebSocket messages were captured through CDP and exposed in `GET /api/debugger` `network.websockets`. CDP and the `/api/debugger` routes were removed; every `/api/debugger` route now returns 410 `debugger_unavailable`, and no operation or schema in [openapi.json](openapi.json) implements this contract. This page is kept as a historical record for reading earlier captures and notes.
+> **Retired.** WebSocket messages were captured through CDP and exposed in `GET /api/debugger` `network.websockets`. CDP and the `/api/debugger` routes were removed; every `/api/debugger` route now returns 410 `debugger_unavailable`, and no operation or schema in [openapi.json](openapi.json) implements this contract. This page is kept as a historical record for reading earlier captures and notes. [Native WebSocket records v1](native-websocket-v1.md) is the contract in use.
 
 The `reb-websocket-capture-v1` projection below was part of the debugger
 snapshot.

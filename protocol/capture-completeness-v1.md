@@ -287,12 +287,16 @@ goes with it:
   running (`drain.kind` `capture_stop`): it reads until end of stream, 250 ms
   with nothing arriving, or 2 seconds.
 - **The session deadline** (`drain.kind` `deadline`) closes the broker while
-  the browser is still running and still sending. The browser ends its own
-  streams at its deadline, with `session_expired` end records, and the broker
-  waits for them: up to the 5 second allowance after the deadline
+  the browser is still running and still sending. The broker's time starts when
+  the browser has authenticated, and the browser's just before it connects, so
+  the two deadlines agree however long the browser took to start; before that,
+  the broker waits for a browser for as long as the session may take. The
+  browser ends its own streams at its deadline, with `session_expired` end
+  records, and the broker waits for them: unless one arrived before its own
+  deadline, up to the 5 second allowance after it
   (`SessionPolicy::kExpiryAllowanceNs`) for the first, then 250 ms with
-  nothing arriving, counting each in `drain.stream_ends`. It does not wait for
-  the browser to close, because the browser is not closing.
+  nothing arriving, counting each that it reads there in `drain.stream_ends`.
+  It does not wait for the browser to close, because the browser is not closing.
 
   Both leave the browser connected, because it can still send what the broker
   no longer reads, and `drain.completed` is false. That is what the session

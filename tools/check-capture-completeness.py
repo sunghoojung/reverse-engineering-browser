@@ -623,9 +623,9 @@ class SocketBroker:
             assert self.child.poll() is None, self.child.stderr.read()
             assert time.monotonic() < deadline, "the broker did not listen"
             time.sleep(0.01)
-        # The broker's own deadline lies between its start and this moment plus the duration.
-        self.ready_ns = broker_clock_ns()
         self.client = None
+        # Set by connect(): the broker's deadline is the duration after it.
+        self.started_ns = None
 
     def connect(self, *, hello=True):
         self.client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -638,7 +638,13 @@ class SocketBroker:
             assert len(token) == 32, token
             self.client.sendall(struct.pack("<IHHQ32s16s", self.HELLO_MAGIC, 1, 64, SESSION, token,
                                             bytes(16)))
+            self.started_ns = broker_clock_ns()
         return self.client
+
+    def wait_until(self, seconds):
+        """Waits until this long after the browser connected."""
+        while broker_clock_ns() < self.started_ns + int(seconds * 1_000_000_000):
+            time.sleep(0.005)
 
     def send(self, data):
         self.client.sendall(data)
@@ -945,9 +951,7 @@ def deadline_reads_the_end_records_the_browser_writes_at_it(tools, folder):
     try:
         broker.connect()
         broker.send(whole_stream(1, 24))
-        wake = broker.ready_ns + duration * 1_000_000_000 + 400_000_000
-        while broker_clock_ns() < wake:
-            time.sleep(0.005)
+        broker.wait_until(duration + 0.4)
         assert broker.child.poll() is None, "the broker stopped at the deadline without waiting"
         broker.send(stream_end(25, 1, 24, reason=3))
         code, elapsed = broker.finish(timeout=20)
@@ -967,6 +971,33 @@ def deadline_reads_the_end_records_the_browser_writes_at_it(tools, folder):
         assert verdict["streams"]["reported"] == "1" and verdict["streams"]["unreported"] == "0"
         span = verdict["streams"]["listed"][0]["spans"][0]
         assert span["reason"] == "session_expired" and span["missing"] == "0", span
+    finally:
+        broker.cleanup()
+
+
+def deadline_counts_from_the_browsers_connection(tools, folder):
+    """A browser that took most of the time limit to start still gets all of it, and ends its
+    streams a moment before the broker's own deadline. The broker keeps reading until then and
+    does not wait for another end record."""
+    duration = 2
+    session, broker = socket_session(tools, folder, duration=duration)
+    try:
+        time.sleep(1.5)
+        broker.connect()
+        broker.send(whole_stream(1, 24))
+        broker.wait_until(duration - 0.4)
+        broker.send(stream_end(25, 1, 24, reason=3))
+        code, elapsed = broker.finish(timeout=20)
+        assert code == 0, broker.child.stderr.read()
+        assert 0.2 < elapsed < 3, f"the broker stopped {elapsed:.1f} s after the end record"
+        stop = session.stop_record("events.jsonl.broker-stop-v1.json")
+        assert stop["reason"] == "session_expired" and stop["clean"] is True, stop
+        # The end record came while the session still ran, so the drain read none.
+        assert (stop["drain"]["kind"], stop["drain"]["stream_ends"]) == ("deadline", 0), stop
+        assert stop["counters"]["stream_ends"] == 1 and stop["counters"]["expired"] == 0, stop
+        session.receiver()
+        verdict = read(session)
+        assert causes(verdict) == ["browser_running_at_stop"], verdict["causes"]
     finally:
         broker.cleanup()
 
@@ -1048,9 +1079,7 @@ def deadline_judges_a_record_by_its_own_time(tools, folder):
             started = broker_clock_ns()
             broker.connect()
             broker.send(record(1, time_ns=started) + record(2, time_ns=started))
-            wake = broker.ready_ns + duration * 1_000_000_000 + 60_000_000
-            while broker_clock_ns() < wake:
-                time.sleep(0.005)
+            broker.wait_until(duration + 0.06)
             future = broker_clock_ns() + 2 * allowance
             try:
                 broker.send(record(3, time_ns=started) + record(4, time_ns=future)
@@ -1834,6 +1863,7 @@ def main() -> int:
                  capture_stop_with_the_browser_running, capture_stop_over_a_stream_that_cannot_be_shown_whole,
                  running_capture_is_live,
                  deadline_reads_the_end_records_the_browser_writes_at_it,
+                 deadline_counts_from_the_browsers_connection,
                  deadline_with_a_browser_that_writes_no_end_records,
                  store_checked_against_the_receivers_record, receiver_disk_reserve_refuses_artifacts,
                  excluded_events_are_a_named_exclusion_only_with_a_record,

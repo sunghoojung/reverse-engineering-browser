@@ -8,13 +8,18 @@
 //! `launch` builds the launcher's environment here. The options are in
 //! `options`, the launcher and helper set in `kit`, the session's private
 //! files in `session_files`, the launcher process and its log in `launcher`,
-//! and the started session's backend in `backend`.
+//! the started session's backend in `backend`, and one over an ended session's
+//! files in `stored`.
 use crate::count_text::plural;
 use serde_json::{Value, json};
 use std::{
     io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -23,10 +28,12 @@ mod kit;
 mod launcher;
 mod options;
 mod session_files;
+mod stored;
 
 pub use options::{StartOptions, Switches};
+pub use stored::Stored;
 
-use backend::{live_instance, open_url};
+use backend::{instance, open_url};
 use kit::{home, kit};
 use launcher::{dispatch_sites_left_out, exited, failure, ready, stop, with_option_names};
 use session_files::{invocation_sites, private_directory, wasm_module_allowlist_file};
@@ -56,6 +63,12 @@ pub struct Started {
     /// JavaScript dispatch sites the launcher left out because this Brave
     /// cannot observe them. None when the launcher did not say.
     pub js_dispatch_sites_left_out: Option<u32>,
+    /// It was started as a complete or a light recording.
+    pub records: bool,
+    /// The capture browser, when the start named one.
+    pub browser: Option<PathBuf>,
+    /// Set when the launcher has ended and everything is stored.
+    launcher_ended: Arc<AtomicBool>,
 }
 
 impl Started {
@@ -405,7 +418,7 @@ pub async fn launch(options: &StartOptions) -> Result<Started, String> {
             let endpoint_file = session_dir.join("research-ui.endpoint");
             if let Ok(endpoint) = std::fs::read_to_string(&endpoint_file) {
                 let endpoint = endpoint.trim().to_owned();
-                if let Some(instance_id) = live_instance(&client, &endpoint).await {
+                if let Some(instance_id) = instance(&client, &endpoint, "live").await {
                     break Started {
                         session_id: id.clone(),
                         session_dir,
@@ -420,6 +433,9 @@ pub async fn launch(options: &StartOptions) -> Result<Started, String> {
                         capture_observed: None,
                         js_invocation_sites_armed: armed_sites.as_ref().map(|(_, count, _)| *count),
                         js_dispatch_sites_left_out: dispatch_sites_left_out(&text),
+                        records: options.complete_recording || options.light_recording,
+                        browser: brave.clone(),
+                        launcher_ended: Arc::default(),
                     };
                 }
             }
@@ -434,8 +450,10 @@ pub async fn launch(options: &StartOptions) -> Result<Started, String> {
         tokio::time::sleep(POLL).await;
     };
     // The session outlives this call; reap the launcher when it ends.
+    let ended = started.launcher_ended.clone();
     std::thread::spawn(move || {
         let _ = child.wait();
+        ended.store(true, Ordering::Release);
     });
     let mut started = started;
     if let Some(url) = &options.url {

@@ -1371,9 +1371,12 @@ python3 tools/vmre.py program  --endpoint-file FILE --permission full
 ## 38. Read the registers, the stack and the memory of a guest VM
 
 For a VM in JavaScript or in WebAssembly, on a page the researcher owns or is
-authorized to test. Record it with `"light_recording": true` (recipe 34), end the
-session, and have the recording played again. This runs the captured code offline
-and in a sandbox, so say so to the researcher before the first time.
+authorized to test. Record it with `"light_recording": true` (recipe 34), do what
+makes the VM run, and end the session with `session_action`. The connection then
+reads what the session stored, so have the recording played again there. A call that
+comes while the recording is still being closed and checked says to send it again.
+The replay runs the captured code offline and in a sandbox, so say so to the
+researcher before the first time.
 
 ```text
 vm_state_action {"body": {"action": "start", "confirm_offline_execution": true}}

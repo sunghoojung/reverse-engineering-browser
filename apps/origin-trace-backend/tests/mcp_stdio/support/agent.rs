@@ -151,6 +151,10 @@ wait "$backend"
             )
             .env("REB_LIVE_SESSION_ROOT", &self.sessions)
             .env("REB_BRAVE_BINARY", self.root.path().join("brave.sh"))
+            .env(
+                "REB_ORIGIN_TRACE_BACKEND",
+                env!("CARGO_BIN_EXE_origin-trace-backend"),
+            )
             .env("REB_CONSOLE_DOCUMENT_START", "1")
             .env("REB_CAPTURE_REQUEST_CONTENT", "1")
             .env(

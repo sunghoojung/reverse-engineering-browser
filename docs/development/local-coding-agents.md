@@ -182,8 +182,17 @@ it. It acts only on a session this connection started, never on the
 researcher's own session, and it is hidden without `--allow-session-start`.
 `open_url` reports `capture_observed`; false means the page was not recorded.
 Ending the session, or closing its browser by hand, leaves the connection
-usable: the next call names what ended it and the folder that keeps the
-evidence, and `start_live_session` starts the next session.
+usable. The answer to `session_action end` (`mcp_next`), or the next call after
+the browser was closed, names what ended it and the folder that keeps the
+evidence. The connection then goes on reading that evidence: the first read
+starts an idle backend over the session's folder, for this connection alone,
+which captures nothing, publishes no endpoint and ends with the connection. This
+is how an agent reads and replays a recording, which is whole only after the end.
+`session_action` and the browser tools refuse there, and `--require-live` does not
+apply to it, because the connection was told that the session is over. A
+connection that was opened on another session goes back to that one instead,
+unless its own session has a recording: then it goes back at a second
+`session_action end`. `start_live_session` starts the next session from either.
 The input actions (`list_inputs`, `click`, `type`, `press`, `scroll`) send
 real macOS input and need Accessibility for the app that started the
 session: Origin Trace for app sessions, or the terminal or T3 Code app when an

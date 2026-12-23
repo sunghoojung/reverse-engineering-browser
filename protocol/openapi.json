@@ -236,7 +236,7 @@
           }
         ],
         "confirmations": [],
-        "notes": "Runs the same launcher as make live, detached from this process, so the session outlives the MCP connection until it is ended (session_action end) or Brave is closed, or until duration_seconds when that is set.",
+        "notes": "Runs the same launcher as make live, detached from this process, so the session outlives the MCP connection until it is ended (session_action end) or Brave is closed, or until duration_seconds when that is set. After that the connection reads what the session stored, through an idle backend over its folder that ends with the connection; one that was opened on another session goes back there, after a session with a recording only at a second session_action end.",
         "sources": [
           {
             "path": "apps/origin-trace-backend/src/session_launch.rs",

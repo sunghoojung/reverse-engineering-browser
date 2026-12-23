@@ -152,4 +152,8 @@ while os.path.isdir(os.path.dirname(os.path.abspath(sys.argv[0]))):
         );
         assert_eq!(ended["result"]["isError"], false, "{}", tool_text(&ended));
     }
+    // What the last session stored is read once its launcher has ended.
+    let context = mcp.request("tools/call", json!({"name": "get_session_context"}));
+    let context = &context["result"]["structuredContent"];
+    assert_eq!(context["capture_mode"], "idle", "{context}");
 }

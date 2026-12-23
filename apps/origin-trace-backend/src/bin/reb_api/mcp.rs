@@ -46,8 +46,8 @@ use listing::{binary_response, listed_tools};
 use results::tool_message;
 use schema::input_schema;
 use session::{
-    NOT_STARTED_HERE, Over, START_TOOL, Session, UNBOUND, end_started, is_gone, session_operations,
-    start_session,
+    After, NOT_STARTED_HERE, Over, Reading, START_TOOL, Session, UNBOUND, end_started, is_gone,
+    say_next, session_operations, start_session,
 };
 use transport::{
     Frame, decode_request, read_frame, request_id, retire, rpc_error, rpc_result, write_message,
@@ -203,11 +203,90 @@ fn go_home(home: &Option<Binding>, base: &mut Option<String>, guard: &mut super:
     guard.retired = false;
 }
 
-fn over(session: &Option<Session>, why: Over, home: bool) -> String {
-    session.as_ref().map_or_else(
-        || UNBOUND.to_owned(),
-        |session| format!("{} No request was sent.", session.over(why, home)),
-    )
+/// A connection's place among sessions, apart from the endpoint it uses.
+struct Place {
+    /// The session the connection was opened on. An in-app agent goes back to the
+    /// researcher's evidence there when its own session is over. Every later call
+    /// is checked against that binding again.
+    home: Option<Binding>,
+    /// True while the bound session is a running one this connection started.
+    started_here: bool,
+    /// The session started last.
+    session: Option<Session>,
+    /// Set while the connection reads that session after its end.
+    reading: Option<Reading>,
+    /// The answer while there is no session.
+    unbound: String,
+}
+
+impl Place {
+    /// The session this connection started is over. Moves the connection to where it
+    /// is now, and says so.
+    fn over(
+        &mut self,
+        why: Over,
+        base: &mut Option<String>,
+        guard: &mut super::McpEndpointGuard,
+    ) -> String {
+        self.started_here = false;
+        go_home(&self.home, base, guard);
+        let Some(session) = &self.session else {
+            return self.unbound.clone();
+        };
+        let after = session.after(self.home.is_some());
+        if matches!(after, After::Reading { .. }) {
+            self.reading = Some(Reading::Closed);
+            *base = None;
+        }
+        let said = session.over(why, after);
+        self.unbound = format!("{said} No request was sent.");
+        said
+    }
+
+    /// Stops reading an ended session, and says why.
+    fn leave(
+        &mut self,
+        why: String,
+        base: &mut Option<String>,
+        guard: &mut super::McpEndpointGuard,
+    ) -> String {
+        self.reading = None;
+        go_home(&self.home, base, guard);
+        self.unbound = why.clone();
+        why
+    }
+
+    /// Opens the ended session this connection reads, at the first call that needs
+    /// it. An error is the answer to that call.
+    #[cfg(unix)]
+    async fn open(
+        &mut self,
+        base: &mut Option<String>,
+        guard: &mut super::McpEndpointGuard,
+    ) -> Result<(), String> {
+        let (Some(Reading::Closed), Some(session)) = (&self.reading, &self.session) else {
+            return Ok(());
+        };
+        match session.open().await {
+            Ok(stored) => {
+                *base = Some(stored.endpoint.clone());
+                guard.rebind(stored.endpoint_file.clone(), stored.instance_id.clone());
+                self.reading = Some(Reading::Open(stored));
+                Ok(())
+            }
+            Err(session::Refused::Ending(why)) => Err(why),
+            Err(session::Refused::Failed(why)) => Err(self.leave(why, base, guard)),
+        }
+    }
+
+    #[cfg(not(unix))]
+    async fn open(
+        &mut self,
+        _: &mut Option<String>,
+        _: &mut super::McpEndpointGuard,
+    ) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 pub async fn serve(
@@ -230,21 +309,19 @@ pub async fn serve(
     // anything when that fails, and the listing tests compile every schema.
     listed_tools(spec, ops, admission)?;
     let gated = session_operations(spec);
-    // True while the bound session is one this connection started.
-    let mut started_here = false;
-    // The session this connection was opened on. Ending a session it started
-    // returns it there, so an in-app agent goes back to the researcher's
-    // evidence. Every later call is checked against that binding again.
-    let home: Option<Binding> = base.clone().map(|base| {
-        (
-            base,
-            endpoint_guard.endpoint_file.clone(),
-            endpoint_guard.instance_id.clone(),
-        )
-    });
-    // The session started last, and the answer while there is none.
-    let mut session: Option<Session> = None;
-    let mut unbound = UNBOUND.to_owned();
+    let mut place = Place {
+        home: base.clone().map(|base| {
+            (
+                base,
+                endpoint_guard.endpoint_file.clone(),
+                endpoint_guard.instance_id.clone(),
+            )
+        }),
+        started_here: false,
+        session: None,
+        reading: None,
+        unbound: UNBOUND.to_owned(),
+    };
     let stdin = std::io::stdin();
     let mut reader = std::io::BufReader::new(stdin.lock());
     let mut initialized = false;
@@ -302,7 +379,22 @@ pub async fn serve(
                 ))?;
                 continue;
             }
-            if initialized && base.is_some() && !started_here {
+            if initialized && place.reading.is_some() {
+                let home = place.home.is_some();
+                let ends = name == "session_action"
+                    && message["params"]["arguments"]["body"]["action"] == "end";
+                let answer = match &place.session {
+                    Some(session) if ends => {
+                        let left = session.left(home);
+                        place.leave(left, &mut base, &mut endpoint_guard)
+                    }
+                    Some(session) => session.drives_nothing(name),
+                    None => place.unbound.clone(),
+                };
+                write_message(&rpc_result(&id, tool_message(answer, !ends)))?;
+                continue;
+            }
+            if initialized && base.is_some() && !place.started_here {
                 write_message(&rpc_result(
                     &id,
                     tool_message(format!("{name} {NOT_STARTED_HERE}"), true),
@@ -319,19 +411,22 @@ pub async fn serve(
                 ))?;
                 continue;
             }
-            if started_here && let Some(previous) = base.take() {
+            if place.started_here
+                && let Some(previous) = base.take()
+            {
                 end_started(&previous, endpoint_guard.instance_id.as_deref(), timeout).await;
-                started_here = false;
-                endpoint_guard.instance_id = None;
+                // A start that fails leaves the connection where this puts it.
+                place.over(Over::Ended, &mut base, &mut endpoint_guard);
             }
             let (result, started) = start_session(spec, &message["params"]).await;
             #[cfg(unix)]
             if let Some(started) = started {
-                session = Some(Session::of(&started));
-                // The only rebinding: to the exact instance this call started.
+                // To the exact instance this call started.
                 base = Some(started.endpoint.clone());
-                endpoint_guard.rebind(started.endpoint_file, started.instance_id);
-                started_here = true;
+                endpoint_guard.rebind(started.endpoint_file.clone(), started.instance_id.clone());
+                place.session = Some(Session::of(started));
+                place.started_here = true;
+                place.reading = None;
             }
             #[cfg(not(unix))]
             let _ = started;
@@ -344,21 +439,31 @@ pub async fn serve(
         ) {
             // The session this connection started is its own to lose: a browser
             // closed by hand ends the session and never the connection.
-            if started_here
-                && let Some(current) = base.as_deref()
-                && endpoint_guard.verify_endpoint(current).is_err()
-            {
-                unbound = over(&session, Over::Stopped, home.is_some());
-                go_home(&home, &mut base, &mut endpoint_guard);
-                started_here = false;
-                if tool.is_some_and(|name| ops.contains_key(name)) {
-                    write_message(&rpc_result(&id, tool_message(&*unbound, true)))?;
+            let known = tool.is_some_and(|name| ops.contains_key(name));
+            let gone = base
+                .as_deref()
+                .is_some_and(|current| endpoint_guard.verify_endpoint(current).is_err());
+            if gone && place.started_here {
+                place.over(Over::Stopped, &mut base, &mut endpoint_guard);
+                if known {
+                    write_message(&rpc_result(&id, tool_message(&*place.unbound, true)))?;
                     continue;
                 }
+            } else if gone && place.reading.is_some() {
+                // The files of the ended session are still there to be opened again.
+                place.reading = Some(Reading::Closed);
+                base = None;
+            }
+            if initialized
+                && known
+                && let Err(why) = place.open(&mut base, &mut endpoint_guard).await
+            {
+                write_message(&rpc_result(&id, tool_message(why, true)))?;
+                continue;
             }
             let Some(current) = base.as_deref() else {
-                if tool.is_some_and(|name| ops.contains_key(name)) {
-                    write_message(&rpc_result(&id, tool_message(&*unbound, true)))?;
+                if known {
+                    write_message(&rpc_result(&id, tool_message(&*place.unbound, true)))?;
                     continue;
                 }
                 let response = dispatch(
@@ -387,8 +492,11 @@ pub async fn serve(
             }
             // Preserve preflight rejection for unknown, hidden, binary and
             // invalid tools: live checks must not turn those into HTTP calls.
+            // The ended session of this connection is read on purpose, and said to be
+            // over, so it is no idle backend taken for a live one.
             let live_preflight = initialized
                 && endpoint_guard.require_live
+                && place.reading.is_none()
                 && message["method"] == "tools/call"
                 && message["params"]["name"]
                     .as_str()
@@ -457,7 +565,7 @@ pub async fn serve(
         )
         .await;
         // The browser can be closed while a call is under way, too.
-        if started_here
+        if place.started_here
             && response["result"]["isError"] == true
             && let Some(current) = base.as_deref()
         {
@@ -466,33 +574,25 @@ pub async fn serve(
                 .is_some_and(|text| text.contains("The capture browser is not running"));
             let patience = std::time::Duration::from_secs(if closed { 5 } else { 0 });
             if is_gone(&mut endpoint_guard, current, patience).await {
-                unbound = over(&session, Over::Stopped, home.is_some());
-                if let Some(session) = &session {
-                    let error = response["result"]["content"][0]["text"]
-                        .as_str()
-                        .unwrap_or_default();
-                    response["result"] = tool_message(
-                        format!("{error} {}", session.over(Over::Stopped, home.is_some())),
-                        true,
-                    );
-                }
-                go_home(&home, &mut base, &mut endpoint_guard);
-                started_here = false;
+                let over = place.over(Over::Stopped, &mut base, &mut endpoint_guard);
+                let error = response["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap_or_default();
+                response["result"] = tool_message(format!("{error} {over}"), true);
             }
         }
         // An ended session's backend is about to stop. Never send it more
-        // work: wait for a new start, or retire the connection.
+        // work: read what it stored, wait for a new start, or retire the connection.
         if tool == Some("session_action")
             && message["params"]["arguments"]["body"]["action"] == "end"
             && response["result"]["isError"] == false
         {
             if allow_session_start {
-                unbound = over(&session, Over::Ended, home.is_some());
-                go_home(&home, &mut base, &mut endpoint_guard);
+                let next = place.over(Over::Ended, &mut base, &mut endpoint_guard);
+                say_next(&mut response["result"], &next);
             } else {
                 endpoint_guard.retired = true;
             }
-            started_here = false;
         }
         write_message(&response)?;
     }

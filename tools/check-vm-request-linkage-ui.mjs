@@ -80,10 +80,11 @@ function response(body, status = 200, etag = 'analysis-a') {
 }
 
 async function loadHarness(root) {
-  const [app, chips, initial] = await Promise.all([readResearchUiApp(root), ...['evidence_chips.js', 'app_state.js']
+  const [app, chips, initial, graph] = await Promise.all([readResearchUiApp(root), ...['evidence_chips.js', 'app_state.js', 'block_graph.js']
     .map(name => readFile(join(root, 'apps/research-ui', name), 'utf8'))]);
   const model = evidenceModelsSource(root);
   const code = chips + '\n' + model + '\n' + initial.slice(0, initial.indexOf('      const elements =')) + '\n' +
+    section(graph, 'async function responseError(', '/** What a failed read or layout') +
     section(app, '      function acceptVmOpcodeWorkspace(', '      function vmField(') +
     section(app, '      function textElement(', '      function emptyListboxOption(') +
     section(app, '      function setVmNotice(', '      function requestOriginLabel(') +
@@ -513,6 +514,15 @@ async function checkCacheAndRaces(create) {
   assert.equal(workspaceStatusInFlight, 'ready', 'a revalidating poll never shows the workspace as loading');
   assert.equal(polled.calls.findLast(call => call.url.includes('/opcodes')).options.headers['If-None-Match'], 'opcodes-a');
   assert.equal(polled.state.vmOpcodeWorkspaceStatus, 'ready');
+
+  // Any refusal shows the reason the backend gave, not only a failed worker's.
+  const refused = create();
+  refused.reply = () => response({code: 'storage_failed', error: 'the evidence disk is full'}, 507);
+  await refused.refreshVmAnalysis(A);
+  assert.equal(refused.state.vmAnalysisError, 'the evidence disk is full');
+  refused.reply = () => response(null, 500);
+  await refused.refreshVmAnalysis(A);
+  assert.equal(refused.state.vmAnalysisError, 'Analyzer returned 500', 'a refusal without a reason keeps its status');
 
   for (const detail of ['timeout', 'crash', 'spawn', 'protocol']) {
     const current = create();

@@ -118,7 +118,7 @@
             state.vmOpcodeWorkspaceError = null;
             return;
           }
-          if (!response.ok) throw new Error(`Opcode workspace returned ${response.status}`);
+          if (!response.ok) throw await responseError(response, `Opcode workspace returned ${response.status}`);
           acceptVmOpcodeWorkspace(document, requestId, response.headers.get('ETag'));
         } catch (error) {
           if (!current()) return;
@@ -154,7 +154,7 @@
           const answer = await readVmDocument(`/api/analysis/vm/host-links?${vmDocumentQuery()}`, {}, current, wanted);
           if (!answer) return;
           const {response, document} = answer;
-          if (!response.ok) throw new Error(`Host links returned ${response.status}`);
+          if (!response.ok) throw await responseError(response, `Host links returned ${response.status}`);
           if (!isVmHostLinksDocument(document, workspace)) throw new TypeError('Malformed or stale host links');
           state.vmHostLinks = document;
           state.vmHostLinksStatus = 'ready';
@@ -231,11 +231,7 @@
               noteVmAnalysisCovers(revision, time);
               await refreshVmOpcodeWorkspace(null, key, current, wanted);
             } else {
-              if (!response.ok) {
-                const failure = await response.json().catch(() => null);
-                throw new Error(failure?.code === 'dependency_unavailable' && typeof failure.error === 'string'
-                  ? failure.error.slice(0, 1024) : `Analyzer returned ${response.status}`);
-              }
+              if (!response.ok) throw await responseError(response, `Analyzer returned ${response.status}`);
               if (!isVmAnalysisDocument(document) || !vmAnalysisMatchesSelection(document, selection)) {
                 throw new TypeError('Malformed or mismatched VM analysis response');
               }

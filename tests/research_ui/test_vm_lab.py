@@ -207,7 +207,9 @@ process.stdout.write(JSON.stringify({{accepted,rejected,unknown:isVmHostLinksDoc
     def test_host_link_refresh_preserves_matching_evidence_and_rejects_late_reply(self) -> None:
         fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
         sections = (UI_DIRECTORY / "vm_lab_sections.js").read_text(encoding="utf-8")
-        helper = (sections[sections.index("      async function readVmDocument("):sections.index("      async function refreshVmOpcodeWorkspace(")]
+        graph = (UI_DIRECTORY / "block_graph.js").read_text(encoding="utf-8")
+        helper = (graph[graph.index("async function responseError("):graph.index("/** What a failed read or layout")]
+                  + sections[sections.index("      async function readVmDocument("):sections.index("      async function refreshVmOpcodeWorkspace(")]
                   + sections[sections.index("      const VM_ANALYSIS_WAIT_MS"):sections.index("      // Reads the analysis, the opcode workspace")])
         result = self.run_evidence_model(helper + f"""
 const workspace = {json.dumps(fixture)};

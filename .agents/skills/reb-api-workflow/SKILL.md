@@ -234,7 +234,9 @@ pages uses the narrower setup below.
    means it did not work. `dialog` names an alert, confirm, prompt or
    beforeunload dialog the page opened; read its message in the snapshot and
    answer it with `answer_dialog` (`accept`, `text` for a prompt), since
-   everything else is refused with `dialog_open` until then.
+   everything else is refused with `dialog_open` until then. A dialog with
+   `holds_window` is the browser's own, such as the question where to save a
+   download: `press` `Escape` cancels it.
    `tabs_changed` means a tab or popup window opened or closed; the browser
    tools act on the one `active_title` names, and `switch_tab` goes back.
    `page_state` says what an opened page shows, a dead address included.

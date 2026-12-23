@@ -733,7 +733,11 @@ backend belongs to. Both actions refuse with 409 `idle_backend` unless
   `browser_action` but `answer_dialog` and `wait` are refused with 409
   `dialog_open`. Results name the open dialog under `dialog` with its `kind`
   and `title`; kind `browser` is one of the browser's own, such as a permission
-  request or a sign-in, which refuses nothing by itself.
+  request or a sign-in. It refuses nothing by itself, unless it has
+  `holds_window`: a box macOS puts on the window, such as the question where to
+  save a download, takes every click and key, so `click`, `type` and `press`
+  answer `dialog_open` until it closes. `press` with `Escape` cancels it, and
+  the download with it. `scroll`, `open_url` and the tab actions still work.
 
   The frameworks are loaded at run time, only in the backend process, never in
   its sandboxed analysis workers. The actions

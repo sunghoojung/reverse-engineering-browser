@@ -151,14 +151,18 @@ fn dialogs_of_the_browser_itself_are_named_and_never_taken_for_the_pages() {
         vec![text("A site wants to open this.", AREA)],
         vec![button("Cancel"), button("Open Calculator")],
     ));
-    // A file picker is a sheet on the browser's window.
-    let mut standard = with(
-        "AXWindow",
-        Some("AXStandardWindow"),
-        vec![with("AXSheet", None, vec![button("Open")])],
-    );
+    // The question where to save a download is a sheet on the browser's window,
+    // as a file picker is. The sheet names itself, and the window is not named
+    // for it.
+    let mut sheet = with("AXSheet", None, vec![button("Cancel"), button("Save")]);
+    sheet.name = "save";
+    let mut standard = with("AXWindow", Some("AXStandardWindow"), vec![sheet]);
     standard.name = "Demo";
-    browser(&standard);
+    assert_eq!(browser(&standard), "save");
+    assert_eq!(
+        read(&standard).unwrap().document(true),
+        json!({"kind": "browser", "title": "save", "holds_window": true, "message": ""})
+    );
     // The browser's own window is no dialog.
     standard.children.clear();
     assert!(read(&standard).is_none());

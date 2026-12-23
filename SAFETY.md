@@ -502,7 +502,9 @@ it.
     prompt or beforeunload dialog the page has open, matched by the dialog's
     structure and the page's own address in its title. The browser's own
     dialogs, such as a permission request or a sign-in, are named and never
-    answered.
+    answered. `press` with Escape can cancel one that lies on the browser's
+    window, such as the question where to save a download, and nothing else
+    can be sent to it.
   - `navigate` and `new_tab` hand one HTTP(S) URL without credentials to the
     running capture browser through the same relay as `open_url`. Nothing
     types into the address bar or any other browser field, so no free text

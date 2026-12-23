@@ -46,14 +46,15 @@ impl Within {
 /// A control's name. An option's is its text, which the browser reports as
 /// its value.
 pub(crate) fn control_name<N: Node>(node: &N, role: &str) -> String {
+    clean_name(&whole_name(node, role))
+}
+/// The same as the page has it, uncut.
+pub(crate) fn whole_name<N: Node>(node: &N, role: &str) -> String {
     let name = node.name();
-    if name.trim().is_empty()
-        && matches!(role, OPTION | "menuitem")
-        && let Some(text) = node.value_text()
-    {
-        return clean_name(&text);
+    if name.trim().is_empty() && matches!(role, OPTION | "menuitem") {
+        return node.value_text().unwrap_or(name);
     }
-    clean_name(&name)
+    name
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

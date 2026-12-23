@@ -10,12 +10,16 @@
 use super::hands::{Hands, Screen};
 use super::*;
 use crate::browser_page::{Dialog, PageNode};
+use refs::Kept;
 use std::time::{Duration, Instant};
 
 mod aim;
 mod hover;
 mod input;
 mod label;
+mod living;
+mod own;
+pub(super) mod refs;
 mod typing;
 mod watch;
 
@@ -27,8 +31,6 @@ pub(super) trait Live: Node {
     /// Whether both are the same element, which is known without the browser.
     fn same(&self, other: &Self) -> bool;
     fn parent(&self) -> Option<Self>;
-    /// The whole text of a field, which `value_text` cuts.
-    fn whole_text(&self) -> Option<String>;
     /// Where the selection of a field starts and how long it is, in UTF-16
     /// units.
     fn selection(&self) -> Option<(usize, usize)>;
@@ -87,22 +89,27 @@ pub(super) trait Desk {
     fn focused(&self) -> Option<Self::Node>;
     /// Whether the tab in front loads something.
     fn busy(&self) -> Option<bool>;
-    /// The open dialog and the window it is in.
-    fn dialog(&self) -> Option<(Dialog<Self::Node>, Self::Node)>;
+    /// The open dialogs, each with the window it is in, the one that matters
+    /// most first.
+    fn dialogs(&self) -> Vec<(Dialog<Self::Node>, Self::Node)>;
+    /// The dialog that `window` still is or holds.
+    fn dialog_in(&self, window: &Self::Node) -> Option<Dialog<Self::Node>>;
+    /// Brings a window of the browser to the front.
+    fn raise(&self, window: &Self::Node, until: Instant) -> Result<()>;
     /// Whether a dialog that holds the window it lies on lies on this one.
     fn covers(&self, dialog: &Dialog<Self::Node>, on: &Self::Node) -> bool;
-    /// The element a ref names.
-    fn element(&self, number: u64) -> Result<Self::Node>;
-    /// The element that took the place of the one a ref names, which `page`
-    /// has made anew. `place` is where that was last seen, if it was since the
-    /// snapshot.
+    /// What a ref names.
+    fn kept(&self, number: u64) -> Result<Kept<Self::Node>>;
+    /// The same, once `page` has made its element anew and the ref names the
+    /// one that took its place. `place` is where the old one was last seen, if
+    /// it was since the snapshot.
     fn again(
         &self,
         number: u64,
         page: &Self::Node,
         place: Option<Rect>,
         until: Instant,
-    ) -> Result<Self::Node>;
+    ) -> Result<Kept<Self::Node>>;
     /// The ref of an element, or of the one around it that has one.
     fn ref_of(&self, node: &Self::Node) -> Option<u64>;
     fn showing(&self, page: &Self::Node, until: Instant) -> Result<Showing>;
@@ -227,6 +234,17 @@ fn is_control(node: &impl Node) -> bool {
         .is_some_and(|role| short_role(&role, node.subrole().as_deref()).is_some())
 }
 
+/// The short role of a control, or `None` for anything else.
+fn role_of<N: Live>(node: &N) -> Option<&'static str> {
+    let role = node.role()?;
+    let within = match role.as_str() {
+        // What these are depends on what they sit in.
+        "AXMenuItem" | "AXStaticText" | "AXIncrementor" => within(node),
+        _ => Within::Page,
+    };
+    within.control(&role, node.subrole().as_deref())
+}
+
 /// A control with its role and the state it showed when it was looked at.
 struct Control<N> {
     node: N,
@@ -333,15 +351,15 @@ impl<D: Desk> Scene<D> {
     /// Looks again for a dialog that keeps this input from the page. One can
     /// open while the control is looked for, brought into view and aimed at,
     /// and the browser then drops the click or the key without a word.
-    /// Answers with one that does not.
-    fn refuse_under_dialog(&mut self) -> Result<Option<Opened<D>>> {
+    /// Answers with those that do not.
+    fn refuse_under_dialog(&mut self) -> Result<Vec<Opened<D>>> {
         let open = self.not_held()?;
-        self.dialog = open.is_some();
+        self.dialog = !open.is_empty();
         Ok(open)
     }
-    fn not_held(&self) -> Result<Option<Opened<D>>> {
-        let open = self.desk.dialog();
-        let held = open.as_ref().and_then(|(dialog, on)| {
+    fn not_held(&self) -> Result<Vec<Opened<D>>> {
+        let open = self.desk.dialogs();
+        let held = open.iter().find_map(|(dialog, on)| {
             held_by(dialog, Some(&self.input), || self.desk.covers(dialog, on))
         });
         held.map_or(Ok(open), Err)
@@ -351,7 +369,8 @@ impl<D: Desk> Scene<D> {
     /// open before: it keeps every input out.
     fn opened_a_dialog(&self) -> bool {
         self.desk
-            .dialog()
+            .dialogs()
+            .first()
             .is_some_and(|(dialog, _)| !self.dialog || dialog.kind.is_from_page())
     }
 
@@ -359,7 +378,7 @@ impl<D: Desk> Scene<D> {
     /// open.
     fn await_dialog(&self) {
         let deadline = self.desk.now() + DIALOG_WAIT;
-        while self.desk.dialog().is_none() && self.desk.now() < deadline {
+        while self.desk.dialogs().is_empty() && self.desk.now() < deadline {
             self.desk.sleep(Duration::from_millis(80));
         }
     }

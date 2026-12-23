@@ -1,14 +1,17 @@
 //! The dialog open in the capture browser: naming it, refusing work it would
 //! hold up, and pressing its own buttons.
+use super::desk::Mac;
 use super::*;
-use crate::browser_page::{Dialog, Own, lies_on, page_hosts, read_dialog};
+use crate::browser_page::{Dialog, Own, by_weight, lies_on, page_hosts, read_dialog};
+use crate::native_input::steps::Scene;
 
-/// The open dialog and the window it is in. One of the page's comes before
-/// one of the browser's own. The page is searched for its hosts only for a box
-/// that can be the page's: this is asked again and again while an input runs,
-/// and a permission request can stay open for long.
-pub(super) fn open_dialog(app: &Ax, window: &Ax) -> Option<(Dialog<Ax>, Ax)> {
-    let mut browsers = None;
+/// The open dialogs, each with the window it is in, the one that matters most
+/// first. One of the page's holds everything else up, so it is then the only
+/// one. The page is searched for its hosts only for a box that can be the
+/// page's: this is asked again and again while an input runs, and a permission
+/// request can stay open for long.
+pub(super) fn open_dialogs(app: &Ax, window: &Ax) -> Vec<(Dialog<Ax>, Ax)> {
+    let mut open = Vec::new();
     let mut hosts = None;
     for candidate in app.elements("AXWindows") {
         // Most calls end here: no other window is a dialog.
@@ -22,14 +25,23 @@ pub(super) fn open_dialog(app: &Ax, window: &Ax) -> Option<(Dialog<Ax>, Ax)> {
                     .map(|page| page_hosts(page, deadline))
                     .unwrap_or_default()
             });
-            dialog = read_dialog(&candidate, hosts)?;
+            match read_dialog(&candidate, hosts) {
+                Some(read) => dialog = read,
+                None => continue,
+            }
         }
         if dialog.kind.is_from_page() {
-            return Some((dialog, candidate));
+            return vec![(dialog, candidate)];
         }
-        browsers.get_or_insert((dialog, candidate));
+        open.push((dialog, candidate));
     }
-    browsers
+    by_weight(&mut open);
+    open
+}
+
+/// The one of them that matters most.
+pub(super) fn open_dialog(app: &Ax, window: &Ax) -> Option<(Dialog<Ax>, Ax)> {
+    open_dialogs(app, window).into_iter().next()
 }
 
 /// Whether the browser's dialog, found in `on`, lies on `window`. Asked of one
@@ -120,7 +132,8 @@ pub fn answer_dialog(pid: i32, accept: bool, text: Option<&str>, until: Instant)
         return Err(lost("No dialog is open. Nothing was pressed."));
     };
     if let Some(own) = dialog.own {
-        return answer_own(&app, &dialog, own, &shown, accept, until);
+        let desk = Mac { pid, app, window };
+        return answer_own(desk, &dialog, own, shown, accept, until);
     }
     let kind = dialog.kind.name();
     if let Some(text) = text {
@@ -185,13 +198,12 @@ pub fn answer_dialog(pid: i32, accept: bool, text: Option<&str>, until: Instant)
     Ok(result)
 }
 
-/// Cancels a dialog of the browser's own that keeps input from the page. What
-/// one of them asks is the researcher's to decide, so none is ever accepted.
+/// Cancels a dialog of the browser's own that keeps input from the page.
 fn answer_own(
-    app: &Ax,
+    desk: Mac,
     dialog: &Dialog<Ax>,
     own: Own,
-    shown: &Ax,
+    shown: Ax,
     accept: bool,
     until: Instant,
 ) -> Result<Value> {
@@ -206,52 +218,12 @@ fn answer_own(
             own.explained()
         )));
     }
-    let open = || {
-        // A sheet is part of the window it holds; the others are windows.
-        read_dialog(shown, &[]).is_some_and(|now| now.own == Some(own))
-            && (matches!(own, Own::Sheet { .. })
-                || app
-                    .elements("AXWindows")
-                    .iter()
-                    .any(|window| window.same(shown)))
+    let mut scene = Scene {
+        desk,
+        page: shown.retain(),
+        input: Input::Press("Escape", ESCAPE),
+        dialog: true,
+        hands: hands::Hands::new(Quartz),
     };
-    let closes = |limit: Duration| {
-        let deadline = Instant::now() + left(until, limit);
-        while open() {
-            if Instant::now() >= deadline {
-                return false;
-            }
-            sleep(Duration::from_millis(80));
-        }
-        true
-    };
-    let pid = app.pid().unwrap_or_default();
-    let pressed = dialog
-        .dismiss
-        .as_ref()
-        .is_some_and(|button| button.perform("AXPress") == AX_SUCCESS);
-    let mut closed = pressed && closes(Duration::from_millis(1500));
-    if !closed {
-        // Escape does the same, wherever the focus is in the browser.
-        if !focused_app(pid) {
-            activate(app, shown, pid, until)?;
-        }
-        hands::Hands::new(Quartz).key(ESCAPE, &[]);
-        closed = closes(Duration::from_secs(3));
-    }
-    let mut result = json!({
-        "ok": closed,
-        "action": "answer_dialog",
-        "kind": dialog.kind.name(),
-        "accepted": false,
-        "confirmed": closed,
-    });
-    if closed {
-        result["note"] = json!(own.cancelled());
-    } else {
-        result["unconfirmed"] = json!(
-            "Cancel was pressed, but the browser's box is still open. Ask the researcher to close it."
-        );
-    }
-    Ok(result)
+    scene.cancel(dialog, &shown, until)
 }

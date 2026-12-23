@@ -122,6 +122,8 @@ impl Own {
 
 pub struct Dialog<N> {
     pub kind: DialogKind,
+    /// The box itself, which tells it from the next one of its kind.
+    pub root: N,
     /// What one of the browser's own is.
     pub own: Option<Own>,
     /// The dialog's own heading, which names the document it came from.
@@ -135,6 +137,18 @@ pub struct Dialog<N> {
     pub field: Option<N>,
     /// Where it lies, which the window it lies on repeats.
     frame: Option<Rect>,
+}
+
+/// Puts the dialogs that are open at once, in the order the windows came, into
+/// the order they matter in: one of the page's, one that keeps input from the
+/// page, a question beside it, and any other.
+pub fn by_weight<N, W>(open: &mut [(Dialog<N>, W)]) {
+    open.sort_by_key(|(dialog, _)| match dialog.own {
+        None => 0,
+        Some(own) if own.blocks_input() == Some(true) => 1,
+        Some(Own::Question) => 2,
+        Some(_) => 3,
+    });
 }
 
 impl<N> Dialog<N> {
@@ -340,6 +354,7 @@ pub fn read_dialog<N: Node>(window: &N, hosts: &[String]) -> Option<Dialog<N>> {
     let (message, message_cut) = native_input::clean_text(&message, MESSAGE_CHARS);
     Some(Dialog {
         kind,
+        root: root.clone_handle(),
         own: None,
         title: native_input::clean_name(&title),
         message,
@@ -425,6 +440,7 @@ fn app_alert<N: Node>(window: &N) -> Dialog<N> {
                 native_input::clean_text(&parts.texts.join(" "), MESSAGE_CHARS);
             Dialog {
                 kind: DialogKind::BeforeUnload,
+                root: window.clone_handle(),
                 own: None,
                 title: String::new(),
                 message,
@@ -445,6 +461,7 @@ fn browser_dialog<N: Node>(own: Own, root: &N, texts: Vec<String>) -> Dialog<N> 
     let (message, message_cut) = native_input::clean_text(&texts.join(" "), MESSAGE_CHARS);
     Dialog {
         kind: DialogKind::Browser,
+        root: root.clone_handle(),
         own: Some(own),
         title: native_input::clean_name(&root.name()),
         message,

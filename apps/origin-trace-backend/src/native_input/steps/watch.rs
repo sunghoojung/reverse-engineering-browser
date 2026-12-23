@@ -1,4 +1,5 @@
 //! What an input did, as far as the page shows it.
+use super::aim::Mark;
 use super::typing::reading;
 use super::*;
 use crate::native_input::motion::{Movement, Toward, Track, movement};
@@ -18,6 +19,9 @@ pub(super) struct Look<N> {
     at: At<N>,
     /// Whether the tab loads something.
     pub busy: Option<bool>,
+    /// The short role of what has the focus, `page` when that is the page
+    /// itself, and `other` for a part of it that is no control.
+    pub role: Option<&'static str>,
 }
 impl<N: Live> Look<N> {
     /// Whether `now` shows that a key did something. A tab that finishes
@@ -100,9 +104,18 @@ impl<D: Desk> Scene<D> {
     pub(super) fn look(&self) -> Look<D::Node> {
         let focus = self.focus();
         let node = focus.as_ref();
+        let control = node.and_then(Control::of);
+        let role = node.map(|node| match (&control, node.role().as_deref()) {
+            (Some(control), _) => control.role,
+            // One part of a date has the focus.
+            (_, Some("AXIncrementor")) => Control::around(node).map_or("other", |field| field.role),
+            (_, Some("AXWebArea")) => "page",
+            _ => "other",
+        });
         Look {
+            role,
             at: At {
-                state: node.and_then(Control::of).map(|control| control.state),
+                state: control.map(|control| control.state),
                 text: node.map(reading),
                 caret: node.and_then(Live::selection),
                 focus,
@@ -301,7 +314,12 @@ impl<D: Desk> Scene<D> {
     /// from where the page says they are, so one is chosen through
     /// accessibility: the page gets the same `input` and `change` events as for
     /// a person.
-    pub(super) fn choose(&mut self, option: &Control<D::Node>, until: Instant) -> Result<Seen> {
+    pub(super) fn choose(
+        &mut self,
+        mark: &Mark<D::Node>,
+        option: &Control<D::Node>,
+        until: Instant,
+    ) -> Result<Seen> {
         let select = option
             .select()
             .ok_or_else(|| lost("That option's select is gone. Nothing was chosen."))?;
@@ -309,7 +327,13 @@ impl<D: Desk> Scene<D> {
             return Err(lost("That option is disabled, so it was not chosen."));
         }
         let name = option.node.value_text().unwrap_or_default();
+        let stays = self.is_told_apart(mark).map_err(unsent)?;
         self.refuse_under_dialog()?;
+        if !(stays && self.is_itself(mark, false).map_err(unsent)?) {
+            return Err(lost(
+                "The page has taken that option out or made it anew. Nothing was chosen. Take a new snapshot.",
+            ));
+        }
         if !option.node.press() {
             return Err(lost(
                 "The browser refused to choose that option. Nothing was chosen.",

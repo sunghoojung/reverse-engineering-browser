@@ -282,11 +282,80 @@ fn what_a_part_is_is_never_guessed() {
     assert!(told_apart > refused * 5, "{told_apart} {refused}");
 }
 
+/// Blink puts the parts together, finds no such date and gives the page an
+/// empty value, while every part still shows its number.
+#[test]
+fn a_date_the_calendar_does_not_have_is_neither_typed_nor_read() {
+    let of = |format: &'static str, texts: &[&'static str]| {
+        texts
+            .iter()
+            .map(move |text| (format, *text))
+            .collect::<Vec<_>>()
+    };
+    let none = [
+        of(
+            "Mdy",
+            &["2026-02-29", "2026-02-31", "2026-04-31", "1900-02-29"],
+        ),
+        of(
+            "dMy",
+            &["2025-02-29", "2026-06-31", "2026-09-31", "2026-11-31"],
+        ),
+        // A date field ends in the middle of a month.
+        of("yMd", &["275760-09-14", "275760-10-01", "275760-12-31"]),
+        of("wy", &["2025-W53", "2027-W53", "2024-W53", "275760-W38"]),
+        of("My", &["275760-10"]),
+        of("MdyHm", &["2026-04-31T09:30", "275760-09-13T00:01"]),
+    ];
+    for (format, text) in none.concat() {
+        let field = field(format, "", "");
+        assert_eq!(parts(&field, text).unwrap_err(), NO_DATE, "{text}");
+        let told = told(&holding(format, field, text));
+        assert_eq!(told.as_deref(), Some(""), "{text}");
+    }
+    let known = [
+        of(
+            "Mdy",
+            &["2024-02-29", "2000-02-29", "2026-02-28", "2026-12-31"],
+        ),
+        of("yMd", &["275760-09-13", "0001-01-01"]),
+        // These years have 53 weeks, and no others from 2015 to 2032.
+        of("wy", &["2015-W53", "2020-W53", "2026-W53", "2032-W53"]),
+        of("wy", &["2027-W52", "275760-W37", "0001-W01"]),
+        of("My", &["275760-09"]),
+        of("MdyHm", &["275760-09-13T00:00", "2024-02-29T23:59"]),
+    ];
+    for (format, text) in known.concat() {
+        let field = field(format, "", "");
+        let typed = digits(parts(&field, text));
+        assert_eq!(typed.unwrap(), by_hand(format, text), "{text}");
+        let told = told(&holding(format, field, text));
+        assert_eq!(told.as_deref(), Some(text), "{text}");
+    }
+    let long = (2015..=2032)
+        .filter(|year| parts(&field("wy", "", ""), &format!("{year}-W53")).is_ok())
+        .collect::<Vec<_>>();
+    assert_eq!(long, [2015, 2020, 2026, 2032]);
+    // A part can show a zero before it is filled.
+    let shown = |value| Shown {
+        least: Some(1),
+        most: 275_760,
+        value: Some(value),
+        name: Some("Year"),
+    };
+    let mut week = field("wy", "", "");
+    week[0].value = Some(1);
+    week[1] = shown(0);
+    assert_eq!(told(&week).as_deref(), Some(""));
+}
+
 #[test]
 fn a_part_the_browser_names_is_what_it_says() {
     // One day of the fifth of July, or of the seventh of May.
     let mut parts_of_it = field("Mdy", "2026-05-07", "2026-05-07");
     assert_eq!(parts(&parts_of_it, "2026-05-07").unwrap_err(), UNTOLD);
+    // The arrows to the side do nothing in a field that runs from the right.
+    assert!(UNTOLD.contains("press Tab") && !UNTOLD.contains("ArrowRight"));
     assert_eq!(
         told(&holding("Mdy", parts_of_it.clone(), "2026-05-07")),
         None

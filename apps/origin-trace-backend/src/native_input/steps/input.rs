@@ -1,8 +1,8 @@
 //! Trusted clicks, keys and scrolling, each sent only once it is certain that
 //! the page gets it. Aiming is in `aim`, typing in `typing`, and what can be
 //! seen of an effect in `watch`.
-use super::aim::Mark;
-use super::watch::{Effect, loads};
+use super::aim::{Last, Mark};
+use super::watch::{Effect, Took, loads};
 use super::*;
 use crate::browser_page::{Own, add_note, ref_name};
 use crate::native_input::motion::Toward;
@@ -85,7 +85,7 @@ impl<D: Desk> Scene<D> {
                         center(&frame),
                         self.page.frame().unwrap_or(frame),
                     );
-                    let seen = self.choose(&option, until)?;
+                    let seen = self.choose(&mark, &option, until)?;
                     result["ok"] = json!(seen.is_ok());
                     result["selected"] = json!(seen.is_ok());
                     report(&mut result, seen);
@@ -103,15 +103,25 @@ impl<D: Desk> Scene<D> {
             };
             Ok((control, scene.desk.busy() == Some(false), scene.viewport()?))
         };
-        let (point, mut found, (control, idle, viewport)) =
-            match self.ready_on(&mut mark, until, read) {
-                Ok(ready) => ready,
-                Err(_) if mark.unseen && count == 1 => return self.tick(&mark, result, until),
-                Err(error) => return Err(unsent(error)),
-            };
+        let mut ready = self.ready_on(&mut mark, until, by_point, read);
+        if ready.is_err() && mark.unseen {
+            self.refuse_buried(&mark).map_err(unsent)?;
+            if count == 1
+                && let Some(took) = self.tick(&mark, &mut result, until)?
+            {
+                took.write(&mut result);
+                add_note(&mut result, mark.note().unwrap_or_default());
+                return Ok(result);
+            }
+            if self.use_surroundings(&mut mark).map_err(unsent)? {
+                ready = self.ready_on(&mut mark, until, by_point, read);
+            }
+        }
+        let (point, mut found, (control, idle, viewport)) = ready.map_err(unsent)?;
         self.hands.click(point, 1, mark.held());
         // The first click can change what is there.
-        let twice = count == 2 && self.still_on(&mark, point, &mut found);
+        let twice =
+            count == 2 && matches!(self.still_on(&mark, point, &mut found, false), Ok(Last::On));
         if twice {
             self.hands.click(point, 2, mark.held());
         }
@@ -131,33 +141,38 @@ impl<D: Desk> Scene<D> {
         Ok(result)
     }
 
-    /// Changes a hidden box the way the keyboard does. Pages hide the box and
-    /// draw their own, and some labels are left out of the accessibility tree.
-    fn tick(&mut self, mark: &Mark<D::Node>, mut result: Value, until: Instant) -> Result<Value> {
+    /// Changes a hidden box the way the keyboard does, or answers with nothing
+    /// when it does not take the focus. Pages hide the box and draw their own,
+    /// and some labels are left out of the accessibility tree.
+    fn tick(
+        &mut self,
+        mark: &Mark<D::Node>,
+        result: &mut Value,
+        until: Instant,
+    ) -> Result<Option<Took>> {
         let control = Control::of(&mark.node);
-        let gone = || {
-            unsent(lost(format!(
-                "{} is a hidden box: no label of it that shows was found for certain, and it does not take the keyboard focus. Click what the page shows for it, by x and y from a screenshot.",
-                mark.it()
-            )))
-        };
         mark.node.take_focus();
         if !self.settles(until, || {
             self.focus().is_some_and(|focus| focus.same(&mark.node))
         }) {
-            return Err(gone());
+            return Ok(None);
         }
         let idle = self.desk.busy() == Some(false);
         let place_of = center(&frame_of(&mark.node));
-        place(&mut result, place_of, self.viewport().map_err(unsent)?);
-        self.refuse_under_dialog()?;
+        place(result, place_of, self.viewport().map_err(unsent)?);
         let mut known = Some(mark.node.clone_handle());
-        if !self.key(&mut known, (SPACE, &[]), |_, _| false) {
-            return Err(gone());
+        let stays = self.is_told_apart(mark).map_err(unsent)?;
+        self.refuse_under_dialog()?;
+        if !(stays
+            && self.is_itself(mark, false).map_err(unsent)?
+            && self.key(&mut known, (SPACE, &[]), |_, _| false))
+        {
+            return Err(unsent(lost(format!(
+                "{} is a hidden box, and the page took it out or moved the keyboard focus away from it before it could be changed. Take a new snapshot.",
+                mark.it()
+            ))));
         }
-        self.watch(control.as_ref(), 1, idle).write(&mut result);
-        add_note(&mut result, mark.note().unwrap_or_default());
-        Ok(result)
+        Ok(Some(self.watch(control.as_ref(), 1, idle)))
     }
 
     fn press_action(&mut self, name: &str, code: u16, until: Instant) -> Result<Value> {
@@ -175,7 +190,7 @@ impl<D: Desk> Scene<D> {
             };
             if self.key(&mut Some(focus), (code, &[]), |_, _| false) {
                 let effect = self.follow(Some(&before), &mut tracks, toward(name), until);
-                return Ok(pressed(name, effect));
+                return Ok(pressed(name, before.role, effect));
             }
         }
         Err(lost(
@@ -197,8 +212,10 @@ impl<D: Desk> Scene<D> {
         }
         let mut tracks = self.track();
         let before = self.look();
-        let asks =
-            |open: Option<Opened<D>>| open.filter(|(dialog, _)| dialog.own == Some(Own::Question));
+        let asks = |open: Vec<Opened<D>>| {
+            let mut open = open.into_iter();
+            open.find(|(dialog, _)| dialog.own == Some(Own::Question))
+        };
         let answers = |(dialog, _): Opened<D>| {
             lost(format!(
                 "The browser asks the researcher something ({}), and Escape would answer it, so no key was sent. Click the page first, then press Escape.",
@@ -229,7 +246,7 @@ impl<D: Desk> Scene<D> {
             return Err(against.unwrap_or_else(elsewhere));
         }
         let effect = self.follow(Some(&before), &mut tracks, Toward::Any, until);
-        let mut result = pressed("Escape", effect);
+        let mut result = pressed("Escape", before.role, effect);
         if before.busy == Some(true) {
             let stopped = self.desk.busy() == Some(false);
             add_note(
@@ -249,7 +266,7 @@ impl<D: Desk> Scene<D> {
         let middle = center(&self.viewport().map_err(unsent)?);
         let mut mark = Mark::point(&self.page, middle, "the middle of the page");
         let (.., mut tracks) = self
-            .ready_on(&mut mark, until, |scene, _, _| Ok(scene.track()))
+            .ready_on(&mut mark, until, false, |scene, _, _| Ok(scene.track()))
             .map_err(unsent)?;
         self.hands.wheel(dx, dy);
         let effect = self.follow(None, &mut tracks, Toward::Wheel { dx, dy }, until);
@@ -278,8 +295,13 @@ impl<D: Desk> Scene<D> {
     }
 }
 
-fn pressed(name: &str, effect: Effect) -> Value {
+/// `role` is of what had the focus, which a page can have moved since it was
+/// last looked at: Enter then presses another button than the one meant.
+fn pressed(name: &str, role: Option<&str>, effect: Effect) -> Value {
     let mut result = json!({"ok": true, "action": "press", "key": name});
+    if let Some(role) = role {
+        result["focus_role"] = json!(role);
+    }
     report(
         &mut result,
         match effect {

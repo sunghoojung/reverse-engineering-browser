@@ -40,8 +40,9 @@ const SCROLL_PIXELS: u32 = 0;
 const NUMBER_FLOAT64: CFIndex = 6;
 /// `kCGEventSourceStateCombinedSessionState`: what every app sees.
 const SESSION_STATE: i32 = 0;
-/// Text read back from one field, in UTF-16 units.
-const FIELD_UNITS: CFIndex = 1 << 22;
+/// The most of one text that is read, in UTF-16 units: a page's whole text, so
+/// that two that differ only near their end are not taken for the same.
+const TEXT_UNITS: CFIndex = 1 << 22;
 const AX_SUCCESS: i32 = 0;
 const AX_ACTION_UNSUPPORTED: i32 = -25206;
 /// `kProcessTransformToUIElementApplication`: registered with the window
@@ -253,17 +254,14 @@ impl Drop for Cf {
 fn cfstr(text: &str) -> Cf {
     Cf(unsafe { (api().cf_string)(null(), text.as_ptr(), text.len() as CFIndex, UTF8, 0) })
 }
-/// A bounded prefix of a string; an unpaired surrogate becomes `?`.
+/// A string of at most `TEXT_UNITS`; an unpaired surrogate becomes `?`.
 fn string(value: CFTypeRef) -> Option<String> {
-    string_of(value, 4096)
-}
-fn string_of(value: CFTypeRef, limit: CFIndex) -> Option<String> {
     let a = api();
     unsafe {
         if value.is_null() || (a.cf_type)(value) != (a.cf_string_type)() {
             return None;
         }
-        let length = (a.cf_length)(value).min(limit);
+        let length = (a.cf_length)(value).min(TEXT_UNITS);
         let mut buffer = vec![0u8; length as usize * 4 + 4];
         let mut used: CFIndex = 0;
         (a.cf_bytes)(

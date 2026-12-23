@@ -390,9 +390,9 @@ fn an_opened_page_that_failed_did_not_work() {
 }
 
 #[test]
-fn an_input_that_changed_the_tabs_worked_and_says_which_is_in_front() {
+fn tabs_that_changed_confirm_what_was_sent_and_say_which_is_in_front() {
     let place = listed(vec![popup("Pay - Brave", vec![])], 0).place();
-    let mut click = json!({"ok": false, "action": "click", "x": 1, "y": 1,
+    let mut click = json!({"ok": true, "action": "click", "x": 1, "y": 1,
         "confirmed": false, "unconfirmed": "?"});
     note_tabs(&mut click, place.clone());
     checked("BrowserActionResult", &click, "click");
@@ -402,6 +402,18 @@ fn an_input_that_changed_the_tabs_worked_and_says_which_is_in_front() {
     assert_eq!(click["tabs_changed"], true);
     assert_eq!(click["active_title"], "Pay");
     assert_eq!(click["active_popup"], true);
+    // The first of two clicks opened a tab, and the second was not sent.
+    let mut cut = json!({"ok": false, "action": "click", "x": 1, "y": 1,
+        "confirmed": false, "unconfirmed": "the second was not"});
+    note_tabs(&mut cut, place.clone());
+    checked("BrowserActionResult", &cut, "click");
+    assert_eq!(
+        (&cut["ok"], &cut["confirmed"]),
+        (&json!(false), &json!(false))
+    );
+    assert_eq!(cut["unconfirmed"], "the second was not");
+    assert_eq!(cut["tabs_changed"], true);
+    assert!(cut["note"].as_str().unwrap().contains("meanwhile"));
     // Whether typed text is in its field is for the field to say.
     let mut typed = json!({"ok": false, "action": "type", "characters": 3,
         "confirmed": false, "unconfirmed": "?"});
@@ -563,7 +575,8 @@ fn a_history_command_says_what_the_page_it_went_to_shows() {
         }
     }
     // A dialog a page opens before it shows anything looks like a crash.
-    let alert = || Some(json!({"kind": "alert", "title": "demo.example says", "blocks_input": true}));
+    let alert =
+        || Some(json!({"kind": "alert", "title": "demo.example says", "blocks_input": true}));
     for (state, dialog, ok, shown, said) in [
         (Loaded, None, true, "loaded", ""),
         (PageState::Loading, None, true, "loading", ""),

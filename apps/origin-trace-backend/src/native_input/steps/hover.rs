@@ -27,8 +27,13 @@ impl<D: Desk> Scene<D> {
         self.reach(&mut mark, until).map_err(unsent)?;
         let look = |scene: &Self| scene.desk.showing(&scene.page, until);
         let before = look(self).map_err(unsent)?;
+        self.check(&mut mark, until).map_err(unsent)?;
         let from = self.desk.pointer();
-        let (point, _) = self.aim(&mut mark, until).map_err(|error| {
+        let mut aimed = self.aim(&mut mark, until);
+        if aimed.is_err() && mark.unseen && self.use_surroundings(&mut mark)? {
+            aimed = self.aim(&mut mark, until);
+        }
+        let (point, _) = aimed.map_err(|error| {
             if self.desk.pointer() == from {
                 unsent(error)
             } else {

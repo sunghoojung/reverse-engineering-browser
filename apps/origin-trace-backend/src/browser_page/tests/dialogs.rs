@@ -234,6 +234,44 @@ fn dialogs_of_the_browser_itself_are_named_and_never_taken_for_the_pages() {
     assert!(read(&standard).is_none());
 }
 
+/// macOS lists the windows from the front to the back, and the box in front can
+/// be one that holds nothing up.
+#[test]
+fn of_several_dialogs_the_one_that_keeps_input_out_comes_first() {
+    let asks = |subrole, title| {
+        let mut dialog = script_dialog(title, vec![], vec![button("Allow"), button("Block")]);
+        dialog.children[0].subrole = Some(subrole);
+        dialog
+    };
+    let mut preview = with("AXWebArea", None, vec![]);
+    preview.url = Some("chrome://print/");
+    let mut group = with("AXGroup", None, vec![preview]);
+    group.name = "Print";
+    let windows = [
+        asks("AXApplicationDialog", "Restore pages?"),
+        asks("AXApplicationAlertDialog", "127.0.0.1:8471 wants to"),
+        with("AXWindow", Some("AXUnknown"), vec![group]),
+        script_dialog(
+            "127.0.0.1:8471 says",
+            vec![text("Hi", AREA)],
+            vec![button("OK")],
+        ),
+    ];
+    let mut order = [0, 1, 2, 3];
+    for _ in 0..4 {
+        order.rotate_left(1);
+        for order in [order, [order[1], order[0], order[3], order[2]]] {
+            let mut open = order
+                .iter()
+                .map(|at| (read(&windows[*at]).unwrap(), *at))
+                .collect::<Vec<_>>();
+            by_weight(&mut open);
+            let at = open.iter().map(|(_, at)| *at).collect::<Vec<_>>();
+            assert_eq!(at, [3, 2, 1, 0], "{order:?}");
+        }
+    }
+}
+
 #[test]
 fn a_page_and_its_frames_give_the_hosts_a_dialog_can_name() {
     let mut page = page();

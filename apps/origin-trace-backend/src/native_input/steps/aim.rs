@@ -4,13 +4,15 @@
 use super::label::{self, is_box};
 use super::*;
 use crate::browser_page::ref_name;
-use crate::native_input::aim::{Readings, beside, lines, spots};
+use crate::native_input::aim::{Readings, beside, is_drawing, lines, spots};
 
 /// How long a page may go on moving something before a click gives up on it.
 const MOVING: Duration = Duration::from_secs(10);
 /// How long the pointer lies on a place before the browser is asked what is
 /// there: a page that shifts under an arriving pointer does so by then.
 const ARRIVAL: Duration = Duration::from_millis(140);
+/// How long the browser has to look at a place, once it was asked about it.
+const ASKED_TWICE: Duration = Duration::from_millis(30);
 /// How long something else may be at a place of a control that does not move.
 const PATIENCE: Duration = Duration::from_millis(700);
 /// How long an element has to come into view, from when it last moved. While a
@@ -27,8 +29,10 @@ const TEXTS: usize = 40;
 pub(super) struct Mark<N> {
     pub node: N,
     /// The point that was asked for, which is kept as it is.
-    point: Option<(f64, f64)>,
-    again: Again,
+    pub point: Option<(f64, f64)>,
+    pub again: Again,
+    /// What a ref stood for in the snapshot.
+    pub kept: Option<Kept<N>>,
     /// Where it was the last time it was looked at.
     seen: Option<Rect>,
     /// What stands for a box that is hidden.
@@ -38,7 +42,7 @@ pub(super) struct Mark<N> {
     pub unseen: bool,
 }
 
-enum Again {
+pub(super) enum Again {
     /// A point of the page, and what an answer calls it.
     Never(&'static str),
     Ref(u64),
@@ -48,19 +52,8 @@ enum Again {
 struct Label<N> {
     parts: Vec<N>,
     places: Vec<(f64, f64)>,
-    /// The places are on words of the label, which the browser tells of.
-    words: bool,
-}
-
-impl<N: Live> Label<N> {
-    /// Whether only the keyboard is left to change the box: no place was found
-    /// for it, or a control of its own lies on the drawing around it. What
-    /// covers the words of a label covers the box as well.
-    fn leaves_the_keys(&self, instead: Option<&N>) -> bool {
-        self.places.is_empty()
-            || !self.words
-                && instead.is_some_and(|found| self.parts.iter().any(|part| found.within(part)))
-    }
+    /// Nothing says that this is the label: it is only the area around the box.
+    around: bool,
 }
 
 impl<N: Live> Mark<N> {
@@ -79,22 +72,45 @@ impl<N: Live> Mark<N> {
             node,
             point: None,
             again,
+            kept: None,
             seen: None,
             label: None,
             redrawn: false,
             unseen: false,
         }
     }
-    /// Whether what was found at a place is this, or a part of it. What stands
-    /// for a hidden box can hold a link or a button of its own, which is not a
-    /// part of the box.
+    /// Whether what was found at a place is this, or a part of it. A control can
+    /// hold another one, as a card that is a link has a button in it, and so can
+    /// what stands for a hidden box: a click there is for that other one.
     fn holds(&self, found: &N) -> bool {
-        found.within(&self.node)
+        if self.is_whole() && found.within(&self.node) {
+            return true;
+        }
+        std::iter::once(&self.node)
+            .chain(self.label.iter().flat_map(|label| &label.parts))
+            .any(|part| label::stands_for(found, part))
+    }
+    /// Whether anything inside counts as this: a point of the page, a text or a
+    /// frame.
+    fn is_whole(&self) -> bool {
+        self.point.is_some()
             || self
-                .label
-                .iter()
-                .flat_map(|label| &label.parts)
-                .any(|part| label::stands_for(found, part))
+                .kept
+                .as_ref()
+                .is_some_and(|kept| !kept.was.kind.actionable())
+    }
+    /// The control inside this one that takes a click on `found`.
+    fn inner(&self, found: &N) -> Option<N> {
+        match label::reach(found, &self.node) {
+            label::Reach::Inner(inner) if !self.is_whole() => Some(inner),
+            _ => None,
+        }
+    }
+    pub fn number(&self) -> Option<u64> {
+        match self.again {
+            Again::Ref(number) => Some(number),
+            _ => None,
+        }
     }
     pub fn it(&self) -> String {
         match self.again {
@@ -115,8 +131,12 @@ impl<N: Live> Mark<N> {
             Some(
                 "The control itself is hidden, and the browser does not say for certain where its label is, so it was changed with the Space key instead of a click.",
             )
-        } else if self.label.is_some() {
-            Some("The control itself is hidden, so its label was used.")
+        } else if let Some(label) = &self.label {
+            Some(if label.around {
+                "The control itself is hidden, it does not take the keyboard focus, and the browser does not say for certain where its label is, so the area around it was pressed."
+            } else {
+                "The control itself is hidden, so its label was used."
+            })
         } else if !self.redrawn {
             None
         } else if matches!(self.again, Again::Ref(_)) {
@@ -129,6 +149,14 @@ impl<N: Live> Mark<N> {
             )
         }
     }
+}
+
+/// How the last look at a place ended.
+pub(super) enum Last {
+    On,
+    Off,
+    /// The page has dropped the control, or it is not the one named any more.
+    Gone,
 }
 
 /// How a look at one place ended.
@@ -214,14 +242,19 @@ impl<D: Desk> Scene<D> {
     /// time and only then looks, so it is asked twice.
     fn found_at(&self, point: (f64, f64)) -> Option<D::Node> {
         let _ = self.desk.hit(point);
-        self.desk.sleep(Duration::from_millis(30));
+        self.desk.sleep(ASKED_TWICE);
         self.desk.hit(point)
     }
 
     /// Looks for a control the page has dropped among those it made since.
-    fn find_again(&self, mark: &mut Mark<D::Node>, until: Instant) -> Result<()> {
-        mark.node = match &mark.again {
-            Again::Ref(number) => self.desk.again(*number, &self.page, mark.seen, until)?,
+    pub(super) fn find_again(&self, mark: &mut Mark<D::Node>, until: Instant) -> Result<()> {
+        let node = match &mark.again {
+            Again::Ref(number) => {
+                let kept = self.desk.again(*number, &self.page, mark.seen, until)?;
+                let node = kept.node.clone_handle();
+                mark.kept = Some(kept);
+                node
+            }
             Again::Named(target) => {
                 let (listing, mut nodes) = self.controls(until)?;
                 let index = resolve(&listing, target)?.1.unwrap_or_default();
@@ -229,7 +262,9 @@ impl<D: Desk> Scene<D> {
             }
             Again::Never(_) => return Err(lost("The page was replaced by another one.")),
         };
-        mark.redrawn = true;
+        // What stood beside it can have been made anew alone.
+        mark.redrawn |= !node.same(&mark.node);
+        mark.node = node;
         mark.label = None;
         Ok(())
     }
@@ -338,8 +373,7 @@ impl<D: Desk> Scene<D> {
     }
 
     /// Finds what to press for a box that cannot be pressed itself: the text of
-    /// its label, a point where the browser answers with the box, or the small
-    /// drawing around it.
+    /// its label, or a point where the browser answers with the box.
     fn use_label(&self, mark: &mut Mark<D::Node>, viewport: &Rect, limit: Instant) -> Result<bool> {
         if !is_box(&mark.node) {
             return Ok(false);
@@ -347,7 +381,7 @@ impl<D: Desk> Scene<D> {
         let mut label = Label {
             parts: Vec::new(),
             places: Vec::new(),
-            words: false,
+            around: false,
         };
         let texts = label::words(&mark.node);
         if let Some(first) = texts.first()
@@ -366,7 +400,6 @@ impl<D: Desk> Scene<D> {
             );
             label.parts.push(text);
         }
-        label.words = !label.places.is_empty();
         if label.places.is_empty() {
             label
                 .places
@@ -379,27 +412,63 @@ impl<D: Desk> Scene<D> {
                         }),
                 );
         }
-        if label.places.is_empty()
-            && let Some(group) = mark.node.parent()
-            && let frame = frame_of(&group)
-            && frame.width <= 240.0
-            && frame.height <= 80.0
-            && !is_control(&group)
-            && label::holds_one_box(&group)
-        {
-            label.places.extend(spots(&frame, &[], viewport));
-            label.parts.push(group);
-        }
         let found = !label.places.is_empty();
         mark.label = Some(label);
         Ok(found)
     }
 
-    /// Looks at a place until two answers agree that `mark` is there.
-    fn rest_on(&self, mark: &Mark<D::Node>, point: (f64, f64), limit: Instant) -> Rest<D::Node> {
+    /// Takes the small area around a hidden box for what the page draws in its
+    /// place, when nothing else is left to change it.
+    pub(super) fn use_surroundings(&self, mark: &mut Mark<D::Node>) -> Result<bool> {
+        let Some(group) = mark.node.parent().filter(|group| {
+            is_drawing(&frame_of(group)) && !is_control(group) && label::holds_one_box(group)
+        }) else {
+            return Ok(false);
+        };
+        mark.unseen = false;
+        mark.label = Some(Label {
+            places: spots(&frame_of(&group), &[], &self.viewport()?),
+            parts: vec![group],
+            around: true,
+        });
+        Ok(true)
+    }
+
+    /// Refuses a hidden box under something that lies over the page there, as a
+    /// control that shows is refused. The label or the drawing of a box, or what
+    /// is around it, lies there as well.
+    pub(super) fn refuse_buried(&self, mark: &Mark<D::Node>) -> Result<()> {
+        let place = center(&frame_of(&mark.node));
+        if !self.viewport()?.contains(place.0, place.1) {
+            return Ok(());
+        }
+        let Some(found) = self.found_at(place) else {
+            return Ok(());
+        };
+        let belongs = self.desk.owns(&found)
+            && (is_drawing(&frame_of(&found))
+                || mark.node.within(&found)
+                || found.within(&label::own_group(&mark.node)));
+        if belongs {
+            Ok(())
+        } else {
+            Err(self.covered(mark, Some(&found)))
+        }
+    }
+
+    /// Looks at a place until two answers agree that `mark` is there, or that a
+    /// control inside it is, for at most `patience`.
+    fn rest_on(
+        &self,
+        mark: &Mark<D::Node>,
+        point: (f64, f64),
+        patience: Duration,
+        limit: Instant,
+    ) -> Rest<D::Node> {
         let placed = mark.node.frame();
-        let deadline = limit.min(self.desk.now() + PATIENCE);
+        let deadline = limit.min(self.desk.now() + patience);
         let mut readings = Readings::default();
+        let mut inside = Readings::default();
         loop {
             let found = self.found_at(point);
             let there = self.desk.in_front()
@@ -412,10 +481,14 @@ impl<D: Desk> Scene<D> {
                 return Rest::On(found);
             }
             if !there {
+                let inner = found
+                    .as_ref()
+                    .is_some_and(|found| self.desk.owns(found) && mark.inner(found).is_some());
+                let taken = inside.take(inner);
                 match mark.node.frame() {
                     None => return Rest::Gone,
                     now if now != placed => return Rest::Moved,
-                    _ if self.desk.now() >= deadline => return Rest::Off(found),
+                    _ if taken || self.desk.now() >= deadline => return Rest::Off(found),
                     _ => {}
                 }
             }
@@ -466,7 +539,7 @@ impl<D: Desk> Scene<D> {
                     && mark
                         .label
                         .as_ref()
-                        .is_none_or(|label| label.leaves_the_keys(instead.as_ref()));
+                        .is_none_or(|label| label.places.is_empty());
                 return Err(self.covered(mark, instead.as_ref()));
             };
             let from = self.desk.pointer();
@@ -474,7 +547,13 @@ impl<D: Desk> Scene<D> {
                 self.hands.move_to(from, point);
                 self.desk.sleep(self.left(limit, ARRIVAL));
             }
-            match self.rest_on(mark, point, limit) {
+            // What still lies there after the first place will not go soon.
+            let patience = if given_up == 0 {
+                PATIENCE
+            } else {
+                PATIENCE / 2
+            };
+            match self.rest_on(mark, point, patience, limit) {
                 Rest::On(found) => return Ok((point, found)),
                 Rest::Moved => given_up = 0,
                 Rest::Gone => {
@@ -490,45 +569,71 @@ impl<D: Desk> Scene<D> {
     }
 
     /// Whether what `known` names, or another part of `mark`, still lies at a
-    /// point. When this answers yes, the last question to the browser was what
-    /// lies there, so the event has to come next.
+    /// point. When this answers with `On`, the last question to the browser was
+    /// what lies there, so the event has to come next. `named` asks right before
+    /// that whether the control still is the one that was named, which the first
+    /// click of two can change.
     pub(super) fn still_on(
         &self,
         mark: &Mark<D::Node>,
         point: (f64, f64),
         known: &mut D::Node,
-    ) -> bool {
+        named: bool,
+    ) -> Result<Last> {
         for _ in 0..4 {
-            let Some(found) = self.found_at(point) else {
-                return false;
+            let _ = self.desk.hit(point);
+            self.desk.sleep(ASKED_TWICE);
+            if named && !self.is_itself(mark, false)? {
+                return Ok(Last::Gone);
+            }
+            let Some(found) = self.desk.hit(point) else {
+                return Ok(Last::Off);
             };
             if found.same(known) {
-                return true;
+                return Ok(Last::On);
             }
             if !(self.desk.owns(&found) && mark.holds(&found)) {
-                return false;
+                return Ok(Last::Off);
             }
             *known = found;
         }
-        false
+        Ok(Last::Off)
     }
 
     /// Brings the pointer onto `mark` for an event that is sent next: `read` is
     /// what the answer has to compare with, and is read before the last look
-    /// for a dialog and at what lies under the pointer.
+    /// for a dialog and at what lies under the pointer. `follows` says that it is
+    /// read from what lies there, and has to be read again when that is another
+    /// element by then.
     pub(super) fn ready_on<T>(
         &mut self,
         mark: &mut Mark<D::Node>,
         until: Instant,
+        follows: bool,
         read: impl Fn(&Self, &Mark<D::Node>, &D::Node) -> Result<T>,
     ) -> Result<((f64, f64), D::Node, T)> {
         let limit = until.min(self.desk.now() + MOVING);
         loop {
             let (point, mut found) = self.aim(mark, until)?;
-            let before = read(self, mark, &found)?;
-            self.refuse_under_dialog()?;
-            if self.still_on(mark, point, &mut found) {
-                return Ok((point, found, before));
+            for _ in 0..4 {
+                let from = found.clone_handle();
+                let before = read(self, mark, &found)?;
+                if !self.is_told_apart(mark)? {
+                    self.find_again(mark, until)?;
+                    break;
+                }
+                self.refuse_under_dialog()?;
+                match self.still_on(mark, point, &mut found, true)? {
+                    Last::On if !follows || found.same(&from) => {
+                        return Ok((point, found, before));
+                    }
+                    Last::On => {}
+                    Last::Off => break,
+                    Last::Gone => {
+                        self.find_again(mark, until)?;
+                        break;
+                    }
+                }
             }
             if self.desk.now() >= limit {
                 return Err(self.restless(mark, until));
@@ -578,6 +683,9 @@ impl<D: Desk> Scene<D> {
                 format!("A box or a bar of the browser's own covers {}.", mark.it())
             });
         }
+        if let Some(inner) = mark.inner(found) {
+            return self.taken_inside(mark, &inner);
+        }
         let mut by = String::new();
         if let Some(number) = self.desk.ref_of(found) {
             by = format!(" ({})", ref_name(number));
@@ -586,6 +694,24 @@ impl<D: Desk> Scene<D> {
         }
         lost(format!(
             "Another part of the page{by} covers {}. Close what covers it or scroll it away, then try again. A new snapshot or a screenshot shows what is there.",
+            mark.it()
+        ))
+    }
+
+    /// Why a click on a control that holds another one was not sent.
+    fn taken_inside(&self, mark: &Mark<D::Node>, inner: &D::Node) -> Error {
+        let role = role_of(inner).unwrap_or("control");
+        // The ref can be one of what is around it.
+        let number = self
+            .desk
+            .ref_of(inner)
+            .filter(|number| {
+                let kept = self.desk.kept(*number);
+                kept.is_ok_and(|kept| kept.node.same(inner))
+            })
+            .map_or(String::new(), |number| format!("{}, ", ref_name(number)));
+        lost(format!(
+            "{0} has another control inside it ({number}role {role}) at every place that was tried, and that one would take the click. Use it if it is what you want, or click a free place of {0} by x and y from a screenshot.",
             mark.it()
         ))
     }
@@ -625,14 +751,24 @@ impl<D: Desk> Scene<D> {
     /// The element a ref names, or the one that took its place when the page
     /// has made it anew.
     pub(super) fn marked(&self, number: u64, until: Instant) -> Result<Mark<D::Node>> {
-        let node = self.desk.element(number)?;
+        let kept = self.desk.kept(number)?;
+        let node = kept.node.clone_handle();
+        // Asked in this order, one that leaves in between counts as gone and not
+        // as one of another page.
+        let belongs = node.within(&self.page);
         let alive = node.lives();
-        if alive && !node.within(&self.page) {
+        if alive && !belongs {
             return Err(stale(number));
         }
-        let mut mark = Mark::new(node, Again::Ref(number));
+        let mut mark = Mark {
+            kept: Some(kept),
+            ..Mark::new(node, Again::Ref(number))
+        };
+        // Bringing something into view changes nothing, whatever it is now.
         if !alive {
             self.find_again(&mut mark, until)?;
+        } else if !matches!(self.input, Input::Scroll { .. }) {
+            self.check(&mut mark, until)?;
         }
         Ok(mark)
     }

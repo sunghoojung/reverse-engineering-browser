@@ -4,8 +4,9 @@
 //! any one question is answered. What an event reaches is decided by how things
 //! are when it is sent, whatever was answered before.
 use super::*;
-use crate::browser_page::read_dialog;
+use crate::browser_page::{by_weight, read_dialog, snapshot};
 use crate::native_input::hands::{Event, What};
+use crate::native_input::steps::refs::Refs;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -29,8 +30,22 @@ pub struct Thing {
     pub disabled: bool,
     /// The box a click on this ticks, as a click on its label does.
     pub ticks: Option<usize>,
-    /// What gets the focus in place of this when it is clicked.
+    /// Left out of the tree, as the words of most labels are. What lies there
+    /// is then the box it ticks.
+    pub untold: bool,
+    /// A box that takes no keyboard focus.
+    pub unfocusable: bool,
+    /// What macOS or the browser says cancels this box, and the window that a
+    /// press of this button closes.
+    pub cancel: Option<usize>,
+    pub closes: Option<usize>,
+    pub identifier: Option<&'static str>,
+    /// What gets the focus in place of this when it is clicked, and what does
+    /// as soon as a character was typed into this.
     pub focuses: Option<usize>,
+    pub passes: Option<usize>,
+    /// Whether the list of a select is open.
+    pub expanded: Option<bool>,
     /// Digits typed into a part of a date so far.
     pub typed: String,
     pub selected: usize,
@@ -63,6 +78,8 @@ pub enum Did {
     /// A key went to this element.
     Typed(Option<usize>, u16, String),
     Wheeled(Option<usize>),
+    /// This element was pressed through accessibility.
+    Chosen(usize),
 }
 
 type Change = Box<dyn Fn(&mut World)>;
@@ -72,19 +89,21 @@ pub struct World {
     pub elements: Vec<Thing>,
     pub focus: Option<usize>,
     pub front: i32,
-    /// The window of the open dialog.
-    pub dialog: Option<usize>,
+    /// The windows of the open dialogs, in the order macOS lists them.
+    pub dialogs: Vec<usize>,
     pub busy: bool,
     pub refs: HashMap<u64, usize>,
     /// What each read of the page for `hover` answers.
     pub showing: Vec<(Vec<(u64, PageNode)>, bool)>,
     /// Run when the button is let go.
     pub clicked: Option<Change>,
+    /// Run as soon as a dialog has closed, as the next question opens.
+    pub closed: Option<Change>,
     pub log: Vec<Did>,
     asked: usize,
     change: Option<(usize, Change)>,
     quiet: bool,
-    pointer: (f64, f64),
+    pub pointer: (f64, f64),
     ahead: Duration,
 }
 
@@ -99,6 +118,27 @@ impl World {
         });
         self.elements[parent].children.push(id);
         id
+    }
+    /// Makes an element and all that is in it anew, as a page does that writes
+    /// a part of itself again.
+    pub fn remake(&mut self, id: usize) -> usize {
+        let new = self.elements.len();
+        let mut copy = self.elements[id].clone();
+        copy.children.clear();
+        self.elements.push(copy);
+        for child in self.elements[id].children.clone() {
+            let child = self.remake(child);
+            self.elements[child].parent = Some(new);
+            self.elements[new].children.push(child);
+        }
+        self.elements[id].gone = true;
+        if let Some(parent) = self.elements[id].parent {
+            let beside = &mut self.elements[parent].children;
+            for child in beside.iter_mut().filter(|child| **child == id) {
+                *child = new;
+            }
+        }
+        new
     }
     /// A window over everything there is so far.
     pub fn add_window(&mut self, pid: i32, element: Thing) -> usize {
@@ -124,9 +164,67 @@ impl World {
         self.add(root, element("AXHeading", title, area));
         self.add(root, element("AXScrollArea", "", area));
         let button = self.add(root, element("AXButton", "OK", area));
-        self.dialog = Some(window);
+        self.dialogs.push(window);
         self.focus = Some(button);
         window
+    }
+    /// The question where to save a file, on a window of the browser, with its
+    /// Cancel button in the focus.
+    pub fn open_sheet(&mut self, on: usize) -> usize {
+        let area = (300.0, 0.0, 200.0, 80.0);
+        if !self.dialogs.contains(&on) {
+            self.dialogs.push(on);
+        }
+        let saves = Thing {
+            identifier: Some("save-panel"),
+            ..element("AXSheet", "save", area)
+        };
+        let sheet = self.add(on, saves);
+        let cancel = Thing {
+            closes: Some(sheet),
+            ..element("AXButton", "Cancel", area)
+        };
+        let cancel = self.add(sheet, cancel);
+        self.elements[sheet].cancel = Some(cancel);
+        self.focus = Some(cancel);
+        sheet
+    }
+    /// The print preview, which has no button that is known.
+    pub fn open_print(&mut self) -> usize {
+        let area = (300.0, 0.0, 200.0, 80.0);
+        let window = Thing {
+            subrole: Some("AXUnknown"),
+            ..element("AXWindow", "Print", area)
+        };
+        let window = self.add_window(BROWSER, window);
+        let root = self.add(window, element("AXGroup", "Print", area));
+        let page = Thing {
+            url: Some("chrome://print/"),
+            ..element("AXWebArea", "Print", area)
+        };
+        self.focus = Some(self.add(root, page));
+        self.dialogs.push(window);
+        window
+    }
+    /// Closes a box of the browser, and opens the one that waited for that.
+    pub fn close(&mut self, id: usize) {
+        self.elements[id].gone = true;
+        self.dialogs.retain(|window| *window != id);
+        if let Some(closed) = self.closed.take() {
+            closed(self);
+        }
+    }
+    /// The value a page finds in a date field: nothing for a day that is not in
+    /// the calendar, whatever the parts show.
+    pub fn date(&self, id: usize) -> Option<String> {
+        let parts = &self.elements[id].children;
+        let value = |at: usize| self.elements[parts[at]].number.map(|number| number as u32);
+        let (month, day, year) = (value(0)?, value(1)?, value(2)?);
+        let leap = year % 4 == 0 && year % 100 != 0 || year % 400 == 0;
+        let february = if leap { 29 } else { 28 };
+        let days = [31, february, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+        let known = month > 0 && (1..=days[month as usize - 1]).contains(&day) && year > 0;
+        known.then(|| format!("{year:04}-{month:02}-{day:02}"))
     }
     pub fn frame(&mut self, id: usize) -> &mut Rect {
         self.elements[id].frame.as_mut().unwrap()
@@ -156,11 +254,16 @@ impl World {
     fn up(&self, id: usize) -> impl Iterator<Item = usize> + '_ {
         std::iter::successors(Some(id), |id| self.elements[*id].parent)
     }
-    /// Whether a dialog of the page keeps an event from it.
+    /// Whether a dialog keeps an event from the page: one of its own, the print
+    /// preview or a sheet.
     fn is_held(&self) -> bool {
-        self.dialog.is_some_and(|window| {
-            let root = self.elements[window].children[0];
-            self.elements[root].subrole == Some("AXApplicationDialog")
+        let inside = self
+            .dialogs
+            .iter()
+            .flat_map(|window| &self.elements[*window].children);
+        inside.map(|id| &self.elements[*id]).any(|root| {
+            let holds = root.subrole == Some("AXApplicationDialog") || root.name == "Print";
+            !root.gone && (holds || root.role == "AXSheet")
         })
     }
     fn tick(&mut self, id: usize) {
@@ -200,6 +303,15 @@ impl World {
         }
     }
     fn type_into(&mut self, id: usize, code: u16, text: &str) {
+        if code == ESCAPE {
+            let up = self.up(id).collect::<Vec<_>>();
+            let of =
+                |id: &&usize| self.dialogs.contains(id) || self.elements[**id].role == "AXSheet";
+            if let Some(open) = up.iter().find(of) {
+                self.close(*open);
+            }
+            return;
+        }
         let next = self.elements[id].parent.and_then(|parent| {
             let parts = &self.elements[parent].children;
             let at = parts.iter().position(|part| *part == id)?;
@@ -215,6 +327,7 @@ impl World {
                 }
                 element.selected = 0;
                 held.push_str(text);
+                self.focus = element.passes.or(self.focus);
             }
             // As Blink fills a part and goes on to the next one.
             "AXIncrementor" if !text.is_empty() => {
@@ -232,9 +345,10 @@ impl World {
     }
 }
 
-/// A handle of the world: the browser, the screen, and the elements.
+/// A handle of the world: the browser, the screen, and the elements. Beside it
+/// is the latest snapshot of the page, with the real refs.
 #[derive(Clone)]
-pub struct Shared(pub Rc<RefCell<World>>);
+pub struct Shared(pub Rc<RefCell<World>>, Rc<RefCell<Option<Refs<Item>>>>);
 
 impl Shared {
     /// A page with nothing on it, in a browser in front.
@@ -246,7 +360,31 @@ impl Shared {
         let page = element("AXWebArea", "Demo", (0.0, 100.0, 800.0, 600.0));
         world.add_window(BROWSER, page);
         world.focus = Some(PAGE);
-        Self(Rc::new(RefCell::new(world)))
+        Self(Rc::new(RefCell::new(world)), Rc::default())
+    }
+    /// Does something that no test counts the questions of.
+    fn quietly<T>(&self, work: impl FnOnce() -> T) -> T {
+        let was = std::mem::replace(&mut self.0.borrow_mut().quiet, true);
+        let done = work();
+        self.0.borrow_mut().quiet = was;
+        done
+    }
+    /// Takes the snapshot the refs of an input are from.
+    pub fn take_snapshot(&self) {
+        let read = self.quietly(|| snapshot(self.item(PAGE), None));
+        let (snapshot, handles) = read.unwrap();
+        let world = self.0.borrow();
+        let number = |handle: &Item| {
+            let mut refs = world.refs.iter();
+            let known = refs.find(|(_, id)| **id == handle.1);
+            known.map_or(1000 + handle.1 as u64, |(number, _)| *number)
+        };
+        *self.1.borrow_mut() = Some(Refs {
+            page: self.item(PAGE),
+            snapshot,
+            numbers: handles.iter().map(number).collect(),
+            handles,
+        });
     }
     pub fn item(&self, id: usize) -> Item {
         Item(self.clone(), id)
@@ -319,7 +457,10 @@ impl Node for Item {
             .read("children", self.1, |element| Some(element.children.clone()))
             .unwrap_or_default()
             .into_iter()
-            .filter(|id| !self.0.0.borrow().elements[*id].gone)
+            .filter(|id| {
+                let element = &self.0.0.borrow().elements[*id];
+                !(element.gone || element.untold)
+            })
             .map(|id| self.0.item(id))
             .collect()
     }
@@ -338,9 +479,22 @@ impl Node for Item {
     fn limit(&self) -> Option<f64> {
         self.0.read("limit", self.1, |element| element.limit)
     }
+    fn expanded(&self) -> Option<bool> {
+        self.0.read("expanded", self.1, |element| element.expanded)
+    }
     fn enabled(&self) -> Option<bool> {
         self.0
             .read("enabled", self.1, |element| Some(!element.disabled))
+    }
+    fn identifier(&self) -> Option<String> {
+        self.0.read("identifier", self.1, |element| {
+            element.identifier.map(str::to_owned)
+        })
+    }
+    fn cancel_button(&self) -> Option<Self> {
+        self.0
+            .read("cancel button", self.1, |element| element.cancel)
+            .map(|id| self.0.item(id))
     }
     fn focused(&self) -> Option<bool> {
         self.0.ask("has focus");
@@ -356,9 +510,6 @@ impl Live for Item {
         self.0
             .read("parent", self.1, |element| element.parent)
             .map(|id| self.0.item(id))
-    }
-    fn whole_text(&self) -> Option<String> {
-        self.value_text().filter(|text| !text.is_empty())
     }
     fn selection(&self) -> Option<(usize, usize)> {
         self.0
@@ -377,12 +528,30 @@ impl Live for Item {
     }
     fn press(&self) -> bool {
         self.0.ask("press");
+        let mut world = self.0.0.borrow_mut();
+        world.log.push(Did::Chosen(self.1));
+        let pressed = world.elements[self.1].clone();
+        if let Some(window) = pressed.closes {
+            world.close(window);
+        }
+        if let Some(expanded) = pressed.expanded {
+            world.elements[self.1].expanded = Some(!expanded);
+        }
+        // An option that is chosen is what its select says.
+        if pressed.role == "AXMenuItem" {
+            let up = world.up(self.1).collect::<Vec<_>>();
+            let mut selects = up.into_iter();
+            if let Some(select) = selects.find(|id| world.elements[*id].expanded.is_some()) {
+                world.elements[select].text = pressed.text;
+            }
+        }
         true
     }
     fn take_focus(&self) {
         self.0.ask("take focus");
         let mut world = self.0.0.borrow_mut();
-        if !world.elements[self.1].gone {
+        let element = &world.elements[self.1];
+        if !(element.gone || element.unfocusable) {
             world.focus = Some(self.1);
             world.elements[self.1].typed.clear();
         }
@@ -407,7 +576,11 @@ impl Desk for Shared {
     }
     fn hit(&self, point: (f64, f64)) -> Option<Item> {
         self.ask("hit");
-        let found = self.0.borrow().at(point);
+        let world = self.0.borrow();
+        let found = world.at(point).map(|id| {
+            let element = &world.elements[id];
+            element.ticks.filter(|_| element.untold).unwrap_or(id)
+        });
         found.map(|id| self.item(id))
     }
     fn in_front(&self) -> bool {
@@ -423,27 +596,46 @@ impl Desk for Shared {
         self.ask("busy");
         Some(self.0.borrow().busy)
     }
-    fn dialog(&self) -> Option<(Dialog<Item>, Item)> {
+    fn dialogs(&self) -> Vec<(Dialog<Item>, Item)> {
         self.ask("dialog");
-        let window = self.item(self.0.borrow().dialog?);
-        self.0.borrow_mut().quiet = true;
-        let dialog = read_dialog(&window, &["127.0.0.1:8471".to_owned()]);
-        self.0.borrow_mut().quiet = false;
-        Some((dialog?, window))
+        let windows = self.0.borrow().dialogs.clone();
+        let hosts = ["127.0.0.1:8471".to_owned()];
+        let read = |id: usize| Some((read_dialog(&self.item(id), &hosts)?, self.item(id)));
+        let mut open = self.quietly(|| windows.into_iter().filter_map(read).collect::<Vec<_>>());
+        by_weight(&mut open);
+        open
+    }
+    fn dialog_in(&self, window: &Item) -> Option<Dialog<Item>> {
+        self.ask("dialog");
+        self.quietly(|| read_dialog(window, &[]))
+    }
+    fn raise(&self, _: &Item, _: Instant) -> Result<()> {
+        self.0.borrow_mut().front = BROWSER;
+        Ok(())
     }
     fn covers(&self, _: &Dialog<Item>, _: &Item) -> bool {
         true
     }
-    fn element(&self, number: u64) -> Result<Item> {
-        let id = self.0.borrow().refs.get(&number).copied();
-        id.map(|id| self.item(id)).ok_or_else(|| stale(number))
+    fn kept(&self, number: u64) -> Result<Kept<Item>> {
+        self.1.borrow().as_ref().unwrap().kept(number)
     }
-    fn again(&self, number: u64, _: &Item, _: Option<Rect>, _: Instant) -> Result<Item> {
+    fn again(
+        &self,
+        number: u64,
+        page: &Item,
+        place: Option<Rect>,
+        _: Instant,
+    ) -> Result<Kept<Item>> {
         self.ask("again");
-        Err(stale(number))
+        let read = self.quietly(|| snapshot(page.clone_handle(), None));
+        let (now, handles) = read.ok_or_else(|| stale(number))?;
+        let mut refs = self.1.borrow_mut();
+        let refs = refs.as_mut().unwrap();
+        refs.renew(number, place, &now, &handles)?;
+        refs.kept(number)
     }
-    fn ref_of(&self, _: &Item) -> Option<u64> {
-        None
+    fn ref_of(&self, node: &Item) -> Option<u64> {
+        self.quietly(|| self.1.borrow().as_ref()?.number_of(node))
     }
     fn showing(&self, _: &Item, _: Instant) -> Result<Showing> {
         self.ask("showing");

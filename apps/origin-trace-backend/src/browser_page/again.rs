@@ -11,13 +11,18 @@ const AROUND: usize = 16;
 /// Whether two nodes are the same to read. A place, a state and a field's value
 /// change while a control stays what it is.
 fn reads_alike(a: &PageNode, b: &PageNode) -> bool {
-    a.kind == b.kind && a.name == b.name && a.text == b.text && a.url == b.url && a.hint == b.hint
+    a.kind == b.kind
+        && a.name == b.name
+        && a.text == b.text
+        && a.url == b.url
+        && a.whole == b.whole
+        && a.hint == b.hint
 }
 
 /// The same of what stands around a control, where a value tells as much as a
 /// text: the amount in the field beside an Approve button, for one.
 fn same_beside(a: &PageNode, b: &PageNode) -> bool {
-    reads_alike(a, b) && a.value == b.value
+    reads_alike(a, b) && a.value == b.value && a.whole_value == b.whole_value
 }
 
 /// Whether a frame is where another one was, but for a rounded point.
@@ -118,6 +123,53 @@ impl<'a> Place<'a> {
             && same(&after, kept.1, &mut other.after(other.at))
             && heading(self) == heading(other)
     }
+}
+
+/// The nodes beside the node `at` that tell it from the others that read as it
+/// does: in a list, where the next of them is near, all that differs from the
+/// same place in another row, and otherwise the nearest that differs to either
+/// side. A value counts only where nothing else differs, since an agent fills
+/// the fields of a row before it presses the row's button, and the second part
+/// of the answer says whether it is values that differ. Empty for a control that nothing else reads like, or that nothing
+/// tells apart.
+pub fn tells_apart(nodes: &[PageNode], at: usize) -> (Vec<usize>, bool) {
+    let place = Place::new(nodes, at);
+    let ways = place.alike.windows(2).filter(|pair| pair.contains(&at));
+    let row = ways
+        .map(|pair| pair[1] - pair[0] - 1)
+        .filter(|way| (1..=AROUND).contains(way))
+        .min();
+    let (reach, most) = row.map_or((nodes.len(), 1), |row| (row, row));
+    let mut found = std::collections::BTreeSet::new();
+    let mut by_value = false;
+    for (alike, value) in [(reads_alike as fn(&_, &_) -> _, false), (same_beside, true)] {
+        by_value = value;
+        for other in place.alike.iter().filter(|other| **other != at) {
+            let after = place.after(at).zip(place.after(*other)).enumerate();
+            let before = place.before(at).zip(place.before(*other)).enumerate();
+            let differs = |(away, (mine, its)): (usize, (&PageNode, &PageNode))| {
+                (!alike(mine, its)).then_some(away)
+            };
+            found.extend(
+                after
+                    .take(reach)
+                    .filter_map(differs)
+                    .take(most)
+                    .map(|away| at + 1 + away),
+            );
+            found.extend(
+                before
+                    .take(reach)
+                    .filter_map(differs)
+                    .take(most)
+                    .map(|away| at - 1 - away),
+            );
+        }
+        if !found.is_empty() {
+            break;
+        }
+    }
+    (found.into_iter().collect(), by_value)
 }
 
 /// Which node of `new` stands for the node `at` of `old`, when the page has

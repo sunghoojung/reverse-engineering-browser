@@ -418,18 +418,25 @@ impl<N> Open<N> {
     }
 }
 
-/// Adds to an input's result that it changed the tabs, and which is in front.
-/// A page or a popup that opened or closed is what a click or a key did,
-/// whatever its control shows of it.
+/// Adds to an input's result that the tabs changed while it ran, and which is in
+/// front. A page or a popup that opened or closed is what a click or a key did,
+/// whatever its control shows of it, but only one that was sent whole and is not
+/// known to have failed. The tabs also change by a timer of a page.
 pub fn note_tabs(result: &mut Value, place: Value) {
     if !place.is_object() {
         return;
     }
     if matches!(result["action"].as_str(), Some("click" | "press")) {
-        result["ok"] = json!(true);
-        result["confirmed"] = json!(true);
-        if let Some(result) = result.as_object_mut() {
-            result.remove("unconfirmed");
+        if result["ok"] == true {
+            result["confirmed"] = json!(true);
+            if let Some(result) = result.as_object_mut() {
+                result.remove("unconfirmed");
+            }
+        } else {
+            add_note(
+                result,
+                "A tab opened or closed meanwhile, or another one came to the front.",
+            );
         }
     }
     result["tabs_changed"] = json!(true);

@@ -30,7 +30,7 @@ use serde_json::{Value, json};
 pub const MAX_ELEMENTS: usize = 200;
 const MAX_NODES: usize = 6000;
 const MAX_DEPTH: usize = 64;
-const NAME_CHARS: usize = 120;
+pub(crate) const NAME_CHARS: usize = 120;
 /// Keeps one typing action well inside a client's 30-second call timeout.
 pub const MAX_TEXT: usize = 200;
 const MAX_COORDINATE: f64 = 100_000.0;

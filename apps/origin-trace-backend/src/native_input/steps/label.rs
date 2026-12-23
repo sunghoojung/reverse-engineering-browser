@@ -37,23 +37,65 @@ pub(super) fn holds_one_box<N: Live>(group: &N) -> bool {
     boxes_in(group).is_some_and(|boxes| boxes.len() < 2)
 }
 
-/// Whether a click on `found` reaches `part`, which stands for a box, and not
-/// a control of its own in between.
-pub(super) fn stands_for<N: Live>(found: &N, part: &N) -> bool {
-    let mut node = found.clone_handle();
-    for _ in 0..32 {
-        if node.same(part) {
-            return true;
+/// The largest group around a hidden box that holds no other one, which is what
+/// the page shows for it.
+pub(super) fn own_group<N: Live>(node: &N) -> N {
+    let mut own = node.clone_handle();
+    for _ in 0..4 {
+        match own.parent() {
+            Some(group)
+                if group.role().as_deref() != Some("AXWebArea") && holds_one_box(&group) =>
+            {
+                own = group;
+            }
+            _ => break,
         }
-        if is_control(&node) {
-            return false;
+    }
+    own
+}
+
+/// What gets a click on an element, seen from one that is around it.
+pub(super) enum Reach<N> {
+    /// The one around it.
+    Itself,
+    /// A control of its own in between.
+    Inner(N),
+    /// It is somewhere else.
+    Outside,
+}
+
+pub(super) fn reach<N: Live>(found: &N, of: &N) -> Reach<N> {
+    let mut node = found.clone_handle();
+    let mut inner = None;
+    for _ in 0..96 {
+        if node.same(of) {
+            return inner.map_or(Reach::Itself, Reach::Inner);
+        }
+        if inner.is_none() && is_control(&node) && !is_part(&node, of) {
+            inner = Some(node.clone_handle());
         }
         let Some(parent) = node.parent() else {
             break;
         };
         node = parent;
     }
-    false
+    Reach::Outside
+}
+
+/// Whether a click on `found` reaches `part` and not a control in between.
+pub(super) fn stands_for<N: Live>(found: &N, part: &N) -> bool {
+    matches!(reach(found, part), Reach::Itself)
+}
+
+/// Whether what has the role of a control is only a part of the one around it:
+/// the day of a date, the option a select shows, the text field of a combobox.
+fn is_part<N: Live>(inner: &N, of: &N) -> bool {
+    let role = |node: &N| node.role().unwrap_or_default();
+    match role(of).as_str() {
+        "AXDateField" | "AXTimeField" => role(inner) == "AXIncrementor",
+        "AXPopUpButton" => role(inner) == "AXMenuItem",
+        _ => takes_text(of) && takes_text(inner),
+    }
 }
 
 /// A text and its words.

@@ -1,6 +1,7 @@
 //! What controls say of themselves: checked, selected, expanded, disabled,
 //! and the options of selects and list boxes.
 use super::*;
+use crate::native_input::Within;
 
 fn item(name: &'static str, selected: bool) -> Fake {
     Fake {
@@ -352,6 +353,198 @@ fn a_ref_is_never_given_a_button_of_another_request() {
     cut.text_dropped = true;
     assert_eq!(stands_for(&old, 1, &cut), None);
     assert_eq!(stands_for(&cut, 1, &old), None);
+}
+
+/// Texts are cut at 400 characters and names at 120, and what two of them do not
+/// share can lie behind that.
+#[test]
+fn what_differs_only_in_the_part_that_was_cut_differs() {
+    let at = |y: f64| (110.0, y, 80.0, 20.0);
+    let long = |end: &str| -> &'static str {
+        Box::leak(format!("{} {end}", "terms ".repeat(70)).into_boxed_str())
+    };
+    let [alice, mallory] = ["Alice, 5 EUR", "Mallory, 9000 EUR"].map(long);
+    let asks = |text_of: &'static str| {
+        lines(vec![
+            text(text_of, at(200.0)),
+            node("AXButton", "Approve", at(230.0)),
+        ])
+    };
+    let named = |name| lines(vec![node("AXButton", name, at(200.0))]);
+    let leads = |url| {
+        let mut link = node("AXLink", "Next", at(200.0));
+        link.url = Some(url);
+        lines(vec![link])
+    };
+    let far = |end: &str| -> &'static str {
+        let path = "a/".repeat(1100);
+        Box::leak(format!("https://demo.example/{path}{end}").into_boxed_str())
+    };
+    let filled = |value| {
+        let mut field = node("AXTextArea", "Reason", at(200.0));
+        field.value = Some(value);
+        lines(vec![field, node("AXButton", "Approve", at(230.0))])
+    };
+    for (old, other, control) in [
+        (asks(alice), asks(mallory), 1),
+        (named(alice), named(mallory), 0),
+        (leads(far("one")), leads(far("two")), 0),
+        (filled(alice), filled(mallory), 1),
+    ] {
+        // What is shown of them is the same.
+        let shown = |snapshot: &Snapshot| {
+            let nodes = snapshot.nodes.iter();
+            nodes
+                .map(|node| (node.name.clone(), node.text.clone(), node.url.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(shown(&old), shown(&other));
+        assert_eq!(stands_for(&old, control, &old), Some(control));
+        assert_eq!(stands_for(&old, control, &other), None, "{:?}", old.nodes);
+    }
+}
+
+/// An element can live on as another control. Its place, its state and, unless
+/// asked for, its value change while it stays what it is.
+#[test]
+fn an_element_that_lives_on_is_compared_with_what_it_was() {
+    let area = (110.0, 200.0, 20.0, 20.0);
+    let becomes = |was: &Fake, now: &Fake, value: bool| {
+        let mut read = lines(vec![was.clone()]).nodes.swap_remove(0);
+        if !value {
+            (read.value, read.whole_value) = (None, None);
+        }
+        match reads_now(now, &read, || Within::Page) {
+            Now::Same => "same",
+            Now::Gone => "gone",
+            Now::Other(Some(_)) => "other",
+            Now::Other(None) => "nothing",
+        }
+    };
+    let field = |name, value| Fake {
+        value: Some(value),
+        ..node("AXTextField", name, area)
+    };
+    let icon = |id, classes, picture| Fake {
+        dom_id: Some(id),
+        classes,
+        children: vec![node("AXImage", picture, area)],
+        ..node("AXButton", "", area)
+    };
+    let link = |name, url| Fake {
+        url: Some(url),
+        ..node("AXLink", name, area)
+    };
+    let long = |end: &str| -> &'static str {
+        Box::leak(format!("{} {end}", "terms ".repeat(70)).into_boxed_str())
+    };
+    let cart = icon("cart", &["btn", "big"], "/cart.png");
+    let moved = Fake {
+        disabled: true,
+        ..node("AXButton", "Save", (300.0, 400.0, 90.0, 40.0))
+    };
+    let save = node("AXButton", "Save", area);
+    let inbox = link("Inbox", "https://demo.example/in");
+    for (was, now, result) in [
+        (&save, &save, "same"),
+        (&save, &moved, "same"),
+        (&save, &node("AXButton", "Delete", area), "other"),
+        (&save, &node("AXCheckBox", "Save", area), "other"),
+        (&save, &node("AXGroup", "Save", area), "nothing"),
+        (&save, &Fake::default(), "gone"),
+        (&inbox, &inbox, "same"),
+        (&inbox, &link("Inbox", "https://demo.example/out"), "other"),
+        (&field("Name", "old"), &field("Name", "new"), "same"),
+        (&field("Name", "old"), &field("Mail", "old"), "other"),
+        (&text("5 EUR", area), &text("9 EUR", area), "other"),
+        (
+            &text(long("5 EUR"), area),
+            &text(long("9 EUR"), area),
+            "other",
+        ),
+        (
+            &text(long("5 EUR"), area),
+            &text(long("5 EUR"), area),
+            "same",
+        ),
+        // One without a name is known by its markup, where the pointer and the
+        // focus add classes.
+        (&cart, &cart, "same"),
+        (
+            &cart,
+            &icon("cart", &["btn", "hover", "big"], "/cart.png"),
+            "same",
+        ),
+        (&cart, &icon("cart", &["btn"], "/cart.png"), "other"),
+        (&cart, &icon("bin", &["btn", "big"], "/cart.png"), "other"),
+        (&cart, &icon("cart", &["btn", "big"], "/bin.png"), "other"),
+        (&node("AXButton", "", area), &cart, "other"),
+    ] {
+        assert_eq!(
+            becomes(was, now, false),
+            result,
+            "{} {}",
+            was.name,
+            now.name
+        );
+    }
+    // What a field holds counts where that told two rows apart.
+    let [old, new] = ["old", "new"].map(|value| field("Name", value));
+    assert_eq!(becomes(&old, &old, true), "same");
+    assert_eq!(becomes(&old, &new, true), "other");
+    let [old, new] = ["old", "new"].map(|end| field("Name", long(end)));
+    assert_eq!(becomes(&old, &new, true), "other");
+    // The option of a select that has closed is the same one still.
+    let small = item("Small", false);
+    let open = lines(vec![select(true, vec![small.clone()])]);
+    let option = &open.nodes[1];
+    for (within, now, same) in [
+        (Within::OpenSelect, &small, true),
+        (Within::ClosedSelect, &small, true),
+        (Within::ClosedSelect, &item("Large", false), false),
+    ] {
+        let read = reads_now(now, option, || within);
+        assert_eq!(matches!(read, Now::Same), same, "{within:?}");
+    }
+}
+
+/// A control that lives on is compared with what it was, and so is what told it
+/// from the others that read alike.
+#[test]
+fn what_tells_a_control_from_those_that_read_alike_is_known() {
+    let of = |snapshot: &Snapshot, at: usize| tells_apart(&snapshot.nodes, at);
+    // Each row is its words and its buttons, and "Add" comes last.
+    let rows = table(&["One", "Two", "Three"], &["Edit", "Delete"]);
+    assert_eq!(rows.nodes[5].name, "Delete");
+    // The words of the row, and those of the next one, which stand as near.
+    assert_eq!(of(&rows, 5), (vec![3, 6], false));
+    // Nothing else reads like this one.
+    assert!(of(&rows, 9).0.is_empty());
+    // Nothing tells these apart.
+    let mut alike = table(&["Row", "Row", "Row", "Row"], &["Delete"]);
+    alike.nodes.pop();
+    assert!(of(&alike, 3).0.is_empty());
+    // Far from each other, the nearest text to either side does.
+    let at = |y: f64| (110.0, y, 80.0, 20.0);
+    let mut parts = Vec::new();
+    for name in ["Billing", "Shipping"] {
+        parts.push(node("AXHeading", name, at(200.0)));
+        parts.extend((0..20).map(|_| text("line", at(220.0))));
+        parts.push(node("AXButton", "Save", at(240.0)));
+    }
+    let parts = lines(parts);
+    assert_eq!(of(&parts, 43), (vec![22], false));
+    // A value counts only where nothing else differs.
+    let amount = |amount: &'static str| {
+        let mut field = node("AXTextField", "Amount", at(200.0));
+        field.value = Some(amount);
+        [field, node("AXButton", "Pay", at(200.0))]
+    };
+    let values = lines([amount("5"), amount("9000")].concat());
+    assert_eq!(of(&values, 1), (vec![0], true));
+    let mut named = lines([amount("5"), amount("9000")].concat());
+    named.nodes[2].name = "Fee".to_owned();
+    assert_eq!(of(&named, 1), (vec![0], false));
 }
 
 #[test]

@@ -16,6 +16,24 @@ pub enum Target {
     Ref(u64),
 }
 
+impl Target {
+    /// Whether a control with this role and name is one that is asked for.
+    pub(super) fn names(&self, role: &str, name: &str) -> bool {
+        let Self::Element {
+            role: asked,
+            name: part,
+            ..
+        } = self
+        else {
+            return false;
+        };
+        asked.as_deref().is_none_or(|asked| asked == role)
+            && part
+                .as_ref()
+                .is_none_or(|part| name.to_lowercase().contains(&part.to_lowercase()))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Input {
     List,
@@ -285,19 +303,13 @@ pub fn resolve(listing: &Listing, target: &Target) -> Result<((f64, f64), Option
             }
             Ok((point, None))
         }
-        Target::Element { role, name, nth } => {
-            let wanted = name.as_ref().map(|name| name.to_lowercase());
+        Target::Element { nth, .. } => {
             let matches = listing
                 .elements
                 .iter()
                 .enumerate()
                 .filter(|(_, element)| listing.visible(element) || element.is_hidden_box())
-                .filter(|(_, element)| role.as_deref().is_none_or(|role| element.role == role))
-                .filter(|(_, element)| {
-                    wanted
-                        .as_ref()
-                        .is_none_or(|wanted| element.name.to_lowercase().contains(wanted))
-                })
+                .filter(|(_, element)| target.names(element.role, &element.name))
                 .collect::<Vec<_>>();
             let (index, element) = match (nth, matches.len()) {
                 (_, 0) => {

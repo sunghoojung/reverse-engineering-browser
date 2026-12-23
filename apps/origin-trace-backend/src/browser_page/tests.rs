@@ -35,8 +35,9 @@ struct Fake {
     children: Vec<Fake>,
 }
 impl Node for Fake {
+    /// One without a role has left the page.
     fn role(&self) -> Option<String> {
-        Some(self.role.to_owned())
+        (!self.role.is_empty()).then(|| self.role.to_owned())
     }
     fn subrole(&self) -> Option<String> {
         self.subrole.map(str::to_owned)
@@ -385,6 +386,8 @@ fn pages_continue_by_offset_and_stop_at_the_character_budget() {
             text: Some("x".repeat(TEXT_CHARS)),
             value: None,
             cut: false,
+            whole: None,
+            whole_value: None,
             masked: false,
             level: None,
             url: None,

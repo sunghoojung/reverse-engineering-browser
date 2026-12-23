@@ -3,6 +3,10 @@
 //! before any one of the questions the steps ask.
 use super::*;
 
+mod boxes;
+mod fields;
+mod living;
+mod places;
 mod world;
 use world::*;
 
@@ -37,12 +41,47 @@ impl Ran {
     fn refusal(&self) -> &Error {
         self.said.as_ref().unwrap_err()
     }
+    /// The refusal of an input of which nothing was sent.
+    fn unsent(&self, code: Code) -> &str {
+        assert!(self.events().is_empty(), "{:?}", self.events());
+        let refusal = self.refusal();
+        assert_eq!(refusal.reason.code, code, "{refusal}");
+        &refusal.message
+    }
+    /// The elements the button went down on.
+    fn pressed(&self) -> Vec<Option<usize>> {
+        let pressed = |did: &Did| match did {
+            Did::Pressed(on) => Some(*on),
+            _ => None,
+        };
+        self.log.iter().filter_map(pressed).collect()
+    }
+    /// The elements that got a key, with the key.
+    fn typed(&self) -> Vec<(Option<usize>, u16)> {
+        let typed = |did: &Did| match did {
+            Did::Typed(to, code, _) => Some((*to, *code)),
+            _ => None,
+        };
+        self.log.iter().filter_map(typed).collect()
+    }
+    /// How many questions were asked before the first event `is` holds for.
+    fn asked_before(&self, is: impl Fn(&Did) -> bool) -> usize {
+        let before = self.log.iter().take_while(|did| !is(did));
+        before.filter(|did| matches!(did, Did::Asked(_))).count()
+    }
     fn element(&self, id: usize) -> Thing {
         self.world.0.borrow().elements[id].clone()
     }
 }
 
+/// Takes a snapshot of the page as it is, and then does what `input` asks.
 fn run(world: &Shared, input: Input) -> Ran {
+    world.take_snapshot();
+    act(world, input)
+}
+
+/// The same with the refs of the snapshot before, however the page has changed.
+fn act(world: &Shared, input: Input) -> Ran {
     let mut scene = Scene {
         desk: world.clone(),
         page: world.item(PAGE),
@@ -170,7 +209,7 @@ fn the_last_question_before_every_event_is_where_it_goes() {
         assert!(!ran.events().is_empty(), "{input:?}: {:?}", ran.said);
         for pair in ran.log.windows(2) {
             let asked = match &pair[1] {
-                Did::Asked(_) => continue,
+                Did::Asked(_) | Did::Chosen(_) => continue,
                 Did::Typed(..) => "focus",
                 Did::Pressed(_) | Did::Wheeled(_) => "hit",
             };
@@ -277,15 +316,6 @@ fn the_second_click_is_not_sent_to_something_else() {
 
 #[test]
 fn a_key_reaches_only_what_has_the_focus_when_it_is_checked() {
-    let to = |ran: &Ran| {
-        ran.log
-            .iter()
-            .filter_map(|did| match did {
-                Did::Typed(to, code, _) => Some((*to, *code)),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
     // Another app in front gets no key, whenever it came.
     for input in inputs() {
         at_every_question(&input, leave, |at, ran| {
@@ -300,7 +330,7 @@ fn a_key_reaches_only_what_has_the_focus_when_it_is_checked() {
     // Space for a hidden box goes to that box or nowhere.
     at_every_question(&click(HIDDEN as u64), refocus, |at, ran| {
         assert!(
-            to(ran).iter().all(|(to, _)| *to == Some(HIDDEN)),
+            ran.typed().iter().all(|(to, _)| *to == Some(HIDDEN)),
             "{at}: {:?}",
             ran.log
         );
@@ -329,13 +359,14 @@ fn a_key_reaches_only_what_has_the_focus_when_it_is_checked() {
                 .said
                 .as_ref()
                 .is_ok_and(|said| said["note"].to_string().contains("another field than e3"));
-            for (to, code) in to(&ran) {
+            for (to, code) in ran.typed() {
                 let belongs = to.is_some_and(|to| {
                     std::iter::successors(Some(to), |to| ran.element(*to).parent)
                         .any(|id| id == number)
                 });
+                let follows = code == 0 || elsewhere && code == BACKSPACE;
                 assert!(
-                    belongs || number == NAME && to == Some(NOTES) && (code == 0 || elsewhere),
+                    belongs || number == NAME && to == Some(NOTES) && follows,
                     "{number} {at}: {:?} {:?}",
                     ran.events(),
                     ran.said

@@ -42,10 +42,11 @@ fn around(a: &Rect, b: &Rect) -> Rect {
 /// The points to press for something that is at `frame` with its text on
 /// `lines`, the best one first, of what shows in `clip`: the widest line of a
 /// text that wraps, and otherwise the middle, then a place to either side of
-/// it, for a control whose middle is covered.
+/// it, above and below, for a control whose middle is covered.
 pub(super) fn spots(frame: &Rect, lines: &[Rect], clip: &Rect) -> Vec<(f64, f64)> {
-    let point =
-        |part: &Rect, across: f64| (part.x + part.width * across, part.y + part.height / 2.0);
+    let point = |part: &Rect, (across, down): (f64, f64)| {
+        (part.x + part.width * across, part.y + part.height * down)
+    };
     if lines.len() > 1 {
         let mut shown = lines
             .iter()
@@ -53,13 +54,21 @@ pub(super) fn spots(frame: &Rect, lines: &[Rect], clip: &Rect) -> Vec<(f64, f64)
             .filter(|line| line.width > 1.0 && line.height > 1.0)
             .collect::<Vec<_>>();
         shown.sort_by(|a, b| b.width.total_cmp(&a.width));
-        return shown.iter().map(|line| point(line, 0.5)).collect();
+        return shown.iter().map(|line| point(line, (0.5, 0.5))).collect();
     }
     let shown = clip.intersect(frame);
     if shown.width <= 1.0 || shown.height <= 1.0 {
         return Vec::new();
     }
-    [0.5, 0.2, 0.8].map(|across| point(&shown, across)).to_vec()
+    [(0.5, 0.5), (0.2, 0.5), (0.8, 0.5), (0.5, 0.2), (0.5, 0.8)]
+        .map(|place| point(&shown, place))
+        .to_vec()
+}
+
+/// Whether something is no bigger than what a page draws in the place of a box
+/// to tick, its words included.
+pub(super) fn is_drawing(frame: &Rect) -> bool {
+    frame.width <= 240.0 && frame.height <= 80.0
 }
 
 /// Points around a box too small to press, where its label may be. A browser

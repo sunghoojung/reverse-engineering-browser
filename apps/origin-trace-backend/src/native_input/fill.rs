@@ -135,6 +135,41 @@ impl Moment {
             && (has(Unit::Millisecond) || self.millisecond.unwrap_or(0) == 0)
     }
 
+    /// Whether the calendar has it, and a field of the browser takes it. Each
+    /// part of a field shows its number for the 31st of February too, but the
+    /// page then has an empty value.
+    fn exists(&self) -> bool {
+        // The last ones a field takes.
+        const LAST: (u32, u32, u32) = (275_760, 9, 13);
+        const LAST_WEEK: (u32, u32) = (275_760, 37);
+        let Some(year) = self.year else {
+            return true;
+        };
+        if year == 0 {
+            return false;
+        }
+        let leap = year % 4 == 0 && year % 100 != 0 || year % 400 == 0;
+        if let Some(week) = self.week {
+            // A year that begins or ends on a Thursday has 53.
+            let last_day = |year: u32| (year + year / 4 - year / 100 + year / 400) % 7;
+            let long = last_day(year) == 4 || last_day(year - 1) == 3;
+            let weeks = if long { 53 } else { 52 };
+            return week <= weeks && (year, week) <= LAST_WEEK;
+        }
+        let month = self.month.unwrap_or(1);
+        let days = match month {
+            2 if leap => 29,
+            2 => 28,
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        };
+        let day = self.day.unwrap_or(1);
+        let clock = [self.hour, self.minute, self.second, self.millisecond];
+        let midnight = clock.iter().all(|part| part.unwrap_or(0) == 0);
+        let date = (year, month, day);
+        day <= days && (date < LAST || date == LAST && midnight)
+    }
+
     /// Reads the forms HTML gives a field's value: `2026-12-05`, `2026-12`,
     /// `2026-W07`, `09:30`, `09:30:15` and `2026-12-05T09:30`.
     fn read(text: &str) -> Option<Self> {
@@ -417,8 +452,9 @@ fn agreed<T: PartialEq>(readings: &[Vec<Unit>], say: impl Fn(&[Unit]) -> T) -> O
     said.all(|next| next == first).then_some(first)
 }
 
-/// What the parts of a field say together: nothing while one of them is empty,
-/// as the page has it, and `None` when they do not say what they are.
+/// What the parts of a field say together, as the page has it: nothing while one
+/// of them is empty or when there is no such date, and `None` when they do not
+/// say what they are.
 fn told(parts: &[Shown]) -> Option<String> {
     let values = parts
         .iter()
@@ -426,7 +462,10 @@ fn told(parts: &[Shown]) -> Option<String> {
         .collect::<Option<Vec<_>>>();
     agreed(&readings(parts), |units| {
         values.as_ref().map_or_else(String::new, |values| {
-            Moment::shown(units.iter().copied().zip(values.iter().copied())).write()
+            let moment = Moment::shown(units.iter().copied().zip(values.iter().copied()));
+            Some(moment)
+                .filter(Moment::exists)
+                .map_or_else(String::new, |moment| moment.write())
         })
     })
 }
@@ -467,6 +506,7 @@ pub(super) fn parts(parts: &[Shown], text: &str) -> std::result::Result<Vec<Part
     });
     let form = typed.is_some().then(|| agreed(&readings, form)).flatten();
     match (typed.flatten(), form) {
+        (Some(_), _) if !moment.is_some_and(|moment| moment.exists()) => Err(NO_DATE.to_owned()),
         (Some(typed), _) => Ok(typed),
         (None, Some(form)) => Err(format!(
             "This field takes {form}, in that form whatever order it shows its parts in. Nothing was typed."
@@ -475,7 +515,8 @@ pub(super) fn parts(parts: &[Shown], text: &str) -> std::result::Result<Vec<Part
     }
 }
 
-const UNTOLD: &str = "The page limits this field so far that its parts could not be told apart, such as the month from the day, so nothing was typed. Click a part of the field and set it with press ArrowUp or ArrowDown, then go to the next one with press ArrowRight.";
+const UNTOLD: &str = "The page limits this field so far that its parts could not be told apart, such as the month from the day, so nothing was typed. Click a part of the field and set it with press ArrowUp or ArrowDown, then go to the next one with press Tab.";
+const NO_DATE: &str = "The calendar has no such date, or it is past the last one a field takes, and the page would get an empty value for it. Nothing was typed.";
 
 /// A color field's value as the page has it. The browser says it as `rgb` and
 /// four numbers from 0 to 1.

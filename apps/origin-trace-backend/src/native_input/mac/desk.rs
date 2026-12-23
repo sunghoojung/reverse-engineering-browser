@@ -1,8 +1,8 @@
 //! What the steps of an input ask of the browser, answered through macOS.
-use super::dialog::{covers, open_dialog};
+use super::dialog::{covers, open_dialogs};
 use super::*;
-use crate::browser_page::Dialog;
-use crate::native_input::steps::{Desk, Showing};
+use crate::browser_page::{Dialog, Own, read_dialog};
+use crate::native_input::steps::{Desk, Showing, refs::Kept};
 
 impl Live for Ax {
     fn same(&self, other: &Self) -> bool {
@@ -10,16 +10,6 @@ impl Live for Ax {
     }
     fn parent(&self) -> Option<Self> {
         self.element("AXParent")
-    }
-    fn whole_text(&self) -> Option<String> {
-        self.attribute("AXValue")
-            .and_then(|value| string_of(value.0, FIELD_UNITS))
-            .filter(|text| !text.is_empty())
-            .or_else(|| {
-                (self.role().as_deref() == Some("AXIncrementor"))
-                    .then(|| self.number_text())
-                    .flatten()
-            })
     }
     fn selection(&self) -> Option<(usize, usize)> {
         let value = self.attribute("AXSelectedTextRange")?;
@@ -109,16 +99,36 @@ impl Desk for Mac {
     fn busy(&self) -> Option<bool> {
         tabs::busy(&self.app, Instant::now() + Duration::from_secs(1))
     }
-    fn dialog(&self) -> Option<(Dialog<Ax>, Ax)> {
-        open_dialog(&self.app, &self.window)
+    fn dialogs(&self) -> Vec<(Dialog<Ax>, Ax)> {
+        open_dialogs(&self.app, &self.window)
+    }
+    fn dialog_in(&self, window: &Ax) -> Option<Dialog<Ax>> {
+        // A sheet is part of the window it holds; the others are windows.
+        read_dialog(window, &[]).filter(|dialog| {
+            matches!(dialog.own, Some(Own::Sheet { .. }))
+                || self
+                    .app
+                    .elements("AXWindows")
+                    .iter()
+                    .any(|open| open.same(window))
+        })
+    }
+    fn raise(&self, window: &Ax, until: Instant) -> Result<()> {
+        activate(&self.app, window, self.pid, until)
     }
     fn covers(&self, dialog: &Dialog<Ax>, on: &Ax) -> bool {
         covers(dialog, on, &self.window)
     }
-    fn element(&self, number: u64) -> Result<Ax> {
-        super::snapshot::element(self.pid, number)
+    fn kept(&self, number: u64) -> Result<Kept<Ax>> {
+        super::snapshot::kept(self.pid, number)
     }
-    fn again(&self, number: u64, page: &Ax, place: Option<Rect>, until: Instant) -> Result<Ax> {
+    fn again(
+        &self,
+        number: u64,
+        page: &Ax,
+        place: Option<Rect>,
+        until: Instant,
+    ) -> Result<Kept<Ax>> {
         super::snapshot::again(self.pid, number, page, place, until)
     }
     fn ref_of(&self, node: &Ax) -> Option<u64> {

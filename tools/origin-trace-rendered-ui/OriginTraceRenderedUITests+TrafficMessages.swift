@@ -24,7 +24,7 @@ extension OriginTraceRenderedUITests {
           count: document.querySelector('.traffic-message-count').innerText, rows: document.querySelectorAll('.traffic-message-rows .traffic-message-row').length})
         """)
       XCTAssertEqual(tabs["shown"] as? [String], ["General", "Messages", "Headers", "Cookies", "Initiator", "Timing", "Signals", "Evidence"], size.name)
-      XCTAssertTrue((tabs["state"] as? String ?? "").hasPrefix("Closed by the page"), "\(size.name): \(tabs)")
+      XCTAssertEqual(tabs["state"] as? String, "Closed by the server with code 1000 (normal).", size.name)
       XCTAssertEqual(tabs["count"] as? String, "500 messages", size.name)
       XCTAssertLessThan(tabs["rows"] as? Int ?? .max, 120, "\(size.name): only the rows near the view are in the page")
       try await assertLayout(ui, "#screen-traffic .detail-pane", "\(size.name) messages")

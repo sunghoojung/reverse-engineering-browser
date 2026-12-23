@@ -388,6 +388,10 @@ void ServiceWorkerAnswers() {
                             }),
         "A script whose process ended is not known to be whole");
   deliver(orphan, text);
+  // Its pipes close with it, and each reader is over with its pipe.
+  while (!mojo::DataPipeDrainer::reading.empty()) {
+    mojo::DataPipeDrainer::Complete(mojo::DataPipeDrainer::reading.begin()->first);
+  }
   base::test_now_ns += 11 * kSecond;
   base::ThreadPool::RunPending();
   session.active = false;

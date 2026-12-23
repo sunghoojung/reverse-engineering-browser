@@ -409,12 +409,12 @@
             <div id="vm-findings-workspace" class="vm-findings-workspace">
             <div id="vm-notice" class="vm-notice" data-kind="loading" role="status" aria-live="polite">Waiting for VM findings from the local evidence broker.</div>
             <div id="vm-wasm-sampling" class="vm-wasm-sampling" aria-label="Wasm sampling" hidden><span id="vm-wasm-sampling-policy" class="vm-wasm-sampling-policy"></span><span id="vm-wasm-sampling-status" class="vm-wasm-sampling-status" role="status" aria-live="polite"></span><button id="vm-wasm-sampling-reset" class="secondary-button" type="button">Reset sample budgets</button></div>
-            <button id="vm-analysis-toggle" type="button" aria-expanded="true" aria-controls="vm-analysis-tree vm-analysis-handlers">Program Trees and handlers</button>
+            <button id="vm-analysis-toggle" type="button" aria-expanded="true" aria-controls="vm-analysis-tree vm-analysis-handlers">Findings and handlers</button>
             <div class="vm-grid">
               <aside id="vm-analysis-tree" class="vm-list-pane" aria-label="VM findings">
-                <div class="vm-list-head">Program Trees <span id="vm-count">0</span></div>
-                <div id="vm-list" class="vm-list" role="listbox" aria-label="Captured VM findings"></div>
-                <section id="vm-symbol-dock" class="vm-symbol-dock" aria-label="Handler symbols"><div class="vm-list-head">Symbol Tree <span>Handlers</span></div><div id="vm-symbol-list" class="vm-symbol-list"><p>Select a finding to browse its retained handlers.</p></div></section>
+                <div class="vm-list-head">Findings <span id="vm-count">0</span></div>
+                <div id="vm-list" class="vm-list"></div>
+                <section id="vm-symbol-dock" class="vm-symbol-dock" aria-label="Handler symbols"><div class="vm-list-head">Handlers</div><div id="vm-symbol-list" class="vm-symbol-list"><p>Select a finding to browse its retained handlers.</p></div></section>
               </aside>
               <div id="vm-detail" class="vm-detail" tabindex="0"></div>
             </div>

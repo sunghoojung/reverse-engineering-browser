@@ -270,6 +270,7 @@ async function checkPaletteProviders(root) {
   const block = app.slice(start, app.indexOf('\n      })();\n', start) + '\n      })();\n'.length);
   const requestRoot = app.slice(app.indexOf('      function requestTraceRoot('), app.indexOf('      function requestSignalProfileSelection('));
   const navigation = await readFile(join(root, 'apps/research-ui/investigation_navigation.js'), 'utf8');
+  const vmFindingText = app.slice(app.indexOf('      function vmFindingNames('), app.indexOf('      function vmWeakScoreLimit('));
   const traffic = (await Promise.all(['traffic_view.js', 'traffic_view_rows.js', 'traffic_view_coverage.js']
     .map(name => readFile(join(root, 'apps/research-ui', name), 'utf8')))).join('');
   const calls = [];
@@ -307,9 +308,11 @@ async function checkPaletteProviders(root) {
     sourceKindLabel: kind => ({javascript: ['JS', 'JavaScript'], wasm: ['W', 'WebAssembly']})[kind],
     formatByteSize: bytes => `${bytes} B`,
     sourceHexArtifact: source => source.kind === 'wasm',
-    openSourceSearch: query => calls.push(['openSourceSearch', query])
+    openSourceSearch: query => calls.push(['openSourceSearch', query]),
+    vmRuntimeSamples: () => ({text: ''}), vmOpcodeWorkspaceForFinding: () => null,
+    renderVmLab: () => calls.push(['renderVmLab', context.state.selectedVmFindingId])
   };
-  runInNewContext(`${countTextSource}\n${traffic}\n${requestRoot}\n${navigation}\n${block}\n;investigationNavigation = {record: () => calls.push(['record'])};`, context);
+  runInNewContext(`${countTextSource}\n${vmFindingText}\n${traffic}\n${requestRoot}\n${navigation}\n${block}\n;investigationNavigation = {record: () => calls.push(['record'])};`, context);
   context.calls = calls;
   context.openInvestigation = link => { calls.push(['openInvestigation', link]); return true; };
   context.investigationNotice = (message, status) => calls.push(['notice', status, message]);
@@ -368,10 +371,12 @@ async function checkPaletteProviders(root) {
   assert.deepEqual(plain(calls), [['openInvestigation', {kind: 'artifact', identity: {type: 'captured-artifact', session: '1', artifact: '300', sha256: 'a'.repeat(64), bytes: 396}}]]);
   calls.length = 0; files[1].run(); assert.deepEqual(calls, [['showScreen', 'sources'], ['selectArtifact', '301']]);
 
-  // VM findings select the listed row through its own click handler, then
-  // keep focus there after the workspace's own focus pass.
+  // A VM finding is selected as its row would select it, also one that is
+  // folded or another copy of a listed file, and keeps focus after the
+  // workspace's own focus pass.
   context.state.vmFindings = [{findingId: '7', investigationId: '3', label: 'Dispatch loop', kind: 'dispatch_loop', hostRuntime: 'javascript', confidence: 'observed'},
-    {findingId: 'analysis:abc:artifact:302', investigationId: '4', analysis: true, kind: 'x', hostRuntime: 'javascript', confidence: 'inferred'}];
+    {findingId: 'analysis:abc:artifact:302', investigationId: '4', analysis: {vm_score: 55}, sourceArtifactId: '302', kind: 'x', hostRuntime: 'javascript', confidence: 'vm-candidate'}];
+  context.state.artifacts = [{artifact_id: '302', url: 'https://checkout.acme.test/assets/vm.js'}];
   // The first text typed in an open palette reads the analysis, and the
   // results are drawn again once it is there. Closing it lets the next one ask.
   const findingsProvider = provider('vm-findings');
@@ -392,13 +397,16 @@ async function checkPaletteProviders(root) {
   const answered = findingsProvider.search('dispatch', {changed() {}});
   assert.equal(answered.searching, false);
   const found = answered.items;
-  assert.deepEqual(plain(found.map(value => value.title)), ['Dispatch loop', 'VM patterns in source']);
-  assert.equal(found[1].detail, 'Code analysis · finding analysis:abc:artifact:302 · investigation 4 · javascript · inferred');
-  vmRows.push({dataset: {findingId: '7'}, click() { calls.push(['row click', '7']); }, focus() { calls.push(['row focus', '7']); }});
+  assert.deepEqual(plain(found.map(value => value.title)), ['Dispatch loop', 'file 302']);
+  assert.equal(found[1].detail, 'Weak · score 55 · artifact 302 · finding analysis:abc:artifact:302 · investigation 4 · javascript · vm-candidate');
+  vmRows.push({dataset: {findingId: '7'}, focus() { calls.push(['row focus', '7']); }});
   calls.length = 0; found[0].run();
-  assert.deepEqual(plain(calls.slice(0, 3)), [['showScreen', 'vm'], ['click', 'vm-show-findings'], ['row click', '7']]);
+  assert.deepEqual(plain(calls.slice(0, 3)), [['showScreen', 'vm'], ['click', 'vm-show-findings'], ['renderVmLab', '7']]);
   calls.find(call => call[0] === 'frame')[1]();
   assert.deepEqual(calls.at(-1), ['row focus', '7'], 'The chosen finding keeps focus');
+  calls.length = 0; found[1].run();
+  assert(calls.some(call => call[0] === 'renderVmLab' && call[1] === 'analysis:abc:artifact:302'), 'A finding without a row yet is still opened');
+  context.state.vmFindings = context.state.vmFindings.slice(0, 1);
   calls.length = 0; found[1].run();
   assert.deepEqual(plain(calls.map(call => call.slice(0, 2))), [['showScreen', 'vm'], ['click', 'vm-show-findings'], ['notice', 'stale']], 'A finding that left the list is refused');
   // Searching every source is one entry; typing never reads artifact bytes

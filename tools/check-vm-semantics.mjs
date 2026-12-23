@@ -295,10 +295,12 @@ const vmTextSource=vmAppSource.slice(vmAppSource.indexOf('      function textEle
 const vmShellSource=source.slice(source.indexOf('// Keep both workspaces mounted:'));
 const vmFindingApi=runInNewContext(`${vmChipsSource}\n${vmEvidenceSource}\n${vmRefreshSource}\n${vmTextSource}\n${vmLabSource}\n${vmShellSource}\n;({install:${installVmFindingsFixture.toString()},refreshVmAnalysis,renderVmLab,vmFindingsFromEvents,shell:vmExecutionWorkspace})`,{state:vmFindingState,elements:vmFindingElements,document:vmFindingDocument,location:{protocol:'http:'},URLSearchParams,TextEncoder,crypto:webcrypto,mountVmSemantics:()=>({}),fetch:(url)=>String(url).includes('/opcodes')?Promise.resolve({ok:false,status:404,headers:{get:()=>null}}):new Promise(resolve=>{finishVmPoll=resolve;}),showScreen:()=>{},selectArtifact:()=>{},sourceDisplayName:artifact=>`artifact ${artifact.artifact_id}`});
 await vmFindingApi.install();
-vmFindingElements.vmList.children[0].focus();vmFindingElements.vmList.scrollTop=57;vmFindingElements.vmDetail.scrollTop=150;
-const vmRetained={list:vmFindingElements.vmList.children[0],detail:vmFindingElements.vmDetail.children[0],focus:vmFindingDocument.activeElement};
+const vmFindingRows=()=>vmFindingElements.vmList.querySelectorAll('.vm-row');
+assert.equal(vmFindingRows().length,1);
+vmFindingRows()[0].focus();vmFindingElements.vmList.scrollTop=57;vmFindingElements.vmDetail.scrollTop=150;
+const vmRetained={list:vmFindingRows()[0],detail:vmFindingElements.vmDetail.children[0],focus:vmFindingDocument.activeElement};
 const checkVmRetained=()=>{
- assert.equal(vmFindingElements.vmList.children[0],vmRetained.list,'Unchanged or failed VM refresh must retain the actual finding row');
+ assert.equal(vmFindingRows()[0],vmRetained.list,'Unchanged or failed VM refresh must retain the actual finding row');
  assert.equal(vmFindingElements.vmDetail.children[0],vmRetained.detail,'Unchanged or failed VM refresh must retain the actual detail DOM');
  assert.equal(vmFindingDocument.activeElement,vmRetained.focus);
  assert.equal(vmFindingState.selectedVmFindingId,exactVmFinding);
@@ -322,9 +324,10 @@ for(const reply of [{status:304},{ok:false,status:503,json:async()=>null},{ok:tr
 assert.equal(vmFindingElements.vmNotice.hidden,true,'Successful identical analysis clears the error notice without replacing findings');
 vmFindingState.vmFindings[0].analysis.observations[0].detail='Changed retained observation';vmFindingApi.renderVmLab();
 assert.notEqual(vmFindingElements.vmDetail.children[0],vmRetained.detail);assert.match(vmFindingElements.vmDetail.textContent,/Changed retained observation/);
-vmFindingState.vmFindings.push({...copy(vmFindingState.vmFindings[0]),findingId:'analysis:000000000000000000009877'});vmFindingApi.renderVmLab();
-assert.equal(vmFindingElements.vmList.children.length,2);
-vmFindingElements.vmList.children[1].events.click();assert.equal(vmFindingState.selectedVmFindingId,'analysis:000000000000000000009877');assert.equal(vmFindingDocument.activeElement,vmFindingElements.vmList.children[1]);
+const secondVmFinding={...copy(vmFindingState.vmFindings[0]),findingId:'analysis:000000000000000000009877'};secondVmFinding.analysis.artifact_sha256='e'.repeat(64);
+vmFindingState.vmFindings.push(secondVmFinding);vmFindingApi.renderVmLab();
+assert.equal(vmFindingRows().length,2);
+vmFindingRows()[1].events.click();assert.equal(vmFindingState.selectedVmFindingId,'analysis:000000000000000000009877');assert.equal(vmFindingDocument.activeElement,vmFindingRows()[1]);
 assert(vmFindingElements.vmDetail.querySelectorAll('.secondary-button').length);
 vmFindingState.artifacts=[];vmFindingApi.renderVmLab();assert.equal(vmFindingElements.vmDetail.querySelectorAll('.secondary-button').length,0,'Expired source availability must update the detail');
 vmFindingState.artifacts=[{artifact_id:'9876'}];vmFindingApi.renderVmLab();assert(vmFindingElements.vmDetail.querySelectorAll('.secondary-button').length);
@@ -340,8 +343,8 @@ vmFindingState.events=[nativeVmEvent(1,'18446744073709551614',1),nativeVmEvent(6
 const nativeVmFindings=vmFindingApi.vmFindingsFromEvents(vmFindingState.events);assert.equal(nativeVmFindings.malformedCount,0);assert.equal(nativeVmFindings.findings.length,2);
 vmFindingState.eventVmFindings=nativeVmFindings.findings;vmFindingState.lastValidAnalysisFindings=[];vmFindingState.vmFindings=[...nativeVmFindings.findings];vmFindingState.selectedVmFindingId='18446744073709551614';
 vmFindingApi.renderVmLab();assert.match(vmFindingElements.vmDetail.textContent,/3 \/ 5/);assert.match(vmFindingElements.vmDetail.textContent,/9007199254740993/);
-const nativeVmNodes={list:vmFindingElements.vmList.children[0],detail:vmFindingElements.vmDetail.children[0]};nativeVmNodes.list.focus();
-for(const status of [503,304]){const poll=vmFindingApi.refreshVmAnalysis();finishVmPoll({ok:false,status,json:async()=>null});await poll;assert.equal(vmFindingElements.vmList.children[0],nativeVmNodes.list);assert.equal(vmFindingElements.vmDetail.children[0],nativeVmNodes.detail);assert.equal(vmFindingDocument.activeElement,nativeVmNodes.list);assert.equal(vmFindingState.selectedVmFindingId,'18446744073709551614');}
+const nativeVmNodes={list:vmFindingRows()[0],detail:vmFindingElements.vmDetail.children[0]};nativeVmNodes.list.focus();
+for(const status of [503,304]){const poll=vmFindingApi.refreshVmAnalysis();finishVmPoll({ok:false,status,json:async()=>null});await poll;assert.equal(vmFindingRows()[0],nativeVmNodes.list);assert.equal(vmFindingElements.vmDetail.children[0],nativeVmNodes.detail);assert.equal(vmFindingDocument.activeElement,nativeVmNodes.list);assert.equal(vmFindingState.selectedVmFindingId,'18446744073709551614');}
 assert.equal(vmFindingElements.vmNotice.hidden,true);
 vmFindingState.eventVmFindings[1].observedCount=4;vmFindingApi.renderVmLab();assert.notEqual(vmFindingElements.vmDetail.children[0],nativeVmNodes.detail);assert.match(vmFindingElements.vmDetail.textContent,/4 \/ 5/);
 console.log('PASS production VM Findings refresh/mode interleaving: stable actual nodes, exact selection, focus and scroll; unchanged/304/failed/malformed/identical-200 refreshes; changed findings, selection, source expiry, empty state and decoded native uint64/coverage findings (DOM model, not rendered QA)');

@@ -103,7 +103,7 @@
         if (typeof RebWasmFunctionNames !== 'undefined') RebWasmFunctionNames.changed();
       }
 
-      // Names change without a new VM workspace. Patch the listing, Symbol Tree
+      // Names change without a new VM workspace. Patch the listing, Handlers
       // and Selected handler in place so filters, scroll and focus survive.
       function refreshVmHandlerNames() {
         const selected = state.vmFindings.find(finding => finding.findingId === state.selectedVmFindingId);
@@ -233,7 +233,7 @@
         if (!row) {investigationNotice('This named handler is no longer retained in its exact program. Nothing was substituted.', 'stale'); return false;}
         showScreen('vm');
         if (state.selectedVmFindingId !== findingId) {state.selectedVmFindingId = findingId; renderVmLab();}
-        // The Symbol Tree entry is the UI's own path: it clears an excluding
+        // The Handlers entry is the UI's own path: it clears an excluding
         // filter, selects the row and reveals it. Retiring the screen's pending
         // default focus keeps focus on the handler that was asked for.
         const symbol = [...document.querySelectorAll('#vm-symbol-list [data-vm-symbol-key]')].find(button => button.dataset.vmSymbolKey === row.key);

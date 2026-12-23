@@ -75,29 +75,46 @@ The compact Analysis, Navigation, Search and Window menus invoke the existing
 workspaces and handler navigation. Escape closes a menu and returns focus to its
 trigger; the toolbar keeps all seven workspace modes directly accessible.
 
-The Findings view uses compact CodeBrowser-style docks: Program Trees holds
-captured findings, Symbol Tree lists the selected finding's retained handlers,
-the central Handler listing drives the linked evidence inspector, and analysis
-tools use a bottom tab strip. The layout keeps the Rosé Pine Moon palette.
-A code analysis row names its source, its artifact ID and the runtime samples
-that artifact retained, so instances of one script or module can be told apart;
-its tooltip has the full URL. Entries with guest samples come first, then those
-with any runtime sample, then the rest, each group in score order, and the first
-is the default. An instance without samples names up to three others of the same
-bytes that have them, with a button that opens each.
+The Findings view uses compact docks: **Findings** holds what the analysis
+found, **Handlers** lists the selected finding's retained handlers, the central
+Handler listing drives the linked evidence inspector, and analysis tools use a
+bottom tab strip.
+
+Findings are ranked by how sure they are. A finding is strong when the analyzer
+calls it a likely VM, when runtime samples show it running, or when a native
+probe reported it. The rest are weak: they share some features with a VM, as
+ordinary code can. They are not dropped. One line under the strong ones counts
+them, says what they lack ("Score under 60, no runtime samples") and opens them;
+a selected weak finding says the same about itself. When every finding is weak,
+the pane says that there is no likely VM and offers to show them. A link, a
+palette result or an exact response body that leads to a weak finding opens the
+fold by itself.
+
+A row stands for one file: its name, how sure the finding is, its score, the
+artifact it opens and how many copies of the same bytes were loaded. **Copy** in
+the detail selects another copy. Files and copies with guest samples come first,
+then those with any runtime sample, then the rest, each group in score order; the
+first is the default. A copy without samples names up to three others that have
+them, with a button that opens each.
+
+The dock opens on the first panel that holds something for the finding, until
+you choose one; panels with nothing for it are in italic. A finding without
+handlers shows its detection evidence instead of empty panes. Execution, Static
+bytecode, Contextual, Analysis packs and Opcode ledger read files of your own:
+until they have them, each says so in one line and names the files.
 While the analysis is still running the screen says so; it reports no findings
 only after the analysis finished.
 Findings list before the opcode workspace and its host links are read. Until
-then Symbol Tree and the Host event positions card say they are loading, and
-the tree and the finding's detail are `aria-busy`, rather than reporting no
+then Handlers and the Host event positions card say they are loading, and
+the list and the finding's detail are `aria-busy`, rather than reporting no
 handlers or no proven link; a failed read names the failure. A poll that
 revalidates an unchanged workspace changes nothing on screen.
 Symbols and the up/down toolbar navigate the same selection. The literal handler
 filter matches retained source offsets, opcodes and labels; selecting a symbol
 clears an excluding filter. Arrow keys, Home and End navigate visible listing
 rows. No-match filters keep the selected evidence available and disable stepping.
-Selecting a retained dispatch site or a Symbol Tree entry opens compact analysis
-and reveals its handler at the evidence pane, without a clipped tree fragment.
+Selecting a retained dispatch site or an entry of Handlers opens compact analysis
+and reveals its handler at the evidence pane, without a clipped list fragment.
 These docks expose existing evidence, not a native-code decompiler or editable
 Ghidra project. The deterministic fixture remains explicitly opt-in.
 
@@ -134,7 +151,7 @@ export dialog, and ⌘ / Ctrl with a digit is ignored while it is open.
 An empty query lists the nine workspaces and four actions: open or close the
 Console, open the notebook, switch the theme, and collapse or expand the
 sidebar. Typing also searches the session's requests, captured source files
-(name, URL, kind and size) and the VM findings currently listed, and offers one
+(name, URL, kind and size) and every VM finding, weak ones included, and offers one
 **Search all sources** entry that runs the Sources text search for the query.
 
 Requests in the newest records match by method, host and path, status, type and
@@ -792,7 +809,7 @@ Name what you have understood, as in a disassembler: a request as "session token
 mint", a source as "obfuscated loader", a VM handler as `push_const`. Choose the
 pencil in the Traffic request header, **Rename** in the Sources **More** menu or
 **Rename** in the VM Selected handler pane, or press F2 on the focused or selected
-request, source (tree row or tab) or handler (listing or Symbol Tree row). The
+request, source (tree row or tab) or handler (a row of the listing or of Handlers). The
 inline editor saves on Enter, cancels on Escape or when focus leaves it, and an
 empty name clears the name.
 
@@ -800,7 +817,7 @@ A name is your interpretation, not evidence. It appears in italic in the
 researcher-name color beside the raw value, which stays visible: first in the
 Traffic row's name cell and request header, in the Sources tree and file tab, in
 **Open file** and Compare with (the module's own and in its picker), and
-in the VM handler listing, Symbol Tree and Selected handler. Traffic search and
+in the VM handler listing, Handlers and Selected handler. Traffic search and
 the handler filter also match names. Names attach to exact identities only (the
 request's root event and request ID, the artifact's session, ID, SHA-256 and size,
 or the handler's finding, source artifact, listing key and source range), so an
@@ -4997,8 +5014,8 @@ not invented guest instructions. The bottom analysis panels remain scoped to
 the finding; selecting a handler does not narrow or reclassify them. Detection
 scores and artifact identity stay in a compact strip; full detection evidence
 and provenance are available in a disclosure beneath the workspace. Narrow or
-short windows offer a **Program Trees and handlers** disclosure. Open it to
-browse the trees, listing and selected handler in one full-width scroller;
+short windows offer a **Findings and handlers** disclosure. Open it to
+browse the lists, listing and selected handler in one full-width scroller;
 close it to show the analysis dock. Its complete header stays visible in both
 states, and switching dock tabs never resizes it. The example disclosure keeps
 its own row above the status bar.

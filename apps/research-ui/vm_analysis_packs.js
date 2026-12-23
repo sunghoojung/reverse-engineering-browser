@@ -31,14 +31,14 @@ function mountVmAnalysisPacks(root) {
   const heading = node('h2', 'Analysis packs', 'vm-tool-title');
   const help = node('p', 'Apply a ranking overlay or compare instruction sets across two builds.', 'vm-tool-subtitle');
   const limits = node('p', 'Documents of any size. Both workspace digests and exact interpreter IDs are verified. A family binding is your declaration, not proof of behavioral equivalence.');
-  const status = node('p', 'Select a pack and analysis, or two opcode workspace documents.', 'vm-tool-status vm-pack-status');
+  const status = node('p', 'Nothing here for the selected finding yet. Choose a pack with a saved VM analysis, or with two saved opcode workspaces.', 'vm-tool-status vm-pack-status');
   status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
   const fields = node('div', '', 'vm-tool-imports vm-pack-inputs'), actions = node('div', '', 'vm-tool-toolbar');
   const imports = node('details', '', 'vm-tool-editor vm-review-imports'); imports.open = true; imports.setAttribute('data-pack-inputs', 'all'); imports.append(node('summary', 'Pack inputs'), fields);
   const applyInputs = node('details', '', 'vm-tool-editor'); applyInputs.open = true; applyInputs.setAttribute('data-pack-inputs', 'apply'); applyInputs.append(node('summary', 'Apply a ranking pack'));
   const compareInputs = node('details', '', 'vm-tool-editor'); compareInputs.setAttribute('data-pack-inputs', 'compare'); compareInputs.append(node('summary', 'Compare two builds'));
   const results = node('section', '', 'vm-tool-results');
-  const empty = () => { review = null; results.textContent = ''; results.append(node('h3', 'No analysis report yet'), node('p', 'Choose a pack and the local evidence to analyze. Results will appear here without changing the original evidence.', 'vm-tool-empty')); };
+  const empty = () => { review = null; results.textContent = ''; results.hidden = true; };
   empty();
   const raw = node('details', '', 'vm-tool-editor'); raw.append(node('summary', 'Inspect raw report JSON'));
   // The report and each row are shown whole in the shared code view, which
@@ -58,6 +58,7 @@ function mountVmAnalysisPacks(root) {
     const rows = mode === 'apply' ? report.rankings : report.rows, pageSize = 64;
     const searchText = rows.map(entry => (displayJson(entry, 0) || '').toLowerCase());
     let filtered = rows.map((_entry, index) => index), selected = rows.length ? 0 : null, page = 0, activeTab = 'row';
+    results.hidden = false;
     results.append(node('h3', mode === 'apply' ? 'Ranking overlay' : 'Instruction-set comparison'));
     results.append(node('p', `${countText(rows.length, 'row')} · ${mode === 'apply' ? 'Original evidence and generic scores unchanged' : 'Comparison hypotheses, not proven behavioral equivalence'}`, 'vm-tool-subtitle'));
     if (mode === 'compare') {

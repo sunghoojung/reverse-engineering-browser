@@ -165,6 +165,8 @@
         selectedVmFindingId: null,
         // The selection made for the researcher before samples were known.
         vmDefaultFindingId: null,
+        // Whether the weak findings are listed. Null until the researcher says.
+        vmWeakShown: null,
         vmAnalysisStatus: 'loading',
         vmAnalysisDocument: null,
         vmAnalysisError: null,

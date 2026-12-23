@@ -150,25 +150,93 @@
         return 'No valid VM findings have been captured. One appears when a captured script or module looks like a virtual machine.';
       }
 
-      // What tells one analyzed entry from another: its artifact ID, the runtime
-      // samples it retained and the name of its source. The same script loaded
-      // twice is two entries with the same name.
-      function vmAnalysisRowText(finding, artifact) {
-        const samples = vmRuntimeSamples(vmOpcodeWorkspaceForFinding(state.vmOpcodeWorkspace, finding)).text;
-        const id = `artifact ${finding.sourceArtifactId}`;
-        return {kind: artifact ? `Code analysis · ${sourceDisplayName(artifact)}` : 'Code analysis',
-          meta: samples ? `${id} · ${samples}` : id,
-          title: [id, samples || 'no runtime samples', artifact?.url].filter(Boolean).join(' · ')};
-      }
-
-      // Row texts by finding ID. An artifact ID the catalog holds twice names no source.
-      function vmAnalysisRowTexts(findings) {
+      // An analyzed finding is named by its file. An artifact ID the catalog holds
+      // twice names no source.
+      function vmFindingNames(findings) {
         const analyzed = findings.filter(finding => finding.analysis);
         const artifacts = new Map(analyzed.map(finding => [finding.sourceArtifactId, undefined]));
         for (const artifact of analyzed.length ? state.artifacts ?? [] : []) {
           if (artifacts.has(artifact.artifact_id)) artifacts.set(artifact.artifact_id, artifacts.get(artifact.artifact_id) === undefined ? artifact : null);
         }
-        return new Map(analyzed.map(finding => [finding.findingId, vmAnalysisRowText(finding, artifacts.get(finding.sourceArtifactId))]));
+        return finding => {
+          const artifact = finding.analysis ? artifacts.get(finding.sourceArtifactId) : null;
+          return {url: artifact?.url, name: artifact ? sourceDisplayName(artifact)
+            : finding.analysis ? `artifact ${finding.sourceArtifactId}` : finding.label};
+        };
+      }
+
+      // How sure an analyzed finding is, in the words every VM view uses.
+      function vmStrengthText(finding, samples) {
+        return finding.confidence === 'likely-vm' ? 'Likely VM' : samples ? 'Seen running' : 'Weak';
+      }
+
+      // What a row says about its file: how sure the finding is, which copy it
+      // opens, how many there are and the runtime samples that copy retained.
+      function vmFindingRowText(finding, copies, {name, url}) {
+        const samples = vmRuntimeSamples(vmOpcodeWorkspaceForFinding(state.vmOpcodeWorkspace, finding)).text;
+        const id = `artifact ${finding.sourceArtifactId}`;
+        const parts = [id, copies > 1 ? countText(copies, 'copy', 'copies') : ''];
+        return {name, kind: `${vmStrengthText(finding, samples)} · score ${finding.analysis.vm_score ?? 'unknown'}${finding.hostRuntime === 'mixed' ? ' · script and module' : ''}`,
+          meta: [...parts, samples].filter(Boolean).join(' · '),
+          title: [name, ...parts, samples || 'no runtime samples', url].filter(Boolean).join(' · ')};
+      }
+
+      // Selects one finding, wherever the list keeps it, and moves focus to its row.
+      function selectVmFinding(findingId) {
+        state.selectedVmFindingId = findingId;
+        state.vmDefaultFindingId = null;
+        renderVmLab();
+        vmFindingRow(findingId)?.focus();
+      }
+
+      function vmFindingRow(findingId) {
+        return [...elements.vmList.querySelectorAll('.vm-row')].find(row => row.dataset.findingId === findingId);
+      }
+
+      // The score every weak finding stays under, or null when one reaches it and
+      // lacks the kinds of evidence instead.
+      function vmWeakScoreLimit(weak) {
+        const needed = weak[0].findings[0].analysis.vm_threshold ?? 60;
+        return weak.every(group => (group.findings[0].analysis.vm_score ?? 0) < needed) ? needed : null;
+      }
+
+      function setVmWeakShown(shown) {
+        state.vmWeakShown = shown;
+        // Folding also lets go of a weak finding, or it would keep the fold open.
+        if (!shown && vmFindingGroups(state.vmFindings, state.vmOpcodeWorkspace).weak
+          .some(group => group.findings.some(finding => finding.findingId === state.selectedVmFindingId))) state.selectedVmFindingId = null;
+        renderVmLab();
+      }
+
+      function vmWeakToggle(weak, shown) {
+        const limit = vmWeakScoreLimit(weak);
+        const toggle = document.createElement('button'); toggle.className = 'vm-weak-toggle'; toggle.type = 'button';
+        toggle.setAttribute('aria-expanded', String(shown));
+        const copies = weak.reduce((sum, group) => sum + group.findings.length, 0);
+        toggle.title = `${countText(weak.length, 'file')} with weak signs of a VM${copies > weak.length ? `, loaded ${countText(copies, 'time')}` : ''}`;
+        toggle.append(textElement('span', 'vm-row-title', countText(weak.length, 'weak finding')),
+          textElement('span', 'vm-row-meta', `${limit ? `Score under ${limit}` : 'Too little evidence for a likely VM'}, no runtime samples`));
+        // The new list focuses its toggle again (renderVmLab). WebKit does not
+        // focus a clicked button, so the click says where the keyboard goes on.
+        toggle.addEventListener('click', () => { toggle.focus(); setVmWeakShown(!shown); });
+        return toggle;
+      }
+
+      // The detail pane when only weak findings exist and none is chosen.
+      function vmOnlyWeakNotice(weak) {
+        const notice = document.createElement('div'); notice.className = 'vm-empty vm-only-weak';
+        const copies = weak.reduce((sum, group) => sum + group.findings.length, 0);
+        const loaded = copies > weak.length ? ` (loaded ${countText(copies, 'time')})` : '';
+        const limit = vmWeakScoreLimit(weak);
+        const show = textElement('button', 'secondary-button', `Show ${countText(weak.length, 'weak finding')}`); show.type = 'button';
+        show.addEventListener('click', () => {
+          setVmWeakShown(true);
+          elements.vmList.querySelectorAll('.vm-row')[0]?.focus();
+        });
+        notice.append(textElement('h2', '', 'No likely VM in this session'),
+          textElement('p', '', `${countText(weak.length, 'file')}${loaded} ${weak.length === 1 ? 'shares' : 'share'} some features with a VM, as ordinary code can. ${
+            limit ? `A likely VM scores ${limit} or more; ${weak.length === 1 ? 'this one does' : 'these do'} not` : 'The evidence is too little for a likely VM'}, and no runtime samples show one running.`), show);
+        return notice;
       }
 
       // A finding row's provenance line: the analyzed artifact, or its evidence
@@ -188,13 +256,21 @@
         const focusedFindingId = document.activeElement?.classList.contains('vm-row')
           ? document.activeElement.dataset.findingId
           : null;
+        const focusedToggle = document.activeElement?.classList.contains('vm-weak-toggle') === true;
         const focusedHandlerKey = document.activeElement?.classList.contains('vm-handler-row')
           ? document.activeElement.dataset.handlerKey
           : null;
         const pending = vmAnalysisPending();
         state.vmFindings = vmFindingsBySamples(state.vmFindings, state.vmOpcodeWorkspace);
-        elements.vmCount.textContent = pending && state.vmFindings.length === 0 ? '…' : String(state.vmFindings.length);
-        const firstFindingId = state.vmFindings[0]?.findingId ?? null;
+        const {strong, weak} = vmFindingGroups(state.vmFindings, state.vmOpcodeWorkspace);
+        const holdsSelected = group => group.findings.some(finding => finding.findingId === state.selectedVmFindingId);
+        // Weak findings are folded, never dropped. A link to one, or findings
+        // asked for by one exact response body, open them.
+        const weakShown = weak.some(holdsSelected) || (state.vmWeakShown ?? Boolean(state.vmAnalysisSelection));
+        const listed = weakShown ? [...strong, ...weak] : strong;
+        elements.vmCount.textContent = pending && state.vmFindings.length === 0 ? '…'
+          : weak.length ? `${strong.length} strong · ${weak.length} weak` : String(strong.length);
+        const firstFindingId = listed[0]?.findings[0].findingId ?? null;
         // Findings list before the workspace that holds their samples. A default
         // picked in between moves to the first entry once, when it arrives.
         const samplesKnown = state.vmOpcodeWorkspaceStatus !== 'loading' || Boolean(state.vmOpcodeWorkspace);
@@ -252,8 +328,14 @@
         // finding DOM. Keep focus and scroll even when a poll settles in another
         // VM mode. Source availability is part of the selected detail's input.
         const selectedFinding = state.vmFindings.find(finding => finding.findingId === state.selectedVmFindingId);
-        const rowTexts = vmAnalysisRowTexts(state.vmFindings);
-        const renderKey = JSON.stringify([state.vmFindings, state.selectedVmFindingId, [...rowTexts.values()],
+        const nameOf = vmFindingNames(state.vmFindings);
+        // A row opens the copy already chosen, else the best one.
+        const rowOf = group => {
+          const finding = holdsSelected(group) ? selectedFinding : group.findings[0];
+          return {finding, text: finding.analysis ? vmFindingRowText(finding, group.findings.length, nameOf(finding)) : null};
+        };
+        const strongRows = strong.map(rowOf), weakRows = weakShown ? weak.map(rowOf) : [];
+        const renderKey = JSON.stringify([state.vmFindings, state.selectedVmFindingId, [...strongRows, ...weakRows].map(row => row.text), strong.length, weak.length, weakShown,
           state.vmFindings.length ? null : vmNoFindingText(), Boolean(vmSourceArtifactForFinding(state.artifacts, selectedFinding, state.vmAnalysisSelection))]);
         const workspaceKey = JSON.stringify([
           state.vmOpcodeWorkspaceStatus, state.vmOpcodeWorkspace?.document_digest ?? null,
@@ -267,28 +349,20 @@
           vmHostLinksPending()));
         if (renderKey === renderedVmFindings && workspaceKey === renderedVmWorkspace) return;
         if (renderKey !== renderedVmFindings) {
-        const selectedExists = state.vmFindings.some(finding => finding.findingId === state.selectedVmFindingId);
-        elements.vmList.replaceChildren(...state.vmFindings.map((finding, index) => {
+        const makeRow = ({finding, text}, tabStop) => {
           const row = document.createElement('button'); row.className = 'vm-row'; row.type = 'button';
           row.dataset.findingId = finding.findingId;
           row.setAttribute('role', 'option');
-          row.setAttribute('aria-selected', String(finding.findingId === state.selectedVmFindingId));
-          row.tabIndex = finding.findingId === state.selectedVmFindingId || !selectedExists && index === 0 ? 0 : -1;
-          const text = rowTexts.get(finding.findingId);
+          row.setAttribute('aria-selected', String(finding === selectedFinding));
+          row.tabIndex = tabStop ? 0 : -1;
           if (text) row.title = text.title;
           row.append(
-            textElement('span', 'vm-row-title', finding.analysis ? 'VM patterns in source' : finding.label),
+            textElement('span', 'vm-row-title', text ? text.name : finding.label),
             textElement('span', 'vm-kind', text ? text.kind : finding.kind),
             vmRowMeta(finding, text),
             textElement('span', 'vm-row-correlation', `operation ${finding.kind} · finding ${finding.findingId} · investigation ${finding.investigationId} · ${finding.hostRuntime} · ${finding.confidence}`)
           );
-          row.addEventListener('click', () => {
-            state.selectedVmFindingId = finding.findingId;
-            state.vmDefaultFindingId = null;
-            renderVmLab();
-            [...elements.vmList.querySelectorAll('.vm-row')]
-              .find(candidate => candidate.dataset.findingId === finding.findingId)?.focus();
-          });
+          row.addEventListener('click', () => selectVmFinding(finding.findingId));
           row.addEventListener('keydown', event => {
             if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
             event.preventDefault();
@@ -299,11 +373,28 @@
             rows[next].click();
           });
           return row;
-        }));
-        if (focusedFindingId) {
-          [...elements.vmList.querySelectorAll('.vm-row')]
-            .find(row => row.dataset.findingId === focusedFindingId)?.focus({ preventScroll: true });
-        }
+        };
+        // Each list is one Tab stop: its selected row, else its first.
+        const listbox = (label, rows) => {
+          const stop = Math.max(0, rows.findIndex(row => row.finding === selectedFinding));
+          const list = document.createElement('div'); list.className = 'vm-list-rows';
+          list.setAttribute('role', 'listbox'); list.setAttribute('aria-label', label);
+          list.append(...rows.map((row, index) => makeRow(row, index === stop)));
+          return list;
+        };
+        const scrolled = elements.vmList.querySelectorAll('.vm-list-rows')[0]?.scrollTop ?? 0, folded = elements.vmList.dataset.weak !== 'shown';
+        elements.vmList.dataset.weak = !weak.length ? 'none' : weakShown ? 'shown' : 'folded';
+        elements.vmList.replaceChildren(
+          ...(strongRows.length ? [listbox('VM findings', strongRows)] : []),
+          ...(weak.length ? [vmWeakToggle(weak, weakShown)] : []),
+          ...(weakRows.length ? [listbox('Weak VM findings', weakRows)] : [])
+        );
+        const strongList = elements.vmList.querySelectorAll('.vm-list-rows')[0], toggle = elements.vmList.querySelectorAll('.vm-weak-toggle')[0];
+        if (strongList) strongList.scrollTop = scrolled;
+        // Opening the fold brings its rows into view, headed by their line.
+        if (focusedToggle && folded && weakShown) elements.vmList.scrollTop += toggle.getBoundingClientRect().top - elements.vmList.getBoundingClientRect().top;
+        if (focusedToggle) toggle?.focus({ preventScroll: true });
+        if (focusedFindingId) vmFindingRow(focusedFindingId)?.focus({ preventScroll: true });
         renderVmDetail();
         } else {
           renderVmOpcodeWorkspaceInPlace(state.vmFindings.find(finding => finding.findingId === state.selectedVmFindingId));

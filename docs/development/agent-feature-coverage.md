@@ -139,7 +139,7 @@ Every option is off unless the start names it, and none is inherited.
 
 | Feature | Operations | Level | Status |
 | --- | --- | --- | --- |
-| Findings, Program Trees and handlers | `get_vm_analysis`, `get_vm_opcode_workspace` | A | Covered (they write a derived cache, so they are actions) |
+| Findings and handlers | `get_vm_analysis`, `get_vm_opcode_workspace` | A | Covered (they write a derived cache, so they are actions) |
 | Execution and host links | `get_vm_host_links` | A | Covered |
 | Live fixture (owned VM debugger) | `get_vm_debugger`, `get_vm_debugger_trace`, `vm_debugger_action` | R to read, A to run | Covered |
 | Opcode experiments | `get_owned_opcode_experiments`, `run_owned_opcode_experiment` | R to read, A to run | Covered |

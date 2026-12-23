@@ -886,15 +886,14 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
             run() { if (identity) openInvestigation({kind: 'artifact', identity}); else { showScreen('sources'); selectArtifact(id); } }};
         })};
         function openPaletteFinding(id) {
-          const row = () => [...elements.vmList.querySelectorAll('.vm-row')].find(candidate => candidate.dataset.findingId === id);
           showScreen('vm');
           document.querySelector('#vm-show-findings')?.click();
-          if (!row()) { investigationNotice('This VM finding is no longer listed. Nothing was selected.', 'stale'); return false; }
-          row().click();
+          if (!state.vmFindings.some(finding => finding.findingId === id)) { investigationNotice('This VM finding is no longer listed. Nothing was selected.', 'stale'); return false; }
+          selectVmFinding(id);
           // Linked navigation focuses the workspace's Back control on the next
           // frame; keep focus on the chosen finding instead.
           const revision = investigationRevision;
-          requestAnimationFrame(() => { if (revision === investigationRevision && investigationScreen() === 'vm') row()?.focus({preventScroll: true}); });
+          requestAnimationFrame(() => { if (revision === investigationRevision && investigationScreen() === 'vm') vmFindingRow(id)?.focus({preventScroll: true}); });
           return true;
         }
         // The first text typed after the palette opened reads the analysis, and
@@ -906,10 +905,11 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
             findingsAsked = true;
             followVmAnalysis(true)?.then(() => findingsChanged?.());
           }
+          const nameOf = vmFindingNames(state.vmFindings);
           return {searching: state.vmAnalysisReading !== null, items: state.vmFindings.map(finding => {
-            const id = finding.findingId;
-            return {title: finding.analysis ? 'VM patterns in source' : finding.label,
-              detail: `${finding.analysis ? 'Code analysis' : finding.kind} · finding ${id} · investigation ${finding.investigationId} · ${finding.hostRuntime} · ${finding.confidence}`,
+            const id = finding.findingId, text = finding.analysis ? vmFindingRowText(finding, 1, nameOf(finding)) : null;
+            return {title: text?.name ?? finding.label,
+              detail: `${text ? `${text.kind} · ${text.meta}` : finding.kind} · finding ${id} · investigation ${finding.investigationId} · ${finding.hostRuntime} · ${finding.confidence}`,
               run: () => openPaletteFinding(id)};
           })};
         }};

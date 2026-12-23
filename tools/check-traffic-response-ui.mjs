@@ -53,7 +53,7 @@ const context = createContext({
     }, cancel() {gate.cancelled = true;}}));
   }
 });
-runInContext(`${sourceSyntax}\n${await ui('source_format.js')}\n${await ui('code_view.js')}\n${await ui('source_facts.js')}\n${await ui('traffic_view.js')}\n${await ui('traffic_view_rows.js')}\n${await ui('traffic_view_coverage.js')}\n${await ui('traffic_payload_model.js')}\n${await ui('traffic_payload.js')}\n${await ui('traffic_body_view.js')}\n${await ui('traffic_response.js')}
+runInContext(`${sourceSyntax}\n${await ui('evidence_models_responses.js')}\n${await ui('source_format.js')}\n${await ui('code_view.js')}\n${await ui('source_facts.js')}\n${await ui('traffic_view.js')}\n${await ui('traffic_view_rows.js')}\n${await ui('traffic_view_coverage.js')}\n${await ui('traffic_payload_model.js')}\n${await ui('traffic_payload.js')}\n${await ui('traffic_body_view.js')}\n${await ui('traffic_response.js')}
 globalThis.api = {trafficResponseCapture, trafficResponseRows, trafficResponseArtifact, trafficImageType, createTrafficResponse, createSourceLayoutWorker, createTrafficArtifactLookup,
   responseBodyCase, trafficMemoryCacheSource, trafficServiceWorkerFetches};`, context);
 const {api} = context;
@@ -108,6 +108,8 @@ for (const [input, expected] of [
   // A redirect followed by a failure, a cancel, an ended observation or no end yet is that.
   [{redirected: true, failed: true, errorCode: -105, ...ended}, 'failed_before_response'],
   [{redirected: true, failed: true, errorCode: -3, ...ended}, 'cancelled_before_response'],
+  // One that was not followed is the answer the request got, whatever ended it.
+  [{redirected: true, unfollowedRedirect: {path: 'b.test/', urlTruncated: false}, failed: true, errorCode: -20, ...ended}, 'redirected'],
   [{redirected: true, interrupted: true, ...ended}, 'interrupted'], [{redirected: true, rank: 3, events: [{}]}, 'pending'],
   [{failed: true, errorCode: -105, ...ended}, 'failed_before_response'], [{failed: true, errorCode: -3, ...ended}, 'cancelled_before_response'],
   [{failed: true, fromServiceWorker: true, errorCode: -2, ...ended}, 'failed_before_response'],
@@ -115,6 +117,9 @@ for (const [input, expected] of [
   [{interrupted: true, ...ended}, 'interrupted'], [{endLost: true, rank: 1, events: [{}]}, 'end_lost'], [{rank: 1, events: [{}]}, 'pending'],
   [{...ended, type: 'socket'}, 'websocket'], [{rank: 3, events: [{}], type: 'socket'}, 'websocket'],
   [{...ended, browserObserved: false}, 'renderer_answered'], [{...ended, browserObserved: true}, 'no_response'],
+  [{responseBody: {state: 'captured', completionUnobserved: true}, events: [{}]}, 'unobserved'],
+  [{responseBody: {state: 'empty', completionUnobserved: true}, events: [{}]}, 'unobserved'],
+  [{responseBody: {state: 'captured_truncated', completionUnobserved: true}, events: [{}]}, 'captured_truncated'],
   [{responseBody: {malformed: true}, events: [{}]}, 'malformed'], [{events: [], responseBodyIndex: {case: 'service_worker'}}, 'service_worker']]) {
   assert.equal(api.responseBodyCase(input), expected, `case ${expected}`);
 }
@@ -128,6 +133,8 @@ for (const [input, pattern] of [
   [{failed: true, errorCode: -32, ...ended}, /^Blocked by the browser \(net error -32\): .*gave the page a network error instead\. The body is not recorded/],
   [{redirected: true, ...ended}, /^Every response was a redirect, and the request ended without another/],
   [{redirected: true, failed: true, errorCode: -105, ...ended}, /^Failed before any response/],
+  [{redirected: true, unfollowedRedirect: {path: 'https://b.test/<b>', urlTruncated: true}, errorCode: -3, ...ended},
+    /^The server answered with a redirect, and its redirect to https:\/\/b\.test\/<b>… was not followed\. Chromium discards redirect bodies\.$/],
   [{interrupted: true, ...ended}, /^Observation ended before any response/],
   [{endLost: true, rank: 1, events: [{}]}, /reused the slot that held its start/],
   [{rank: 1, events: [{}]}, /^No response yet/],
@@ -166,6 +173,15 @@ assert.equal(api.responseBodyCase(leftWindow), 'captured', 'the index answers wh
 assert.match(capture(leftWindow, true), /^Retained in full\./);
 assert.equal(api.responseBodyCase({...leftWindow, responseStarted: {sequenceNumber: '30'}, responseBody: record(null, {state: 'empty',
   bodyLength: '0', capturedLength: '0'})}), 'empty', 'loaded records that hold the body record decide');
+// A body whose end the browser did not see is not known to be whole, whichever side says so.
+const unseen = record(null, {completionUnobserved: true, bodyLength: '9', capturedLength: '9'});
+for (const input of [{responseBody: unseen}, {...leftWindow, responseBodyIndex: {...indexBody, case: 'unobserved'}}]) {
+  assert.equal(capture(input, true), 'Not known to be whole: the end was not seen. The 9 bytes that arrived are retained.');
+}
+for (const input of [{responseBody: {...unseen, state: 'empty', bodyLength: '0', capturedLength: '0'}},
+  {...leftWindow, responseBodyIndex: {...indexBody, case: 'unobserved', artifact_id: null, sha256: null, body_length: '0', captured_length: '0'}}]) {
+  assert.equal(capture(input, true), 'Not known to be whole: no byte had arrived, and the end was not seen.');
+}
 const states = {captured_truncated: /truncated at 16 MiB, a limit of the browser that recorded this session/, partial: /had arrived, at snapshot 2\. All of them are retained/,
   aborted: /network failed mid-body/, cancelled: /stopped reading/, empty: /Empty body/, not_modified: /304/,
   redirected: /discards redirect bodies/,
@@ -412,6 +428,14 @@ for (const name of ['partial', 'aborted', 'cancelled', 'captured_truncated']) {
   await show(request(record(cut, {state: name, partialIndex: 1, capturedLength: '10', bodyLength: '20'})), 'preview');
   assert.doesNotMatch(panel.textContent, /Binary body/, `${name} keeps a preview`);
 }
+{
+  const cut = retain(new Uint8Array([...Buffer.from('{"k":"caf'), 0xc3]), 'application/json');
+  await show(request(record(cut, {completionUnobserved: true})));
+  assert.match(panel.textContent, /Not known to be whole: the end was not seen\. The 10 bytes that arrived are retained\./);
+  assert.equal(panel.dataset.state, 'unobserved');
+  assert.doesNotMatch(notes(), /Not valid UTF-8/, 'a body with no end has no lossy notice: the character was cut');
+  state.artifacts.pop();
+}
 // A character across the old 2 MiB range boundary is one character of text.
 await show(request(record(retain('a'.repeat(2 * 1024 * 1024 - 1) + 'é' + 'b'.repeat(100), 'text/plain'))));
 assert.equal(panel.querySelector('[data-control="hex"]').disabled, false, 'a split character is not binary');
@@ -481,7 +505,29 @@ await show(request(null));
 assert.doesNotMatch(panel.textContent, /cut short/);
 acknowledged.payload = Buffer.from('completion_unobserved').toString('hex');
 await show(request(null));
-assert.match(panel.textContent, /by this response\. The request reported no end, so the text may be cut short\./);
+assert.match(panel.textContent, /by this response\. May be cut short: the end of the answer was not seen\./);
+// What the artifact itself says comes first, and a browser that marked none
+// leaves it to the outcome of the request.
+acknowledged.payload = Buffer.from('accepted').toString('hex');
+for (const [completion, outcome, said] of [
+  ['aborted', {}, /Cut short: the answer broke off/], ['cancelled', {failed: true, errorCode: -355}, /Cut short: the load was stopped/],
+  ['unobserved', {}, /May be cut short/], [undefined, {failed: true, errorCode: -354}, /Cut short: the answer broke off/],
+  [undefined, {failed: true, errorCode: -3}, /Cut short: the load was stopped/],
+  // Its request had no end, or its observation ended first.
+  [undefined, {time: 'pending'}, /May be cut short/], [undefined, {interrupted: true}, /May be cut short/]]) {
+  unended.completion = completion;
+  await show({...request(null), ...outcome});
+  assert.match(panel.textContent, said);
+}
+delete unended.completion;
+state.artifacts.pop();
+// Half a script can end inside a character, and is text all the same.
+retain(new Uint8Array([...Buffer.from('const word = "caf'), 0xc3]), 'text/javascript', {kind: 'javascript', sensitive: false, completion: 'aborted'});
+for (const tab of ['response', 'preview']) {
+  await show(request(null), tab);
+  assert.match(panel.textContent, /const word/);
+  assert.doesNotMatch(notes(), /Not valid UTF-8/, `${tab}: the character was cut`);
+}
 state.artifacts.pop();
 await show(request(record({artifact_id: '901', byte_size: 4, sha256: 'b'.repeat(64), mime_type: 'application/json'})));
 assert.match(panel.textContent, /not in the artifact manifest: its acknowledgment is pending/);
@@ -686,6 +732,8 @@ await showLinked(sourceRow(truncated));
 assert.match(panel.textContent, /Source body.*Truncated: the first 16,777,216 bytes of 20,971,520 bytes are retained\./s);
 assert.match(panel.textContent, /What was retained of that request's body is shown here; its state is below\./);
 assert.doesNotMatch(panel.textContent, /the bytes Blink held/);
+await showLinked(sourceRow({...sourceBody, case: 'unobserved', body_length: '10', captured_length: '10'}));
+assert.match(panel.textContent, /Source body.*Not known to be whole: its end was not seen\. 10 bytes are retained\./s);
 await showLinked({...sourceRow({...sourceBody, case: 'partial', partial_index: 2, captured_length: '10', body_length: '10',
   record_time_ns: '1500000000'}), firstTimestamp: 3000000000n});
 assert.match(panel.textContent, /Partial: snapshot 2 holds 10 bytes of the 10 bytes that had arrived, recorded 1\.5 s before this reuse\./);

@@ -1,0 +1,17 @@
+diff --git a/services/network/url_loader.cc b/services/network/url_loader.cc
+index 747330b..ae4860c 100644
+--- a/services/network/url_loader.cc
++++ b/services/network/url_loader.cc
+@@ -1180,6 +1180,12 @@ void URLLoader::OnResponseStarted(net::URLRequest* url_request, int net_error) {
+   ReportFlaggedResponseCookies(!delay_cookie_call);
+ 
+   if (net_error != net::OK) {
++    // An answer the network stack refuses, such as one redirect too many, is
++    // told to the native network capture alone, which gave this request its ID:
++    // a DevTools session sees what it always saw.
++    if (devtools_request_id().value_or("").starts_with("reb-")) {
++      DispatchOnRawResponse();
++    }
+     NotifyCompleted(net_error);
+     // |this| may have been deleted.
+     return;

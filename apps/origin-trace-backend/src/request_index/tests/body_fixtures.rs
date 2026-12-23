@@ -236,6 +236,12 @@ fn more_response_bodies(store: &mut Store) {
     let mut withheld = body(3, 30, 30, 1);
     (withheld[0], withheld[5]) = (2, 0x80);
     answered(12, withheld, "88", 200);
+    // Bit 5: the browser saw no end of what arrived, or of nothing at all.
+    for (request, length, state, artifact) in [(13, 10, 1, "90"), (14, 0, 6, "0")] {
+        let mut unseen = body(state, length, length, 0);
+        unseen[5] = 0x20;
+        answered(request, unseen, artifact, 200);
+    }
     // A refused end keeps the newest snapshot beside it; Traffic tries
     // the older one when the receiver refused the newest.
     let refused = answered(6, body(3, 30, 30, 1), "85", 200);

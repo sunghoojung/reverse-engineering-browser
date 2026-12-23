@@ -13,6 +13,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -131,9 +132,9 @@ class NativeArtifactCaptureSink final {
   // is still open, as a source or a body.
   [[nodiscard]] bool HoldsWorkerAnswer(std::uint64_t request_id,
                                        std::uint64_t frame_id) const noexcept;
-  // The end of the request it answered: its script or module is whole only if
-  // that is.
-  void EndWorkerAnswer(std::uint64_t request_id, std::int32_t error_code) noexcept;
+  // The end of the request that a script or a module answered: the copy is whole
+  // only if that is, and the end of its bytes does not say.
+  void EndResponse(std::uint64_t request_id, std::int32_t error_code) noexcept;
   // Names the script or module of an answer whose bytes the sink cannot get.
   void RecordSourceNotKept(std::uint64_t request_id,
                            std::uint64_t frame_id,
@@ -273,17 +274,18 @@ class NativeArtifactCaptureSink final {
     // That credit is what bounds the bytes that wait here.
     base::ScopedClosureRunner content_released;
   };
-  // A script or Wasm response streaming through the tee.
+  // A script or Wasm response streaming through the tee. Its bytes end alike
+  // when the response is whole and when it was cut, so it waits for the end of
+  // the request, which says which of the two it was. One that never comes is
+  // waited for kNativeCompletionWaitNs after the bytes ended.
   struct ResponseStream final {
     std::uint64_t request_id = 0;
     std::uint64_t frame_id = 0;
     NativeArtifactStream stream;
-    // What a service worker answered: its copy ends alike when the page has
-    // read it whole and when the page stopped reading, so it waits for the end
-    // of the request, which says which of the two it was. One that never comes
-    // is waited for kNativeCompletionWaitNs after the copy ended.
-    bool awaits_end = false;
-    bool source_closed = false;
+    // How the copy ended, once it has.
+    std::optional<NativeArtifactBodyEnd> end = {};
+    // How the request ended, once it has.
+    std::optional<std::int32_t> error_code = {};
   };
 
   struct PendingContext final {
@@ -300,9 +302,9 @@ class NativeArtifactCaptureSink final {
     std::uint32_t creator_process_id = 0;
     NativeProbeCategory result_category = NativeProbeCategory::kArtifact;
     bool tracked_stream = false;
-    // A service worker's script or module kept without the end of its request:
-    // its artifact_captured says that nothing confirmed it is whole.
-    bool completion_unobserved = false;
+    // How the response ended that this script or module is: its
+    // artifact_captured says so when nothing showed that it is whole.
+    NativeArtifactBodyCompletion completion = NativeArtifactBodyCompletion::kWhole;
     // A header block or cookie list; its ACK decides whether later requests
     // can share it by artifact ID.
     bool shared_block = false;
@@ -376,7 +378,8 @@ class NativeArtifactCaptureSink final {
   // Runs shortly before session expiry, after which the session drops every
   // record: unresolved guest work becomes explicit gaps, held hosts survive.
   void FlushBeforeExpiry(std::uint64_t generation);
-  // Retains open response bodies, then turns every unresolved guest dispatch
+  // Keeps open response bodies and the scripts and modules that wait for the end
+  // of their request, then turns every unresolved guest dispatch
   // and held Wasm observation into a gap in its own slot, publishing held
   // hosts unparented.
   void FlushPendingWork(std::string_view guest_reason, std::string_view wasm_reason);
@@ -426,8 +429,9 @@ class NativeArtifactCaptureSink final {
   void WaitToSendArtifacts();
   void SendWaitingArtifacts(std::uint64_t generation);
   void OnBodyComplete(std::uint64_t artifact_id, NativeArtifactBodyEnd end);
-  // Keeps what a service worker answered though its request reported no end.
-  void KeepWithoutEnd(std::uint64_t artifact_id);
+  // Stores a response whose bytes are all here, with how it ended: as nothing
+  // said, when its request reported no end.
+  void FinishResponseStream(std::uint64_t artifact_id);
   // Takes a response stream that is over out of those that are open.
   ResponseStream CloseResponseStream(std::map<std::uint64_t, ResponseStream>::iterator found);
   // Ends a response stream that failed, with the reason it carries.

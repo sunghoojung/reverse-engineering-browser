@@ -407,6 +407,11 @@ int main() {
   if (active.Finish(sink.generation()))
     sink.RecordRequestCompleted(17, 9, 42, 3, 5, 11, 12, status, "proxy_destroyed");
   assert(Payload(events.back()) == "proxy_destroyed" && events.back().header.error_code == -3);
+  sink.RecordRequestCompleted(17, 9, 42, 3, 5, 11, 12, status, {}, true);
+  assert(Payload(events.back()) == "failed; redirect_not_followed");
+  sink.RecordRequestCompleted(17, 9, 42, 3, 5, 11, 12, status, "blocked_by_shields", true);
+  assert(Payload(events.back()) == "blocked_by_shields; redirect_not_followed" &&
+         events.back().header.flags == 0 && events.back().header.error_code == -3);
   assert(events.back().header.type == reb::NativeProbeType::kRequestFailed);
   assert(!active.Open() && !active.Finish(sink.generation()) &&
          !active.IsCurrent(sink.generation()));
@@ -421,6 +426,12 @@ int main() {
   sink.SetEmitter(Emit, 22, 1, 200, true);
   start();
   assert(!sink.IsEnabled() && events.size() == before_expiry);
+  // A script waits for its answer's end in a session without this category too.
+  auto& ends = reb::NativeArtifactCaptureSink::Get().ends;
+  ends.clear();
+  sink.RecordRequestCompleted(17, 9, 42, 3, 5, 11, 12, status);
+  assert(events.size() == before_expiry && ends.size() == 1 && ends[0].first == 17 &&
+         ends[0].second == -3);
   // Each admitted metadata-only start now produces its start and body records.
   sink.SetEmitter(Queue, 22, mask, 200);
   for (std::size_t i = 0; i < reb::kNativeProbeQueueCapacity + 7; ++i)

@@ -40,6 +40,7 @@ fn every_row_names_why_its_body_is_or_is_not_retained() {
             "pending=2",
             "redirected=1",
             "service_worker=1",
+            "unobserved=2",
         ]
     );
     let document = page(&mut index, "limit=500");
@@ -62,6 +63,17 @@ fn every_row_names_why_its_body_is_or_is_not_retained() {
         false
     );
     assert_eq!(counts["snapshots_withheld"], "1");
+    // What arrived of a body whose end was not seen is named, and not as whole.
+    let unseen = row("S1:R62:13");
+    assert_eq!(unseen["response_body"]["case"], "unobserved");
+    assert_eq!(unseen["response_body"]["artifact_id"], "90");
+    assert_eq!(unseen["response_body"]["captured_length"], "10");
+    assert_eq!(unseen["status"], 200);
+    assert_eq!(
+        (&unseen["time"], &unseen["duration_ns"]),
+        (&json!("pending"), &Value::Null)
+    );
+    assert_eq!(row("S1:R62:14")["response_body"]["case"], "unobserved");
     assert_eq!(
         counts["earlier_snapshots"],
         json!({"not_captured_session_budget": "1"})

@@ -101,6 +101,24 @@ pub(super) fn of_hop(hop: &Hop, artifacts: &[Value], root: &Path) -> Address {
     )
 }
 
+/// Where an answer's `location` header sends the client, for a redirect that no
+/// record of its own names: the network service refused it. Empty without one.
+pub(super) fn of_location(base: &str, headers: &Value) -> String {
+    let locations = headers.as_array().into_iter().flatten();
+    locations
+        .filter(|header| header["_reb_withheld"] != true)
+        .find_map(|header| {
+            let name = header["name"].as_str()?;
+            name.eq_ignore_ascii_case("location")
+                .then(|| header["value"].as_str())?
+        })
+        .map(|location| {
+            let whole = url::Url::parse(base).and_then(|base| base.join(location));
+            whole.map_or_else(|_| location.to_owned(), String::from)
+        })
+        .unwrap_or_default()
+}
+
 /// The URL a row shows, with a target past 116 bytes read from the artifact its
 /// `request_target` record names. `own` are the records of its root request.
 pub(super) fn of_row(row: &Value, own: &[&Value], artifacts: &[Value], root: &Path) -> Address {

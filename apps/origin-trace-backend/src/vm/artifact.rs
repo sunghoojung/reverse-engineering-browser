@@ -113,6 +113,21 @@ pub(super) fn retain_handlerless_javascript_as_candidate(result: &mut Value, wor
     result["status"] = json!("partial");
     result["coverage"]["complete"] = json!(false);
 }
+
+/// Says on an analysis or an opcode workspace that the program it describes is
+/// only the start of the file. The bytes alone cannot say so: contents are kept
+/// by digest, and a cut file may still parse.
+pub(super) fn cut_short(document: &mut Value, detail: &str) {
+    if document["status"] == "complete" {
+        document["status"] = json!("partial");
+    }
+    document["coverage"]["complete"] = json!(false);
+    document["coverage"]["omissions"]
+        .as_array_mut()
+        .expect("coverage omissions")
+        .push(json!({"reason": "artifact-cut-short", "detail": detail}));
+}
+
 #[cfg(test)]
 pub(super) fn analyze(artifact: &Value, bytes: &[u8], events: &[Value]) -> Value {
     analyze_with_roles(artifact, bytes, events).0

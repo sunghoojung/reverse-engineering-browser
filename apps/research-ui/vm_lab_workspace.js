@@ -706,6 +706,8 @@
           provenance.append(opener, body);
           card.append(head);
           if (strength === 'Weak') card.append(textElement('p', 'vm-finding-why', `Weak: ${vmWeakReason(result)}. No runtime samples.`));
+          const cut = result.coverage?.omissions?.find(row => row?.reason === 'artifact-cut-short');
+          if (cut) card.append(textElement('p', 'vm-finding-why', cut.detail));
           const host = document.createElement('div'); host.className = 'vm-workspace-host';
           elements.vmDetail.replaceChildren(card, summary, host, provenance);
           renderVmOpcodeWorkspaceInPlace(selected);

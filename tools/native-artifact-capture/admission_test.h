@@ -349,8 +349,13 @@ void Admission(const std::filesystem::path& output) {
   no_admission("Mojo tee creation failure", [&] { Begin(request); });
   Check(Payload(events.back()) == "tee_unavailable", "Tee failure is visible");
   NativeArtifactBodyTee::unavailable = false;
-  Check(Finish(Begin(request), false) == 0 && Payload(events.back()) == "body_incomplete",
-        "Incomplete body never enqueues");
+  const auto incomplete = Finish(Begin(request), false);
+  Check(incomplete != 0 && client.transfers.at(incomplete)->completion ==
+                               reb::NativeArtifactBodyCompletion::kAborted,
+        "A body whose source failed keeps what arrived and says that it is cut");
+  sink.TransferCompleted(incomplete, reb::NativeArtifactReceiveStatus::kAccepted);
+  Check(Payload(events.back()) == "aborted", "Its record says so too");
+  client.transfers.clear();
   client.reject_next = true;
   no_admission("Queue rejection of the open header", [&] { Begin(request); });
   Check(Payload(events.back()) == "transfer_disconnected", "Queue rejection is visible");

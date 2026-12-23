@@ -2,7 +2,7 @@
 //! keep, by the rules of "Missing final blocks" in
 //! protocol/native-network-v3.md, for the row itself and for the provenance
 //! of a cookie.
-use super::{Row, fold::CORS_PREFLIGHT_KIND, records::context_token, sql::collect};
+use super::{Row, fold::CORS_PREFLIGHT_KIND, records::context_token, redirects, sql::collect};
 use crate::{
     error::Result,
     index_db::SqlResult,
@@ -76,6 +76,10 @@ pub(super) fn fold_part(row: &mut Row, event: &Value, kind: &str) {
             let Some(block) = request_headers::block_facts(event) else {
                 return;
             };
+            // A block the network service reported, not one the proxy saw.
+            if block.response && block.source == 2 {
+                redirects::answered(row, block.hop, u32::from(block.status));
+            }
             (u8::from(block.response), block.state)
         }
         "cookie_list" => {

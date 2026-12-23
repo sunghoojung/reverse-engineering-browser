@@ -254,6 +254,7 @@ readonly probe_objects=(
   "obj/net/net/websocket_deflate_stream.o"
   "obj/services/network/network_service/network_context.o"
   "obj/services/network/network_service/network_service_network_delegate.o"
+  "obj/services/network/network_service/url_loader.o"
   "obj/services/network/network_service/websocket.o"
   "obj/services/network/network_service/websocket_factory.o"
   "obj/third_party/blink/renderer/core/core/fetch_manager.o"

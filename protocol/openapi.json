@@ -28088,6 +28088,7 @@
           "from_service_worker",
           "shields",
           "blocked_reason",
+          "unfollowed_redirect",
           "headers_lost",
           "memory_cache",
           "static_data",
@@ -28422,6 +28423,30 @@
               null
             ],
             "description": "Why the page's own renderer refused the request before it was sent, so nothing reached the network; null for every other row, and in a session of a browser that did not record such attempts (Requests blocked before the network in protocol/native-network-v3.md)."
+          },
+          "unfollowed_redirect": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "url_truncated"
+            ],
+            "properties": {
+              "path": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Where the redirect went, as path names the request itself; null when the network service refused the redirect and named no target. Captured text: never interpret it as markup."
+              },
+              "url_truncated": {
+                "type": "boolean"
+              }
+            },
+            "description": "The request was answered with a redirect that nothing followed: the page asked for that (redirect: manual or error), its policy, Shields or the browser refused the target, or there was one redirect too many. The row is then the request that got the redirect: its method, its path and status, the redirect's own. failed and error_code say whether the redirect was refused. null for every other row, and for one whose browser did not record it, which shows the target instead (Redirects that are not followed in protocol/native-network-v3.md)."
           },
           "headers_lost": {
             "type": "array",
@@ -29264,7 +29289,8 @@
                   "pending",
                   "complete",
                   "unlinked"
-                ]
+                ],
+                "description": "How the entry's request ended. pending is one with no recorded end: it was still running when the session ended, or still is. Its response.status is that of an answer that had begun, or 0."
               },
               "monotonic_time_ns": {
                 "$ref": "#/components/schemas/Uint64String"
@@ -29275,6 +29301,10 @@
                   "null"
                 ],
                 "description": "The protocol TLS or QUIC negotiated for the final response, as the browser named it (h2), or null when it named none."
+              },
+              "redirect_not_followed": {
+                "type": "boolean",
+                "description": "The entry was answered with a redirect that nothing followed, so no entry has its target: response.redirectURL names it (unfollowed_redirect of get_requests)."
               },
               "url_complete": {
                 "type": "boolean",
@@ -29816,6 +29846,9 @@
           },
           "sensitive": {
             "type": "boolean"
+          },
+          "completion": {
+            "$ref": "#/components/schemas/ArtifactCompletion"
           }
         },
         "required": [
@@ -29836,6 +29869,16 @@
           "sensitive"
         ],
         "additionalProperties": false
+      },
+      "ArtifactCompletion": {
+        "type": "string",
+        "x-reb-content": false,
+        "enum": [
+          "aborted",
+          "cancelled",
+          "unobserved"
+        ],
+        "description": "Only on a script or module that the network sent and that did not end with its last byte: the stored bytes are what arrived, so they may be only the start of the file. aborted is an answer that broke off, cancelled a load that was stopped, unobserved one whose end was not seen. A record without it is whole, except that browsers up to 0.6.1 store a cut one without saying so: there the outcome of its request says it."
       },
       "Artifacts": {
         "type": "object",
@@ -40608,6 +40651,9 @@
               "sha256": {
                 "type": "string",
                 "pattern": "^[0-9a-f]{64}$"
+              },
+              "completion": {
+                "$ref": "#/components/schemas/ArtifactCompletion"
               }
             }
           },
@@ -40918,6 +40964,9 @@
                   "type": "integer",
                   "minimum": 0,
                   "description": "Lone surrogates in this artifact. They are searched and shown as U+FFFD, so a match can start or end on one; the stored bytes keep each as a three-byte sequence, which is not valid UTF-8, so valid_utf8 is false for it."
+                },
+                "completion": {
+                  "$ref": "#/components/schemas/ArtifactCompletion"
                 }
               }
             }
@@ -56985,8 +57034,10 @@
                 "pending",
                 "renderer_answered",
                 "no_response",
-                "websocket"
-              ]
+                "websocket",
+                "unobserved"
+              ],
+              "description": "unobserved: what arrived is retained, and the browser did not see the end of the body, so it may be only the start of it."
             },
             "artifact_id": {
               "type": [
@@ -58062,6 +58113,9 @@
                       "type": "string",
                       "pattern": "^[0-9a-f]{64}$"
                     },
+                    "completion": {
+                      "$ref": "#/components/schemas/ArtifactCompletion"
+                    },
                     "url_label": {
                       "type": [
                         "string",
@@ -58216,7 +58270,8 @@
                           "pending",
                           "renderer_answered",
                           "no_response",
-                          "websocket"
+                          "websocket",
+                          "unobserved"
                         ]
                       },
                       "count": {

@@ -115,6 +115,32 @@ async function checkRewrittenText() {
   });
 }
 
+// A script whose answer broke off says so above its code, in the status bar, in
+// its facts and in the file tree, and keeps its bytes.
+async function checkCutShort() {
+  const text = 'const half = [1, 2,\n', whole = artifact('15', 'const a = 1;\n');
+  for (const [completion, label] of [['aborted', 'cut short'], ['cancelled', 'cut short'], ['unobserved', 'may be cut short']]) {
+    const cut = artifact('16', text, {completion});
+    await withSources([cut, whole], async ({value, $}) => {
+      value('renderSources()');
+      assert.equal(rows($).join('\n').trim(), text.trim());
+      assert.equal($('#source-view-kind').textContent, `Original · ${label}`);
+      assert.equal($('#source-limit-notice').hidden, false);
+      assert.match($('#source-limit-notice').textContent, new RegExp(`^${label}: `, 'i'));
+      assert($('#artifact-facts').textContent.includes($('#source-limit-notice').textContent));
+      const row = id => $(`#source-tree [data-artifact-id="${id}"]`);
+      assert(row('16').title.endsWith(` · ${label}`)); assert(row('16').getAttribute('aria-label').endsWith(`, ${label}`));
+      assert.doesNotMatch(row('15').title, /cut short/);
+      value("selectArtifact('15')");
+      assert.equal($('#source-view-kind').textContent, 'Original'); assert.equal($('#source-limit-notice').hidden, true);
+      const accepts = change => value(`isArtifact(${JSON.stringify({...cut, content: undefined, ...change})})`);
+      assert.equal(accepts({}), true);
+      for (const change of [{completion: 'whole'}, {completion: null}, {capture_origin: 'dynamic_javascript', execution_context_id: '3'},
+        {kind: 'source_map'}]) assert.equal(accepts(change), false, JSON.stringify(change));
+    });
+  }
+}
+
 // An original range opened by an owner that still holds the source as it was
 // before its text loaded: the controls follow the source as it is now.
 async function checkOriginalRange() {
@@ -438,6 +464,7 @@ export async function checkSourcesControls() {
   await checkRewrittenText();
   await checkOriginalRange();
   await checkSidewaysReveal();
+  await checkCutShort();
   await checkQuickOpen();
   await checkMenuFocus();
   await checkGraph();
@@ -446,7 +473,7 @@ export async function checkSourcesControls() {
   await checkOpenedFunction();
   await checkFunctionChoice();
   await checkFactsKept();
-  console.log("PASS Sources controls in the shipped scripts: Show original returns to the captured bytes, pretty print and cleanup keep the reader's place, Next change moves the code, Go to line drops a waiting Find, one Tab stop for the line numbers, a function opened from Compare in the hex pane, Graph and Readable on the function that holds the selected byte with the reason named, Facts kept per open source, rewritten code is named and keeps its own size and digest, the map keeps the captured ones, an original range leaves the controls usable, Open file by keyboard and every way to close it, a match in view keeps the line numbers, focus back on More after its items, Graph's Linear state, Find and focus around it (offline DOM model; not rendered QA)");
+  console.log("PASS Sources controls in the shipped scripts: Show original returns to the captured bytes, pretty print and cleanup keep the reader's place, Next change moves the code, Go to line drops a waiting Find, one Tab stop for the line numbers, a function opened from Compare in the hex pane, Graph and Readable on the function that holds the selected byte with the reason named, Facts kept per open source, a script that was cut short says so, rewritten code is named and keeps its own size and digest, the map keeps the captured ones, an original range leaves the controls usable, Open file by keyboard and every way to close it, a match in view keeps the line numbers, focus back on More after its items, Graph's Linear state, Find and focus around it (offline DOM model; not rendered QA)");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await checkSourcesControls();

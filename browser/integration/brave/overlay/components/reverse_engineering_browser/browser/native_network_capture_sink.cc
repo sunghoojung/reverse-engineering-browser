@@ -1344,12 +1344,16 @@ void NativeNetworkCaptureSink::RecordRequestCompleted(
     const std::uint64_t browser_context_id_high,
     const std::uint64_t browser_context_id_low,
     const network::URLLoaderCompletionStatus& status,
-    const std::string_view disposition) noexcept {
+    const std::string_view disposition,
+    const bool redirect_not_followed) noexcept {
   const NativeProbeEmitter emitter = emitter_.load(std::memory_order_acquire);
   if (!emitter) [[likely]] {
     return;
   }
   unreported_cors_.erase(request_id);
+  // A session keeps scripts and modules without request content, and without
+  // this category.
+  NativeArtifactCaptureSink::Get().EndResponse(request_id, status.error_code);
   if (capture_content_.load(std::memory_order_relaxed)) {
     base::AutoLock lock(header_lock_);
     // The blocks of a request answered at once can come after its end, so it
@@ -1385,7 +1389,8 @@ void NativeNetworkCaptureSink::RecordRequestCompleted(
   event.header.decoded_body_length =
       base::saturated_cast<std::int64_t>(status.decoded_body_length.InBytes());
   SetPayload(event,
-             disposition.empty() ? (status.error_code == 0 ? "completed" : "failed") : disposition);
+             disposition.empty() ? (status.error_code == 0 ? "completed" : "failed") : disposition,
+             redirect_not_followed ? "; redirect_not_followed" : "");
   emitter(event);
   if (capture_content_.load(std::memory_order_relaxed)) {
     NoteBlockedBody(request_id, frame_id, status);

@@ -71,11 +71,42 @@
 
       // Whether a navigation put a page in its tab, as `main_frame` of the
       // request index's view.rs. An answer without a page (204, 205) and a
-      // navigation stopped (net::ERR_ABORTED) before any answer leave the tab on
-      // the page it was on, as a download does.
+      // navigation stopped (net::ERR_ABORTED) before any answer, or at a
+      // redirect, leave the tab on the page it was on, as a download does.
       function shownPage(row) {
         const code = row.workerAnswer?.code > 0 ? row.workerAnswer.code : row.code;
-        return code !== 204 && code !== 205 && (code !== 0 || row.errorCode !== -3) && !savedType(row.mimeType);
+        return code !== 204 && code !== 205 && ((code !== 0 && !row.unfollowedRedirect) || row.errorCode !== -3) && !savedType(row.mimeType);
+      }
+
+      // A chain of redirects that stopped at a hop: nothing asked for where its
+      // last answer redirected to, so the row is the request that got that
+      // answer (protocol/native-network-v3.md, "Redirects that are not
+      // followed"). The request index's redirects.rs is the same rule.
+      const REDIRECT_NOT_FOLLOWED = '; redirect_not_followed';
+      const hopOf = row => ({path: row?.path ?? 'Unidentified network event', method: row?.method ?? 'EVENT', targetKind: row?.targetKind ?? 'unknown',
+        hostOnly: row?.hostOnly ?? false, schemeOnly: row?.schemeOnly ?? false, targetEvent: row?.targetEvent ?? null});
+
+      function settleRedirect(row) {
+        row.unfollowedRedirect = null;
+        if (row.responseStarted || row.workerAnswer) return;
+        let code = row.code, target = null;
+        if (row.refusedTarget) {
+          const hop = {...row.refusedTarget};
+          composeTarget(hop, row.details);
+          target = {path: hop.path, urlTruncated: Boolean(hop.urlTruncated)};
+        } else {
+          // One the network service refused itself is only an answer it reported.
+          const start = row.events.filter(event => event.type === 'request_started').at(-1);
+          const answer = row.headerBlocks.filter(block => block.kind === 'response' && block.source === 'network' &&
+            block.statusCode >= 300 && block.statusCode < 400 && block.statusCode !== 304 &&
+            (!start || BigInt(block.sequenceNumber) > BigInt(start.sequence_number))).at(-1);
+          if (!row.failed || !answer || answer.hop !== row.redirects) return;
+          code = answer.statusCode;
+        }
+        row.unfollowedRedirect = target ?? {path: null, urlTruncated: false};
+        // The browser ends one it does not follow with ERR_ABORTED, or a keepalive one with ERR_FAILED.
+        const left = row.errorCode === -3 || (row.errorCode === -2 && target !== null);
+        Object.assign(row, {status: code, failed: row.failed && !left, interrupted: false});
       }
 
       // What a service worker answered a page's request with, which is what the
@@ -133,33 +164,40 @@
             .filter(event => event.type === 'cookie_list' &&
               parents.has(`${event.session_id}:${event.process_id}:${event.parent_event_id}`))
             .map(event => decodeCookieListRecord(event) ?? {malformed: true, sequenceNumber: event.sequence_number});
-          const targetEvent = requestChildOf(request.details, request.targetEvent, 'request_target');
-          const target = targetEvent ? decodeRequestTargetRecord(targetEvent) : null;
-          request.targetMalformed = Boolean(targetEvent) && !target;
-          if (!target || request.targetKind !== 'host') continue;
-          if (request.schemeOnly) {
-            request.host = request.path;
-            request.target = target.target;
-            request.urlTruncated = target.truncated;
-            request.targetLength = target.targetLength;
-            request.path = `${request.path}${target.target}`;
-            request.targetKind = 'url';
-            request.hostOnly = false;
-            continue;
-          }
-          const host = request.path;
-          // Rows show these exact captured bytes; the composed URL is for copying.
-          request.host = target.port ? `${host}:${target.port}` : host;
+          composeTarget(request, request.details);
+          settleRedirect(request);
+        }
+      }
+
+      // Adds what the `request_target` child of a row's or a hop's lifecycle
+      // record names to the host that record names.
+      function composeTarget(request, details) {
+        const targetEvent = requestChildOf(details, request.targetEvent, 'request_target');
+        const target = targetEvent ? decodeRequestTargetRecord(targetEvent) : null;
+        request.targetMalformed = Boolean(targetEvent) && !target;
+        if (!target || request.targetKind !== 'host') return;
+        if (request.schemeOnly) {
+          request.host = request.path;
           request.target = target.target;
           request.urlTruncated = target.truncated;
           request.targetLength = target.targetLength;
-          request.fullTarget = target.truncated ? target : null;
-          request.path = target.scheme
-            ? `${target.scheme}://${host}${target.port ? `:${target.port}` : ''}${target.target}`
-            : `${host}${target.target}`;
-          request.targetKind = target.scheme ? 'url' : 'path';
+          request.path = `${request.path}${target.target}`;
+          request.targetKind = 'url';
           request.hostOnly = false;
+          return;
         }
+        const host = request.path;
+        // Rows show these exact captured bytes; the composed URL is for copying.
+        request.host = target.port ? `${host}:${target.port}` : host;
+        request.target = target.target;
+        request.urlTruncated = target.truncated;
+        request.targetLength = target.targetLength;
+        request.fullTarget = target.truncated ? target : null;
+        request.path = target.scheme
+          ? `${target.scheme}://${host}${target.port ? `:${target.port}` : ''}${target.target}`
+          : `${host}${target.target}`;
+        request.targetKind = target.scheme ? 'url' : 'path';
+        request.hostOnly = false;
       }
 
       function legacyBrowserRequestKey(event) {
@@ -345,9 +383,13 @@
         const rowEvents = events.filter(event => event.category === 'network' && (networkLifecycleTypes.has(event.type) || connectionRecord(event)));
         rowEvents.forEach(event => {
           const id = requestIdentity(event, browserRequestKeys);
-          const previous = requests.get(id);
+          let previous = requests.get(id);
           if (previous && !networkLifecycleTypes.has(event.type)) { previous.type = 'socket'; return; }
-          const payload = decodePayload(event);
+          const ending = event.type === 'request_failed' ? decodePayload(event) : '';
+          const notFollowed = ending.endsWith(REDIRECT_NOT_FOLLOWED);
+          const payload = notFollowed ? ending.slice(0, -REDIRECT_NOT_FOLLOWED.length) : ending || decodePayload(event);
+          // A loader that starts after another handed over its redirect goes on with it.
+          if (previous && event.type === 'request_started') previous = {...previous, ...previous.refusedTarget, refusedTarget: null, redirectedFrom: null, redirects: 0};
           const target = event.type === 'memory_cache_reuse' ? memoryCacheTarget(event)
             : scopedNetworkTarget(networkTargetFromPayload(payload, event.type), payload, event);
           const timestamp = integerValue(event, 'monotonic_time_ns');
@@ -429,6 +471,10 @@
             events: [...(previous?.events ?? []), event],
             details: [],
             targetEvent: updatesTarget ? event : previous?.targetEvent ?? null,
+            // The hop its loader is at, the request its newest redirect answered, and where that went once nothing asked for it.
+            redirects: (previous?.redirects ?? 0) + (event.type === 'request_redirected' ? 1 : 0),
+            redirectedFrom: event.type === 'request_redirected' ? hopOf(previous) : previous?.redirectedFrom ?? null,
+            refusedTarget: previous?.refusedTarget ?? null,
             failed,
             interrupted,
             rank,
@@ -465,6 +511,11 @@
             mainFrame: Boolean(previous?.mainFrame) ||
               (versioned && event.type === 'request_started' && event.resource_type === 0 && event.loader_kind !== 2 && !preflightOf)
           });
+          // A loader that hands its redirect over has not followed it.
+          const row = requests.get(id);
+          if (row.redirectedFrom && (notFollowed || (interruption && payload === 'redirect_handoff'))) {
+            Object.assign(row, row.redirectedFrom, {refusedTarget: hopOf(row), redirectedFrom: null});
+          }
         });
         const rows = [...requests.values()];
         for (const row of rows) {

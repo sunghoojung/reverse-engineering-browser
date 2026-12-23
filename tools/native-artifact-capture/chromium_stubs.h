@@ -456,6 +456,8 @@ struct NativeArtifactTransfer final {
   std::vector<std::unique_ptr<NativeArtifactTransfer>> frames;
   std::size_t delivered = 0;
   bool ended = false;
+  // How the end frame said the response ended.
+  NativeArtifactBodyCompletion completion = NativeArtifactBodyCompletion::kWhole;
   // A checkpoint's stream.
   std::uint64_t stream_id = 0;
 };
@@ -519,6 +521,7 @@ class NativeArtifactSocketClient {
       }
       case NativeArtifactStreamOp::kEnd:
         entry.ended = true;
+        entry.completion = transfer->frame.completion;
         entry.header.protocol_version = kNativeArtifactProtocolVersion;
         entry.header.content_size = transfer->frame.content_size;
         entry.header.expected_sha256 = transfer->frame.expected_sha256;

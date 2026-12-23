@@ -52,9 +52,14 @@ for (const disposition of ['proxy_destroyed', 'redirect_handoff']) {
   assert.equal(nativeNetworkProjection.requestsFromEvents([actualError])[0].status, 'failed');
   assert.match(nativeNetworkProjection.evidenceObservationOutcome(actualError), /Failure recorded/);
 }
+const notFollowed = observationEvent(111, 'network', 'request_failed', 'failed; redirect_not_followed', {request_id:'20', error_code:-3});
+assert.equal(nativeNetworkProjection.evidenceObservationLabel(notFollowed, nativeNetworkProjection.evidencePayload(notFollowed)), 'Redirect not followed');
+assert.equal(nativeNetworkProjection.evidenceObservationOutcome(notFollowed), 'Nothing asked for where the last redirect went · error -3');
 const storedAs = detail => nativeNetworkProjection.evidenceObservationOutcome(observationEvent(110, 'artifact', 'artifact_captured', detail));
 assert.equal(storedAs('accepted'), 'Receiver acknowledgment recorded');
 assert.match(storedAs('completion_unobserved'), /reported no end, so the text may be cut short/);
+assert.match(storedAs('aborted'), /answer broke off, so the text may be cut short/);
+assert.match(storedAs('cancelled'), /load was stopped, so the text may be cut short/);
 console.log('PASS native proxy teardown/handoff is incomplete observation, real network failures preserved');
 const observationContext = observationFixtureContext();
 assert(observationUI.isBrokerResponse({count:observationContext.events.length,events:observationContext.events,capture_mode:'demo'}));

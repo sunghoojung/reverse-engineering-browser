@@ -110,6 +110,7 @@ fn dump_slice_of_generated_module() {
         bytes: bytes.clone(),
         artifact_id: Value::from("1"),
         sha256: Value::from(hex::encode(sha2::Sha256::digest(&bytes))),
+        cut_short: None,
     };
     let request = wasm_value_flow::parse_query(&query).unwrap();
     let document =
@@ -190,6 +191,7 @@ fn slices_match_a_flow_sensitive_reference_on_generated_modules() {
             bytes: bytes.clone(),
             artifact_id: Value::from("1"),
             sha256: Value::from(hex::encode(sha2::Sha256::digest(&bytes))),
+            cut_short: None,
         };
         let ask = |query: String| -> Result<Value, (u16, String)> {
             let request =

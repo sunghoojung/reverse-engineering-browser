@@ -196,6 +196,10 @@ class GURL {
  private:
   std::string value_;
 };
+namespace net {
+enum Error { OK = 0, ERR_ABORTED = -3 };
+}  // namespace net
+
 namespace network {
 struct ResourceRequest {
   int resource_type = 0;

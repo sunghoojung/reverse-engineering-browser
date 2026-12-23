@@ -1,0 +1,106 @@
+diff --git a/browser/net/brave_proxying_url_loader_factory.cc b/browser/net/brave_proxying_url_loader_factory.cc
+index 6943898..8130717 100644
+--- a/browser/net/brave_proxying_url_loader_factory.cc
++++ b/browser/net/brave_proxying_url_loader_factory.cc
+@@ -338,14 +338,29 @@ void BraveProxyingURLLoaderFactory<T>::InProgressRequest::FinishNativeCapture(
+     return;
+   }
+   auto& sink = reb::NativeNetworkCaptureSink::Get();
+-  if (native_capture_lifecycle_.Finish(sink.generation()) && sink.IsEnabled()) {
++  // A script waits for this end in a session without the network category too.
++  if (native_capture_lifecycle_.Finish(sink.generation())) {
+     sink.RecordRequestCompleted(
+         request_id_, native_initiator_request_id_, initiator_process_id_,
+         tab_id_, frame_id_, browser_context_id_high_, browser_context_id_low_,
+-        status, disposition);
++        status, disposition, native_redirect_target_unasked_);
+   }
+ }
+ 
++template <template <typename> class T>
++void BraveProxyingURLLoaderFactory<T>::InProgressRequest::RecordNativeRedirect(
++    const net::RedirectInfo& redirect_info,
++    const network::mojom::URLResponseHead& response_head) {
++  if (!NativeCaptureIsCurrent()) {
++    return;
++  }
++  reb::NativeNetworkCaptureSink::Get().RecordRequestRedirected(
++      request_id_, native_initiator_request_id_, initiator_process_id_, tab_id_,
++      frame_id_, browser_context_id_high_, browser_context_id_low_,
++      redirect_info, response_head);
++  native_redirect_target_unasked_ = true;
++}
++
+ template <template <typename> class T>
+ void BraveProxyingURLLoaderFactory<T>::InProgressRequest::Restart() {
+   UpdateRequestInfo();
+@@ -577,6 +592,7 @@ void BraveProxyingURLLoaderFactory<T>::InProgressRequest::OnReceiveRedirect(
+     network::mojom::URLResponseHeadPtr head) {
+   if (!IsBypassRedirectChecksAuthorized() &&
+       !content::IsSafeRedirectTarget(request_.url, redirect_info.new_url)) {
++    RecordNativeRedirect(redirect_info, *head);
+     OnRequestError(
+         network::URLLoaderCompletionStatus(net::ERR_UNSAFE_REDIRECT));
+     return;
+@@ -720,6 +736,7 @@ void BraveProxyingURLLoaderFactory<
+     }
+ 
+     // A Shields stub is synthetic, not an observed network response.
++    native_redirect_target_unasked_ = false;
+     if (NativeCaptureIsCurrent()) {
+       static_cast<void>(reb::NativeNetworkCaptureSink::Get().RecordResponseStarted(
+           request_id_, native_initiator_request_id_, initiator_process_id_,
+@@ -804,6 +821,7 @@ void BraveProxyingURLLoaderFactory<
+     // Nothing has cancelled us up to this point, so it's now OK to
+     // initiate the real network request.
+     uint32_t options = options_;
++    native_redirect_target_unasked_ = false;
+     factory_->target_factory_->CreateLoaderAndStart(
+         target_loader_.BindNewPipeAndPassReceiver(
+             navigation_response_task_runner_),
+@@ -848,6 +866,7 @@ void BraveProxyingURLLoaderFactory<T>::InProgressRequest::ContinueToSendHeaders(
+           std::move(pending_follow_redirect_params_->modified_headers);
+       headers_update_params.modified_cors_exempt_headers = std::move(
+           pending_follow_redirect_params_->modified_cors_exempt_headers);
++      native_redirect_target_unasked_ = false;
+       target_loader_->FollowRedirect(std::move(headers_update_params),
+                                      pending_follow_redirect_params_->new_url);
+     }
+@@ -955,12 +974,7 @@ void BraveProxyingURLLoaderFactory<T>::InProgressRequest::
+   } else {
+     ctx_->set_redirect_source(request_.url);
+   }
+-  if (NativeCaptureIsCurrent()) {
+-    reb::NativeNetworkCaptureSink::Get().RecordRequestRedirected(
+-        request_id_, native_initiator_request_id_, initiator_process_id_,
+-        tab_id_, frame_id_, browser_context_id_high_, browser_context_id_low_,
+-        redirect_info, *current_response_head_);
+-  }
++  RecordNativeRedirect(redirect_info, *current_response_head_);
+ 
+   deferred_redirect_url_ = redirect_info.new_url;
+   target_client_->OnReceiveRedirect(redirect_info,
+diff --git a/browser/net/brave_proxying_url_loader_factory.h b/browser/net/brave_proxying_url_loader_factory.h
+index 76429e4..57f376c 100644
+--- a/browser/net/brave_proxying_url_loader_factory.h
++++ b/browser/net/brave_proxying_url_loader_factory.h
+@@ -148,6 +148,9 @@ class BraveProxyingURLLoaderFactory : public network::mojom::URLLoaderFactory {
+     void HandleBeforeRequestRedirect();
+     void EnsureNativeCaptureIdentity();
+     bool NativeCaptureIsCurrent() const;
++    void RecordNativeRedirect(
++        const net::RedirectInfo& redirect_info,
++        const network::mojom::URLResponseHead& response_head);
+     void FinishNativeCapture(const network::URLLoaderCompletionStatus& status,
+                              std::string_view disposition = {});
+ 
+@@ -182,6 +185,9 @@ class BraveProxyingURLLoaderFactory : public network::mojom::URLLoaderFactory {
+     // runs for the profile; protocol/native-network-v3.md.
+     const reb::NativeRequestExclusion native_exclusion_;
+     reb::NativeNetworkLifecycle native_capture_lifecycle_;
++    // The last recorded redirect names a target that nothing has asked for: the
++    // client may still refuse to follow it, or Shields may block it.
++    bool native_redirect_target_unasked_ = false;
+     const uint32_t options_;
+ 
+     raw_ptr<content::BrowserContext> browser_context_ = nullptr;

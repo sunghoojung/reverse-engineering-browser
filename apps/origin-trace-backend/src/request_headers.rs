@@ -19,8 +19,8 @@ mod lifecycle;
 mod tests;
 
 pub(crate) use lifecycle::{
-    DROP_REPORT_SLACK_NS, Drops, HopRecords, Lifecycle, Part, arrived, lifecycle_of,
-    missing_meaning, qualified, span_of,
+    DROP_REPORT_SLACK_NS, Drops, HopRecords, Lifecycle, Part, REDIRECT_NOT_FOLLOWED, arrived,
+    lifecycle_of, missing_meaning, qualified, span_of,
 };
 
 /// Version 1's block limit. Version 2 retains a block of any length, so its
@@ -200,13 +200,14 @@ fn decode(event: &Value) -> Option<Block> {
     valid.then_some(block)
 }
 
-/// A valid header record's direction, source, state, hop and unattributed
-/// count, for counts that read no block.
+/// A valid header record's direction, source, state, hop, status and
+/// unattributed count, for facts that read no block.
 pub(crate) struct BlockFacts {
     pub(crate) response: bool,
     pub(crate) source: u8,
     pub(crate) state: u8,
     pub(crate) hop: u32,
+    pub(crate) status: u16,
     pub(crate) unattributed: u32,
 }
 
@@ -216,6 +217,7 @@ pub(crate) fn block_facts(event: &Value) -> Option<BlockFacts> {
         source: block.source,
         state: block.state,
         hop: block.hop,
+        status: block.status,
         unattributed: block.unattributed,
     })
 }

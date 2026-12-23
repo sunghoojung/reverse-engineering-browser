@@ -21,7 +21,7 @@ fn page(extra: Value) -> Value {
     merge(json!({"process_id": 9, "scheme_class": 2}), extra)
 }
 /// A record of the network proxy.
-fn proxy(extra: Value) -> Value {
+pub(crate) fn proxy(extra: Value) -> Value {
     let context = json!({"browser_context_id_high": "5", "browser_context_id_low": "6"});
     merge(context, extra)
 }
@@ -31,7 +31,7 @@ fn raced(asked: u64, extra: Value) -> Value {
     proxy(merge(link, extra))
 }
 
-fn target(store: &mut Store, request: u64, parent: u64, url: &[u8], set: Value) {
+pub(crate) fn target(store: &mut Store, request: u64, parent: u64, url: &[u8], set: Value) {
     let mut payload = vec![0u8; 128];
     (payload[0], payload[2], payload[8]) = (2, 128, 2);
     payload[4..8].copy_from_slice(&(url.len() as u32).to_le_bytes());
@@ -40,19 +40,31 @@ fn target(store: &mut Store, request: u64, parent: u64, url: &[u8], set: Value) 
 }
 
 /// A header block: `source` 1 is the browser's, 2 what the network reported.
-fn headers(store: &mut Store, at: (u64, u64), kind: &str, source: u8, block: &[u8], set: Value) {
+/// `set` may name its `status_code` and `hop`.
+pub(crate) fn headers(
+    store: &mut Store,
+    at: (u64, u64),
+    kind: &str,
+    source: u8,
+    block: &[u8],
+    set: Value,
+) {
     let status = set["status_code"].as_u64().unwrap_or(0) as u16;
+    let hop = set["hop"].as_u64().unwrap_or(0) as u32;
     let mut payload = vec![0u8; 128];
     (payload[0], payload[2], payload[4], payload[5]) = (2, 128, source, 1);
     payload[6] = u8::from(kind == "request_headers" && source == 1);
     payload[8] = block.iter().filter(|byte| **byte == b'\n').count() as u8;
     payload[12] = block.len() as u8;
+    payload[16..20].copy_from_slice(&hop.to_le_bytes());
     payload[20..22].copy_from_slice(&status.to_le_bytes());
     payload[48..80].copy_from_slice(&Sha256::digest(block));
     let creator = store.next();
     let artifact = store.artifact(kind, "network_request", creator, block);
     let mut set = merge(set, json!({"artifact_id": artifact}));
-    set.as_object_mut().unwrap().remove("status_code");
+    set.as_object_mut()
+        .unwrap()
+        .retain(|key, _| key != "status_code" && key != "hop");
     store.event(at.0, kind, at.1, &payload, set);
 }
 

@@ -173,10 +173,13 @@ void NativeArtifactStream::OnPoolSpace() noexcept {
   }
 }
 
-bool NativeArtifactStream::Control(const NativeArtifactStreamOp op, const std::uint64_t value) {
+bool NativeArtifactStream::Control(const NativeArtifactStreamOp op,
+                                   const std::uint64_t value,
+                                   const NativeArtifactBodyCompletion completion) {
   auto transfer = std::make_unique<NativeArtifactTransfer>();
   transfer->op = NativeArtifactTransferOp::kStream;
   transfer->frame.op = op;
+  transfer->frame.completion = completion;
   transfer->frame.session_id = session_;
   transfer->frame.artifact_id = artifact_id_;
   transfer->frame.value = value;
@@ -194,11 +197,12 @@ bool NativeArtifactStream::Checkpoint(const std::uint64_t snapshot_id) {
   return Control(NativeArtifactStreamOp::kCheckpoint, snapshot_id);
 }
 
-bool NativeArtifactStream::End(const std::uint64_t creator_event_id) {
+bool NativeArtifactStream::End(const std::uint64_t creator_event_id,
+                               const NativeArtifactBodyCompletion completion) {
   if (state_ != NativeArtifactStreamState::kOpen) {
     return false;
   }
-  if (!Control(NativeArtifactStreamOp::kEnd, creator_event_id)) {
+  if (!Control(NativeArtifactStreamOp::kEnd, creator_event_id, completion)) {
     Fail(NativeArtifactStreamState::kRefused);
     return false;
   }

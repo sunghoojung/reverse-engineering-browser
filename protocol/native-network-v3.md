@@ -1084,14 +1084,8 @@ kept with `completion_unobserved`. A body the renderer could make no pipe for is
 `not_captured_transfer_refused`.
 
 A script or a Wasm module waits for that same end, for a renderer closes the
-pipe of an answer that was cut short as it closes that of a whole one. One that
-failed, or whose process ended first, is no source artifact but an
-`artifact_capture_failed` with `body_incomplete`. One whose end has not come ten
-seconds after its last byte, or when the session's time is up, is stored as it
-arrived, and its `artifact_captured` has the payload `completion_unobserved` in
-place of `accepted`: nothing says whether the page got all of it. A capture
-stopped by hand has read every end the ring held, and ends the few that still
-wait with `capture_ended_before_acknowledgment`.
+pipe of an answer that was cut short as it closes that of a whole one. It is
+stored as it arrived, and [says how it ended](#scripts-and-modules-cut-short).
 
 The ring and the answers reach the browser apart, so an end can be read before
 its answer. The browser keeps the newest 1,024 ends of a process that found no
@@ -1212,8 +1206,52 @@ page's (request index field `shields`):
 
 A WebSocket Shields refused ends the same way
 ([WebSocket records](native-websocket-v1.md#the-records-of-one-connection)).
-A redirect or a removed query parameter and the blocked-domain page are not
-named.
+A redirect of Shields' own or a removed query parameter and the blocked-domain
+page are not named.
+
+## Redirects that are not followed
+
+A redirect is an answer, and what it leads to is a request only when something
+asks for it. Often nothing does: a page fetched with `redirect: "manual"` or
+`"error"`, its Content Security Policy or Shields refuses the target, the scheme
+is one a page may not be sent to, or there was one redirect too many. The
+`request_redirected` record names the target all the same, so the end of the
+request says that it was never asked for:
+
+- `; redirect_not_followed` after the payload of a `request_failed` that has one
+  (`failed`, `proxy_destroyed`, `blocked_by_shields`): the browser proxy had
+  recorded a redirect and never asked the network, the cache or a Shields stand-in
+  for its target (Brave patch `0032`). It is set where the redirect is recorded
+  and cleared where the target is asked for, so it says what the browser did, not
+  why. The error code is the one the browser ended the request with: mostly -3,
+  -2 for a `keepalive` request, -20 from Shields, -311 for a scheme.
+- `redirect_handoff` says it by itself: that loader never follows the redirect it
+  hands over. Another loader that goes on with it has a `request_started` of its own.
+- A redirect the network service refuses itself reaches the proxy only as an
+  error: -310 past the 20th redirect, -303 for a `Location` that is no URL, -2 for
+  one with a user name or password that CORS forbids. It has no
+  `request_redirected`, and its status and target are those of the `network`
+  response block of that hop. Chromium reports no block for the first two, so
+  Chromium patch `0083` has the network service report it to the capture alone,
+  which it knows by the `reb-` ID; a request that DevTools gave an ID stays
+  without one.
+- A target of a scheme a page may not be sent to (`file:`, `data:`, `chrome:`) is
+  refused by the proxy with -311. Since patch `0032` its redirect is recorded first.
+
+The row is then the request that was made: the method, host and path of the last
+hop that was asked for, with the redirect's own status. The request index field
+`unfollowed_redirect` names where it went, `{path, url_truncated}` as the row's own
+fields do, with a null `path` when only the network service knew it. Such a row
+is `failed` only when the redirect was refused with an error of its own: -3, and
+-2 for a redirect the browser recorded, are how it ends a request whose redirect
+nobody wanted. Traffic, `get_requests`, its search and filters, the HAR archive
+and the Backend map read the same row. A target that was asked for and failed (a
+closed port, or a blocked one, -312) is a request, and the row is its own.
+
+A browser before these patches marks nothing, so a redirect that was not followed
+still shows as a request to its target there, `cancelled_before_response` or
+failed. Only `redirect_handoff` and what the network service refused with a
+response block read right in its sessions.
 
 ## Requests blocked before the network
 
@@ -1278,7 +1316,8 @@ Its `blocked_reason` is that reason, `csp` for `content_security_policy`.
 
 What the preload scanner is refused is not recorded, because the parser
 asks for it again. A request Blink refuses at a redirect keeps the row of the
-request that was redirected, which fails with `ERR_ABORTED`.
+request that was redirected
+([redirects that are not followed](#redirects-that-are-not-followed)).
 
 Not recorded, since another process or object refuses it:
 
@@ -1328,7 +1367,8 @@ to `browser/native_response_body_capture.cc`:
 - The source pipe closing does not prove a whole body. The loader's completion
   status decides: an error is `aborted`, `net::ERR_ABORTED` or the page closing
   its pipe is `cancelled`. A body whose completion never arrives is kept after
-  10 s and flagged.
+  10 s and flagged (bit 5), as when the network service stopped: every answer
+  then calls it `unobserved`, and never whole.
 - Bytes stream to the receiver as they arrive
   ([artifact channel v2](../docs/architecture/artifact-transfer-channel.md#streamed-artifacts-version-2)).
   A body still arriving is published as `partial` on the schedule in
@@ -1336,6 +1376,38 @@ to `browser/native_response_body_capture.cc`:
   bodies at capture end or expiry end their stream as one last `partial`
   record, or `not_captured_artifact_unavailable` when no byte has arrived. The
   record of the ended body supersedes every snapshot.
+
+### Scripts and modules cut short
+
+Scripts and Wasm modules have no `response_body` record, so their artifact says
+itself that its answer did not end with its last byte. The bytes that arrived
+are kept, as those of any other body are, and the manifest record has a
+`completion`, which every answer that names the artifact repeats:
+
+| `completion` | `artifact_captured` payload | The answer |
+| --- | --- | --- |
+| none | `accepted` | Was whole |
+| `aborted` | `aborted` | Broke off: any error but the next, such as `ERR_CONTENT_LENGTH_MISMATCH` (-354) or `ERR_INCOMPLETE_CHUNKED_ENCODING` (-355) |
+| `cancelled` | `cancelled` | Was stopped: `ERR_ABORTED`, or the page let go of it |
+| `unobserved` | `completion_unobserved` | Had no end ten seconds after its last byte, or when the capture ended |
+
+This holds for a classic script, a module, a worker's script, `importScripts`
+and a module compiled from a response, whether the network or a service worker
+answered. The bytes may be only the start of the file: a chunked answer can
+break off after its last byte. A capture that ends keeps the scripts that wait
+for their end, as it keeps every open body.
+
+Traffic says it under Response, Sources above the code, in the status bar and
+in the file tree. The artifact list, a page of its text, a search's `files` and
+the session summary carry `completion`; the HAR export lists the body in
+`_reb.missing` with that reason; the VM analysis is `partial` with the omission
+`artifact-cut-short`; and a Wasm inspection says it among its omissions, or in
+its error when the module does not decode.
+
+Browsers up to v0.6.1 stored half a script with nothing on it. There only the
+request says it, by its failure after `response_started` or by having no end;
+Traffic and the HAR export read that. They dropped the cut answer of a service
+worker, which reads as `artifact_capture_failed` with `body_incomplete`.
 
 ### Partial bodies
 
@@ -1440,12 +1512,12 @@ time is when the body ended or was snapshotted. Little endian:
 
 | State | Meaning |
 | ---: | --- |
-| 1 `captured` | The whole body is the named artifact |
+| 1 `captured` | The whole body is the named artifact, or with bit 5 all of it that arrived |
 | 2 `captured_truncated` | Before version 3 only: the first 16 MiB are the named artifact |
 | 3 `partial` | The body is still open; the artifact is what arrived so far |
 | 4 `aborted` | The network failed before the end; any bytes that arrived are the artifact |
 | 5 `cancelled` | The page or browser stopped the request; any bytes that arrived are the artifact |
-| 6 `empty` | The body ended with zero bytes, or the loader sent no body |
+| 6 `empty` | The body ended with zero bytes, or the loader sent no body; with bit 5 none had arrived |
 | 7 `not_modified` | HTTP 304; no body |
 | 8 `redirected` | A redirect hop; Chromium discards its body |
 | 9 `not_captured_type` | Before version 3 only: media or a font, not asked for |
@@ -1459,10 +1531,10 @@ Flags: bit 0 `shared`, identical bytes were already retained in this
 configuration and `artifact_id` names that earlier artifact; bit 1 served from
 the HTTP cache; bit 2 served by a service worker; bit 3 bytes still encoded
 (client-side decoding); bit 4 more than four codings, the rest not recorded;
-bit 5 completion not observed; bit 6 content type present; bit 7, from
-version 2, a snapshot the schedule's spacing allowed was withheld by a byte
-bound ([partial bodies](#partial-bodies)). Version 1 records stay valid without
-it.
+bit 5 completion not observed, so what arrived may be only the start; bit 6
+content type present; bit 7, from version 2, a snapshot the schedule's spacing
+allowed was withheld by a byte bound ([partial bodies](#partial-bodies)).
+Version 1 records stay valid without it.
 
 Codings: 1 `gzip` (and `x-gzip`), 2 `deflate`, 3 `br`, 4 `zstd`, 5 `dcb`,
 6 `dcz`, 7 `compress`, 15 any other token. `identity` is not a coding.
@@ -1567,17 +1639,19 @@ Some requests have no browser `response_started`, so they have no
 `response_body` record. Each request instead has one body case, which Traffic's
 `responseBodyCase` and the request index decide alike
 ([request index v2](request-index-v2.md)): the state of the newest
-`response_body` record of its final `response_started`, or `malformed`, else in
-this order:
+`response_body` record of its final `response_started`, or `malformed`, or
+`unobserved` for state 1 or 6 with flag bit 5, whose end the browser did not
+see; else in this order:
 
 | Case | The request |
 | --- | --- |
 | `websocket` | Is a [WebSocket](native-websocket-v1.md), which has no response body whatever its state: its messages are in its log |
-| `source_artifact` | A script or Wasm response: kinds 1 and 2 are its body |
+| `source_artifact` | A script or Wasm response: kinds 1 and 2 are its body, which say themselves that they were [cut short](#scripts-and-modules-cut-short) |
 | `preflight` | Is a [CORS preflight](#cors-preflights) with a response: the network service reads its status and headers and drops any body |
 | `no_record` | Has a response but no body record: a metadata session, a body still arriving, or a record outside what was read |
 | `memory_cache` | Is a `memory_cache_reuse`: Blink answered from a resource it held and made no request |
 | `service_worker` | Ended with a renderer completion flagged `from_service_worker`, and [the worker's answer](#what-a-service-worker-answers) has no record |
+| `redirected` | Was answered with a [redirect that nothing followed](#redirects-that-are-not-followed), whose body Chromium discards |
 | `failed_before_response`, `cancelled_before_response` | Failed before any response, with `ERR_ABORTED` for the second, after a redirect or not |
 | `blocked_by_orb` | Failed before any response with `ERR_BLOCKED_BY_ORB` ([bodies the browser blocked](#bodies-the-browser-blocked)) |
 | `interrupted` | The proxy's observation ended first (`proxy_destroyed`, `redirect_handoff`) |
@@ -1587,7 +1661,7 @@ this order:
 | `renderer_answered` | Was finished by the renderer without a URL loader (`data:`, `blob:` and other local schemes) |
 | `no_response` | Ended with no response record otherwise |
 
-A redirect does not decide the case: a request that fails, is cancelled, ends
+A redirect that was followed does not decide the case: a request that fails, is cancelled, ends
 its observation or is still open after a redirect is that, so "every response
 was a redirect" is said only of one that then ended. A newest record that names
 no bytes (a refusal or a malformed record) does not hide the newest retained

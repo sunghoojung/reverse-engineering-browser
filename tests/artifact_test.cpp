@@ -573,11 +573,99 @@ extern "C" int fsync(const int descriptor) {
   return 0;
 }
 
+// The end of the response that a script or a module is, from the end frame to the
+// manifest and back.
+void CheckCompletions() {
+  const auto store = std::filesystem::temp_directory_path() /
+                     ("reb-artifact-completions-" + std::to_string(getpid()));
+  std::filesystem::remove_all(store);
+  using Completion = reb::ArtifactCompletion;
+  using Kind = reb::ArtifactKind;
+  using Op = reb::ArtifactStreamOp;
+  using Origin = reb::ArtifactCaptureOrigin;
+  using Status = reb::ArtifactReceiveStatus;
+  const auto send = [](reb::ArtifactReceiver& receiver, const std::uint64_t id, const Kind kind,
+                       const Origin origin, const Completion completion, const Op op = Op::kEnd) {
+    std::string open = Open(id);
+    reb::ArtifactHeader header;
+    std::memcpy(&header, open.data(), sizeof(header));
+    header.kind = kind;
+    header.capture_origin = origin;
+    header.creator_event_id = 5;
+    header.flags = kind == Kind::kResponseBody ? reb::kArtifactFlagSensitive : 0;
+    std::memcpy(open.data(), &header, sizeof(header));
+    std::string end = Chunk(op, id, "", 0, op == Op::kEnd ? 4 : 0);
+    reb::ArtifactStreamFrame frame;
+    std::memcpy(&frame, end.data(), sizeof(frame));
+    frame.completion = completion;
+    std::memcpy(end.data(), &frame, sizeof(frame));
+    Expect(Receive(receiver, open) == Status::kAccepted &&
+               Receive(receiver, Chunk(Op::kData, id, "half")) == Status::kAccepted,
+           "a stream of a response is taken");
+    return Receive(receiver, end);
+  };
+  {
+    reb::ArtifactReceiver receiver(store, {.allow_sensitive = true});
+    Expect(send(receiver, 1, Kind::kJavaScript, Origin::kNetworkResponse, Completion::kWhole) ==
+                   Status::kAccepted &&
+               send(receiver, 2, Kind::kJavaScript, Origin::kNetworkResponse,
+                    Completion::kAborted) == Status::kAccepted &&
+               send(receiver, 3, Kind::kWasm, Origin::kNetworkResponse, Completion::kCancelled) ==
+                   Status::kAccepted &&
+               send(receiver, 4, Kind::kJavaScript, Origin::kNetworkResponse,
+                    Completion::kUnobserved) == Status::kAccepted,
+           "a script or a module is stored with how its response ended");
+    const auto manifest = store / "manifest.jsonl";
+    Expect(!ContainsText(ManifestLine(manifest, 1), "completion") &&
+               ManifestLine(manifest, 2).ends_with(".bin\",\"completion\":\"aborted\"}") &&
+               ManifestLine(manifest, 3).ends_with(".bin\",\"completion\":\"cancelled\"}") &&
+               ManifestLine(manifest, 4).ends_with(".bin\",\"completion\":\"unobserved\"}"),
+           "its manifest record names every end but a whole one");
+    // One blob for the same bytes, and each record says what is true of its own.
+    Expect(receiver.StoredBytes() == 4, "the same bytes are stored once");
+    Expect(send(receiver, 5, Kind::kJavaScript, Origin::kNetworkResponse,
+                static_cast<Completion>(4)) == Status::kInvalid &&
+               send(receiver, 6, Kind::kResponseBody, Origin::kNetworkResponse,
+                    Completion::kAborted) == Status::kInvalid &&
+               send(receiver, 7, Kind::kJavaScript, Origin::kUnknown, Completion::kAborted) ==
+                   Status::kInvalid &&
+               send(receiver, 8, Kind::kJavaScript, Origin::kNetworkResponse, Completion::kAborted,
+                    Op::kAbort) == Status::kInvalid &&
+               Lines(manifest) == 4,
+           "an unknown end, and one of anything but a script or a module, is refused");
+  }
+  {
+    const reb::ArtifactReceiver reopened(store, {});
+    Expect(reopened.RecoveredManifestBytes() == 0, "a store with those records opens again");
+  }
+  const auto refused = [&](const std::string& line) {
+    std::ofstream(store / "manifest.jsonl", std::ios::binary | std::ios::trunc) << line << '\n';
+    try {
+      const reb::ArtifactReceiver receiver(store, {});
+      return false;
+    } catch (const std::runtime_error&) {
+      return true;
+    }
+  };
+  const std::string marked = ManifestLine(store / "manifest.jsonl", 2);
+  const auto changed = [&](const std::string_view from, const std::string_view to) {
+    std::string line = marked;
+    return line.replace(line.find(from), from.size(), to);
+  };
+  Expect(!refused(marked) && refused(changed("\"aborted\"", "\"whole\"")) &&
+             refused(changed("\"aborted\"}", "\"aborted}")) &&
+             refused(changed("\"javascript\"", "\"source_map\"")) &&
+             refused(changed("\"network_response\"", "\"unknown\"")),
+         "a record that claims another end, or one it cannot have, is refused");
+  std::filesystem::remove_all(store);
+}
+
 int main() {
   CheckFraming();
   CheckManifestRollback();
   CheckCanvasReopens();
   CheckStreams();
+  CheckCompletions();
   if (failures != 0) {
     return 1;
   }

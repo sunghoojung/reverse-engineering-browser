@@ -324,12 +324,13 @@ pub(super) fn body_case_meaning(case: &str) -> &'static str {
         "partial" => "still arriving; the newest snapshot is retained",
         "aborted" => "the network failed mid-body; what arrived is retained",
         "cancelled" => "the page or browser stopped reading; what arrived is retained",
+        "unobserved" => "its end was not seen, so it may not be whole; what arrived is retained",
         "empty" => {
             "the body had no bytes; an older browser also says this of a body it blocked (blocked_by_orb)"
         }
         "not_modified" => "HTTP 304: the server sent no body",
         "redirected" => {
-            "redirected, then ended with no other response; Chromium discards redirect bodies"
+            "answered with a redirect that nothing followed, or redirected and then ended with no other response; Chromium discards redirect bodies"
         }
         "not_captured_type" => {
             "images, audio, video or fonts that page elements load, which the browser that recorded this session skipped"

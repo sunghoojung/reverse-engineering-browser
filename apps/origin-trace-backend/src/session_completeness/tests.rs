@@ -186,6 +186,7 @@ struct Case {
     exclusions: Vec<(LeftOut, u64)>,
     unattributed: Unattributed,
     worker_answers: WorkerAnswers,
+    open_requests: u64,
     data_urls: DataUrls,
     content: Vec<(String, String, u64)>,
     /// The exclusion records, by (session, carrier, process).
@@ -211,6 +212,7 @@ impl Case {
             exclusions: Vec::new(),
             unattributed: Unattributed::default(),
             worker_answers: WorkerAnswers::default(),
+            open_requests: 0,
             data_urls: DataUrls::default(),
             content: Vec::new(),
             exclusion_records: ExclusionRecords::new(),
@@ -260,6 +262,7 @@ impl Case {
             exclusions: &self.exclusions,
             unattributed: self.unattributed,
             worker_answers: self.worker_answers,
+            open_requests: self.open_requests,
             data_urls: self.data_urls,
             exclusion_records: &self.exclusion_records,
             names: self.names.as_ref(),

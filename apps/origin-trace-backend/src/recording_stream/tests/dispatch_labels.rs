@@ -21,8 +21,7 @@ fn all(ops: impl IntoIterator<Item = JI>) -> Vec<Ins> {
 }
 
 /// Runs `while (--n) { store; body; read register 3; }`, where `body` ends at label 9.
-/// Gives the ranking and, per place in it, the text each turn went to.
-fn ranked(body: Vec<Ins>) -> (Ranking, Vec<Vec<Option<u32>>>) {
+fn stream(body: Vec<Ins>) -> Vec<u64> {
     let mut functions = vec![func(vec![i(Return)])];
     for number in 1..=3 {
         let is = [Star(1), Smi(number), Same(1), Return];
@@ -38,7 +37,12 @@ fn ranked(body: Vec<Ins>) -> (Ranking, Vec<Vec<Option<u32>>>) {
     let mut w = World::new();
     let main = *w.define_js(functions).last().unwrap();
     w.js_call(main, 2, NO_CALLER, TURNS + 1).unwrap();
-    let (_disk, reader) = built(w.finish().0);
+    w.finish().0
+}
+
+/// The ranking of such a loop and, per place in it, the text each turn went to.
+fn ranked(body: Vec<Ins>) -> (Ranking, Vec<Vec<Option<u32>>>) {
+    let (_disk, reader) = built(stream(body));
     let ranking = reader.dispatchers(20, LONG).unwrap();
     let orders = ranking.dispatchers.iter().map(|d| {
         let place = |name: &Option<String>| {
@@ -234,16 +238,21 @@ fn a_handler_that_tests_the_value_again_stays_whole() {
     }
 }
 
+/// A `switch` whose label of 2 has a way out that is no case, as `case yield:`
+/// has to the `finally` around it.
+fn unfollowed() -> Vec<Ins> {
+    let label = [Smi(0), Expression(60), CallFn(NAME), JumpIfTrue(9), Smi(2)];
+    switch([called(1), case(2, label), called(3)], &[1, 2, 3, 4])
+}
+
+/// The stream of that `switch`, for the tests of the answers.
+pub fn in_parts() -> Vec<u64> {
+    stream(unfollowed())
+}
+
 #[test]
 fn a_switch_that_cannot_be_followed_is_never_called_complete() {
-    // The label of 2 has a way out that is no case, as `case yield:` has to the
-    // `finally` around it.
-    let leaves = |n: usize| {
-        let label = [Smi(0), Expression(60), CallFn(NAME), JumpIfTrue(9)];
-        case(n, label.into_iter().chain([Smi(n as i64)]))
-    };
-    let labels = [called(1), leaves(2), called(3)];
-    let (ranking, orders) = ranked(switch(labels, &[1, 2, 3, 4]));
+    let (ranking, orders) = ranked(unfollowed());
     assert!(!ranking.complete);
     // Three ways, of the turns that `case 1` did not take.
     assert_eq!(orders, [[400, 400, 400, 300, 200].map(Some)]);
@@ -252,7 +261,7 @@ fn a_switch_that_cannot_be_followed_is_never_called_complete() {
     };
     assert_eq!((function.kind, function.id, parts.len()), ("js", 4, 2));
     assert!(
-        parts.contains(&ranking.dispatchers[0].offset),
+        parts.contains(&ranking.dispatchers[0].offset) && ranking.dispatchers[0].apart,
         "{ranking:#?}"
     );
 }

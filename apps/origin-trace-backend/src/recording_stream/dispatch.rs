@@ -121,6 +121,9 @@ pub struct Dispatcher {
     pub handlers_truncated: bool,
     /// What is known of the key that selected each handler, and how.
     pub handler_keys: &'static str,
+    /// The place is a part of a `switch` whose other tests are elsewhere.
+    #[serde(skip)]
+    pub apart: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_range: Option<SourceRange>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -606,6 +609,7 @@ impl StreamReader {
             handlers_truncated: handler_count > handlers.len(),
             handlers,
             handler_keys: places.handler_keys(plan),
+            apart: plan.apart,
             source_range: None,
             source_unavailable: None,
         }))

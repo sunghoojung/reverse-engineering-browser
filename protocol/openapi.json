@@ -34426,7 +34426,7 @@
       },
       "RecordingDispatchers": {
         "type": "object",
-        "description": "Places that chose between three handlers or more, ordered by score: the bits one choice tells times the base-2 logarithm of the executions. effective_handlers is the number of equally likely handlers that would be as hard to foretell. handlers holds the most frequent ones; a sequence can name one it leaves out. A handler is a function (function) or a place in the dispatcher's own function (offset). A call that entered no function the stream records is in the sequence, as null, and not in these counts. candidate_functions went on in enough different ways to be looked at, and examined_functions of them were, the busiest first: budget_ms ends the look (budget_exhausted), and so do 1024 functions. complete says all of them were looked at and the counts are the whole stream's: false while the index grows and for a stream that cannot be read to its end (index.error).",
+        "description": "Places that chose between three handlers or more, ordered by score: the bits one choice tells times the base-2 logarithm of the executions. effective_handlers is the number of equally likely handlers that would be as hard to foretell. handlers holds the most frequent ones; a sequence can name one it leaves out. A handler is a function (function) or a place in the dispatcher's own function (offset). A call that entered no function the stream records is in the sequence, as null, and not in these counts. candidate_functions went on in enough different ways to be looked at, and examined_functions of them were, the busiest first: budget_ms ends the look (budget_exhausted), and so do 1024 functions. complete says all of them were looked at and the counts are the whole stream's: false while the index grows, for a stream that cannot be read to its end (index.error), and when the way between the tests of a switch could not be read, so that it is listed in parts (incomplete names them).",
         "additionalProperties": false,
         "required": [
           "schema",
@@ -34594,6 +34594,11 @@
                   "x-reb-content": false,
                   "type": "string"
                 },
+                "incomplete": {
+                  "x-reb-content": false,
+                  "type": "string",
+                  "description": "Only on a part of such a switch: it counts the steps that came to this part and no others."
+                },
                 "sequence_call": {
                   "type": "object",
                   "description": "The tool and arguments of the next call, as it accepts them.",
@@ -34658,7 +34663,7 @@
           "incomplete": {
             "x-reb-content": false,
             "type": "string",
-            "description": "Present only while the index does not cover the whole stream: how much is indexed. Counts and rankings will change. Also present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
+            "description": "Present while the index does not cover the whole stream: how much is indexed. Counts and rankings will change. Also present when a switch is listed in parts, because the way from one of its tests to the next could not be read from the bytecode: the function and where the parts stand. Also present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
           },
           "artifact_lookup_error": {
             "x-reb-content": false,
@@ -34874,7 +34879,7 @@
           "incomplete": {
             "x-reb-content": false,
             "type": "string",
-            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come. Also present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
+            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come, and when the place is one part of a switch whose other tests stand elsewhere. Also present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
           },
           "returned": {
             "type": "integer",

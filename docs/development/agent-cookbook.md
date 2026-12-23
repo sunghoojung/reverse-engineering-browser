@@ -1417,7 +1417,8 @@ handlers. Read the first few, not only the first: a parser or a tokenizer ranks
 too, and so does the switch V8 puts at the start of a generator or async
 function to resume it. Trust the counts as the whole program's only when
 `complete` is true; `index.error` names the place where a damaged recording
-stops. The next gives what one place chose, in order, and `total_choices`; pass
+stops, and a row with `incomplete` is one part of a `switch` that could not be
+read as one place. The next gives what one place chose, in order, and `total_choices`; pass
 `next_cursor` back as `cursor` until `exhausted`. The last (Full access) is the
 text of every function it chose. Below that level each handler still has its
 `source_range` (artifact, bytes, name). A 409 means more of the recording is

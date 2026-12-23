@@ -451,6 +451,26 @@ class Untaken(unittest.TestCase):
         for label, times in (("case m.next()", "1x"), ("case name(2)", "2x"), ("default", "1x"), ("case ALL.three", "never chosen")):
             self.assertRegex(written, re.escape(f"`{label}`") + rf", line 1 column \d+ \| {times}\n")
 
+    def test_a_switch_that_was_not_read_as_one_place_is_not_whole(self) -> None:
+        body = "switch (m.next()) { case 1: one(); break; case 2: two(); break; case 3: three(); }"
+        for own in (False, True):
+            page = self.page(body, ["one()", "two()", "one()"])
+            read = page.get_recording_dispatchers
+
+            def split(read=read, own=own, **arguments):
+                found = read(**arguments)
+                for row in found.get("dispatchers", []):
+                    found |= {"complete": False, "incomplete": "js:9 is in parts"}
+                    row |= {"incomplete": "this is one part"} if own else {}
+                return found
+            page.get_recording_dispatchers = split
+            _, said, missing = self.trace(page)
+            # Another function in parts takes nothing from the counts of this one.
+            self.assertIn("NOT the whole order: this is one part" if own else "the whole recorded order", said)
+            self.assertEqual(missing, ["part of stream 1: js:9 is in parts"] + ["some of the order: this is one part"] * own)
+            _, _, written = run(page, verbs.handlers)
+            self.assertEqual("| never chosen\n" in written, not own, written)
+
     def test_a_step_no_case_takes_goes_on_after_the_switch(self) -> None:
         # The outer switch holds the inner one, so its `case 0` is no way that the inner one can go.
         inner = "switch (m.next()) { case 1: one(); break; case 2: two(); }"

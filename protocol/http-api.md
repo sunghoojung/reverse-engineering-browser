@@ -2676,14 +2676,17 @@ replay does not hold answers 404 and names the replay that does.
   likeliest interpreter dispatcher first (`limit` 1 to 20, default 5), each with
   its handlers and their counts. `form` is `call` (one call that entered many
   functions) or `branch` (a `br_table`, a `switch`, or tests that decide on one
-  value together, joined from the stored bytecode). It is a ranking and not a
-  verdict: a tokenizer's `switch` has the same form, and so has the switch V8
-  puts at the start of a generator or async function to resume it. All counts
-  are of one moment of the index. `budget_ms` ends the look over the candidate
-  functions, the busiest first (`budget_exhausted`, `examined_functions` of
-  `candidate_functions`); `complete` says all were looked at and the counts are
-  the whole stream's, and `index.error` names the first place a damaged stream
-  cannot be read, as a sequence read over it does with 422. With `kind`, `id`,
+  value together, joined from the stored bytecode). A `switch` is one place also
+  where its labels are worked out when it runs, as `case name('0x1'):` in
+  obfuscated code, and what such a label calls is no choice of the `switch`. It
+  is a ranking and not a verdict: a tokenizer's `switch` has the same form, and
+  so has the switch V8 puts at the start of a generator or async function to
+  resume it. All counts are of one moment of the index. `budget_ms` ends the look
+  over the candidate functions, the busiest first (`budget_exhausted`,
+  `examined_functions` of `candidate_functions`); `complete` says all were looked
+  at, every `switch` was read as one place and the counts are the whole stream's,
+  and `index.error` names the first place a damaged stream cannot be read, as a
+  sequence read over it does with 422. With `kind`, `id`,
   `function` and `offset` of one of them, what it chose each time, in order
   (`limit` 1 to 1000), with the stack depth; `next_cursor` goes back as `cursor`
   until `exhausted`, and `after_step` begins at a step instead. While the
@@ -2702,7 +2705,9 @@ replay does not hold answers 404 and names the replay that does.
   the dispatcher's own function, and null when the call entered no function the
   stream records (one of V8's own or a host function). What it cannot tell: two
   bytecode numbers that run one handler are one handler, a handler made of
-  several steps is one handler, a Wasm `br_if` ladder is not joined, and
+  several steps is one handler, a Wasm `br_if` ladder is not joined, an `if`
+  ladder that reads its value from an object or an outer variable again after a
+  call is not joined either, since the call can have changed it, and
   handlers that each choose the next from a call of their own have no one
   dispatcher, so such a program shows as several places with a part each.
   A JavaScript function has no function index: its rows leave `function` out,
@@ -2750,7 +2755,12 @@ replay does not hold answers 404 and names the replay that does.
 
   While the index does not cover the stream, a ranking or a page has a top-level
   `incomplete` sentence, which says how far it is, and so have the function
-  counts, the executions of a site and a source read. A function or event the
+  counts, the executions of a site and a source read. A ranking also has it, with
+  `complete` false, when the way from one test of a `switch` to the next could
+  not be read from the bytecode, as with `case yield 1:` inside a `try` that has
+  a `finally`. Such a `switch` is listed in parts: `incomplete` names its
+  function and where they stand, and the row and the sequence of each part have
+  an `incomplete` of their own. A function or event the
   stream does not hold yet can still come while the index or the recording
   grows, so naming one is not a 404: the answer has nothing in its place
   (counts of 0, no `hits` with `exhausted` false and `next_after_step` null, a

@@ -150,7 +150,7 @@ def _chained(site: Site, found: list[Site]) -> list[Site]:
 def _incomplete(site: Site, runs: list[Run]) -> str | None:
     if not all(run.whole for run in runs):
         return "the order read is not all of it; raise --steps"
-    return None if site.whole else "the recording is not whole"
+    return None if site.whole else site.part or "the recording is not whole"
 
 
 def _helpers(machine: Machine, own: dict, handlers: set) -> None:

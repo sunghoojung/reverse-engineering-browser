@@ -826,6 +826,9 @@ fn dispatcher_row(stream: u64, replay: Option<u64>, dispatcher: &Dispatcher) -> 
         row["source_call"] = json!({"tool": "get_recording_function_source", "arguments": call});
     }
     row["sequence_call"] = json!({"tool": "get_recording_dispatchers", "arguments": call});
+    if dispatcher.apart {
+        row["incomplete"] = json!(PART);
+    }
     Ok(row)
 }
 
@@ -948,7 +951,7 @@ pub(super) fn note_partial(answer: &mut Value, progress: &Progress, not_yet: Opt
     });
 }
 
-/// What a sequence of one part of such a `switch` says.
+/// What a row and a sequence of one part of such a `switch` say.
 const PART: &str = "This is one part of a switch: the way from its other tests to these could not be read from the bytecode. It holds the steps that came to this part and no others. Read get_recording_dispatchers without offset for where the other parts stand.";
 
 /// Each `switch` whose tests are not one place of a ranking: function number

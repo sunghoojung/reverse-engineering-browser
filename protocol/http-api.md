@@ -403,16 +403,17 @@ curl --fail-with-body --json '{"action":"stop"}' "$REB_API/api/capture/actions"
 Health also says whether a slow backend is busy or stuck. `api_calls` counts the
 calls `answered` since the start and those `unanswered` now, names the
 `oldest_unanswered` one (`method`, `path` without its query, `waiting_ms`; null
-when there is none) and gives `free_reader_slots` of `reader_slots`, the reads of
-the stores and artifacts that run at once. Between two reads of health a busy
+when there is none) and gives `free_reader_slots` of `reader_slots`, the reads
+of the stores and artifacts that run at once. Between two reads of health a busy
 backend answers more calls and a stuck one does not. Health takes no reader slot
 and waits for no read, so it answers while everything else waits. A call that
 waits on purpose, such as `wait_for_events`, is named only once it is past the
 wait it asked for. An answer counts as answered when its body starts to be sent.
-No body holds a reader slot while it is sent, however slowly its client reads.
-A request export holds one of the `export_places` instead: `streaming` counts
+No body holds a reader slot while it is sent, however slowly its client reads. A
+request export holds one of the `export_places` instead: `streaming` counts
 those that do, `oldest_streaming` names the first (`method`, `path`, `open_ms`),
-and with no `free_export_places` the next export or backend map answers 429.
+and with no `free_export_places` a page of an export waits for its turn and a
+whole archive answers 429.
 
 The last call stops capture. A server without configured live services still
 exposes stored-evidence operations and returns explicit unavailable state or 409
@@ -2121,23 +2122,26 @@ codes and states are not.
 `GET /api/requests/har` (`export_requests_har`) writes every row a
 `get_requests` selection holds, in its order and with no row limit, as one HAR
 1.2 archive (format `reb-request-har-v1` in `log._reb`). It takes the same
-filter and sort parameters, or `rows` with the exact row IDs to
-export in their order (Traffic's selected request); `since` and `locate` are
-refused. With `offset` or `limit` it is an archive of those rows alone: it ends
-before the row that would pass 116 KiB, or after one row, and `log._reb.page`
-has the total and `next_offset`. The rows are fixed when
-the export starts, and each is written as it is when its turn comes, with the
-records it got since. Requests run beside each other, so the bytes of the event
-store that hold their records overlap: an export walks them once, as far as the
-next rows need (64, and for a page 8 at first), and keeps where the records of
-all its rows are. The archive is streamed while each row's records are read,
-and each body from its artifact in 96 KiB pieces. So memory holds those record
-offsets, the documents and artifact manifest records of the next rows, one
-row's records and one piece of a body, however large the body is. A store that
-is cleared or replaced meanwhile ends the archive with that as its `error`: no
-entry is written without the records it had. At most two exports run at once; a
-third is refused with 429. An export whose client takes nothing for two seconds
-gives its place up, and waits for one when its client reads on.
+filter and sort parameters, or `rows` with the exact row IDs to export in their
+order (Traffic's selected request); `since` and `locate` are refused. With
+`offset` or `limit` it is an archive of those rows alone: it ends before the row
+that would pass 116 KiB, or after one row, and `log._reb.page` has the total and
+`next_offset`. The rows are fixed when the export starts, and each is written as
+it is when its turn comes, with the records it got since. Requests run beside
+each other, so the bytes of the event store that hold their records overlap: an
+export walks them once, as far as the next rows need (64, and for a page 8 at
+first), and keeps where the records of all its rows are. The archive is streamed
+while each row's records are read, and each body from its artifact in 96 KiB
+pieces. So memory holds those record offsets, the documents and artifact
+manifest records of the next rows, one row's records and one piece of a body,
+however large the body is. A store that is cleared or replaced meanwhile ends
+the archive with that as its `error`: no entry is written without the records it
+had. At most two exports run at once, backend maps included. A page (`limit` or
+`offset`) waits for its turn, until its client leaves, so eight pages asked for
+at once all come. A third whole archive is refused with 429 `resource_limit`,
+since one runs for as long as its client reads. An export whose client takes
+nothing for two seconds gives its place up, and waits for one when its client
+reads on.
 
 - Each hop is one entry. A redirect keeps its own entry with the redirect
   status and `redirectURL`, the next hop's URL. A request that failed, was
@@ -2234,25 +2238,27 @@ complete archive of its rows.
 
 `GET /api/backend-map` (`get_backend_map`, format `reb-backend-map-v1`) guesses
 the site's backend from the traffic the session captured. It takes the same
-selection as the HAR export (filters and sort with no page, or `rows`) and
-reads the rows through the same walk and exact joins, one row's records at a time. It
-shares the export's two permits, so a third export or map is refused with 429.
-A reader that goes away stops the walk and frees its permit, and the next map
-goes on from the parts that were done. The first map of a long session reads
-every row and every script, so a request can bound its wait with `wait_ms` as one of
-the [VM analysis](#vm-analysis-runs) does: it answers 202 with `status: running`
-and `progress` (`request_index`, `requests`, `scripts`), and the map goes on and is
-kept for the next request with the same selection, once, with `store_changed: true`
-and `analyzed_up_to_ms` when the session has recorded more since. Such a map first
-reads the request index on to the end of the store, so it is of the whole
-session; one without `wait_ms` is of what the index has read (`coverage`).
-`reb-api mcp` passes 10,000.
-It sends no request and looks nothing up. The map is kept by the read's ETag,
-so an unchanged session answers 304 to `If-None-Match` and a repeated read
-reuses it. What it found in every 32 neighbouring rows and in each script is a
-part that is kept as well, so the map of a session that has grown reads only the
-rows that are new or have changed. Design and rule review:
-[Backend map v1](../docs/product/backend-map-v1.md).
+selection as the HAR export (filters and sort with no page, or `rows`) and reads
+the rows through the same walk and exact joins, one row's records at a time. It
+shares the export's two places: with both taken, a map waits for its turn for as
+long as its `wait_ms`, and is then, or without `wait_ms` at once, refused with
+429 `resource_limit`. A map that is made needs no place, so its parts are read
+beside any export. A reader that goes away stops the walk and frees its permit,
+and the next map goes on from the parts that were done. The first map of a long
+session reads every row and every script, so a request can bound its wait with
+`wait_ms` as one of the [VM analysis](#vm-analysis-runs) does: it answers 202
+with `status: running` and `progress` (`request_index`, `requests`, `scripts`),
+and the map goes on and is kept for the next request with the same selection,
+once, with `store_changed: true` and `analyzed_up_to_ms` when the session has
+recorded more since. Such a map first reads the request index on to the end of
+the store, so it is of the whole session; one without `wait_ms` is of what the
+index has read (`coverage`). `reb-api mcp` passes 10,000. It sends no request
+and looks nothing up. The map is kept by the read's ETag, so an unchanged
+session answers 304 to `If-None-Match` and a repeated read reuses it. What it
+found in every 32 neighbouring rows and in each script is a part that is kept as
+well, so the map of a session that has grown reads only the rows that are new or
+have changed. Design and rule review: [Backend map
+v1](../docs/product/backend-map-v1.md).
 
 - Every hop is matched against the embedded, reviewed rule set
   (`reb-backend-signatures-v1`, `apps/origin-trace-backend/assets/backend-signatures.json`).

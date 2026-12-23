@@ -40,6 +40,11 @@ impl Parts {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.state().kept.is_empty()
+    }
+
     /// Begins a map and forgets the parts no recent one had.
     pub(crate) fn begin(&self) {
         let mut state = self.state();

@@ -5,7 +5,7 @@ use super::response::{etag_json, matches_etag, not_modified};
 use super::{App, Query, streamed};
 use crate::{
     chromium_names,
-    error::{Error, Result},
+    error::{Code, Error, Result},
     event_query, evidence,
     list_page::ListPage,
     request_cookies, request_har, request_headers, request_index,
@@ -19,6 +19,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 use std::{collections::HashMap, path::Path, time::Duration};
+use tokio::sync::OwnedSemaphorePermit;
 
 /// How long a signal profile lookup may spend bringing its index up to the
 /// signal store before it answers that indexing is still under way.
@@ -506,6 +507,11 @@ impl App {
         };
         etag_json(value, headers, etag)
     }
+    /// One of the places exports and maps share, or a refusal.
+    pub(super) fn export_place_now(&self) -> Result<OwnedSemaphorePermit> {
+        let place = self.exports.clone().try_acquire_owned();
+        place.map_err(|_| places_taken())
+    }
     /// Streams the HAR of every row `query` selects (request_har.rs). The rows
     /// are fixed when the export starts; each batch is read as it is then, so
     /// memory holds one batch of rows and one row's records at a time.
@@ -515,12 +521,16 @@ impl App {
         credentials: request_headers::Credentials,
         page: Option<ListPage>,
     ) -> Result<Response> {
-        let permit = self.exports.clone().try_acquire_owned().map_err(|_| {
-            Error::new(
-                429,
-                "Two request exports are already running; retry when one ends",
-            )
-        })?;
+        // A page is done soon, so it waits for its turn; a caller that leaves,
+        // as one whose own deadline is over does, gives it up. An archive runs
+        // for as long as its client reads, so another whole one is refused.
+        let permit = match &page {
+            Some(_) => {
+                let turn = self.exports.clone().acquire_owned();
+                turn.await.map_err(|_| places_taken())?
+            }
+            None => self.export_place_now()?,
+        };
         let (rows, index) = self
             .requests
             .run(move |index| index.export_rows(&query))
@@ -563,6 +573,14 @@ impl App {
         );
         Ok(response)
     }
+}
+
+pub(super) fn places_taken() -> Error {
+    Error::new(
+        429,
+        "Two request exports or backend maps are already running, the most at once. Ask again when one ends. A page of an export (limit) waits for its turn, and a map for as long as its wait_ms",
+    )
+    .with_code(Code::ResourceLimit)
 }
 
 /// Adds what a wait did to a request index answer, and a top-level sentence

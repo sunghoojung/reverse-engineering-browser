@@ -4707,7 +4707,7 @@
             }
           },
           "429": {
-            "description": "Two request exports or backend maps are already running. Retry when one ends.",
+            "description": "resource_limit: two request exports or backend maps were running for all of wait_ms, or when a request without it came. Retry when one ends.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6604,7 +6604,7 @@
             }
           },
           "429": {
-            "description": "Two request exports are already running. Retry when one ends.",
+            "description": "resource_limit: two request exports or backend maps are already running, and a whole archive does not wait. Retry when one ends, or read pages: with limit or offset a request waits for its turn.",
             "content": {
               "application/json": {
                 "schema": {

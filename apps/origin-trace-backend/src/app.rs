@@ -327,7 +327,7 @@ pub struct App {
     package_io: Arc<Semaphore>,
     /// Streamed request exports, which run for as long as their client reads.
     exports: Arc<Semaphore>,
-    backend_maps: backend_maps::BackendMaps,
+    backend_maps: std::sync::Mutex<backend_maps::BackendMaps>,
     /// The one VM analysis of the stores, on a thread of its own.
     vm_analysis: crate::vm::service::Service,
     /// Cursors of the current cross-reference selection; one entry only.
@@ -492,7 +492,7 @@ impl App {
             api_calls: Arc::default(),
             package_io: Arc::new(Semaphore::new(2)),
             exports: Arc::new(Semaphore::new(EXPORT_PLACES)),
-            backend_maps: backend_maps::BackendMaps::default(),
+            backend_maps: Default::default(),
             xrefs: Arc::default(),
             gaps: Arc::default(),
             flow_graph: Arc::default(),
@@ -1009,8 +1009,10 @@ impl App {
                     Ok(())
                 })
                 .await;
-            // What the analysis worker keeps of the records goes with them.
+            // What the analysis worker and the kept maps say of the records goes
+            // with them.
             self.vm_analysis.reset();
+            self.clear_backend_maps();
             cleared?;
         } else {
             return Err(Error::bad("Capture action is invalid"));

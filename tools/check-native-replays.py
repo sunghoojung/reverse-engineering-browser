@@ -138,15 +138,16 @@ def records(words):
 
 
 def may_differ(words):
-    """The recorder's clock, the hash of V8's flags and two machine addresses."""
+    """The recorder's clock, the hash of V8's flags, and at a full stack how much of
+    it there was and what the compiler kept of the variables."""
     own = set()
-    for at, kind, payload, _ in records(words):
+    for at, kind, payload, count in records(words):
         if kind == STREAM_BEGIN:
             own |= {at + 1, at + 3}
         elif kind == TASK_BEGIN:
             own.add(at + 1)
         elif kind == HOST_READ and payload & 0xFF == 4:
-            own |= {at + 1, at + 2}
+            own |= {at + 1, at + 2, *range(at + 9, at + 1 + count)}
     return own
 
 

@@ -50,7 +50,8 @@ A `watch` whose outcome the owner was told is unknown, because the page gave no
 answer to its Stop, changes nothing that is kept, however the page answers
 later: the scope that was kept before stays, and `get_native_debugger` shows no
 rules as armed. The rules may be armed on that one document. Send `watch` or
-`unwatch` again to know.
+`unwatch` again to know. A `watch` or `unwatch` that was stopped before the page
+began with it changed nothing at all: what was armed and kept stays.
 
 A later `watch` replaces the scope, and one without `keep` clears it. A
 replacement for the same origin and kind gives the documents it armed the new

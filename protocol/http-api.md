@@ -1235,12 +1235,14 @@ state lasts until `stop` or the next `connect_live`. A command for any other
 `status: stale_target`, `code: target_unavailable` and text that names the next
 step, and nothing is sent to the browser. A second `connect_live` while one is
 open, a stale `session_id` and a stale `binding_id` are 409 refusals that say
-what to read or send next. A command runs until it returns, with no execution
+what to read or send next. A command waits for a page that is busy for as long
+as it is busy, then runs once until it returns, with no execution
 budget, and its request waits that long; a client that stops waiting leaves it
-running. Meanwhile `get_native_console` answers at once with `command`, other
+waiting or running. Meanwhile `get_native_console` answers at once with `command`, other
 actions are 409 refusals, and `interrupt` (`session_id`) stops it: the command
 answers `status: stopped`, `code: cancelled`, and keeps the changes it already
-made. Sources, values, messages and listings are whole, and a drained read
+made. One that the page had not begun answers at once with the text
+`Stopped before it began; nothing ran`, and never runs later. Sources, values, messages and listings are whole, and a drained read
 (`poll`, `traffic`, document-start state) says with `more` that another page
 remains; see [Native Console v4](native-console-v4.md). Document-start rules
 for a child frame name that frame's exact origin with `frame: child`;

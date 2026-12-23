@@ -194,10 +194,13 @@ impl App {
         }
         let (session, states) = (self.session_folder()?, self.vm_replay.clone());
         self.blocking(move || {
+            // The job first: when it says that it is over, its replay is in the list.
+            let job = states.jobs.state();
+            let replays = vm_replay::list(&session)?;
+            states.machines.keep_only(&replays);
             Ok(json!({
-                "schema": SCHEMA, "tools": states.jobs.tools(), "recording": states.jobs.recording(),
-                "job": states.jobs.state(),
-                "replays": vm_replay::list(&session)?,
+                "schema": SCHEMA, "tools": states.jobs.tools(), "recording": states.jobs.recording()?,
+                "job": job, "replays": replays,
             }))
         })
         .await

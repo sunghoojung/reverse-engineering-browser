@@ -98,7 +98,7 @@ async function fetchStub(url, options = {}) {
 
 /** A page with the workspace mounted, over what `server` serves now. */
 function screen(changes = {}) {
-  Object.assign(server, {recording: 'ready', tools: {ready: true, missing: null}, job: null, replays: [], replay: REPLAY, asked: [], posted: [], fails: null, machine: {}}, changes);
+  Object.assign(server, {recording: 'ready', tools: {ready: true, missing: null, browser_global: true, worker_global: true}, job: null, replays: [], replay: REPLAY, asked: [], posted: [], fails: null, machine: {}}, changes);
   const {window, document} = parseHTML('<!doctype html><section id="vm-states-workspace"></section>');
   const layout = window.HTMLElement.prototype, scrolled = new WeakMap();
   Object.defineProperty(layout, 'clientHeight', {configurable: true, get() { return 440; }});
@@ -277,6 +277,21 @@ const ready = () => ({replays: [{replay: REPLAY, states_bytes: 9, sites: [SITE]}
   assert.ok(page.all('.vs-way').length === 1 && page.words('.vs-pane-value .vs-hex').length === 1);
   pages['/value'] = whole;
 }
+// Below the heading of its list a slot is named by its place alone, and in full to whoever
+// hears it. Bits are shown only of a number that has all of its digits.
+{
+  const at = pages['/at'], value = pages['/value'], names = {'2[0]': 'regs[161]', '2[1]': 'regs[7]'};
+  pages['/at'] = q => { const state = at(q); for (const item of state.rows[1].items) item.name = names[item.id] ?? item.name; return state; };
+  pages['/value'] = q => ({...value(q), ...({'2[0]': {name: 'regs[161]', value: '944943022015063800000'}, '2[1]': {name: 'regs[7]', value: '4096'}}[q.get('cell')] ?? {})});
+  const page = screen(ready()); page.view.setVisible(true); await until('the VM', () => page.words('.vs-item-name').length); page.click('Steps');
+  await until('the slots', () => page.all('.vs-cell[data-id="2[0]"]').length && page.words('.vs-whole-value')[0] === '944943022015063800000');
+  const slots = page.all('.vs-cell-name').map(node => [node.textContent, node.title, node.getAttribute('aria-label')]);
+  assert.deepEqual(slots.slice(0, 3), [['[161]', 'regs[161]', 'regs[161]'], ['[7]', 'regs[7]', 'regs[7]'], ['note', 'note', null]]);
+  assert.doesNotMatch(page.words('.vs-whole')[0], /0x/);
+  page.key('.vs-pane-state .vs-cell', 'ArrowDown'); await until('the next slot', () => page.words('.vs-pane-value h3')[0] === 'regs[7]');
+  assert.match(page.words('.vs-whole')[0], /0x1000$/);
+  Object.assign(pages, {'/at': at, '/value': value});
+}
 // 8. A replay that left the recording says so before anything else.
 {
   const page = screen({...ready(), replay: {...REPLAY, verdict: 'left', agreed_to_word: 1234}});
@@ -308,14 +323,16 @@ const NEW = {...REPLAY, number: 3}, OTHER = {...SITE, site: 1, dispatcher: {...D
   assert.equal(page.all('.vs-ended').length, 0, 'what went well needs no words');
 }
 // 11. One that does not says so above the VM from before, which stays.
+const DAMAGED = 'Thread 5 could not be searched, so a VM can still be in it: It is damaged';
 for (const [end, said] of [
   [{outcome: 'failed', error: 'The disk is full'}, /^The new search failed\. The disk is full\. What is shown is from before\./],
   [{outcome: 'failed', error: 'The disk is full', threads: [1, 5].map(stream => ({stream, outcome: 'failed', error: 'The disk is full'}))}, /^The new search failed\. The disk is full\. What is shown is from before\.$/],
-  [{outcome: 'no_machine', threads: [1, 5, 9].map(stream => ({stream, outcome: 'failed', error: 'It is damaged'}))}, /from before\. Threads 1, 5 and 9 could not be searched, so a VM can still be in them: It is damaged\.$/],
+  [{outcome: 'failed', error: 'The disk is full', threads: [{stream: 1, outcome: 'failed', error: 'It is damaged'}, {stream: 5, outcome: 'failed', error: 'The disk is full'}]}, /^The new search failed\. The disk is full\. What is shown is from before\. Thread 1 could not be searched, so a VM can still be in it: It is damaged\.$/],
   [{outcome: 'stopped'}, /^The new search was stopped\. What is shown is from before\./],
   [{outcome: 'no_dispatcher'}, /found no code that chooses.*from before/],
   [{outcome: 'not_reached', error: 'No state could be kept at this place: the script never ran'}, /^The place that was chosen could not be followed\..*the script never ran\. What is shown is from before/],
-  [{outcome: 'no_machine', replay: 3, looked_at: [{site: 0, dispatcher: DISPATCHER, note: 'A tokenizer'}], threads: [{stream: 1, outcome: 'no_machine', error: null}, {stream: 5, outcome: 'failed', error: 'It is damaged'}]}, /^The new search found no VM\..*Thread 5 could not be searched, so a VM can still be in it: It is damaged/],
+  [{outcome: 'no_machine'}, /^The new search found no VM\. What is shown is from before\.$/],
+  [{outcome: 'failed', error: DAMAGED, replay: 3, looked_at: [{site: 0, dispatcher: DISPATCHER, note: 'A tokenizer'}], threads: [{stream: 1, outcome: 'no_machine', error: null}, {stream: 5, outcome: 'failed', error: 'It is damaged'}]}, /^The new search failed\. Thread 5 could not be searched, so a VM can still be in it: It is damaged\. What is shown is from before\.$/],
 ]) {
   const page = screen({replays: [{replay: REPLAY, states_bytes: 9, sites: [SITE, OTHER]}]});
   page.view.setVisible(true); await until('the VM', () => page.words('.vs-item-name').length); await settle();
@@ -352,11 +369,76 @@ for (const [end, said] of [
   await until('that it was not reached', () => page.words('.vs-blank h2')[0] === 'This place could not be followed');
   assert.match(page.words('.vs-problem')[0], /the script never ran/); assert.match(page.words('.vs-looked li')[0], /A tokenizer/);
 }
-// 13. A thread that failed is named beside "no VM".
+// 13. With a thread that could not be searched nobody knows that there is no VM.
+for (const looked_at of [[], [{site: null, dispatcher: DISPATCHER, note: 'A tokenizer'}]]) {
+  const threads = [{stream: 1, outcome: looked_at.length ? 'no_machine' : 'no_dispatcher', error: null}, {stream: 5, outcome: 'failed', error: 'It is damaged'}, {stream: 9, outcome: 'failed', error: 'It is cut'}];
+  const page = screen({job: job({running: false, outcome: 'failed', error: `${DAMAGED}\nThread 9 could not be searched, so a VM can still be in it: It is cut`, looked_at, threads})});
+  page.view.setVisible(true); await until('the threads', () => page.words('.vs-problem').length === 2);
+  assert.deepEqual(page.words('.vs-problem').map(text => text.slice(0, 8)), ['Thread 5', 'Thread 9'], 'a line for each reason');
+  assert.doesNotMatch(page.words('.vs-blank').join(' '), /No guest VM was found/);
+  assert.equal(page.words('.vs-looked li').length, looked_at.length);
+  if (looked_at.length) page.click('Look again'); assert.ok(button(page, 'Find the VMs'));
+}
+// A VM that was found in one thread does not hide that another could not be searched.
 {
-  const page = screen({job: job({running: false, outcome: 'no_machine', replay: null, looked_at: [], threads: [{stream: 1, outcome: 'no_machine', error: null}, {stream: 5, outcome: 'failed', error: 'It is damaged'}]})});
-  page.view.setVisible(true);
-  await until('the thread', () => /Thread 5 could not be searched.*It is damaged/.test(page.words('.vs-problem')[0] ?? ''));
+  const page = screen({replays: [{replay: REPLAY, states_bytes: 9, sites: [SITE]}], job: job({running: false, outcome: 'followed', replay: 2, site: 0, threads: [{stream: 5, outcome: 'failed', error: 'It is damaged'}, {stream: 1, outcome: 'followed', error: null}]})});
+  page.view.setVisible(true); await until('the thread', () => page.words('.vs-strip').join(' ').includes(DAMAGED));
+}
+// What a page's recording cannot be played without is said before the click.
+{
+  const page = screen({tools: {ready: true, missing: null, browser_global: false, worker_global: false}});
+  page.view.setVisible(true); await until('the button', () => button(page, 'Find the VMs')?.disabled === false);
+  assert.match(page.words('.vs-problem').join(' '), /window\.json, is not beside the replay program/);
+}
+// A job that ended while another tab was looked at has its VM shown on the way back.
+{
+  const page = screen({replays: [{replay: REPLAY, states_bytes: 9, sites: [SITE, OTHER]}]}), shown = () => page.all('.vs-picker')[0]?.value;
+  page.view.setVisible(true); await until('the VM', () => page.words('.vs-item-name').length); await settle();
+  page.click('Find again'); page.click('Find the VMs'); await until('the job', () => button(page, 'Stop'));
+  page.view.setVisible(false); await settle();
+  server.replays.push({replay: NEW, states_bytes: 9, sites: [SITE]}); server.job = job({id: 2, running: false, outcome: 'followed', replay: 3, site: 0});
+  page.view.setVisible(true); await until('the new VM', () => shown() === '3:0' && page.words('.vs-item-name').length); await settle();
+  // Another that is picked then stays over the next way back.
+  turn(page, page.all('.vs-picker')[0], '2:1'); await until('the other', () => shown() === '2:1'); await settle();
+  page.view.setVisible(false); page.view.setVisible(true); await settle(); assert.equal(shown(), '2:1');
+}
+// While the states of a VM that was found are read, nothing invites to another search.
+{
+  const page = screen({replays: [{replay: REPLAY, states_bytes: 9, sites: [SITE]}]});
+  const seen = new Set(), look = setInterval(() => { for (const title of page.words('.vs-blank h2')) seen.add(title); if (button(page, 'Find the VMs')) seen.add('a button'); }, 0);
+  page.view.setVisible(true); await until('the VM', () => page.words('.vs-item-name').length); clearInterval(look);
+  assert.deepEqual([...seen].filter(one => !['Looking for the states of a VM', 'Reading the states'].includes(one)), []);
+}
+// A backend that does not answer for a while is asked again, until it says how the job ended.
+{
+  const page = screen(); page.view.setVisible(true); await until('the button', () => button(page, 'Find the VMs')?.disabled === false);
+  page.click('Find the VMs'); await until('the job', () => button(page, 'Stop'));
+  const before = server.asked.length; server.fails = 'It sleeps';
+  await until('many questions', () => server.asked.length > before + 12);
+  assert.match(page.words('.vs-notice')[0], /asked for again: It sleeps/); assert.ok(button(page, 'Stop'));
+  Object.assign(server, {fails: null, replays: [{replay: REPLAY, states_bytes: 9, sites: [SITE]}], job: job({running: false, outcome: 'followed', replay: 2, site: 0})});
+  await until('the VM', () => page.words('.vs-item-name').length); assert.equal(page.all('.vs-notice').length, 0);
+}
+// The progress is read out by its phases, then the end, and the keyboard stays on the screen.
+{
+  const page = screen(), says = () => page.root.querySelector('.vs-told').textContent;
+  const focused = []; let active = null;
+  Object.defineProperty(page.document, 'activeElement', {configurable: true, get: () => active?.isConnected ? active : null});
+  page.window.HTMLElement.prototype.focus = function () { active = this; focused.push(this.textContent); };
+  page.view.setVisible(true); await until('the button', () => button(page, 'Find the VMs')?.disabled === false);
+  assert.deepEqual(focused, [], 'nothing takes the focus by itself');
+  active = button(page, 'Find the VMs'); page.click('Find the VMs'); await until('the job', () => button(page, 'Stop'));
+  assert.equal(focused.at(-1), 'Stop');
+  server.job = job({doing: 'Looking for registers and a stack (2 of 6)'}); await until('the phase', () => says() === 'Looking for registers and a stack');
+  Object.assign(server, {replays: [{replay: REPLAY, states_bytes: 9, sites: [SITE]}], job: job({running: false, outcome: 'followed', replay: 2, site: 0})});
+  await until('the end', () => says() === 'The states of JavaScript · character 1,200 are here.');
+  assert.ok(active === page.all('.vs-picker')[0], 'the keyboard is at what was found');
+}
+// Two copies of one script have the same places, and are told apart.
+{
+  const copy = {...SITE, site: 1, dispatcher: {...DISPATCHER, id: 9}}, page = screen({replays: [{replay: REPLAY, states_bytes: 9, sites: [SITE, copy, {...OTHER, site: 2}]}]});
+  page.view.setVisible(true); await until('the VM', () => page.words('.vs-item-name').length);
+  assert.deepEqual(page.words('.vs-picker option'), ['JavaScript · character 1,200, script 6', 'JavaScript · character 1,200, script 9', 'JavaScript · character 9,000']);
 }
 // 14. Several programs: each has a listing of its own, and a place names its program.
 {

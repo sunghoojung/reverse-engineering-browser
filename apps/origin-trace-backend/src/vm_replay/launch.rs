@@ -1,12 +1,12 @@
 //! Runs the launcher of the replays, and stops it.
-use super::STATES;
+use super::{STATES, read_report};
 use crate::{config::Options, recording_stream::replays};
 use serde_json::{Value, json};
 use std::{
     io::Read,
     os::unix::process::CommandExt,
     path::{Component, Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Child, Command, ExitStatus, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
@@ -15,9 +15,17 @@ const LOOK_EVERY: Duration = Duration::from_millis(50);
 const TELL_EVERY: Duration = Duration::from_millis(500);
 /// How long the launcher has to end the program it started when it is asked to.
 const GRACE: Duration = Duration::from_secs(10);
+/// How long until it is asked again: Python loses what it hears while it starts.
+const ASK_EVERY: Duration = Duration::from_secs(1);
+/// How long a program that was killed has to be gone.
+const GONE: Duration = Duration::from_secs(5);
 /// How much of what the launcher prints is kept.
 const MOST_SAID: u64 = 1 << 20;
 
+/// The kinds of threads that have the global of a worker, as in the launcher.
+const WORKERS: [u64; 3] = [2, 3, 4];
+/// V8's own data, which the browser's build leaves beside the program.
+const PROGRAM_DATA: [&str; 2] = ["icudtl.dat", "snapshot_blob.bin"];
 const PROGRAM: &str = "reb-replay/reb-replay";
 const LAUNCHER: &str = "replay-recording.py";
 
@@ -36,8 +44,8 @@ pub struct Tools {
 pub struct Ended {
     pub number: u64,
     pub folder: PathBuf,
-    /// `matched`, `matched_incomplete` or `left`.
-    pub verdict: &'static str,
+    /// Where it took another way than the recording, when it did.
+    pub left: Option<String>,
 }
 
 /// A path without its `..`, for a message.
@@ -198,14 +206,15 @@ impl Tools {
         let out = kept(running.0.stdout.take());
         let errors = kept(running.0.stderr.take());
         let mut told = Instant::now();
-        let status = loop {
+        let waited = loop {
             if stop.load(Ordering::Relaxed) {
-                return Err("It was stopped".into());
+                running.interrupt();
+                break Err("It was stopped".into());
             }
-            match running.0.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) => {}
-                Err(why) => return Err(format!("The launcher of replays was lost: {why}")),
+            match running.over() {
+                Ok(true) => break Ok(()),
+                Ok(false) => {}
+                Err(why) => break Err(format!("The launcher of replays was lost: {why}")),
             }
             if told.elapsed() >= TELL_EVERY {
                 told = Instant::now();
@@ -213,47 +222,106 @@ impl Tools {
             }
             std::thread::sleep(LOOK_EVERY);
         };
+        let status = running.end();
+        // Nothing writes to them any more.
         let said = |reader: Option<std::thread::JoinHandle<String>>| {
             reader.and_then(|one| one.join().ok()).unwrap_or_default()
         };
         let (out, errors) = (said(out), said(errors));
-        let folder = out
-            .lines()
-            .rev()
-            .find(|line| !line.trim().is_empty())
-            .map(|line| PathBuf::from(line.trim()));
-        let number = folder.as_deref().and_then(|folder| {
-            let ours = folder.parent()?.file_name()? == replays::FOLDER;
-            folder.file_name()?.to_str()?.parse().ok().filter(|_| ours)
+        // Its first line is the folder, so that it is known of one that was killed.
+        let (first, out) = out.split_once('\n').unwrap_or(("", &out));
+        let made = replay_named(session, first);
+        let ended = waited.and_then(|()| {
+            let status = status.map_err(|why| format!("The launcher of replays: {why}"))?;
+            let verdict = self.verdict_of(status, out, &errors)?;
+            let (number, folder) = made
+                .clone()
+                .ok_or("The launcher did not say where the replay is")?;
+            let left = (verdict == "left").then(|| self.left(&folder));
+            Ok(Ended {
+                number,
+                folder,
+                left,
+            })
         });
-        let verdict = match status.code() {
-            Some(0) => "matched",
-            Some(3) => "left",
-            Some(5) => "matched_incomplete",
-            _ => {
-                let text = if errors.trim().is_empty() {
-                    &out
-                } else {
-                    &errors
-                };
-                let text = text.trim();
-                return Err(match text.is_empty() {
-                    true => format!("The replay ended with {status}"),
-                    false => text.chars().take(2000).collect(),
-                });
-            }
-        };
-        let (Some(folder), Some(number)) = (folder, number) else {
-            return Err("The launcher did not say where the replay is".into());
-        };
-        Ok(Ended {
-            number,
-            folder: session
-                .join(replays::FOLDER)
-                .join(folder.file_name().unwrap_or_default()),
-            verdict,
-        })
+        if ended.is_err()
+            && let Some((number, folder)) = made
+            && replays::open(session, number).is_err()
+        {
+            // Nothing reads one without an answer.
+            let _ = std::fs::remove_dir_all(folder);
+        }
+        ended
     }
+
+    /// The answer in the launcher's exit code, or what it says of having none.
+    fn verdict_of(
+        &self,
+        status: ExitStatus,
+        out: &str,
+        errors: &str,
+    ) -> Result<&'static str, String> {
+        match status.code() {
+            Some(0) => return Ok("matched"),
+            Some(3) => return Ok("left"),
+            Some(5) => return Ok("matched_incomplete"),
+            _ => {}
+        }
+        // What comes after that line is how the program was shut in.
+        let out = out.split("\nisolation: ").next().unwrap_or_default();
+        let text = if errors.trim().is_empty() {
+            out
+        } else {
+            errors
+        };
+        let mut why: String = match text.trim() {
+            "" => format!("The replay ended with {status}"),
+            text => text.chars().take(2000).collect(),
+        };
+        // Without them it refuses a recording, and does not say that it is for this.
+        let lacks = |name: &&str| !self.program.with_file_name(name).is_file();
+        let lacking: Vec<&str> = PROGRAM_DATA.into_iter().filter(lacks).collect();
+        if status.code().is_some() && !lacking.is_empty() {
+            why += &format!(
+                ". There is no {} beside the program. The browser's build leaves that there, and the program plays nothing without it",
+                lacking.join(" and no ")
+            );
+        }
+        Err(why)
+    }
+
+    /// Where a replay took another way than the recording, and what it ran without.
+    fn left(&self, folder: &Path) -> String {
+        let run = read_report(&folder.join("run.json")).unwrap_or_default();
+        let mut said = "The replay did not run as the recording did, so what it shows cannot be trusted. It took another way".to_owned();
+        if let Some(word) = run["word"].as_u64() {
+            said += &format!(" at word {word} of the recording");
+        }
+        if let Some(why) = run["why"].as_str().filter(|why| !why.is_empty()) {
+            said += &format!(": {why}");
+        }
+        let kind = run["thread_kind"].as_u64();
+        let worker = kind.is_some_and(|kind| WORKERS.contains(&kind));
+        let (dump, name, of) = match worker {
+            true => (&self.worker_global, "worker.json", "worker"),
+            false => (&self.global, "window.json", "page"),
+        };
+        if dump.is_none() {
+            said += &format!(
+                ". It ran without the dump of the browser's global ({name}, beside the replay program), which the recording of a {of} needs"
+            );
+        }
+        said
+    }
+}
+
+/// The replay that a line of the launcher names, as this session has it.
+fn replay_named(session: &Path, line: &str) -> Option<(u64, PathBuf)> {
+    let named = Path::new(line.trim());
+    let name = named.file_name()?.to_str()?;
+    let number: u64 = name.parse().ok()?;
+    let ours = named.parent()?.file_name()? == replays::FOLDER;
+    ours.then(|| (number, session.join(replays::FOLDER).join(name)))
 }
 
 /// Reads one output of the launcher to its end, so that it never waits for a reader.
@@ -282,25 +350,55 @@ fn written(session: &Path) -> u64 {
 /// The launcher, which ends with whoever waits for it.
 struct Running(Child);
 
-impl Drop for Running {
-    fn drop(&mut self) {
-        if matches!(self.0.try_wait(), Ok(Some(_))) {
-            return;
+impl Running {
+    fn group(&self) -> libc::pid_t {
+        // The kernel hands out no number above this type.
+        self.0.id() as libc::pid_t
+    }
+
+    /// Whether it has ended. Its number stays taken until [`Running::end`], so what is
+    /// sent to its group reaches nobody else.
+    fn over(&self) -> std::io::Result<bool> {
+        let mut found: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        let how = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        if unsafe { libc::waitid(libc::P_PID, self.0.id(), &mut found, how) } != 0 {
+            return Err(std::io::Error::last_os_error());
         }
-        let Ok(launcher) = i32::try_from(self.0.id()) else {
-            return;
-        };
-        // Python ends the program it started before it goes.
-        unsafe { libc::kill(launcher, libc::SIGINT) };
-        let until = Instant::now() + GRACE;
-        while Instant::now() < until {
-            if matches!(self.0.try_wait(), Ok(Some(_))) {
-                return;
+        Ok(found.si_signo == libc::SIGCHLD)
+    }
+
+    /// Asks it to end. Python ends the program it started before it goes.
+    fn interrupt(&self) {
+        let (began, mut asked) = (Instant::now(), None::<Instant>);
+        while began.elapsed() < GRACE && matches!(self.over(), Ok(false)) {
+            if asked.is_none_or(|asked| asked.elapsed() >= ASK_EVERY) {
+                asked = Some(Instant::now());
+                unsafe { libc::kill(self.group(), libc::SIGINT) };
             }
             std::thread::sleep(LOOK_EVERY);
         }
-        unsafe { libc::kill(-launcher, libc::SIGKILL) };
-        let _ = self.0.wait();
+    }
+
+    /// Ends whatever is left of its group. A launcher that was killed could not end its
+    /// program, which nobody would watch any more.
+    fn end(&mut self) -> std::io::Result<ExitStatus> {
+        let group = self.group();
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+        let status = self.0.wait();
+        let until = Instant::now() + GONE;
+        while unsafe { libc::kill(-group, 0) } == 0 && Instant::now() < until {
+            std::thread::sleep(LOOK_EVERY);
+        }
+        status
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // It is waited for already, but after a panic.
+        if self.over().is_ok() {
+            let _ = self.end();
+        }
     }
 }
 

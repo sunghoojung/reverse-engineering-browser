@@ -354,7 +354,7 @@ pub fn write_replay(session: &Path, states: &File) {
         "replay.json",
         json!({"values": {"sites": [
             {"found": true, "offset": 7, "states": 610, "followed": 610, "left_out": 0, "problem": ""},
-            {"found": false, "offset": 0, "states": 0, "followed": 0, "left_out": 0, "problem": "the script never ran"},
+            {"found": false, "offset": -1, "states": 0, "followed": 0, "left_out": 0, "problem": "the script never ran"},
         ]}}),
     );
 }

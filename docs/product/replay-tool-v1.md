@@ -479,10 +479,16 @@ the program cannot play does not stop the next one. The exit code is that of the
 worst stream. `--worker-global` is the dump for the streams of workers, whose
 global is another than the page's.
 
-A replay without a verdict stays, with `program.log`, for whoever looks into why.
-`--discard-failed` removes it, and `--owner-pid` ends the run when that process is no
-longer its parent: a caller that is killed leaves no program running. The backend passes
-both.
+A replay without a verdict stays, with `program.log`, for whoever looks into why, and
+so does one that the program refused. `--discard-failed` removes both. `--owner-pid`
+ends the run when that process is no longer its parent: a caller that is killed leaves
+no program running. It also prints the folder first, so that the caller can remove it
+when the launcher is the one that was killed. The backend passes both.
+
+On macOS the program can read the recording, its own folder, itself, and the two files
+of V8 that the browser's build leaves beside it, `icudtl.dat` and `snapshot_blob.bin`.
+It needs these: without them it refuses the recording. Nothing else that stands beside
+it can be read, so it may stand in any folder.
 
 With `--values` it also prints how often each place was read and where, or why it was
 not, how many states come after the last thing that agreed, and which places no stream

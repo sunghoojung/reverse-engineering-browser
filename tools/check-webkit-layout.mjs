@@ -15,7 +15,7 @@ import {fileURLToPath} from 'node:url';
 import {buildEvidence} from './origin-trace-rendered-ui/evidence-fixture.mjs';
 
 const usage = `usage: node tools/check-webkit-layout.mjs --backend <origin-trace-backend> [--case <name>]... [--scrollbars <kind>] [--session <folder>] [--ui <folder>]
-  --case        screens, widths, console, messages or vm-fold; all of them without it
+  --case        screens, widths, console, messages, vm-fold or vm-states; all of them without it
   --scrollbars  always (they take width, as on a Mac with a mouse and in CI) or overlay; each case's own without it
   --session     a session folder to open in place of the fixture (its files are only read)
   --ui          the UI to serve, apps/research-ui without it: an older one shows what a check finds in it`;
@@ -23,7 +23,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const SCROLLBARS = {always: 'Always', overlay: 'WhenScrolling'};
 // A scrollbar that takes width can be right both there and gone, so whether a
 // kept layout equals a fresh one is only asked without them.
-const CASES = {screens: ['always', 'overlay'], widths: ['overlay'], console: ['always', 'overlay'], messages: ['always', 'overlay'], 'vm-fold': ['always', 'overlay']};
+const CASES = {screens: ['always', 'overlay'], widths: ['overlay'], console: ['always', 'overlay'], messages: ['always', 'overlay'], 'vm-fold': ['always', 'overlay'], 'vm-states': ['always', 'overlay']};
 const options = {cases: [], scrollbars: Object.keys(SCROLLBARS), ui: join(root, 'apps/research-ui')};
 for (let args = process.argv.slice(2); args.length; args = args.slice(2)) {
   const [name, value] = args;

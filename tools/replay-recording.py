@@ -25,10 +25,11 @@ replay (`replay=<number>`), marks every such answer, and never takes it for the
 recording. Evidence packages leave it out, and `capture clear` removes it with the
 recording.
 
-A run without a verdict stays, with what the program printed in program.log, unless
---discard-failed is given: then its folder goes, as nothing reads it. With --owner-pid
-the run ends when that process is not the parent any more, so that a program that was
-killed leaves no replay behind.
+A run without a verdict stays, with what the program printed in program.log, and so
+does one that the program refused. With --discard-failed their folders go, as they
+hold nothing of the page's run. With --owner-pid the run ends when that process is not
+the parent any more, so that a program that was killed leaves no replay behind, and the
+first line printed is the folder, so that the owner can remove it when this is killed.
 
 The exit code is the program's: 0 matched, 3 left the recording, 4 refused,
 5 matched what a recording that is not whole holds, 2 could not start, and 1
@@ -50,11 +51,12 @@ import time
 
 FOLDER = "recording-replays"
 LOCK = "recorder.lock"
-VERDICTS = {0: "matched", 3: "left", 4: "refused", 5: "matched_incomplete"}
+REFUSED = 4
+VERDICTS = {0: "matched", 3: "left", REFUSED: "refused", 5: "matched_incomplete"}
 CANNOT_START = 2
 FAILED = 1
 # The exit codes from the worst to the best, for a run of several streams.
-WORST_FIRST = (FAILED, 3, 4, CANNOT_START, 5, 0)
+WORST_FIRST = (FAILED, 3, REFUSED, CANNOT_START, 5, 0)
 # The threads that have the global of a worker.
 WORKERS = (2, 3, 4)
 THREADS = {1: "main thread", 2: "dedicated worker", 3: "shared worker", 4: "service worker", 5: "worklet",
@@ -74,6 +76,8 @@ ENDINGS = ("stream_end", "process_exit", "neither")
 # Enough for every reason reb-recording-verify has for what the browser said.
 MOST_REASONS = 8
 MOST_REASON = 300
+# V8's own data, which the browser's build leaves beside the program.
+PROGRAM_DATA = ("icudtl.dat", "snapshot_blob.bin")
 # What run.json repeats of the program's report.
 MOST_WHY = 2000
 # A line of values.jsonl repeats what did not change since the one before, so a long
@@ -130,22 +134,20 @@ def rules(kind, paths):
 def darwin_profile(program, recording, out):
     """A sandbox that denies everything a replay does not need.
 
-    The program may read itself and what lies beside it, the recording and its own
-    folder, and the system's libraries. It may write its own folder, signal
-    itself, and nothing else: no network, no other process, no other file."""
-    home = Path.home().resolve()
-    if home.is_relative_to(program.parent):
-        raise Refused(f"{program.parent} holds the home folder, which the program would then read; "
-                      "put the program in a folder of its own")
-    readable = [program.parent, recording, out]
-    ancestors = sorted({str(parent) for path in readable for parent in path.parents})
+    The program may read itself and the two files it was built with, the recording and
+    its own folder, and the system's libraries. It may write its own folder, signal
+    itself, and nothing else: no network, no other process, no other file. What else
+    stands beside the program is not its business: it may stand among downloads."""
+    readable = [recording, out]
+    files = [program, *(program.with_name(name) for name in PROGRAM_DATA)]
+    ancestors = sorted({str(parent) for path in [*files, *readable] for parent in path.parents})
     system = rules("subpath", ["/usr/lib", "/System"])
     return (f"(version 1)(deny default)"
             f"(allow process-exec (literal {quoted(program)}))"
             f"(allow file-read* {rules('literal', ['/', '/dev/null', '/dev/random', '/dev/urandom'])}{system})"
             # The data volume is also reachable under /System.
             f"(deny file-read* {rules('subpath', ['/System/Volumes/Data'])})"
-            f"(allow file-read* {rules('subpath', readable)})"
+            f"(allow file-read* {rules('subpath', readable)}{rules('literal', files)})"
             f"(allow file-read-metadata {rules('literal', ancestors)})"
             f"(allow file-map-executable (literal {quoted(program)}){system})"
             f"(allow file-write* (subpath {quoted(out)})(literal \"/dev/null\"))"
@@ -157,8 +159,8 @@ def isolated(command, recording, out):
     if sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").exists():
         profile = darwin_profile(Path(command[0]), recording, out)
         return (["/usr/bin/sandbox-exec", "-p", profile, *command],
-                "sandbox-exec: no network; reads its own folders and the system's libraries; "
-                "writes its own folder; signals itself only")
+                "sandbox-exec: no network; reads the recording, its own files and folder, and the system's "
+                "libraries; writes its own folder; signals itself only")
     if sys.platform.startswith("linux") and shutil.which("unshare"):
         prefix = ["unshare", "--user", "--map-root-user", "--net"]
         if subprocess.run([*prefix, "true"], capture_output=True, check=False).returncode == 0:
@@ -484,13 +486,16 @@ class Run:
         if shutil.disk_usage(self.session).free < needed:
             raise Refused(f"a replay needs {needed // MIB} MiB of free disk, its reserve included")
         folder = new_folder(self.session / FOLDER)
-        inputs = self.inputs_for(kind)
-        for name, data in inputs.items():
-            write_new(folder / f"input-{name}.json", data)
         kept = not self.options.discard_failed
         try:
+            if self.options.owner_pid is not None:
+                # Whoever waits for this can then remove it when this is killed.
+                print(folder, flush=True)
+            inputs = self.inputs_for(kind)
+            for name, data in inputs.items():
+                write_new(folder / f"input-{name}.json", data)
             code, said, isolation = self.run(stream, kind, inputs, folder)
-            kept = kept or code not in (FAILED, CANNOT_START)
+            kept = kept or code not in (FAILED, CANNOT_START, REFUSED)
         finally:
             # After an interrupt too: what was asked to stop has no verdict.
             if not kept:

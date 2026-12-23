@@ -6,15 +6,20 @@
 //! which takes the network and the rest of the machine away from it. What the
 //! replay wrote is read by [`Machines`], and by nothing else than a request.
 mod job;
+mod kept;
 mod launch;
 mod recipe;
+mod session;
 #[cfg(test)]
 mod tests;
 
 use crate::{
     config::Options,
     error::{Code, Error, Result},
-    recording_stream::{replays, service::Service},
+    recording_stream::{
+        replays::{self, FOLLOWED},
+        service::Service,
+    },
     vm_state::{finder::Chosen, machine, model, view::Open},
 };
 use serde_json::{Value, json};
@@ -30,8 +35,6 @@ pub use job::{Jobs, Only, Start};
 pub use launch::Tools;
 
 pub const STATES: &str = "states.bin";
-/// What this backend knows of the dispatchers it had followed, beside their states.
-const FOLLOWED: &str = "followed.json";
 /// `replay.json` and `followed.json` hold counts and names.
 const MOST_REPORT: u64 = 16 << 20;
 /// Machines kept open. Each holds its run in memory.
@@ -148,6 +151,12 @@ impl Machines {
             .map_err(|why| Error::new(422, why).with_code(Code::InvalidRequest))
     }
 
+    /// Drops what was read of replays that are gone.
+    pub fn keep_only(&self, replays: &[Value]) {
+        let there = |number: u64| replays.iter().any(|one| one["replay"]["number"] == number);
+        self.kept.lock().unwrap().retain(|one| there(one.0.replay));
+    }
+
     /// Drops what was read, so that the files behind it can be removed.
     pub fn forget(&self) {
         self.kept.lock().unwrap().clear();
@@ -179,10 +188,12 @@ pub fn list(session: &Path) -> Result<Vec<Value>> {
         let told = &report["values"]["sites"];
         let sites = sites.enumerate().filter(|(_, (_, site))| !site["follow"].is_null()).map(|(nth, (kind, site))| {
             let (told, known) = (&told[nth], &known["sites"][nth]);
+            // The program writes -1 for a place it did not come to.
+            let offset = told["offset"].as_u64();
             json!({
                 "site": nth,
                 "language": if kind == "wasm" { "webassembly" } else { "javascript" },
-                "found": told["found"], "offset": told["offset"],
+                "found": told["found"], "offset": offset,
                 "steps": told["states"], "followed": told["followed"], "left_out": told["left_out"],
                 "most_steps": site["follow"]["most_steps"],
                 "problem": told["problem"].as_str().filter(|why| !why.is_empty()),

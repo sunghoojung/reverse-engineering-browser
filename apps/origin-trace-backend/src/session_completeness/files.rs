@@ -165,7 +165,7 @@ fn clears(path: &Path) -> Option<Clears> {
 /// whole life. A shared, non-blocking request is refused only while a writer
 /// holds it, and is released at once.
 #[cfg(unix)]
-pub(super) fn writer_active(lock: &Path) -> Option<bool> {
+pub fn writer_active(lock: &Path) -> Option<bool> {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
     let file = OpenOptions::new()

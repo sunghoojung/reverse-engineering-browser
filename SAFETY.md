@@ -592,16 +592,18 @@ it.
   What the launcher does (not the program):
   - It runs only with `--confirm-offline-execution`. It takes `--session`,
     `--program`, `--stream`, `--global`, `--worker-global`, `--values`,
-    `--v8-flags` and `--seconds`, and hands the recorded code no environment and
-    no input.
+    `--v8-flags`, `--seconds`, `--owner-pid` and `--discard-failed`, and hands the
+    recorded code no environment and no input.
   - It takes the network away, and runs nothing where it cannot. On macOS the
-    sandbox also lets the program read only itself and what lies beside it, the
-    recording, its own output folder and the system's libraries, write only that
-    folder, and signal only itself. On Linux only the network is taken away: the
+    sandbox also lets the program read only itself, the two files of V8's data
+    beside it, the recording, its own output folder and the system's libraries,
+    write only that folder, and signal only itself. On Linux only the network is taken away: the
     program can read, write and signal whatever the user can, and the launcher
     says so.
   - It puts each run in a new folder of the session's `recording-replays/`,
     user-only, beside the recording and never in it.
+  - It ends a run after an hour (`--seconds`), and when less than 4 GiB of disk is
+    free. The memory of the program has no limit but V8's own.
 
   What the values come from. An outside input the code asks for is answered from
   the recording, and the run ends where it leaves the recording or asks for

@@ -11,15 +11,17 @@ const RebVmStates = (() => {
     root.classList.add('vs-root');
     const top = el('header', 'vs-top'), picker = el('select', 'vs-picker'), facts = el('span', 'vs-facts'), blank = el('div', 'vs-blank');
     const views = choice('View', VIEWS, key => show(key)), again = button('Find again', 'secondary-button', () => { asking = 'find'; draw(); });
-    const trust = el('span', 'vs-trust'), verdict = el('p', 'vs-verdict'), ended = el('div', 'vs-ended'), strip = el('div', 'vs-strip'), notice = el('p', 'vs-notice');
+    const trust = el('span', 'vs-trust'), verdict = el('p', 'vs-verdict'), ended = el('div', 'vs-ended'), strip = el('div', 'vs-strip'), notice = el('p', 'vs-notice'), told = el('p', 'vs-told');
     picker.setAttribute('aria-label', 'Guest VM');
-    verdict.setAttribute('role', 'status'); ended.setAttribute('role', 'status'); notice.setAttribute('role', 'alert'); notice.hidden = true;
+    verdict.setAttribute('role', 'status'); ended.setAttribute('role', 'status'); notice.setAttribute('role', 'alert'); notice.hidden = true; told.setAttribute('role', 'status');
     blank.setAttribute('role', 'region'); blank.setAttribute('aria-label', 'Finding the VMs');
     top.append(picker, facts, trust, views.root, again);
     const panels = Object.fromEntries(VIEWS.map(([key, name]) => { const one = el('div', 'vs-view'); one.setAttribute('role', 'region'); one.setAttribute('aria-label', name); one.hidden = true; return [key, one]; }));
-    root.replaceChildren(top, ended, verdict, strip, notice, blank, ...Object.values(panels));
+    root.replaceChildren(top, ended, verdict, strip, notice, blank, ...Object.values(panels), told);
 
     let visible = false, states = null, machines = [], machine = null, view = 'values', asking = null, following = null, choosing = 0, loading = false, picked = null, hidden = null;
+    // The VM that is being read, and the job whose end was shown last.
+    let reading = null, shown = null, ran = false, lost = false;
     const failed = error => { notice.textContent = error?.message ?? String(error); notice.hidden = false; };
     const actions = {
       failed,
@@ -44,35 +46,38 @@ const RebVmStates = (() => {
     async function open(one, chosen = {}) {
       const asked = ++choosing, next = new model.Machine(one.replay, one.site, chosen);
       next.one = one; notice.hidden = true;
+      if (!machine || asking !== null) { reading = one; draw(); }
       try {
         await next.open();
         if (asked !== choosing) return;
-        machine?.close(); machine = next; opened.clear(); asking = null; draw();
-      } catch (error) { if (asked === choosing && error.name !== 'AbortError') { failed(error); if (!machine) draw(); } }
+        machine?.close(); machine = next; opened.clear(); asking = null; reading = null; draw();
+      } catch (error) { if (asked === choosing && error.name !== 'AbortError') { failed(error); if (reading) { reading = null; draw(); } } }
     }
 
-    /** Reads which replays there are and what the job does. `ended` says that a job was
-     * followed to its end just now. */
-    async function refresh(ended = false) {
+    /** Reads which replays there are and what the job does. */
+    async function refresh() {
       const next = await model.list();
       states = next; machines = model.machinesOf(next);
       const running = next.job?.running === true;
       if (running) { void follow(); draw(); return; }
-      if (ended && next.job?.outcome === 'followed') picked = null;
+      // A job can end while another tab is looked at: what it found is new all the same.
+      if (next.job && next.job.id !== shown) { shown = next.job.id; if (next.job.outcome === 'followed') picked = null; }
       const wanted = machines.find(other => other.key === picked) ?? model.firstOf(machines, next.job);
       if (machine && (!wanted || wanted.key !== machine.one.key)) { choosing++; machine.close(); machine = null; opened.clear(); }
-      if (wanted && !machine) { draw(); await open(wanted); } else draw();
+      if (wanted && !machine) await open(wanted); else draw();
     }
-    /** Follows the job until it ends. One at a time. */
+    /** Follows the job until it ends. One at a time. A backend that does not answer is
+     * asked again, less and less often, for the job goes on without this screen. */
     function follow() {
       following ??= (async () => {
         let tries = 0;
         while (visible && states?.job?.running) {
-          await new Promise(resolve => setTimeout(resolve, 400));
+          await new Promise(resolve => setTimeout(resolve, Math.min(400 * 2 ** Math.max(0, tries - 3), 5000)));
           if (!visible) break;
-          try { states = await model.list(); tries = 0; drawJob(); } catch (error) { if (++tries > 5) { failed(error); break; } }
+          try { states = await model.list(); if (tries > 3) notice.hidden = true; tries = 0; drawJob(); }
+          catch (error) { if (++tries === 4) failed(new Error(`How far it is cannot be read, and is asked for again: ${error?.message ?? error}`)); }
         }
-      })().finally(() => { following = null; if (visible && states && !states.job?.running) { asking = null; void refresh(true).catch(failed); } });
+      })().finally(() => { following = null; if (visible && states && !states.job?.running) { asking = null; void refresh().catch(failed); } });
       return following;
     }
     async function start(more) {
@@ -84,12 +89,19 @@ const RebVmStates = (() => {
     }
 
     function draw() {
-      const running = states?.job?.running === true, there = machine !== null && !running && asking === null;
+      const running = states?.job?.running === true, there = machine !== null && !running && asking === null && !reading;
+      const holder = document.activeElement ?? null, inside = () => Boolean(document.activeElement) && root.contains(document.activeElement);
+      // The keyboard was here, and is nowhere else now.
+      const focused = inside() || lost && (!holder || holder === document.body);
       top.hidden = !there;
       drawPicker();
       blank.hidden = there; if (!there) verdict.hidden = strip.hidden = ended.hidden = true;
       if (there) drawMachine(); else drawBlank();
       show(view);
+      // The end of a job is read out, and the keyboard stays here when its button went.
+      if (ran && !running && !reading) { ran = false; told.textContent = there ? `The states of ${machine.one.name} are here.` : blank.querySelector('h2')?.textContent ?? ''; }
+      lost = focused && !inside() && Boolean(reading);
+      if (focused && !reading && !inside()) (there ? picker : blank.querySelector('button:not([disabled])') ?? blank.querySelector('h2'))?.focus({preventScroll: true});
     }
     function drawPicker() {
       const nodes = [], real = machines.filter(one => one.vm), other = machines.filter(one => !one.vm), several = new Set(machines.map(one => one.replay)).size > 1;
@@ -149,34 +161,39 @@ const RebVmStates = (() => {
     function drawBlank() {
       jobTitle = null;
       const nodes = [], job = states?.job ?? earlier(), running = job?.running === true;
-      if (!states) nodes.push(el('h2', '', loading ? 'Looking for the states of a VM' : 'The states could not be read'), ...(loading ? [] : [button('Try again', 'secondary-button', () => void enter())]));
+      if (reading) nodes.push(el('h2', '', 'Reading the states'), el('p', 'vs-quiet', `${reading.name}, ${countText(reading.steps, 'step')}`));
+      else if (!states) nodes.push(el('h2', '', loading ? 'Looking for the states of a VM' : 'The states could not be read'), ...(loading ? [] : [button('Try again', 'secondary-button', () => void enter())]));
       else if (running) {
         jobTitle = el('h2', '', job.doing); jobBar = el('progress', 'vs-progress'); jobFacts = el('p', 'vs-quiet');
         jobBar.setAttribute('aria-label', 'How far it is');
         nodes.push(jobTitle, jobBar, jobFacts, button('Stop', 'secondary-button', () => void model.stop().catch(failed)));
       } else if (job?.outcome === 'no_machine' && asking !== 'find') {
-        nodes.push(el('h2', '', 'No guest VM was found'), el('p', '', 'These places choose between many handlers, but what they work with does not behave like the registers, the stack or the program of a VM.'), lookedAt(job), ...model.unsearched(job).map(text => el('p', 'vs-problem', text)), findAgain(), ...goBack());
+        nodes.push(el('h2', '', 'No guest VM was found'), el('p', '', 'These places choose between many handlers, but what they work with does not behave like the registers, the stack or the program of a VM.'), lookedAt(job), findAgain(), ...goBack());
+      } else if (job?.outcome === 'failed' && job.looked_at.length && asking !== 'find') {
+        nodes.push(el('h2', '', 'The search did not get to its end'), ...problems(job), el('p', '', 'What it looked at before is not a VM:'), lookedAt(job), findAgain(), ...goBack());
       } else if (job?.outcome === 'not_reached' && asking !== 'find') {
         const before = earlier(), why = job.error ?? 'The replay did not come to this place.';
         nodes.push(el('h2', '', 'This place could not be followed'), el('p', 'vs-problem', why), ...(before ? [lookedAt(before)] : []), findAgain());
       } else if (job?.outcome === 'no_dispatcher' && asking !== 'find') {
-        nodes.push(el('h2', '', 'No guest VM was found'), el('p', '', 'No place of the recorded code chooses between many handlers, which every VM has to do at each step.'), ...model.unsearched(job).map(text => el('p', 'vs-problem', text)), findAgain());
+        nodes.push(el('h2', '', 'No guest VM was found'), el('p', '', 'No place of the recorded code chooses between many handlers, which every VM has to do at each step.'), findAgain(), ...goBack());
       } else if (states.recording === 'none') {
         nodes.push(el('h2', '', 'This session has no recording'), el('p', '', 'To see what a VM held at each step, start a session with Light recording, use the page, and end the session. The page stays close to its own speed; the steps are worked out afterwards.'));
       } else if (states.recording === 'unfinished') {
         nodes.push(el('h2', '', 'End the session first'), el('p', '', 'This session is still being recorded. The VMs are found in the whole recording, after its end.'));
       } else {
         const ready = states.tools.ready;
-        const problem = job?.outcome === 'failed' ? job.error ?? 'The job failed.' : job?.outcome === 'stopped' ? 'It was stopped.' : null;
         nodes.push(el('h2', '', 'See what the VMs of this page held at every step'),
           el('p', '', 'This runs the recorded code of the page again on this computer, offline and shut in, to find the interpreters in it and to keep every value they work with. Nothing is sent and the page is not opened. Only for a page you own or may test.'));
-        if (problem) nodes.push(el('p', 'vs-problem', problem));
+        if (job) nodes.push(...problems(job));
         const go = button('Find the VMs', 'primary-button', () => void start()); go.disabled = !ready || loading; nodes.push(go);
         if (!ready) nodes.push(el('p', 'vs-problem', states.tools.missing));
+        else if (!states.tools.browser_global) nodes.push(el('p', 'vs-problem', 'The dump of the browser’s global, window.json, is not beside the replay program. The recording of a page cannot be played without it (docs/product/vm-states-v1.md, Setting it up).'));
         nodes.push(...goBack());
       }
-      blank.replaceChildren(...nodes); if (running) drawJob();
+      nodes[0].tabIndex = -1; blank.replaceChildren(...nodes); if (running) drawJob();
     }
+    /** Why a job came to nothing, a line for each reason. */
+    const problems = job => (job.outcome === 'failed' ? (job.error ?? 'The job failed.').split('\n') : job.outcome === 'stopped' ? ['It was stopped.'] : []).map(text => el('p', 'vs-problem', text));
     /** What an earlier job came to, from the replay it left, when it found no VM. */
     function earlier() {
       const last = states?.replays.at(-1);
@@ -190,6 +207,9 @@ const RebVmStates = (() => {
     function drawJob() {
       const {job} = states;
       if (!job?.running || !jobTitle) return;
+      // Its phases are read out, and not each number in them.
+      const phase = job.doing.replace(/ \(\d+ of \d+\)$/, '');
+      ran = true; if (told.textContent !== phase) told.textContent = phase;
       jobTitle.textContent = job.doing;
       if (job.done === null) jobBar.removeAttribute('value'); else jobBar.value = job.done;
       jobFacts.textContent = [`${job.seconds.toFixed(1)} s`, job.states_bytes ? `${model.bytes(job.states_bytes)} of states` : '', job.threads.length ? `${countText(job.threads.length, 'thread')} done` : ''].filter(Boolean).join(' · ');

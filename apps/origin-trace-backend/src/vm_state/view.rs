@@ -331,7 +331,14 @@ impl Open {
 
     /// Where a value came from, or the instructions that read it.
     pub fn trace(&self, id: &str, step: u32, forward: bool, limit: usize) -> Result<Json, String> {
-        let (cell, step) = (self.cell(id)?, self.check(step)?);
+        let step = self.check(step)?;
+        let cell = self.cell(id).map_err(|why| match self.row(id) {
+            // Each of its items has a history of its own.
+            Some(_) => format!(
+                "{id} is many values: follow one of its items, by the id that get_vm_state gives it"
+            ),
+            None => why,
+        })?;
         let start = json!({
             "cell": id, "step": step, "name": self.model.name(&self.machine, cell, step),
             "value": self.model.value(&self.machine, cell, step),

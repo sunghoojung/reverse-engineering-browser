@@ -157,6 +157,10 @@ const RebVmStatesModel = (() => {
           name: `${site.language === 'webassembly' ? 'WebAssembly' : 'JavaScript'} · ${placeOf(site)}`});
       }
     }
+    // Two copies of one script have the same places.
+    const named = one => `${one.replay}:${one.name}`, seen = new Set(), twice = new Set();
+    for (const one of out) (seen.has(named(one)) ? twice : seen).add(named(one));
+    for (const one of out.filter(one => twice.has(named(one)))) one.name += `, script ${one.dispatcher?.id ?? one.site}`;
     return out;
   }
   const placeOf = site => {
@@ -185,11 +189,11 @@ const RebVmStatesModel = (() => {
     return said ? `${said} What is shown is from before.` : null;
   }
   /** The threads that a job could not search, each reason once. A VM can still be in one
-   * of these. What the job itself failed of is said with the job. */
+   * of these. What the job itself failed of, one of them or several, is said with it. */
   function unsearched(job) {
     const whys = new Map();
     for (const {stream, outcome, error} of job?.threads ?? []) {
-      if (outcome !== 'failed' || (job.outcome === 'failed' && error === job.error)) continue;
+      if (outcome !== 'failed' || (job.outcome === 'failed' && job.error?.includes(error))) continue;
       const why = error ?? 'it is not known why';
       whys.set(why, [...(whys.get(why) ?? []), stream]);
     }

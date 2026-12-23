@@ -2,10 +2,12 @@
 //! places of the code choose between many handlers, which of those are machines by
 //! a short look at each, and then every step of these.
 use super::{
-    FOLLOWED, STATES, Tools,
+    STATES, Tools,
+    kept::{keep, not_reached, take_the_place_of_older},
     launch::Ended,
-    open_file, read_report,
+    open_file,
     recipe::{self, Site},
+    session,
 };
 use crate::{
     error::{Code, Error, Result},
@@ -19,9 +21,8 @@ use crate::{
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
-    fs::{DirBuilder, File, OpenOptions, TryLockError},
+    fs::File,
     io::Write,
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard,
@@ -40,20 +41,16 @@ const SCOUT: u64 = 4096;
 /// How long the places that choose are searched for.
 const SEARCH: Duration = Duration::from_secs(20);
 const WAIT: Duration = Duration::from_millis(50);
-/// Held by the backend whose job runs, in the folder of the session's replays.
-const LOCK: &str = "states-job.lock";
-/// A process that this backend starts holds its files for a moment.
-const LOCK_WAIT: Duration = Duration::from_millis(500);
 
 /// What a request asks for.
 #[derive(Clone, Debug)]
 pub struct Start {
-    /// The thread, by the number of its stream. The longest one of a page, when it is
-    /// not said.
+    /// The thread, by the number of its stream. All of them when it is not said, those
+    /// of pages and the longest first.
     pub stream: Option<u64>,
     /// Follow no more steps of each dispatcher than this.
     pub most_steps: Option<u64>,
-    /// Follow this dispatcher, whatever it looks like.
+    /// Follow this dispatcher, whatever it looks like. Its ID belongs to one thread.
     pub only: Option<Only>,
 }
 
@@ -169,7 +166,8 @@ impl Jobs {
         if let Some(before) = thread.take() {
             let _ = before.join();
         }
-        let Some(lock) = lock(&session)? else {
+        session::has_ended(&session, &self.recordings)?;
+        let Some(lock) = session::lock(&session)? else {
             return conflict(
                 "Another Origin Trace backend is replaying this session for the states of a VM; stop it there or wait for it",
             );
@@ -211,17 +209,11 @@ impl Jobs {
         Ok(self.state())
     }
 
-    /// Whether there is a recording that a replay can be made of: `ready`, `none`, or
-    /// `unfinished` while the session still writes it.
-    pub fn recording(&self) -> &'static str {
-        let found = self
-            .session
-            .as_ref()
-            .and_then(|session| self.recordings.recording(session).ok().flatten());
-        match found.map(|recording| recording.manifest) {
-            None => "none",
-            Some(Some(manifest)) if !manifest.closed => "unfinished",
-            Some(_) => "ready",
+    /// Whether there is a recording that a replay can be made of ([`session::recorded`]).
+    pub fn recording(&self) -> Result<&'static str> {
+        match &self.session {
+            Some(session) => session::recorded(session, &self.recordings),
+            None => Ok("none"),
         }
     }
 
@@ -250,36 +242,6 @@ impl Jobs {
         self.close();
         // One that was being started just then.
         self.close();
-    }
-}
-
-/// The lock of the session's jobs, or `None` when another backend has it.
-fn lock(session: &Path) -> Result<Option<File>> {
-    let folder = session.join(replays::FOLDER);
-    let open = || {
-        match DirBuilder::new().mode(0o700).create(&folder) {
-            Err(why) if why.kind() != std::io::ErrorKind::AlreadyExists => return Err(why),
-            _ => {}
-        }
-        OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-            .open(folder.join(LOCK))
-    };
-    let failed =
-        |why: std::io::Error| Error::new(500, format!("The replays of this session: {why}"));
-    let file = open().map_err(failed)?;
-    let until = Instant::now() + LOCK_WAIT;
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(Some(file)),
-            Err(TryLockError::WouldBlock) if Instant::now() < until => std::thread::sleep(WAIT),
-            Err(TryLockError::WouldBlock) => return Ok(None),
-            Err(TryLockError::Error(why)) => return Err(failed(why)),
-        }
     }
 }
 
@@ -333,7 +295,9 @@ type Step<T> = std::result::Result<T, String>;
 
 impl Job {
     fn run(self) {
-        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.work()));
+        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.work().inspect(|done| self.take_over(done))
+        }));
         let ended = ended.unwrap_or_else(|_| {
             Err("The search for the machine failed; this is a fault of the program".into())
         });
@@ -343,7 +307,8 @@ impl Job {
         state.seconds = self.began.elapsed().as_secs_f64();
         match ended {
             Ok(done) => {
-                state.doing = "Done".into();
+                let failed = done.outcome == "failed";
+                state.doing = if failed { "Failed" } else { "Done" }.into();
                 state.outcome = Some(done.outcome);
                 state.replay = done.replay;
                 state.site = done.site;
@@ -382,11 +347,14 @@ impl Job {
     }
 
     /// One thread after the other, the longest page first, until one has a machine.
-    /// With none in any, the first that could be searched is what is shown.
+    /// With none in any, the first that could be searched is what is shown. When one
+    /// could not be searched, nobody knows that there is none, so the job failed.
     fn work(&self) -> Step<Done> {
         let mut shown: Option<(Done, State)> = None;
         let mut failed: Vec<(u64, String)> = Vec::new();
-        for stream in self.streams()? {
+        let streams = self.streams()?;
+        for stream in &streams {
+            let stream = *stream;
             let ended = self.thread(stream);
             let (outcome, error) = match &ended {
                 Ok(done) => (done.outcome, done.error.as_ref()),
@@ -410,14 +378,17 @@ impl Job {
                 Err(why) => failed.push((stream, why)),
             }
         }
+        let why = match &failed[..] {
+            [(_, why)] if streams.len() == 1 => Some(why.clone()),
+            [] => None,
+            failed => Some(unsearched(failed)),
+        };
         let Some((mut done, told)) = shown else {
-            let why = failed.into_iter().next().map(|one| one.1);
             return Err(why.unwrap_or("The recording is empty".into()));
         };
-        let whys = failed
-            .iter()
-            .map(|(stream, why)| format!("Thread {stream} could not be searched: {why}"));
-        done.error = (!failed.is_empty()).then(|| whys.collect::<Vec<_>>().join("\n"));
+        if why.is_some() {
+            (done.outcome, done.error) = ("failed", why);
+        }
         let mut state = self.shared.state();
         state.stream = told.stream;
         state.looked_at = told.looked_at;
@@ -497,15 +468,17 @@ impl Job {
         let recording = recording
             .ok_or("This session has no recording. Start a session with a light recording first")?;
         let manifest = recording.manifest.as_ref();
-        if manifest.is_some_and(|manifest| !manifest.closed) {
-            return Err("The session is still being recorded. End it first; a replay needs the whole recording".into());
-        }
         let numbers = recording.stream_numbers();
         if let Some(stream) = self.start.stream {
             let there = numbers.contains(&stream);
             return there
                 .then(|| vec![stream])
                 .ok_or_else(|| format!("The recording has no stream {stream}"));
+        }
+        if self.start.only.is_some() && numbers.len() > 1 {
+            return Err(
+                "The ID of a dispatcher belongs to one thread, so name that as well: stream, as get_recording_dispatchers had it".into(),
+            );
         }
         let long = |stream: &u64| {
             manifest
@@ -591,7 +564,7 @@ impl Job {
                     outcome: "not_reached",
                     replay: None,
                     site: None,
-                    error: Some(why),
+                    error: Some(full.left.unwrap_or(why)),
                 });
             }
             return Ok(Done {
@@ -611,6 +584,12 @@ impl Job {
             let (now, rest) = left.split_at(count.min(left.len()));
             left = rest;
             let (scout, mut found) = self.round(stream, scouts.len(), now)?;
+            if let Some(why) = &scout.left
+                && !found.iter().any(|one| one.sure)
+            {
+                // It went its own way, so what it did not come to says nothing.
+                return Err(why.clone());
+            }
             scouts.push(scout);
             looked.append(&mut found);
             let mut state = self.shared.state();
@@ -653,7 +632,7 @@ impl Job {
         };
         let kept: Vec<Value> = machines.iter().map(|one| told(one)).collect();
         if let Some(why) = number(best).and_then(|nth| not_reached(&full.folder, nth)) {
-            return Err(why);
+            return Err(full.left.unwrap_or(why));
         }
         self.short.take();
         keep(&full.folder, &kept);
@@ -802,11 +781,10 @@ impl Job {
             .tools
             .replay(&self.session, stream, path, &self.shared.stop, progress)?;
         self.made.borrow_mut().push(ended.folder.clone());
-        if ended.verdict == "left" && follow.is_none() {
-            return Err(format!(
-                "The replay did not run as the recording did (replay {} says where it left), so what it shows cannot be trusted",
-                ended.number
-            ));
+        if follow.is_none()
+            && let Some(why) = &ended.left
+        {
+            return Err(why.clone());
         }
         let size =
             std::fs::symlink_metadata(ended.folder.join(STATES)).map_or(0, |found| found.len());
@@ -821,6 +799,21 @@ impl Job {
             );
         }
         Ok(ended)
+    }
+
+    /// Removes the older replays that the one this job ended with has all of, so that
+    /// each new search does not add another.
+    fn take_over(&self, done: &Done) {
+        let good = matches!(done.outcome, "followed" | "no_machine");
+        for folder in done
+            .replay
+            .filter(|_| good)
+            .map(|one| take_the_place_of_older(&self.session, one))
+            .into_iter()
+            .flatten()
+        {
+            self.remove(&folder);
+        }
     }
 
     /// Removes the replay a thread without a machine ended with.
@@ -838,27 +831,27 @@ impl Job {
     }
 }
 
-/// Why a site of a replay has no states, when it has none.
-fn not_reached(folder: &Path, site: usize) -> Option<String> {
-    let report = read_report(&folder.join("replay.json")).unwrap_or_default();
-    let told = &report["values"]["sites"][site];
-    if told["states"].as_u64() != Some(0) {
-        return None;
+/// The threads that could not be searched, each reason once.
+fn unsearched(failed: &[(u64, String)]) -> String {
+    let mut whys: Vec<(&str, Vec<String>)> = Vec::new();
+    for (stream, why) in failed {
+        let stream = stream.to_string();
+        match whys.iter_mut().find(|one| one.0 == why) {
+            Some(one) => one.1.push(stream),
+            None => whys.push((why, vec![stream])),
+        }
     }
-    let why = told["problem"].as_str().filter(|why| !why.is_empty());
-    Some(why.map_or_else(
-        || "The replay did not come to this place".into(),
-        |why| format!("No state could be kept at this place: {why}"),
-    ))
-}
-
-/// Writes beside the states what is known of each site. Only a help for whoever
-/// reads them: without it the sites have no names.
-fn keep(folder: &Path, sites: &[Value]) {
-    let path = folder.join(FOLLOWED);
-    let known = json!({"schema": "reb-vm-followed-v1", "sites": sites}).to_string();
-    let _ = std::fs::remove_file(&path);
-    let _ = crate::write_private_noclobber(&path, known.as_bytes());
+    let line = |(why, streams): &(&str, Vec<String>)| match &streams[..] {
+        [all @ .., last] if !all.is_empty() => format!(
+            "Threads {} and {last} could not be searched, so a VM can still be in them: {why}",
+            all.join(", ")
+        ),
+        all => format!(
+            "Thread {} could not be searched, so a VM can still be in it: {why}",
+            all.concat()
+        ),
+    };
+    whys.iter().map(line).collect::<Vec<_>>().join("\n")
 }
 
 /// A recipe in a file of its own, which goes with what is returned.

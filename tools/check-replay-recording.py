@@ -172,7 +172,6 @@ def refused(done, session, why):
 def check(scratch):
     compiler = shutil.which("cc") or shutil.which("clang")
     assert compiler, "no C compiler"
-    # The program may read what lies beside it, so it lies alone.
     (scratch / "bin").mkdir()
     program = scratch / "bin/stand in"
     subprocess.run([compiler, "-x", "c", "-", "-o", str(program)], input=STAND_IN, text=True, check=True)
@@ -188,7 +187,8 @@ def check(scratch):
                    capture_output=True)
     assert json.loads((loose / "replay.json").read_text())["network"] is True
 
-    private = scratch / "a file of the user's"
+    # It stands beside the program, as one among a user's downloads does.
+    private = scratch / "bin/a file of the user's"
     private.write_text("x")
     refused(run(session, program, confirm=False), session, "--confirm-offline-execution")
     done = run(session, program, "--seconds", "20")
@@ -230,6 +230,12 @@ def check(scratch):
         assert "no network ONLY" in done.stdout, done.stdout
     victim.kill()
     victim.wait()
+    # V8's own data, which the program reads beside itself.
+    data = scratch / "bin/snapshot_blob.bin"
+    data.write_text("x")
+    other = make_session(scratch, "with data", f"matched 0 {port} {victim.pid} {data}")
+    assert run(other, program).returncode == 0
+    assert json.loads((other / "recording-replays/1/replay.json").read_text())["read"] is True
 
     # A second run is beside the first, and each verdict keeps its exit code.
     for verdict, code in (("left", 3), ("refused", 4), ("matched_incomplete", 5)):
@@ -488,8 +494,8 @@ def loaded_tool():
 
 
 def check_stopped(session, program, port):
-    """A program that asks for a replay and keeps none without a verdict: nothing is
-    left of one that failed, was stopped, or lost that program."""
+    """A program that asks for a replay and keeps none that nothing can be read from:
+    nothing is left of one that failed, was refused or stopped, or lost that program."""
     replays = session / "recording-replays"
     before = {path.name for path in replays.iterdir()}
     done = run(session, program, "--seconds", "1", "--discard-failed")
@@ -523,11 +529,18 @@ def check_stopped(session, program, port):
     parent.wait()
     until(lambda: not new(), "the replay ends with the program that asked for it")
 
-    # One with a verdict stays.
-    (session / "recording/script").write_text(f"left 3 {port}")
+    # A refusal is an answer, but holds nothing of the page's run.
+    (session / "recording/script").write_text(f"refused 4 {port}")
     done = run(session, program, "--discard-failed")
+    assert done.returncode == 4 and "refused" in done.stdout and not new(), (done, new())
+
+    # One with another verdict stays. Whoever asked for it knows its folder first.
+    (session / "recording/script").write_text(f"left 3 {port}")
+    done = run(session, program, "--stream", "1", "--discard-failed", "--owner-pid", str(os.getpid()))
     assert done.returncode == 3 and len(new()) == 1, done
-    assert f"{replays}/{''.join(new())}\n" in done.stdout, done.stdout
+    folder = f"{replays}/{''.join(new())}"
+    lines = done.stdout.splitlines()
+    assert lines[0] == folder and lines[-1] == folder, lines
 
 
 def check_no_isolation(scratch):

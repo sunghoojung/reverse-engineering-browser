@@ -147,15 +147,18 @@ const RebVmStatesSteps = (() => {
         notes.push(more, button('The whole value', 'vs-link', () => select(row.id, row.name)));
       }
       const rows = items.map((item, index) => [item, row.role === 'stack' && index === 0 ? 'top' : '']);
-      return section(row.name, notes, items.length ? table(rows) : el('p', 'vs-pane-note vs-quiet', 'Empty at this step.'));
+      return section(row.name, notes, items.length ? table(rows, row.name) : el('p', 'vs-pane-note vs-quiet', 'Empty at this step.'));
     }
-    function table(rows) {
+    /** Rows of values. Below a heading that names their list, each is named by its place
+     * alone, which is what tells them apart where there is little room. */
+    function table(rows, list = null) {
       const body = el('div', 'vs-held-rows');
       for (const [row, note] of rows) {
-        const node = el('div', 'vs-cell'), name = button(row.name, 'vs-cell-name', () => select(row.id, row.name));
+        const short = list && row.name.startsWith(`${list}[`) ? row.name.slice(list.length) : row.name;
+        const node = el('div', 'vs-cell'), name = button(short, 'vs-cell-name', () => select(row.id, row.name));
         node.dataset.id = row.id; if (row.changed) node.dataset.changed = 'true'; if (row.id === cell) node.dataset.chosen = 'true';
         if (note) name.append(el('small', '', note));
-        name.title = row.name;
+        name.title = row.name; if (short !== row.name) name.setAttribute('aria-label', note ? `${row.name}, ${note}` : row.name);
         const value = el('span', 'vs-cell-value', row.value), was = el('span', 'vs-cell-was', row.changed && row.was !== null ? row.was : '');
         value.title = row.value; if (was.textContent) was.title = `It held ${row.was}`;
         const set = row.set_by === null ? el('span', 'vs-cell-set vs-quiet', 'start') : button(model.number(row.set_by), 'vs-link vs-cell-set', event => { event.stopPropagation(); go(row.set_by); });
@@ -255,7 +258,8 @@ const RebVmStatesSteps = (() => {
       };
       if (text !== null && first.text === undefined) {
         box.append(el('p', 'vs-whole-value', text));
-        if (/^\d{2,}$/.test(text)) box.append(el('p', 'vs-quiet', `0x${BigInt(text).toString(16)}`));
+        // Above 2^53 the digits of a number are rounded, and so are the bits they give.
+        if (/^\d{2,16}$/.test(text) && Number.isSafeInteger(Number(text))) box.append(el('p', 'vs-quiet', `0x${Number(text).toString(16)}`));
       } else {
         box.append(el('p', 'vs-quiet', `${first.is ?? {text: 'Text', bytes: 'Memory', object: 'Object'}[first.kind] ?? 'List'}, ${first.total === undefined ? '' : countText(first.total, first.kind === 'text' ? 'character' : first.kind === 'bytes' ? 'byte' : 'item')}`));
         const more = next => { end?.remove(); end = null; if (next === null || next === undefined) return; end = button('Show more', 'vs-more', async () => { try { const page = await of.read('/value', {cell: id, step: asked, offset: next, limit: VALUE * 4}); if (!box.isConnected) return; add(page); more(page.next); } catch (error) { failed(error); } }); box.append(end); };
@@ -308,7 +312,7 @@ const RebVmStatesSteps = (() => {
         if (to !== undefined) { event.preventDefault(); go(to); }
       } else if (held.one.contains(event.target) && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
         const rows = [...held.body.querySelectorAll('.vs-cell')], at = rows.findIndex(row => row.dataset.id === cell), next = rows[at < 0 ? 0 : at + (event.key === 'ArrowDown' ? 1 : -1)];
-        if (next) { event.preventDefault(); select(next.dataset.id, next.querySelector('.vs-cell-name').firstChild.textContent); next.scrollIntoView({block: 'nearest'}); }
+        if (next) { event.preventDefault(); select(next.dataset.id, next.querySelector('.vs-cell-name').title); next.scrollIntoView({block: 'nearest'}); }
       }
     });
 

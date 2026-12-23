@@ -9,6 +9,7 @@ use super::{
 };
 use crate::{
     recording_stream::{
+        self,
         service::Service,
         tests::{
             dispatch_small::dispatchers_of_modules,
@@ -28,7 +29,7 @@ use std::{
 };
 
 const LAUNCHER: &str = r#"
-import json, os, shutil, sys, time
+import json, os, shutil, signal, subprocess, sys, time
 here, given = os.path.dirname(os.path.abspath(__file__)), sys.argv[1:]
 of = lambda name: given[given.index(name) + 1] if name in given else None
 assert "--confirm-offline-execution" in given and os.path.isfile(of("--program"))
@@ -45,6 +46,12 @@ replays = of("--session") + "/recording-replays"
 os.makedirs(replays, exist_ok=True)
 folder = "%s/%d" % (replays, 1 + max([int(name) for name in os.listdir(replays) if name.isdecimal()] or [0]))
 os.mkdir(folder)
+print(folder, flush=True)
+if os.path.exists(here + "/killed"):
+    program = subprocess.Popen(["/bin/sleep", "600"])
+    with open(here + "/program-id", "w") as file:
+        file.write(str(program.pid))
+    os.kill(os.getpid(), signal.SIGKILL)
 def write(name, value):
     with open(folder + "/" + name, "w") as file:
         json.dump(value, file)
@@ -55,14 +62,18 @@ write("input-values.json", recipe)
 asked = sum(1 for line in open(here + "/asked"))
 later = here + "/states-%d.bin" % asked
 shutil.copy(later if os.path.exists(later) else here + "/states.bin", folder + "/states.bin")
-reached = {"found": 1, "offset": 7, "states": 5, "followed": 5, "left_out": 0, "problem": ""}
-missed = dict(reached, found=0, states=0, followed=0, problem="this site was not reached")
-first = missed if os.path.exists(here + "/miss") else reached
+steps = 5 if os.path.exists(here + "/fewer") else 9
+reached = {"found": 1, "offset": 7, "states": steps, "followed": steps, "left_out": 0, "problem": ""}
+missed = dict(reached, found=0, offset=-1, states=0, followed=0, problem="this site was not reached")
+left = os.path.exists(here + "/leave") or os.path.exists(here + "/leave-late")
+first = missed if os.path.exists(here + "/miss") or os.path.exists(here + "/leave") else reached
 write("replay.json", {"values": {"sites": [first] + [missed] * (len(recipe["wasm"]) - 1)}})
-write("run.json", {"schema": "reb-recording-replay-run-v1", "derived": True, "verdict": "matched",
-                   "stream": int(of("--stream")), "word": 7})
-print("what the program says")
+write("run.json", {"schema": "reb-recording-replay-run-v1", "derived": True, "stream": int(of("--stream")),
+                   "verdict": "left" if left else "matched", "word": 197 if left else 7, "thread_kind": 1,
+                   "why": "the replay has another value in host_entity 2" if left else ""})
+print("what the program says\nisolation: none, this is a test")
 print(folder)
+sys.exit(3 if left else 0)
 "#;
 
 struct Bench {
@@ -89,7 +100,9 @@ impl Bench {
         let file =
             |name: &str, bytes: &[u8]| std::fs::write(folder.path().join(name), bytes).unwrap();
         file("launcher.py", LAUNCHER.as_bytes());
-        file("program", b"");
+        for name in ["program", "icudtl.dat", "snapshot_blob.bin"] {
+            file(name, b"");
+        }
         file("states.bin", &states.0);
         let tools = Tools {
             named: false,
@@ -142,6 +155,12 @@ impl Bench {
 
     fn replays(&self) -> Vec<Value> {
         list(self.session()).unwrap()
+    }
+
+    /// The numbers of those with states.
+    fn numbers(&self) -> Vec<Value> {
+        let number = |one: &Value| one["replay"]["number"].clone();
+        self.replays().iter().map(number).collect()
     }
 }
 
@@ -481,7 +500,7 @@ fn a_named_place_that_the_replay_did_not_come_to_is_not_followed() {
 }
 
 #[test]
-fn a_thread_that_could_not_be_searched_is_told_beside_those_without_a_machine() {
+fn a_job_that_could_not_search_a_thread_never_says_that_there_is_no_vm() {
     let bench = Bench::of_threads(&[1, 3, 2], &guests::reader_loop(30));
     for broken in [2, 3] {
         // The first thread that is searched, and one after it.
@@ -489,25 +508,223 @@ fn a_thread_that_could_not_be_searched_is_told_beside_those_without_a_machine() 
         std::fs::write(&mark, "").unwrap();
         let state = bench.run(anything());
         let why = format!(
-            "Thread {broken} could not be searched: the program is not one of this browser"
+            "Thread {broken} could not be searched, so a VM can still be in it: the program is not one of this browser"
         );
         assert_eq!(
-            [&state["outcome"], &state["error"]],
-            [&json!("no_machine"), &json!(why)],
+            [&state["outcome"], &state["doing"], &state["error"]],
+            [&json!("failed"), &json!("Failed"), &json!(why)],
             "{state:#}"
         );
         // What is shown is one that was searched.
         assert_ne!(state["stream"], json!(broken));
-        assert!(
-            bench
-                .replays()
-                .iter()
-                .any(|one| one["replay"]["number"] == state["replay"])
-        );
+        assert!(!state["looked_at"].as_array().unwrap().is_empty());
+        assert!(bench.numbers().contains(&state["replay"]));
         std::fs::remove_file(mark).unwrap();
     }
     // One after the other: the first left its one replay and the second another.
     assert_eq!(bench.replays().len(), 2);
+
+    // A thread in which nothing chooses between handlers says nothing of the others.
+    let bench = Bench::of_threads(&[2, 0, 1], &guests::reader_loop(30));
+    for name in ["fail-stream-1", "fail-stream-3"] {
+        std::fs::write(bench.tool(name), "").unwrap();
+    }
+    let state = bench.run(anything());
+    let threads: Vec<&Value> = state["threads"].as_array().unwrap().iter().collect();
+    assert_eq!(threads.last().unwrap()["outcome"], "no_dispatcher");
+    assert_eq!(
+        [&state["outcome"], &state["error"], &state["replay"]],
+        [
+            &json!("failed"),
+            &json!(
+                "Threads 1 and 3 could not be searched, so a VM can still be in them: the program is not one of this browser"
+            ),
+            &Value::Null
+        ],
+        "{state:#}"
+    );
+}
+
+#[test]
+fn a_look_that_left_the_recording_is_no_look_at_all() {
+    // This recording has its own steps, so the first replay is already the look.
+    let bench = Bench::new(2, &guests::reader_loop(30));
+    std::fs::write(bench.tool("leave"), "").unwrap();
+    let state = bench.run(anything());
+    assert_eq!(state["outcome"], "failed", "{state:#}");
+    let why = state["error"].as_str().unwrap();
+    for part in [
+        "another way at word 197 of the recording: the replay has another value in host_entity 2",
+        "without the dump of the browser's global (window.json",
+    ] {
+        assert!(why.contains(part), "{why}");
+    }
+    assert!(bench.replays().is_empty(), "nothing can be read from it");
+
+    // Another replay is there with a machine in it, and it went another way later on.
+    let machine = Bench::new(2, &guests::register_machine(100).0);
+    std::fs::write(machine.tool("leave-late"), "").unwrap();
+    let state = machine.run(anything());
+    assert_eq!(state["outcome"], "followed", "{state:#}");
+    let replay = &machine.replays()[0]["replay"];
+    assert_eq!(
+        [&replay["verdict"], &replay["agreed_to_word"]],
+        [&json!("left"), &json!(197)]
+    );
+}
+
+#[test]
+fn nothing_is_left_of_a_replay_whose_launcher_was_killed() {
+    let bench = Bench::new(1, &guests::register_machine(100).0);
+    std::fs::write(bench.tool("killed"), "").unwrap();
+    let state = bench.run(anything());
+    assert_eq!(state["outcome"], "failed");
+    let why = state["error"].as_str().unwrap();
+    assert!(why.contains("signal: 9"), "{why}");
+    let program = std::fs::read_to_string(bench.tool("program-id")).unwrap();
+    let program: libc::pid_t = program.parse().unwrap();
+    assert_eq!(
+        unsafe { libc::kill(program, 0) },
+        -1,
+        "its program goes on without anyone who watches it"
+    );
+    assert!(
+        recording_stream::replays::list(bench.session())
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_new_search_takes_the_place_of_the_one_before() {
+    let bench = Bench::new(3, &guests::stack_machine(400).0);
+    let first = bench.run(anything());
+    assert_eq!(
+        (first["outcome"].clone(), first["replay"].clone()),
+        (json!("followed"), json!(2))
+    );
+    // One that a person made with the command, of the same place.
+    let folder = |number: u64| {
+        let replays = bench.session().join("recording-replays");
+        replays.join(number.to_string())
+    };
+    let copy = |from: u64, to: u64| {
+        std::fs::create_dir(folder(to)).unwrap();
+        for entry in std::fs::read_dir(folder(from)).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::copy(entry.path(), folder(to).join(entry.file_name())).unwrap();
+        }
+    };
+    copy(2, 3);
+    std::fs::remove_file(folder(3).join("followed.json")).unwrap();
+    let machines = Machines::default();
+    let asked = |replay: u64| Asked {
+        replay,
+        ..Asked::default()
+    };
+    machines.open(bench.session(), &asked(2)).unwrap();
+
+    let second = bench.run(anything());
+    assert_eq!(second["replay"], 5, "{second:#}");
+    assert_eq!(bench.numbers(), [json!(3), json!(5)]);
+    let gone = |number: u64| {
+        let refused = machines
+            .open(bench.session(), &asked(number))
+            .err()
+            .unwrap();
+        assert_eq!(refused.status, 404);
+        refused.message
+    };
+    assert_eq!(
+        gone(2),
+        "this session has no replay 2: replay 5 has the same places and replaced it"
+    );
+    assert_eq!(gone(9), "this session has no replay 9");
+    machines.keep_only(&bench.replays());
+    // One with fewer steps does not take the place of the whole one, and it stays
+    // beside it until the next whole one.
+    let dispatcher = &second["looked_at"][0]["dispatcher"];
+    let whole = |name: &str| dispatcher[name].as_u64().unwrap() as u32;
+    let only = Only {
+        kind: "wasm".into(),
+        id: whole("id"),
+        function: Some(whole("function")),
+        offset: whole("offset"),
+    };
+    std::fs::write(bench.tool("fewer"), "").unwrap();
+    let short = bench.run(Start {
+        most_steps: Some(9),
+        only: Some(only),
+        ..anything()
+    });
+    assert_eq!(short["replay"], 6, "{short:#}");
+    assert_eq!(bench.numbers(), [json!(3), json!(5), json!(6)]);
+    std::fs::remove_file(bench.tool("fewer")).unwrap();
+    let third = bench.run(anything());
+    assert_eq!(bench.numbers(), [json!(3), third["replay"].clone()]);
+    // The number of the first leads to the newest too.
+    for number in [2, 5, 6] {
+        assert!(gone(number).contains(&format!("replay {} has", third["replay"])));
+    }
+    // A search that failed takes nothing away.
+    std::fs::write(bench.tool("fail"), "").unwrap();
+    assert_eq!(bench.run(anything())["outcome"], "failed");
+    assert_eq!(bench.numbers().len(), 2);
+}
+
+#[test]
+fn a_session_is_replayed_only_once_nothing_writes_it() {
+    let bench = Bench::new(1, &guests::register_machine(100).0);
+    let recording = bench.session().join("recording");
+    let manifest = recording.join("manifest.json");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    assert!(text.contains("\"closed\":true"));
+    std::fs::write(
+        &manifest,
+        text.replace("\"closed\":true", "\"closed\":false"),
+    )
+    .unwrap();
+    let recorder = std::fs::File::create(recording.join("recorder.lock")).unwrap();
+    recorder.lock().unwrap();
+    assert_eq!(bench.jobs.recording().unwrap(), "unfinished");
+    let refused = bench.jobs.start(anything()).err().unwrap();
+    assert!(refused.status == 409 && refused.message.contains("still being recorded"));
+    // A recorder that was killed closed nothing, and there will be no more of it.
+    recorder.unlock().unwrap();
+    assert_eq!(bench.jobs.recording().unwrap(), "ready");
+    assert_eq!(bench.run(anything())["outcome"], "followed");
+
+    // Without a recording nothing is made in the session, nor through a link.
+    std::fs::remove_dir_all(&recording).unwrap();
+    std::fs::remove_dir_all(bench.session().join("recording-replays")).unwrap();
+    let refused = bench.jobs.start(anything()).err().unwrap();
+    assert!(refused.status == 409 && refused.message.contains("no recording"));
+    assert!(!bench.session().join("recording-replays").exists());
+    let bench = Bench::new(1, &guests::register_machine(100).0);
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), bench.session().join("recording-replays"))
+        .unwrap();
+    assert!(bench.jobs.start(anything()).is_err());
+    assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn a_named_place_goes_with_its_thread() {
+    let bench = Bench::of_threads(&[1, 2], &guests::register_machine(100).0);
+    let only = Only {
+        kind: "wasm".into(),
+        id: 1,
+        function: Some(0),
+        offset: 0,
+    };
+    let state = bench.run(Start {
+        only: Some(only),
+        ..anything()
+    });
+    assert_eq!(state["outcome"], "failed");
+    let why = state["error"].as_str().unwrap();
+    assert!(why.contains("belongs to one thread"), "{why}");
+    assert!(bench.asked().is_empty());
 }
 
 #[test]

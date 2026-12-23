@@ -3,7 +3,7 @@ import {readLiveSessionLauncher} from "./live-session-launcher.mjs";
 import {checkPackagedRecording} from "./check-packaged-recording.mjs";
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
-import { mkdtemp, writeFile, readFile, access, mkdir, cp, rename, rm } from "node:fs/promises";
+import { mkdtemp, writeFile, readFile, access, mkdir, cp, rename, rm, symlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -21,12 +21,15 @@ const browser =
   "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser";
 const wrapper = join(temporary, "brave");
 const browserPid = join(temporary, "brave.pid");
-// The wrapper accepts only a quoted, explicit local executable path.
+// The wrapper accepts only a quoted, explicit local executable path. Run once
+// without arguments, it only gets the check macOS makes of a new program out of
+// the way (see checkLiveSessionCleanup), so the PID is written in time.
 await writeFile(
   wrapper,
-  `#!/bin/sh\nprintf '%s\\n' "$$" > '${browserPid.replaceAll("'", "'\\''")}'\nexec '${browser.replaceAll("'", "'\\''")}' --headless=new --disable-gpu "$@"\n`,
+  `#!/bin/sh\n[ "$#" -gt 0 ] || exit 0\nprintf '%s\\n' "$$" > '${browserPid.replaceAll("'", "'\\''")}'\nexec '${browser.replaceAll("'", "'\\''")}' --headless=new --disable-gpu "$@"\n`,
   { mode: 0o700 },
 );
+execFileSync(wrapper);
 const handshake = join(temporary, "handshake");
 const environment = {
   ...process.env,
@@ -269,6 +272,7 @@ async function checkLiveSessionCleanup() {
   const temporary = await mkdtemp(join(tmpdir(), "origin-trace-cleanup-"));
   const helper = join(temporary, "helper.cjs");
   const worker = join(temporary, "analyzer");
+  const verifier = join(temporary, "verifier");
   await writeFile(helper, `
 const {writeFileSync, existsSync} = require("node:fs");
 const {join} = require("node:path");
@@ -299,7 +303,24 @@ if (role === "recorder" && process.env.REB_CLEANUP_TEST_RECORDER_CRASH && !exist
 if (role === "browser" && process.env.REB_CLEANUP_TEST_BROWSER_EXIT) setTimeout(() => process.exit(0), 500);
 setInterval(() => {}, 1000);
 `);
-  await writeFile(worker, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(helper)} analyzer\n`, {mode: 0o700});
+  // macOS checks a newly written program before its first run, one program at a
+  // time for the whole machine: 0.2 seconds here on their own, over 10 beside a
+  // build. So the stand-ins are written once and run once, without arguments,
+  // before any scenario is timed. The launcher always passes some.
+  await writeFile(worker, `#!/bin/sh
+[ "$#" -gt 0 ] || exit 0
+exec ${quote(process.execPath)} ${quote(helper)} analyzer
+`, {mode: 0o700});
+  // Stands in for the recorder and the verifier of a complete recording. The
+  // verifier writes the report the launcher reads the verdict from. Each
+  // scenario runs it through its own link, so $0 names files of its own.
+  await writeFile(verifier, `#!/bin/sh
+[ "$#" -gt 0 ] || exit 0
+printf '%s\\n' "$*" > "$0.arguments"
+while [ "$#" -gt 1 ]; do case "$1" in --json-out) printf '{}\\n' > "$2";; esac; shift 2; done
+printf 'Recording %s\\n  manifest: closed, session 1, 2 streams, 10 words\\n  2 of 2 streams are whole\\n  result: COMPLETE (conditions 1 to 4 hold; condition 5, the decoder, was not run)\\n' "$1"
+`, {mode: 0o700});
+  for (const program of [worker, verifier]) execFileSync(program);
   const pause = ms => new Promise(resolvePause => setTimeout(resolvePause, ms));
   const alive = pid => {
     try { process.kill(pid, 0); return true; }
@@ -349,18 +370,12 @@ setInterval(() => {}, 1000);
     const embedded = scenario.embedded ?? 1;
     const directory = join(temporary, scenario.name);
     await mkdir(directory);
-    // Stand-ins for the recorder and the verifier of a complete recording. The
-    // verifier writes the report the launcher reads the verdict from.
-    const verifier = join(directory, "verifier");
-    await writeFile(verifier, `#!/bin/sh
-printf '%s\\n' "$*" > "$0.arguments"
-while [ "$#" -gt 1 ]; do case "$1" in --json-out) printf '{}\\n' > "$2";; esac; shift 2; done
-printf 'Recording %s\\n  manifest: closed, session 1, 2 streams, 10 words\\n  2 of 2 streams are whole\\n  result: COMPLETE (conditions 1 to 4 hold; condition 5, the decoder, was not run)\\n' "$1"
-`, {mode: 0o700});
+    const scenarioVerifier = join(directory, "verifier");
+    await symlink(verifier, scenarioVerifier);
     const recordingSetup = scenario.recording ? `recording_mode=${scenario.light ? "light" : "complete"}
 session_id=7
-recorder_binary=${quote(verifier)}
-recording_verify_binary=${quote(verifier)}
+recorder_binary=${quote(scenarioVerifier)}
+recording_verify_binary=${quote(scenarioVerifier)}
 recording_directory=${quote(join(directory, "recording"))}
 recorder_log=${quote(join(directory, "recorder.log"))}
 recording_verification_text=${quote(join(directory, "recording-verification.txt"))}

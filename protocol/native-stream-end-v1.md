@@ -260,40 +260,56 @@ is visible and not hidden.
 
 ## The last counts
 
-Three losses are counted in the page process and named by a later record of the
-same page:
+Some things wait in the page process for a later record of the same page:
 
-| Count | Held until |
+| What is held | Until |
 | --- | --- |
 | executions a paced Wasm window omitted | the window is over and the page runs Wasm again ([the last window](native-wasm-dispatch-v1.md#the-last-window)) |
 | VM dispatch samples over the budget of 16 | the renderer writes any other record ([VM workspace](vm-opcode-workspace-v2.md)) |
 | JavaScript invocation gaps that a full ring refused | the next start or settle record of an armed site ([loss](native-js-invocation-v1.md#renderer-admission-and-loss)) |
+| cookie reads since the last record of their key | the key's next power-of-two read ([script cookie access](native-network-v3.md#script-cookie-access)) |
+| any other reason that is given once, and the omitted count of a closed Wasm window, that a full ring refused | the ring takes another record of the page process, of any kind |
 
 A page that is idle, or inside a loop that makes no such record, never writes
 them. Through v0.6.1 they were then lost at the end of the capture, because the
 browser closes the queue before the page process hears of the end. Now they are
 written before that, by the page process's IO thread, so a page that never
 leaves its loop does not delay them. Taking them blocks no thread: the counts
-are atomics and the held gaps a lock-free stack, whichever page thread made
-them.
+are atomics, the held gaps a lock-free stack, and the held reasons a table of
+1,024 places that each belong to one thread at a time. The cookie reads are
+behind a lock that a page thread takes for each read, so the IO thread only
+tries it and never waits for it.
+
+The last row is about a reason that is given once per thread, window, session or
+site, such as
+`native_js_dispatch_site_<n>_compiled_before_arming`,
+`native_wasm_dispatch_budget_incomplete` or `compiled_script_source_backlog`.
+Its thread can end before the ring has room, so the refused record is kept whole,
+with the thread, frame and time it was made with, and only takes a new number
+when it is written. If all 1,024 places are taken, the reason is given again at
+its next occasion instead, as every one was before.
 
 **A capture stopped by hand.** The browser says so first, while the queues are
 open:
 
-1. A page process whose configuration has the `vm` category asks
-   `NativeProbeHost.AwaitStreamEnd` once per configuration, from its IO thread,
-   which is where the answer comes back to. It asks whether or not it samples
-   or paces Wasm.
+1. Every page process asks `NativeProbeHost.AwaitStreamEnd` once per
+   configuration, from its IO thread, which is where the answer comes back to.
+   It asks whatever it captures, because a full ring can refuse a reason of any
+   category.
 2. At the stop the browser answers with `write_counts` true. The page process
    ends its dispatch sampling and its paced Wasm sampling at once. A step after
    that is neither kept nor counted. 10 ms later, when no thread still adds to
-   the counts, it writes all three and sets `last_counts_written` in the queue's
-   header. If a full ring refuses a gap, or another thread is still writing the
-   held gaps, it tries again every 10 ms and sets the word when none is left.
+   the counts, it writes everything it holds and sets `last_counts_written` in
+   the queue's header. If a full ring refuses a record, another thread is still
+   writing what is held, or a page thread has the cookie table, it tries again
+   every 10 ms and sets the word when nothing is left. A cookie table that is
+   still taken 150 ms after the first try is given up: one `gap` of the `network`
+   category, `native_script_cookie_reads_unwritten`, says so, and then the word
+   is set.
 3. The browser keeps the queue drained until it sees that word, for at most
    250 ms in all for every page process, and then closes the queues. Until then
-   the page process writes a gap it holds anew every 10 ms, because calls are
-   recorded up to the close.
+   the page process writes what it holds anew every 10 ms, because calls and
+   cookie reads are recorded up to the close.
 
 A configuration that ends in any other way is answered with `write_counts`
 false, which changes nothing in the page process.
@@ -301,9 +317,11 @@ false, which changes nothing in the page process.
 **The time limit.** Nothing is admitted after it, so the page process writes the
 counts before, on a timer of its own. Dispatch sampling and paced Wasm sampling
 stop 250 ms before the limit, or halfway through what is left of a shorter
-configuration. The counts are written 10 ms later, and gaps held anew every 10 ms
-until the limit. Calls, and the Wasm records of a session that keeps every one,
-are recorded up to the limit. A configuration without a limit needs no timer.
+configuration. The counts are written 10 ms later, and what is held anew every
+10 ms until the limit. Calls, cookie reads, and the Wasm records of a session
+that keeps every one, are recorded up to the limit. A cookie table that is still
+taken in the last 50 ms is named by the same gap. A configuration without a limit
+needs no timer.
 
 What is still lost:
 
@@ -313,16 +331,22 @@ What is still lost:
 - what is held when a new configuration replaces the queue, because the old
   queue is closed first. A dispatch count that its queue no longer took is
   forgotten and is not added to the next session's count;
-- a gap that a full ring refused in the last 10 ms before the close or the limit;
+- a reason that a full ring refused in the last 10 ms before the close or the
+  limit;
+- a cookie read of a key that already has a record, made after the last look and
+  so within about 10 ms of the close or the limit. No gap names it;
 - a dispatch count that another thread is writing at the moment of the last look
   and does not push before the close.
 
-A gap that a full ring refused is in the ring's drop count (`queue_drops`)
-either way: only its reason is lost. A dispatch count that itself meets a full
-ring is in that drop count too, with its full weight, and is not tried again.
+A record that a full ring refused is in the ring's drop count (`queue_drops`)
+either way: only its reason is lost. Each try that finds the ring full again
+takes a number and adds one to that count, although nothing more is lost. A
+dispatch count that itself meets a full ring is in that drop count too, with its
+full weight, and is not tried again.
 
-A held gap has frame 0 and the id of the thread that wrote it, which here is
-the IO thread.
+A held JavaScript invocation gap has frame 0 and the id of the thread that wrote
+it, which here is the IO thread. A cookie read names the thread of the key's
+latest read, and any other held record keeps its own thread, frame and time.
 
 ## Emission order and time at a quit and at a deadline
 
@@ -340,7 +364,7 @@ At a clean quit (`NativeProbeSocketClient::FlushAtQuit`, patch
 session is stopped by hand (patch
 `0028-flush-native-capture-at-session-end.patch`):
 
-1. every page process of a session with the `vm` category is asked for
+1. every page process of the session is asked for
    [the last counts](#the-last-counts), and the main thread waits, polling and
    draining, until each has queued them, for at most 250 ms;
 2. every host closes its queue and drains it, and writes its page process's end

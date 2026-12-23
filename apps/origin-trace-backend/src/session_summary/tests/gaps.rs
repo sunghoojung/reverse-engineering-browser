@@ -10,6 +10,8 @@ fn filtered_wasm_gap_is_a_policy_exclusion() {
     // One worker's isolate can run out while the documents and the other
     // workers of its process go on.
     assert!(gap_meaning("native_js_dispatch_ids_exhausted").starts_with("One V8 isolate used"));
+    // One gap stands for however many reads one process held.
+    assert!(gap_meaning("native_script_cookie_reads_unwritten").contains("processes, not reads"));
     let malformed = gap_meaning("native_wasm_dispatch_limit_or_invalid");
     assert!(malformed.contains("malformed"));
     assert!(!malformed.contains("sampling budget"));

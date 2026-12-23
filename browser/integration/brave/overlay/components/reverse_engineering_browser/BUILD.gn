@@ -129,6 +129,7 @@ component("renderer_sink") {
     "renderer/native_debugger_observation.cc",
     "renderer/native_debugger_observation.h",
     "renderer/native_fetch_owner.h",
+    "renderer/native_held_records.h",
     "renderer/native_probe_sink.cc",
     "renderer/native_probe_sink.h",
     "renderer/native_recording_sink.cc",

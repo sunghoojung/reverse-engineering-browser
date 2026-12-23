@@ -1950,7 +1950,12 @@ Reads are frequent, so each renderer aggregates them per frame, thread, API,
 script frame, name and read record in a 4,096-key table per configuration:
 one script position reading a jar of 100 cookies uses 101 keys. A key records
 its 1st, 2nd, 4th, 8th and later power-of-two reads, each with the reads since
-the previous record, and its remainder when the configuration ends. A read
+the previous record, and its remainder when the configuration ends. The
+remainders are among [the last counts](native-stream-end-v1.md#the-last-counts):
+they are written while the ring is still open, at a stop by hand and before the
+time limit, and name the thread of the key's latest read. The reads of a page
+thread that has the table until the very end stay unwritten, and one `gap` of
+the `network` category says so, `native_script_cookie_reads_unwritten`. A read
 that had unrecorded names is recorded at once and alone: its read record has
 count 1 and that read's count of them, and earlier reads still waiting for a
 power of two keep waiting. So a name no record counts never waits in the
@@ -1980,8 +1985,10 @@ string while content capture is on.
   walks its stack instead, inside the request stack bounds.
 - A `document.cookie` read: one pass over the returned string, at most 360
   table lookups and at most 361 records (its first read). The configuration
-  end records at most 4,096 remainders into the renderer's 8,192-record ring;
-  a full ring counts them as drops, as for any record.
+  end records at most 4,096 remainders into the renderer's 8,192-record ring, 64
+  at a time so that a page thread that wants to read a cookie waits for no more.
+  A full ring counts a refused remainder as a drop, as for any record; it stays
+  in the table and is tried again.
 
 #### Cookie agent access and UI
 

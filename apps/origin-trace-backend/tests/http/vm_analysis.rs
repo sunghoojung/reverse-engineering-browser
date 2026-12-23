@@ -495,7 +495,7 @@ fn response_event_for_vm_test(root: &Value) -> Value {
     response
 }
 
-/// A caller that bounds its wait is told how far the analysis is. The analysis
+/// A caller whose wait runs out is told how far the analysis is. The analysis
 /// belongs to the backend, so it goes on without that caller and the next one
 /// gets its answer, which says when the stores have changed since it read them.
 #[tokio::test]
@@ -545,14 +545,19 @@ async fn a_bounded_wait_reports_progress_and_the_next_one_collects_the_analysis(
         "{running}"
     );
     assert!(progress["done"].as_u64() <= progress["total"].as_u64());
-    // The stores grow while that analysis runs. Its answer is given once,
-    // marked, and the read after it starts one of the stores as they are.
+    // The stores grow once that analysis is done. A read that does not wait for
+    // the next one gets it, marked, and the next one is on its way.
+    collect("wait_ms=0").await;
     events.push(vm_event("canvas", 20_001, 10, "0"));
     server.file("events.jsonl", &jsonl(&events));
     let earlier = collect("wait_ms=0&limit=2").await;
     assert_eq!(earlier["store_changed"], true, "{earlier}");
-    let current = collect("wait_ms=0").await;
-    assert!(current.get("store_changed").is_none(), "{current}");
+    assert!(earlier["analyzed_up_to_ms"].is_u64(), "{earlier}");
+    assert_eq!(earlier["page"]["totals"]["results"], 5);
+    let current = collect("wait_ms=60000").await;
+    for mark in ["store_changed", "analyzed_up_to_ms"] {
+        assert!(current.get(mark).is_none(), "{current}");
+    }
     assert_ne!(
         earlier["inputs"]["event_store_digest"],
         current["inputs"]["event_store_digest"]
@@ -575,58 +580,28 @@ async fn a_bounded_wait_reports_progress_and_the_next_one_collects_the_analysis(
     }
 }
 
-/// Telling whether a long event store has changed takes reading it whole,
-/// which alone can outlast a caller's wait. It is a part of the analysis, so a
-/// store that grows between the calls still gets an answer.
+/// A session that grows between the calls of a reader that cannot wait still
+/// gets answers, and each later one holds more of it.
 #[tokio::test]
-async fn a_bounded_wait_also_covers_reading_a_long_store_for_its_digest() {
+async fn a_session_that_outgrows_every_wait_still_gets_answers() {
     let server = Server::start().await;
     let mut events = Vec::new();
-    let mut sequence = 0;
-    let mut grow = |least: usize| {
-        while events.len() <= least {
-            sequence += 1;
-            let mut event = vm_event("canvas", sequence, 10, "0");
-            event["evidence"] = json!("e".repeat(4_000));
-            events.extend(jsonl(&[event]));
-        }
+    let mut digests = std::collections::BTreeSet::new();
+    let route = "/api/analysis/vm/opcodes";
+    for sequence in 1..=1_200 {
+        events.extend(jsonl(&[vm_event("canvas", sequence, 10, "0")]));
         server.file("events.jsonl", &events);
-        events.len()
-    };
-    let get = async |query: &str| -> (u16, Value) {
-        let route = "/api/analysis/vm/opcodes";
-        let response = server.get(&format!("{route}?{query}")).await;
+        let response = server.get(&format!("{route}?wait_ms=0")).await;
         let status = response.status().as_u16();
         let bytes = assert_contract_response(response, "get", route, status).await;
-        (status, serde_json::from_slice(&bytes).unwrap())
-    };
-    let length = grow(16 * 1024 * 1024);
-    let (status, running) = get("wait_ms=0").await;
-    let progress = &running["progress"];
-    assert_eq!(
-        (status, &progress["phase"]),
-        (202, &json!("store_digest")),
-        "{running}"
-    );
-    assert!(progress["done"].as_u64() <= progress["total"].as_u64());
-    let (status, first) = get("wait_ms=60000").await;
-    assert_eq!(status, 200, "{first}");
-    assert!(first.get("store_changed").is_none(), "{first}");
-    // Unchanged, but written too recently for that to be known without a read.
-    assert_eq!(get("wait_ms=60000").await, (200, first.clone()));
-    let length = grow(length);
-    assert_eq!(get("wait_ms=0").await.0, 202);
-    let mut answer = (202, json!(null));
-    for _ in 0..1_200 {
-        answer = get("wait_ms=0").await;
-        if answer.0 != 202 {
-            break;
+        let answer: Value = serde_json::from_slice(&bytes).unwrap();
+        if status == 200 {
+            digests.insert(answer["inputs"]["event_store_digest"].to_string());
+            if digests.len() == 3 {
+                return;
+            }
         }
-        if answer.1["progress"]["phase"] != "store_digest" {
-            grow(length);
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
-    assert_eq!(answer.0, 200, "{}", answer.1);
-    assert_eq!(answer.1["store_changed"], true, "{}", answer.1);
+    panic!("{} different answers", digests.len());
 }

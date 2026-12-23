@@ -49,7 +49,7 @@ async function checkTrafficActivation(root) {
     evidenceWorkspace: {setVisible() {}}, sourceFactsPanel: {cancel() {}}, float32Panel: {cancel() {}}
   };
   for (const name of ['acceptEventWindow', 'refreshRequestSignalProfile', 'refreshArtifacts', 'refreshSelectedRequestBody',
-    'refreshVmAnalysis', 'renderShellStatus', 'renderNetworkNotice', 'renderEvidence',
+    'followVmAnalysis', 'renderShellStatus', 'renderNetworkNotice', 'renderEvidence',
     'renderVmLab', 'renderFingerprintActivity', 'investigationBeforeScreen', 'retireCanvasPreviews']) context[name] = () => {};
   const api = runInNewContext(refresh + '\n' + show + '\n;({refresh, showScreen})', context);
   const navigationButton = {classList: {contains: () => true}};

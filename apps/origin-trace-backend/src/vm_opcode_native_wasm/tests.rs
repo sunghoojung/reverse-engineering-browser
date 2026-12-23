@@ -1,7 +1,22 @@
 //! Tests of native Wasm dispatch and call_indirect rows: exact sites,
 //! scope, retention and the C++ producer golden. Module and event builders
 //! are shared with the native module and native guest tests.
-use super::*;
+use super::{super::facts::over, *};
+
+fn collect(artifact: &Value, module: Option<&mut Module<'_>>, events: &[Value]) -> Observations {
+    over(events, |facts, again| {
+        super::collect(artifact, module, &facts.dispatch, again).unwrap()
+    })
+}
+fn collect_indirect(
+    artifact: &Value,
+    module: Option<&mut Module<'_>>,
+    events: &[Value],
+) -> IndirectObservations {
+    over(events, |facts, again| {
+        super::collect_indirect(artifact, module, &facts.indirect, again).unwrap()
+    })
+}
 
 #[path = "tests/query.rs"]
 mod query;
@@ -240,6 +255,36 @@ fn native_wasm_imported_function_index_and_retention() {
     let output = read(&artifact, &bytes, &events);
     assert_eq!(output.count, 4097);
     assert_eq!(output.rows.len(), 4096);
+}
+// Records of a site the module does not have fill the first rows a stream
+// keeps. The accepted ones after them are listed all the same.
+#[test]
+fn native_wasm_refused_records_take_no_rows_from_accepted_ones() {
+    let refused = |mut event: Value| {
+        let mut payload = hex::decode(event["payload"].as_str().unwrap()).unwrap();
+        payload[8] += 1;
+        event["payload"] = json!(hex::encode(payload));
+        event
+    };
+    let mut events = Vec::new();
+    for sequence in 1..=4200u64 {
+        let mut event = event(0);
+        event["sequence_number"] = json!(sequence.to_string());
+        let accepted = sequence == 3 || sequence > 4100;
+        events.push(if accepted { event } else { refused(event) });
+    }
+    let output = read(&artifact(&events[0]), &module(), &events);
+    assert_eq!((output.count, output.invalid), (101, 4099));
+    let listed = output
+        .rows
+        .iter()
+        .map(|row| row["event"]["sequence_number"].as_str().unwrap().parse())
+        .collect::<std::result::Result<Vec<u64>, _>>()
+        .unwrap();
+    assert_eq!(
+        listed,
+        [3].into_iter().chain(4101..=4200).collect::<Vec<_>>()
+    );
 }
 // Modules are not bounded by an instruction count that silently
 // discards every record.

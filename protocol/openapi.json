@@ -5736,7 +5736,7 @@
       "get": {
         "operationId": "get_vm_analysis",
         "summary": "get vm analysis",
-        "description": "May calculate and write local analysis cache even on GET. Lists every analyzed artifact: the full document is streamed from the published canonical bytes, so a long session's read costs no more memory than a short one's. With offset and limit it is one page of results. view=findings lists only failed results and candidate or likely-vm tiers and counts the rest in results_view. Optional exact native request projection requires request_id, session_id, root_process_id and root_sequence_number together, or all four omitted. It selects only an explicit request-start to response-start to acknowledged captured response-body chain; absent or ambiguous linkage yields no matching results, never a URL/time/CDP heuristic or frame-correlation fallback. runtime_context counts frame records as correlation, not causation. The analysis goes on when its reader leaves and is kept for the next one, so with wait_ms a read of a long session answers 202 with its progress and is repeated until it is done. A 304 check happens after loading analysis; the full selector and the view are included in the ETag.",
+        "description": "May calculate and write local analysis cache even on GET. Lists every analyzed artifact: the full document is streamed from the published canonical bytes, so a long session's read costs no more memory than a short one's. With offset and limit it is one page of results. view=findings lists only failed results and candidate or likely-vm tiers and counts the rest in results_view. Optional exact native request projection requires request_id, session_id, root_process_id and root_sequence_number together, or all four omitted. It selects only an explicit request-start to response-start to acknowledged captured response-body chain; absent or ambiguous linkage yields no matching results, never a URL/time/CDP heuristic or frame-correlation fallback. runtime_context counts frame records as correlation, not causation. One analysis runs for one state of the stores, whatever number of readers wait, and goes on when they leave. When it is not done within wait_ms, the last one published answers with store_changed, or a 202 says how far the first one is; the same request sent again waits on. A 304 check happens after loading analysis; the full selector and the view are included in the ETag.",
         "tags": [
           "analysis"
         ],
@@ -5765,7 +5765,7 @@
             }
           },
           "202": {
-            "description": "The analysis is still running and goes on without this request. Only a request with wait_ms gets this answer.",
+            "description": "The wait ran out while the first analysis of the session runs. It goes on without this request.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5821,7 +5821,7 @@
             }
           },
           "400": {
-            "description": "Invalid, blank, duplicate, zero, out-of-range, or incomplete exact request selectors, or a view other than findings; supply all four selectors together or omit all four.",
+            "description": "Invalid, blank, duplicate, zero, out-of-range, or incomplete exact request selectors, a view other than findings, or a wait_ms outside 0..60000; supply all four selectors together or omit all four.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5833,6 +5833,18 @@
         },
         "x-source": "apps/origin-trace-backend/src/app.rs",
         "parameters": [
+          {
+            "name": "wait_ms",
+            "in": "query",
+            "required": false,
+            "description": "Milliseconds to wait, 0..60000, for the analysis of the session as it is at the time of the call. It goes on when the wait runs out.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000,
+              "default": 20000
+            }
+          },
           {
             "name": "request_id",
             "in": "query",
@@ -5911,17 +5923,6 @@
               "minimum": 1,
               "maximum": 4294967295
             }
-          },
-          {
-            "name": "wait_ms",
-            "in": "query",
-            "required": false,
-            "description": "Longest wait in milliseconds, at most 60000. An analysis that takes longer answers 202 with how far it is, goes on, and is kept for the next request. Without it the request waits until the analysis is done.",
-            "schema": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 60000
-            }
           }
         ],
         "x-reb-mcp-page": {
@@ -5941,7 +5942,7 @@
                 "local-state-write",
                 "filesystem-write"
               ],
-              "when": "When the in-memory cache is absent or either artifact-manifest or event-store identity/signature changes, App::get calls vm::store_documents, publishes artifacts/analysis/vm-analysis-v1.json, vm-opcode-workspace-v2.json and vm-host-links-v1.json as one chain under the cooperative vm-analysis-v1.json.reb-workspace-lock-v1 writer lock, removing dependants before their source is replaced, and caches the result. Unix signatures include file identity and change time; non-Unix platforms recompute every request."
+              "when": "When no analysis of the current artifact manifest, event store and capture provenance is published, the analysis worker goes on from the records it read last (vm::analyze_again) and publishes artifacts/analysis/vm-analysis-v1.json, vm-opcode-workspace-v2.json and vm-host-links-v1.json as one chain under the cooperative vm-analysis-v1.json.reb-workspace-lock-v1 writer lock, removing dependants before their source is replaced. It does so even when every caller left. Non-Unix platforms analyze again for every request."
             }
           ],
           "uncertainties": [],
@@ -5967,8 +5968,8 @@
               "symbol": "App::vm_analysis_route"
             },
             {
-              "path": "apps/origin-trace-backend/src/app/vm_documents.rs",
-              "symbol": "App::vm_documents"
+              "path": "apps/origin-trace-backend/src/vm/service.rs",
+              "symbol": "Service::documents"
             }
           ]
         },
@@ -5981,7 +5982,7 @@
       "get": {
         "operationId": "get_vm_opcode_workspace",
         "summary": "get VM opcode workspace",
-        "description": "May calculate and write the local derived workspace on GET. A workspace failure does not hide the base VM analysis document. The analysis goes on when its reader leaves and is kept for the next one, so with wait_ms a read of a long session answers 202 with its progress and is repeated until it is done. A 304 check happens after loading analysis.",
+        "description": "May calculate and write the local derived workspace on GET. A workspace failure does not hide the base VM analysis document. One analysis runs for one state of the stores, whatever number of readers wait, and goes on when they leave. When it is not done within wait_ms, the last one published answers with store_changed, or a 202 says how far the first one is; the same request sent again waits on. A 304 check happens after loading analysis.",
         "tags": [
           "analysis"
         ],
@@ -6010,7 +6011,7 @@
             }
           },
           "202": {
-            "description": "The analysis is still running and goes on without this request. Only a request with wait_ms gets this answer.",
+            "description": "The wait ran out while the first analysis of the session runs. It goes on without this request.",
             "content": {
               "application/json": {
                 "schema": {
@@ -6031,6 +6032,16 @@
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "wait_ms is not a number of milliseconds from 0 to 60000, analysis_digest is not a SHA-256 in hex, or one of them is given twice.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -6069,23 +6080,34 @@
         "x-source": "apps/origin-trace-backend/src/app.rs",
         "parameters": [
           {
-            "name": "If-None-Match",
-            "in": "header",
+            "name": "analysis_digest",
+            "in": "query",
             "required": false,
-            "description": "Exact server ETag from a previous response.",
+            "description": "document_digest of the get_vm_analysis answer this document is to be joined with. While that analysis is the published one it answers, whatever was stored since; otherwise the analysis of the session as it is now does, so compare the digest the answer names.",
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
             }
           },
           {
             "name": "wait_ms",
             "in": "query",
             "required": false,
-            "description": "Longest wait in milliseconds, at most 60000. An analysis that takes longer answers 202 with how far it is, goes on, and is kept for the next request. Without it the request waits until the analysis is done.",
+            "description": "Milliseconds to wait, 0..60000, for the analysis of the session as it is at the time of the call. It goes on when the wait runs out.",
             "schema": {
               "type": "integer",
               "minimum": 0,
-              "maximum": 60000
+              "maximum": 60000,
+              "default": 20000
+            }
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "required": false,
+            "description": "Exact server ETag from a previous response.",
+            "schema": {
+              "type": "string"
             }
           }
         ],
@@ -6102,7 +6124,7 @@
                 "local-state-write",
                 "filesystem-write"
               ],
-              "when": "When the in-memory cache is absent or either artifact-manifest or event-store identity/signature changes, App::get calls vm::store_documents, publishes artifacts/analysis/vm-analysis-v1.json, vm-opcode-workspace-v2.json and vm-host-links-v1.json as one chain under the cooperative vm-analysis-v1.json.reb-workspace-lock-v1 writer lock, removing dependants before their source is replaced, and caches the result. Unix signatures include file identity and change time; non-Unix platforms recompute every request."
+              "when": "When no analysis of the current artifact manifest, event store and capture provenance is published, the analysis worker goes on from the records it read last (vm::analyze_again) and publishes artifacts/analysis/vm-analysis-v1.json, vm-opcode-workspace-v2.json and vm-host-links-v1.json as one chain under the cooperative vm-analysis-v1.json.reb-workspace-lock-v1 writer lock, removing dependants before their source is replaced. It does so even when every caller left. Non-Unix platforms analyze again for every request."
             }
           ],
           "uncertainties": [],
@@ -6117,7 +6139,7 @@
           "sources": [
             {
               "path": "apps/origin-trace-backend/src/vm.rs",
-              "symbol": "store_documents"
+              "symbol": "analyze_again"
             },
             {
               "path": "apps/origin-trace-backend/src/vm_opcode.rs",
@@ -6132,8 +6154,8 @@
               "symbol": "App::opcode_workspace_route"
             },
             {
-              "path": "apps/origin-trace-backend/src/app/vm_documents.rs",
-              "symbol": "App::vm_documents"
+              "path": "apps/origin-trace-backend/src/vm/service.rs",
+              "symbol": "Service::documents"
             }
           ]
         },
@@ -13810,7 +13832,7 @@
             }
           },
           "503": {
-            "description": "Helper or bounded admission unavailable.",
+            "description": "Helper or bounded admission unavailable, or the opcode workspace the experiment binds to is still being analyzed after 20 seconds; nothing was run.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14163,7 +14185,7 @@
       "get": {
         "operationId": "get_vm_host_links",
         "summary": "Read host-event links to retained guest dispatch positions",
-        "description": "May calculate and write the local derived workspace on GET. A workspace failure does not hide the base VM analysis document. The analysis goes on when its reader leaves and is kept for the next one, so with wait_ms a read of a long session answers 202 with its progress and is repeated until it is done. A 304 check happens after loading analysis. state=unknown, reason=dispatch-samples-unavailable, and guest_position null means no dispatch samples were retained. That is static-only correlation for the shared session, navigation, and frame, not an empty workspace and not a guest program counter. Rows list host events whose direct parent is a VM record; frame_host_records and attributed_host_records count the rest, and events_filter lists them through get_events.",
+        "description": "May calculate and write the local derived workspace on GET. A workspace failure does not hide the base VM analysis document. One analysis runs for one state of the stores, whatever number of readers wait, and goes on when they leave. When it is not done within wait_ms, the last one published answers with store_changed, or a 202 says how far the first one is; the same request sent again waits on. A 304 check happens after loading analysis. state=unknown, reason=dispatch-samples-unavailable, and guest_position null means no dispatch samples were retained. That is static-only correlation for the shared session, navigation, and frame, not an empty workspace and not a guest program counter. Rows list host events whose direct parent is a VM record; frame_host_records and attributed_host_records count the rest, and events_filter lists them through get_events.",
         "tags": [
           "analysis"
         ],
@@ -14192,7 +14214,7 @@
             }
           },
           "202": {
-            "description": "The analysis is still running and goes on without this request. Only a request with wait_ms gets this answer.",
+            "description": "The wait ran out while the first analysis of the session runs. It goes on without this request.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14213,6 +14235,16 @@
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "wait_ms is not a number of milliseconds from 0 to 60000, analysis_digest is not a SHA-256 in hex, or one of them is given twice.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -14248,22 +14280,33 @@
             }
           }
         },
+        "x-reb-wait-parameter": "wait_ms",
+        "x-reb-mcp-defaults": {"wait_ms": 10000},
         "x-source": "apps/origin-trace-backend/src/app.rs",
         "parameters": [
+          {
+            "name": "analysis_digest",
+            "in": "query",
+            "required": false,
+            "description": "document_digest of the get_vm_analysis answer this document is to be joined with. While that analysis is the published one it answers, whatever was stored since; otherwise the analysis of the session as it is now does, so compare the digest the answer names.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          },
           {
             "name": "wait_ms",
             "in": "query",
             "required": false,
-            "description": "Longest wait in milliseconds, at most 60000. An analysis that takes longer answers 202 with how far it is, goes on, and is kept for the next request. Without it the request waits until the analysis is done.",
+            "description": "Milliseconds to wait, 0..60000, for the analysis of the session as it is at the time of the call. It goes on when the wait runs out.",
             "schema": {
               "type": "integer",
               "minimum": 0,
-              "maximum": 60000
+              "maximum": 60000,
+              "default": 20000
             }
           }
         ],
-        "x-reb-wait-parameter": "wait_ms",
-        "x-reb-mcp-defaults": {"wait_ms": 10000},
         "x-reb-execution": {
           "kind": "operation",
           "effects": [
@@ -14275,7 +14318,7 @@
                 "local-state-write",
                 "filesystem-write"
               ],
-              "when": "When the in-memory cache is absent or either artifact-manifest or event-store identity/signature changes, App::get calls vm::store_documents, publishes artifacts/analysis/vm-analysis-v1.json, vm-opcode-workspace-v2.json and vm-host-links-v1.json as one chain under the cooperative vm-analysis-v1.json.reb-workspace-lock-v1 writer lock, removing dependants before their source is replaced, and caches the result. Unix signatures include file identity and change time; non-Unix platforms recompute every request."
+              "when": "When no analysis of the current artifact manifest, event store and capture provenance is published, the analysis worker goes on from the records it read last (vm::analyze_again) and publishes artifacts/analysis/vm-analysis-v1.json, vm-opcode-workspace-v2.json and vm-host-links-v1.json as one chain under the cooperative vm-analysis-v1.json.reb-workspace-lock-v1 writer lock, removing dependants before their source is replaced. It does so even when every caller left. Non-Unix platforms analyze again for every request."
             }
           ],
           "uncertainties": [],
@@ -14290,7 +14333,7 @@
           "sources": [
             {
               "path": "apps/origin-trace-backend/src/vm.rs",
-              "symbol": "store_documents"
+              "symbol": "analyze_again"
             },
             {
               "path": "apps/origin-trace-backend/src/vm_host_links.rs",
@@ -14305,8 +14348,8 @@
               "symbol": "App::host_links_route"
             },
             {
-              "path": "apps/origin-trace-backend/src/app/vm_documents.rs",
-              "symbol": "App::vm_documents"
+              "path": "apps/origin-trace-backend/src/vm/service.rs",
+              "symbol": "Service::documents"
             }
           ]
         },
@@ -18888,7 +18931,12 @@
           },
           "store_changed": {
             "const": true,
-            "description": "Present when the event store, artifact manifest or capture mode changed after this analysis read them. Only a request with wait_ms is given such an answer; send it again to start one of the stores as they are. Outside the stored document digest."
+            "description": "Present when the event store, artifact manifest or capture mode changed after this analysis read them, and the analysis of the stores as they are now outlasted wait_ms. That one goes on: send the request again for it. Outside the stored document digest."
+          },
+          "analyzed_up_to_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "With store_changed: this analysis holds every record stored before this Unix time in milliseconds."
           }
         },
         "$defs": {
@@ -23745,7 +23793,12 @@
           },
           "store_changed": {
             "const": true,
-            "description": "Present when the event store, artifact manifest or capture mode changed after this analysis read them. Only a request with wait_ms is given such an answer; send it again to start one of the stores as they are. Outside the stored document digest."
+            "description": "Present when the event store, artifact manifest or capture mode changed after this analysis read them, and the analysis of the stores as they are now outlasted wait_ms. That one goes on: send the request again for it. Outside the stored document digest."
+          },
+          "analyzed_up_to_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "With store_changed: this analysis holds every record stored before this Unix time in milliseconds."
           }
         },
         "$defs": {
@@ -51513,7 +51566,12 @@
           },
           "store_changed": {
             "const": true,
-            "description": "Present when the event store, artifact manifest or capture mode changed after this analysis read them. Only a request with wait_ms is given such an answer; send it again to start one of the stores as they are. Outside the stored document digest."
+            "description": "Present when the event store, artifact manifest or capture mode changed after this analysis read them, and the analysis of the stores as they are now outlasted wait_ms. That one goes on: send the request again for it. Outside the stored document digest."
+          },
+          "analyzed_up_to_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "With store_changed: this analysis holds every record stored before this Unix time in milliseconds."
           }
         },
         "$defs": {
@@ -58727,14 +58785,13 @@
             "properties": {
               "phase": {
                 "enum": [
-                  "store_digest",
                   "artifact_manifest",
                   "events",
                   "conflicting_events",
                   "artifacts",
                   "documents"
                 ],
-                "description": "The part that runs now. store_digest reads a store of over 16 MiB to know whether it changed. conflicting_events is a second read of the event store, only when records of one identity disagree."
+                "description": "The part that runs now. conflicting_events is a second read of the event store, only when records of one identity disagree."
               },
               "phases": {
                 "type": "array",

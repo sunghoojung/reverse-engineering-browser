@@ -273,9 +273,9 @@ to an answer that has changed. A call with effects is never repeated, so its cut
 result has no parts. An `incomplete` sentence of the answer stays whole beside
 `document`.
 
-A VM analysis of a long session takes longer than one call may. Its three reads
-pass `wait_ms` and answer `status: running` with `progress` until it is done: see
-[VM analysis of a long session](#vm-analysis-of-a-long-session).
+A VM analysis of a long session takes longer than one call may. When its
+`wait_ms` runs out, each of its three reads says so in the answer: see
+[VM analysis runs](#vm-analysis-runs).
 
 Each tool `inputSchema` is a closed JSON Schema. Component `$ref` values are
 inlined, and OpenAPI extension keywords are omitted, so a client does not need
@@ -307,11 +307,12 @@ fixed to `true` is a confirmation the researcher gives, not a default. An
 unknown argument is named in the refusal; its value is not echoed.
 
 An operation with `x-reb-wait-parameter` waits on the server for up to that
-many milliseconds. The client adds that wait to its own `--timeout`, so the
-timeout still bounds transport time. When that timeout ends a call, the error of
-the tool and of `reb-api call` says so, with how long the client waited, that
-the backend may still be working on the call, and that `--timeout` changes it.
-Nothing else is reported as the client's timeout. An operation with `x-reb-filter-echo`
+many milliseconds, its schema `default` when a call does not say. The client
+adds that wait to its own `--timeout`, so the timeout still bounds transport
+time. When that timeout ends a call, the error of the tool and of `reb-api call`
+says so, with how long the client waited, that the backend may still be working
+on the call, and that `--timeout` changes it. Nothing else is reported as the
+client's timeout. An operation with `x-reb-filter-echo`
 returns that key whenever it applied a filter. If a filtered call comes back
 without it, the backend predates filtered reads and returned unfiltered
 records; the tool reports an error and discards that result rather than let an
@@ -2605,24 +2606,49 @@ incrementally and verifies its hash in that read, so the response stays near
 states the 256-byte minimum window, the 7.0 bits per byte threshold, the kind
 sources and the error statuses.
 
-## VM analysis of a long session
+## VM analysis runs
 
 `GET /api/analysis/vm`, `/api/analysis/vm/opcodes` and
-`/api/analysis/vm/host-links` share one analysis of the session's stores. It
-belongs to the backend: a reader that leaves does not stop it, and its result is
-kept for the next one until the stores change.
+`/api/analysis/vm/host-links` answer from one analysis of the artifact manifest,
+the event store and the capture provenance as they are at the time of the call.
+A worker of the backend runs it, one run for one state of those files and one
+run at a time: a call whose state is published gets it at once, one whose state
+is being analyzed joins that run, and any other gets the next run. The worker
+takes none of the readers other reads share. It finishes and publishes a run
+whose callers all left, because a client that gave up asks again. A run goes on
+from the records the last one read, so an appended record costs that record and
+not the store; a store that was replaced, cleared or changed in place is read
+from its start.
 
-- Without `wait_ms` a request waits for the whole answer, as the local UI does.
-- With `wait_ms` (at most 60,000) it waits that long. If the analysis is not done
-  it answers 202 with `status: running` and `progress`: the part that runs now
-  (`phase` of `phases`), `done` of `total` in `unit`, and `elapsed_ms`. Send the
-  same request again. `reb-api mcp` passes 10,000. The first phase,
-  `store_digest`, reads a store of over 16 MiB to know whether it has changed.
-- When the stores changed while it ran, the waiting caller still gets that answer,
-  once, with `store_changed: true`. The next request starts one of the stores as
-  they are.
-- `offset` and `limit` page `results` of `/api/analysis/vm`, with the total and
-  `next_offset` in `page`.
+`wait_ms` (0 to 60000, default 20000) is how long a call waits for its run;
+`reb-api mcp` passes 10,000. When it runs out:
+
+- The last analysis published answers with `store_changed: true`, so a session
+  that grows faster than it is analyzed still has an answer. It holds every
+  record stored before `analyzed_up_to_ms` (Unix milliseconds). The run goes on:
+  send the request again for the newer one. A client that needs all that was
+  stored at some time repeats it until that time is reached or the mark is gone.
+  Both fields are outside the document digest.
+- While the first analysis runs there is none, and the answer is 202 with
+  `status: running` and `progress`: the part that runs now (`phase` of `phases`),
+  `done` of `total` in `unit`, and `elapsed_ms`. It holds nothing of the analysis,
+  so never read it as a session without findings; send the same request again.
+
+These waits do not count against the eight waiting reads.
+`POST /api/analysis/vm/experiments` needs the opcode workspace of the session as
+it is and answers 503, with nothing run, when that is not done within 20 seconds.
+
+The opcode workspace and the host links name the digest of the document they were
+derived from. To join them with an analysis just read while the session grows,
+pass its `document_digest` as `analysis_digest`: while that analysis is the
+published one, it answers instead of a new run. Otherwise the current analysis
+does, so compare the digests. `offset` and `limit` page `results` of
+`/api/analysis/vm`, with the total and `next_offset` in `page`.
+
+A run folds each record into what the documents need of it and lets the record
+go. What it keeps grows with the distinct sites, modules, functions and opcodes
+of the session, its requests and its sampled guest dispatches; of any other
+record it keeps a bit or two that say it was read.
 
 ## Exact native Traffic to VM selection
 

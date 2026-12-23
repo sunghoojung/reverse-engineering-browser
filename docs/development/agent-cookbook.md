@@ -347,12 +347,17 @@ get_vm_opcode_workspace {}
 get_vm_host_links {}
 ```
 
+Each waits 10 seconds for the analysis of the session, or `wait_ms`, up to
+60000. A long session can need longer. Then `status: running` says how far its
+first analysis is and holds no result, and `store_changed: true` marks an answer
+that lacks the records stored after `analyzed_up_to_ms`. In both cases the analysis goes on: send the same
+call again.
+
 `state: unknown` with `reason: dispatch-samples-unavailable` means no
 dispatch samples were retained, not an empty program. Below Full access an
 opcode seen in the page is returned without the byte position it was read at,
-since the two together are the bytecode. `status: running` means the analysis
-of a long session is not done: send the same call again. A large workspace is
-cut to its start; read on with the `part` each cut value names.
+since the two together are the bytecode. A large workspace is cut to its start;
+read on with the `part` each cut value names.
 
 ## 14. Start a session with capture options
 

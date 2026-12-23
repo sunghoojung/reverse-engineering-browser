@@ -30,7 +30,8 @@ mod sources;
 #[cfg(test)]
 mod tests;
 mod vm_analysis;
-mod vm_documents;
+#[cfg(all(test, unix))]
+mod vm_analysis_tests;
 mod wasm_modules;
 mod work;
 
@@ -319,7 +320,8 @@ pub struct App {
     /// Recent backend maps by their read's tag, so a repeated read of an
     /// unchanged session does not walk every row again.
     backend_maps: Arc<crate::result_cache::Cache<String, Value>>,
-    vm_documents: vm_documents::VmDocuments,
+    /// The one VM analysis of the stores, on a thread of its own.
+    vm_analysis: crate::vm::service::Service,
     /// Cursors of the current cross-reference selection; one entry only.
     xrefs: Arc<crate::xrefs::Cursors>,
     /// The store's drop gaps, extended only over appended bytes.
@@ -361,6 +363,7 @@ const INDEX_INTERVAL: Duration = Duration::from_secs(1);
 impl App {
     pub async fn stop(&self) {
         self.analyst.stop();
+        self.vm_analysis.close();
         self.native_console.stop().await;
         if self.owned_vm_debugger.stop().await.is_err() {
             eprintln!("Owned VM helper shutdown could not be confirmed");
@@ -426,6 +429,10 @@ impl App {
                 ),
             ),
             wasm_runs: crate::wasm_run::Runs::new(options.artifacts.clone()),
+            vm_analysis: crate::vm::service::Service::new(
+                options.artifacts.clone(),
+                options.store.clone(),
+            ),
             live_browser: LiveBrowser::new(&options),
             lifecycle: Capture::new(&options),
             requests: Arc::new(SharedIndex::new(&options.store)),
@@ -446,7 +453,6 @@ impl App {
             package_io: Arc::new(Semaphore::new(2)),
             exports: Arc::new(Semaphore::new(2)),
             backend_maps: Arc::default(),
-            vm_documents: vm_documents::VmDocuments::default(),
             xrefs: Arc::default(),
             gaps: Arc::default(),
             flow_graph: Arc::default(),
@@ -915,7 +921,8 @@ impl App {
             }
             let (gaps, sites) = (self.gaps.clone(), self.observation_sites.clone());
             let indexes = self.indexes.clone();
-            self.requests
+            let cleared = self
+                .requests
                 .run(move |index| {
                     // On disk before any evidence goes: a clear that cannot say it
                     // happened does not happen, and a verdict over what remains
@@ -946,7 +953,10 @@ impl App {
                     evidence::clear_stores(&paths)?;
                     Ok(())
                 })
-                .await?;
+                .await;
+            // What the analysis worker keeps of the records goes with them.
+            self.vm_analysis.reset();
+            cleared?;
         } else {
             return Err(Error::bad("Capture action is invalid"));
         }

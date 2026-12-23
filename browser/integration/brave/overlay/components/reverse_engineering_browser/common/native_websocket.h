@@ -28,16 +28,22 @@ namespace reb {
 inline constexpr std::uint16_t kNativeWebSocketPayloadVersion = 1;
 inline constexpr std::size_t kNativeWebSocketRecorderPayloadSize = 80;
 inline constexpr std::size_t kNativeWebSocketExtensionsBytes = 112;
+// The longest reason a close frame has room for.
+inline constexpr std::size_t kNativeWebSocketReasonBytes = 123;
 
-// Why a side closed a pipe of a connection that did not open, for the relay
-// between them (browser/native_websocket_relay.h). Neither the page nor the
-// network service reads a reason.
+// Why a side closed a pipe of a connection, for the relay between them
+// (browser/native_websocket_connection.h). Neither the page nor the network
+// service reads a reason.
 // Brave's Shields refused it (Brave patch 0030).
 inline constexpr std::uint32_t kNativeWebSocketShieldsReason = 0x52454201;
-// The script closed or aborted it, or the browser's own check refused the
-// server, before it was open (Chromium patch 0078).
+// Chromium patch 0078: the script closed or aborted it before it was open, or
+// the browser's own check refused the server.
 inline constexpr std::uint32_t kNativeWebSocketPageCloseReason = 0x52454202;
 inline constexpr std::uint32_t kNativeWebSocketThrottleReason = 0x52454203;
+// Blink failed it for an error of its own, which the text beside this names.
+inline constexpr std::uint32_t kNativeWebSocketPageErrorReason = 0x52454204;
+// The page entered the back/forward cache, which ends its connections.
+inline constexpr std::uint32_t kNativeWebSocketPageCachedReason = 0x52454205;
 
 enum class NativeWebSocketDirection : std::uint8_t {
   kSent = 1,
@@ -203,7 +209,11 @@ using NativeWebSocketPayload = std::array<std::byte, kNativeRequestPayloadSize>;
 constexpr void SetNativeWebSocketExtensions(const std::string_view extensions,
                                             NativeWebSocketOpenedSummary& value) noexcept {
   const std::size_t size = std::min(extensions.size(), value.extensions.size());
-  std::copy_n(extensions.begin(), size, value.extensions.begin());
+  // The protocol allows a tab where it allows a space, and the field is
+  // printable ASCII.
+  std::transform(extensions.begin(), extensions.begin() + static_cast<std::ptrdiff_t>(size),
+                 value.extensions.begin(),
+                 [](const char c) { return c >= 0x20 && c < 0x7f ? c : ' '; });
   value.extensions_length = static_cast<std::uint16_t>(size);
   if (size != extensions.size()) {
     value.flags |= kNativeWebSocketExtensionsTruncated;

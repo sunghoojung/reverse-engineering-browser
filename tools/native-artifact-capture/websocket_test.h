@@ -383,11 +383,27 @@ void SocketClosers() {
   open.Open();
   open.Send("still here");
   const auto rows = SocketRecords(NativeProbeType::kRequestCompleted).size();
+  // These ended before the capture did, and nobody said Finish() yet.
+  const Socket dropped = Socket::Connect(next++);
+  dropped.Open();
+  capture.OnDropped(dropped.id, true, 1000, "");
+  const Socket failed = Socket::Connect(next++);
+  capture.OnFailed(failed.id, reb::NativeWebSocketCloser::kNetwork, "refused", -102, 0, {});
+  const Socket left = Socket::Connect(next++);
+  left.Open();
+  capture.OnPageGone(left.id);
   StopSockets();
+  Check(ClosedOf(dropped).closer == 3 && ClosedOf(failed).closer == 3 &&
+            ClosedOf(failed).net_error == -102 && ClosedOf(left).closer == 4,
+        "The end of a capture keeps an end that came before it");
+  Check(SocketRecords(NativeProbeType::kRequestCompleted, dropped.id).size() == 1 &&
+            SocketRecords(NativeProbeType::kRequestFailed, failed.id).size() == 1 &&
+            SocketRecords(NativeProbeType::kRequestFailed, left.id).size() == 1,
+        "and so do their rows");
   Check(ClosedOf(open).closer == 6 && ReadSocket(open).messages[0].at(0).bytes == "still here" &&
-            SocketRecords(NativeProbeType::kRequestCompleted).size() == rows,
+            SocketRecords(NativeProbeType::kRequestCompleted).size() == rows + 1,
         "A connection still open at the end keeps its messages and its open row");
-  Check(RecorderEnd().still_open == 1 && RecorderEnd().connections == 7,
+  Check(RecorderEnd().still_open == 1 && RecorderEnd().connections == 10,
         "The recorder says how many were still open");
 }
 

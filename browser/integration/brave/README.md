@@ -644,26 +644,33 @@ places work together:
 - Chromium `0077` gives `NetworkContext::CreateWebSocket` an optional
   `WebSocketObserver`. The network service tells it the handshake's real headers
   and answer, the size of each message on the wire and the number of ping and
-  pong frames. Every caller but the connector passes none, and then nothing is
-  counted.
+  pong frames, and the connector tells it that the network service was asked at
+  all. Every caller but the connector passes none, and then nothing is counted.
 - Chromium `0078` records in Blink that a script opened the connection, with its
   stack, or that the page's own rules refused it, and passes that record's
   number to `WebSocketConnectorImpl`. There
   `common/native_websocket_hook.h` offers the attempt to the session. It also
   tells the browser which service worker a connection belongs to, lets a script's
-  own close be told from a page that went away, and counts WebTransport sessions
-  and WebRTC peer connections.
+  own close and Blink's own failures be told from a page that went away, and
+  counts WebTransport sessions and WebRTC peer connections.
 - Brave `0030` names Shields as the reason when its lists refuse a connection.
 
-An attempt the session takes goes through `browser/native_websocket_relay.cc`,
-which stands between the page and the network service with a pipe on each side.
+`browser/native_websocket_relay.cc` decides which attempts the session takes and
+gives them their row. One it takes goes through
+`browser/native_websocket_connection.cc`, which stands between the page and the
+network service with a pipe on each side.
 `browser/native_websocket_pump.cc` moves one direction: it records each part
 before it passes it on, in order, and reads no further while the other side or
-the recorder has no room. `browser/native_websocket_capture.cc` writes the records and the
+the recorder has no room. Once the connection has ended neither waits for the
+other: the record is complete at once, and the page reads the rest without a time
+limit ([the end](../../../protocol/native-websocket-v1.md#where-it-is-watched)).
+When the capture stops, each connection first hands over what it still holds.
+`browser/native_websocket_capture.cc` writes the records and the
 message log. With no capture the hook is one atomic load, and connections never
-pass through any of this. The pump and the capture run in
-`make native-artifact-capture-check` against the real receiver; the relay itself
-needs a browser.
+pass through any of this. All four run in `make native-artifact-capture-check`,
+the relay over Mojo pipes in memory between a page and a network service of the
+test's own. What Blink, the connector and the network service themselves do needs
+a browser.
 
 ## Debugger observations
 

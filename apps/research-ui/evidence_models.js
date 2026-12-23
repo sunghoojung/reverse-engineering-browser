@@ -252,8 +252,8 @@
       // Configured sampling limits in the native dispatch and guest contracts:
       // retained observations stay exact and later ones were not sampled. Wasm
       // dispatch limits are per one-second window; captures from earlier builds
-      // held them per configuration, and their _browser_ function and site
-      // reasons. Filter reasons are policy exclusions, and module backlog
+      // held them per configuration, their _browser_ function and site reasons,
+      // and budgets for tracked calls. Filter reasons are policy exclusions, and module backlog
       // reasons have their own class. Every other reason, known or not, is
       // reported as lost.
       const samplingBudgetReasons = new Set([
@@ -261,22 +261,29 @@
         'native_wasm_indirect_budget_incomplete', 'native_wasm_indirect_browser_budget_incomplete',
         'native_wasm_dispatch_function_budget_incomplete', 'native_wasm_dispatch_browser_function_budget_incomplete',
         'native_wasm_indirect_function_budget_incomplete', 'native_wasm_indirect_browser_function_budget_incomplete',
+        'native_wasm_dispatch_site_budget_incomplete',
         'native_wasm_indirect_site_budget_incomplete', 'native_wasm_indirect_browser_site_budget_incomplete',
+        'native_wasm_execution_budget_incomplete', 'native_wasm_execution_browser_budget_incomplete',
         'native_js_dispatch_budget_incomplete', 'native_js_dispatch_site_budget_incomplete',
+        'native_js_invocation_budget_incomplete', 'native_js_invocation_site_budget_incomplete',
+        'native_js_invocation_request_budget_incomplete',
         'native_guest_sample_limit', 'native_guest_browser_sample_budget'
       ]);
-      // Renderer window limits whose later executions keep overflow identities.
+      // Renderer window limits. After one, an execution of a br_table or a
+      // call_indirect keeps an overflow identity, and a run result keeps nothing.
       const wasmWindowBudgetReasons = new Set([
         'native_wasm_dispatch_budget_incomplete', 'native_wasm_indirect_budget_incomplete',
         'native_wasm_dispatch_function_budget_incomplete', 'native_wasm_indirect_function_budget_incomplete',
-        'native_wasm_indirect_site_budget_incomplete'
+        'native_wasm_dispatch_site_budget_incomplete', 'native_wasm_indirect_site_budget_incomplete',
+        'native_wasm_execution_budget_incomplete'
       ]);
       // The browser's own ceilings. It names each record it refused in that
       // record's sequence slot, so these count lost records, not filled limits.
       const browserLimitRefusalReasons = new Set([
         'native_wasm_dispatch_browser_budget_incomplete', 'native_wasm_indirect_browser_budget_incomplete',
         'native_wasm_dispatch_browser_function_budget_incomplete', 'native_wasm_indirect_browser_function_budget_incomplete',
-        'native_wasm_indirect_browser_site_budget_incomplete', 'native_guest_browser_sample_budget'
+        'native_wasm_indirect_browser_site_budget_incomplete', 'native_wasm_execution_browser_budget_incomplete',
+        'native_guest_browser_sample_budget'
       ]);
       // Allow and deny decisions. They are not capacity losses and they do not
       // spend a sample slot. The rule the backend uses (excluded_by_filter in
@@ -298,7 +305,8 @@
         ['native_wasm_execution_', 'Wasm run results'], ['native_wasm_', 'Wasm records'], ['native_guest_', 'Wasm guest steps'],
         ['native_js_dispatch_', 'JavaScript dispatch steps'], ['native_js_invocation_request_', 'Requests of tracked calls'],
         ['native_js_invocation_', 'Tracked calls']];
-      const keptIdentities = 'After it, only where they ran is kept, up to a limit, then how many. The next second samples again.';
+      const keptAfterLimit = reason => reason.startsWith('native_wasm_execution_') ? 'After it, nothing is kept of them. The next second samples again.'
+        : 'After it, only where they ran is kept, up to a limit, then how many. The next second samples again.';
       // One named gap in plain words: `label` says what happened to what,
       // `meaning` what that leaves the reader with. Read from the reason's shape,
       // in the order the backend's session summary reads it (gap_meaning in
@@ -330,16 +338,17 @@
         if (browserLimitRefusalReasons.has(reason)) return words('refused: over the browser\'s limit', 'These were over the browser\'s own limit, so it refused them and they were not kept.');
         if (wasmWindowBudgetReasons.has(reason)) {
           const [one, limit] = /_site_/.test(reason) ? ['One call site ran', 'limit per call site'] : /_function_/.test(reason) ? ['One function ran', 'limit per function'] : ['The page ran', 'limit per second'];
-          return words(`skipped: ${limit}`, `${one} more of these in a second than this session samples. Every one up to the limit is exact. ${keptIdentities}`, 'limit');
+          return words(`skipped: ${limit}`, `${one} more of these in a second than this session samples. Every one up to the limit is exact. ${keptAfterLimit(reason)}`, 'limit');
         }
+        if (/_parent_/.test(reason)) return words('recorded without a link', 'What they ran under could not be established, so they are recorded without that link.');
         if (/budget|limit|capped/.test(reason)) return words('skipped: limit reached', 'This session\'s limit for these was reached. The ones kept are exact, and later ones were skipped.', 'limit');
         if (/document_unavailable/.test(reason)) return words('not kept: page already gone', 'Their page was already gone when they arrived, so they were not kept.');
         if (/transport_unavailable/.test(reason)) return words('not kept: could not be sent', 'They could not be sent to the browser, so they were not kept.');
         if (/input_unavailable/.test(reason)) return words('not kept: values not readable', 'Their values could not be read, so they were not kept.');
         if (/(artifact|module)_(unavailable|lost|or_document_lost)/.test(reason)) return words('not kept: module not stored', 'The Wasm module they belong to was not stored, so they were not kept.');
         if (/unavailable|lost/.test(reason)) return words('not recorded', 'Part of the capture was not available, so these were not recorded.');
-        if (/unbound/.test(reason)) return words('not kept: module unknown', 'The browser could not tell which Wasm module they belong to, so they were not kept.');
-        if (/unresolved|mismatch|omitted/.test(reason)) return words('recorded without a link', 'What they belong to could not be established, so they are recorded without that link.');
+        if (/unbound|unresolved/.test(reason)) return words('not kept: module unknown', 'The browser could not tell which Wasm module they belong to, so they were not kept.');
+        if (/mismatch/.test(reason)) return words('not kept: not the one tracked', 'They came with another Wasm module or setup than the one this session tracks, so they were not kept.');
         if (/worker_unsupported|worklet_unsupported/.test(reason)) return words(`not sampled: in a ${/worklet/.test(reason) ? 'worklet' : 'worker'}`, `They ran in a ${/worklet/.test(reason) ? 'worklet' : 'worker'}, which is not sampled.`);
         if (/unsupported|left_liftoff/.test(reason)) return words('not sampled: other compiled code', 'They ran in compiled code this capture cannot sample, outside V8\'s Liftoff.');
         return words('not kept', 'The capture refused or dropped these.');

@@ -2203,6 +2203,7 @@ not a queue drop. Both readers list up to 64 such category and reason pairs as
 `wasm` limits appear in VM Lab, `network` limits in Traffic, and fingerprint
 categories in Fingerprinting. The configured sampling budgets
 (`native_wasm_dispatch_*budget_incomplete`, `native_wasm_indirect_*budget_incomplete`,
+`native_wasm_execution_budget_incomplete`,
 `native_js_dispatch_budget_incomplete`, `native_js_dispatch_site_budget_incomplete`,
 `native_guest_sample_limit` and `native_guest_browser_sample_budget`) are
 sampling budgets: retained observations are exact and later ones were not

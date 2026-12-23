@@ -231,16 +231,16 @@ pub(super) fn gap_meaning(reason: &str) -> &'static str {
         "The record was malformed or outside a structural bound, so it was refused before a sample slot was taken."
     } else if filled_window(reason) {
         "A one-second Wasm sampling budget filled. Retained samples are exact, and the next second samples again. The count is the windows that filled, not lost records. A session started with wasm_every_record has no such window (protocol/native-wasm-dispatch-v1.md)."
+    } else if reason.contains("_parent_") {
+        "The activation or dispatch these observations ran under could not be established, so they are recorded without that link."
     } else if reason.contains("budget") || reason.contains("limit") || reason.contains("capped") {
         "A sampling budget or limit was reached, so later occurrences were not sampled. Sample fewer sites, or start a new session for a fresh budget."
     } else if reason.contains("unavailable") || reason.contains("lost") {
         "A capture stage was unavailable, so these observations were not recorded."
-    } else if reason.contains("unresolved")
-        || reason.contains("mismatch")
-        || reason.contains("omitted")
-        || reason.contains("unbound")
-    {
-        "Linkage for these observations could not be established, so they are recorded without it."
+    } else if reason.contains("unbound") || reason.contains("unresolved") {
+        "The browser could not tell which Wasm module these observations belong to, so it refused them and they were not kept."
+    } else if reason.contains("mismatch") {
+        "These observations came with another Wasm module or guest adapter than the one this session tracks, so they were refused and not kept."
     } else if reason.contains("unsupported") || reason.contains("left_liftoff") {
         "This execution was outside document Liftoff code, so it was named and not sampled."
     } else {

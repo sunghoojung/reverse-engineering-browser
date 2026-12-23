@@ -443,12 +443,31 @@ for (const [reason, label] of [['native_wasm_dispatch_module_unbound', 'Wasm br_
   ['native_wasm_execution_transport_unavailable', 'Wasm run results not kept: could not be sent'],
   ['native_wasm_dispatch_worker_unsupported', 'Wasm br_table steps not sampled: in a worker'],
   ['native_js_invocation_site_3_compiled_before_arming', 'Tracked calls not recorded: site 3 compiled too early'],
+  ['native_wasm_execution_module_unresolved', 'Wasm run results not kept: module unknown'],
+  ['native_guest_module_mismatch', 'Wasm guest steps not kept: not the one tracked'],
+  // The browser stores these, without the step they ran under.
+  ['native_guest_parent_unresolved', 'Wasm guest steps recorded without a link'],
+  ['native_guest_host_parent_lost', 'Wasm guest steps recorded without a link'],
+  ['native_guest_host_parent_budget', 'Wasm guest steps recorded without a link'],
   ['native_js_dispatch_new_reason', 'JavaScript dispatch steps not kept']]) {
   const words = api.namedGapReason({reason, count: 1n});
   assert.deepEqual([words.token, words.label], [reason, label]);
   assert.match(words.meaning, /^[A-Z].*\.$/, reason);
 }
 assert.equal('label' in api.namedGapReason({reason: 'native_canvas_example', count: 1n}), false, 'a reason of a stream this page does not name keeps its own words');
+// Every budget the backend reads as a filled sampling limit (filled_window in
+// session_summary/meanings.rs) is one here, and so are the budgets of earlier
+// builds for tracked calls. A run result past its limit keeps no place.
+{
+  const limits = ['native_wasm_execution_budget_incomplete', 'native_wasm_dispatch_site_budget_incomplete',
+    'native_js_invocation_budget_incomplete', 'native_js_invocation_site_budget_incomplete', 'native_js_invocation_request_budget_incomplete'];
+  const classes = api.captureGapClasses({namedGaps: limits.map(reason => ({category: 'vm', reason, count: 3n}))});
+  assert.deepEqual(Array.from(classes, entry => [entry.key, entry.tone, entry.count]), [['budget:vm', 'limit', 15n]]);
+  assert.match(classes[0].detail, /Every Wasm record keeps them all/);
+  assert.deepEqual({...chips.reason(limits[0])}, {label: 'Wasm run results skipped: limit per second', kind: 'limit',
+    meaning: 'The page ran more of these in a second than this session samples. Every one up to the limit is exact. After it, nothing is kept of them. The next second samples again.'});
+  assert.match(chips.reason(limits[1]).meaning, /only where they ran is kept/);
+}
 console.log('PASS named vm sampling budgets are scoped capture limits, not queue drops or Traffic/Fingerprinting loss');
 
 // Module backlog markers (#561). Builds through v0.6.0 named each refused
@@ -693,14 +712,15 @@ assert.equal(api.shownBrokerRefusals().map(entry => `${entry.reason}:${entry.cou
 {
   const refused = ['native_wasm_dispatch_browser_budget_incomplete', 'native_wasm_indirect_browser_budget_incomplete',
     'native_wasm_dispatch_browser_function_budget_incomplete', 'native_wasm_indirect_browser_function_budget_incomplete',
-    'native_wasm_indirect_browser_site_budget_incomplete', 'native_guest_browser_sample_budget'];
+    'native_wasm_indirect_browser_site_budget_incomplete', 'native_wasm_execution_browser_budget_incomplete',
+    'native_guest_browser_sample_budget'];
   const mixed = api.captureGapStatusChip(api.captureGapClasses({namedGaps: [
     {category: 'vm', reason: 'native_wasm_dispatch_budget_incomplete', count: 40n},
     ...refused.map(reason => ({category: 'vm', reason, count: 2n}))]}));
-  assert.equal(mixed.text, '12 gaps · some steps skipped');
+  assert.equal(mixed.text, '14 gaps · some steps skipped');
   assert.equal(mixed.tone, 'loss');
   assert.deepEqual(Array.from(mixed.breakdown.rows, row => `${row.label}:${row.count}:${row.tone}`),
-    ['VM records over the browser\'s limit:12:loss', 'VM steps skipped:40:limit']);
+    ['VM records over the browser\'s limit:14:loss', 'VM steps skipped:40:limit']);
 }
 // With another class the chip totals both, a row each.
 state.sequenceGaps = 1n;

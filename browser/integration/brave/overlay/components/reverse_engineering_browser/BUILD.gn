@@ -219,6 +219,8 @@ static_library("renderer") {
     "renderer/native_console_document_start.h",
     "renderer/native_console_runtime.cc",
     "renderer/native_console_runtime.h",
+    "renderer/native_console_values.cc",
+    "renderer/native_console_values.h",
     "renderer/native_debugger_inspector.cc",
     "renderer/native_debugger_inspector.h",
     "renderer/native_debugger_pause_agent.cc",

@@ -102,7 +102,8 @@ flags=(-std=c++20 -O1 -g -pthread "-fsanitize=address,undefined" -fno-omit-frame
   -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wno-unused-parameter -Werror
   "-I$fixture" "-I$build/stubs" "-I$build/include" "-I$root/include")
 files=(
-  "$fixture/main.cc" "$fixture/harness.cc" "$fixture/fake_page.cc" "$fixture/task_stubs.cc"
+  "$fixture/main.cc" "$fixture/case_runner.cc" "$fixture/harness.cc" "$fixture/fake_page.cc"
+  "$fixture/task_stubs.cc"
   "$fixture/value_stubs.cc" "$fixture/lifetime_cases.cc" "$fixture/stop_cases.cc"
   "$fixture/value_cases.cc"
   "$sources/common/native_console_io.cc" "$sources/common/native_debugger_pause_reply.cc"

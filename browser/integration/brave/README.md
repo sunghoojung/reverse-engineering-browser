@@ -675,13 +675,14 @@ These sources merged by maintainer decision without `make brave-probe-check`.
 The v0.6.0 Brave was the first build to compile them, and the whole path ran
 live against it on 2026-12-13 (the contract's
 [Live verification](../../../protocol/native-debugger-pause-v1.md#live-verification)).
-On this repository the only check they get is
-`make native-debugger-pause-compile`, a syntax-only compile of the overlay
-against stand-in declarations of the pinned types, which nothing links or
-runs. The `BUILD.gn` entries are unconditional, so a compile error in them
-fails every Brave build from these inputs whether or not the experiment is
-on. A later change to them is uncompiled until the next Brave build; what is
-still owed is listed under Acceptance still required in
+In this repository `make native-debugger-pause-compile` compiles the overlay
+against working stand-ins of the pinned types and runs the real host, agent and
+session over the debugger's socket, with pages that stop, reload, close and end.
+`make native-console-session-check` does the same for the browser half of the
+Console. Neither has V8 or a real navigation. The `BUILD.gn` entries are
+unconditional, so a compile error in them fails every Brave build from these
+inputs whether or not the experiment is on. What is still owed is listed under
+Acceptance still required in
 [native debugger v1](../../../docs/product/native-debugger-v1.md#acceptance-still-required).
 
 `--reb-native-debugger=<socket path>` makes the browser open one private

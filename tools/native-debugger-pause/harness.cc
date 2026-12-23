@@ -11,24 +11,12 @@
 
 #include <algorithm>
 #include <chrono>
-#include <iostream>
 #include <thread>
 
 #include "brave/components/reverse_engineering_browser/common/native_console_io.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_debugger_pause_agent.h"
 
 namespace stand_in {
-
-void Crash(const std::string& what) {
-  std::cerr << "  " << what << std::endl;
-  _exit(1);
-}
-
-void Check(const bool condition, const std::string_view what) {
-  if (!condition) {
-    Crash("expected: " + std::string(what));
-  }
-}
 
 void CheckWord(const Reply& reply, const std::string_view path, const std::string_view expected) {
   if (reply.Word(path) != expected) {

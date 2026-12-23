@@ -107,6 +107,10 @@ template <typename T>
 struct Retained {
   scoped_refptr<T> value;
 };
+template <typename T>
+struct Owned {
+  std::shared_ptr<T> value;
+};
 
 template <typename... Ts>
 struct List {};
@@ -166,6 +170,10 @@ T* Unwrap(Unretained<T>& bound) {
 }
 template <bool Once, typename T>
 T* Unwrap(Retained<T>& bound) {
+  return bound.value.get();
+}
+template <bool Once, typename T>
+T* Unwrap(Owned<T>& bound) {
   return bound.value.get();
 }
 
@@ -253,6 +261,10 @@ struct DoNothingCallback {
 template <typename T>
 internal::Unretained<T> Unretained(T* value) {
   return {value};
+}
+template <typename T>
+internal::Owned<T> Owned(std::unique_ptr<T> value) {
+  return {std::shared_ptr<T>(std::move(value))};
 }
 template <typename T>
 internal::Retained<T> RetainedRef(T* value) {

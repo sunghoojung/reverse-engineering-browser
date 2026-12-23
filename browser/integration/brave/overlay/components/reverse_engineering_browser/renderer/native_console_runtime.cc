@@ -22,8 +22,10 @@
 #include "base/json/json_writer.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
 #include "brave/components/reverse_engineering_browser/common/native_console_protocol.h"
+#include "brave/components/reverse_engineering_browser/renderer/native_console_values.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_debugger_observation.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_script_cookie_sink.h"
 #include "third_party/blink/public/platform/web_security_origin.h"
@@ -38,74 +40,16 @@
 
 namespace reb {
 namespace {
-v8::Local<v8::String> Key(v8::Isolate* isolate, const char* text) {
-  return v8::String::NewFromUtf8(isolate, text).ToLocalChecked();
-}
-// Every text a reply carries is whole: a value, a name, a source or a message
-// is never cut to fit a record.
-std::string WebText(const blink::WebString& value) {
-  return value.Utf8();
-}
-// A lone surrogate becomes U+FFFD, which has the same UTF-8 length, so the
-// measured size is exact.
-std::string Text(v8::Isolate* isolate, v8::Local<v8::String> value) {
-  if (value.IsEmpty())
-    return "";
-  std::string text(value->Utf8Length(isolate), '\0');
-  text.resize(value->WriteUtf8(isolate, text.data(), text.size(),
-                               v8::String::WriteFlags::kReplaceInvalidUtf8));
-  return text;
-}
-// A JSON number for a count or position that may pass 2^31, as an array index
-// can: base::Value integers are 32 bits, doubles hold every index exactly.
-base::Value Count(std::uint64_t value) {
-  if (value <= static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
-    return base::Value(static_cast<int>(value));
-  return base::Value(static_cast<double>(value));
-}
-bool Inspectable(v8::Local<v8::Value> value) {
-  if (!value->IsObject() || value->IsProxy())
-    return false;
-  const auto object = value.As<v8::Object>();
-  // V8 marks typed-array instance types as capable of embedder slots. That
-  // classification is not a host callback: native indexed descriptors remain
-  // safe. Actual interceptors and proxies stay excluded.
-  return !object->HasNamedLookupInterceptor() && !object->HasIndexedLookupInterceptor() &&
-         (!object->IsApiWrapper() || value->IsTypedArray());
-}
-// Descriptors are read only on ordinary objects. The descriptor itself is an
-// engine-created plain object, so reading its data fields cannot call a getter.
-v8::Local<v8::Value> Data(v8::Isolate* isolate,
-                          v8::Local<v8::Context> context,
-                          v8::Local<v8::Object> object,
-                          v8::Local<v8::Name> key) {
-  if (!Inspectable(object) && !object->StrictEquals(context->Global()->GetPrototype()))
-    return {};
-  v8::Local<v8::Value> descriptor;
-  if (!object->GetOwnPropertyDescriptor(context, key).ToLocal(&descriptor) ||
-      !descriptor->IsObject())
-    return {};
-  auto record = descriptor.As<v8::Object>();
-  if (!record->HasOwnProperty(context, Key(isolate, "value")).FromMaybe(false))
-    return {};
-  v8::Local<v8::Value> result;
-  if (!record->Get(context, Key(isolate, "value")).ToLocal(&result))
-    return {};
-  return result;
-}
-// V8 REPL evaluation returns an engine-owned promise whose fulfilled result
-// is a null-prototype record. Unwrap that record only for handles created by
-// REPL evaluation, never for a promise supplied by the page.
-v8::Local<v8::Value> ReplResult(v8::Isolate* isolate,
-                                v8::Local<v8::Context> context,
-                                v8::Local<v8::Value> value) {
-  if (!Inspectable(value) || !value.As<v8::Object>()->GetPrototype()->IsNull())
-    return {};
-  return Data(isolate, context, value.As<v8::Object>(), Key(isolate, ".repl_result"));
-}
-base::DictValue Failure(const char* text) {
-  return base::DictValue().Set("status", "error").Set("text", text);
-}
+using native_console::Count;
+using native_console::Data;
+using native_console::Failure;
+using native_console::Inspectable;
+using native_console::Key;
+using native_console::Location;
+using native_console::ReplResult;
+using native_console::SetShown;
+using native_console::Shown;
+
 bool Identifier(std::string_view name) {
   if (name.empty())
     return false;
@@ -164,17 +108,6 @@ void UseWatchIsolate(v8::Isolate* isolate) {
     return;
   g_watch_isolate = isolate;
   NativeDebuggerWatch::SetKindsChanged(&SyncThrowObserver);
-}
-base::DictValue Location(v8::Isolate* isolate,
-                         v8::Local<v8::Value> resource,
-                         int line,
-                         int column) {
-  return base::DictValue()
-      .Set("url", !resource.IsEmpty() && resource->IsString()
-                      ? Text(isolate, resource.As<v8::String>())
-                      : "")
-      .Set("line", std::max(1, line))
-      .Set("column", std::max(1, column));
 }
 }  // namespace
 
@@ -300,19 +233,19 @@ base::DictValue NativeConsoleRuntime::Watch(v8::Isolate* isolate,
                                  : "Watching " + base::JoinString(parts, ", ") +
                                        ". Records arrive through get_events; nothing pauses.");
 }
-void NativeConsoleRuntime::Message(std::string text,
-                                   std::string source,
-                                   std::string stack,
+void NativeConsoleRuntime::Message(std::u16string_view text,
+                                   std::u16string_view source,
+                                   std::u16string_view stack,
                                    unsigned line,
                                    int level) {
   static constexpr std::array levels{"debug", "info", "warning", "error"};
-  const auto record = base::DictValue()
-                          .Set("text", std::move(text))
-                          .Set("url", std::move(source))
-                          .Set("stack", std::move(stack))
-                          .Set("line", static_cast<int>(std::min(line, 2147483647u)))
-                          .Set("level", levels[std::clamp(level, 0, 3)])
-                          .Set("time", base::Time::Now().InMillisecondsFSinceUnixEpoch());
+  auto record = base::DictValue()
+                    .Set("url", Shown(source).text)
+                    .Set("line", static_cast<int>(std::min(line, 2147483647u)))
+                    .Set("level", levels[std::clamp(level, 0, 3)])
+                    .Set("time", base::Time::Now().InMillisecondsFSinceUnixEpoch());
+  SetShown(record, Shown(text));
+  SetShown(record, Shown(stack), "stack", "stack_lone_surrogates");
   std::string encoded;
   if (base::JSONWriter::Write(record, &encoded))
     messages_.Push(std::move(encoded));
@@ -321,220 +254,27 @@ void NativeConsoleRuntime::Message(std::string text,
 }
 std::uint64_t NativeConsoleRuntime::Retain(v8::Isolate* isolate,
                                            v8::Local<v8::Value> value,
-                                           bool repl) {
+                                           Kind kind) {
   if (next_handle_ == UINT64_MAX)
     return 0;
   const std::uint64_t id = next_handle_++;
   auto& retained = retained_[id];
-  retained.repl = repl;
+  retained.kind = kind;
   retained.value.Reset(isolate, value);
   return id;
 }
 v8::Local<v8::Value> NativeConsoleRuntime::Lookup(v8::Isolate* isolate,
                                                   const std::string& handle,
-                                                  bool* repl) {
+                                                  Kind* kind) {
   std::uint64_t id = 0;
   if (!base::StringToUint64(handle, &id) || !id || base::NumberToString(id) != handle)
     return {};
   const auto found = retained_.find(id);
   if (found == retained_.end())
     return {};
-  if (repl)
-    *repl = found->second.repl;
+  if (kind)
+    *kind = found->second.kind;
   return found->second.value.Get(isolate);
-}
-base::DictValue NativeConsoleRuntime::Value(v8::Isolate* isolate,
-                                            v8::Local<v8::Context> context,
-                                            v8::Local<v8::Value> value,
-                                            bool repl) {
-  base::DictValue result;
-  std::string type = "object", text = "Object";
-  if (value->IsUndefined()) {
-    type = text = "undefined";
-  } else if (value->IsNull()) {
-    type = text = "null";
-  } else if (value->IsBoolean()) {
-    type = "boolean";
-    text = value.As<v8::Boolean>()->Value() ? "true" : "false";
-  } else if (value->IsString()) {
-    type = "string";
-    text = Text(isolate, value.As<v8::String>());
-  } else if (value->IsNumber()) {
-    type = "number";
-    const auto number = value.As<v8::Number>()->Value();
-    if (std::isnan(number))
-      text = "NaN";
-    else if (std::isinf(number))
-      text = number < 0 ? "-Infinity" : "Infinity";
-    else if (number == 0 && std::signbit(number))
-      text = "-0";
-    else {
-      std::array<char, 128> buffer{};
-      auto converted = std::to_chars(buffer.data(), std::to_address(buffer.end()), number);
-      text.assign(buffer.data(), converted.ptr);
-    }
-  } else if (value->IsBigInt()) {
-    type = "bigint";
-    // BigInt formatting is engine code and calls nothing the page defined.
-    v8::Local<v8::String> number;
-    if (value->ToString(context).ToLocal(&number))
-      text = Text(isolate, number) + "n";
-  } else if (value->IsSymbol()) {
-    type = "symbol";
-    const auto description = value.As<v8::Symbol>()->Description(isolate);
-    text = "Symbol(" +
-           (!description.IsEmpty() && description->IsString()
-                ? Text(isolate, description.As<v8::String>())
-                : "") +
-           ")";
-  } else if (value->IsProxy())
-    text = "Proxy (inspection blocked)";
-  else if (value->IsFunction()) {
-    type = "function";
-    const auto function = value.As<v8::Function>();
-    const auto name = function->GetName();
-    text = "ƒ " + (name->IsString() ? Text(isolate, name.As<v8::String>()) : "") + "(…)";
-    result.Set("location", Location(isolate, function->GetScriptOrigin().ResourceName(),
-                                    function->GetScriptLineNumber() + 1,
-                                    function->GetScriptColumnNumber() + 1));
-  } else if (value->IsPromise()) {
-    type = "promise";
-    switch (value.As<v8::Promise>()->State()) {
-      case v8::Promise::kPending:
-        text = "Promise {<pending>}";
-        break;
-      case v8::Promise::kFulfilled:
-        text = "Promise {<fulfilled>}";
-        break;
-      case v8::Promise::kRejected:
-        text = "Promise {<rejected>}";
-        break;
-    }
-  } else if (value->IsNativeError() && Inspectable(value)) {
-    const auto message = Data(isolate, context, value.As<v8::Object>(), Key(isolate, "message"));
-    text = "Error" + (!message.IsEmpty() && message->IsString()
-                          ? ": " + Text(isolate, message.As<v8::String>())
-                          : "");
-  } else if (value->IsArray())
-    text = "Array(" + base::NumberToString(value.As<v8::Array>()->Length()) + ")";
-  else if (value->IsTypedArray())
-    text = "TypedArray(" + base::NumberToString(value.As<v8::TypedArray>()->Length()) + ")";
-  else if (value->IsArrayBuffer())
-    text = "ArrayBuffer(" + base::NumberToString(value.As<v8::ArrayBuffer>()->ByteLength()) +
-           " bytes)";
-  else {
-    const auto element = blink::WebElement::FromV8Value(isolate, value);
-    if (!element.IsNull())
-      text = "<" + WebText(element.TagName()) +
-             (element.GetIdAttribute().IsEmpty() ? "" : "#" + WebText(element.GetIdAttribute())) +
-             ">";
-  }
-  if (value->IsObject() || value->IsSymbol()) {
-    const auto handle = Retain(isolate, value, repl);
-    if (handle)
-      result.Set("handle", base::NumberToString(handle));
-  }
-  result.Set("type", type);
-  result.Set("text", std::move(text));
-  return result;
-}
-base::DictValue NativeConsoleRuntime::Properties(v8::Isolate* isolate,
-                                                 v8::Local<v8::Context> context,
-                                                 v8::Local<v8::Value> value,
-                                                 std::uint64_t offset) {
-  const auto element = blink::WebElement::FromV8Value(isolate, value);
-  if (!element.IsNull()) {
-    base::ListValue properties;
-    auto property = [&](const char* name, const blink::WebString& value) {
-      properties.Append(
-          base::DictValue()
-              .Set("name", name)
-              .Set("value", base::DictValue().Set("type", "string").Set("text", WebText(value))));
-    };
-    property("tagName", element.TagName());
-    property("id", element.GetIdAttribute());
-    property("class", element.GetAttribute(blink::WebString::FromUtf8("class")));
-    property("textContent", element.TextContent());
-    auto child = element.FirstChild();
-    if (!child.IsNull())
-      properties.Append(base::DictValue()
-                            .Set("name", "firstChild")
-                            .Set("value", Value(isolate, context, child.ToV8Value(isolate))));
-    return base::DictValue()
-        .Set("status", "ok")
-        .Set("properties", std::move(properties))
-        .Set("more", false)
-        .Set("offset", 0);
-  }
-  if (!Inspectable(value))
-    return Failure("Proxy, host interceptor or non-object: automatic property access is blocked");
-  const auto object = value.As<v8::Object>();
-  // A page of 16 members per inspect; the owner pages on to the last one.
-  constexpr std::uint64_t kPage = 16;
-  if (value->IsArray() || value->IsTypedArray()) {
-    const std::uint64_t length =
-        value->IsArray() ? value.As<v8::Array>()->Length() : value.As<v8::TypedArray>()->Length();
-    const auto end = offset >= length ? length : std::min(length, offset + kPage);
-    base::ListValue properties;
-    for (std::uint64_t index = offset; index < end; ++index) {
-      auto member =
-          Data(isolate, context, object, Key(isolate, base::NumberToString(index).c_str()));
-      properties.Append(
-          base::DictValue()
-              .Set("name", base::NumberToString(index))
-              .Set("value",
-                   member.IsEmpty()
-                       ? base::DictValue().Set("type", "accessor").Set("text", "[Empty / Accessor]")
-                       : Value(isolate, context, member)));
-    }
-    return base::DictValue()
-        .Set("status", "ok")
-        .Set("properties", std::move(properties))
-        .Set("more", end < length)
-        .Set("offset", Count(end));
-  }
-  v8::Local<v8::Array> names;
-  if (!object
-           ->GetOwnPropertyNames(context, v8::ALL_PROPERTIES,
-                                 v8::KeyConversionMode::kConvertToString)
-           .ToLocal(&names))
-    return Failure("Property enumeration failed");
-  base::ListValue properties;
-  const std::uint64_t count = names->Length();
-  const auto end = offset >= count ? count : std::min(count, offset + kPage);
-  for (auto i = static_cast<std::uint32_t>(std::min(offset, count)); i < end; ++i) {
-    v8::Local<v8::Value> name;
-    if (!names->Get(context, i).ToLocal(&name) || !name->IsName())
-      continue;
-    v8::Local<v8::Value> descriptor;
-    if (!object->GetOwnPropertyDescriptor(context, name.As<v8::Name>()).ToLocal(&descriptor) ||
-        !descriptor->IsObject())
-      continue;
-    base::DictValue property;
-    property.Set("name", name->IsString() ? Text(isolate, name.As<v8::String>()) : "[Symbol]");
-    auto data = Data(isolate, context, object, name.As<v8::Name>());
-    if (data.IsEmpty()) {
-      property.Set("accessor", true);
-      property.Set("value",
-                   base::DictValue().Set("type", "accessor").Set("text", "[Getter / Setter]"));
-    } else {
-      property.Set("accessor", false);
-      property.Set("value", Value(isolate, context, data));
-    }
-    properties.Append(std::move(property));
-  }
-  if (offset == 0) {
-    const auto prototype = object->GetPrototype();
-    if (!prototype.IsEmpty() && !prototype->IsNull())
-      properties.Append(base::DictValue()
-                            .Set("name", "[[Prototype]]")
-                            .Set("value", Value(isolate, context, prototype)));
-  }
-  return base::DictValue()
-      .Set("status", "ok")
-      .Set("properties", std::move(properties))
-      .Set("more", end < count)
-      .Set("offset", Count(end));
 }
 base::DictValue NativeConsoleRuntime::Complete(v8::Isolate* isolate,
                                                v8::Local<v8::Context> context,
@@ -570,7 +310,7 @@ base::DictValue NativeConsoleRuntime::Complete(v8::Isolate* isolate,
     v8::Local<v8::Value> member;
     if (owner->StrictEquals(context->Global()->GetPrototype())) {
       for (const auto& lexical : lexicals)
-        if (Text(isolate, lexical.Get(isolate)) == component.GetString()) {
+        if (Shown(isolate, lexical.Get(isolate)).text == component.GetString()) {
           // The name is verified as a lexical binding, so this identifier lookup
           // cannot fall through to a page-global accessor. Side effects are denied.
           if (!v8::debug::EvaluateNativeConsole(isolate, lexical.Get(isolate),
@@ -600,7 +340,7 @@ base::DictValue NativeConsoleRuntime::Complete(v8::Isolate* isolate,
   std::set<std::string> seen;
   if (path->empty())
     for (const auto& lexical : lexicals) {
-      const auto name = Text(isolate, lexical.Get(isolate));
+      const auto name = Shown(isolate, lexical.Get(isolate)).text;
       if (Identifier(name) && name.starts_with(*prefix) && seen.insert(name).second)
         items.Append(base::DictValue()
                          .Set("name", name)
@@ -620,7 +360,7 @@ base::DictValue NativeConsoleRuntime::Complete(v8::Isolate* isolate,
       v8::Local<v8::Value> name;
       if (!names->Get(context, i).ToLocal(&name) || !name->IsString())
         continue;
-      auto label = Text(isolate, name.As<v8::String>());
+      auto label = Shown(isolate, name.As<v8::String>()).text;
       if (!Identifier(label) || !label.starts_with(*prefix) || !seen.insert(label).second)
         continue;
       const auto data = Data(isolate, context, object, name.As<v8::Name>());
@@ -672,10 +412,10 @@ std::string NativeConsoleRuntime::Run(v8::Isolate* isolate,
     else {
       v8::Local<v8::Value> value;
       bool success = false;
-      bool repl = false;
+      auto kind = Kind::kValue;
       if (base::TrimWhitespaceASCII(*source, base::TRIM_ALL) == "$_" ||
           base::TrimWhitespaceASCII(*source, base::TRIM_ALL) == "$_;") {
-        value = Lookup(isolate, base::NumberToString(last_), &repl);
+        value = Lookup(isolate, base::NumberToString(last_), &kind);
         success = !value.IsEmpty();
       } else {
         // Fails, rather than crashing the renderer, when the decoded source
@@ -690,9 +430,9 @@ std::string NativeConsoleRuntime::Run(v8::Isolate* isolate,
           success = v8::debug::EvaluateNativeConsole(isolate, text,
                                                      v8::debug::NativeConsoleEvaluationMode::kRepl)
                         .ToLocal(&value);
-        repl = success && value->IsPromise();
+        kind = success && value->IsPromise() ? Kind::kRepl : Kind::kValue;
       }
-      if (success && repl) {
+      if (success && kind == Kind::kRepl) {
         const auto promise = value.As<v8::Promise>();
         promise->MarkAsHandled();
         if (promise->State() == v8::Promise::kRejected) {
@@ -701,27 +441,27 @@ std::string NativeConsoleRuntime::Run(v8::Isolate* isolate,
         } else if (promise->State() == v8::Promise::kFulfilled) {
           value = ReplResult(isolate, context, promise->Result());
           success = !value.IsEmpty();
-          repl = false;
+          kind = Kind::kValue;
         }
       }
       if (success) {
-        last_ = Retain(isolate, value, repl);
+        last_ = Retain(isolate, value, kind);
         result.Set("status", "ok");
-        result.Set("value", Value(isolate, context, value, repl));
+        result.Set("value", Value(isolate, context, value, kind));
       } else if (!result.FindString("status"))
         result = Failure("JavaScript failed");
     }
   } else if (*operation == "last") {
-    bool repl = false;
-    auto value = Lookup(isolate, base::NumberToString(last_), &repl);
+    auto kind = Kind::kValue;
+    auto value = Lookup(isolate, base::NumberToString(last_), &kind);
     result = value.IsEmpty() ? Failure("Previous result was released or cleared")
                              : base::DictValue()
                                    .Set("status", "ok")
-                                   .Set("value", Value(isolate, context, value, repl));
+                                   .Set("value", Value(isolate, context, value, kind));
   } else {
     const auto* handle = parsed->FindString("handle");
-    bool repl = false;
-    auto value = handle ? Lookup(isolate, *handle, &repl) : v8::Local<v8::Value>();
+    auto kind = Kind::kValue;
+    auto value = handle ? Lookup(isolate, *handle, &kind) : v8::Local<v8::Value>();
     if (value.IsEmpty())
       result = Failure("Value was released, cleared, or belongs to another document");
     else if (*operation == "release" || *operation == "cancel") {
@@ -738,7 +478,7 @@ std::string NativeConsoleRuntime::Run(v8::Isolate* isolate,
         v8::Local<v8::String> source;
         if (value.As<v8::Function>()->FunctionProtoToString(context).ToLocal(&source)) {
           result.Set("status", "ok");
-          result.Set("text", Text(isolate, source));
+          SetShown(result, Shown(isolate, source));
         } else
           result = Failure("Function source unavailable");
       }
@@ -760,16 +500,17 @@ std::string NativeConsoleRuntime::Run(v8::Isolate* isolate,
                          : global ? document.ConsoleEventListeners(isolate, kAll)
                                   : node.ConsoleEventListeners(isolate, kAll);
         for (const auto& listener : listeners) {
-          const auto label = WebText(listener.type) + (listener.capture ? " capture" : "") +
-                             (listener.passive ? " passive" : "") + (listener.once ? " once" : "");
-          properties.Append(
-              base::DictValue()
-                  .Set("name", label)
-                  .Set("value", listener.callback->IsUndefined()
-                                    ? base::DictValue()
-                                          .Set("type", "accessor")
-                                          .Set("text", "[Inline / Native callback: not inspected]")
-                                    : Value(isolate, context, listener.callback)));
+          auto label = Shown(listener.type);
+          label.text += std::string(listener.capture ? " capture" : "") +
+                        (listener.passive ? " passive" : "") + (listener.once ? " once" : "");
+          base::DictValue property;
+          SetShown(property, std::move(label), "name", "name_lone_surrogates");
+          properties.Append(std::move(property).Set(
+              "value", listener.callback->IsUndefined()
+                           ? base::DictValue()
+                                 .Set("type", "accessor")
+                                 .Set("text", "[Inline / Native callback: not inspected]")
+                           : Value(isolate, context, listener.callback)));
         }
         result.Set("status", "ok");
         result.Set("properties", std::move(properties));
@@ -789,7 +530,7 @@ std::string NativeConsoleRuntime::Run(v8::Isolate* isolate,
               blink::WebString::FromUtf8(type),
               base::BindRepeating(
                   [](NativeConsoleRuntime* runtime, std::string type, blink::WebDOMEvent) {
-                    runtime->Message("event: " + type, "", "", 0, 1);
+                    runtime->Message(u"event: " + base::ASCIIToUTF16(type), u"", u"", 0, 1);
                   },
                   base::Unretained(this), std::string(type))));
         }
@@ -806,7 +547,7 @@ std::string NativeConsoleRuntime::Run(v8::Isolate* isolate,
       result =
           !offset || *offset < 0 || *offset > 9007199254740991.0 || *offset != std::floor(*offset)
               ? Failure("Invalid property offset")
-              : Properties(isolate, context, value, static_cast<std::uint64_t>(*offset));
+              : Properties(isolate, context, value, kind, static_cast<std::uint64_t>(*offset));
     } else if (*operation == "await") {
       if (!value->IsPromise())
         result = Failure("Value is not a promise");
@@ -817,7 +558,7 @@ std::string NativeConsoleRuntime::Run(v8::Isolate* isolate,
         else {
           const bool rejected = promise->State() == v8::Promise::kRejected;
           auto settled = promise->Result();
-          if (repl && !rejected)
+          if (kind == Kind::kRepl && !rejected)
             settled = ReplResult(isolate, context, settled);
           if (settled.IsEmpty())
             result = Failure("Malformed engine REPL result");
@@ -828,8 +569,10 @@ std::string NativeConsoleRuntime::Run(v8::Isolate* isolate,
           }
         }
       }
-    } else if (*operation == "store" && repl) {
+    } else if (*operation == "store" && kind == Kind::kRepl) {
       result = Failure("Await this REPL evaluation before storing its result");
+    } else if (*operation == "store" && kind == Kind::kEntries) {
+      result = Failure("These are the entries of a collection; store the collection itself");
     } else if (*operation == "store") {
       // The first free tempN. A page defines finitely many, so this ends; a
       // failed lookup stops it rather than guessing.
@@ -860,7 +603,7 @@ std::string NativeConsoleRuntime::Run(v8::Isolate* isolate,
     const auto message = exception.Message();
     result.Set("status", "exception");
     if (!message.IsEmpty()) {
-      result.Set("text", Text(isolate, message->Get()));
+      SetShown(result, Shown(isolate, message->Get()));
       result.Set("location", Location(isolate, message->GetScriptResourceName(),
                                       message->GetLineNumber(context).FromMaybe(1),
                                       message->GetStartColumn(context).FromMaybe(0) + 1));
@@ -872,9 +615,11 @@ std::string NativeConsoleRuntime::Run(v8::Isolate* isolate,
       if (!trace.IsEmpty())
         for (int i = 0; i < trace->GetFrameCount(); ++i) {
           auto entry = trace->GetFrame(isolate, i);
-          stack.Append(Location(isolate, entry->GetScriptNameOrSourceURL(), entry->GetLineNumber(),
-                                entry->GetColumn())
-                           .Set("function", Text(isolate, entry->GetFunctionName())));
+          auto row = Location(isolate, entry->GetScriptNameOrSourceURL(), entry->GetLineNumber(),
+                              entry->GetColumn());
+          SetShown(row, Shown(isolate, entry->GetFunctionName()), "function",
+                   "function_lone_surrogates");
+          stack.Append(std::move(row));
         }
       result.Set("stack", std::move(stack));
     }

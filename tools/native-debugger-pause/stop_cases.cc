@@ -272,6 +272,9 @@ void Breakpoints(Tab& tab) {
         "a refusal in words a reader knows");
   tab.Do([&] { tab.page.answers.erase("Debugger.setBreakpoint"); });
   CheckWord(set(R"("line":3,"column":0)"), "reason", "Name one of script_id and url.");
+  const Reply long_url = set(R"("line":3,"column":0,"url":")" + std::string(2049, 'u') + R"(")");
+  CheckWord(long_url, "status", "invalid_input");
+  Check(long_url.Word("reason").find("2048 bytes") != std::string::npos, "the bound in words");
 
   // One for a script that has not loaded yet.
   const Reply later = set(R"("url":"http:\/\/127.0.0.1\/late.js","line":3,"column":0)");

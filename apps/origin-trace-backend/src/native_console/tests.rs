@@ -46,6 +46,11 @@ while True:
     if not header:
         break
     magic, version, operation, sequence, target, size, reserved = request.unpack(header)
+    # A Stop that crossed the answer to the request it names is spent.
+    if operation == 5:
+        with (root / 'requests.jsonl').open('a') as log:
+            log.write(json.dumps({'operation':5,'target':0,'source':'','request':sequence}) + '\n')
+        continue
     source = sys.stdin.buffer.read(size).decode()
     with (root / 'requests.jsonl').open('a') as log:
         log.write(json.dumps({'operation':operation,'target':target,'source':source}) + '\n')
@@ -64,12 +69,16 @@ while True:
     # A command that runs until the owner's Stop names it, as the bridge
     # forwards one while the command is in flight.
     stopped = operation in (2, 3) and (root / 'endless-command').exists()
-    if stopped:
+    # One the page never hears about: the browser answers the Stop for it.
+    silent = operation in (2, 3) and (root / 'silent-page').exists()
+    if stopped or silent:
         stop = request.unpack(sys.stdin.buffer.read(32))
         with (root / 'requests.jsonl').open('a') as log:
             log.write(json.dumps({'operation':stop[2],'target':stop[4],'source':'','request':stop[3]}) + '\n')
         assert stop[2] == 5 and stop[3] == sequence and stop[4] == 0 and stop[5] == 0
         payload, kind, wire_status = b'Stopped; changes are not rolled back', 0, 7
+        if silent:
+            payload, wire_status = b'The page did not answer the Stop', 5
     elif operation == 1:
         documents = json.loads((root / 'targets.json').read_text())
         records = []

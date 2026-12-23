@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "brave/components/reverse_engineering_browser/common/native_debugger_pause.h"
+#include "case_runner.h"
 #include "fake_page.h"
 
 namespace stand_in {
@@ -92,8 +93,6 @@ struct Case {
   std::function<void(Tab&)> run;
 };
 
-// Ends the case with `what` unless `condition` holds.
-void Check(bool condition, std::string_view what);
 void CheckWord(const Reply& reply, std::string_view path, std::string_view expected);
 
 void AddLifetimeCases(std::vector<Case>& cases);

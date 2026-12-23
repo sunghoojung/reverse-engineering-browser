@@ -171,9 +171,52 @@ class RenderFrameObserver {
 
 class WebContents;
 class RenderFrameHost;
+struct GlobalRequestID {};
 }  // namespace content
 
+// url/gurl.h, url/origin.h: enough of an address to tell pages apart.
+class GURL {
+ public:
+  GURL() = default;
+  explicit GURL(std::string_view spec) : spec_(spec) {}
+  const std::string& spec() const { return spec_; }
+
+ private:
+  std::string spec_;
+};
+namespace url {
+class Origin {
+ public:
+  static Origin Create(const GURL& url) {
+    Origin origin;
+    const std::string& spec = url.spec();
+    const std::size_t host = spec.find("://");
+    origin.scheme_ = spec.substr(0, std::min(host, spec.find(':')));
+    origin.text_ = host == std::string::npos ? "null" : spec.substr(0, spec.find('/', host + 3));
+    return origin;
+  }
+  std::string Serialize() const { return text_; }
+  const std::string& scheme() const { return scheme_; }
+
+ private:
+  std::string scheme_;
+  std::string text_;
+};
+}  // namespace url
+
 namespace blink {
+// third_party/blink/public/mojom/loader/resource_load_info.mojom
+namespace mojom {
+struct ResourceLoadInfo {
+  std::int64_t request_id = 0;
+  GURL final_url;
+  std::string method;
+  int http_status_code = 0;
+  int net_error = 0;
+  bool was_cached = false;
+};
+}  // namespace mojom
+
 class AssociatedInterfaceProvider {
  public:
   explicit AssociatedInterfaceProvider(std::weak_ptr<content::RenderFrame> renderer)
@@ -189,6 +232,13 @@ class AssociatedInterfaceProvider {
                           mojo::PendingAssociatedReceiver<Interface> receiver) {
                          if (const auto alive = renderer.lock()) {
                            alive->GetAssociatedInterfaceRegistry()->Bind(std::move(receiver));
+                         } else {
+                           // Chromium drops a message for a frame the renderer
+                           // does not have any more with the pipe ends in it
+                           // still unread, so nobody hears of it.
+                           static auto* const unread =
+                               new std::vector<mojo::PendingAssociatedReceiver<Interface>>();
+                           unread->push_back(std::move(receiver));
                          }
                        },
                        renderer_, remote->BindNewEndpointAndPassReceiver()));
@@ -200,6 +250,27 @@ class AssociatedInterfaceProvider {
 }  // namespace blink
 
 namespace content {
+
+class BrowserContext {
+ public:
+  const base::FilePath& GetPath() const { return path; }
+  base::FilePath path;
+};
+
+// Names one document of a frame, and nothing once that document has gone.
+class WeakDocumentPtr {
+ public:
+  WeakDocumentPtr() = default;
+  explicit WeakDocumentPtr(std::weak_ptr<RenderFrameHost*> document)
+      : document_(std::move(document)) {}
+  RenderFrameHost* AsRenderFrameHostIfValid() const {
+    const auto document = document_.lock();
+    return document ? *document : nullptr;
+  }
+
+ private:
+  std::weak_ptr<RenderFrameHost*> document_;
+};
 
 class RenderFrameHost {
  public:
@@ -213,7 +284,22 @@ class RenderFrameHost {
   const blink::DocumentToken& GetDocumentToken() const { return document; }
   blink::AssociatedInterfaceProvider* GetRemoteAssociatedInterfaces() { return &interfaces; }
   LifecycleState GetLifecycleState() const { return lifecycle; }
+  bool IsActive() const { return lifecycle == LifecycleState::kActive; }
+  bool IsRenderFrameLive() const { return live; }
+  BrowserContext* GetBrowserContext() const { return context; }
+  GURL GetLastCommittedURL() const { return url; }
+  url::Origin GetLastCommittedOrigin() const { return url::Origin::Create(url); }
+  const std::string& GetFrameName() const { return name; }
+  RenderFrameHost* GetParentOrOuterDocument() const { return parent; }
+  WeakDocumentPtr GetWeakDocumentPtr() const { return WeakDocumentPtr(document_data); }
 
+  bool live = true;
+  GURL url;
+  std::string name;
+  RenderFrameHost* parent = nullptr;
+  BrowserContext* context = nullptr;
+  // Made anew for each document the frame commits.
+  std::shared_ptr<RenderFrameHost*> document_data = std::make_shared<RenderFrameHost*>(this);
   blink::DocumentToken document{base::UnguessableToken::Null()};
   LifecycleState lifecycle = LifecycleState::kActive;
   std::uint64_t console_id = 0;
@@ -225,13 +311,21 @@ class WebContentsObserver;
 class WebContents {
  public:
   static WebContents* FromRenderFrameHost(RenderFrameHost* frame) { return frame->contents; }
+  const std::u16string& GetTitle() const { return title; }
+  std::u16string title;
   std::vector<WebContentsObserver*> observers;
 };
 
 class WebContentsObserver {
  public:
   WebContentsObserver() = default;
+  explicit WebContentsObserver(WebContents* contents) { Observe(contents); }
   virtual ~WebContentsObserver() { Observe(nullptr); }
+  WebContents* web_contents() const { return contents_; }
+  virtual void ResourceLoadComplete(RenderFrameHost*,
+                                    const GlobalRequestID&,
+                                    const GURL&,
+                                    const blink::mojom::ResourceLoadInfo&) {}
   virtual void RenderFrameHostStateChanged(RenderFrameHost*,
                                            RenderFrameHost::LifecycleState,
                                            RenderFrameHost::LifecycleState) {}

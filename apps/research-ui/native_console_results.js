@@ -93,12 +93,19 @@ function createNativeConsoleResults(ctx) {
   function checkValue(value) {
     if (!value || !types.includes(value.type) || typeof value.text !== 'string' || value.handle != null && !numberId(value.handle)) throw new TypeError('Malformed runtime value');
   }
+  // Text that held lone surrogates, which UTF-8 cannot carry, says so.
+  function loneNote(container, count) {
+    if (!(count > 0)) return;
+    const note = document.createElement('span'); note.className = 'native-console-note';
+    note.textContent = ` (${countText(count, 'lone surrogate')} shown as U+FFFD)`; container.append(note);
+  }
   // Each level expands only when opened, one page at a time, so any depth can be inspected.
-  function renderValue(container, value, scope) {
+  // `entries` marks the value of an [[Entries]] row, whose rows are entries.
+  function renderValue(container, value, scope, entries = false) {
     checkValue(value);
     if (value.handle && ['object', 'function', 'promise'].includes(value.type)) {
       const disclosure = document.createElement('details'); disclosure.className = 'native-console-object';
-      const summary = document.createElement('summary'); appendCode(summary, value.text);
+      const summary = document.createElement('summary'); appendCode(summary, value.text); loneNote(summary, value.lone_surrogates);
       const children = document.createElement('div'); children.className = 'native-console-properties';
       const actions = document.createElement('div'); actions.className = 'native-console-actions';
       const status = document.createElement('div'); status.className = 'native-console-property-status'; status.setAttribute('role', 'status');
@@ -120,14 +127,19 @@ function createNativeConsoleResults(ctx) {
           if (!disclosure.isConnected) return;
           focusBeforeUpdate = document.activeElement;
           if (!result || result.status !== 'ok') throw new Error(result?.text || 'Inspection unavailable. Refresh documents if the connection was lost.');
-          if (!Array.isArray(result.properties) || result.properties.length > 17 || typeof result.more !== 'boolean' || !Number.isInteger(result.offset) || result.offset < 0 || result.offset > pageOffset + 16 || result.more && result.offset <= pageOffset || result.offset < pageOffset && (result.more || result.properties.length !== 0)) throw new TypeError('Malformed property page.');
+          if (!Array.isArray(result.properties) || result.properties.filter(property => !property?.internal && property?.name !== '[[Prototype]]' || entries).length > 16 || typeof result.more !== 'boolean' || !Number.isInteger(result.offset) || result.offset < 0 || result.offset > pageOffset + 16 || result.more && result.offset <= pageOffset || result.offset < pageOffset && (result.more || result.properties.length !== 0)) throw new TypeError('Malformed property page.');
           const fragment = document.createDocumentFragment();
           for (const property of result.properties) {
             if (typeof property.name !== 'string') throw new TypeError('Malformed property name.');
             checkValue(property.value);
             const row = document.createElement('div'); row.className = 'native-console-property';
-            const name = document.createElement('span'); name.className = 'native-console-property-name'; name.textContent = `${property.name}: `;
-            row.append(name); renderValue(row, property.value, scope); fragment.append(row);
+            const name = document.createElement('span'); name.className = 'native-console-property-name'; name.textContent = property.name;
+            // A row that is no property of the object, such as [[Prototype]].
+            if (property.internal && !entries) row.dataset.internal = 'true';
+            loneNote(name, property.name_lone_surrogates); name.append(': '); row.append(name);
+            // An entry of a Map: its key, then its value.
+            if (property.key) { checkValue(property.key); row.className += ' native-console-entry'; renderValue(row, property.key, scope); const arrow = document.createElement('span'); arrow.className = 'native-console-entry-arrow'; arrow.textContent = '=>'; row.append(arrow); }
+            renderValue(row, property.value, scope, property.internal === true && property.name === '[[Entries]]'); fragment.append(row);
           }
           // Replace one property page. Navigating a large object never grows a
           // permanent list or retains detached child pages and their handles.
@@ -137,7 +149,10 @@ function createNativeConsoleResults(ctx) {
           pageUnavailable = pageOffset > 0 && !result.more && result.properties.length === 0 && result.offset <= pageOffset;
           previous.textContent = pageUnavailable ? 'First properties' : 'Previous properties';
           retry.textContent = pageUnavailable ? 'Reload this page' : 'Retry inspection'; retry.hidden = !pageUnavailable;
-          status.textContent = pageUnavailable ? `This page is no longer available (${countText(result.offset, 'property', 'properties')} remain). Return to the first page or reload this page if the object changes.` : result.properties.length ? `Properties ${pageOffset + 1}–${result.offset || result.properties.length}${pageOffset === 0 && result.properties.some(property => property.name === '[[Prototype]]') ? ' + prototype' : ''}` : 'No inspectable properties.';
+          const rows = entries ? ['Entries', 'entry', 'entries'] : ['Properties', 'property', 'properties'];
+          const own = result.properties.filter(property => entries || !property.internal && property.name !== '[[Prototype]]').length;
+          const range = own ? `${rows[0]} ${pageOffset + 1}–${result.offset || own}` : 'No own properties';
+          status.textContent = pageUnavailable ? `This page is no longer available (${countText(result.offset, rows[1], rows[2])} remain). Return to the first page or reload this page if the object changes.` : result.properties.length ? `${range}${!entries && result.properties.some(property => property.name === '[[Prototype]]') ? ' + prototype' : ''}` : entries ? 'No entries.' : 'No inspectable properties.';
           previous.disabled = offset === 0; more.disabled = !result.more;
           pager.hidden = previous.disabled && more.disabled && retry.hidden;
         } catch (error) {
@@ -166,18 +181,20 @@ function createNativeConsoleResults(ctx) {
         const result = await runtime({operation: 'source', handle: value.handle}, scope.target, false, scope.session, scope.generation);
         if (result?.text && disclosure.isConnected) { pager.hidden = true; status.textContent = result.status === 'ok' ? 'Native function source' : 'Source unavailable'; const source = document.createElement('pre'); appendCode(source, result.text); children.replaceChildren(source); disclosure.open = true; loaded = true; changedRow(container.closest('article')); }
       }));
-      // An element describes itself by its tag; window and document describe
-      // themselves as a plain Object, and the runtime lists their listeners
-      // too (getEventListeners(window)). It refuses any other object, and says so.
+      // An element describes itself by its tag; window and document by their
+      // class, and the runtime lists their listeners too
+      // (getEventListeners(window)). A browser from before the Console named
+      // classes calls every object Object. It refuses any other object, and
+      // says so.
       const element = value.text.startsWith('<');
-      if (element || value.type === 'object' && value.text === 'Object') actions.append(button('Event listeners', async () => {
+      if (element || value.type === 'object' && /^(Object|Window|(HTML|XML)?Document)$/.test(value.text)) actions.append(button('Event listeners', async () => {
         const result = await runtime({operation: 'listeners', handle: value.handle}, scope.target, false, scope.session, scope.generation);
         if (!result) return;
         children.replaceChildren(); pager.hidden = true; status.textContent = 'Registered event listeners'; loaded = true; disclosure.open = true;
         if (result.status !== 'ok') { appendText(children, result.text); return; }
         if (!result.properties?.length) children.textContent = 'No registered listeners.';
         for (const property of result.properties || []) {
-          const row = document.createElement('div'); row.className = 'native-console-property'; row.append(document.createTextNode(property.name + ': ')); renderValue(row, property.value, scope); children.append(row);
+          const row = document.createElement('div'); row.className = 'native-console-property'; row.append(document.createTextNode(property.name)); loneNote(row, property.name_lone_surrogates); row.append(': '); renderValue(row, property.value, scope); children.append(row);
         }
         changedRow(container.closest('article'));
       }));
@@ -193,7 +210,7 @@ function createNativeConsoleResults(ctx) {
       }
     } else {
       const output = document.createElement('span'); output.className = 'native-console-primitive'; output.dataset.type = value.type;
-      appendText(output, value.type === 'string' ? JSON.stringify(value.text) : value.text); container.append(output);
+      appendText(output, value.type === 'string' ? JSON.stringify(value.text) : value.text); container.append(output); loneNote(container, value.lone_surrogates);
     }
   }
   async function awaitValue(container, value, scope, replace = false) {
@@ -232,7 +249,7 @@ function createNativeConsoleResults(ctx) {
     const output = document.createElement('div'); output.className = 'native-console-value';
     row.append(output);
     if (value.value) { row.dataset.type = value.value.type; renderValue(output, value.value, scope); }
-    else { appendText(output, value.text || value.status); location(row, value.location); }
+    else { appendText(output, value.text || value.status); loneNote(output, value.lone_surrogates); location(row, value.location); }
     if (Array.isArray(value.stack)) for (const frame of value.stack) { const entry = document.createElement('div'); location(entry, frame); row.append(entry); }
     const details = document.createElement('details'); details.className = 'native-console-result-details';
     const summary = document.createElement('summary'); summary.textContent = '⋯'; summary.setAttribute('aria-label', `Result details: ${value.status}`);
@@ -255,8 +272,8 @@ function createNativeConsoleResults(ctx) {
   function logRow(message) {
     const row = document.createElement('article'); row.className = 'native-console-result native-console-log'; row.dataset.level = message.level;
     const time = document.createElement('span'); time.className = 'native-console-time'; time.textContent = new Date(message.time).toLocaleTimeString(); row.append(time);
-    const output = document.createElement('pre'); appendText(output, message.text); row.append(output); location(row, message);
-    if (message.stack) { const details = document.createElement('details'); const summary = document.createElement('summary'); summary.textContent = 'Stack'; const stack = document.createElement('pre'); appendText(stack, message.stack); details.append(summary, stack); row.append(details); }
+    const output = document.createElement('pre'); appendText(output, message.text); loneNote(output, message.lone_surrogates); row.append(output); location(row, message);
+    if (message.stack) { const details = document.createElement('details'); const summary = document.createElement('summary'); summary.textContent = 'Stack'; const stack = document.createElement('pre'); appendText(stack, message.stack); loneNote(stack, message.stack_lone_surrogates); details.append(summary, stack); row.append(details); }
     return row;
   }
   function logs(value, epoch = ctx.outputGeneration) {
@@ -269,5 +286,5 @@ function createNativeConsoleResults(ctx) {
         text: `${new Date(message.time).toLocaleTimeString()}${message.text}${locationText(message)}${message.stack ? `Stack${message.stack}` : ''}`});
     }
   }
-  return {changedRow, boundary, button, appendCode, copyValue, renderValue, result, logs};
+  return {changedRow, boundary, button, loneNote, appendCode, copyValue, renderValue, result, logs};
 }

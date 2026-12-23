@@ -37,8 +37,9 @@ inline constexpr std::size_t kNativeConsolePageBytes = 8 * 1024 * 1024;
 // A command runs until it returns or the owner sends Stop; there is no
 // execution budget. These bound only the hand-offs around it: the renderer
 // must start a command this soon after the browser posts it, a header's
-// payload must follow it this soon, and a Stop must end the command this
-// soon, or the exchange is ambiguous and the session retires.
+// payload must follow it this soon or the session retires, and a page that
+// does not end its command this soon after a Stop is answered for by the
+// browser, with status 5, and the session goes on.
 inline constexpr int kNativeConsoleDispatchMillis = 500;
 inline constexpr int kNativeConsoleTransferMillis = 2000;
 inline constexpr int kNativeConsoleStopMillis = 5000;
@@ -86,8 +87,10 @@ enum class NativeConsoleType : std::uint16_t {
   kRuntime,
   kDocumentStart,
 };
-// On a target listing: a listed document did not describe itself in time, so
-// the listing is partial. Nothing is ever truncated to fit a record.
+// On a target listing: a document is missing from it. Browsers from before
+// 2026-12-23 set this for a document that did not describe itself in time; the
+// browser asks no document any more, so only running out of target IDs sets it.
+// Nothing is ever truncated to fit a record.
 inline constexpr std::uint16_t kNativeConsoleTruncated = 1;
 // Set only on a target listing, and only when this browser session was launched
 // with the document-start switch. An older browser leaves it clear, so the owner

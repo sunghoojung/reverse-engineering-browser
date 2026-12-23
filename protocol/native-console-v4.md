@@ -59,7 +59,8 @@ UID check and operations 1 to 5 keep their meanings.
   is read.
 - **Flags.** Response flags are allowed only on a target listing. Flag 1 means
   a listed document did not describe itself in time, so the listing is
-  partial; flag 2 is v3's document-start support. Nothing else is ever cut to
+  partial; a browser since 2026-12-23 asks no document and never sets it. Flag 2
+  is v3's document-start support. Nothing else is ever cut to
   fit a record, so any other response with a flag is malformed.
 - **Pages.** A reply that drains a queue, a message `poll`, a `traffic` read or
   a document-start `state`, carries at least one record and stops adding them
@@ -73,6 +74,22 @@ UID check and operations 1 to 5 keep their meanings.
 2<sup>53</sup> - 1 and pages every member. `complete` takes a path of any depth
 and a prefix of any length and returns every match. `poll` and `traffic` add
 `more`. Values, their locations, exception stacks and listener lists are whole.
+
+A value is `{type, text, handle?, location?}` and a property
+`{name, value, accessor?}`. Since 2026-12-23 they carry more, each field only
+where it applies, so a reader of either form reads both:
+
+| Field | Of | Meaning |
+| --- | --- | --- |
+| `lone_surrogates` | a value, a message, a runtime text and a document-start record | Lone surrogates its text held, each shown as one U+FFFD, as the evidence store shows and counts them. The same count is `name_lone_surrogates` for a property name, `stack_lone_surrogates` for a message's stack and `function_lone_surrogates` for a function name in a stack |
+| `symbol` | a property | The key is a symbol and `name` its `Symbol(description)` |
+| `internal` | a property | The row is no property of the object: `[[Prototype]]`, `[[PrimitiveValue]]`, `[[PromiseState]]`, `[[PromiseResult]]`, `[[Entries]]`, or an entry inside `[[Entries]]`. These rows come after the first page's 16 members and are not counted by `offset` |
+| `key` | a property | The key of a Map or WeakMap entry, a value of its own; `name` is the entry's position |
+
+The handle of an `[[Entries]]` row reads the collection's entries in pages of 16,
+as they are at that moment. `store` refuses it: store the collection. A text
+answered by the legacy operation 2 has no field for the count, and shows U+FFFD
+alone.
 
 ### Document-start operations
 
@@ -170,7 +187,7 @@ silently loses data.
 | 64 MiB retained per document for renderer messages, 64 MiB of browser activity, 64 MiB of document-start output | A renderer and the browser must stay bounded for an owner that stops reading, or a page logging in a loop would grow until the process is killed. The oldest records go first, counted in a visible saturating `dropped`; a connected Console reads continuously, so it is never behind by this much, and one record larger than the bound is still kept alone |
 | 8 MiB pages | Keeps a backlog moving as several replies instead of one that every hop holds whole. A page always carries a record, so nothing is refused |
 | 16 properties a page | Paging, not a cap: **Next** reaches every member |
-| Dispatch 500 ms, record transfer stall 2 seconds, Stop answer 5 seconds | Liveness of the hand-offs around a command. A command itself runs until it returns, and a transfer moves for as long as it keeps moving |
+| Dispatch 500 ms, record transfer stall 2 seconds, document check 250 ms, Stop answer 5 seconds | Liveness of the hand-offs around a command: one whose document went away, or that does not end after its Stop, is answered for by the browser. A command itself runs until it returns, and a transfer moves for as long as it keeps moving |
 | Browser answer 6 seconds plus a second per 4 MiB of command | Liveness of browser work, proportional to what it was handed |
 | URLs up to 2 MiB | Chromium's own URL limit; no document can have a longer one |
 | Transcript drawn within 16.7 million px | WebKit's layout coordinates end near 33.5 million px. A taller transcript is compressed into the extent, not cut: every entry stays reachable |

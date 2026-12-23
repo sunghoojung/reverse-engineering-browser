@@ -79,6 +79,10 @@ class SingleThreadTaskRunner : public RefCountedThreadSafe<SingleThreadTaskRunne
  public:
   explicit SingleThreadTaskRunner(std::optional<stand_in::Queue> queue) : queue_(queue) {}
   virtual ~SingleThreadTaskRunner() = default;
+  // The one thread that asks is the browser's.
+  static scoped_refptr<SingleThreadTaskRunner> GetCurrentDefault() {
+    return MakeRefCounted<SingleThreadTaskRunner>(stand_in::Queue::kUi);
+  }
   bool PostTask(const Location& from, OnceClosure task) {
     return PostDelayedTask(from, std::move(task), TimeDelta());
   }
@@ -105,6 +109,7 @@ inline scoped_refptr<SingleThreadTaskRunner> RunnerOf(stand_in::Queue queue) {
 }
 enum class TaskShutdownBehavior { CONTINUE_ON_SHUTDOWN, SKIP_ON_SHUTDOWN, BLOCK_SHUTDOWN };
 enum class SingleThreadTaskRunnerThreadMode { SHARED, DEDICATED };
+enum class TaskPriority { BEST_EFFORT, USER_VISIBLE, USER_BLOCKING };
 struct MayBlock {};
 struct WithBaseSyncPrimitives {};
 class TaskTraits {
@@ -114,6 +119,9 @@ class TaskTraits {
 };
 class ThreadPool {
  public:
+  static bool PostTask(const Location& from, const TaskTraits&, OnceClosure task) {
+    return MakeRefCounted<SingleThreadTaskRunner>(std::nullopt)->PostTask(from, std::move(task));
+  }
   static scoped_refptr<SingleThreadTaskRunner> CreateSingleThreadTaskRunner(
       const TaskTraits&,
       SingleThreadTaskRunnerThreadMode = SingleThreadTaskRunnerThreadMode::SHARED) {
@@ -177,6 +185,39 @@ class OneShotTimer {
   }
 
  private:
+  std::shared_ptr<bool> running_;
+};
+
+class RepeatingTimer {
+ public:
+  ~RepeatingTimer() { Stop(); }
+  void Start(const Location&, TimeDelta interval, RepeatingClosure task) {
+    Stop();
+    running_ = std::make_shared<bool>(true);
+    Tick(running_, interval, std::move(task));
+  }
+  void Stop() {
+    if (running_) {
+      *running_ = false;
+    }
+    running_.reset();
+  }
+
+ private:
+  static void Tick(std::shared_ptr<bool> running, TimeDelta interval, RepeatingClosure task) {
+    stand_in::World::Get().Post(
+        stand_in::Queue::kUi,
+        BindOnce(
+            [](std::shared_ptr<bool> still, TimeDelta wait, RepeatingClosure run) {
+              if (*still) {
+                Tick(still, wait, run);
+                run.Run();
+              }
+            },
+            std::move(running), interval, std::move(task)),
+        interval);
+  }
+
   std::shared_ptr<bool> running_;
 };
 

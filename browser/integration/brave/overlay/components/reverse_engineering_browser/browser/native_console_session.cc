@@ -38,6 +38,7 @@
 #include "base/task/thread_pool.h"
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "base/unguessable_token.h"
 #include "base/values.h"
 #include "brave/components/reverse_engineering_browser/browser/native_console_document_start.h"
@@ -64,13 +65,21 @@
 namespace reb {
 namespace {
 
+// One request's answer, written on the UI thread and read by the socket thread
+// once `ready` is signalled.
 struct Reply final {
   explicit Reply(std::uint64_t id) { header.request_id = id; }
   NativeConsoleResponse header;
   std::string payload;
   base::WaitableEvent ready{base::WaitableEvent::ResetPolicy::MANUAL,
                             base::WaitableEvent::InitialState::NOT_SIGNALED};
+  // The first answer is the answer. One the browser gave for a page that was
+  // late stays, and the page's own goes nowhere.
+  bool finished = false;
   void Fail(NativeConsoleStatus status, const char* message) {
+    if (finished)
+      return;
+    finished = true;
     header.status = status;
     header.type = NativeConsoleType::kUndefined;
     header.flags = 0;
@@ -82,6 +91,8 @@ struct Reply final {
   // Sends `payload` as it is. The record format names a payload with 32 bits,
   // and that is the only size a reply is ever refused for.
   void Send() {
+    if (finished)
+      return;
     if (payload.size() > kNativeConsoleRecordLimit) {
       payload.clear();
       Fail(NativeConsoleStatus::kMalformed,
@@ -89,6 +100,7 @@ struct Reply final {
       return;
     }
     header.payload_bytes = static_cast<std::uint32_t>(payload.size());
+    finished = true;
     ready.Signal();
   }
 };
@@ -96,16 +108,17 @@ struct Reply final {
 struct Target final {
   std::uint64_t id = 0;
   content::WeakDocumentPtr document;
-  base::UnguessableToken renderer_document;
+  // Bound by a command and by nothing else: listing a page asks it nothing.
   mojo::AssociatedRemote<mojom::NativeConsoleAgent> agent;
   // Reaches the renderer's IO thread, so Stop is heard during a command.
   mojo::Remote<mojom::NativeConsoleControl> control;
-  std::string origin;
-  std::string label;
-  std::string url;
-  bool main_frame = false;
-  bool complete = false;
 };
+
+// How often a command in flight is checked for a document that went away, and
+// how many checks in a row must find it gone, so an answer that is already on
+// its way is still the one the owner gets.
+constexpr base::TimeDelta kDocumentCheckInterval = base::Milliseconds(250);
+constexpr int kDocumentChecks = 4;
 
 // One resource load in a target document, for the Console's activity view.
 // Metadata only, compact so retention is bounded by bytes, not by a count.
@@ -242,7 +255,7 @@ class Session final {
            base::FilePath token,
            std::uint64_t id) {
     // Socket I/O and token-file access never run on browser UI or renderer
-    // threads. One command may be in flight; a timeout retires the session.
+    // threads. One command may be in flight.
     int descriptor = -1;
     for (int attempt = 0; attempt < 40 && descriptor < 0; ++attempt) {
       struct stat parent = {};
@@ -298,7 +311,7 @@ class Session final {
                         base::BindOnce(&Session::Dispatch, base::Unretained(this), request,
                                        std::move(source), execute_before, reply)))
         break;
-      if (!Await(socket.get(), ui, request, *reply)) {
+      if (!Await(socket.get(), ui, request, reply)) {
         active_.store(false, std::memory_order_release);
         // Nobody can read a later answer, so the command must not run on.
         ui->PostTask(FROM_HERE, base::BindOnce(&Session::Stop, base::Unretained(this),
@@ -321,18 +334,27 @@ class Session final {
   }
 
   // Waits for the reply to `request` for as long as the command runs, while
-  // listening for the owner's Stop. False when the owner sends anything but a
-  // Stop for this request, or a Stop gets no reply in time: the exchange is
-  // then ambiguous and the session retires.
+  // listening for the owner's Stop. A page that does not hear the Stop, because
+  // it shows a dialog for instance, is answered for by the browser, and the
+  // session goes on. False when the owner sends anything but a Stop for this
+  // request, or the browser's own UI thread gives no answer either: the
+  // exchange is then ambiguous and the session retires.
   bool Await(int socket,
              const scoped_refptr<base::SingleThreadTaskRunner>& ui,
              const NativeConsoleRequest& request,
-             Reply& reply) {
+             const std::shared_ptr<Reply>& reply) {
     std::optional<std::chrono::steady_clock::time_point> stopping;
-    while (!reply.ready.TimedWait(base::Milliseconds(50))) {
+    bool given_up = false;
+    while (!reply->ready.TimedWait(base::Milliseconds(50))) {
       const auto now = std::chrono::steady_clock::now();
-      if (stopping && now >= *stopping)
-        return false;
+      if (stopping && now >= *stopping) {
+        if (given_up || !ui->PostTask(FROM_HERE, base::BindOnce(&Session::GiveUp,
+                                                                base::Unretained(this), reply)))
+          return false;
+        given_up = true;
+        stopping = now + std::chrono::milliseconds(kNativeConsoleStopMillis);
+        continue;
+      }
       pollfd owner{socket, POLLIN, 0};
       const int ready = poll(&owner, 1, 0);
       if (ready < 0 && errno != EINTR)
@@ -364,8 +386,43 @@ class Session final {
         target.control->Stop(request_id);
   }
 
+  // A page was told to stop and has not said that it did.
+  void GiveUp(std::shared_ptr<Reply> reply) {
+    DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+    reply->Fail(NativeConsoleStatus::kTimeout,
+                "The page did not answer the Stop, so the command may still be running. A page "
+                "that shows a dialog answers once the dialog is closed.");
+  }
+
+  // A command waits for its page for as long as it runs, but never for a page
+  // that is gone. A renderer whose frame went first answers nothing and closes
+  // nothing: Chromium drops a message for a frame it no longer has, together
+  // with the pipe ends in it.
+  void WatchDocument(content::WeakDocumentPtr document, std::shared_ptr<Reply> reply) {
+    document_check_.Start(
+        FROM_HERE, kDocumentCheckInterval,
+        base::BindRepeating(&Session::CheckDocument, base::Unretained(this), std::move(document),
+                            std::move(reply), base::Owned(std::make_unique<int>(0))));
+  }
+
+  void CheckDocument(const content::WeakDocumentPtr& document,
+                     const std::shared_ptr<Reply>& reply,
+                     int* gone) {
+    DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+    if (!reply->finished) {
+      *gone = Eligible(document.AsRenderFrameHostIfValid()) ? 0 : *gone + 1;
+      if (*gone < kDocumentChecks)
+        return;
+      reply->Fail(NativeConsoleStatus::kStaleTarget,
+                  "Document changed during execution; side effects may have occurred");
+    }
+    // Last, because it destroys what this runs from.
+    document_check_.Stop();
+  }
+
   void Retire() {
     DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+    document_check_.Stop();
     targets_.clear();
     documents_.clear();
     observers_.clear();
@@ -459,8 +516,9 @@ class Session final {
     for (auto& target : targets_)
       if (target.id == request.target_id)
         selected = &target;
-    if (!selected || selected->renderer_document.is_empty() ||
-        !Eligible(selected->document.AsRenderFrameHostIfValid())) {
+    content::RenderFrameHost* const frame =
+        selected ? selected->document.AsRenderFrameHostIfValid() : nullptr;
+    if (!Eligible(frame)) {
       reply->Fail(NativeConsoleStatus::kStaleTarget,
                   "Selected document navigated, closed, or is no longer active");
       return;
@@ -515,12 +573,10 @@ class Session final {
       last_evaluation_ = request.request_id;
     std::optional<WatchCommand> watch;
     if (operation && *operation == "watch") {
-      auto* const document = selected->document.AsRenderFrameHostIfValid();
       const auto* rules = command->FindDict("rules");
-      watch = WatchCommand{command->FindBool("keep").value_or(false),
-                           document->GetLastCommittedOrigin().Serialize(),
-                           document->GetParentOrOuterDocument() == nullptr,
-                           rules ? rules->Clone() : base::DictValue()};
+      watch = WatchCommand{
+          command->FindBool("keep").value_or(false), frame->GetLastCommittedOrigin().Serialize(),
+          frame->GetParentOrOuterDocument() == nullptr, rules ? rules->Clone() : base::DictValue()};
     }
     const auto weak_document = selected->document;
     auto callback = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
@@ -557,12 +613,18 @@ class Session final {
         static_cast<std::uint16_t>(NativeConsoleType::kUndefined),
         std::string("Renderer disconnected"));
     const auto expires = static_cast<std::uint64_t>(deadline.since_origin().InMicroseconds());
+    // Bound anew for each command, so nothing an earlier one met is kept. The
+    // renderer runs the command only in the document this token names.
+    selected->agent.reset();
+    selected->control.reset();
+    frame->GetRemoteAssociatedInterfaces()->GetInterface(&selected->agent);
+    selected->agent->BindControl(selected->control.BindNewPipeAndPassReceiver());
+    const base::UnguessableToken token = frame->GetDocumentToken().value();
     if (request.operation == NativeConsoleOperation::kRuntime)
-      selected->agent->Runtime(selected->renderer_document, request.request_id, expires, source,
-                               std::move(callback));
+      selected->agent->Runtime(token, request.request_id, expires, source, std::move(callback));
     else
-      selected->agent->Evaluate(selected->renderer_document, request.request_id, expires, source,
-                                std::move(callback));
+      selected->agent->Evaluate(token, request.request_id, expires, source, std::move(callback));
+    WatchDocument(weak_document, std::move(reply));
   }
 
   // A watch the renderer confirmed replaces the kept scope with its rules, or
@@ -607,6 +669,9 @@ class Session final {
     return reply;
   }
 
+  // Everything a listing says is the browser's own, so it asks no page and
+  // waits for none: not for one that shows a dialog, and not for one whose
+  // frame goes away while it is listed.
   void List(std::shared_ptr<Reply> reply) {
     const bool live =
         base::CommandLine::ForCurrentProcess()->HasSwitch(kNativeConsoleLiveBindingSwitch);
@@ -664,18 +729,7 @@ class Session final {
             }))
           observers_.push_back(std::make_unique<ConsoleActivity>(
               contents, base::BindRepeating(&Session::CaptureActivity, base::Unretained(this))));
-        // The whole origin, URL, frame name and title: the record carries
-        // whatever the browser holds.
-        target.origin = frame->GetLastCommittedOrigin().Serialize();
-        target.main_frame = frame->GetParentOrOuterDocument() == nullptr;
-        target.url = frame->GetLastCommittedURL().spec();
-        const auto& name = frame->GetFrameName();
-        target.label =
-            (target.main_frame ? "top #" : "frame #") + base::NumberToString(target.id) +
-            (target.main_frame || name.empty() || !base::IsStringUTF8(name) ? "" : " " + name) +
-            " · " + (contents ? base::UTF16ToUTF8(contents->GetTitle()) : std::string());
-        frame->GetRemoteAssociatedInterfaces()->GetInterface(&target.agent);
-        target.agent->BindControl(target.control.BindNewPipeAndPassReceiver());
+        AppendTarget(*reply, target.id, frame, contents);
         targets_.push_back(std::move(target));
       });
     }
@@ -704,52 +758,35 @@ class Session final {
         (truncated ? kNativeConsoleTruncated : 0) |
         (NativeConsoleDocumentStartRegistry::IsPermitted() ? kNativeConsoleDocumentStartSupported
                                                            : 0));
-    pending_ = targets_.size();
-    if (!pending_) {
-      FinishList(std::move(reply));
-      return;
-    }
-    for (std::size_t index = 0; index < targets_.size(); ++index) {
-      targets_[index].agent->Describe(mojo::WrapCallbackWithDefaultInvokeIfNotRun(
-          base::BindOnce(&Session::Described, base::Unretained(this), index, reply),
-          std::optional<base::UnguessableToken>()));
-    }
-  }
-
-  void Described(std::size_t index,
-                 std::shared_ptr<Reply> reply,
-                 const std::optional<base::UnguessableToken>& token) {
-    if (!active_.load(std::memory_order_acquire))
-      return;
-    auto& target = targets_[index];
-    target.renderer_document = token.value_or(base::UnguessableToken());
-    target.complete = true;
-    if (--pending_ == 0)
-      FinishList(std::move(reply));
-  }
-
-  void FinishList(std::shared_ptr<Reply> reply) {
-    for (const auto& target : targets_) {
-      if (!target.complete || target.renderer_document.is_empty() ||
-          !Eligible(target.document.AsRenderFrameHostIfValid())) {
-        reply->header.flags |= kNativeConsoleTruncated;
-        continue;
-      }
-      // Each record is followed by its strings, whole. A title is UTF-16 the
-      // browser converts, so every string here is already valid UTF-8.
-      NativeConsoleTarget record;
-      record.id = target.id;
-      record.origin_bytes = static_cast<std::uint32_t>(target.origin.size());
-      record.label_bytes = static_cast<std::uint32_t>(target.label.size());
-      record.url_bytes = static_cast<std::uint32_t>(target.url.size());
-      record.flags = target.main_frame ? kNativeConsoleTargetTopFrame : 0;
-      reply->payload.append(reinterpret_cast<const char*>(&record), sizeof(record));
-      reply->payload += target.origin;
-      reply->payload += target.label;
-      reply->payload += target.url;
-      ++reply->header.item_count;
-    }
     reply->Send();
+  }
+
+  // One target record, followed by its strings, whole: the origin, URL, frame
+  // name and title are whatever the browser holds. A title is UTF-16 the
+  // browser converts, so every string here is already valid UTF-8.
+  static void AppendTarget(Reply& reply,
+                           std::uint64_t id,
+                           content::RenderFrameHost* frame,
+                           content::WebContents* contents) {
+    const bool main_frame = frame->GetParentOrOuterDocument() == nullptr;
+    const std::string origin = frame->GetLastCommittedOrigin().Serialize();
+    const std::string url = frame->GetLastCommittedURL().spec();
+    const std::string& name = frame->GetFrameName();
+    const std::string label =
+        (main_frame ? "top #" : "frame #") + base::NumberToString(id) +
+        (main_frame || name.empty() || !base::IsStringUTF8(name) ? "" : " " + name) + " · " +
+        (contents ? base::UTF16ToUTF8(contents->GetTitle()) : std::string());
+    NativeConsoleTarget record;
+    record.id = id;
+    record.origin_bytes = static_cast<std::uint32_t>(origin.size());
+    record.label_bytes = static_cast<std::uint32_t>(label.size());
+    record.url_bytes = static_cast<std::uint32_t>(url.size());
+    record.flags = main_frame ? kNativeConsoleTargetTopFrame : 0;
+    reply.payload.append(reinterpret_cast<const char*>(&record), sizeof(record));
+    reply.payload += origin;
+    reply.payload += label;
+    reply.payload += url;
+    ++reply.header.item_count;
   }
 
   void DocumentStart(const std::string& source, std::shared_ptr<Reply> reply) {
@@ -866,7 +903,8 @@ class Session final {
   std::uint64_t next_target_ = 1;
   // Kept watch scope serials; never 0.
   std::uint64_t next_scope_ = 1;
-  std::size_t pending_ = 0;
+  // Runs while a command is in flight.
+  base::RepeatingTimer document_check_;
   bool started_ = false;
   base::OnceClosure retired_;
   std::atomic<bool> active_{false};

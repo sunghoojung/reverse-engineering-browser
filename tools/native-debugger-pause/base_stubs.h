@@ -22,8 +22,10 @@
 #include <memory>
 #include <new>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <type_traits>
 #include <utility>
 
@@ -42,6 +44,7 @@
 #define IS_APPLE 0
 #define IS_LINUX 1
 #endif
+#define IS_POSIX 1
 #define IS_CHROMEOS 0
 #define IS_ANDROID 0
 
@@ -93,6 +96,13 @@ namespace base {
 
 class Location {};
 
+// base/containers/span.h
+using std::span;
+template <typename T>
+span<const std::uint8_t> byte_span_from_ref(const T& value) {
+  return {reinterpret_cast<const std::uint8_t*>(&value), sizeof(value)};
+}
+
 // base/time/time.h
 class TimeDelta {
  public:
@@ -122,13 +132,19 @@ class TimeTicks {
   friend constexpr TimeTicks operator+(TimeTicks left, TimeDelta right) {
     return TimeTicks(left.micros_ + right.InMicroseconds());
   }
-  friend constexpr bool operator>(TimeTicks left, TimeTicks right) {
-    return left.micros_ > right.micros_;
-  }
+  friend constexpr auto operator<=>(TimeTicks, TimeTicks) = default;
 
  private:
   explicit constexpr TimeTicks(std::int64_t micros) : micros_(micros) {}
   std::int64_t micros_ = 0;
+};
+
+class Time {
+ public:
+  static Time Now() { return Time(); }
+  double InMillisecondsFSinceUnixEpoch() const {
+    return static_cast<double>(stand_in::Now().count()) / 1000;
+  }
 };
 
 // base/memory/raw_ptr.h, base/memory/raw_ref.h
@@ -207,10 +223,21 @@ class FilePath {
  public:
   FilePath() = default;
   explicit FilePath(std::string_view path) : path_(path) {}
+  const std::string& value() const { return path_; }
+  bool empty() const { return path_.empty(); }
+  bool IsAbsolute() const { return path_.starts_with('/'); }
+  FilePath DirName() const { return FilePath(path_.substr(0, path_.rfind('/'))); }
+  FilePath AppendASCII(std::string_view name) const {
+    return FilePath(path_ + "/" + std::string(name));
+  }
+  bool operator==(const FilePath&) const = default;
 
  private:
   std::string path_;
 };
+inline FilePath MakeAbsoluteFilePath(const FilePath& path) {
+  return path;
+}
 class ScopedFD {
  public:
   ScopedFD() = default;
@@ -259,6 +286,9 @@ class CommandLine {
     const auto found = switches_.find(name);
     return found == switches_.end() ? std::string() : found->second;
   }
+  FilePath GetSwitchValuePath(std::string_view name) const {
+    return FilePath(GetSwitchValueASCII(name));
+  }
   void AppendSwitchASCII(std::string_view name, std::string_view value) {
     switches_.insert_or_assign(std::string(name), std::string(value));
   }
@@ -294,6 +324,34 @@ inline bool StringToUint(std::string_view input, unsigned* output) {
   return true;
 }
 
+inline std::string NumberToString(std::int64_t value) {
+  return std::to_string(value);
+}
+inline bool IsStringUTF8(std::string_view text) {
+  for (std::size_t at = 0; at < text.size();) {
+    const auto lead = static_cast<unsigned char>(text[at]);
+    const std::size_t length = lead < 0x80 ? 1 : lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4;
+    if ((lead >= 0x80 && lead < 0xC2) || lead > 0xF4 || at + length > text.size()) {
+      return false;
+    }
+    for (std::size_t next = at + 1; next < at + length; ++next) {
+      if ((static_cast<unsigned char>(text[next]) & 0xC0) != 0x80) {
+        return false;
+      }
+    }
+    at += length;
+  }
+  return true;
+}
+// Titles of the pages here are ASCII.
+inline std::string UTF16ToUTF8(std::u16string_view text) {
+  std::string plain;
+  for (const char16_t unit : text) {
+    plain += static_cast<char>(unit);
+  }
+  return plain;
+}
+
 // base/unguessable_token.h
 class UnguessableToken {
  public:
@@ -311,7 +369,7 @@ class UnguessableToken {
   }
   std::uint64_t GetHighForSerialization() const { return high_; }
   std::uint64_t GetLowForSerialization() const { return low_; }
-  bool operator==(const UnguessableToken&) const = default;
+  auto operator<=>(const UnguessableToken&) const = default;
 
  private:
   std::uint64_t high_ = 0;
@@ -322,6 +380,9 @@ class UnguessableToken {
 class PlatformThread {
  public:
   static void SetName(const std::string&) {}
+  static void Sleep(TimeDelta wait) {
+    std::this_thread::sleep_for(std::chrono::microseconds(wait.InMicroseconds()));
+  }
 };
 
 }  // namespace base

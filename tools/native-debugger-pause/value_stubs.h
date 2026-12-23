@@ -45,6 +45,8 @@ class Value {
   template <typename T>
   explicit Value(const T*) = delete;
   bool is_none() const { return data_.index() == 0; }
+  bool is_string() const { return GetIfString() != nullptr; }
+  const std::string& GetString() const { return *GetIfString(); }
   std::optional<bool> GetIfBool() const;
   std::optional<int> GetIfInt() const;
   std::optional<double> GetIfDouble() const;
@@ -126,7 +128,14 @@ class DictValue {
   Value* Set(std::string_view key, ListValue&& value) &;
   template <typename T>
   Value* Set(std::string_view, const T*) & = delete;
+  // The builder form, on a dictionary that is still being made.
+  template <typename T>
+  DictValue&& Set(std::string_view key, T&& value) && {
+    Set(key, std::forward<T>(value));
+    return std::move(*this);
+  }
   DictValue Clone() const;
+  std::size_t size() const { return entries_.size(); }
   const Entries& entries() const { return entries_; }
 
  private:

@@ -37,7 +37,14 @@ source_set("console_protocol") {
 # the renderer agent and the browser socket host so neither can drift.
 # tests/debugger_pause_wire_test.cpp compiles this header on the host.
 source_set("debugger_pause_protocol") {
-  sources = [ "common/native_debugger_pause.h" ]
+  sources = [
+    "common/native_debugger_pause.h",
+    "common/native_debugger_pause_reply.cc",
+    "common/native_debugger_pause_reply.h",
+    "common/native_inspector_text.h",
+  ]
+
+  deps = [ "//base" ]
 }
 
 source_set("worker_metadata") {
@@ -238,10 +245,16 @@ static_library("renderer") {
     "renderer/native_console_document_start.h",
     "renderer/native_console_runtime.cc",
     "renderer/native_console_runtime.h",
+    "renderer/native_console_values.cc",
+    "renderer/native_console_values.h",
+    "renderer/native_debugger_inspector.cc",
+    "renderer/native_debugger_inspector.h",
     "renderer/native_debugger_pause_agent.cc",
     "renderer/native_debugger_pause_agent.h",
     "renderer/native_debugger_pause_session.cc",
     "renderer/native_debugger_pause_session.h",
+    "renderer/native_debugger_values.cc",
+    "renderer/native_debugger_values.h",
     "renderer/native_probe_thread_observer.cc",
     "renderer/native_probe_thread_observer.h",
     "renderer/native_probe_transport.cc",

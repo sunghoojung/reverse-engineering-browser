@@ -156,7 +156,7 @@ void RecordNumbers() {
              reb::kNativeDebuggerPauseReasonPause == 4 &&
              reb::kNativeDebuggerPauseReasonDebuggerStatement == 5,
          "pause reasons");
-  Expect(reb::kNativeDebuggerPauseReasonDebuggerStatement == reb::kDebuggerPauseReasonMax,
+  Expect(reb::kNativeDebuggerPauseReasonOther == reb::kDebuggerPauseReasonMax,
          "the record core validates exactly these reasons");
   Expect(reb::kNativeDebuggerPauseEndResume == 1 && reb::kNativeDebuggerPauseEndExpired == 4 &&
              reb::kNativeDebuggerPauseEndElsewhere == reb::kDebuggerResumeEndMax,

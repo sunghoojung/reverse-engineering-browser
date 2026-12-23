@@ -33,6 +33,7 @@ fn wire_status_reasons_preserve_native_application_text() {
             kind: 0,
             truncated: false,
             document_start: false,
+            stop_answered: false,
             count: 0,
             bytes: 0,
         };
@@ -52,6 +53,7 @@ fn wire_status_reasons_preserve_native_application_text() {
         kind: 0,
         truncated: false,
         document_start: false,
+        stop_answered: false,
         count: 0,
         bytes: 0,
     };
@@ -67,6 +69,7 @@ fn runtime_failure_details_do_not_copy_runtime_content() {
         kind: 11,
         truncated: false,
         document_start: false,
+        stop_answered: false,
         count: 0,
         bytes: 0,
     };

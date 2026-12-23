@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 
-from native_console_check.wire import (HELLO, MAGIC, PAGE_BYTES, REQUEST, RESPONSE, RETAINED_BYTES, STOPPED, VERSION, connect,
+from native_console_check.wire import (HELLO, MAGIC, PAGE_BYTES, REQUEST, RESPONSE, RETAINED_BYTES, STOP_ANSWERED, STOPPED, VERSION, connect,
                                    exact, response, target_record)
 
 
@@ -270,7 +270,7 @@ def fake_browser(arguments):
                     label = f"{'top' if entry['top'] else 'frame'} #{entry['id']}{'' if entry['top'] else ' ' + entry['name']} · Synthetic frames"
                     records.append(target_record(entry["id"], entry["origin"], label, entry["url"], entry["top"]))
                 response(stream, request, 10, b"".join(records), count=len(records),
-                         flags=2 if document_start.permitted else 0)
+                         flags=STOP_ANSWERED | (2 if document_start.permitted else 0))
             elif operation == 1:
                 # A live capture document keeps its identity across listings; a
                 # disposable fixture renumbers so stale-target paths are reachable.
@@ -278,7 +278,7 @@ def fake_browser(arguments):
                     target_id += 1
                 records = [target_record(target_id, origin, "Synthetic transport fixture", "http://127.0.0.1:fixture/page", True), *extra]
                 response(stream, request, 10, b"".join(records), count=len(records),
-                         flags=2 if document_start.permitted else 0)
+                         flags=STOP_ANSWERED | (2 if document_start.permitted else 0))
             elif operation == 4:
                 # No target: the armed set belongs to the session, so it can
                 # never be pinned to or satisfied by a stale document.

@@ -3,614 +3,98 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this file,
 // You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// Stand-in declarations of the pinned Chromium, Blink and Mojo types the
-// pausing debugger overlay uses, so a host compiler can check the overlay's
-// name lookup, overload resolution, conversions and const-correctness. Each
-// signature here is copied from the header at the revisions in
-// `browser/config/*.rev`; nothing here implements behaviour, and the harness
-// compiles rather than runs the overlay's browser paths.
+// Working stand-ins of the pinned Blink and content types the pausing debugger
+// overlay uses, on top of the base and Mojo ones. Each signature here is copied
+// from the header at the revisions in `browser/config/*.rev`, so a host
+// compiler checks the overlay's names, overloads and conversions, and the
+// behaviour is the part of the real one these files depend on: what a frame
+// still has at each step of going away, and who is told in which order.
 #ifndef REB_TOOLS_NATIVE_DEBUGGER_PAUSE_CHROMIUM_STUBS_H_
 #define REB_TOOLS_NATIVE_DEBUGGER_PAUSE_CHROMIUM_STUBS_H_
 
-#include <cstddef>
-#include <cstdint>
+#include <algorithm>
+#include <cstring>
 #include <map>
 #include <memory>
-#include <optional>
-#include <span>
 #include <string>
-#include <string_view>
-#include <tuple>
-#include <type_traits>
-#include <utility>
-#include <variant>
 #include <vector>
 
-#define COMPONENT_EXPORT(x)
-#define BLINK_EXPORT
-#define CONTENT_EXPORT
-#define FROM_HERE ::base::Location()
-#define HANDLE_EINTR(x) (x)
-#define DCHECK(x) static_cast<void>(0)
-#define DCHECK_CURRENTLY_ON(x) static_cast<void>(0)
-#define BUILDFLAG(x) 0
-#define IS_LINUX 0
-#define IS_CHROMEOS 0
-#define IS_ANDROID 0
-#define IS_APPLE 1
+#include "mojo_stubs.h"
+#include "value_stubs.h"
 
-// base/memory/scoped_refptr.h
-template <typename T>
-class scoped_refptr {
- public:
-  scoped_refptr() = default;
-  scoped_refptr(std::nullptr_t) {}            // NOLINT(runtime/explicit)
-  scoped_refptr(T* value) : value_(value) {}  // NOLINT(runtime/explicit)
-  scoped_refptr(const scoped_refptr&) = default;
-  scoped_refptr& operator=(const scoped_refptr&) = default;
-  scoped_refptr(scoped_refptr&&) noexcept = default;
-  scoped_refptr& operator=(scoped_refptr&&) noexcept = default;
-  template <typename U>
-  scoped_refptr(const scoped_refptr<U>& other) : value_(other.get()) {}  // NOLINT
-  T* get() const { return value_; }
-  T* operator->() const { return value_; }
-  T& operator*() const { return *value_; }
-  explicit operator bool() const { return value_ != nullptr; }
-  void reset() { value_ = nullptr; }
-
- private:
-  T* value_ = nullptr;
-};
-
-namespace base {
-
-class Location {};
-
-// base/time/time.h
-class TimeDelta {
- public:
-  constexpr TimeDelta() = default;
-  explicit constexpr TimeDelta(std::int64_t micros) : micros_(micros) {}
-  constexpr std::int64_t InMilliseconds() const { return micros_ / 1000; }
-  constexpr std::int64_t InMicroseconds() const { return micros_; }
-
- private:
-  std::int64_t micros_ = 0;
-};
-template <typename T>
-constexpr TimeDelta Milliseconds(T n) {
-  return TimeDelta(static_cast<std::int64_t>(n) * 1000);
+namespace stand_in {
+class Page;
 }
-class TimeTicks {
- public:
-  static TimeTicks Now() { return TimeTicks(); }
-  constexpr TimeDelta since_origin() const { return TimeDelta(); }
-  friend constexpr TimeDelta operator-(TimeTicks, TimeTicks) { return TimeDelta(); }
-  friend constexpr TimeTicks operator+(TimeTicks, TimeDelta) { return TimeTicks(); }
-  friend constexpr bool operator>(TimeTicks, TimeTicks) { return false; }
-};
-
-// base/memory/raw_ptr.h
-template <typename T>
-class raw_ptr {
- public:
-  raw_ptr() = default;
-  raw_ptr(T* value) : value_(value) {}  // NOLINT(runtime/explicit)
-  raw_ptr& operator=(T* value) {
-    value_ = value;
-    return *this;
-  }
-  T* operator->() const { return value_; }
-  T& operator*() const { return *value_; }
-  operator T*() const { return value_; }  // NOLINT(runtime/explicit)
-  explicit operator bool() const { return value_ != nullptr; }
-  T* get() const { return value_; }
-
- private:
-  T* value_ = nullptr;
-};
-
-// base/values.h
-class DictValue;
-class ListValue;
-class Value;
-
-class Value {
- public:
-  Value() noexcept = default;
-  Value(Value&&) noexcept = default;
-  Value& operator=(Value&&) noexcept = default;
-  Value(const Value&) = delete;
-  Value& operator=(const Value&) = delete;
-  explicit Value(bool value);
-  explicit Value(int value);
-  explicit Value(double value);
-  explicit Value(std::string_view value);
-  explicit Value(const char* value);
-  explicit Value(std::string&& value) noexcept;
-  explicit Value(DictValue&& value) noexcept;
-  explicit Value(ListValue&& value) noexcept;
-  template <typename T>
-  explicit Value(const T*) = delete;
-  std::optional<bool> GetIfBool() const;
-  std::optional<int> GetIfInt() const;
-  const std::string* GetIfString() const;
-  const DictValue* GetIfDict() const;
-  const ListValue* GetIfList() const;
-  Value Clone() const;
-};
-
-class ListValue {
- public:
-  ListValue() = default;
-  ListValue(ListValue&&) noexcept = default;
-  ListValue& operator=(ListValue&&) noexcept = default;
-  ListValue(const ListValue&) = delete;
-  ListValue& operator=(const ListValue&) = delete;
-  std::size_t size() const;
-  bool empty() const;
-  const Value* begin() const;
-  const Value* end() const;
-  const Value& operator[](std::size_t index) const;
-  ListValue& Append(Value&& value) &;
-  ListValue& Append(bool value) &;
-  ListValue& Append(int value) &;
-  ListValue& Append(std::string_view value) &;
-  ListValue& Append(std::string&& value) &;
-  ListValue& Append(DictValue&& value) &;
-  ListValue Clone() const;
-};
-
-class DictValue {
- public:
-  DictValue() = default;
-  DictValue(DictValue&&) noexcept = default;
-  DictValue& operator=(DictValue&&) noexcept = default;
-  DictValue(const DictValue&) = delete;
-  DictValue& operator=(const DictValue&) = delete;
-  bool contains(std::string_view key) const;
-  bool empty() const;
-  bool Remove(std::string_view key);
-  const Value* Find(std::string_view key) const;
-  std::optional<bool> FindBool(std::string_view key) const;
-  std::optional<int> FindInt(std::string_view key) const;
-  const std::string* FindString(std::string_view key) const;
-  std::string* FindString(std::string_view key);
-  const DictValue* FindDict(std::string_view key) const;
-  DictValue* FindDict(std::string_view key);
-  const ListValue* FindList(std::string_view key) const;
-  ListValue* FindList(std::string_view key);
-  Value* Set(std::string_view key, Value&& value) &;
-  Value* Set(std::string_view key, bool value) &;
-  Value* Set(std::string_view key, int value) &;
-  Value* Set(std::string_view key, double value) &;
-  Value* Set(std::string_view key, std::string_view value) &;
-  Value* Set(std::string_view key, const char* value) &;
-  Value* Set(std::string_view key, std::string&& value) &;
-  Value* Set(std::string_view key, DictValue&& value) &;
-  Value* Set(std::string_view key, ListValue&& value) &;
-  template <typename T>
-  Value* Set(std::string_view, const T*) & = delete;
-  DictValue Clone() const;
-};
-
-class ValueView {
- public:
-  ValueView(const DictValue& value);  // NOLINT(runtime/explicit)
-  ValueView(const ListValue& value);  // NOLINT(runtime/explicit)
-  ValueView(const Value& value);      // NOLINT(runtime/explicit)
-};
-
-// base/json/*.h
-inline constexpr int JSON_PARSE_RFC = 0;
-class JSONReader {
- public:
-  static std::optional<DictValue> ReadDict(std::string_view json, int options = 0);
-};
-class JSONWriter {
- public:
-  static bool Write(ValueView node, std::string* json);
-};
-
-// base/functional/*.h
-template <typename Signature>
-class OnceCallback;
-template <typename Signature>
-class RepeatingCallback;
-template <typename R, typename... Args>
-class OnceCallback<R(Args...)> {
- public:
-  OnceCallback() = default;
-  OnceCallback(OnceCallback&&) noexcept = default;
-  OnceCallback& operator=(OnceCallback&&) noexcept = default;
-  OnceCallback(const OnceCallback&) = delete;
-  OnceCallback& operator=(const OnceCallback&) = delete;
-  explicit operator bool() const { return true; }
-  R Run(Args...) &&;
-};
-template <typename R, typename... Args>
-class RepeatingCallback<R(Args...)> {
- public:
-  RepeatingCallback() = default;
-  RepeatingCallback(const RepeatingCallback&) = default;
-  RepeatingCallback& operator=(const RepeatingCallback&) = default;
-  RepeatingCallback(RepeatingCallback&&) noexcept = default;
-  RepeatingCallback& operator=(RepeatingCallback&&) noexcept = default;
-  explicit operator bool() const { return true; }
-  R Run(Args...) const;
-};
-using OnceClosure = OnceCallback<void()>;
-using RepeatingClosure = RepeatingCallback<void()>;
-
-// The real BindOnce and BindRepeating deduce the callback type from the
-// functor and the arguments bound to it. The stand-in deduces the same thing,
-// so a call that binds the wrong number of arguments, or arguments of the
-// wrong type, fails here as it would in a Chromium build.
-namespace internal {
-
-template <typename T>
-struct Unretained {
-  T* value;
-};
-template <typename T>
-struct Owned {
-  T* value;
-};
-
-template <typename... Ts>
-struct List {};
-
-template <std::size_t N, typename L>
-struct Drop {
-  // Binding more arguments than the functor takes names no type, which is
-  // what reports it.
-};
-template <typename... Ts>
-struct Drop<0, List<Ts...>> {
-  using type = List<Ts...>;
-};
-template <std::size_t N, typename T, typename... Ts>
-  requires(N > 0)
-struct Drop<N, List<T, Ts...>> {
-  using type = typename Drop<N - 1, List<Ts...>>::type;
-};
-
-template <typename F, typename = void>
-struct Traits;
-template <typename R, typename... Ps>
-struct Traits<R (*)(Ps...), void> {
-  using Ret = R;
-  using Params = List<Ps...>;
-};
-template <typename R, typename C, typename... Ps>
-struct Traits<R (C::*)(Ps...), void> {
-  using Ret = R;
-  using Params = List<C*, Ps...>;
-};
-template <typename R, typename C, typename... Ps>
-struct Traits<R (C::*)(Ps...) const, void> {
-  using Ret = R;
-  using Params = List<const C*, Ps...>;
-};
-template <typename F>
-struct Traits<F, std::enable_if_t<std::is_class_v<F>>> {
-  using Inner = Traits<decltype(&F::operator()), void>;
-  using Ret = typename Inner::Ret;
-  // The closure object is not an argument a caller binds.
-  using Params = typename Drop<1, typename Inner::Params>::type;
-};
-
-template <typename R, typename L>
-struct Signature;
-template <typename R, typename... Ps>
-struct Signature<R, List<Ps...>> {
-  using type = R(Ps...);
-};
-
-template <typename Functor, std::size_t Bound>
-using Remaining = typename Signature<
-    typename Traits<std::decay_t<Functor>>::Ret,
-    typename Drop<Bound, typename Traits<std::decay_t<Functor>>::Params>::type>::type;
-
-// What base::DoNothing() returns: convertible to any callback whose return
-// type is void.
-struct DoNothingCallback {
-  template <typename... Ps>
-  operator OnceCallback<void(Ps...)>() const {  // NOLINT(runtime/explicit)
-    return OnceCallback<void(Ps...)>();
-  }
-  template <typename... Ps>
-  operator RepeatingCallback<void(Ps...)>() const {  // NOLINT(runtime/explicit)
-    return RepeatingCallback<void(Ps...)>();
-  }
-};
-
-}  // namespace internal
-
-template <typename T>
-internal::Unretained<T> Unretained(T* value) {
-  return {value};
-}
-template <typename T>
-internal::Owned<T> Owned(T* value) {
-  return {value};
-}
-// base/functional/bind.h: keeps a reference-counted object alive for as long
-// as the callback.
-template <typename T>
-scoped_refptr<T> RetainedRef(T* value) {
-  return scoped_refptr<T>(value);
-}
-template <typename T>
-scoped_refptr<T> RetainedRef(scoped_refptr<T> value) {
-  return value;
-}
-
-template <typename Functor, typename... Args>
-OnceCallback<internal::Remaining<Functor, sizeof...(Args)>> BindOnce(Functor&&, Args&&...) {
-  return OnceCallback<internal::Remaining<Functor, sizeof...(Args)>>();
-}
-template <typename Functor, typename... Args>
-RepeatingCallback<internal::Remaining<Functor, sizeof...(Args)>> BindRepeating(Functor&&,
-                                                                               Args&&...) {
-  return RepeatingCallback<internal::Remaining<Functor, sizeof...(Args)>>();
-}
-inline constexpr internal::DoNothingCallback DoNothing() {
-  return internal::DoNothingCallback();
-}
-
-// base/memory/weak_ptr.h
-template <typename T>
-class WeakPtr {
- public:
-  WeakPtr() = default;
-  T* get() const { return nullptr; }
-  T* operator->() const { return get(); }
-  explicit operator bool() const { return false; }
-};
-template <typename T>
-class WeakPtrFactory {
- public:
-  explicit WeakPtrFactory(T*) {}
-  WeakPtr<T> GetWeakPtr() { return WeakPtr<T>(); }
-};
-
-// base/memory/scoped_refptr.h, base/memory/ref_counted.h
-template <typename T>
-class RefCounted {
- protected:
-  RefCounted() = default;
-  ~RefCounted() = default;
-};
-template <typename T>
-class RefCountedThreadSafe {
- protected:
-  RefCountedThreadSafe() = default;
-  ~RefCountedThreadSafe() = default;
-};
-template <typename T, typename... Args>
-scoped_refptr<T> MakeRefCounted(Args&&...) {
-  return scoped_refptr<T>();
-}
-
-// base/task/*.h
-class SequencedTaskRunner;
-class SingleThreadTaskRunner : public RefCountedThreadSafe<SingleThreadTaskRunner> {
- public:
-  bool PostTask(const Location& from, OnceClosure task);
-  void DeleteSoon(const Location& from, const void* object);
-};
-enum class TaskShutdownBehavior { CONTINUE_ON_SHUTDOWN, SKIP_ON_SHUTDOWN, BLOCK_SHUTDOWN };
-enum class SingleThreadTaskRunnerThreadMode { SHARED, DEDICATED };
-struct MayBlock {};
-struct WithBaseSyncPrimitives {};
-class TaskTraits {
- public:
-  template <typename... Ts>
-  TaskTraits(Ts...) {}  // NOLINT(runtime/explicit)
-};
-class ThreadPool {
- public:
-  static scoped_refptr<SingleThreadTaskRunner> CreateSingleThreadTaskRunner(
-      const TaskTraits& traits,
-      SingleThreadTaskRunnerThreadMode mode = SingleThreadTaskRunnerThreadMode::SHARED);
-};
-template <typename Callback>
-Callback BindPostTask(scoped_refptr<SingleThreadTaskRunner>, Callback callback) {
-  return std::move(callback);
-}
-
-// base/timer/timer.h
-class OneShotTimer {
- public:
-  void Start(const Location& from, TimeDelta delay, OnceClosure task);
-  void Stop();
-};
-
-// base/synchronization/waitable_event.h
-class WaitableEvent {
- public:
-  enum class ResetPolicy { MANUAL, AUTOMATIC };
-  enum class InitialState { SIGNALED, NOT_SIGNALED };
-  WaitableEvent(ResetPolicy policy = ResetPolicy::MANUAL,
-                InitialState state = InitialState::NOT_SIGNALED);
-  void Signal();
-  bool TimedWait(TimeDelta wait);
-};
-
-// base/threading/platform_thread.h
-class PlatformThread {
- public:
-  static void SetName(const std::string& name);
-};
-
-// base/files/*.h
-class FilePath {
- public:
-  FilePath() = default;
-  explicit FilePath(std::string_view path);
-};
-class ScopedFD {
- public:
-  ScopedFD() = default;
-  explicit ScopedFD(int fd) : fd_(fd) {}
-  ScopedFD(ScopedFD&& other) noexcept : fd_(other.fd_) { other.fd_ = -1; }
-  ScopedFD& operator=(ScopedFD&& other) noexcept {
-    fd_ = other.fd_;
-    other.fd_ = -1;
-    return *this;
-  }
-  ScopedFD(const ScopedFD&) = delete;
-  ScopedFD& operator=(const ScopedFD&) = delete;
-  int get() const { return fd_; }
-  bool is_valid() const { return fd_ >= 0; }
-
- private:
-  int fd_ = -1;
-};
-
-// base/no_destructor.h
-template <typename T>
-class NoDestructor {
- public:
-  template <typename... Args>
-  explicit NoDestructor(Args&&... args) : value_(std::forward<Args>(args)...) {}
-  T& operator*() { return value_; }
-  T* operator->() { return &value_; }
-
- private:
-  T value_;
-};
-
-// base/command_line.h
-class CommandLine {
- public:
-  static CommandLine* ForCurrentProcess();
-  bool HasSwitch(std::string_view name) const;
-  std::string GetSwitchValueASCII(std::string_view name) const;
-};
-
-// base/strings/*.h
-std::string NumberToString(std::uint64_t value);
-std::string NumberToString(unsigned value);
-bool StringToUint64(std::string_view input, std::uint64_t* output);
-bool StringToUint(std::string_view input, unsigned* output);
-bool IsStringUTF8(std::string_view text);
-
-// base/unguessable_token.h
-class UnguessableToken {
- public:
-  static const UnguessableToken& Null();
-  std::uint64_t GetHighForSerialization() const;
-  std::uint64_t GetLowForSerialization() const;
-  bool operator==(const UnguessableToken&) const = default;
-};
-
-}  // namespace base
-
-namespace ui {
-enum PageTransition : std::int32_t { PAGE_TRANSITION_LINK = 0 };
-}  // namespace ui
-
-namespace mojo {
-class ScopedInterfaceEndpointHandle {};
-template <typename T>
-class PendingReceiver {
- public:
-  PendingReceiver() = default;
-  PendingReceiver(PendingReceiver&&) noexcept = default;
-  PendingReceiver& operator=(PendingReceiver&&) noexcept = default;
-};
-template <typename T>
-class PendingRemote {
- public:
-  PendingRemote() = default;
-  PendingRemote(PendingRemote&&) noexcept = default;
-  PendingRemote& operator=(PendingRemote&&) noexcept = default;
-};
-template <typename T>
-class PendingAssociatedReceiver {
- public:
-  PendingAssociatedReceiver() = default;
-  PendingAssociatedReceiver(PendingAssociatedReceiver&&) noexcept = default;
-  PendingAssociatedReceiver& operator=(PendingAssociatedReceiver&&) noexcept = default;
-};
-template <typename T>
-class Receiver {
- public:
-  explicit Receiver(T* impl) : impl_(impl) {}
-  PendingRemote<T> BindNewPipeAndPassRemote();
-  void Bind(PendingReceiver<T> receiver);
-  void Bind(PendingReceiver<T> receiver, scoped_refptr<base::SingleThreadTaskRunner> runner);
-  void set_disconnect_handler(base::OnceClosure handler);
-  void reset();
-  bool is_bound() const;
-
- private:
-  T* impl_ = nullptr;
-};
-template <typename T>
-class AssociatedReceiver {
- public:
-  explicit AssociatedReceiver(T* impl) : impl_(impl) {}
-  void Bind(PendingAssociatedReceiver<T> receiver);
-  void reset();
-  bool is_bound() const;
-
- private:
-  T* impl_ = nullptr;
-};
-template <typename T>
-class Remote {
- public:
-  Remote() = default;
-  void Bind(PendingRemote<T> remote);
-  PendingRemote<T> BindNewPipeAndPassRemote();
-  PendingReceiver<T> BindNewPipeAndPassReceiver();
-  void set_disconnect_handler(base::OnceClosure handler);
-  void reset();
-  bool is_bound() const;
-  T* get() const;
-  T* operator->() const { return get(); }
-};
-template <typename T>
-class AssociatedRemote {
- public:
-  AssociatedRemote() = default;
-  AssociatedRemote(AssociatedRemote&&) noexcept = default;
-  AssociatedRemote& operator=(AssociatedRemote&&) noexcept = default;
-  PendingAssociatedReceiver<T> BindNewEndpointAndPassReceiver();
-  void reset();
-  bool is_bound() const;
-  T* get() const;
-  T* operator->() const { return get(); }
-};
-}  // namespace mojo
 
 namespace blink {
 
-class WebFrame {
- public:
-  WebFrame* Parent() const;
-};
+class WebLocalFrameObserver;
+
 class DocumentToken {
  public:
-  const base::UnguessableToken& value() const;
+  explicit DocumentToken(base::UnguessableToken token) : token_(token) {}
+  const base::UnguessableToken& value() const { return token_; }
+
+ private:
+  base::UnguessableToken token_;
 };
-class LocalFrameToken {
- public:
-  const base::UnguessableToken& value() const;
-};
+using LocalFrameToken = DocumentToken;
+
 class WebDocument {
  public:
-  const DocumentToken& Token() const;
+  explicit WebDocument(const DocumentToken& token) : token_(token) {}
+  const DocumentToken& Token() const { return token_; }
+
+ private:
+  const DocumentToken token_;
 };
+
+enum class TaskType { kInternalDefault };
+
+class WebFrame {
+ public:
+  WebFrame* Parent() const { return parent; }
+  WebFrame* parent = nullptr;
+};
+
 class WebLocalFrame : public WebFrame {
  public:
-  static WebLocalFrame* FrameForCurrentContext();
-  LocalFrameToken GetLocalFrameToken() const;
-  WebDocument GetDocument() const;
+  static WebLocalFrame* FrameForCurrentContext() { return current_context; }
+  LocalFrameToken GetLocalFrameToken() const { return token; }
+  WebDocument GetDocument() const { return WebDocument(document); }
+  scoped_refptr<base::SingleThreadTaskRunner> GetTaskRunner(TaskType) {
+    return base::RunnerOf(stand_in::Queue::kPage);
+  }
+
+  static inline WebLocalFrame* current_context = nullptr;
+  LocalFrameToken token{base::UnguessableToken::Create()};
+  DocumentToken document{base::UnguessableToken::Create()};
+  stand_in::Page* page = nullptr;
+  // Ending a pause sets every frame of the page going again through this. A
+  // frame that is being detached loses it before its observers are told.
+  bool has_scheduler = true;
+  std::vector<WebLocalFrameObserver*> observers;
 };
+
+// third_party/blink/public/web/web_local_frame_observer.h
+class WebLocalFrameObserver {
+ public:
+  virtual void OnFrameDetached() = 0;
+
+ protected:
+  explicit WebLocalFrameObserver(WebLocalFrame* frame) : frame_(frame) {
+    frame_->observers.push_back(this);
+  }
+  virtual ~WebLocalFrameObserver() {
+    if (frame_) {
+      std::erase(frame_->observers, this);
+    }
+  }
+
+ private:
+  WebLocalFrame* frame_;
+};
+
 enum class BFCacheStateChange { kStoredToBFCache, kRestoredFromBFCache, kNoChange };
 
 class AssociatedInterfaceRegistry {
@@ -618,18 +102,30 @@ class AssociatedInterfaceRegistry {
   template <typename Interface>
   using ReceiverBinder = base::RepeatingCallback<void(mojo::PendingAssociatedReceiver<Interface>)>;
   template <typename Interface>
-  void AddInterface(const std::common_type_t<ReceiverBinder<Interface>&> binder);
-};
-class AssociatedInterfaceProvider {
- public:
+  void AddInterface(const std::common_type_t<ReceiverBinder<Interface>&> binder) {
+    binders_[Interface::Name_] = std::make_shared<ReceiverBinder<Interface>>(binder);
+  }
   template <typename Interface>
-  void GetInterface(mojo::AssociatedRemote<Interface>* remote);
+  void Bind(mojo::PendingAssociatedReceiver<Interface> receiver) {
+    const auto found = binders_.find(Interface::Name_);
+    if (found != binders_.end()) {
+      std::static_pointer_cast<ReceiverBinder<Interface>>(found->second)->Run(std::move(receiver));
+    }
+  }
+
+ private:
+  std::map<std::string, std::shared_ptr<void>> binders_;
 };
 
 class Platform {
  public:
-  static Platform* Current();
-  scoped_refptr<base::SingleThreadTaskRunner> GetIOTaskRunner() const;
+  static Platform* Current() {
+    static Platform platform;
+    return &platform;
+  }
+  scoped_refptr<base::SingleThreadTaskRunner> GetIOTaskRunner() const {
+    return base::RunnerOf(stand_in::Queue::kRendererIo);
+  }
 };
 
 }  // namespace blink
@@ -640,46 +136,237 @@ class BrowserThread {
  public:
   enum ID { UI, IO };
 };
-scoped_refptr<base::SingleThreadTaskRunner> GetUIThreadTaskRunner(int traits = 0);
+inline scoped_refptr<base::SingleThreadTaskRunner> GetUIThreadTaskRunner(int = 0) {
+  return base::RunnerOf(stand_in::Queue::kUi);
+}
 
+class RenderFrameObserver;
 class RenderFrame {
  public:
-  blink::WebLocalFrame* GetWebFrame();
-  blink::AssociatedInterfaceRegistry* GetAssociatedInterfaceRegistry();
+  explicit RenderFrame(blink::WebLocalFrame* frame) : frame_(frame) {}
+  blink::WebLocalFrame* GetWebFrame() { return frame_; }
+  blink::AssociatedInterfaceRegistry* GetAssociatedInterfaceRegistry() { return &registry_; }
+
+  std::vector<RenderFrameObserver*> observers;
+
+ private:
+  blink::WebLocalFrame* frame_;
+  blink::AssociatedInterfaceRegistry registry_;
 };
 
 class RenderFrameObserver {
  public:
-  explicit RenderFrameObserver(RenderFrame* frame) : frame_(frame) {}
-  virtual ~RenderFrameObserver() = default;
+  explicit RenderFrameObserver(RenderFrame* frame) : frame_(frame) {
+    frame_->observers.push_back(this);
+  }
+  virtual ~RenderFrameObserver() { std::erase(frame_->observers, this); }
   virtual void OnDestruct() = 0;
   virtual void DidCommitProvisionalLoad(ui::PageTransition) {}
   virtual void DidSetPageLifecycleState(blink::BFCacheStateChange) {}
   RenderFrame* render_frame() const { return frame_; }
 
  private:
-  RenderFrame* frame_ = nullptr;
+  RenderFrame* frame_;
+};
+
+class WebContents;
+class RenderFrameHost;
+struct GlobalRequestID {};
+}  // namespace content
+
+// url/gurl.h, url/origin.h: enough of an address to tell pages apart.
+class GURL {
+ public:
+  GURL() = default;
+  explicit GURL(std::string_view spec) : spec_(spec) {}
+  const std::string& spec() const { return spec_; }
+
+ private:
+  std::string spec_;
+};
+namespace url {
+class Origin {
+ public:
+  static Origin Create(const GURL& url) {
+    Origin origin;
+    const std::string& spec = url.spec();
+    const std::size_t host = spec.find("://");
+    origin.scheme_ = spec.substr(0, std::min(host, spec.find(':')));
+    origin.text_ = host == std::string::npos ? "null" : spec.substr(0, spec.find('/', host + 3));
+    return origin;
+  }
+  std::string Serialize() const { return text_; }
+  const std::string& scheme() const { return scheme_; }
+
+ private:
+  std::string scheme_;
+  std::string text_;
+};
+}  // namespace url
+
+namespace blink {
+// third_party/blink/public/mojom/loader/resource_load_info.mojom
+namespace mojom {
+struct ResourceLoadInfo {
+  std::int64_t request_id = 0;
+  GURL final_url;
+  std::string method;
+  int http_status_code = 0;
+  int net_error = 0;
+  bool was_cached = false;
+};
+}  // namespace mojom
+
+class AssociatedInterfaceProvider {
+ public:
+  explicit AssociatedInterfaceProvider(std::weak_ptr<content::RenderFrame> renderer)
+      : renderer_(std::move(renderer)) {}
+  template <typename Interface>
+  void GetInterface(mojo::AssociatedRemote<Interface>* remote) {
+    // The binding waits on the page's own queue, as a frame-associated
+    // interface does.
+    base::RunnerOf(stand_in::Queue::kPage)
+        ->PostTask(FROM_HERE,
+                   base::BindOnce(
+                       [](std::weak_ptr<content::RenderFrame> renderer,
+                          mojo::PendingAssociatedReceiver<Interface> receiver) {
+                         if (const auto alive = renderer.lock()) {
+                           alive->GetAssociatedInterfaceRegistry()->Bind(std::move(receiver));
+                         } else {
+                           // Chromium drops a message for a frame the renderer
+                           // does not have any more with the pipe ends in it
+                           // still unread, so nobody hears of it.
+                           static auto* const unread =
+                               new std::vector<mojo::PendingAssociatedReceiver<Interface>>();
+                           unread->push_back(std::move(receiver));
+                         }
+                       },
+                       renderer_, remote->BindNewEndpointAndPassReceiver()));
+  }
+
+ private:
+  std::weak_ptr<content::RenderFrame> renderer_;
+};
+}  // namespace blink
+
+namespace content {
+
+class BrowserContext {
+ public:
+  const base::FilePath& GetPath() const { return path; }
+  base::FilePath path;
+};
+
+// Names one document of a frame, and nothing once that document has gone.
+class WeakDocumentPtr {
+ public:
+  WeakDocumentPtr() = default;
+  explicit WeakDocumentPtr(std::weak_ptr<RenderFrameHost*> document)
+      : document_(std::move(document)) {}
+  RenderFrameHost* AsRenderFrameHostIfValid() const {
+    const auto document = document_.lock();
+    return document ? *document : nullptr;
+  }
+
+ private:
+  std::weak_ptr<RenderFrameHost*> document_;
 };
 
 class RenderFrameHost {
  public:
-  const blink::DocumentToken& GetDocumentToken() const;
-  blink::AssociatedInterfaceProvider* GetRemoteAssociatedInterfaces();
+  enum class LifecycleState {
+    kPendingCommit,
+    kActive,
+    kPrerendering,
+    kInBackForwardCache,
+    kPendingDeletion,
+  };
+  const blink::DocumentToken& GetDocumentToken() const { return document; }
+  blink::AssociatedInterfaceProvider* GetRemoteAssociatedInterfaces() { return &interfaces; }
+  LifecycleState GetLifecycleState() const { return lifecycle; }
+  bool IsActive() const { return lifecycle == LifecycleState::kActive; }
+  bool IsRenderFrameLive() const { return live; }
+  BrowserContext* GetBrowserContext() const { return context; }
+  GURL GetLastCommittedURL() const { return url; }
+  url::Origin GetLastCommittedOrigin() const { return url::Origin::Create(url); }
+  const std::string& GetFrameName() const { return name; }
+  RenderFrameHost* GetParentOrOuterDocument() const { return parent; }
+  WeakDocumentPtr GetWeakDocumentPtr() const { return WeakDocumentPtr(document_data); }
+
+  bool live = true;
+  GURL url;
+  std::string name;
+  RenderFrameHost* parent = nullptr;
+  BrowserContext* context = nullptr;
+  // Made anew for each document the frame commits.
+  std::shared_ptr<RenderFrameHost*> document_data = std::make_shared<RenderFrameHost*>(this);
+  blink::DocumentToken document{base::UnguessableToken::Null()};
+  LifecycleState lifecycle = LifecycleState::kActive;
+  std::uint64_t console_id = 0;
+  WebContents* contents = nullptr;
+  blink::AssociatedInterfaceProvider interfaces{std::weak_ptr<RenderFrame>()};
+};
+
+class WebContentsObserver;
+class WebContents {
+ public:
+  static WebContents* FromRenderFrameHost(RenderFrameHost* frame) { return frame->contents; }
+  const std::u16string& GetTitle() const { return title; }
+  std::u16string title;
+  std::vector<WebContentsObserver*> observers;
+};
+
+class WebContentsObserver {
+ public:
+  WebContentsObserver() = default;
+  explicit WebContentsObserver(WebContents* contents) { Observe(contents); }
+  virtual ~WebContentsObserver() { Observe(nullptr); }
+  WebContents* web_contents() const { return contents_; }
+  virtual void ResourceLoadComplete(RenderFrameHost*,
+                                    const GlobalRequestID&,
+                                    const GURL&,
+                                    const blink::mojom::ResourceLoadInfo&) {}
+  virtual void RenderFrameHostStateChanged(RenderFrameHost*,
+                                           RenderFrameHost::LifecycleState,
+                                           RenderFrameHost::LifecycleState) {}
+
+ protected:
+  void Observe(WebContents* contents) {
+    if (contents_) {
+      std::erase(contents_->observers, this);
+    }
+    contents_ = contents;
+    if (contents_) {
+      contents_->observers.push_back(this);
+    }
+  }
+
+ private:
+  WebContents* contents_ = nullptr;
 };
 
 class RenderProcessHost {
  public:
   class iterator {
    public:
-    bool IsAtEnd() const;
-    void Advance();
-    RenderProcessHost* GetCurrentValue() const;
+    bool IsAtEnd() const { return at_end_; }
+    void Advance() { at_end_ = true; }
+    RenderProcessHost* GetCurrentValue() const {
+      static RenderProcessHost host;
+      return &host;
+    }
+
+   private:
+    bool at_end_ = false;
   };
-  static iterator AllHostsIterator();
+  static iterator AllHostsIterator() { return iterator(); }
   template <typename Callback>
   void ForEachRenderFrameHost(Callback callback) {
-    callback(static_cast<RenderFrameHost*>(nullptr));
+    for (RenderFrameHost* const frame : frames) {
+      callback(frame);
+    }
   }
+  static inline std::vector<RenderFrameHost*> frames;
 };
 
 }  // namespace content

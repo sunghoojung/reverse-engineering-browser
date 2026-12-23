@@ -21,9 +21,12 @@ interface NativeDebuggerPauseBroker {
   // which is itself one document generation; the renderer only echoes it
   // back in its state. Attaching again replaces an earlier attachment, which
   // is what lets the same frame be selected after a navigation.
+  // `replaced_target_id` is the document whose authorization this one ended,
+  // or 0, so whoever held it can read in the state that it was taken over.
   Attach(pending_receiver<NativeDebuggerPauseAgent> agent,
          pending_remote<NativeDebuggerPauseObserver> observer,
-         uint64 target_id);
+         uint64 target_id,
+         uint64 replaced_target_id);
 };
 
 // Received on the renderer IO thread and handed to the frame's
@@ -38,6 +41,8 @@ interface NativeDebuggerPauseAgent {
   // `expires_at_monotonic_us` is the same deadline the socket thread waits
   // on, carried into the renderer as the Console carries its own: a command
   // whose outcome the backend has already reported unknown does not run.
+  // Every command is answered while this pipe is open, a document that goes
+  // away under one included: Mojo ends a renderer that drops an answer.
   Command(mojo_base.mojom.UnguessableToken document,
           uint16 operation,
           uint64 lease_id,
@@ -65,4 +70,9 @@ interface NativeDebuggerPauseObserver {
   // replacement, or a lost connection. The browser answers a later state
   // read from this rather than asking a session that no longer exists.
   Cleared(uint8 reason, uint32 breakpoints_dropped);
+  // The state body of the contract without its call frames, after every change
+  // of it. A page inside one long native call or behind a dialog answers
+  // nothing, so the browser answers a state read from the last one of these
+  // and says that it did.
+  State(string state);
 };

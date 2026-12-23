@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <map>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "base/functional/callback_helpers.h"
@@ -35,7 +36,11 @@ class NativeConsoleRuntime final {
   ~NativeConsoleRuntime();
   void Reset();
   // Queues one page message, every field whole.
-  void Message(std::string text, std::string source, std::string stack, unsigned line, int level);
+  void Message(std::u16string_view text,
+               std::u16string_view source,
+               std::u16string_view stack,
+               unsigned line,
+               int level);
   std::string Run(v8::Isolate* isolate,
                   v8::Local<v8::Context> context,
                   blink::WebLocalFrame* frame,
@@ -55,8 +60,11 @@ class NativeConsoleRuntime final {
   void DocumentEnded();
 
  private:
+  // What a handle reads: the value itself, the result inside a promise V8's REPL
+  // evaluation returned, or the entries of a collection.
+  enum class Kind { kValue, kRepl, kEntries };
   struct Retained {
-    bool repl = false;
+    Kind kind = Kind::kValue;
     v8::Global<v8::Value> value;
   };
   struct Monitor {
@@ -64,18 +72,27 @@ class NativeConsoleRuntime final {
     std::vector<base::ScopedClosureRunner> removals;
   };
   std::vector<Monitor> monitors_;
-  std::uint64_t Retain(v8::Isolate* isolate, v8::Local<v8::Value> value, bool repl = false);
+  std::uint64_t Retain(v8::Isolate* isolate, v8::Local<v8::Value> value, Kind kind = Kind::kValue);
   v8::Local<v8::Value> Lookup(v8::Isolate* isolate,
                               const std::string& handle,
-                              bool* repl = nullptr);
+                              Kind* kind = nullptr);
+  // Value and Properties are in native_console_values.cc.
   base::DictValue Value(v8::Isolate* isolate,
                         v8::Local<v8::Context> context,
                         v8::Local<v8::Value> value,
-                        bool repl = false);
+                        Kind kind = Kind::kValue);
   base::DictValue Properties(v8::Isolate* isolate,
                              v8::Local<v8::Context> context,
                              v8::Local<v8::Value> value,
+                             Kind kind,
                              std::uint64_t offset);
+  // The rows no property of the page is: the prototype, what a promise settled
+  // with, a boxed value and the entries of a collection.
+  void AppendInternal(v8::Isolate* isolate,
+                      v8::Local<v8::Context> context,
+                      v8::Local<v8::Value> value,
+                      Kind kind,
+                      base::ListValue& properties);
   base::DictValue Complete(v8::Isolate* isolate,
                            v8::Local<v8::Context> context,
                            const base::DictValue& command);

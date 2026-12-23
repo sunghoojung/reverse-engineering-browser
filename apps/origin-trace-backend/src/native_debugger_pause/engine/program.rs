@@ -9,6 +9,13 @@ pub(super) enum Val {
     Int(i64),
     Str(String),
     Arr(Vec<i64>),
+    /// A string as it is shown, with how many lone surrogates it shows as
+    /// U+FFFD.
+    Torn(&'static str, u32),
+    /// A `Map` of names to numbers, whose entries are an internal slot.
+    Map(Vec<(&'static str, i64)>),
+    /// A variable V8 cannot read here. It is not `undefined`.
+    Unavailable,
 }
 
 impl Val {
@@ -16,8 +23,9 @@ impl Val {
         match self {
             Self::Undefined => "undefined",
             Self::Int(_) => "number",
-            Self::Str(_) => "string",
-            Self::Arr(_) => "object",
+            Self::Str(_) | Self::Torn(..) => "string",
+            Self::Arr(_) | Self::Map(_) => "object",
+            Self::Unavailable => "unavailable",
         }
     }
     pub(super) fn text(&self) -> String {
@@ -25,6 +33,9 @@ impl Val {
             Self::Undefined => "undefined".into(),
             Self::Int(value) => value.to_string(),
             Self::Str(value) => format!("\"{value}\""),
+            Self::Torn(value, _) => format!("\"{value}\""),
+            Self::Map(entries) => format!("Map({})", entries.len()),
+            Self::Unavailable => "(not available)".into(),
             Self::Arr(values) => {
                 let inner: Vec<String> = values.iter().take(8).map(i64::to_string).collect();
                 let more = if values.len() > 8 { ", ..." } else { "" };
@@ -34,10 +45,11 @@ impl Val {
     }
     pub(super) fn truthy(&self) -> bool {
         match self {
-            Self::Undefined => false,
+            Self::Undefined | Self::Unavailable => false,
             Self::Int(value) => *value != 0,
             Self::Str(value) => !value.is_empty(),
-            Self::Arr(_) => true,
+            Self::Torn(value, _) => !value.is_empty(),
+            Self::Arr(_) | Self::Map(_) => true,
         }
     }
 }

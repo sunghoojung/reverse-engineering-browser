@@ -361,7 +361,7 @@ fn observation_sites(
     let observed = events.iter().any(|event| {
         event["type"]
             .as_str()
-            .is_some_and(|kind| crate::debugger_observation::TYPES.contains(&kind))
+            .is_some_and(|kind| crate::debugger_observation::known(kind).is_some())
     });
     if observed {
         crate::request_stack::ObservationSites::annotate(

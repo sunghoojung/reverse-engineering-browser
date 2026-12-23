@@ -1,0 +1,24 @@
+diff --git a/content/browser/devtools/protocol/debugger_handler.cc b/content/browser/devtools/protocol/debugger_handler.cc
+index 1f9e97a..228e72e 100644
+--- a/content/browser/devtools/protocol/debugger_handler.cc
++++ b/content/browser/devtools/protocol/debugger_handler.cc
+@@ -26,6 +26,7 @@ Response DebuggerHandler::SetBreakpointByUrl(
+     std::optional<String> in_scriptHash,
+     std::optional<int> in_columnNumber,
+     std::optional<String> in_condition,
++    std::optional<bool> in_checkCondition,
+     String* out_breakpointId,
+     std::unique_ptr<protocol::Array<protocol::Debugger::Location>>*
+         out_locations) {
+diff --git a/content/browser/devtools/protocol/debugger_handler.h b/content/browser/devtools/protocol/debugger_handler.h
+index 4056426..1faddb2 100644
+--- a/content/browser/devtools/protocol/debugger_handler.h
++++ b/content/browser/devtools/protocol/debugger_handler.h
+@@ -29,6 +29,7 @@ class DebuggerHandler : public DevToolsDomainHandler, public Debugger::Backend {
+       std::optional<String> in_scriptHash,
+       std::optional<int> in_columnNumber,
+       std::optional<String> in_condition,
++      std::optional<bool> in_checkCondition,
+       String* out_breakpointId,
+       std::unique_ptr<protocol::Array<protocol::Debugger::Location>>*
+           out_locations) override;

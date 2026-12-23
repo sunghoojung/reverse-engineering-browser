@@ -180,7 +180,8 @@ export async function checkNativeConsoleDocumentStart(root) {
           records: 2, injected_documents: 1, refused: 0,
         });
         output.push(record(nextSequence++, 'injected', "Snippet ran before this document's own scripts", id),
-                    record(nextSequence++, 'report', '<img src=x onerror=alert(1)> kinds=string:12', id));
+                    record(nextSequence++, 'report', '<img src=x onerror=alert(1)> kinds=string:12\ufffd', id));
+        output.at(-1).lone_surrogates = 1;
       }
       return {ok: true, status: 200, json: async () => ({contract_version: 4, state: 'ready', session_id: session,
         document_start: documentStartState(after)})};
@@ -311,6 +312,7 @@ export async function checkNativeConsoleDocumentStart(root) {
   assert.match(first[0].textContent, /console-document-start-script/);
   assert.match(first[0].textContent, /page JavaScript/);
   assert.match(first[1].textContent, /<img src=x onerror=alert\(1\)>/);
+  assert.match(first[1].textContent, /string:12\ufffd \(1 lone surrogate shown as U\+FFFD\)/);
   assert.equal(first[1].querySelector('img'), null, 'captured text is never parsed as markup');
   assert.equal(first[0].dataset.level, 'info');
 

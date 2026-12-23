@@ -99,8 +99,8 @@
   // createNativeConsoleDocumentStart (native_console_document_start.js),
   // which load before this file. `ctx` reads, and where a part assigns one
   // writes, this closure's variables, and holds the constants and functions
-  // the parts call. transcript, boundary and button are read through it only
-  // once they are made.
+  // the parts call. transcript, boundary, button and loneNote are read through
+  // it only once they are made.
   const ctx = {
     get session() { return session; },
     get documentSource() { return documentSource; },
@@ -116,6 +116,7 @@
     get transcript() { return transcript; },
     get boundary() { return boundary; },
     get button() { return button; },
+    get loneNote() { return loneNote; },
     root, element, controls, recordLimit, recordBytes, numberId, types, levels,
     notice, updateOutputState, atBottom, enqueue, runtime, appendCommandColors, saveSnippet
   };
@@ -270,7 +271,7 @@
       ? (value.targets.length ? `${liveNotice}${partialTargets ? ' Document listing is partial.' : ''}` : 'No eligible documents yet. Open an HTTP or HTTPS page in the live capture.')
       : (value.targets.length ? `Select a document in the disposable browser.${partialTargets ? ' Document listing is partial.' : ''}` : 'No eligible documents yet. Open an HTTP or HTTPS page in the disposable browser, then refresh.'));
   }
-  const {changedRow, boundary, button, appendCode, copyValue, renderValue, result, logs} = createNativeConsoleResults(ctx);
+  const {changedRow, boundary, button, loneNote, appendCode, copyValue, renderValue, result, logs} = createNativeConsoleResults(ctx);
 
   const documentStart = createNativeConsoleDocumentStart(ctx);
 

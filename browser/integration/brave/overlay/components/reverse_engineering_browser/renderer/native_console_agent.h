@@ -7,8 +7,10 @@
 #define BRAVE_COMPONENTS_REVERSE_ENGINEERING_BROWSER_RENDERER_NATIVE_CONSOLE_AGENT_H_
 
 #include <cstdint>
+#include <memory>
 #include <string>
 
+#include "base/memory/weak_ptr.h"
 #include "brave/components/reverse_engineering_browser/common/native_console.mojom.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_console_document_start.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_console_runtime.h"
@@ -30,7 +32,6 @@ class NativeConsoleAgent final : public content::RenderFrameObserver,
   explicit NativeConsoleAgent(content::RenderFrame* frame);
   void OnDestruct() override;
   void Bind(mojo::PendingAssociatedReceiver<mojom::NativeConsoleAgent> receiver);
-  void Describe(DescribeCallback callback) override;
   void BindControl(mojo::PendingReceiver<mojom::NativeConsoleControl> control) override;
   void DidCreateScriptContext(v8::Local<v8::Context> context, int world_id) override;
   void DidClearWindowObject() override;
@@ -50,9 +51,12 @@ class NativeConsoleAgent final : public content::RenderFrameObserver,
                 std::uint64_t expires_at_monotonic_us,
                 const std::string& source,
                 EvaluateCallback callback) override;
-  NativeConsoleRuntime runtime_;
+  // Shared with the command that is running: its script can take this frame
+  // away, and this agent goes with the frame.
+  std::shared_ptr<NativeConsoleRuntime> runtime_ = std::make_shared<NativeConsoleRuntime>();
   NativeConsoleDocumentStartFrame document_start_;
   mojo::AssociatedReceiver<mojom::NativeConsoleAgent> receiver_{this};
+  base::WeakPtrFactory<NativeConsoleAgent> weak_factory_{this};
 };
 
 }  // namespace reb

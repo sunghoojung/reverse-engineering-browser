@@ -36,7 +36,7 @@ fn live_peer() -> (Session, TempDir) {
     )
     .unwrap();
     let script = r#"
-import json, pathlib, struct, sys, time
+import json, pathlib, select, struct, sys, time
 root = pathlib.Path(sys.argv[1])
 request = struct.Struct('<IHHQQII')
 response = struct.Struct('<IHHQHHIII')
@@ -46,6 +46,11 @@ while True:
     if not header:
         break
     magic, version, operation, sequence, target, size, reserved = request.unpack(header)
+    # A Stop that crossed the answer to the request it names is spent.
+    if operation == 5:
+        with (root / 'requests.jsonl').open('a') as log:
+            log.write(json.dumps({'operation':5,'target':0,'source':'','request':sequence}) + '\n')
+        continue
     source = sys.stdin.buffer.read(size).decode()
     with (root / 'requests.jsonl').open('a') as log:
         log.write(json.dumps({'operation':operation,'target':target,'source':source}) + '\n')
@@ -64,12 +69,25 @@ while True:
     # A command that runs until the owner's Stop names it, as the bridge
     # forwards one while the command is in flight.
     stopped = operation in (2, 3) and (root / 'endless-command').exists()
-    if stopped:
+    # One the page never hears about: the browser answers the Stop for it.
+    silent = operation in (2, 3) and (root / 'silent-page').exists()
+    # An older browser has nobody answer for the page: it waits, and a Stop that
+    # the page does not answer ends the connection.
+    while silent and (root / 'older-browser').exists() and (root / 'silent-page').exists():
+        if select.select([sys.stdin], [], [], 0.05)[0]:
+            stop = request.unpack(sys.stdin.buffer.read(32))
+            with (root / 'requests.jsonl').open('a') as log:
+                log.write(json.dumps({'operation':stop[2],'target':stop[4],'source':'','request':stop[3]}) + '\n')
+            sys.exit(0)
+    silent = silent and not (root / 'older-browser').exists()
+    if stopped or silent:
         stop = request.unpack(sys.stdin.buffer.read(32))
         with (root / 'requests.jsonl').open('a') as log:
             log.write(json.dumps({'operation':stop[2],'target':stop[4],'source':'','request':stop[3]}) + '\n')
         assert stop[2] == 5 and stop[3] == sequence and stop[4] == 0 and stop[5] == 0
         payload, kind, wire_status = b'Stopped; changes are not rolled back', 0, 7
+        if silent:
+            payload, wire_status = b'The page did not answer the Stop', 5
     elif operation == 1:
         documents = json.loads((root / 'targets.json').read_text())
         records = []
@@ -79,8 +97,10 @@ while True:
             url = item['url'].encode()
             records.append(target_header.pack(item['id'],len(origin),len(label),len(url),2,0) + origin + label + url)
         payload, count, kind = b''.join(records), len(records), 10
-        # The capture browser advertises the experiment only when launched with it.
+        # The capture browser advertises the experiment only when launched with
+        # it, and one from before 2026-12-23 does not answer for a silent page.
         flags = 2 if (root / 'document-start').exists() else 0
+        flags |= 0 if (root / 'older-browser').exists() else 4
     elif operation == 4:
         # A synthetic registry that outlives Console connections, like the
         # capture browser's. clear-refused keeps the set, as a failed clear would.
@@ -144,6 +164,7 @@ while True:
         native_targets: BTreeSet::new(),
         accessed_targets: BTreeSet::new(),
         document_start: false,
+        stop_answered: false,
         document_start_armed: false,
         watch: None,
         kept: None,

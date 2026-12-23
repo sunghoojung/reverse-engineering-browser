@@ -201,10 +201,13 @@ impl Open {
     pub fn program(&self, code: u32, from: Option<i64>, limit: usize) -> Result<Json, String> {
         let count = self.model.codes().map_or(1, |codes| codes.all.len());
         if code as usize >= count {
-            return Err(format!(
-                "The interpreter ran {count} programs, so the last is code {}",
-                count.saturating_sub(1)
-            ));
+            return Err(match count {
+                0 | 1 => "The interpreter ran one program: it is code 0".into(),
+                _ => format!(
+                    "The interpreter ran {count} programs, so the last is code {}",
+                    count - 1
+                ),
+            });
         }
         let lines = self.listing().of(code);
         let start = from.map_or(0, |from| lines.partition_point(|line| line.at < from));

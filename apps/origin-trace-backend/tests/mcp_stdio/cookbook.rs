@@ -1,9 +1,11 @@
 //! The cookbook, run as an agent would run it: each call as it is written, at
 //! the lowest level its recipe names, over a small stored session. A value in
 //! angle brackets comes from the answers before it, or from that session.
-mod recipes;
 #[path = "../support/vm_states.rs"]
-mod vm_states;
+mod guests;
+#[path = "../support/vm_known.rs"]
+mod known;
+mod recipes;
 use crate::content_boundary::recording;
 use crate::content_boundary::store::{self, MODULE, REBUILT_MODULE, SCRIPT};
 use crate::support::{Mcp, Server, at_level, tool_names};
@@ -161,9 +163,21 @@ fn plant(server: &Server) {
     let switch = recording::write_stream(&folder, 3, JS_SWITCH);
     manifest["streams"].as_array_mut().unwrap().push(switch);
     std::fs::write(place, manifest.to_string()).unwrap();
-    // A replay that kept the states of a guest VM.
-    let (states, _, _) = vm_states::stack_machine(40);
-    vm_states::write_replay(root, &states);
+    // A replay that kept the states of a guest VM, which ran two programs.
+    let mut random = known::Random::new(1);
+    let [first, second] = [40, 30].map(|rounds| {
+        let mut code = known::random_program(&mut random, (8, rounds), 5, 8);
+        code.push([known::END, 0, 0, 0]);
+        code
+    });
+    let guest = known::Guest {
+        registers: 8,
+        holder: known::Holder::List,
+        names_operation: true,
+        frames: false,
+        other: Box::new(known::plain),
+    };
+    guests::write_replay(root, &guest.run(&[&first, &second, &first]).0);
 }
 
 struct Reader {

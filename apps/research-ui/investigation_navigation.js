@@ -60,7 +60,10 @@ let investigationRange = null;
 let investigationPendingReturn = null;
 let investigationPassiveSource = false;
 let investigationDecoderOrigin = null;
-const investigationNames = {traffic:'Traffic', evidence:'Evidence', backtrace:'Flow', sources:'Sources', tools:'Decoder', signals:'Fingerprinting', 'api-collection':'Collection', analyst:'Analyst', vm:'VM candidates'};
+// A workspace is called what its sidebar entry is called. Evidence has no entry
+// and is called what its own heading says.
+const investigationName = screen => document.querySelector(`.primary-nav .nav-button[data-screen="${screen}"]`)?.getAttribute('aria-label') ??
+  document.querySelector(`#screen-${screen} h1`)?.textContent ?? 'workspace';
 const investigationScreen = () => document.querySelector('.screen:not([hidden])')?.id.replace('screen-', '') ?? 'traffic';
 function investigationSelector(node, root = document, stableOnly = false) {
   if (!node || !root.contains(node)) return null;
@@ -104,7 +107,7 @@ function investigationSnapshot() {
     const selector = investigationSelector(node, root);
     if (selector) scroll.push({selector, top: Math.min(node.scrollTop, 1e8), left: Math.min(node.scrollLeft, 1e8)});
   }
-  return {screen, label: investigationNames[screen] ?? 'workspace', evidence: screen === 'evidence' ? evidenceWorkspace.snapshot() : null, request: requestIdentity,
+  return {screen, label: investigationName(screen), evidence: screen === 'evidence' ? evidenceWorkspace.snapshot() : null, request: requestIdentity,
     requestSelectionKind: state.selectedRequestId === null ? 'empty' : requestIdentity ? 'exact' : 'unavailable',
     artifact: investigationArtifactIdentity(source),
     consoleScope: screen === 'traffic' && root.dataset.consoleTraffic === 'true' ? {session:document.querySelector('#console-experiment-traffic').dataset.session, target:document.querySelector('#console-experiment-traffic').dataset.document} : null,

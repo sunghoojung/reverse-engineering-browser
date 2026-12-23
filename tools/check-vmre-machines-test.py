@@ -451,6 +451,19 @@ class Untaken(unittest.TestCase):
         for label, times in (("case m.next()", "1x"), ("case name(2)", "2x"), ("default", "1x"), ("case ALL.three", "never chosen")):
             self.assertRegex(written, re.escape(f"`{label}`") + rf", line 1 column \d+ \| {times}\n")
 
+    def test_a_ladder_whose_values_are_worked_out_when_it_runs(self) -> None:
+        body = ("const op = m.next(); if (op === name(1)) { one(); } else if (name(2) === op) { two(); } else if (op === ALL.three) { three(); } "
+                "after(); if (m.on && op === name(4)) { four(); }")
+        page = self.page(body, ["two()", "after()", "one()", "two()"])
+        order, said, missing = self.trace(page)
+        self.assertEqual((order, missing), (["-"] * 4, []))
+        self.assertIn("the whole recorded order", said)
+        _, said, written = run(page, verbs.handlers)
+        self.assertIn("4 arms, 3 chosen, 1 never chosen", said)
+        for test, times in (("`name(2) === op`", "2x"), ("`op === name(1)`", "1x"), ("no branch", "1x"), ("`op === ALL.three`", "never chosen")):
+            self.assertRegex(written, re.escape(test) + rf", line 1 column \d+ \| {times}\n")
+        self.assertNotIn("opcode", written)
+
     def test_a_switch_that_was_not_read_as_one_place_is_not_whole(self) -> None:
         body = "switch (m.next()) { case 1: one(); break; case 2: two(); break; case 3: three(); }"
         for own in (False, True):

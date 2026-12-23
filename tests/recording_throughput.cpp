@@ -66,9 +66,9 @@ std::uint64_t FreeBytesOf(const std::string& path) {
 // the page a call came from, once for each place, and what the browser answered.
 void ApplyLightItem(ModelRecorder<RingProducer>& model, Rng& rng, const std::uint64_t item) {
   if (item == 0) {
-    // stream_begin of version 2, which covers outside inputs alone.
+    // stream_begin of version 3, which covers outside inputs alone.
     const std::uint64_t begin[] = {static_cast<std::uint64_t>(getpid()), 1, 1, 4};
-    model.AppendRecord(0x01, 2, begin, 4);
+    model.AppendRecord(0x01, 3, begin, 4);
     return;
   }
   if ((item & 63U) == 1) {

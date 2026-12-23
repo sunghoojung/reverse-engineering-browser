@@ -1,6 +1,7 @@
-//! Light streams, version 2 of the format: the outside inputs and none of the
-//! steps. What one holds is read and judged as `inputs_complete`, never as
-//! whole, and a stream that breaks the rules of one is refused.
+//! Light streams, versions 2 and 3 of the format: the outside inputs and none
+//! of the steps. What one holds is read and judged as `inputs_complete`, never
+//! as whole, and a stream that breaks the rules of one is refused. What only
+//! version 3 has is in `light_wasm.rs`.
 use super::{
     files::{Disk, StreamSpec},
     inputs::{S, UNDEF, error_of_case, int, not_kept, read, short, stream_with_marks},
@@ -21,7 +22,7 @@ fn js_place(script: u64, function: u64, offset: u64, start: u64) -> [u64; 3] {
 }
 
 /// The first words of a light stream: a script and one callback, entity 1.
-fn light() -> S {
+pub(super) fn light() -> S {
     let mut s = S::new();
     s.w.words[0] = s.w.words[0] & !0xffff_ffff_ffff | 2;
     s.w.words[4] = 4;
@@ -30,7 +31,7 @@ fn light() -> S {
     s
 }
 
-fn crossing(s: &mut S) {
+pub(super) fn crossing(s: &mut S) {
     s.call(2, 1, &[&[UNDEF, UNDEF, 0]]);
     s.ret(0, 1, &[&[UNDEF]]);
 }
@@ -153,7 +154,10 @@ fn a_step_in_a_light_stream_is_refused() {
 fn an_unknown_version_is_refused() {
     let mut words = light_words(&[]);
     words[0] += 1;
-    assert_eq!(error_of_case(words, "version 3"), (Reason::BadStart, 0));
+    let (v, _) = read(words.clone());
+    assert_eq!(v.verdict, "inputs_complete", "version 3: {v:#?}");
+    words[0] += 1;
+    assert_eq!(error_of_case(words, "version 4"), (Reason::BadStart, 0));
 }
 
 #[test]

@@ -427,7 +427,7 @@
 
   function chooseContent(state) {
     const body = element('div', 'session-panel-body');
-    body.append(element('p', 'session-panel-lede', 'Choose what this session captures. You can start another session later from the Origin Trace menu.'),
+    body.append(element('p', 'session-panel-lede', 'Choose what this session captures. After Continue Offline, Start a session in the sidebar opens these choices again.'),
       modeGroup(), ...(view.mode === 'content' ? [element('p', 'session-panel-text session-panel-note', DISK_NOTE)] : []),
       element('p', 'session-panel-text session-panel-note', ARTIFACT_NOTE), sitesSection(state.sites));
     body.append(profileGroup(state), advancedGroup());
@@ -565,6 +565,23 @@
   }
   sharingLabel?.addEventListener('click', () => { ask('openSettings').catch(() => {}); });
 
+  // While no session is open, Start a session stands where the sidebar names
+  // the capture state and opens the choices, as New Live Session in the menu
+  // does. Native says whether it can (`canStart`): without the bridge, or
+  // while a session runs, the state stays and no button does nothing.
+  const startButton = document.getElementById('session-start');
+  const captureState = document.getElementById('capture-state');
+  let empty = false;
+  function renderStart() {
+    if (!startButton || !captureState) return;
+    const offered = empty && view.state?.canStart === true;
+    startButton.hidden = !offered;
+    captureState.hidden = offered;
+  }
+  globalThis.RebSessionStart = {setEmpty(value) { empty = value === true; renderStart(); }};
+  // A refusal means the state changed; native then sends the one that holds.
+  startButton?.addEventListener('click', () => { ask('new').catch(() => {}); });
+
   // What the session context says the session runs with: a recording, labeled
   // for the whole session as the pausing debugger is (SAFETY.md), and Shields'
   // filter lists, which change what the pages loaded. The context reports only
@@ -656,6 +673,7 @@
     if (changed) view.notice = {kind: 'info', text: adoptedNotice(changed)};
     view.state = state;
     render();
+    renderStart();
   }
 
   root.tabIndex = -1;

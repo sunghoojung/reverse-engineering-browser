@@ -561,7 +561,7 @@ it.
 - The recording replay (`tools/replay-recording.py`, which starts `reb-replay`)
   runs the code of the threads of a complete or a light recording again, offline
   and one after the other, to observe that same run: the steps it took, and the
-  values the researcher's recipe names.
+  values the researcher's recipe names, or all that the dispatcher it names can reach.
 
   Rules the researcher follows. No program checks them.
   - Replay only a session on a target you own or are authorized to test, never

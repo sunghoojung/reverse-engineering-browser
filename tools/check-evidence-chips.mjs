@@ -120,7 +120,7 @@ function mount() {
 
 // ---- Chips and panels ---------------------------------------------------------
 {
-  const {chips, root, document, press, event} = mount();
+  const {chips, root, document, press, event, copies} = mount();
   const text = spec => chips.chip(spec).button.textContent;
   assert.equal(text({key: 'a', count: 1, noun: 'gap'}), '1 gap');
   assert.equal(text({key: 'a', count: 2n, noun: 'gap'}), '2 gaps');
@@ -205,6 +205,37 @@ function mount() {
   chips.close();
   assert.equal(facts.element.querySelector('.ev-panel').hidden, true);
   pass('breakdown and facts panels: DOM order, aria-expanded and aria-controls, Escape, outside press, focus-out, one open, refresh-stable nodes and newest callbacks');
+
+  // Rows of a group stand under its name, a count of times reads as one, and a
+  // row with a raw name keeps it in its label's tooltip and copies it.
+  const verdict = chips.chip({key: 'verdict', text: 'Capture incomplete', tone: 'loss', breakdown: {title: 'Capture completeness', rows: [
+    {group: 'Missing', label: 'Records lost', count: 3n, tone: 'loss', raw: {text: 'named_gap: <b>gap</b>.', copy: 'named_gap'}},
+    {group: 'Missing', label: 'Steps skipped', count: 36n, times: true, detail: 'Those shown are exact.'},
+    {group: 'Left out on purpose', label: 'Kinds of record', count: 1n, times: true}]}});
+  root.append(verdict.element);
+  verdict.button.click();
+  const body = verdict.element.querySelector('.ev-panel');
+  assert.deepEqual([...body.querySelectorAll('.ev-panel-group')].map(group => group.textContent), ['Missing', 'Left out on purpose']);
+  assert.deepEqual([...body.querySelectorAll('ul.ev-panel-rows')].map(list => [list.getAttribute('aria-label'), list.children.length]), [['Missing', 2], ['Left out on purpose', 1]]);
+  assert.deepEqual([...body.querySelectorAll('.ev-panel-line .ev-panel-count')].map(count => count.textContent), ['3', '36 times', '1 time']);
+  const rawName = body.querySelector('.ev-panel-name');
+  assert.equal(rawName.textContent, 'Records lost');
+  assert.equal(document.getElementById(rawName.getAttribute('aria-describedby')).textContent, 'named_gap: <b>gap</b>. Click to copy named_gap.');
+  assert.equal(body.querySelector('b'), null, 'a raw message is text');
+  assert.equal(body.querySelectorAll('.ev-panel-name').length, 1, 'a row without a raw name is no control');
+  rawName.click();
+  await Promise.resolve();
+  assert.deepEqual(copies.splice(0), ['named_gap']);
+  // A panel longer than its space says that it goes on, until its end is reached.
+  assert.equal(body.hasAttribute('data-more'), false);
+  Object.defineProperties(body, {scrollHeight: {value: 900}, clientHeight: {value: 300}, scrollTop: {value: 0, writable: true}});
+  event(body, 'scroll');
+  assert.equal(body.hasAttribute('data-more'), true);
+  body.scrollTop = 600;
+  event(body, 'scroll');
+  assert.equal(body.hasAttribute('data-more'), false);
+  chips.close();
+  pass('panel rows: groups with their own named list, counts of times, a raw name as tooltip and copy, and a mark while the panel goes on below');
 
   // Keyed reconciliation: kept keys update in place, gone keys go, focus survives.
   const container = document.createElement('div');

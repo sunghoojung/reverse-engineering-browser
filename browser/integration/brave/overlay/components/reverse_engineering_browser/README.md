@@ -120,8 +120,10 @@ counting a ring rejection twice.
 The renderer queue is closed when its stream ends (version 5 of the queue
 adds the closed bit, the sequence words and the counts of takes a closed queue
 refused, in the former header padding, so the size is unchanged; version 6 adds
-the page's word that it wrote its last counts, which the browser waits for
-before it closes the queues of a capture stopped by hand). The browser then
+the page's word that it wrote its
+[last counts](../../../../../../protocol/native-stream-end-v1.md#the-last-counts),
+which the browser waits for before it closes the queues of a capture stopped by
+hand). The browser then
 recovers the records published behind a slot whose writer died, counts each slot claimed and never published, and
 writes the stream's `capture_stream_end` record
 ([`protocol/native-stream-end-v1.md`](../../../../../../protocol/native-stream-end-v1.md)).
@@ -356,7 +358,9 @@ queue and admits at most 16 samples per capture configuration. Observations
 past that budget, and samples whose emit is rejected before the queue, stay on
 a counter. `PublishVmDispatchBudgetGap` writes one `vm`/`gap` record whose
 decimal payload is the exact unreported count and whose artifact id is the
-interpreter. A full probe queue still counts its own drops and returns the
+interpreter. The sink writes it before its next record, and `WriteHeldCounts`
+writes it and the held invocation gaps of a page that makes none before the
+stream ends. A full probe queue still counts its own drops and returns the
 budget slot so a later observation can be retained. The dispatch writer copies
 the observation it is given and does not call `Debug::SetBreakPoint`. Opt-in
 callers are the owned register interpreter and two captured-byte shapes.

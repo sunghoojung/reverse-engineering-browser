@@ -17,6 +17,7 @@ async function checkTrafficActivation(root) {
   };
   const refresh = extract('      async function refresh()', '      function useStandalonePreview()');
   const show = extract('      function showScreen(', '      function enableTabKeyboardNavigation(') +
+    extract('      const screenMainControls =', '      // A menu made of <details>.') +
     extract('      // Evidence times are relative to the store', '      async function refresh()');
   const screens = ['traffic', 'sources', 'signals', 'api-collection'].map(name =>
     ({id: 'screen-' + name, hidden: name !== 'sources'}));

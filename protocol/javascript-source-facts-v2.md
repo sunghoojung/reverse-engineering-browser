@@ -255,7 +255,6 @@ distinct. Read/write/call filters are projections of static operations, never
 runtime/dataflow claims or occurrence counts. Successful reanalysis resets
 selected report-local IDs; changing the view retires pending original-range
 navigation and the older page read. The browser and native live workspace share
-the Rust HTTP adapter. The native stored-evidence `reb://` scheme explicitly
-reports unavailable and disables the action; it does not duplicate or weaken
-validation. See the
+the Rust HTTP adapter, and the native stored-evidence `reb://` scheme forwards to
+it; it does not duplicate or weaken validation. See the
 [Sources operating guide](../apps/research-ui/README.md#captured-javascript-facts).

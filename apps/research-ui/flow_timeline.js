@@ -68,32 +68,6 @@ function flowGapStream(reason) {
   if (reason.startsWith('native_wasm_indirect_')) return 'call_indirect';
   return 'other';
 }
-/** What a budget that filled left out, by the stream it belongs to. */
-const FLOW_GAP_BUDGETS = {calls: 'a call budget filled; later calls were not recorded', requests: 'a request budget filled; later requests were not recorded',
-  br_table: 'a sampling budget filled; later executions were not sampled', call_indirect: 'a sampling budget filled; later executions were not sampled',
-  other: 'a budget or limit was reached; later records were not recorded'};
-/** What a named gap means, in a few words, read from the reason's shape in
- * the order the backend's session summary reads it (gap_meaning in
- * session_summary/meanings.rs), with the evidence models' sampling labels. An
- * invocation site's own reasons name the site slot. The reason itself is
- * always shown beside it. */
-function flowGapMeaning(reason) {
-  const slot = /^native_js_invocation_site_(\d+)_(compiled_before_arming|unsupported_function)$/.exec(reason);
-  if (slot) return slot[2] === 'compiled_before_arming' ? `site slot ${slot[1]} compiled before arming, so its calls were not recorded` : `site slot ${slot[1]} is a generator, constructor or initializer, so it was not tracked`;
-  if (reason === 'native_js_invocation_ids_exhausted') return 'V8 used every invocation ID of this renderer process, so its later calls were not recorded';
-  if (reason === 'native_js_dispatch_ids_exhausted') return 'one V8 isolate, the documents\' or one worker\'s, used every dispatch activation ID it has, so its later activations were not recorded';
-  if (reason === 'native_wasm_module_backlog') return 'the renderer artifact credit had too little room left for these records\' module copies, so they were not sent; the count is records';
-  if (reason.endsWith('_module_backlog')) return `the renderer artifact credit had too little room left for these records' module copies, so they were not sent; the count is ${reason.startsWith('native_guest_') ? 'guest adapter configurations' : 'sample windows'}, not records`;
-  if (isSamplePolicyReason(reason)) return 'the sample policy excluded these executions before they took a sample slot';
-  if (reason.includes('limit_or_invalid') || reason.includes('module_invalid')) return 'records were refused as malformed or outside a structural bound';
-  if (samplingBudgetGapLabels.has(reason)) return `the ${samplingBudgetGapLabels.get(reason)} sampling budget filled; later executions were not sampled`;
-  if (/budget|limit|capped/.test(reason)) return FLOW_GAP_BUDGETS[flowGapStream(reason)];
-  if (/unavailable|lost/.test(reason)) return 'a capture stage was unavailable, so these were not recorded';
-  if (/unresolved|mismatch|omitted|unbound/.test(reason)) return 'their linkage could not be established, so they were recorded without it';
-  if (/unsupported|left_liftoff/.test(reason)) return 'the execution was outside document Liftoff code, so it was named and not sampled';
-  return 'the capture refused or dropped these records';
-}
-
 /** Folds filtered event records into per-process tracks.
  * Wasm records join a track only by the invocation ID they carry (state 2,
  * inside). Invocation records join by the backend's decoded `js_invocation`
@@ -233,22 +207,23 @@ function flowGapSummary(owner) {
   }
   return {named: [...named.values()], dropped, overflow, streams, policy, excluded, lost: owner.gaps.length + owner.overflow.length - excluded};
 }
-/** Plain sentences for one process's gaps, at most `maxGapReasons` reasons. */
+/** Plain sentences for one process's gaps, at most `maxGapReasons` reasons.
+ * The tooltip beside them (flowGapNames) has every reason by its own name. */
 function flowGapNotes(gaps) {
   const limits = FLOW_TIMELINE_LIMITS;
   if (!gaps?.lost && !gaps?.excluded) return [];
-  const notes = gaps.named.slice(0, limits.maxGapReasons).map(entry => `${entry.reason} ×${entry.count} (${flowGapMeaning(entry.reason)})`);
-  if (gaps.named.length > limits.maxGapReasons) notes.push(countText(gaps.named.length - limits.maxGapReasons, 'more gap reason'));
+  const notes = gaps.named.slice(0, limits.maxGapReasons).map(namedGapSentence);
+  if (gaps.named.length > limits.maxGapReasons) notes.push(countText(gaps.named.length - limits.maxGapReasons, 'more reason'));
   for (const kind of ['br_table', 'call_indirect']) {
-    const tally = gaps.overflow[kind], parts = [];
-    if (tally.identities) parts.push(`${flowNumber(tally.identities)} named in overflow records`);
-    if (tally.omitted) parts.push(`at least ${flowNumber(tally.omitted)} more omitted`);
-    if (tally.undecoded) parts.push(`${countText(tally.undecoded, 'overflow record')} this backend does not decode`);
-    if (parts.length) notes.push(`${kind} executions ${gaps.policy.has(kind) ? 'the sample policy left out' : 'their sample window refused'}: ${parts.join(', ')}`);
+    const tally = gaps.overflow[kind], what = gaps.policy.has(kind) ? 'left out by your filter' : 'skipped';
+    const placed = tally.identities ? tally.omitted ? ` (${flowNumber(tally.identities)} with the place they ran)` : ' (with the place they ran)' : '';
+    if (tally.identities || tally.omitted) notes.push(`${tally.omitted ? 'at least ' : ''}${countText(tally.identities + tally.omitted, `${kind} step`)} ${what}${placed}`);
+    if (tally.undecoded) notes.push(`${countText(tally.undecoded, `skipped ${kind} record`)} this backend does not decode`);
   }
   if (gaps.dropped > 0n) notes.push(`${countText(gaps.dropped, 'record')} dropped by a full queue`);
   return notes;
 }
+const flowGapNames = gaps => (gaps?.named ?? []).map(entry => `${entry.reason} ×${flowNumber(entry.count)}`).join(', ');
 
 /** Orders one process's records and applies the drawing bounds. */
 function flowTimelineProcess(owner) {
@@ -391,12 +366,12 @@ function flowSampleLabel(sample, site) {
   return `${count} at ${where}, ${flowSampleValue(sample)}, sequence ${sample.seq.toLocaleString('en-US')}`;
 }
 
-/** One gap mark's tooltip: the reason, the refused execution, or the drop. */
+/** One gap mark's tooltip: what the reason means and its name, the skipped step, or the drop. */
 function flowGapMarkText(gap) {
-  if (gap.reason) return `${gap.reason} (${flowGapMeaning(gap.reason)})`;
-  if (gap.kind && gap.undecoded) return `${gap.kind} overflow record this backend does not decode`;
-  if (gap.kind && gap.omitted) return `at least ${countText(gap.omitted, `${gap.kind} execution`)} the sample window omitted`;
-  if (gap.kind) return `${gap.kind} execution its sample window refused at func ${gap.function_index} ${flowHex(gap.offset)}`;
+  if (gap.reason) return `${namedGapWords(gap.reason).meaning} · ${gap.reason}`;
+  if (gap.kind && gap.undecoded) return `A record of a skipped ${gap.kind} step this backend does not decode`;
+  if (gap.kind && gap.omitted) return `At least ${countText(gap.omitted, `${gap.kind} step`)} skipped`;
+  if (gap.kind) return `A skipped ${gap.kind} step at func ${gap.function_index} ${flowHex(gap.offset)}`;
   return `${countText(gap.weight, 'record')} dropped by a full queue`;
 }
 
@@ -606,14 +581,15 @@ function createFlowTimeline({root, onSelect, onFollow, onUpdate, onState = () =>
   function renderGaps(processes) {
     const parts = [];
     const lines = flowGapNotes(view?.gaps);
-    if (lines.length) parts.push(`Gaps in renderer ${view.process}: ${lines.join('; ')}.`);
+    if (lines.length) parts.push(`Missing from renderer ${view.process}: ${lines.join('; ')}.`);
     const others = processes.filter(item => item !== view && item.gaps.lost).map(item => item.process);
     if (others.length) parts.push(`${countWord(others.length, 'Renderer')} ${others.join(', ')} also ${countWord(others.length, 'has', 'have')} gaps.`);
     const counted = [];
-    if (scan.sequence > 0n) counted.push(`${scan.sequence.toLocaleString('en-US')}${scan.sequenceSaturated ? ' or more' : ''} sequence ${countWord(scan.sequence, 'number')} missing`);
+    if (scan.sequence > 0n) counted.push(`${scan.sequence.toLocaleString('en-US')}${scan.sequenceSaturated ? ' or more' : ''} record ${countWord(scan.sequence, 'number')} missing`);
     if (scan.drops > 0n) counted.push(`${scan.drops.toLocaleString('en-US')}${scan.dropsSaturated ? ' or more' : ''} ${countWord(scan.drops, 'record')} dropped by a full queue`);
-    if (counted.length) parts.push(`In the store range read, across every session and record type: ${counted.join(', ')}.`);
+    if (counted.length) parts.push(`In all records read, of every renderer and type: ${counted.join(', ')}.`);
     gapNotice.textContent = parts.join(' ');
+    gapNotice.title = flowGapNames(view?.gaps);
     gapNotice.hidden = !parts.length;
   }
   processSelect.addEventListener('change', () => { chosenProcess = Number(processSelect.value); selected = null; render(); onSelect(null); onUpdate(); });

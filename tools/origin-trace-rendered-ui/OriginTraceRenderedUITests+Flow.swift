@@ -134,6 +134,13 @@ extension OriginTraceRenderedUITests {
     guard state["state"] as? String == "ready" else { return }
     print(String(format: "RENDERED_UI_FLOW %@: drawn in %.1f s", name, Date().timeIntervalSince(started)))
     try await assertFlowHeading(ui, name)
+    // The tools are one row, so nothing of them wraps down over the cards the view opened clear of them.
+    let tools = try await ui.json("""
+      (() => { const tools = document.querySelector('#flow-graph-host .flow-graph-tools');
+        return {height: tools.getBoundingClientRect().height, control: Math.max(...[...tools.children].map(child => child.getBoundingClientRect().height))}; })()
+      """)
+    XCTAssertLessThan(tools["height"] as? Double ?? 999, 1.5 * (tools["control"] as? Double ?? 0), "\(name): the Graph tools wrap: \(tools)")
+    try await ui.screenshot("flow-graph-start-\(name)")
     // An empty timeline is a strip, never a dock of empty space.
     let dock = try await ui.json("""
       ({state: document.querySelector('#flow-timeline').dataset.state ?? '', height: document.querySelector('#flow-pane-timeline').getBoundingClientRect().height,

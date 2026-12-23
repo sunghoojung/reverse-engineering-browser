@@ -362,9 +362,9 @@ is how a live session ends its browser, never gets there: Chromium answers it
 with `chrome::SessionEnding()`, which ends the process inside that function.
 `0028-flush-native-capture-at-session-end` therefore calls the same flush after
 `EndSession()` in `BraveBrowserProcessImpl`. The flush first asks each page
-process that paces its Wasm records for the omitted counts of its open window
-and waits up to 250 ms for them
-([the last window](../../../protocol/native-wasm-dispatch-v1.md#the-last-window)),
+process of a session with the `vm` category for the counts it still holds and
+waits up to 250 ms for them
+([the last counts](../../../protocol/native-stream-end-v1.md#the-last-counts)),
 then stops the session, which closes and drains every page process's queue and
 writes each stream's end record, then sends the ring and the spill, writes the
 browser stream's end record and closes the connection. It waits at most three
@@ -1038,6 +1038,12 @@ what the browser put on it before is recorded, such as the `data` of an `ImageDa
 and so is that an array was frozen, such as `navigator.languages`.
 `test-reb-host-inputs` holds both. The patch needs no Chromium change and applies on top of `0045`.
 
+V8 patch `0048` lets `reb-replay`
+[follow a dispatcher](../../../docs/product/replay-tool-v1.md#following-a-dispatcher):
+it reads everything the dispatcher reaches at every pause and writes what changed to
+`states.bin`. It changes `src/reb-replay/` and its test file alone, so the V8 of a
+browser stays the same. It applies on top of `0047`.
+
 V8 patch `0049` makes a recorded call of the browser cost the same however many
 elements a page has. The browser makes the elements of one interface by cloning one
 object, V8 gave each clone the identity hash of its source, and the recorder looks
@@ -1048,7 +1054,7 @@ cloned from a hashed one are as before. The patch also takes the allocations out
 recorded call: short records are built in place, and room and lookups are used again.
 No word of a stream changes. `test-reb-recording-cost` holds all of this and prints
 `REB_RECORDING_COST`, the cost of a call among 100, 2,000 and 40,000 objects. The patch
-needs no Chromium change and applies on top of `0046`. What a real page pays is in
+needs no Chromium change and applies on top of `0048`. What a real page pays is in
 [twin runs](../../../tools/twin_runs/README.md#measure-what-a-call-into-the-browser-costs).
 
 V8 patch `0050` corrects the recorder where a real browser found it wrong. V8 asks the

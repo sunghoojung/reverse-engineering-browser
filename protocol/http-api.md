@@ -2520,7 +2520,7 @@ yet is folded first. No selector, more than one, `request_id` without
 Both routes are read-only. A client that disconnects stops the fold where it
 is, and two requests for one session share one fold. Folding rules, the answer
 and the bounds that remain are in [flow-graph-v2.md](flow-graph-v2.md). The
-`reb://` stored-evidence workspace serves neither route.
+`reb://` stored-evidence workspace forwards both to the bundled backend.
 
 ## Graph layout
 
@@ -2603,7 +2603,7 @@ Triskel needs; neither appears in the result.
 
 The MCP projection lists it only with `--allow-effects`, like the contained
 JavaScript formatter, since it launches a worker process. The `reb://`
-stored-evidence workspace does not serve it.
+stored-evidence workspace forwards it to the bundled backend.
 
 ## Artifact text pages and search
 

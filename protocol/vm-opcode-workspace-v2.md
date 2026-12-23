@@ -85,7 +85,11 @@ decimal count is a dispatch-budget loss. The workspace adds
 `dispatch-sample-budget` with that summed count and keeps coverage incomplete.
 `sampler-unavailable` stays reserved for a workspace that retained no samples
 and has no such loss. The 16-sample cap is one gap weight, not one gap per
-dropped step.
+dropped step. The renderer writes the count before its next record of any kind,
+and otherwise before the queue of a capture that is stopped by hand closes and
+before the time limit. Dispatch sampling therefore ends 250 ms before that limit,
+like paced Wasm sampling
+([the last counts](native-stream-end-v1.md#the-last-counts)).
 
 ## Native browser capability boundary
 

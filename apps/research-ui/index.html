@@ -21,6 +21,7 @@
     <link rel="stylesheet" href="workbench_polish.css">
     <link rel="stylesheet" href="control_system.css">
     <link rel="stylesheet" href="color_system.css">
+    <link rel="stylesheet" href="traffic_messages.css">
     <link rel="stylesheet" href="xrefs_view.css">
     <link rel="stylesheet" href="wasm_runner.css">
     <link rel="stylesheet" href="entropy_map.css">
@@ -166,6 +167,7 @@
                 <div id="request-name-host" class="evidence-name-host"></div>
                 <div class="inspector-tabs" role="tablist" aria-label="Request inspector">
                   <button id="inspector-tab-general" class="inspector-tab" type="button" role="tab" data-inspector-tab="general" aria-controls="exchange-inspector" aria-selected="true">General</button>
+                  <button id="inspector-tab-messages" class="inspector-tab" type="button" role="tab" data-inspector-tab="messages" aria-controls="messages-inspector" aria-selected="false" tabindex="-1" hidden>Messages</button>
                   <button id="inspector-tab-headers" class="inspector-tab" type="button" role="tab" data-inspector-tab="headers" aria-controls="headers-inspector" aria-selected="false" tabindex="-1">Headers</button>
                   <button id="inspector-tab-payload" class="inspector-tab" type="button" role="tab" data-inspector-tab="payload" aria-controls="payload-inspector" aria-selected="false" tabindex="-1">Payload</button>
                   <button id="inspector-tab-preview" class="inspector-tab" type="button" role="tab" data-inspector-tab="preview" aria-controls="response-inspector" aria-selected="false" tabindex="-1">Preview</button>
@@ -177,6 +179,7 @@
                   <button id="inspector-tab-evidence" class="inspector-tab" type="button" role="tab" data-inspector-tab="evidence" aria-controls="request-inspector" aria-selected="false" tabindex="-1">Evidence</button>
                 </div>
                 <div id="exchange-inspector" class="exchange-inspector" role="tabpanel" aria-labelledby="inspector-tab-general"></div>
+                <div hidden id="messages-inspector" class="exchange-inspector traffic-messages" role="tabpanel" aria-labelledby="inspector-tab-messages"></div>
                 <div hidden id="headers-inspector" class="exchange-inspector traffic-headers" role="tabpanel" aria-labelledby="inspector-tab-headers"></div>
                 <div hidden id="cookies-inspector" class="exchange-inspector traffic-headers" role="tabpanel" aria-labelledby="inspector-tab-cookies"></div>
                 <div hidden id="response-inspector" class="exchange-inspector traffic-response" role="tabpanel" aria-labelledby="inspector-tab-response"></div>
@@ -1021,7 +1024,10 @@
     <script src="traffic_view_coverage.js"></script>
     <script src="network_scope.js"></script>
     <script src="request_tabs.js"></script>
+    <script src="traffic_body_view.js"></script>
     <script src="traffic_response.js"></script>
+    <script src="traffic_messages.js"></script>
+    <script src="traffic_message_list.js"></script>
     <script src="traffic_headers.js"></script>
     <script src="traffic_cookies.js"></script>
     <script src="traffic_payload_model.js"></script>

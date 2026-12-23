@@ -109,7 +109,7 @@ extension LocalContentHandler {
       // never by a script, as in the Rust backend's analyst::Run::admit.
       guard ![
         "canvas_data_url", "request_body", "request_target", "request_headers",
-        "response_headers", "cookie_list", "stack",
+        "response_headers", "cookie_list", "stack", "websocket_messages",
       ].contains(artifact["kind"] as? String ?? "") else {
         throw LocalHTTPError(
           status: 400,

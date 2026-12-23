@@ -158,6 +158,7 @@
       // views do not re-render the inspector on every poll.
       function refreshSelectedRequestBody() {
         const selected = state.requests.find(request => request.id === state.selectedRequestId);
+        if (selected && ['messages', 'general'].includes(state.inspectorTab)) trafficMessages.refresh(selected);
         if (selected && ['response', 'preview'].includes(state.inspectorTab)) {
           trafficResponse.render(document.querySelector('#response-inspector'), selected, state.inspectorTab);
           return;
@@ -221,10 +222,27 @@
         if (selectArtifact(resolution.artifact_id, line, {column}) !== false) showScreen('sources');
       }
 
+      // A WebSocket has messages in place of a body and a response. The tab a
+      // reader left for them comes back with the next request that has it.
+      function followInspectorTabs(request) {
+        const socket = request?.type === 'socket', bodies = ['payload', 'preview', 'response'];
+        if (request && socket && bodies.includes(state.inspectorTab)) {
+          state.inspectorBodyTab = state.inspectorTab;
+          state.inspectorTab = 'messages';
+        } else if (request && !socket && state.inspectorTab === 'messages') {
+          state.inspectorTab = state.inspectorBodyTab ?? 'general';
+        }
+        document.querySelectorAll('.inspector-tab').forEach(tab => {
+          tab.hidden = tab.dataset.inspectorTab === 'messages' ? !socket : socket && bodies.includes(tab.dataset.inspectorTab);
+        });
+      }
+
       function renderInspector() {
         evidencePackagePanel.sync();
+        const request = state.requests.find(candidate => candidate.id === state.selectedRequestId);
         // History and notebook entries can name inspector tabs that no longer exist.
         if (![...document.querySelectorAll('.inspector-tab')].some(tab => tab.dataset.inspectorTab === state.inspectorTab)) state.inspectorTab = 'general';
+        followInspectorTabs(request);
         document.querySelector('#request-package-entry').hidden = state.inspectorTab !== 'evidence';
         document.querySelectorAll('.inspector-tab').forEach(tab => {
           const selected = tab.dataset.inspectorTab === state.inspectorTab;
@@ -233,7 +251,6 @@
         });
         const exchangeInspector = document.querySelector('#exchange-inspector');
         const showingGeneral = state.inspectorTab === 'general' || state.selectedRequestId === null;
-        const request = state.requests.find(candidate => candidate.id === state.selectedRequestId);
         updateSelectionSummary(request);
 
         const trafficGrid = document.querySelector('.traffic-grid');
@@ -260,6 +277,14 @@
         cookiesInspector.hidden = showingGeneral || state.inspectorTab !== 'cookies';
         const payloadInspector = document.querySelector('#payload-inspector');
         payloadInspector.hidden = showingGeneral || state.inspectorTab !== 'payload';
+        const messagesInspector = document.querySelector('#messages-inspector');
+        messagesInspector.hidden = showingGeneral || state.inspectorTab !== 'messages';
+        if (!messagesInspector.hidden) {
+          elements.requestInspector.hidden = true;
+          document.querySelector('.detail-pane').classList.add('showing-exchange');
+          trafficMessages.render(messagesInspector, request);
+          return;
+        }
         if (!responseInspector.hidden) {
           responseInspector.setAttribute('aria-labelledby', `inspector-tab-${state.inspectorTab}`);
           elements.requestInspector.hidden = true;
@@ -289,6 +314,7 @@
           state.requestBodyViewKey = requestContentViewKey(request);
           renderTrafficDetails(exchangeInspector, request, state.trafficSelectionNotice, requestTargetView(request),
             typeof trafficIndexUnchecked === 'function' && trafficIndexUnchecked(request));
+          trafficMessages.renderFacts(exchangeInspector, request);
           return;
         }
         elements.requestInspector.setAttribute('aria-labelledby', `inspector-tab-${state.inspectorTab}`);

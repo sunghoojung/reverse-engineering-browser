@@ -1,0 +1,11 @@
+//! WebSocket connections and their messages, as protocol/native-websocket-v1.md
+//! records them.
+pub(crate) mod document;
+mod log;
+pub(crate) mod read;
+pub(crate) mod records;
+pub(crate) mod scan;
+pub(crate) mod store;
+#[cfg(test)]
+mod tests;
+pub(crate) mod text;

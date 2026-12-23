@@ -24,6 +24,7 @@ use std::{
 };
 
 mod completeness;
+mod connections;
 mod dispatch_sites;
 mod event_counts;
 mod exclusions;
@@ -559,6 +560,12 @@ pub fn build(
         item["count"] = json!(reuses.to_string());
         checks.push(item);
     }
+    let (sockets, socket_checks) = connections::document(
+        &stored,
+        names.as_ref().map(|(_, loss)| *loss),
+        events_scope != "indexing",
+    );
+    checks.extend(socket_checks);
     // Internal-scheme loads and the requests WebUI renderers sent through the proxy.
     let internal_request = |class: u8| class < 64 || class == 67;
     let requests: u64 = excluded
@@ -731,6 +738,7 @@ pub fn build(
             let (name, unit) = exclusion_class(*class).unwrap();
             json!({"class": name, "unit": unit, "count": count.to_string()})
         }).collect::<Vec<_>>(),
+        "connections": sockets,
         "script_sources": scripts,
         "artifacts": {
             "scope": if manifest.stopped.is_some() { "stopped" } else if manifest.complete { "store" } else { "indexing" },

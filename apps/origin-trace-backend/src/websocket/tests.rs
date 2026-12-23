@@ -1,0 +1,544 @@
+//! Every read against what the page and the server of the recorded fixture did
+//! (tools/fixtures/native-websocket), and against logs made here for what a
+//! fixture cannot hold.
+use super::{
+    log,
+    read::{Item, Log, Message},
+    records::DIRECTIONS,
+    scan::{Filter, Scans},
+    store,
+};
+use crate::request_index::{RequestIndex, Socket, SocketQuery};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
+    time::{Duration, Instant},
+};
+
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+/// A copy of a recorded session, since a read keeps its indexes beside it.
+struct Session {
+    root: tempfile::TempDir,
+    session: String,
+    truth: Vec<Value>,
+}
+impl Session {
+    fn open(kind: &str) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tools/fixtures/native-websocket")
+            .join(kind);
+        copy(&fixture, root.path());
+        let truth: Value =
+            serde_json::from_slice(&std::fs::read(root.path().join("truth.json")).unwrap())
+                .unwrap();
+        Self {
+            session: truth["session_id"].to_string().trim_matches('"').to_owned(),
+            truth: truth["connections"].as_array().unwrap().clone(),
+            root,
+        }
+    }
+    fn index(&self) -> RequestIndex {
+        let mut index = RequestIndex::new(&self.root.path().join("events.jsonl"));
+        while !index.is_caught_up() {
+            index.refresh(Duration::from_secs(5)).unwrap();
+        }
+        index
+    }
+    fn artifacts(&self) -> PathBuf {
+        self.root.path().join("artifacts")
+    }
+    fn truth(&self, name: &str) -> &Value {
+        self.truth.iter().find(|c| c["name"] == name).unwrap()
+    }
+    fn socket(&self, name: &str) -> Socket {
+        let request = &self.truth(name)["request_id"];
+        self.index()
+            .websocket(&SocketQuery {
+                session: self.session.clone(),
+                request: request.to_string().trim_matches('"').to_owned(),
+                process: None,
+            })
+            .unwrap()
+    }
+}
+
+/// Every item of a log, read in pages of `limit`.
+fn pages(log: &mut Log<'_>, limit: usize) -> Vec<Item> {
+    let (mut items, mut offset) = (Vec::new(), 0);
+    while offset < log.total() {
+        let page = log.page(offset, limit, 4096).unwrap();
+        assert!(!page.is_empty() && page.len() <= limit);
+        for item in &page {
+            let at = match item {
+                Item::Message(message) => message.position,
+                Item::Lost { position, .. } => *position,
+            };
+            assert_eq!(at, offset, "a page leaves no place out");
+            offset = item.end();
+        }
+        items.extend(page);
+    }
+    items
+}
+
+fn told(message: &Message, truth: &Value, kept: bool) {
+    assert_eq!(DIRECTIONS[message.direction], truth["direction"]);
+    assert_eq!(
+        ["", "text", "binary"][usize::from(message.opcode)],
+        truth["type"]
+    );
+    assert_eq!(
+        message.time_ns.to_string(),
+        truth["time_ns"].as_str().unwrap()
+    );
+    assert_eq!(message.length, truth["length"].as_u64().unwrap());
+    assert_eq!(message.wire, truth["wire_length"].as_u64(), "{truth}");
+    assert!(message.finished && message.lost.is_none());
+    assert_eq!(message.kept, kept);
+    assert_eq!(message.stored, if kept { message.length } else { 0 });
+}
+
+#[test]
+fn every_message_reads_as_the_two_sides_sent_it() {
+    for (kind, kept) in [("content", true), ("metadata", false)] {
+        let session = Session::open(kind);
+        let mut read_back = 0;
+        for connection in &session.truth {
+            let name = connection["name"].as_str().unwrap();
+            let socket = session.socket(name);
+            let truth = connection["messages"].as_array().unwrap();
+            let held = socket.connection.unwrap();
+            assert_eq!(
+                held.closed.as_ref().unwrap().closer_name(),
+                connection["closer"],
+                "{name}"
+            );
+            let (root, cancelled) = (session.artifacts(), AtomicBool::new(false));
+            for limit in [1, 7, 1000] {
+                let mut log = Log::new(&root, held.clone(), socket.parts.clone(), &cancelled);
+                assert_eq!(log.total(), truth.len() as u64, "{name}");
+                for item in pages(&mut log, limit) {
+                    let Item::Message(message) = item else {
+                        assert!(["lost-segment", "still-open"].contains(&name), "{name}");
+                        continue;
+                    };
+                    let truth = &truth[message.position as usize];
+                    told(&message, truth, kept);
+                    if limit != 7 {
+                        continue;
+                    }
+                    let again = log.message(message.direction, message.number).unwrap();
+                    assert_eq!(again.unwrap().position, message.position);
+                    // Whole, and in pieces that end anywhere.
+                    let (whole, holes) = log.bytes(&message, 0, usize::MAX).unwrap();
+                    if !kept {
+                        assert!(whole.is_empty());
+                        assert_eq!(holes.len(), usize::from(message.length > 0));
+                        continue;
+                    }
+                    assert!(holes.is_empty());
+                    assert_eq!(hex::encode(Sha256::digest(&whole)), truth["sha256"]);
+                    let mut joined = Vec::new();
+                    while joined.len() < whole.len() {
+                        let (piece, _) = log.bytes(&message, joined.len() as u64, 99_991).unwrap();
+                        joined.extend(piece);
+                    }
+                    assert_eq!(joined, whole);
+                    assert_eq!(message.preview, whole[..whole.len().min(4096)]);
+                    read_back += 1;
+                }
+            }
+        }
+        assert_eq!(read_back, if kept { 517 } else { 0 });
+    }
+}
+
+#[test]
+fn a_segment_that_is_not_stored_is_named_with_the_messages_it_held() {
+    let session = Session::open("content");
+    let (root, cancelled) = (session.artifacts(), AtomicBool::new(false));
+    for (name, reason, position, ranges) in [
+        ("lost-segment", "disk_reserve", 1, [(0, 1), (1, 1)]),
+        (
+            "still-open",
+            "capture_ended_before_acknowledgment",
+            1,
+            [(0, 0), (1, 1)],
+        ),
+    ] {
+        let socket = session.socket(name);
+        let connection = socket.connection.unwrap();
+        let loss = store::loss_of(&connection, &socket.parts, |_| false);
+        assert_eq!(loss.messages, [ranges[0].1, ranges[1].1], "{name}");
+        assert_eq!(loss.segments, 1);
+        let mut log = Log::new(&root, connection, socket.parts, &cancelled);
+        let lost: Vec<Item> = pages(&mut log, 1000)
+            .into_iter()
+            .filter(|item| matches!(item, Item::Lost { .. }))
+            .collect();
+        let [
+            Item::Lost {
+                position: at,
+                ranges: found,
+                reason: why,
+            },
+        ] = &lost[..]
+        else {
+            panic!("{name}: {lost:?}");
+        };
+        assert_eq!((*at, *found, why.as_str()), (position, ranges, reason));
+        assert_eq!(log.message(1, 1).unwrap().unwrap_err(), reason);
+        let error = log.message(1, 99).unwrap_err();
+        assert_eq!(error.status, 404, "a number the connection never had");
+    }
+}
+
+#[test]
+fn a_connection_says_who_closed_it_and_why() {
+    let session = Session::open("content");
+    let (root, cancelled) = (session.artifacts(), AtomicBool::new(false));
+    let endings = |name: &str| {
+        let socket = session.socket(name);
+        let mut log = Log::new(&root, socket.connection.unwrap(), socket.parts, &cancelled);
+        let (endings, complete) = log.endings().unwrap();
+        let kinds: Vec<&str> = endings.iter().map(|ending| ending.kind).collect();
+        (kinds.join(" "), endings, complete)
+    };
+    let (kinds, chat, complete) = endings("chat");
+    assert_eq!((kinds.as_str(), complete), ("page_close dropped", true));
+    for ending in &chat {
+        assert_eq!(ending.code, Some(1000));
+        assert_eq!(ending.reason.as_deref().map(str::len), Some(4));
+    }
+    assert_eq!((chat[0].clean, chat[1].clean), (None, Some(true)));
+    let (kinds, server, _) = endings("server-closes");
+    assert_eq!(kinds, "server_close dropped");
+    // The close frame says no code; what the page was told does.
+    assert_eq!((server[0].code, server[1].code), (None, Some(1001)));
+    let (kinds, refused, complete) = endings("refused");
+    assert_eq!((kinds.as_str(), complete), ("failed", true));
+    assert_eq!(refused[0].net_error, Some(-320));
+    assert!(refused[0].reason.as_deref().unwrap().contains("403"));
+    let (_, _, complete) = endings("still-open");
+    assert!(!complete, "its last segment is not stored");
+}
+
+/// Ends the recorded fixture does not have, written into the record of the
+/// connection the server refused: that one never opened either.
+#[test]
+fn a_connection_that_never_opened_says_who_ended_it() {
+    for (closer, state, name) in [
+        (1, "failed", "page"),
+        (4, "failed", "page_gone"),
+        (5, "failed", "browser"),
+        (6, "connecting", "still_open"),
+    ] {
+        let session = Session::open("content");
+        let path = session.root.path().join("events.jsonl");
+        let request = session.truth("refused")["request_id"].clone();
+        let mut changed = 0;
+        let events: String = std::fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .map(|line| {
+                let mut event: Value = serde_json::from_str(line).unwrap();
+                if event["type"] == "websocket_closed" && event["request_id"] == request {
+                    let mut payload = hex::decode(event["payload"].as_str().unwrap()).unwrap();
+                    // No code, no error, no reason: nobody gave any.
+                    payload[4..16].fill(0);
+                    payload[4] = closer;
+                    event["payload"] = hex::encode(payload).into();
+                    changed += 1;
+                }
+                event.to_string() + "\n"
+            })
+            .collect();
+        assert_eq!(changed, 1);
+        std::fs::write(&path, events).unwrap();
+        let socket = session.socket("refused").row["socket"].take();
+        assert_eq!(socket["state"], state, "closer {closer}");
+        assert_eq!(socket["closer"], name);
+        assert!(socket["code"].is_null() && socket["net_error"].is_null());
+    }
+}
+
+fn matching(session: &Session, name: &str, filter: Filter) -> (Vec<u64>, u64) {
+    let (root, cancelled) = (session.artifacts(), AtomicBool::new(false));
+    let socket = session.socket(name);
+    let mut log = Log::new(&root, socket.connection.unwrap(), socket.parts, &cancelled);
+    let scans = Scans::default();
+    // A deadline that has passed reads one segment a call, so the search is
+    // taken up again as often as the log has segments.
+    let mut calls = 0;
+    loop {
+        calls += 1;
+        let found = scans
+            .find("store", &mut log, &filter, Instant::now(), &cancelled)
+            .unwrap();
+        if found.complete {
+            assert!(calls <= log.parts.len().max(1));
+            let items = log.at(&found.matches, 0).unwrap();
+            assert_eq!(
+                items.last().map(Item::end),
+                found.matches.last().map(|last| last + 1)
+            );
+            return (found.matches, found.unjudged);
+        }
+    }
+}
+
+#[test]
+fn a_filter_finds_what_the_truth_holds() {
+    let session = Session::open("content");
+    let truth = session.truth("many-small")["messages"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let wanted = |keep: &dyn Fn(&Value) -> bool| -> Vec<u64> {
+        (0u64..)
+            .zip(&truth)
+            .filter(|(_, message)| keep(message))
+            .map(|(at, _)| at)
+            .collect()
+    };
+    let find = |filter: Filter| matching(&session, "many-small", filter);
+    let sent = Filter {
+        direction: Some(0),
+        ..Filter::default()
+    };
+    assert_eq!(find(sent), (wanted(&|m| m["direction"] == "sent"), 0));
+    let sized = Filter {
+        min_size: Some(7),
+        max_size: Some(8),
+        ..Filter::default()
+    };
+    let in_size = |m: &Value| (7..=8).contains(&m["length"].as_u64().unwrap());
+    assert_eq!(find(sized), (wanted(&in_size), 0));
+    let time = |m: &Value| m["time_ns"].as_str().unwrap().parse::<u64>().unwrap();
+    let (from, to) = (time(&truth[120]), time(&truth[430]));
+    let between = Filter {
+        from_ns: Some(from),
+        to_ns: Some(to),
+        ..Filter::default()
+    };
+    assert_eq!(find(between), ((120..=430).collect(), 0));
+    // The text is matched in the bytes, so the truth is the hash of each.
+    let one = &truth[250];
+    let socket = session.socket("many-small");
+    let (root, cancelled) = (session.artifacts(), AtomicBool::new(false));
+    let mut log = Log::new(&root, socket.connection.unwrap(), socket.parts, &cancelled);
+    let page = log.page(250, 1, 4096).unwrap();
+    let [Item::Message(message)] = &page[..] else {
+        panic!("one message");
+    };
+    assert_eq!(hex::encode(Sha256::digest(&message.preview)), one["sha256"]);
+    let text = Filter {
+        text: Some(String::from_utf8(message.preview.clone()).unwrap()),
+        ..Filter::default()
+    };
+    let (found, unjudged) = find(text);
+    assert!(found.contains(&250) && unjudged == 0);
+    // Both ends of a message that spans two segments, and where they meet.
+    let blob = session.socket("large");
+    let mut log = Log::new(&root, blob.connection.unwrap(), blob.parts, &cancelled);
+    let binary = Filter {
+        opcode: Some(2),
+        min_size: Some(300_000),
+        ..Filter::default()
+    };
+    assert_eq!(matching(&session, "large", binary), (vec![0], 0));
+    let long = log.message(0, 0).unwrap().unwrap();
+    let (bytes, _) = log.bytes(&long, 69_980, 20).unwrap();
+    let end = Filter {
+        direction: Some(0),
+        text: Some(String::from_utf8(bytes).unwrap()),
+        ..Filter::default()
+    };
+    assert_eq!(matching(&session, "large", end).0, vec![1]);
+    // What is not stored cannot be said to match, or not to.
+    let absent = Filter {
+        text: Some("no message holds this".into()),
+        ..Filter::default()
+    };
+    assert_eq!(matching(&session, "lost-segment", absent), (vec![], 2));
+}
+
+#[test]
+fn both_indexes_count_one_loss_and_the_same_connections() {
+    for kind in ["content", "metadata"] {
+        let session = Session::open(kind);
+        let mut index = session.index();
+        let request = SocketQuery {
+            session: session.session.clone(),
+            request: ((1u64 << 48) + 1).to_string(),
+            process: None,
+        };
+        let facts = index.websocket(&request).unwrap().facts;
+        assert_eq!((facts.connections, facts.refused_in_page), (13, 1));
+        assert_eq!((facts.messages, facts.loss.messages), ([109, 411], [1, 2]));
+        assert_eq!((facts.open, facts.loss.segments), (1, 2));
+        let recorder = facts.recorder.unwrap();
+        assert_eq!(recorder.payloads, kind == "content");
+        assert!(recorder.logs && recorder.others && recorder.ended);
+        // The page's own number names the same connection.
+        let by_page = index
+            .websocket(&SocketQuery {
+                request: "1".into(),
+                ..request
+            })
+            .unwrap();
+        let root = ((1u64 << 48) + 1).to_string();
+        assert_eq!(by_page.row["root"]["request_id"], root);
+        let refused = index
+            .websocket(&SocketQuery {
+                session: session.session.clone(),
+                request: "9".into(),
+                process: Some(300),
+            })
+            .unwrap();
+        assert_eq!(refused.row["type"], "socket");
+        assert_eq!(refused.row["socket"]["refusal"], "content_security_policy");
+    }
+}
+
+/// A segment as the browser writes it, for logs a fixture cannot hold.
+struct Writer {
+    bytes: Vec<u8>,
+}
+impl Writer {
+    fn new(index: u32, first: [u64; 2]) -> Self {
+        let mut bytes = b"REBWSLOG".to_vec();
+        bytes.extend([1, 0, 32, 0]);
+        bytes.extend(index.to_le_bytes());
+        bytes.extend(first[0].to_le_bytes());
+        bytes.extend(first[1].to_le_bytes());
+        Self { bytes }
+    }
+    fn entry(&mut self, kind: u8, direction: u8, flags: u8, number: u64, held: &[u8]) {
+        self.bytes.extend([kind, direction, 1, flags, 0, 0, 0, 0]);
+        self.bytes.extend(number.to_le_bytes());
+        self.bytes.extend(7u64.to_le_bytes());
+        self.bytes.extend((held.len() as u64).to_le_bytes());
+        self.bytes.extend(held);
+    }
+}
+
+#[test]
+fn a_damaged_or_newer_segment_is_read_as_far_as_it_says() {
+    let mut segment = Writer::new(3, [1, 2]);
+    segment.entry(log::MESSAGE, 1, 7, 1, b"abc");
+    segment.entry(99, 0, 1, 0, b"a kind of a later version");
+    segment.entry(log::MESSAGE, 2, 7, 2, b"defgh");
+    assert_eq!(log::header(&segment.bytes), Some((3, [1, 2])));
+    let read = |bytes: &[u8]| {
+        let mut entries = log::Entries::new(bytes);
+        let held: Vec<(u8, usize)> = entries.by_ref().map(|e| (e.kind, e.held)).collect();
+        (held, entries.whole())
+    };
+    let all = vec![(1, 3), (99, 25), (1, 5)];
+    assert_eq!(read(&segment.bytes), (all.clone(), true));
+    // Cut inside the bytes of the last entry, then inside its head.
+    let end = segment.bytes.len();
+    let mut short = all.clone();
+    short[2].1 = 2;
+    assert_eq!(read(&segment.bytes[..end - 3]), (short, false));
+    assert_eq!(read(&segment.bytes[..end - 20]), (all[..2].to_vec(), false));
+    // A length no segment can have ends the walk where it stands.
+    segment.bytes[end - 5 - 8..end - 5].copy_from_slice(&u64::MAX.to_le_bytes());
+    assert_eq!(read(&segment.bytes).0.last(), Some(&(1, 5)));
+    assert_eq!(log::header(b"REBWSLOG"), None);
+}
+
+/// Damage under the reader's feet is one named hole, not a wrong message.
+#[test]
+fn a_changed_file_is_named_and_the_rest_still_reads() {
+    let session = Session::open("content");
+    let socket = session.socket("many-small");
+    let part = &socket.parts[1];
+    let path = session
+        .artifacts()
+        .join("blobs")
+        .join(format!("{}.bin", hex::encode(part.sha256)));
+    let mut bytes = std::fs::read(&path).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 1;
+    std::fs::write(&path, bytes).unwrap();
+    let (root, cancelled) = (session.artifacts(), AtomicBool::new(false));
+    let mut log = Log::new(
+        &root,
+        socket.connection.unwrap(),
+        socket.parts.clone(),
+        &cancelled,
+    );
+    let items = pages(&mut log, 50);
+    let lost: HashSet<&str> = items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Lost { reason, .. } => Some(reason.as_str()),
+            Item::Message(_) => None,
+        })
+        .collect();
+    assert_eq!(lost, HashSet::from(["file_damaged"]));
+    let held = items
+        .iter()
+        .filter(|i| matches!(i, Item::Message(_)))
+        .count() as u64;
+    assert_eq!(held + part.started(), log.total());
+}
+
+/// A search reads each message on its own: a match says which message holds it
+/// and where, and no text spans the head between two of them.
+#[test]
+fn a_search_reads_each_message_of_a_segment_on_its_own() {
+    let session = Session::open("content");
+    let artifacts = session.artifacts();
+    let manifest = std::fs::read_to_string(artifacts.join("manifest.jsonl")).unwrap();
+    let mut joined = [Vec::new(), Vec::new()];
+    let mut texts = 0;
+    for part in session.socket("large").parts {
+        let id = part.artifact.to_string();
+        let line = manifest
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap());
+        let artifact = line.into_iter().find(|a| a["artifact_id"] == id).unwrap();
+        let blob = artifacts.join(artifact["content_path"].as_str().unwrap());
+        let segment = std::fs::read(blob).unwrap();
+        for text in super::text::texts(&segment).unwrap() {
+            let named = text.named(0);
+            if named["entry"] != "message" {
+                continue;
+            }
+            for at in [0, text.bytes.len() - 1] {
+                assert_eq!(segment[text.place(at)], text.bytes[at]);
+            }
+            let side = usize::from(named["direction"] == "received");
+            assert_eq!(named["offset"].is_null(), !joined[side].is_empty());
+            joined[side].extend_from_slice(&text.bytes);
+            texts += 1;
+        }
+    }
+    assert_eq!(texts, 3, "one of the two messages is in two segments");
+    for message in session.truth("large")["messages"].as_array().unwrap() {
+        let side = usize::from(message["direction"] == "received");
+        assert_eq!(
+            message["sha256"],
+            hex::encode(Sha256::digest(&joined[side]))
+        );
+    }
+}

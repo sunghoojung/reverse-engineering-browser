@@ -23,7 +23,7 @@ from unittest import mock
 
 from agent_swarm import owned_vm
 from agent_swarm.backend import Backend
-from vmre_kit import bytecode, machine, pagereads, report, rerun, verbs
+from vmre_kit import bytecode, machine, pagereads, programs, report, rerun, verbs
 from vmre_kit.mcp import TARGET, Refused
 from vmre_kit.rerun import Inputs
 from vmre_kit.session import NotAuthorized, Session
@@ -280,6 +280,42 @@ class Pure(unittest.TestCase):
         text = captured(lambda: verbs.scan(whole, verbs.Options(Path("unused"), requests=9000, rows=99)))
         self.assertIn("5000 requests that send data\n", text)
         self.assertNotIn("shown", text)
+
+    def test_what_came_over_a_websocket_is_shown_and_tried_as_a_program(self) -> None:
+        program = bytes(range(200)) * 3
+        row = {"id": "S1:7:281474976710657", "path": "/live", "root": {"session_id": "1", "request_id": "281474976710657", "process_id": "7"},
+               "members": [{"process_id": "300", "request_id": "12"}, {"process_id": "7", "request_id": "281474976710657"}],
+               "socket": {"state": "still_open", "sent": {"messages": 1}, "received": {"messages": 2}}}
+        held = [{"direction": "sent", "number": 0, "length": 5, "complete": True, "missing": None,
+                 "preview": {"encoding": "utf-8", "text": "hello", "whole": True}},
+                {"not_stored": {"sent": {"first": 1, "count": 0}, "received": {"first": 0, "count": 1}}, "missing": "disk_reserve"},
+                {"direction": "received", "number": 1, "length": 600, "complete": True, "missing": None,
+                 "preview": {"encoding": "hex", "text": program[:256].hex(), "whole": False}}]
+
+        def messages(offset=0, limit=100, direction=None, **_):
+            found = [one for one in held if direction in (None, one.get("direction"))][int(offset):][:int(limit)]
+            return {"messages": found, "next_offset": None}
+
+        def message(offset=0, **asked):
+            self.assertEqual((asked["direction"], asked["number"], asked["process_id"]), ("received", 1, "7"))
+            start = int(offset)
+            return {"text": program[start:start + 400].hex(), "next_offset": 400 if start == 0 else None}
+
+        def session(recorded: bool, rows: list) -> Session:
+            return Session(Overlay({
+                "get_requests": lambda **_: {"requests": rows, "connections": {"recorded": recorded}, "next_offset": None},
+                "get_request_stack": lambda **asked: {"frames": [], "status": f"none_of_{asked['request_id']}"}, "get_websocket_messages": messages,
+                "get_websocket_message": message}))
+        text = captured(lambda: verbs._sockets(session(True, [row]), verbs.Options(Path("unused"))))
+        self.assertIn("1 WebSockets\n  /live  still open: 1 sent, 2 received; request 281474976710657\n    from: none of 12\n", text)
+        self.assertIn("sent 0, 5 bytes: hello", text)
+        self.assertIn("messages that are not stored: disk_reserve", text)
+        found = programs._received(session(True, [row]))
+        self.assertEqual([bytes(one.values) for one in found], [program])
+        self.assertIn("message 1 received over WebSocket 281474976710657", found[0].source)
+        # An empty list is "none" only when the browser looked for them.
+        self.assertEqual(captured(lambda: verbs._sockets(session(True, []), verbs.Options(Path("unused")))), "no WebSocket\n")
+        self.assertIn("did not record them", captured(lambda: verbs._sockets(session(False, []), verbs.Options(Path("unused")))))
 
     def test_a_session_with_nothing_to_judge_by_says_what_it_looked_at(self) -> None:
         def page(key, rows):

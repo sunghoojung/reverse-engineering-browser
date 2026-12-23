@@ -682,6 +682,7 @@
         artifact_blobs_unreadable: 'Stored files could not be read', artifact_manifest_grown: 'The list of stored files grew after the capture',
         artifact_manifest_damaged: 'The list of stored files is damaged', artifact_manifest_unreadable: 'The list of stored files could not be read',
         artifact_store_unchecked: 'Stored files not checked in time', artifact_capture_failed: 'Scripts, modules or buffers not stored',
+        connections_not_recorded: 'Connections that were not recorded', websocket_messages_lost: 'WebSocket messages not stored',
         request_content_not_retained: 'Request content not kept', configuration_missing: 'The session\'s settings are gone',
         configuration_unreadable: 'The session\'s settings are not readable', configuration_contradicts_store: 'The session\'s settings and files disagree',
         recording_incomplete: 'The recording is not whole', recording_not_judged_yet: 'The recording is not checked yet',
@@ -737,7 +738,7 @@
       // with the raw code and the backend's whole message on the label.
       function completenessRow(cause, kind) {
         const content = cause.code === 'request_content_not_retained' ? COMPLETENESS_CONTENT[cause.category] : null;
-        const kinds = cause.code === 'capture_exclusion' && typeof cause.kind === 'string' && cause.kind ? cause.kind : null;
+        const kinds = ['capture_exclusion', 'connections_not_recorded'].includes(cause.code) && typeof cause.kind === 'string' && cause.kind ? cause.kind : null;
         const row = {group: kind.group, label: content ? `${content} not kept` : kinds ? capitalized(kinds) : COMPLETENESS_CAUSES[cause.code] ?? capitalized(cause.code.replaceAll('_', ' ')),
           detail: completenessDetail(cause),
           raw: {text: `${cause.code}: ${cause.message}`, copy: typeof cause.reason === 'string' ? cause.reason : cause.code}};

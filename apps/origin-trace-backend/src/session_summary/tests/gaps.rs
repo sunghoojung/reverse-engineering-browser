@@ -103,7 +103,7 @@ fn a_sample_policy_exclusion_is_a_note_apart_from_the_losses() {
     let completeness = &summary["completeness"];
     assert_eq!(
         completeness["exclusions"],
-        json!(["sample_policy_excluded"])
+        json!(["connections_not_recorded", "sample_policy_excluded"])
     );
     assert_eq!(completeness["losses"], json!(["named_gap"]));
 }

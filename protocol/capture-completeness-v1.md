@@ -199,7 +199,7 @@ The broker stores the record like any other valid one and applies neither the
 category mask nor the session deadline to it: it accounts for what the session
 recorded and is not an observation. A malformed one is refused with reason
 `typed_payload` like any other record, and a producer's `broker_refusal`
-remains refused. The event index (`reb-event-index-v1/18`) folds each record
+remains refused. The event index (`reb-event-index-v1/20`) folds each record
 into `capture_end_spans`, one row per record, and the verdict reads the rows,
 so a second record of a process never hides the first.
 
@@ -951,6 +951,8 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `capture_support_unconfirmed` | unproven | Captures asked for whose support the launcher could not confirm. |
 | `capture_limits` | exclusion | A sample count, list, hash or time limit that narrowed what was recorded. |
 | `capture_exclusion` | exclusion | Browser-internal evidence the capture counted instead of recorded (`capture_exclusion` records). |
+| `connections_not_recorded` | exclusion | No `websocket_recorder` record: this browser did not record or count WebSocket, WebTransport and WebRTC connections, or, with one that lacks bit 2, it did not count the last two. `kind` names what nothing looked for ([native WebSocket v1](native-websocket-v1.md#what-a-session-says-it-left-out)). |
+| `websocket_messages_lost` | loss | Messages of a WebSocket of which no byte or not every byte is stored, each counted once: `count`, and in `sent` and `received`. `segments` counts the segments of the message logs that are not there. |
 | `buffers_left_out` | exclusion | Buffers the capture leaves out on purpose. |
 | `category_mask` | exclusion | Records of categories the session's mask leaves out. |
 | `sensitive_artifacts_withheld` | exclusion | Artifacts withheld because they hold credentials. |

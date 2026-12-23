@@ -42,11 +42,24 @@ fn api(sequence: u64) -> Value {
     window_event(sequence, "canvas", "api_call", "")
 }
 
-/// Stream 100's events `first..=last` except the numbers in `lost`.
+/// Stream 100's events `first..=last` except the numbers in `lost`. The first
+/// of the stream says that the browser recorded every connection.
 pub(crate) fn events_except(first: u64, last: u64, lost: &[u64]) -> Vec<Value> {
     (first..=last)
         .filter(|sequence| !lost.contains(sequence))
-        .map(api)
+        .map(|sequence| {
+            if sequence > 1 {
+                return api(sequence);
+            }
+            let mut payload = [0u8; 80];
+            payload[..6].copy_from_slice(&[1, 0, 80, 0, 1, 0b111]);
+            let mut recorder = window_event(sequence, "network", "websocket_recorder", "");
+            recorder["payload"] = json!(hex::encode(payload));
+            recorder["payload_size"] = json!(payload.len());
+            recorder["resource_type"] = json!(0);
+            recorder["request_id"] = json!("0");
+            recorder
+        })
         .collect()
 }
 

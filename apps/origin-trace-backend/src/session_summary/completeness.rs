@@ -6,9 +6,10 @@ use crate::{
     event_index::{self, Ends, Indexes},
     index_db::{Position, SqlResult},
     session_completeness::{
-        self, ArtifactNames, Files, IndexState, Inputs, LeftOut, Unattributed,
+        self, ArtifactNames, Connections, Files, IndexState, Inputs, LeftOut, Unattributed,
         files::{self, Record, Stores},
     },
+    websocket::store::{self, Loss},
 };
 use rusqlite::Connection;
 use serde_json::Value;
@@ -24,7 +25,7 @@ const EXAMPLES: usize = 8;
 /// The last comparison of the events' artifact ids with the manifest, by what
 /// it was made from, so the summary, which is read often, does not make it
 /// again for the same index position and the same read of the manifest.
-type Memo = ((String, u64, u64, u64), ArtifactNames);
+type Memo = ((String, u64, u64, u64), (ArtifactNames, Loss));
 static LAST_NAMES: Mutex<Option<Memo>> = Mutex::new(None);
 
 /// How long an answer spends reading the artifact manifest and the blobs'
@@ -45,6 +46,8 @@ fn label(class: u8) -> LeftOut {
         Some("webui_renderer" | "webui_request") => {
             ("browser-internal page", "browser-internal pages")
         }
+        Some("web_transport") => ("WebTransport session", "WebTransport sessions"),
+        Some("web_rtc_connection") => ("WebRTC connection", "WebRTC connections"),
         _ => ("browser-internal request", "browser-internal requests"),
     };
     LeftOut { one, many }
@@ -60,7 +63,8 @@ pub fn read_files(stores: &Stores<'_>, verify: bool) -> Files {
     )
 }
 
-/// The artifact ids the events name, against the manifest the receiver wrote.
+/// The artifact ids the events name, against the manifest the receiver wrote,
+/// and what the WebSocket connections lost when a segment of a log is not in it.
 /// None while that cannot be said: the index has not read the whole store,
 /// the manifest was not read to its end, cannot be read or holds a line that
 /// is no artifact (the id may be in it).
@@ -69,7 +73,7 @@ pub(super) fn names(
     position: &Position,
     stopped: Option<&str>,
     files: &Files,
-) -> Result<Option<ArtifactNames>> {
+) -> Result<Option<(ArtifactNames, Loss)>> {
     use session_completeness::artifact_store::Manifest;
     let store = &files.artifact_store;
     let readable = matches!(store.manifest, Manifest::Absent | Manifest::Present { .. });
@@ -99,7 +103,7 @@ pub(super) fn names(
         return Ok(Some(names.clone()));
     }
     let manifest: HashSet<u64> = store.scan.ids.as_slice().iter().copied().collect();
-    let mut names = ArtifactNames::default();
+    let (mut names, mut absent) = (ArtifactNames::default(), HashSet::new());
     let mut statement = connection
         .prepare_cached("SELECT artifact, failed FROM artifact_refs ORDER BY artifact")
         .sql()?;
@@ -114,11 +118,13 @@ pub(super) fn names(
             names.failed += 1;
         } else {
             names.unaccounted += 1;
+            absent.insert(id);
             if names.examples.len() < EXAMPLES {
                 names.examples.push(id);
             }
         }
     }
+    let names = (names, store::session_loss(connection, &absent)?);
     if let Some(key) = key {
         *LAST_NAMES
             .lock()
@@ -133,7 +139,7 @@ pub(super) fn assess(
     ends: &Ends,
     position: &Position,
     stopped: Option<&str>,
-    names: Option<&ArtifactNames>,
+    names: Option<&(ArtifactNames, Loss)>,
     files: &Files,
     broker_connected: bool,
 ) -> Value {
@@ -163,7 +169,11 @@ pub(super) fn assess(
         ends,
         exclusions: &exclusions,
         exclusion_records: &stored.exclusion_records,
-        names,
+        names: names.map(|(names, _)| names),
+        connections: Connections {
+            recorder: stored.sockets.recorder,
+            loss: names.map_or(stored.sockets.loss, |(_, loss)| *loss),
+        },
         left_out: &left_out,
         failures: &failures,
         content: &stored.content,
@@ -190,6 +200,7 @@ pub(super) fn without_store(files: &Files, broker_connected: bool) -> Value {
         exclusions: &[],
         exclusion_records: &session_completeness::ExclusionRecords::new(),
         names: None,
+        connections: Connections::default(),
         left_out: &[],
         failures: &[],
         content: &[],

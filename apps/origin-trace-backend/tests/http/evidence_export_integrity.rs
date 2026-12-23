@@ -372,6 +372,7 @@ async fn a_package_takes_every_record_the_stores_take() {
             "3",
         ),
         ("network_request", &network, "0", "3"),
+        ("websocket", &["websocket_messages"], "0", "3"),
         ("request_stack", &["stack"], "9", "3"),
         ("stack_script", &["javascript"], "9", "3"),
         ("compiled_script", &["javascript"], "9", "0"),
@@ -381,8 +382,8 @@ async fn a_package_takes_every_record_the_stores_take() {
     for (origin, kinds, context, creator) in &combinations {
         for kind in *kinds {
             let mut record = base.clone();
-            let sensitive =
-                network.contains(kind) || ["response_body", "canvas_data_url"].contains(kind);
+            let sensitive = network.contains(kind)
+                || ["response_body", "canvas_data_url", "websocket_messages"].contains(kind);
             for (field, value) in [
                 ("artifact_id", json!((artifacts.len() + 1).to_string())),
                 ("kind", json!(kind)),

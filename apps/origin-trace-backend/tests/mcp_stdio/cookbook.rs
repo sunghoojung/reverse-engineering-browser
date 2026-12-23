@@ -24,7 +24,7 @@ const NEEDS_A_BROWSER: [&str; 8] = [
 
 /// The list a tool answers with. An empty one reads as "nothing is there", so
 /// a recipe that filters everything out fails.
-const ROWS: [(&str, &str); 16] = [
+const ROWS: [(&str, &str); 17] = [
     ("get_artifacts", "/artifacts"),
     ("get_events", "/events"),
     ("get_origin_trace", "/steps"),
@@ -39,6 +39,7 @@ const ROWS: [(&str, &str); 16] = [
     ("get_wasm_pseudocode", "/lines"),
     ("get_wasm_runs", "/runs"),
     ("get_wasm_value_flow", "/nodes"),
+    ("get_websocket_messages", "/messages"),
     ("inspect_wasm", "/rows"),
     ("search_artifact_text", "/matches"),
 ];
@@ -88,8 +89,10 @@ fn plant(server: &Server) {
             .map(|line| serde_json::from_str::<Value>(line).unwrap())
             .collect::<Vec<_>>()
     };
-    let last = records("events.jsonl").pop().unwrap();
-    let mut sequence = last["sequence_number"]
+    let stored = records("events.jsonl");
+    let like = stored.iter().rfind(|event| event["category"] == "vm");
+    let like = like.unwrap();
+    let mut sequence = stored.last().unwrap()["sequence_number"]
         .as_str()
         .unwrap()
         .parse::<u64>()
@@ -103,7 +106,7 @@ fn plant(server: &Server) {
     ]
     .map(|(category, kind, parent, artifact)| {
         sequence += 1;
-        let mut event = last.clone();
+        let mut event = like.clone();
         event["sequence_number"] = json!(sequence.to_string());
         event["monotonic_time_ns"] = json!((1_000_000 * sequence).to_string());
         event["category"] = json!(category);
@@ -118,7 +121,8 @@ fn plant(server: &Server) {
     append("events.jsonl", &events);
     let manifest = records("artifacts/manifest.jsonl");
     let mut artifacts = Vec::new();
-    let script = "const sha256 = data => crypto.subtle.digest(\"SHA-256\", data);\n";
+    let script = "const sha256 = data => crypto.subtle.digest(\"SHA-256\", data);\n\
+        socket.onmessage = event => apply(JSON.parse(event.data));\n";
     for (id, like, bytes) in [
         (DIGEST, MODULE, digest_module()),
         ("51", SCRIPT, script.as_bytes().to_vec()),

@@ -30,6 +30,7 @@ fn entry_of(root: &Path, bytes: &[u8]) -> (Entry, Value) {
         document: document(""),
         request_body: Some(open()),
         response_body: Some(open()),
+        messages: None,
     };
     (entry, document(text.unwrap_or(&encoded)))
 }

@@ -212,7 +212,12 @@ fn summary_counts_frames_gaps_and_names_what_went_wrong() {
         .collect::<Vec<_>>();
     assert_eq!(
         codes,
-        vec!["wasm_without_artifacts", "sequence_gaps", "named_gap"]
+        vec![
+            "wasm_without_artifacts",
+            "sequence_gaps",
+            "named_gap",
+            "connections_not_recorded"
+        ]
     );
     let gap = &summary["checks"][2];
     assert_eq!(gap["reason"], "native_wasm_dispatch_budget_incomplete");

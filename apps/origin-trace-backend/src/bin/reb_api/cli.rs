@@ -93,11 +93,11 @@ pub(super) enum Action {
         #[arg(long)]
         omit_content: bool,
         /// Also list the content reads (get_artifact_text, search_artifact_text,
-        /// search_wasm_inspection, export_requests_har, and the offline Wasm
-        /// runs run_wasm_function, get_wasm_runs and get_wasm_run_memory, the
-        /// first of which also needs --allow-effects, and get_browser_screenshot,
-        /// which also needs --allow-session-start, and
-        /// get_recording_function_source) and lay out request and
+        /// search_wasm_inspection, get_websocket_message, export_requests_har,
+        /// and the offline Wasm runs run_wasm_function, get_wasm_runs and
+        /// get_wasm_run_memory, the first of which also needs --allow-effects,
+        /// and get_browser_screenshot, which also needs --allow-session-start,
+        /// and get_recording_function_source) and lay out request and
         /// response bodies with get_source_format. get_browser_snapshot then
         /// also returns page text. Their results are captured content that goes
         /// to the model provider. Not authorization.

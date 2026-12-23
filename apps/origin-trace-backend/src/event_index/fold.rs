@@ -10,7 +10,7 @@ use crate::{
         unreadable::{self, NOT_A_RECORD, TOO_LONG},
     },
     origin_trace::Reference,
-    session_summary,
+    session_summary, websocket,
 };
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
@@ -390,6 +390,7 @@ impl index_db::Fold for EventFold {
                 } else {
                     self.summary.record(&event);
                     artifact_ref(transaction, &event)?;
+                    websocket::store::fold(transaction, &event)?;
                     thread_record(transaction, &event, start)?;
                     if let Some((category, reason)) = broker_refusal::reason(&event) {
                         broker_refusal::count(&mut self.refusals, category, reason, 1);
@@ -405,6 +406,7 @@ impl index_db::Fold for EventFold {
                 if counted(&event) {
                     self.summary.record(&event);
                     artifact_ref(transaction, &event)?;
+                    websocket::store::fold(transaction, &event)?;
                     self.gap(transaction, &reference, &event)?;
                     budget_gap(transaction, &event, start)?;
                 } else {

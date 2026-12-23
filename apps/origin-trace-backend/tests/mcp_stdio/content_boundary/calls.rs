@@ -1,6 +1,7 @@
 //! The calls the walk makes. Arguments come from each tool's own input
 //! schema, so a new operation or parameter is called without a change here;
 //! only request bodies and combinations a schema cannot say are written out.
+use super::sockets::SOCKET;
 use super::store::{self, BYTECODE, COOKIE, MODULE, REBUILT_MODULE, REQUEST, SCRIPT};
 use crate::support::{Server, repo_path};
 use serde_json::{Map, Value, json};
@@ -75,7 +76,7 @@ impl Planted {
         let known = match name {
             "artifact_id" => self.ids(),
             "compare_artifact_id" => vec![json!(MODULE), json!(REBUILT_MODULE), json!("22")],
-            "request_id" => vec![json!(REQUEST)],
+            "request_id" => vec![json!(REQUEST), json!(SOCKET)],
             "process_id" | "root_process_id" => vec![json!(7)],
             "session_id" | "sequence_number" | "root_sequence_number" => vec![json!(1)],
             "stream" => vec![json!(1), json!(2)],

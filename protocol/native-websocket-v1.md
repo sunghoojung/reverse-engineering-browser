@@ -9,8 +9,7 @@ one channel in Blink, so both are covered by the same records.
 A connection is a row of Traffic like any request. It uses the network records
 of [network v2](native-network-v2.md) and [network v3](native-network-v3.md) for
 everything a request has, and four records of its own for what a request does
-not have. This contract replaces the retired CDP capture
-([WebSocket capture v1](websocket-capture-v1.md)).
+not have.
 
 [The fixture](#the-fixture) holds two whole sessions with every case below, made
 by the real encoder and stored by the real receiver and broker. Build and check

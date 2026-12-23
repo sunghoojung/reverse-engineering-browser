@@ -423,6 +423,13 @@ const controlledBudgets = [
   assert.deepEqual(Array.from(chip.breakdown.rows, row => row.label), ['Sampling budgets · vm', 'Sample policy · vm']);
   assert.equal(chip.breakdown.note, '');
 }
+{
+  // A filter reason this UI has no label for is a policy exclusion by its ending, never a loss.
+  const classes = api.captureGapClasses({namedGaps: [{category: 'vm', reason: 'native_wasm_table_filtered', count: 7n},
+    {category: 'vm', reason: 'native_wasm_dispatch_transport_unavailable', count: 2n}]});
+  assert.deepEqual(Array.from(classes, entry => [entry.key, entry.tone, entry.count]), [['lost:vm', 'loss', 2n], ['policy:vm', 'limit', 7n]]);
+  assert.equal(api.captureGapStatusChip(classes).text, '2 gaps · capture limits');
+}
 assert.deepEqual({...chips.reason('native_wasm_dispatch_filtered')}, {label: 'Wasm br_table excluded', kind: 'policy',
   meaning: 'The sample policy excluded these executions: none was sampled or took a sample slot.'});
 // A capture from an earlier build names a browser per-function cap. It is
@@ -472,7 +479,7 @@ console.log('PASS module backlog markers: v0.6.0 records stay a reported loss, p
 // build, a module the artifact credit could not take.
 {
   const flowSource = await readFile(new URL('../apps/research-ui/flow_timeline.js', import.meta.url), 'utf8');
-  const flow = runInNewContext(`${flowSource};({flowGapMeaning, flowGapNotes, flowGapMarkText})`, context);
+  const flow = runInNewContext(`${flowSource};({flowGapMeaning, flowGapNotes, flowGapMarkText, flowGapSummary})`, context);
   const credit = 'the renderer artifact credit had too little room left for these records\' module copies, so they were not sent';
   assert.equal(flow.flowGapMeaning('native_wasm_module_backlog'), `${credit}; the count is records`);
   for (const reason of ['native_wasm_dispatch_module_backlog', 'native_wasm_indirect_module_backlog', 'native_wasm_execution_module_backlog'])
@@ -487,11 +494,19 @@ console.log('PASS module backlog markers: v0.6.0 records stay a reported loss, p
     'br_table execution its sample window refused at func 9 +0x1000000');
   assert.equal(flow.flowGapMarkText({kind: 'call_indirect', omitted: 3}), 'at least 3 call_indirect executions the sample window omitted');
   const tally = () => ({identities: 0, omitted: 0, undecoded: 0});
-  assert.deepEqual(Array.from(flow.flowGapNotes({records: 3, dropped: 0n,
+  assert.deepEqual(Array.from(flow.flowGapNotes({lost: 3, excluded: 0, dropped: 0n, policy: new Set(),
     named: [{reason: 'native_wasm_dispatch_module_backlog', count: 2}],
     overflow: {br_table: {...tally(), identities: 1}, call_indirect: tally()}})),
   [`native_wasm_dispatch_module_backlog ×2 (${credit}; the count is sample windows, not records)`,
     'br_table executions their sample window refused: 1 named in overflow records']);
+  // What the session's own policy left out is counted apart, with the overflow records it explains.
+  const owner = {gaps: [{reason: 'native_wasm_dispatch_filtered', weight: 0n}, {reason: 'native_wasm_indirect_filtered', weight: 0n},
+    {reason: 'native_wasm_indirect_budget_incomplete', weight: 0n}],
+  overflow: [{kind: 'br_table', function_index: 4, offset: 9}, {kind: 'call_indirect', function_index: 5, offset: 9}]};
+  const mixed = flow.flowGapSummary(owner);
+  assert.deepEqual([mixed.excluded, mixed.lost, {...mixed.streams}], [3, 2, {calls: false, requests: false, br_table: false, call_indirect: true}]);
+  assert.deepEqual(Array.from(flow.flowGapNotes(mixed)).slice(-2), ['br_table executions the sample policy left out: 1 named in overflow records',
+    'call_indirect executions their sample window refused: 1 named in overflow records']);
 }
 console.log('PASS Flow timeline gap meanings name each module backlog unit and the window that refused an overflow record');
 

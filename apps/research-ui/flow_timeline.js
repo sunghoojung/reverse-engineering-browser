@@ -84,7 +84,7 @@ function flowGapMeaning(reason) {
   if (reason === 'native_js_dispatch_ids_exhausted') return 'one V8 isolate, the documents\' or one worker\'s, used every dispatch activation ID it has, so its later activations were not recorded';
   if (reason === 'native_wasm_module_backlog') return 'the renderer artifact credit had too little room left for these records\' module copies, so they were not sent; the count is records';
   if (reason.endsWith('_module_backlog')) return `the renderer artifact credit had too little room left for these records' module copies, so they were not sent; the count is ${reason.startsWith('native_guest_') ? 'guest adapter configurations' : 'sample windows'}, not records`;
-  if (samplePolicyFilterGapLabels.has(reason) || reason.includes('filtered')) return 'the sample policy excluded these executions before they took a sample slot';
+  if (isSamplePolicyReason(reason)) return 'the sample policy excluded these executions before they took a sample slot';
   if (reason.includes('limit_or_invalid') || reason.includes('module_invalid')) return 'records were refused as malformed or outside a structural bound';
   if (samplingBudgetGapLabels.has(reason)) return `the ${samplingBudgetGapLabels.get(reason)} sampling budget filled; later executions were not sampled`;
   if (/budget|limit|capped/.test(reason)) return FLOW_GAP_BUDGETS[flowGapStream(reason)];
@@ -200,17 +200,23 @@ function flowReadInvocation(event, record, owner, model) {
 }
 
 /** One process's refusals and losses, each counted: named gap reasons, queue
- * drop markers and the overflow records that name refused executions. */
+ * drop markers and the overflow records that name refused executions. What the
+ * session's own sample policy left out is `excluded` and no loss: it names
+ * whole modules and functions, so it takes nothing from a sampled site. An
+ * overflow record is the policy's when its stream names no other reason. */
 function flowGapSummary(owner) {
   const named = new Map(), overflow = {br_table: {identities: 0, omitted: 0, undecoded: 0}, call_indirect: {identities: 0, omitted: 0, undecoded: 0}};
   const streams = {calls: false, requests: false, br_table: false, call_indirect: false};
-  let dropped = 0n;
+  const policy = new Set();
+  let dropped = 0n, excluded = 0;
   for (const gap of owner.gaps) {
     if (!gap.reason) { dropped += gap.weight; continue; }
     const entry = named.get(gap.reason) ?? {reason: gap.reason, stream: flowGapStream(gap.reason), count: 0};
     entry.count += 1; named.set(gap.reason, entry);
-    if (entry.stream in streams) streams[entry.stream] = true;
+    if (isSamplePolicyReason(gap.reason)) { excluded += 1; policy.add(entry.stream); }
+    else if (entry.stream in streams) streams[entry.stream] = true;
   }
+  for (const kind of policy) if (streams[kind]) policy.delete(kind);
   for (const item of owner.overflow) {
     const tally = overflow[item.kind];
     // Several omitted records of one budget epoch hold the same running
@@ -218,14 +224,15 @@ function flowGapSummary(owner) {
     if (item.omitted) tally.omitted = Math.max(tally.omitted, item.omitted);
     else if (item.undecoded) tally.undecoded += 1;
     else tally.identities += 1;
-    streams[item.kind] = true;
+    if (policy.has(item.kind)) excluded += 1;
+    else streams[item.kind] = true;
   }
-  return {named: [...named.values()], dropped, overflow, streams, records: owner.gaps.length + owner.overflow.length};
+  return {named: [...named.values()], dropped, overflow, streams, policy, excluded, lost: owner.gaps.length + owner.overflow.length - excluded};
 }
 /** Plain sentences for one process's gaps, at most `maxGapReasons` reasons. */
 function flowGapNotes(gaps) {
   const limits = FLOW_TIMELINE_LIMITS;
-  if (!gaps?.records) return [];
+  if (!gaps?.lost && !gaps?.excluded) return [];
   const notes = gaps.named.slice(0, limits.maxGapReasons).map(entry => `${entry.reason} ×${entry.count} (${flowGapMeaning(entry.reason)})`);
   if (gaps.named.length > limits.maxGapReasons) notes.push(countText(gaps.named.length - limits.maxGapReasons, 'more gap reason'));
   for (const kind of ['br_table', 'call_indirect']) {
@@ -233,7 +240,7 @@ function flowGapNotes(gaps) {
     if (tally.identities) parts.push(`${flowNumber(tally.identities)} named in overflow records`);
     if (tally.omitted) parts.push(`at least ${flowNumber(tally.omitted)} more omitted`);
     if (tally.undecoded) parts.push(`${countText(tally.undecoded, 'overflow record')} this backend does not decode`);
-    if (parts.length) notes.push(`${kind} executions their sample window refused: ${parts.join(', ')}`);
+    if (parts.length) notes.push(`${kind} executions ${gaps.policy.has(kind) ? 'the sample policy left out' : 'their sample window refused'}: ${parts.join(', ')}`);
   }
   if (gaps.dropped > 0n) notes.push(`${countText(gaps.dropped, 'record')} dropped by a full queue`);
   return notes;
@@ -555,7 +562,7 @@ function createFlowTimeline({root, onSelect, onFollow, onUpdate, onState = () =>
   function render() {
     const processes = model?.processes ?? [];
     const options = processes.map(item => {
-      const option = flowElement('option', '', `renderer ${item.process} · ${flowProcessCounts(item)}${item.gaps.records ? ' · gaps' : ''}`);
+      const option = flowElement('option', '', `renderer ${item.process} · ${flowProcessCounts(item)}${item.gaps.lost ? ' · gaps' : ''}`);
       option.value = String(item.process); return option;
     });
     processSelect.replaceChildren(...options);
@@ -597,7 +604,7 @@ function createFlowTimeline({root, onSelect, onFollow, onUpdate, onState = () =>
     const parts = [];
     const lines = flowGapNotes(view?.gaps);
     if (lines.length) parts.push(`Gaps in renderer ${view.process}: ${lines.join('; ')}.`);
-    const others = processes.filter(item => item !== view && item.gaps.records).map(item => item.process);
+    const others = processes.filter(item => item !== view && item.gaps.lost).map(item => item.process);
     if (others.length) parts.push(`${countWord(others.length, 'Renderer')} ${others.join(', ')} also ${countWord(others.length, 'has', 'have')} gaps.`);
     const counted = [];
     if (scan.sequence > 0n) counted.push(`${scan.sequence.toLocaleString('en-US')}${scan.sequenceSaturated ? ' or more' : ''} sequence ${countWord(scan.sequence, 'number')} missing`);
@@ -744,9 +751,10 @@ function createFlowTimeline({root, onSelect, onFollow, onUpdate, onState = () =>
     if (hidden) line.append(place(flowElement('span', 'flow-tl-more', `+${hidden} not drawn`), X(track.last) + 12, mid - 8));
   }
   function drawGaps(line, label, X, mid) {
-    const {records} = view.gaps, counted = countText(records, 'record');
+    const {lost, excluded} = view.gaps, counted = countText(lost + excluded, 'record');
     const meta = flowElement('span', 'flow-tl-meta', view.hidden.gaps ? `${counted}, ${view.drawnGaps.length} drawn` : counted);
-    meta.title = `${counted} of refused or lost evidence${view.hidden.gaps ? `, ${flowNumber(view.hidden.gaps)} not drawn` : ''}`;
+    const totals = [lost ? `${countText(lost, 'record')} of refused or lost evidence` : '', excluded ? `${countText(excluded, 'record')} of what the sample policy left out` : ''];
+    meta.title = `${totals.filter(Boolean).join(', ')}${view.hidden.gaps ? `, ${flowNumber(view.hidden.gaps)} not drawn` : ''}`;
     label.append(flowElement('span', 'flow-tl-lane-name', 'Gaps'), meta);
     for (const gap of view.drawnGaps) {
       const mark = place(flowElement('span', 'flow-tl-gap'), X(gap.seq), mid - 9);
@@ -992,7 +1000,7 @@ function createFlowTimeline({root, onSelect, onFollow, onUpdate, onState = () =>
       if (status === 'loading') return 'reading…';
       if (status === 'error') return 'read failed';
       if (!view) return model ? 'none recorded' : '';
-      return `${flowProcessCounts(view)} · renderer ${view.process} record order${partial ? ' · partial' : ''}${view.gaps.records ? ' · gaps' : ''}`;
+      return `${flowProcessCounts(view)} · renderer ${view.process} record order${partial ? ' · partial' : ''}${view.gaps.lost ? ' · gaps' : ''}`;
     },
     /** The tracked call whose start or settle record is `record`
      * ("process:sequence"), in whichever renderer: its key for select() and

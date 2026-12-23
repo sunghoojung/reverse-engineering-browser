@@ -4,12 +4,19 @@
 //! left out. A cause says what it counts, so a count is never read as records
 //! it does not count.
 use super::{Cause, Certainty, plural};
-use crate::{event_window::NamedGap, session_summary::counts_windows};
+use crate::{
+    event_window::NamedGap,
+    session_summary::{counts_windows, excluded_by_filter},
+};
 use serde_json::json;
 
 pub(super) fn cause(gap: &NamedGap) -> Cause {
     let (count, reason) = (gap.count, gap.reason.as_str());
-    let (unit, message) = if counts_windows(reason) {
+    let windows = counts_windows(reason);
+    if excluded_by_filter(reason) {
+        return filtered(gap, windows);
+    }
+    let (unit, message) = if windows {
         (
             "sampling_windows",
             format!(
@@ -51,11 +58,56 @@ pub(super) fn cause(gap: &NamedGap) -> Cause {
             ),
         )
     };
-    Cause::new("named_gap", Certainty::Loss, message)
-        .count(count)
+    of(gap, "named_gap", Certainty::Loss, message, unit)
+}
+
+fn of(
+    gap: &NamedGap,
+    code: &'static str,
+    certainty: Certainty,
+    message: String,
+    unit: &str,
+) -> Cause {
+    Cause::new(code, certainty, message)
+        .count(gap.count)
         .with("category", json!(gap.category))
         .with("reason", json!(gap.reason))
         .with("unit", json!(unit))
+}
+
+/// What the researcher's own sample policy left out: a setting of the session,
+/// so it is an exclusion and never makes a verdict `incomplete`.
+fn filtered(gap: &NamedGap, windows: bool) -> Cause {
+    let (unit, left_out) = if windows {
+        (
+            "sampling_windows",
+            format!(
+                "Wasm executions in {}",
+                plural(gap.count, "sampling window", "sampling windows")
+            ),
+        )
+    } else {
+        (
+            "records",
+            format!(
+                "{} {} {}",
+                gap.count,
+                gap.category,
+                if gap.count == 1 { "record" } else { "records" }
+            ),
+        )
+    };
+    let message = format!(
+        "This session's own sample policy left out {left_out} ({}). This is a named exclusion, not a loss.",
+        gap.reason
+    );
+    of(
+        gap,
+        "sample_policy_excluded",
+        Certainty::Exclusion,
+        message,
+        unit,
+    )
 }
 
 /// Where the executions a window left out are counted. Only the `br_table`

@@ -399,7 +399,7 @@ fn a_named_gap_says_what_its_count_counts() {
             Some("wasm_indirect_overflow"),
         ),
         ("native_wasm_execution_budget_incomplete", None),
-        ("native_wasm_dispatch_filtered", None),
+        ("native_wasm_dispatch_input_unavailable", None),
     ] {
         let (unit, message) = told(reason, 5);
         assert_eq!(unit, "sampling_windows", "{reason}");
@@ -423,6 +423,62 @@ fn a_named_gap_says_what_its_count_counts() {
         told("native_guest_module_backlog", 2).0,
         "guest_adapter_configurations"
     );
+}
+
+#[test]
+fn what_the_sample_policy_left_out_is_an_exclusion_and_no_loss() {
+    let gap = |reason: &str, count| NamedGap {
+        category: "vm".to_owned(),
+        reason: reason.to_owned(),
+        count,
+    };
+    let mut case = Case::complete();
+    case.totals.named_gaps = vec![
+        gap("native_wasm_dispatch_filtered", 5),
+        gap("native_wasm_indirect_browser_filtered", 1),
+    ];
+    let verdict = case.verdict();
+    assert_eq!(verdict["verdict"], "complete_with_named_exclusions");
+    assert_eq!(verdict["summary"]["losses"], "0");
+    assert_eq!(verdict["summary"]["exclusions"], "2");
+    assert!(!has(&verdict, "named_gap"));
+    let told: Vec<_> = verdict["causes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|cause| cause["code"] == "sample_policy_excluded")
+        .map(|cause| {
+            assert_eq!(cause["certainty"], "exclusion");
+            (
+                cause["unit"].as_str().unwrap(),
+                cause["count"].as_str().unwrap(),
+                cause["message"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [
+            (
+                "sampling_windows",
+                "5",
+                "This session's own sample policy left out Wasm executions in 5 sampling windows (native_wasm_dispatch_filtered). This is a named exclusion, not a loss."
+            ),
+            (
+                "records",
+                "1",
+                "This session's own sample policy left out 1 vm record (native_wasm_indirect_browser_filtered). This is a named exclusion, not a loss."
+            ),
+        ]
+    );
+    // A loss beside it is still the verdict, and the only loss counted.
+    case.totals
+        .named_gaps
+        .push(gap("native_wasm_dispatch_transport_unavailable", 2));
+    let verdict = case.verdict();
+    assert_eq!(verdict["verdict"], "incomplete");
+    assert_eq!(verdict["summary"]["losses"], "1");
+    assert_eq!(cause(&verdict, "named_gap")["count"], "2");
 }
 
 #[test]

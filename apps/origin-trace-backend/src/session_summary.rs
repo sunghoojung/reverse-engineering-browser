@@ -39,11 +39,11 @@ pub use completeness::{completeness, read_files as completeness_files};
 use event_counts::EventCounts;
 use exclusions::{Exclusions, exclusion_class};
 use header_coverage::{HeaderCoverage, missing_check};
-pub(crate) use meanings::counts_windows;
 use meanings::{
     body_case_meaning, content_meaning, exclusion_meaning, failure_meaning, gap_meaning,
     refusal_meaning,
 };
+pub(crate) use meanings::{counts_windows, excluded_by_filter};
 use refusals::Refusals;
 pub(crate) use refusals::{kept_body, names_disk_reserve};
 use script_sources::ScriptSources;
@@ -460,7 +460,12 @@ pub fn build(
         checks.push(item);
     }
     for gap in &totals.named_gaps {
-        let mut item = check("named_gap", "warning", gap_meaning(&gap.reason));
+        let (code, severity) = if excluded_by_filter(&gap.reason) {
+            ("sample_policy_excluded", "info")
+        } else {
+            ("named_gap", "warning")
+        };
+        let mut item = check(code, severity, gap_meaning(&gap.reason));
         item["category"] = json!(gap.category);
         item["reason"] = json!(gap.reason);
         item["count"] = json!(gap.count.to_string());

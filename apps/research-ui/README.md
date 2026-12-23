@@ -2203,10 +2203,10 @@ reset file or keeps every record, which has no window to reset, and a
 malformed label is named rather than shown. The strip is
 hidden for every other session.
 Filter reasons (`native_wasm_dispatch_filtered`, `native_wasm_indirect_filtered`,
-and their `_browser_` counterparts) are sample-policy exclusions: the
-execution was not sampled and did not consume a sample slot. The notice chips
-and the status bar's gap chip count them separately from sampling budgets and
-from reported losses.
+their `_browser_` counterparts and any other reason that ends in `_filtered`)
+are sample-policy exclusions: the execution was not sampled and did not consume
+a sample slot. The notice chips, the status bar's gap chip and the Flow
+timeline count them separately from sampling budgets and from reported losses.
 Module backlog reasons from the next paired Brave build
 (`native_wasm_dispatch_module_backlog`, `native_wasm_indirect_module_backlog`,
 `native_wasm_execution_module_backlog` and `native_guest_module_backlog`) are

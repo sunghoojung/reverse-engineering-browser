@@ -53,11 +53,11 @@ capture ended and the cause codes under `completeness`. The answer holds
 counts, identifiers and reasons only.
 
 A `count` is what the message says it is. Where that is not lost records the
-cause has a `unit`: a `named_gap` counts `records`, `sampling_windows` (the
-renderer names a Wasm sampling reason once per window, however many executions
-the window left out), `guest_adapter_configurations` or `evicted_answers`. A
-cause about a file of the session names it (`file` or `files`, paths in the
-session folder).
+cause has a `unit`: a `named_gap` or `sample_policy_excluded` counts `records`,
+`sampling_windows` (the renderer names a Wasm sampling reason once per window,
+however many executions the window left out), `guest_adapter_configurations` or
+`evicted_answers`. A cause about a file of the session names it (`file` or
+`files`, paths in the session folder).
 
 ## The browser's end record: `capture_stream_end` (type 54)
 
@@ -877,6 +877,7 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `broker_refusals` | loss | Records the broker refused at validation; a `broker_refusal` stands in for each. |
 | `queue_drops`, `broker_queue_drops` | loss | A queue was full: markers in the store, the end records' counts, or the broker's count of the markers it accepted. |
 | `named_gap` | loss | A capture limit named a gap (one cause per category and reason). `unit` says what `count` counts. |
+| `sample_policy_excluded` | exclusion | The session's own sample policy left modules or functions out: a gap reason that ends in `_filtered` (one cause per category and reason). `unit` says what `count` counts. |
 | `network_headers_unattributed` | loss | Network header blocks (`header_blocks`) and cookie lists (`cookie_lists`) arrived for requests the capture no longer tracked, so they are on no request. |
 | `counters_saturated` | unproven | A drop or gap counter reached its limit, so totals are a floor. |
 | `browser_end_missing` | unproven | A stream the store holds has no end record. |

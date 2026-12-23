@@ -1393,13 +1393,18 @@ are kept, as those of any other body are, and the manifest record has a
 | none | `accepted` | Was whole |
 | `aborted` | `aborted` | Broke off: any error but the next, such as `ERR_CONTENT_LENGTH_MISMATCH` (-354) or `ERR_INCOMPLETE_CHUNKED_ENCODING` (-355) |
 | `cancelled` | `cancelled` | Was stopped: `ERR_ABORTED`, or the page let go of it |
-| `unobserved` | `completion_unobserved` | Had no end ten seconds after its last byte, or when the capture ended |
+| `unobserved` | `completion_unobserved` | Had no end ten seconds after its last byte, or was still arriving when the capture ended |
 
 This holds for a classic script, a module, a worker's script, `importScripts`
 and a module compiled from a response, whether the network or a service worker
 answered. The bytes may be only the start of the file: a chunked answer can
-break off after its last byte. A capture that ends keeps the scripts that wait
-for their end, as it keeps every open body.
+break off after its last byte. A capture that ends, or starts anew with another
+configuration, keeps every script and module that is still open with what arrived
+of it, as it keeps every open body: `unobserved`, unless its request had failed
+before. Its record is `capture_ended_before_acknowledgment`, for the receiver's
+answer comes after the last one, and the manifest says what it holds. A browser
+before v0.6.2 throws away one that is still arriving then; the same record names
+it, and the manifest does not hold it.
 
 Traffic says it under Response, Sources above the code, in the status bar and
 in the file tree. The artifact list, a page of its text, a search's `files` and

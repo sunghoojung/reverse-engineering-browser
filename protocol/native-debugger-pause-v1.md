@@ -489,6 +489,28 @@ fast as a small one, and `total` is the object's real count. A page stops early
 when its rows would outgrow the reply; `next_offset` is where to go on, and null
 at the end.
 
+The rows of a page are cheap; finding them is not always. A typed array, a
+string and an array without a hole are counted, so any page of them takes under
+1 ms at any size. V8 copies all entries of a Map or Set for each page, and lists
+all keys of an array with a hole and of a plain object. One page of each,
+measured with this V8 on an Apple silicon Mac under load, 2026-12-23:
+
+| Object | One page |
+| --- | --- |
+| Map of 10,000,000 entries | 0.1 s |
+| `new Array(10_000_000).fill(1)`, which has no hole | under 1 ms |
+| The same array after `delete a[7]` | 0.9 to 2.1 s |
+| Object of 1,000,000 properties | 0.3 to 0.5 s |
+
+A page that takes longer than the two seconds of the socket is answered `408`
+`command_outcome_unknown`. The page keeps its stop and its lease, and nothing of
+it changed. Until V8 is done, a state read says `renderer: not_answering` and
+other commands end the same way, without running later. Asking again does not
+help: the list is made anew for every page, so an object that is too large once
+is too large every time, whatever `offset` and `limit` are. Read a part of it
+with `evaluate_on_frame` instead, for example `a.slice(5000000, 5000064)`, and
+open the result.
+
 A row has `name`, `kind`, `text`, `truncated`, `object_id` and `slot`:
 `own`, `private` for a private field, method or accessor of a class, or
 `internal` for what an object holds without a property, such as `[[Entries]]`

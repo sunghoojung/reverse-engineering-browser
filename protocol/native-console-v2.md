@@ -266,10 +266,11 @@ for another request, ends the connection, because the exchange is then
 ambiguous. A command that gives no answer within 5 seconds of its Stop, because
 it never started or because the page is stuck outside its script, answers
 status timeout with a text that says it may still be running, and the
-connection goes on; an answer that arrives later is dropped. Only a browser
-whose own UI thread answers nothing either ends the connection, with an empty
-timeout record. A connection that ends while a command runs stops it,
-because nobody could read its answer.
+connection goes on; an answer that arrives later is dropped, and a `watch` it
+confirms [is kept for no later document](native-debugger-observation-v1.md#kept-rules).
+Only a browser whose own UI thread answers nothing either ends the connection,
+with an empty timeout record. A connection that ends while a command runs stops
+it, because nobody could read its answer.
 
 Over HTTP, `interrupt` (`session_id`) sends that Stop without waiting for the
 session lock the running command holds, and answers `command: stopping`, or

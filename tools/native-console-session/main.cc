@@ -8,6 +8,7 @@
 // go away. The browser connects its Console once, so whatever a page does the
 // owner must get an answer and the connection must stay.
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -59,6 +60,7 @@ class PageAgent final : public reb::mojom::NativeConsoleAgent,
   }
 
   std::vector<EvaluateCallback> held;
+  bool keeps_runtime = false;
   std::vector<std::uint64_t> stops;
   int asked = 0;
 
@@ -77,8 +79,10 @@ class PageAgent final : public reb::mojom::NativeConsoleAgent,
                std::uint64_t,
                const std::string&,
                RuntimeCallback callback) override {
-    std::move(callback).Run(static_cast<std::uint16_t>(Status::kOk),
-                            static_cast<std::uint16_t>(Type::kRuntime), R"({"status":"ok"})");
+    held.push_back(std::move(callback));
+    if (!keeps_runtime) {
+      Finish(Status::kOk, Type::kRuntime, R"({"status":"ok"})");
+    }
   }
   void Evaluate(const base::UnguessableToken&,
                 std::uint64_t,
@@ -214,6 +218,12 @@ class Browser {
               reb::NativeConsoleWrite(owner_.get(), std::as_bytes(std::span(source)), deadline),
           "the browser takes a request");
     return request.request_id;
+  }
+  // Whether the browser has begun to write an answer. Reads nothing of it, so
+  // what a test does next is ordered after no read of the browser's own.
+  bool Answering(const milliseconds within) {
+    pollfd owner{owner_.get(), POLLIN, 0};
+    return poll(&owner, 1, static_cast<int>(within.count())) == 1;
   }
   Answer Read(const milliseconds within) {
     Answer answer;
@@ -426,6 +436,51 @@ void StopIsNotAnswered(Browser& browser) {
   CheckGoesOn(browser);
 }
 
+// The page answers while the browser's own answer is on its way out: the owner
+// reads that one whole, and nothing of the page's.
+void PageAnswersUnderTheBrowsersAnswer(Browser& browser) {
+  browser.Send(Operation::kEvaluate, browser.List().targets.front(), "hold");
+  browser.Eventually([&] { return browser.top->agent->held.size() == 1; }, "the command runs");
+  browser.Send(Operation::kStop);
+  Check(browser.Answering(milliseconds(reb::kNativeConsoleStopMillis + 2000)),
+        "an answer without the page");
+  browser.Do(
+      [&] { browser.top->agent->Finish(Status::kOk, Type::kString, std::string(1 << 20, 'x')); });
+  CheckAnswer(browser.Read(Browser::kSoon), Status::kTimeout, "did not answer the Stop");
+  CheckGoesOn(browser);
+}
+
+// Rules that are armed after the owner was told that nobody knows are kept for
+// no later document, and what was kept stays.
+void LateWatchKeepsNothing(Browser& browser) {
+  const std::uint64_t target = browser.List().targets.front();
+  const std::string watch = R"({"operation":"watch","keep":true,"rules":{"events":["click"]}})";
+  const auto kept = [&] {
+    const auto& scope = reb::NativeProbeSession::Get().kept;
+    return scope ? scope->serial : 0;
+  };
+  browser.Send(Operation::kRuntime, target, watch);
+  CheckAnswer(browser.Read(Browser::kSoon), Status::kOk, "top-frame");
+  std::uint64_t first = 0;
+  browser.Do([&] {
+    first = kept();
+    browser.top->agent->keeps_runtime = true;
+  });
+  Check(first != 0, "rules that are kept");
+  browser.Send(Operation::kRuntime, target, watch);
+  browser.Eventually([&] { return browser.top->agent->held.size() == 1; }, "the command runs");
+  browser.Send(Operation::kStop);
+  CheckAnswer(browser.Read(milliseconds(reb::kNativeConsoleStopMillis + 2000)), Status::kTimeout,
+              "did not answer the Stop");
+  browser.Do([&] {
+    browser.top->agent->Finish(Status::kOk, Type::kRuntime, R"({"status":"ok"})");
+    browser.top->agent->keeps_runtime = false;
+  });
+  // The page's answer has reached the browser before this one has.
+  CheckGoesOn(browser);
+  browser.Do([&] { Check(kept() == first, "the rules that were kept before"); });
+}
+
 void OwnerLeaves(Browser& browser) {
   browser.Send(Operation::kEvaluate, browser.List().targets.front(), "hold");
   browser.Eventually([&] { return browser.top->agent->held.size() == 1; }, "the command runs");
@@ -451,6 +506,8 @@ int main(int count, char** arguments) {
       {"a renderer disconnects", &stand_in::RendererDisconnects},
       {"a Stop is answered", &stand_in::StopIsAnswered},
       {"a Stop is not answered", &stand_in::StopIsNotAnswered},
+      {"a page answers under the browser's answer", &stand_in::PageAnswersUnderTheBrowsersAnswer},
+      {"a late watch keeps nothing", &stand_in::LateWatchKeepsNothing},
       {"the owner leaves", &stand_in::OwnerLeaves},
   };
   std::vector<stand_in::NamedCase> named;

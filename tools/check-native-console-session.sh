@@ -51,7 +51,10 @@ for header in common/native_console.mojom.h browser/native_console_document_star
   stand_in console_stubs.h "$component/$header"
 done
 
-flags=(-std=c++20 -O1 -g -pthread "-fsanitize=address,undefined" -fno-omit-frame-pointer
+# `make sanitize` runs this once more with `thread`: what the socket's thread and
+# the browser's do to one object shows only there.
+readonly sanitizers="${REB_PROBE_TEST_SANITIZERS:-address,undefined}"
+flags=(-std=c++20 -O1 -g -pthread "-fsanitize=$sanitizers" -fno-omit-frame-pointer
   -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Wno-unused-parameter -Werror
   "-I$fixture" "-I$stand_ins" "-I$build/stubs" "-I$build/include" "-I$root/include")
 files=(
@@ -59,6 +62,12 @@ files=(
   "$stand_ins/value_stubs.cc" "$sources/common/native_console_io.cc"
   "$sources/browser/native_local_ipc_client.cc" "$sources/browser/native_console_session.cc"
 )
+# GCC warns that ThreadSanitizer cannot follow a fence; the standard library's
+# own order atomics only.
+if [[ "$sanitizers" == thread ]] &&
+  "${CXX:-c++}" -Werror -Wno-tsan -x c++ -fsyntax-only /dev/null 2>/dev/null; then
+  flags+=(-Wno-tsan)
+fi
 compilers=()
 for file in "${files[@]}"; do
   "${CXX:-c++}" "${flags[@]}" -c "$file" -o "$build/objects/$(basename "$file" .cc).o" &
@@ -69,5 +78,6 @@ for compiler in "${compilers[@]}"; do
   wait "$compiler" || failed=1
 done
 ((failed == 0))
-"${CXX:-c++}" -pthread -fsanitize=address,undefined "$build"/objects/*.o -o "$build/cases"
-TMPDIR="$build/run" ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 "$build/cases" "$@"
+"${CXX:-c++}" -pthread "-fsanitize=$sanitizers" "$build"/objects/*.o -o "$build/cases"
+TMPDIR="$build/run" ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 \
+  TSAN_OPTIONS=halt_on_error=1 "$build/cases" "$@"

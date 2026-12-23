@@ -1314,10 +1314,10 @@ index 14ad8e7..f64f927 100644
      "trace-extension.h",
 diff --git a/test/cctest/test-reb-inspector-pages.cc b/test/cctest/test-reb-inspector-pages.cc
 new file mode 100644
-index 0000000..2f2be76
+index 0000000..8e6e044
 --- /dev/null
 +++ b/test/cctest/test-reb-inspector-pages.cc
-@@ -0,0 +1,427 @@
+@@ -0,0 +1,456 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1333,6 +1333,7 @@ index 0000000..2f2be76
 +#include <vector>
 +
 +#include "include/v8-inspector.h"
++#include "src/base/platform/elapsed-timer.h"
 +#include "test/cctest/cctest.h"
 +
 +namespace {
@@ -1578,6 +1579,34 @@ index 0000000..2f2be76
 +  CHECK_EQ(2, Names(page).size());
 +  CHECK_EQ(0, Names(page)[0].find("[[Entries]]["));
 +  CHECK_GT(2000, page.size());
++}
++
++// What one page of a very large object costs. V8 copies every entry of a
++// collection for each page, and lists every key of an array with a hole and of
++// a plain object. protocol/native-debugger-pause-v1.md says what a client sees
++// when that takes longer than an answer may.
++TEST(RebInspectorPageCostIsPrinted) {
++#ifdef USE_SIMULATOR
++  const std::string entries = "1000000";
++#else
++  const std::string entries = "10000000";
++#endif
++  Session session;
++  for (const std::string& expression : std::vector<std::string>{
++           "(n=>{const m=new Map();for(let i=0;i<n;++i)m.set(i,i);return m})",
++           "(n=>new Array(n).fill(1))",
++           "(n=>{const a=new Array(n).fill(1);delete a[7];return a})",
++           "(n=>{const o={};for(let i=0;i<n/10;++i)o['k'+i]=i;return o})"}) {
++    const std::string object =
++        session.Object(expression + "(" + entries + ")");
++    v8::base::ElapsedTimer timer;
++    timer.Start();
++    const std::string page = session.Page(object, 500000, 64);
++    printf("REB_PAGE_COST n=%s page_ms=%.1f %s\n", entries.c_str(),
++           timer.Elapsed().InMillisecondsF(), expression.c_str());
++    fflush(stdout);
++    CHECK_LE(64, Names(page).size());
++  }
 +}
 +
 +// Without a page the answer is what it always was.

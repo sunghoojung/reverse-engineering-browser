@@ -1,0 +1,295 @@
+"""The pausing cases read a stand-in browser that answers as the contract says, and refuse the old one.
+
+`OLDER` is what the browser before 2026-12-23 gave on the same pages, taken from
+live runs of 2026-12-23. Every answer of the stand-in is checked against
+`protocol/openapi.json`, so a case that reads a field the contract does not have
+fails here and not in front of a release browser.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import unittest
+
+from live_acceptance import pausing, pausing_cases as cases
+from live_acceptance.pausing_page import CASES as PAGE_SCRIPT, Tab, line
+
+OPENAPI = Path(__file__).resolve().parents[2] / "protocol/openapi.json"
+SCHEMAS = json.loads(OPENAPI.read_text())["components"]["schemas"]
+HEAP = cases.HEAP_BYTES
+
+
+def misfits(value: object, schema: dict, at: str = "answer") -> list[str]:
+    """Where a value is not what the schema allows: names, needed fields and enums."""
+    if "$ref" in schema:
+        return misfits(value, SCHEMAS[schema["$ref"].rsplit("/", 1)[1]], at)
+    for key in ("oneOf", "anyOf"):
+        if key in schema:
+            found = [misfits(value, each, at) for each in schema[key]]
+            return min(found, key=len)
+    if value is None:
+        kind = schema.get("type")
+        return [] if kind == "null" or "null" in (kind or ()) or None in schema.get("enum", ()) else [f"{at} is null"]
+    if schema.get("type") == "null":
+        return [f"{at} is not null"] * 99
+    if "enum" in schema and value not in schema["enum"]:
+        return [f"{at} is {value!r}"]
+    if isinstance(value, list):
+        rows = schema.get("items", {})
+        return [each for index, item in enumerate(value) for each in misfits(item, rows, f"{at}.{index}")]
+    if not isinstance(value, dict) or "properties" not in schema:
+        return []
+    known = schema["properties"]
+    found = [f"{at}.{name} is not in the contract" for name in value if name not in known]
+    found += [f"{at}.{name} is missing" for name in schema.get("required", ()) if name not in value]
+    return found + [each for name in value if name in known
+                    for each in misfits(value[name], known[name], f"{at}.{name}")]
+
+
+def row(name: str, text: str, kind: str = "string", object_id: str | None = None, **fields: object) -> dict:
+    return {"name": name, "kind": kind, "text": text, "truncated": False, "object_id": object_id, **fields}
+
+
+def value(text: str, kind: str = "string", object_id: str | None = None, **fields: object) -> dict:
+    return {"kind": kind, "text": text, "truncated": False, "object_id": object_id, "threw": False, **fields}
+
+
+def frame(index: int, name: str, scopes: dict[str, str], **fields: object) -> dict:
+    """One frame, with its scopes as type and object id."""
+    return {"index": index, "function_name": name, "script_id": 7, "line": 3, "column": 0, "this_object_id": "0",
+            "scopes_total": len(scopes),
+            "scopes": [{"type": kind, "object_id": object_id} for kind, object_id in scopes.items()], **fields}
+
+
+def pause(*frames: dict, reason: str = "breakpoint", recorded: int = 0, **fields: object) -> dict:
+    count = recorded or len(frames)
+    return {"reason": reason, "breakpoint_id": "1", "lease_id": "9", "frames_recorded": count, "async_frames": 0,
+            "frames_omitted": count - len(frames), "frames_truncated": count > len(frames), "frames": list(frames),
+            "async_stack": [], "exception": None, **fields}
+
+
+class Browser:
+    """One stopped page: its pause, the rows of its objects and what its expressions give."""
+
+    def __init__(self, stop: dict, objects: dict[str, dict] | None = None, values: dict[str, dict] | None = None,
+                 errors: dict[str, str] | None = None) -> None:
+        self.stop, self.objects, self.values = stop, objects or {}, values or {}
+        self.errors, self.breakpoints, self.misfits = errors or {}, [], []
+
+    def give(self, answer: dict, schema: str, required: bool = True) -> dict:
+        rules = dict(SCHEMAS[schema])
+        if not required:
+            # The state's many other fields are none of these cases' business.
+            rules.pop("required", None)
+        self.misfits += misfits(answer, rules)
+        return answer
+
+    def get(self, path: str) -> dict:
+        assert path == "/api/native-debugger", path
+        state = {"availability": "available", "renderer": "answering", "pause": self.stop,
+                 "paused": self.stop is not None, "breakpoints": self.breakpoints}
+        return self.give(state, "NativeDebuggerState", False)
+
+    def post(self, path: str, body: dict) -> dict:
+        assert path == "/api/native-debugger/actions", path
+        answer = {"action": body["action"], "status": "ok", "reason": None, "active_indication": "on",
+                  "paused": self.stop is not None, "resumed": False, "lease": None, "pause": None, "breakpoint": None,
+                  "value": None, "properties": None}
+        return self.give({**answer, **getattr(self, body["action"])(body)}, "NativeDebuggerActionResult")
+
+    def set_breakpoint(self, body: dict) -> dict:
+        condition = body.get("condition")
+        if body.get("script_id", 7) != 7:
+            return {"status": "invalid_input", "reason": "No statement of that script is at this position."}
+        if condition in self.errors and self.errors[condition].startswith("SyntaxError"):
+            return {"status": "invalid_input", "reason": self.errors[condition]}
+        kept = {"breakpoint_id": str(len(self.breakpoints) + 1), "kind": "conditional" if condition else "line",
+                "resolved": True, "hits": 0, "script_id": 7, "line": body["line"], "column": 0,
+                "condition_set": bool(condition), "logpoint": False, "url": body.get("url"),
+                "condition_error": self.errors.get(condition)}
+        self.breakpoints.append(kept)
+        return {"breakpoint": kept}
+
+    def remove_breakpoint(self, body: dict) -> dict:
+        self.breakpoints = [each for each in self.breakpoints if each["breakpoint_id"] != body["breakpoint_id"]]
+        return {}
+
+    def pause_on_exceptions(self, _body: dict) -> dict:
+        return {}
+
+    def resume(self, _body: dict) -> dict:
+        self.stop = None
+        return {"paused": False, "resumed": True}
+
+    def evaluate_on_frame(self, body: dict) -> dict:
+        return {"value": self.values[body["expression"]]}
+
+    def get_properties(self, body: dict) -> dict:
+        found, offset = self.objects[body["object_id"]], body["offset"]
+        rows = found["rows"](offset, body.get("limit", 64)) if callable(found["rows"]) else found["rows"][offset:]
+        return {"properties": {"object_id": body["object_id"], "offset": offset, "next_offset": None,
+                               "total": found.get("total", len(rows)), "items": rows}}
+
+
+class Held(Tab):
+    """A tab on the stand-in, whose script is known and whose page runs once it is resumed."""
+
+    def __init__(self, browser: Browser) -> None:
+        self.api, self.target, self.case, self.query = browser, "5", "gone", "gone"
+        self.fx = type("Fixture", (), {"origin": "http://127.0.0.1"})()
+
+    def script(self) -> int:
+        return 7
+
+    def runs(self, seconds: float = 5) -> bool:
+        return self.api.stop is None
+
+
+def scope(*rows: dict) -> dict[str, dict]:
+    return {"1": {"rows": list(rows)}}
+
+
+def numbers(count: int):
+    return lambda offset, limit: [row(str(index), str(index), "number")
+                                  for index in range(offset, min(offset + limit, count))]
+
+
+LOCAL = {"local": "1"}
+CONTRACT = {
+    "gone": Browser(pause(frame(0, "inner", {"local": "1", "closure": "2"}), frame(1, "gone", {"local": "3"})), {
+        "1": {"rows": [row("local", "4", "number")]},
+        "2": {"rows": [row("token", "", "unavailable")]}, "3": {"rows": [row("token", '"tok-abc"')]}}),
+    "early": Browser(pause(frame(0, "early", LOCAL)),
+                     scope(row("before", "1", "number"), row("later", "", "unavailable"))),
+    "odd": Browser(pause(frame(0, "odd", LOCAL)),
+                   scope(row("plain", '"seen"'), row("broken", '"a\ufffdb"', lone_surrogates=1)),
+                   {"(globalThis.ran = 1, broken)": value('"a\ufffdb"', lone_surrogates=1),
+                    "globalThis.ran": value("1", "number")}),
+    "many": Browser(pause(frame(0, "many", LOCAL)), {
+        **scope(row("list", "Array(10000)", "array", "4")), "4": {"rows": numbers(10000), "total": 10002}}),
+    "contents": Browser(pause(frame(0, "contents", LOCAL)), {
+        **scope(row("map", "Map(2)", "map", "4"), row("set", "Set(1)", "set", "5"),
+                row("settled", "Promise", "promise", "6"), row("holder", "Holder", "object", "7")),
+        "4": {"rows": [row("[[Entries]][0]", '{"a" => 1}', "object", "8", slot="internal"),
+                       row("[[Entries]][1]", '{"b" => 2}', "object", "9", slot="internal")]},
+        "5": {"rows": [row("[[Entries]][0]", "5", "number", slot="internal")]},
+        "6": {"rows": [row("[[PromiseState]]", "fulfilled", slot="internal"),
+                       row("[[PromiseResult]]", "7", "number", slot="internal")]},
+        "7": {"rows": [row("open", "1", "number", slot="own"), row("#secret", "held", slot="private")]}}),
+    "deep": Browser(pause(frame(0, "deep", LOCAL), recorded=302), {"4": {"rows": [row("deep", "1", "number")]}},
+                    {"({deep: 1})": value("Object", "object", "4")}),
+    "waited": Browser(pause(frame(0, "waited", LOCAL), async_frames=1, async_stack=[
+        {"cause": "await", "function_name": "waited", "script_id": 7, "line": 2, "column": 4}])),
+    "idle&condition": Browser(pause(frame(0, "idle", LOCAL)), errors={
+        "rounds ===": "SyntaxError: Unexpected end of input",
+        "nowhere.x > 1": "ReferenceError: nowhere is not defined"}),
+    "name": Browser(pause(frame(0, "f\ufffdn", LOCAL, function_name_lone_surrogates=1))),
+    "thrown": Browser(pause(frame(0, "thrown", LOCAL), reason="exception", exception=value(
+        '"bad \ufffd text"', lone_surrogates=1, uncaught=False))),
+    "heap": Browser(pause(frame(0, "heap", LOCAL)), {
+        **scope(row("view", f"Uint8Array({HEAP})", "typedarray", "4")),
+        "4": {"rows": numbers(HEAP), "total": HEAP + 3}},
+        {"view.length": value(str(HEAP), "number")}),
+}
+UNREAD = {"status": "command_outcome_unknown", "seconds": 2.0, "total": None, "count": 0}
+OLDER = {
+    "gone": ({"inside": row("token", "undefined", "undefined"), "outside": row("token", '"tok-abc"')},
+             "its kind inside is 'undefined'"),
+    "early": ({"later": row("later", "undefined", "undefined"), "before": row("before", "1", "number")},
+              "the kind of a variable before its line is 'undefined'"),
+    "odd": ({"plain": None, "broken": None, "status": "invalid_input", "value": None, "ran": "1"},
+            "an evaluation that ran is ('invalid_input', '1')"),
+    "many": ({"total": 4096, "last": "None"}, "total 4096"),
+    "contents": ({"map": {}, "set": {}, "settled": {}, "holder": {"open": "1"}},
+                 "holder has None as #secret"),
+    "deep": ({"frames": 302, "object": False, "deep": "None"}, "an object can be opened is False"),
+    "waited": ({"causes": [], "count": 0}, "0 async frames"),
+    "idle&condition": ({"broken": ["ok", None], "unknown": ["invalid_input", None], "error": None,
+                        "url": "invalid_input", "stopped": False}, "a condition that cannot parse: ['ok', None]"),
+    "name": ({"stopped": False, "name": None, "halves": None, "resume": None, "runs": False}, "the page stands still"),
+    "thrown": ({"stopped": False, "reason": None, "value": None, "halves": None, "resume": None, "runs": False},
+               "the page stands still"),
+    "heap": ({"pages": [UNREAD] * 3, "last": False, "then": "command_outcome_unknown"},
+             "the first page: command_outcome_unknown after 2.0 s"),
+}
+
+
+class PausingCases(unittest.TestCase):
+    def test_every_case_passes_on_the_contract_and_fails_on_the_older_browser(self):
+        self.assertEqual({case.page for case in cases.CASES}, set(CONTRACT))
+        for case in cases.CASES:
+            with self.subTest(case.page):
+                browser, tab = CONTRACT[case.page], Held(CONTRACT[case.page])
+                tab.case = case.page.split("&")[0]
+                self.assertEqual(case.judge(case.look(tab)), [])
+                self.assertEqual(browser.misfits, [])
+                seen, problem = OLDER[case.page]
+                self.assertIn(problem, "; ".join(case.judge(seen)))
+
+    def test_every_case_stops_at_a_line_of_its_own(self):
+        marks = [case.page.split("&")[0] for case in cases.CASES if case.page != "thrown"] + ["leave"]
+        lines = PAGE_SCRIPT.split("\n")
+        for mark in marks:
+            with self.subTest(mark):
+                self.assertTrue(lines[line(mark) - 1].endswith(f"// @{mark}"))
+        self.assertEqual(len({line(mark) for mark in marks}), len(marks))
+
+    def test_a_page_that_left_is_told_from_one_that_crashed(self):
+        left = {"availability": "available", "document": False, "paused": False, "last_clear": "navigated",
+                "loaded": True}
+        self.assertEqual(cases.judge_leave(left), [])
+        self.assertEqual(cases.judge_leave({**left, "loaded": None}), [])
+        self.assertEqual(cases.judge_leave({**left, "last_clear": "peer_lost", "loaded": False}),
+                         ["last_clear is 'peer_lost', expected 'navigated'", "the next page did not load"])
+        # A state nobody read is not a page that went.
+        unread = {**left, "availability": "unknown", "document": True, "paused": None}
+        self.assertEqual(len(cases.judge_leave(unread)), 3)
+
+    def test_a_page_that_cannot_answer_is_said_to_be_one_at_once(self):
+        read = {"seconds": 0.6, "availability": "available", "renderer": "not_answering", "document": True}
+        self.assertEqual(cases.judge_unanswered({"reads": [read] * 3}), [])
+        for worse in ({"seconds": 2.3}, {"renderer": None}, {"availability": "unknown", "document": False}):
+            with self.subTest(worse):
+                self.assertEqual(len(cases.judge_unanswered({"reads": [read, {**read, **worse}]})), 1)
+
+    def test_a_lost_or_slow_console_is_named(self):
+        kept = {"reads": 400, "slowest": 0.3, "lost": None, "finished": True, "then": "42"}
+        self.assertEqual(cases.judge_listing(kept), [])
+        self.assertEqual(cases.judge_listing({**kept, "slowest": 6.0, "lost": "gone", "then": "None"}), [
+            "the Console was lost after 400 listings: gone", "a listing took 6.0 s", "6 * 7 is 'None', expected '42'"])
+        self.assertEqual(cases.judge_removed({"status": "stale_target", "seconds": 0.1, "then": "42"}), [])
+        self.assertEqual(len(cases.judge_removed({"status": "timed_out", "seconds": 7.0, "then": "None"})), 2)
+
+    def test_console_values_say_what_they_are(self):
+        texts = {source: wanted for source, wanted in cases.CONSOLE_TEXTS.items()}
+        self.assertEqual(cases.judge_console({"texts": texts, "map": ["[[Entries]]", "[[Prototype]]"]}), [])
+        old = {source: "Object" for source in texts}
+        self.assertEqual(len(cases.judge_console({"texts": old, "map": ["[[Prototype]]"]})), len(texts) + 1)
+
+    def test_a_requested_pause_is_recorded_as_one(self):
+        def record(reason: str | None) -> dict:
+            detail = {"detail": {"reason": reason, "frames": 3}} if reason else {}
+            return {"debugger_observation": {"kind": "debugger_paused", **detail}}
+
+        asked = [record("pause")] * pausing.PAUSES
+        self.assertEqual(pausing.check_records(asked, pausing.PAUSES), [])
+        self.assertEqual(pausing.check_records([*asked, record("debugger_statement")], 0), [
+            f"0 of {pausing.PAUSES} requests stopped the selected document",
+            "the stops are recorded as {'debugger_statement': 1, 'pause': 6}, expected only a requested pause"])
+        self.assertEqual(pausing.check_records([], pausing.PAUSES), ["no debugger_paused record"])
+        # A record that was not decoded has no reason to judge.
+        self.assertIn("{'None': 1}", pausing.check_records([record(None)], pausing.PAUSES)[0])
+
+    def test_a_case_that_cannot_run_ends_no_other(self):
+        from live_acceptance_tests.own_sessions import Quiet
+        report = Quiet("offline")
+
+        def broken() -> dict:
+            raise OSError("no answer")
+
+        cases.attempt(report, "#1", "broken", broken, cases.judge_many, "")
+        cases.attempt(report, "#1", "not allowed", lambda: {"refused": "HTTP 403"}, cases.judge_leave, "")
+        cases.attempt(report, "#1", "fine", lambda: {"total": 10000, "last": "9999"}, cases.judge_many, "whole")
+        self.assertEqual([(each.status, each.detail) for each in report.lines],
+                         [("FAIL", "OSError: no answer"), ("SKIP", "HTTP 403"), ("PASS", "whole")])

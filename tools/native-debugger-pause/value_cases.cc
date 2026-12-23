@@ -212,6 +212,27 @@ void DeepStack(Tab& tab) {
   tab.Resume(Tab::kTop);
 }
 
+// Code nested deeper than a frame shows takes no ids for what is left out.
+void DeeplyNestedScopes(Tab& tab) {
+  tab.Select(Tab::kTop);
+  std::string scopes;
+  for (int at = 0; at < 200; ++at) {
+    scopes += (scopes.empty() ? "" : ",") +
+              std::string(R"({"type":"block","object":{"objectId":"s)") + std::to_string(at) +
+              "\"}}";
+  }
+  tab.StopAt(*tab.top, R"({"reason":"exception","callFrames":[{"callFrameId":"f0","this":
+      {"objectId":"self"},"scopeChain":[)" +
+                           scopes + "]}]}");
+  const Reply state = tab.StoppedState();
+  constexpr std::size_t kShown = reb::kNativeDebuggerPauseScopeLimit;
+  Check(state.At("pause.frames.0.scopes")->GetIfList()->size() == kShown, "the scopes shown");
+  Check(state.Number("pause.frames.0.scopes_total") == 200, "a frame that says it has more");
+  const std::string last =
+      state.Word("pause.frames.0.scopes." + std::to_string(kShown - 1) + ".object_id");
+  CheckWord(state, "pause.frames.0.this_object_id", std::to_string(std::stoull(last) + 1));
+}
+
 void WasmLocals(Tab& tab) {
   const std::string scope = StopWithScope(tab);
   tab.Do([&] {
@@ -242,6 +263,7 @@ void AddValueCases(std::vector<Case>& cases) {
                              {"rows with long texts", LongRows},
                              {"private fields, slots and entries", SlotsAndEntries},
                              {"a deep stack", DeepStack},
+                             {"deeply nested scopes", DeeplyNestedScopes},
                              {"Wasm locals", WasmLocals}});
 }
 

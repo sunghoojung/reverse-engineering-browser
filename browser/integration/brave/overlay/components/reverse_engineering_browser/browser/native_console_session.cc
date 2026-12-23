@@ -65,44 +65,59 @@
 namespace reb {
 namespace {
 
-// One request's answer, written on the UI thread and read by the socket thread
-// once `ready` is signalled.
-struct Reply final {
-  explicit Reply(std::uint64_t id) { header.request_id = id; }
-  NativeConsoleResponse header;
-  std::string payload;
-  base::WaitableEvent ready{base::WaitableEvent::ResetPolicy::MANUAL,
-                            base::WaitableEvent::InitialState::NOT_SIGNALED};
-  // The first answer is the answer. One the browser gave for a page that was
-  // late stays, and the page's own goes nowhere.
-  bool finished = false;
-  void Fail(NativeConsoleStatus status, const char* message) {
-    if (finished)
+// What a request is answered with.
+struct Answer final {
+  NativeConsoleStatus status = NativeConsoleStatus::kOk;
+  NativeConsoleType type = NativeConsoleType::kUndefined;
+  std::uint16_t flags = 0;
+  std::uint32_t item_count = 0;
+  std::string payload = {};
+};
+
+// One request's answer: given once on the UI thread, read by the socket thread
+// once `ready` is signalled. Finish() is the only way to write it, so what the
+// socket thread reads never changes under it. The first answer is the answer.
+// One the browser gave for a page that was late stays, and the page's own goes
+// nowhere.
+class Reply final {
+ public:
+  explicit Reply(std::uint64_t id) { header_.request_id = id; }
+
+  // UI thread.
+  bool finished() const { return finished_; }
+  // The record format names a payload with 32 bits, and that is the only size
+  // an answer is ever refused for.
+  void Finish(Answer answer) {
+    if (finished_)
       return;
-    finished = true;
-    header.status = status;
-    header.type = NativeConsoleType::kUndefined;
-    header.flags = 0;
-    header.item_count = 0;
-    payload = message;
-    header.payload_bytes = static_cast<std::uint32_t>(payload.size());
-    ready.Signal();
-  }
-  // Sends `payload` as it is. The record format names a payload with 32 bits,
-  // and that is the only size a reply is ever refused for.
-  void Send() {
-    if (finished)
-      return;
-    if (payload.size() > kNativeConsoleRecordLimit) {
-      payload.clear();
-      Fail(NativeConsoleStatus::kMalformed,
-           "Result is larger than the 4 GiB a Console record can name");
-      return;
+    finished_ = true;
+    if (answer.payload.size() > kNativeConsoleRecordLimit) {
+      answer = {.status = NativeConsoleStatus::kMalformed,
+                .payload = "Result is larger than the 4 GiB a Console record can name"};
     }
-    header.payload_bytes = static_cast<std::uint32_t>(payload.size());
-    finished = true;
-    ready.Signal();
+    header_.status = answer.status;
+    header_.type = answer.type;
+    header_.flags = answer.flags;
+    header_.item_count = answer.item_count;
+    header_.payload_bytes = static_cast<std::uint32_t>(answer.payload.size());
+    payload_ = std::move(answer.payload);
+    ready_.Signal();
   }
+  void Fail(NativeConsoleStatus status, const char* message) {
+    Finish({.status = status, .payload = message});
+  }
+
+  // Socket thread. The answer is there to read once this says so.
+  bool WaitFor(base::TimeDelta time) { return ready_.TimedWait(time); }
+  const NativeConsoleResponse& header() const { return header_; }
+  const std::string& payload() const { return payload_; }
+
+ private:
+  NativeConsoleResponse header_;
+  std::string payload_;
+  bool finished_ = false;
+  base::WaitableEvent ready_{base::WaitableEvent::ResetPolicy::MANUAL,
+                             base::WaitableEvent::InitialState::NOT_SIGNALED};
 };
 
 struct Target final {
@@ -316,7 +331,7 @@ class Session final {
         // Nobody can read a later answer, so the command must not run on.
         ui->PostTask(FROM_HERE, base::BindOnce(&Session::Stop, base::Unretained(this),
                                                request.target_id, request.request_id));
-        // Do not touch Reply while a late UI callback may still write it.
+        // The answer may still be given on the UI thread, so it is not read here.
         NativeConsoleResponse timeout;
         timeout.request_id = request.request_id;
         timeout.status = NativeConsoleStatus::kTimeout;
@@ -325,8 +340,8 @@ class Session final {
                                std::chrono::steady_clock::now() + std::chrono::milliseconds(100)));
         break;
       }
-      if (!NativeConsoleWrite(socket.get(), NativeConsoleBytes(reply->header), stall) ||
-          !NativeConsoleWrite(socket.get(), std::as_bytes(std::span(reply->payload)), stall))
+      if (!NativeConsoleWrite(socket.get(), NativeConsoleBytes(reply->header()), stall) ||
+          !NativeConsoleWrite(socket.get(), std::as_bytes(std::span(reply->payload())), stall))
         break;
     }
     active_.store(false, std::memory_order_release);
@@ -345,7 +360,7 @@ class Session final {
              const std::shared_ptr<Reply>& reply) {
     std::optional<std::chrono::steady_clock::time_point> stopping;
     bool given_up = false;
-    while (!reply->ready.TimedWait(base::Milliseconds(50))) {
+    while (!reply->WaitFor(base::Milliseconds(50))) {
       const auto now = std::chrono::steady_clock::now();
       if (stopping && now >= *stopping) {
         if (given_up || !ui->PostTask(FROM_HERE, base::BindOnce(&Session::GiveUp,
@@ -409,7 +424,7 @@ class Session final {
                      const std::shared_ptr<Reply>& reply,
                      int* gone) {
     DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-    if (!reply->finished) {
+    if (!reply->finished()) {
       *gone = Eligible(document.AsRenderFrameHostIfValid()) ? 0 : *gone + 1;
       if (*gone < kDocumentChecks)
         return;
@@ -560,12 +575,12 @@ class Session final {
       value.Set("dropped", static_cast<int>(activity_drops_));
       value.Set("more", more);
       activity_drops_ = 0;
-      if (!base::JSONWriter::Write(value, &reply->payload)) {
+      Answer answer{.type = NativeConsoleType::kRuntime};
+      if (!base::JSONWriter::Write(value, &answer.payload)) {
         reply->Fail(NativeConsoleStatus::kMalformed, "Activity could not be serialized");
         return;
       }
-      reply->header.type = NativeConsoleType::kRuntime;
-      reply->Send();
+      reply->Finish(std::move(answer));
       return;
     }
     if (request.operation == NativeConsoleOperation::kEvaluate ||
@@ -581,9 +596,13 @@ class Session final {
     const auto weak_document = selected->document;
     auto callback = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
         base::BindOnce(
-            [](Session* session, std::optional<WatchCommand> watch,
+            [](Session* session, std::optional<WatchCommand> watched,
                content::WeakDocumentPtr document, std::shared_ptr<Reply> result,
                std::uint16_t status, std::uint16_t type, const std::string& text) {
+              // The owner has its answer. Rules armed after it are kept for no
+              // later document: nobody was told that they are.
+              if (result->finished())
+                return;
               if (!document.AsRenderFrameHostIfValid()) {
                 result->Fail(NativeConsoleStatus::kStaleTarget,
                              "Document changed during execution; side effects may have occurred");
@@ -599,14 +618,12 @@ class Session final {
                              "Renderer returned an invalid console result");
                 return;
               }
-              result->header.status = static_cast<NativeConsoleStatus>(status);
-              result->header.type = static_cast<NativeConsoleType>(type);
-              result->payload =
-                  watch && status == static_cast<std::uint16_t>(NativeConsoleStatus::kOk) &&
-                          type == static_cast<std::uint16_t>(NativeConsoleType::kRuntime)
-                      ? session->Watched(*watch, text)
-                      : text;
-              result->Send();
+              const bool armed = watched &&
+                                 status == static_cast<std::uint16_t>(NativeConsoleStatus::kOk) &&
+                                 type == static_cast<std::uint16_t>(NativeConsoleType::kRuntime);
+              result->Finish({.status = static_cast<NativeConsoleStatus>(status),
+                              .type = static_cast<NativeConsoleType>(type),
+                              .payload = armed ? session->Watched(*watched, text) : text});
             },
             base::Unretained(this), std::move(watch), weak_document, reply),
         static_cast<std::uint16_t>(NativeConsoleStatus::kDisconnected),
@@ -673,6 +690,7 @@ class Session final {
   // waits for none: not for one that shows a dialog, and not for one whose
   // frame goes away while it is listed.
   void List(std::shared_ptr<Reply> reply) {
+    Answer answer{.type = NativeConsoleType::kTargets};
     const bool live =
         base::CommandLine::ForCurrentProcess()->HasSwitch(kNativeConsoleLiveBindingSwitch);
     auto previous = std::move(targets_);
@@ -729,7 +747,7 @@ class Session final {
             }))
           observers_.push_back(std::make_unique<ConsoleActivity>(
               contents, base::BindRepeating(&Session::CaptureActivity, base::Unretained(this))));
-        AppendTarget(*reply, target.id, frame, contents);
+        AppendTarget(answer, target.id, frame, contents);
         targets_.push_back(std::move(target));
       });
     }
@@ -750,21 +768,20 @@ class Session final {
       activity_drops_ =
           std::min(2147483647u, activity_drops_ + static_cast<unsigned>(before - activity_.size()));
     }
-    reply->header.type = NativeConsoleType::kTargets;
     // The owner learns from the listing whether this browser session permits
     // document-start scripts at all, so it never sends operation 4 to a browser
     // that would reject it and retire a working session.
-    reply->header.flags = static_cast<std::uint16_t>(
-        (truncated ? kNativeConsoleTruncated : 0) |
-        (NativeConsoleDocumentStartRegistry::IsPermitted() ? kNativeConsoleDocumentStartSupported
-                                                           : 0));
-    reply->Send();
+    answer.flags = static_cast<std::uint16_t>((truncated ? kNativeConsoleTruncated : 0) |
+                                              (NativeConsoleDocumentStartRegistry::IsPermitted()
+                                                   ? kNativeConsoleDocumentStartSupported
+                                                   : 0));
+    reply->Finish(std::move(answer));
   }
 
   // One target record, followed by its strings, whole: the origin, URL, frame
   // name and title are whatever the browser holds. A title is UTF-16 the
   // browser converts, so every string here is already valid UTF-8.
-  static void AppendTarget(Reply& reply,
+  static void AppendTarget(Answer& answer,
                            std::uint64_t id,
                            content::RenderFrameHost* frame,
                            content::WebContents* contents) {
@@ -782,11 +799,11 @@ class Session final {
     record.label_bytes = static_cast<std::uint32_t>(label.size());
     record.url_bytes = static_cast<std::uint32_t>(url.size());
     record.flags = main_frame ? kNativeConsoleTargetTopFrame : 0;
-    reply.payload.append(reinterpret_cast<const char*>(&record), sizeof(record));
-    reply.payload += origin;
-    reply.payload += label;
-    reply.payload += url;
-    ++reply.header.item_count;
+    answer.payload.append(reinterpret_cast<const char*>(&record), sizeof(record));
+    answer.payload += origin;
+    answer.payload += label;
+    answer.payload += url;
+    ++answer.item_count;
   }
 
   void DocumentStart(const std::string& source, std::shared_ptr<Reply> reply) {
@@ -843,13 +860,12 @@ class Session final {
     } else {
       result = failure("Unknown document-start operation");
     }
-    if (!base::JSONWriter::Write(result, &reply->payload)) {
-      reply->payload.clear();
+    Answer answer{.type = NativeConsoleType::kDocumentStart};
+    if (!base::JSONWriter::Write(result, &answer.payload)) {
       reply->Fail(NativeConsoleStatus::kMalformed, "Document-start result could not be serialized");
       return;
     }
-    reply->header.type = NativeConsoleType::kDocumentStart;
-    reply->Send();
+    reply->Finish(std::move(answer));
   }
 
   void CaptureActivity(content::RenderFrameHost* frame,

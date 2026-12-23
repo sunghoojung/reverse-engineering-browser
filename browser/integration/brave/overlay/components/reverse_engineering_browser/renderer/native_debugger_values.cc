@@ -227,10 +227,14 @@ base::DictValue NativeDebuggerValues::Frame(const base::DictValue& call_frame,
   if (const base::ListValue* chain = call_frame.FindList("scopeChain")) {
     scopes_total = chain->size();
     for (const base::Value& entry : *chain) {
+      // Only a scope that is shown takes an id, so every stop has ids left.
+      if (scopes.size() >= kNativeDebuggerPauseScopeLimit) {
+        break;
+      }
       const base::DictValue* scope = entry.GetIfDict();
       const base::DictValue* object = scope ? scope->FindDict("object") : nullptr;
       const std::uint64_t id = object ? objects_.IdFor(NativeDebuggerWord(*object, "objectId")) : 0;
-      if (id == 0 || scopes.size() >= kNativeDebuggerPauseScopeLimit) {
+      if (id == 0) {
         continue;
       }
       base::DictValue row;

@@ -3,8 +3,10 @@
 A conditional breakpoint must stop its document only when its condition holds,
 show the values it stopped at, step and resume. Then a same-process iframe that
 keeps running is selected and a pause is requested: the next JavaScript of that
-thread is as likely the parent's, and that stop must be recorded as the requested
+thread is as likely the parent's, and that stop must be ended and the request made
+again until the iframe itself stops. Each stop must be recorded as the requested
 pause it is (reason 4), never as a `debugger;` statement of the page (reason 5).
+What real pages did to the debugger and the Console follows in `pausing_cases`.
 """
 
 from __future__ import annotations
@@ -12,9 +14,11 @@ from __future__ import annotations
 import subprocess
 import time
 
+from live_acceptance import pausing_cases, pausing_page
 from live_acceptance.evidence import Api, ApiError, StartError, wait_until
 from live_acceptance.fixture import Fixture
 from live_acceptance.pages import document, locate
+from live_acceptance.pausing_page import Debugger
 from live_acceptance.stored import Context
 
 ISSUE = "#434"
@@ -38,9 +42,7 @@ let busy = 0;
 setInterval(() => { const until = performance.now() + 5; while (performance.now() < until) busy++; }, 10);
 REB.beacon('pausing:child');
 </script>""")
-PAUSE_REASONS = {1: "breakpoint", 2: "exception", 3: "step", 4: "pause", 5: "debugger statement",
-                 6: "other"}
-LAYOUT_TAIL = 80
+PAUSES = 6
 
 
 def fixture() -> Fixture:
@@ -48,27 +50,8 @@ def fixture() -> Fixture:
     fx.page("/pausing/index.html", INDEX)
     fx.page("/pausing/child.html", CHILD)
     fx.script("/pausing/watched.js", SCRIPT)
+    pausing_page.install(fx)
     return fx
-
-
-class Debugger:
-    def __init__(self, api: Api, target: str) -> None:
-        self.api, self.target = api, target
-
-    def act(self, action: str, **fields: object) -> dict:
-        answer = self.api.post("/api/native-debugger/actions", {"action": action, "target_id": self.target, **fields})
-        if answer.get("status") != "ok":
-            raise ApiError(200, str(answer.get("status")), f"{action} was refused")
-        return answer
-
-    def state(self) -> dict:
-        return self.api.get("/api/native-debugger")
-
-    def paused(self, seconds: float = 10, other_than: str | None = None) -> dict | None:
-        def stop() -> dict | None:
-            pause = self.state().get("pause")
-            return pause if pause and pause.get("lease_id") != other_than else None
-        return wait_until(stop, seconds, 0.1)
 
 
 def document_of(api: Api, kind: str) -> str | None:
@@ -138,34 +121,53 @@ def check_breakpoint(context: Context, api: Api) -> None:
                          f"stopped at line {line} only with value {STOP_AT}, read its scopes, stepped and resumed")
 
 
-def pauses(api: Api, after: int) -> list[int]:
-    return [bytes.fromhex(event["payload"])[LAYOUT_TAIL] for event in api.events("debugger_paused")
-            if int(event["monotonic_time_ns"]) > after]
+def pauses(api: Api, after: int) -> list[dict]:
+    """The decoded `debugger_paused` records written after this moment."""
+    return [event for event in api.events("debugger_paused") if int(event["monotonic_time_ns"]) > after]
 
 
-def check_requested(context: Context, api: Api) -> None:
-    child = document_of(api, "child")
-    if child is None:
-        context.report.failed(ISSUE, "pause with a busy iframe selected", "the iframe is not a Console document")
+def check_records(records: list[dict], landed: int) -> list[str]:
+    """Every request stopped the selected document, and every record is a requested pause."""
+    details = [(record.get("debugger_observation") or {}).get("detail") or {} for record in records]
+    reasons = [detail.get("reason") for detail in details]
+    problems = [] if landed == PAUSES else [f"{landed} of {PAUSES} requests stopped the selected document"]
+    if not records:
+        problems.append("no debugger_paused record")
+    elif set(reasons) - {"pause"}:
+        named = {str(reason): reasons.count(reason) for reason in sorted(set(reasons), key=str)}
+        problems.append(f"the stops are recorded as {named}, expected only a requested pause")
+    return problems
+
+
+def check_requested(context: Context, api: Api, frame: str) -> None:
+    """A requested pause belongs to the selected document, whichever of the two runs next."""
+    case = f"pause with the {'busy iframe' if frame == 'child' else 'page beside a busy iframe'} selected"
+    selected = document_of(api, frame)
+    if selected is None:
+        context.report.failed(ISSUE, case, f"the Console lists no {frame} document")
         return
     earlier = max((int(event["monotonic_time_ns"]) for event in api.events("debugger_paused")), default=0)
-    debugger = Debugger(api, child)
+    debugger = Debugger(api, selected)
     debugger.act("select_document", confirm_pause=True)
-    # Each request lands at whichever of the two documents runs next, so ask a few times.
-    for _ in range(6):
+    landed = 0
+    for _ in range(PAUSES):
         debugger.act("pause", confirm_pause=True)
-        landed = debugger.paused(1.5)
-        if landed is not None:
-            debugger.act("resume", lease_id=landed["lease_id"])
+        stopped = debugger.paused(3)
+        if stopped is not None:
+            landed += 1
+            debugger.act("resume", lease_id=stopped["lease_id"])
     debugger.act("release_document")
     time.sleep(2)
-    reasons = pauses(api, earlier)
-    named = {PAUSE_REASONS.get(reason, reason): reasons.count(reason) for reason in sorted(set(reasons))}
-    problems = [] if reasons else ["no debugger_paused record after six requests"]
-    if set(reasons) - {4}:
-        problems.append(f"the stops are recorded as {named}, expected only a requested pause")
-    context.report.check(ISSUE, "pause with a busy iframe selected", problems,
-                         f"{len(reasons)} stops, each recorded as a requested pause")
+    records = pauses(api, earlier)
+    problems = check_records(records, landed)
+    # The stack a pause recorded is read like a request's.
+    read = next((record["debugger_observation"].get("stack_read") for record in reversed(records)
+                 if ((record.get("debugger_observation") or {}).get("detail") or {}).get("frames")), None)
+    stack = api.get("/api/request-stack", **read) if read else {}
+    if stack.get("status") != "recorded":
+        problems.append(f"the stack of a pause reads {stack.get('status')}")
+    context.report.check(ISSUE, case, problems, f"{landed} of {PAUSES} requests stopped it, {len(records)} stops are "
+                                                "recorded as requested pauses, and their stack can be read")
 
 
 def run(context: Context) -> None:
@@ -182,7 +184,9 @@ def run(context: Context) -> None:
                 return
             wait_until(lambda: script_id(launched.api) and document_of(launched.api, "child"), 20)
             check_breakpoint(context, launched.api)
-            check_requested(context, launched.api)
+            for frame in ("child", "top"):
+                check_requested(context, launched.api, frame)
+            pausing_cases.check(context.report, ISSUE, launched.api, fx)
         except (ApiError, OSError) as error:
             context.report.failed(ISSUE, "pausing debugger", f"{type(error).__name__}: {error}")
         finally:

@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>three frames of the same site</title>
+<script src="answer.js"></script>
+<script>
+// The frames share the page's thread, so one stream holds four globals.
+const values = [];
+addEventListener("message", (event) => {
+  values.push(event.data.fixed);
+  if (values.length < 3) return;
+  let fixed = seed;
+  for (const value of values.sort((a, b) => a - b)) fixed = step(fixed, value);
+  answer(fixed, step(fixed, Math.floor(Math.random() * 1000)));
+});
+for (let i = 0; i < 3; i += 1) {
+  const frame = document.createElement("iframe");
+  frame.src = "frame.html?seed=" + (seed + i);
+  document.documentElement.append(frame);
+}
+</script>

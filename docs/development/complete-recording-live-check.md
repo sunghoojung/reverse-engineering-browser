@@ -71,10 +71,43 @@ and only the sessions of failed cases are kept there.
 
 | Option | What it does |
 | --- | --- |
-| `--case NAME` | Run one case (`plain`, `js-vm`, `wasm-vm`, `dom`, `fetch`, `worker`, `iframe`), repeatable |
+| `--case NAME` | Run one case, of the seven (`plain`, `js-vm`, `wasm-vm`, `dom`, `fetch`, `worker`, `iframe`) or of the site shapes, repeatable |
+| `--site-shapes` | Run the [site shapes](#the-site-shapes) instead of the seven |
 | `--replay-program PATH` | Replay the page's streams with `tools/replay-recording.py` and this `reb-replay`. It runs the recorded code of these owned pages again. Without it, replay is not checked |
 | `--replay-global PATH` | The `tools/global-shape` dump of the browser under test, passed to the replay |
+| `--replay-worker-global PATH` | The dump of a worker's global, for the streams of workers. Without it they get the other dump |
 | `--light` | A light recording instead ([below](#the-light-recording)). A case passes when nothing failed and every outside input is held; it shows as `inputs held`, never `complete`. With `--replay-program` the replay is checked too; the program must have V8 patch `0045` |
+
+### The site shapes
+
+`--site-shapes` runs 28 small pages, one for each thing that pages of real sites do
+and the seven do not: frames of the same and of another site, an empty frame that lends its
+functions, timers, observers, custom elements, handlers in attributes, modules with
+`import()`, streams, storage, canvas and WebGL reads, 2.5 MB of obfuscated code, and
+more. Run them after the seven, with `--replay-program` and both dumps, once complete
+and once with `--light`. The program must have V8 patch `0046`. Make the dumps with
+this checkout, or `unnamed`, `canvas` and `worker-global` do not match:
+
+```sh
+node tools/global-shape/collect.mjs --browser "$REB_BRAVE_BINARY" --out "$HOME/reb-shape" --constants
+node tools/global-shape/collect.mjs --browser "$REB_BRAVE_BINARY" --out "$HOME/reb-shape-full" --page full --constants
+# --replay-global "$HOME/reb-shape/bare.json" --replay-worker-global "$HOME/reb-shape-full/worker.json"
+```
+
+The browser must have V8 patches `0044` and `0046` for all of them to pass. With
+v0.6.1 these fail, by what its recorder leaves out:
+
+| Page | With v0.6.1 |
+| --- | --- |
+| `canvas-pixels` | `left`, complete and light: the stream lacks the `data` of an `ImageData` |
+| `frozen` | complete: `left`; light: `matched_incomplete`. The stream does not say that an array was frozen |
+| `wasm-async` | inputs not held, complete and light: the `stack` of an error, and in a light one also which module a promise gave |
+| `streaming-wasm` | light: inputs not held, for the same module |
+
+In a light recording of v0.6.1, `matched_incomplete` with `whether an array of the
+browser was frozen` is also right for any other page that got an array from the
+browser. The command counts it as failed, so with that browser 25 of the 28 pages
+pass complete and 14 pass light.
 
 The time column is the page's own clock from its script's start to its answer. The
 pages are small, so read the ratio as a rough size of the slowdown, not a
@@ -273,8 +306,8 @@ differences:
 ## Replay it
 
 The [replay tool](../product/replay-tool-v1.md) runs the recorded code of one
-thread again, offline, and says whether it was the same run. The only real pages
-it has replayed are the seven above, so on another page an answer other than
+thread again, offline, and says whether it was the same run. It has replayed the
+owned pages above and no page of a real site, so on another page an answer other than
 `matched` may be a gap in the tool. Use owned pages and nothing else.
 
 Build the program from the sources of the browser that recorded. Do it in a

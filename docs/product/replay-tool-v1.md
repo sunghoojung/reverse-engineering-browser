@@ -24,7 +24,8 @@ root `BUILD.gn`:
 The cctests of patches `0031`, `0033` and `0036` had this code inside them. They
 now use the library, so the tests and the program run the same code. (The cctest
 of patch `0035` keeps a small replayer of its own.) V8 patch `0045` adds the part
-that plays a light recording. The standalone V8 jobs build the program and run it
+that plays a light recording, and `0046` what [pages of real sites](#pages-of-real-sites)
+do. The standalone V8 jobs build the program and run it
 on every recording the cctests write.
 
 A replay needs the V8 revision, patches and flags that recorded, so the program
@@ -156,11 +157,14 @@ While running, at the word that needs it:
   replay runs out at one of V8's earlier checks instead. Which check a recorded
   page reached depends on how its process was laid out, so one program's
   recordings can replay and another's be refused;
-- memory shared with another thread, and dropped crossings;
+- memory shared with another thread, and dropped crossings. The bytes of a
+  streaming WebAssembly compilation that came on another thread are such a
+  crossing;
 - a run that the browser itself ended in the middle of page code, in a light
   recording: nothing says at which instruction;
-- a second global in one thread, such as a frame of the same site;
 - a Wasm module the browser compiled or started itself;
+- a function the browser compiled itself, unless it is the handler in an attribute
+  such as `onclick`;
 - a record this version has no player for, by its name;
 - **a value or an object of the global that neither the dump nor the recording
   has**: the refusal names the path, such as `Node.DOCUMENT_NODE`, and the page
@@ -181,7 +185,8 @@ was answered by a call is made at first use. The rest is in
 
 The dump of the paired v0.6.0 Brave (`tools/global-shape/dumps/`) has 11,622
 objects. CI rebuilds it in the bare V8 on every run, walks the result with the same
-walker and compares the two:
+walker and compares the two (the numbers are for the V8 part of the build before
+`0046`, which changes none of them):
 
 | | Objects |
 | --- | --- |
@@ -193,9 +198,8 @@ walker and compares the two:
 The keys, their order and attributes, the prototypes, class names, function names
 and lengths are equal, but for six strings in `chrome.app` that the dump holds only
 as digests. The 49 are made when the recording shows the browser handing one out.
-On this global the 20 recordings of guest VMs and dispatchers replay word for word.
-Those programs use little of it. **No page that uses the real interfaces has been
-replayed on it**; that needs a real recording.
+On this global the 20 recordings of guest VMs and dispatchers replay word for word,
+and so do [real pages](#pages-of-real-sites) that use many more of its interfaces.
 
 Equal to a walker is not equal to a browser. These are the gaps known, and what
 happens at each:
@@ -204,22 +208,73 @@ happens at each:
 | --- | --- |
 | A value the dump holds as a digest | refused, with the path: `the page reads Node.DOCUMENT_NODE, whose value ...` |
 | An object that is made by the browser and that the recording never hands out | refused, with the path |
-| `document.all`: `typeof` says `undefined` of it | refused where the page gets it |
-| An object of a class the global has no interface for, or with access checks, such as a cross-origin window | refused, with the class |
-| A function that the browser compiled itself, such as an `onclick` attribute | refused, with its script |
-| A second global, such as a same-site frame | refused |
+| An object of a class the global has no interface for | made when the dump holds one, else refused, with the class. `collect.mjs --constants` puts into the dump `performance.memory`, `navigator.webkitTemporaryStorage` and the WebGL extensions the machine has. An iterator of a browser object, such as that of a `FormData`, is made from the WebIDL standard |
+| An object with access checks, such as a cross-origin window | made with nothing in it. The page gets what the recording shows the browser answering |
+| A function that the browser compiled itself | the handler in an attribute, such as `onclick`, is compiled again from its text. Another is refused, with its script |
+| Another window in the same thread, such as a same-site frame | made from the same dump |
+| The global of a worker | its own interfaces need a dump of a worker, which `collect.mjs --page full --constants` leaves as `worker.json`. Without it a worker that uses them leaves the recording |
 | A function whose source is not native, in a dump taken after page code ran | made, and listed under `problems` |
 | A class that answers for names or numbers (an interceptor) | made only when the recording shows one answering. If none ever answered, a lookup finds nothing, and in the browser it would have been a recorded call: the replay leaves the recording there |
 | A plain property that the browser makes at first use | the same: from the recording |
 | Two functions of one name (`get type` is in 60 interfaces) | when the browser hands one out as a value, the stream has only its name. A new function is made, which is none of the interface's own: a page that compares it leaves the recording |
 | A method of the window called on something that is no window | the browser throws. The replay does not, and leaves the recording |
 | Prototypes that cannot be changed (`window`) | a page that tries succeeds, and leaves the recording if it looks |
-| `0`, `1` for frames, and element names on `window` and `document` | no record says when they appeared. The replay leaves the recording if the page looks |
+| `0`, `1` for frames, and element names on `window` and `document` | reading one, listing them and asking for a descriptor are recorded calls, and are answered |
 | `Intl` and `Temporal` | the browser build has them. CI's V8 does not, so there they are functions without an answer |
 
 So the refusal is by name where the page meets a missing value or object. Where only
 behaviour is missing, the replay cannot know, and the comparison finds it at the next
 decision that differs. It is reported as `left`, with the page code that was running.
+
+## Pages of real sites
+
+The seven owned pages each do one thing. `tools/first-real-recording.py --site-shapes`
+has 28 more, each with something that pages of real sites do. They were recorded with
+the v0.6.1 browser, complete and light, and replayed with the `reb-replay` that came
+with it and with one made of the same V8 and the sources of patch `0046`. No page of a
+real site was opened.
+
+| What the page does | v0.6.1 | With `0046` | How common |
+| --- | --- | --- | --- |
+| Timers, animation frames, idle callbacks, a `MessageChannel` | left | matched | nearly every page |
+| Mutation, resize, intersection and performance observers | refused | matched | nearly every page |
+| Handlers in attributes: `onclick`, `onload`, `onerror`, a form's | refused | matched | very common |
+| Dispatched events, a `CustomEvent`, `structuredClone` of maps and sets | refused | matched | very common |
+| Several frames of the same site | left | matched | very common |
+| An empty frame that lends its unchanged functions | left | matched | common in fingerprinting |
+| A frame of another site, and what a page may ask its window | left | matched | common: advertising, sign-in, payment |
+| The names on `window` listed, with those of elements and frames | left | matched | common in fingerprinting |
+| WebGL extensions, `performance.memory`, the storage quota | refused | matched, with a dump that holds them | common in fingerprinting |
+| A worker that reads its own `navigator`, `crypto` and `OffscreenCanvas` | left | matched, with a dump of a worker | common in fingerprinting |
+| Module scripts and `import()` | refused | matched | common |
+| Streams, `for await`, iterators of browser objects | refused | matched | common |
+| A worker from a blob that ends itself | refused | matched | common |
+| WebAssembly from a response, or behind a promise | left | matched | common where there is WebAssembly |
+| `document.all` | refused | matched | rare, but a known test for a fake browser |
+| Custom elements, named access, `crypto`, storage and IndexedDB, unhandled rejections, navigator and screen reads, recursion to a full stack, 2.5 MB of obfuscated code | matched | matched | |
+| The pixels of a canvas (`getImageData`) | left | left until a browser records them | common in fingerprinting |
+| Whether an array of the browser is frozen (`navigator.languages`) | left | left until a browser records it | rare |
+
+The last column is a judgement of how often sites do it, not a measurement. The last
+two rows are gaps of the recorder: the stream does not hold what the page read. The
+recorder part of `0046` closes both for recordings of a browser that has it, and V8's
+own tests alone have shown that.
+
+### What is still refused or left
+
+In the order in which a page is likely to meet it:
+
+1. Two asynchronous WebAssembly compilations at once, in a recording of a browser
+   without patch `0044`, and in every complete one: nothing says which ended first.
+2. Memory that a second thread writes (`SharedArrayBuffer`), which only a page that is
+   cross-origin isolated has.
+3. A full stack that V8 found in a function of its own, such as `String()` of an object
+   whose `toString()` asks for it again. Whether it replays depends on where the
+   process had its stack. Plain recursion replays.
+4. A module that an import map names, or that has no address.
+5. A function the browser compiled itself and that stands in no attribute.
+6. A page whose time zone, locale or ICU data changed while it was recorded, or that
+   the browser ended in the middle of a step.
 
 ## Values
 
@@ -247,9 +302,7 @@ sits in a copy of the bytecode, so the stream does not change.
 `tools/replay-recording.py` runs the program on a session's recording and stores
 the result under `<session>/recording-replays/<n>/`, never under `recording/` or
 in the event store. Every folder has a `replay.json` that says it was produced by
-a replay and from which recording. A command-line tool is enough for now: no real
-recording has been replayed yet, so an API operation would fix a contract before
-anyone knows which question it should answer.
+a replay and from which recording.
 
 ## A light recording
 
@@ -306,10 +359,18 @@ replay`.
 
 **A light `matched` says less than a full one.** An input that differs and changes
 no later call, no argument, no answer and no place is not seen. Neither is one that
-only goes into an object which the browser reads later without a call. With the
-same browser build, the same inputs and nothing marked as not held there is no
-known way to get there, but the replay alone does not prove it, as it does for a
-complete recording. The digests of the chunk files are checked first here too.
+only goes into an object which the browser reads later without a call. The `body` in
+the options of a `fetch` is such an object: no recording holds what the browser read
+there, so a light replay cannot say that it sent the same.
+
+One case is known where that hid another run. A recording of v0.6.1 does not say that
+an array was frozen, and a page that asked took another way in its replay, sent
+another body, and matched. So a light recording of version 2 in which the page got an
+array from the browser is `matched_incomplete` at best, and `recording_lacks` says
+why. A browser with patch `0046` records it. With the same browser build, the same
+inputs and nothing marked as not held no other way is known, but the replay alone
+does not prove it, as it does for a complete recording. The digests of the chunk files
+are checked first here too.
 
 What the recording does not hold ends the replay by name, as it does for a
 complete one. The `stack` of an error is different: V8 makes one here too, and
@@ -336,6 +397,4 @@ lacks patches `0043` (a test) and `0044`. No browser has written version 3 yet: 
 the recordings of V8's tests above are of that version. The program that ships with
 the next browser has to show both again.
 
-A worker's stream is played like a page's. A page whose worker uses the interfaces
-of its own global needs a dump of such a global for `--global`;
-`tools/global-shape/collect.mjs` makes one of a window only.
+A worker's stream is played like a page's, with a dump of a worker's global.

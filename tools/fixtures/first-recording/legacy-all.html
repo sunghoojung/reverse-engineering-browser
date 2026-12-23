@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>document.all</title>
+<script src="answer.js"></script>
+<p id="one">one</p>
+<script>
+let fixed = seed;
+// The old test for Internet Explorer, still in many libraries.
+if (document.all) fixed = step(fixed, 1);
+fixed = step(fixed, typeof document.all === "undefined" ? 2 : 3);
+fixed = step(fixed, document.all.length);
+answer(fixed, step(fixed, Math.floor(Math.random() * 1000)));
+</script>

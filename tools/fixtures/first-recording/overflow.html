@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>recursion until the stack is full</title>
+<script src="answer.js"></script>
+<script>
+let fixed = seed, deepest = 0;
+// No recursion through a function of V8's own, such as String() of an object
+// whose toString() asks for it again: which of V8's checks finds the stack full
+// there depends on where the process put it.
+function down(depth) { deepest = depth; return down(depth + 1) + 1; }
+const later = depth => { deepest = depth; try { return later(depth + 1); } finally { fixed ^= depth & 1; } };
+for (let i = 0; i < 3; i += 1) {
+  try { down(0); } catch (error) { fixed = step(fixed, error instanceof RangeError ? 1 : 2); }
+}
+const before = fixed;
+try { later(0); } catch (error) { fixed = step(before, error instanceof RangeError ? 3 : 4); }
+answer(fixed, step(fixed, deepest > 100 ? 1 : 0));
+</script>

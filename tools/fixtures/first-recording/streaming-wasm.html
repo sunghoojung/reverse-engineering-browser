@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>WebAssembly the browser compiles while it loads</title>
+<script src="answer.js"></script>
+<script>
+(async () => {
+  const { instance } = await WebAssembly.instantiateStreaming(fetch("add.wasm"));
+  let fixed = seed;
+  for (let i = 0; i < 1000; i += 1) fixed = step(fixed, instance.exports.add(fixed, i) & 0xffff);
+  answer(fixed, step(fixed, Math.floor(Math.random() * 1000)));
+})();
+</script>

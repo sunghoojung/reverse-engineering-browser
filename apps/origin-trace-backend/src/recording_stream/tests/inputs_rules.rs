@@ -9,7 +9,7 @@
 //!
 //! Each rule has streams that must be read and streams that must be refused.
 use super::inputs::{
-    FALSE, S, TRUE, UNDEF, double, error_of_case, int, obj, read, short, whole_verdict,
+    FALSE, S, TRUE, UNDEF, double, error_of_case, int, not_kept, obj, read, short, whole_verdict,
 };
 use crate::recording_stream::error::Reason;
 
@@ -152,6 +152,15 @@ fn the_content_cells_of_an_entity_stand_when_bit_3_is_clear_and_only_then() {
 
     // Content recorded: the cells are there.
     read_whole(entity_stream(10, 0, &time), "a Date with its time value");
+    // Every number that is an integer is an `int` cell, and most times are.
+    read_whole(
+        entity_stream(10, 0, &[int(1_798_000_000_000)]),
+        "a Date at a whole millisecond",
+    );
+    refuse(
+        entity_stream(10, 0, &[short(b"now")]),
+        "a Date whose time value is no number",
+    );
     read_whole(entity_stream(15, 0, &regexp), "a regular expression");
     read_whole(entity_stream(16, 0, &boxed), "a boxed primitive");
     // Content not recorded: the record ends after the name.
@@ -223,5 +232,33 @@ fn the_words_that_say_what_an_entity_is_stand_whatever_bit_3_says() {
                 &format!("{what} with none of its words, flags {flags:#x}"),
             );
         }
+    }
+}
+
+/// The words of a `host_write` of kind 14 after the function's name.
+pub(super) fn other_write(cells: &[u64]) -> Vec<u64> {
+    let mut s = with_object();
+    let name = s.string1(b"MicrotaskQueue::EnqueueMicrotask");
+    s.entity(12, 0, short(b"cb"), &[int(12)]);
+    s.rec(0x3b, 14, &[&[name], cells]);
+    s.words()
+}
+
+/// The embedder gives its microtask callback an object of its own and gets it
+/// back. The page never sees it, so it is no input that the stream lost.
+#[test]
+fn the_data_of_an_embedders_microtask_is_no_missing_input() {
+    let v = whole_verdict(other_write(&[UNDEF, int(2), not_kept(6, 1)]));
+    assert_eq!(v.inputs.marked, 0, "{v:#?}");
+    assert!(v.inputs.held, "{v:#?}");
+    // Every other value there that is not kept is a mark as before.
+    for cells in [
+        &[UNDEF, int(2), not_kept(4, 0)][..],
+        &[UNDEF, not_kept(6, 1)],
+        &[obj(3, 1), int(2), not_kept(6, 1)],
+    ] {
+        let v = whole_verdict(other_write(cells));
+        assert_eq!(v.inputs.marked, 1, "{cells:x?}");
+        assert!(!v.inputs.held, "{cells:x?}");
     }
 }

@@ -1,0 +1,12 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>module scripts and import()</title>
+<script src="answer.js"></script>
+<script type="module">
+import { mix } from "./module-a.js";
+let fixed = mix(seed);
+const late = await import("./module-b.js");
+fixed = late.twice(fixed);
+fixed = step(fixed, new URL(import.meta.url).pathname.length);
+answer(fixed, step(fixed, Math.floor(Math.random() * 1000)));
+</script>

@@ -11,9 +11,11 @@
 //! requests is one small cursor entry for the current selection: its totals and
 //! where its rows are. A later page seeks close to its rows and stops once it
 //! has them, in one read for both directions. The entry is of one length of the
-//! store, so a store that grew is counted again.
+//! store and of what else it was made from (`Basis`), so a store that grew, and
+//! a manifest or a VM analysis that changed, is counted again.
 use crate::{
     error::Result,
+    file_stamp::Stamp,
     store_scan::{Reader, Stopped, Stores, complete_end},
 };
 use regex::bytes::Regex;
@@ -143,10 +145,33 @@ struct PassFacts {
     malformed: u64,
 }
 
+/// What a list is made from besides the event store.
+#[derive(Default, PartialEq, Eq)]
+struct Basis {
+    /// The artifact manifest: links to and from artifacts, and their names.
+    manifest: Option<Stamp>,
+    /// The digest of the VM analysis a handler was looked up in. None until
+    /// one is loaded.
+    analysis: Option<String>,
+}
+impl Basis {
+    fn of(query: &XrefQuery, stores: &Stores, handler: Option<&VmHandlerInput>) -> Self {
+        Self {
+            manifest: query
+                .reads_manifest()
+                .then(|| std::fs::metadata(stores.artifacts.join("manifest.jsonl")).ok())
+                .flatten()
+                .map(|metadata| Stamp::of(&metadata)),
+            analysis: handler.and_then(|handler| handler.analysis.clone()),
+        }
+    }
+}
+
 /// The current selection's cursors, shared by the pages of one list.
 pub struct Entry {
     key: String,
     snapshot: u64,
+    basis: Basis,
     plan: Arc<Plan>,
     counts: [Counted; 2],
     static_counts: [Counted; 2],
@@ -164,11 +189,26 @@ pub struct Entry {
 pub struct Cursors(Mutex<Option<Arc<Entry>>>);
 
 impl Cursors {
-    /// The entry of this selection at this length of the store. A store that
-    /// grew since has other totals, and can hold what the selection lacked.
-    fn current(&self, key: &str, snapshot: u64) -> Option<Arc<Entry>> {
+    /// The entry that can serve this page. A store that grew, or a basis that
+    /// changed, has other totals and can hold what the selection lacked. A
+    /// first page is also looked up again after a pass that was cut short or
+    /// could not read a file, which may get further now; a later one goes on
+    /// from there, or no pass would reach the end of a store that takes longer.
+    /// A page that names its `snapshot` keeps to the list it was given with,
+    /// unless nothing was found then and so there is no list to keep to.
+    fn current(&self, query: &XrefQuery, snapshot: u64, basis: &Basis) -> Option<Arc<Entry>> {
         let entry = self.0.lock().ok()?.clone()?;
-        (entry.key == key && entry.snapshot == snapshot).then_some(entry)
+        let same_list = query.snapshot.is_some() && entry.plan.resolved();
+        let whole = entry.counted_all && entry.plan.read_all();
+        let same_answer = entry.basis == *basis && (whole || query.offset > 0);
+        (entry.key == query.cache_key() && entry.snapshot == snapshot && (same_list || same_answer))
+            .then_some(entry)
+    }
+    /// Forgets the selection, whose names and values are captured evidence.
+    pub fn clear(&self) {
+        if let Ok(mut slot) = self.0.lock() {
+            *slot = None;
+        }
     }
     fn store(&self, entry: Arc<Entry>) {
         if let Ok(mut slot) = self.0.lock() {
@@ -208,7 +248,9 @@ fn run_until(
     };
     let end = complete_end(&stores.events)?;
     let snapshot = query.snapshot.map_or(end, |value| value.min(end));
-    if let Some(entry) = cursors.current(&query.cache_key(), snapshot) {
+    // Before anything is read, so a change meanwhile makes the entry another's.
+    let basis = Basis::of(query, stores, handler.as_ref());
+    if let Some(entry) = cursors.current(query, snapshot, &basis) {
         let (rows, stopped_at) = window_pass(query, stores, &entry, &reader)?;
         let mut document = document(query, &entry, rows);
         if let Some(position) = stopped_at {
@@ -220,7 +262,7 @@ fn run_until(
         return Ok(document);
     }
     let plan = Arc::new(build_plan(query, stores, &reader, snapshot, handler)?);
-    let (entry, rows) = full_pass(query, stores, plan, snapshot, &reader)?;
+    let (entry, rows) = full_pass(query, stores, plan, basis, snapshot, &reader)?;
     cursors.store(entry.clone());
     Ok(document(query, &entry, rows))
 }
@@ -229,6 +271,7 @@ fn full_pass(
     query: &XrefQuery,
     stores: &Stores,
     plan: Arc<Plan>,
+    basis: Basis,
     snapshot: u64,
     reader: &Reader<'_>,
 ) -> Result<(Arc<Entry>, Rows)> {
@@ -246,7 +289,7 @@ fn full_pass(
     static_rows(&plan, stores, &mut sinks, needle);
     let static_counts = sinks.each_ref().map(Sink::counted);
     let mut anchors = Vec::<Anchor>::new();
-    if !matches!(plan.as_ref(), Plan::Unresolved { .. }) {
+    if plan.resolved() {
         let scanned = reader.lines(
             &stores.events,
             0,
@@ -275,14 +318,11 @@ fn full_pass(
         facts.malformed = scanned.malformed;
     }
     let gaps = gaps_for(&plan, &facts);
-    let coverage = coverage_document(
-        &facts,
-        snapshot,
-        matches!(plan.as_ref(), Plan::Unresolved { .. }),
-    );
+    let coverage = coverage_document(&facts, snapshot, !plan.resolved());
     let entry = Arc::new(Entry {
         key: query.cache_key(),
         snapshot,
+        basis,
         plan,
         counts: sinks.each_ref().map(Sink::counted),
         static_counts,
@@ -339,7 +379,7 @@ fn window_pass(
         sinks[index].wanted = !found(&sinks, index);
     }
     let mut stopped_at = None;
-    if sinks.iter().any(|sink| sink.wanted) && !matches!(plan.as_ref(), Plan::Unresolved { .. }) {
+    if sinks.iter().any(|sink| sink.wanted) && plan.resolved() {
         let anchor = entry.anchors.iter().rev().find(|anchor| {
             (0..2).all(|index| {
                 let next = query.offset.max(entry.static_counts[index].matching);

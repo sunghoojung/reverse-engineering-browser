@@ -3,7 +3,10 @@
 
 use super::App;
 use super::response::{etag_json, matches_etag, not_modified};
-use crate::error::{Error, Result};
+use crate::{
+    durable,
+    error::{Error, Result},
+};
 use axum::{
     http::{HeaderMap, HeaderValue},
     response::{IntoResponse, Response},
@@ -75,6 +78,7 @@ impl App {
             // These are the researcher's own documents, read whole. Do not
             // wait behind VM analysis or Wasm inspection, which hold the
             // shared reader permits.
+            let name = durable::short(&store.path);
             let (value, tag) = tokio::task::spawn_blocking(move || {
                 store.load().map(|value| {
                     let tag = tag(analyst, &value);
@@ -83,7 +87,13 @@ impl App {
             })
             .await
             .map_err(|e| Error::new(500, e.to_string()))?
-            .map_err(|e| Error::new(500, e.message))?;
+            .map_err(|e| {
+                Error::storage(format!(
+                    "{}. {} is left as it is: give your user read access to it, put a good copy in its place, or move it aside to start with an empty one.",
+                    e.message.trim_end_matches('.'),
+                    name.display()
+                ))
+            })?;
             etag = Some(tag);
             if let (Some(state), Some(tag)) = (before, etag.as_ref()) {
                 *self.analyst_etag.lock().unwrap() = Some((state, tag.clone()));

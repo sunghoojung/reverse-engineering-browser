@@ -1,6 +1,7 @@
 //! Many clients reading one session at once: every read answers, whichever
 //! locks and reader slots the others hold.
-use crate::support::{Server, jsonl};
+use crate::support::vm::vm_artifact;
+use crate::support::{STALL, Server, jsonl};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 
@@ -64,5 +65,51 @@ async fn many_readers_of_requests_and_their_details_all_get_answers() {
     }
     while let Some(reader) = readers.join_next().await {
         reader.unwrap();
+    }
+}
+
+/// A client that stops reading keeps only its own answer waiting. Each of
+/// these answers is more than the sockets hold, and there is one for every
+/// reader slot and one more.
+#[tokio::test]
+async fn clients_that_stop_reading_a_graph_leave_the_reader_slots_free() {
+    let server = Server::start().await;
+    let body = "(drop (i64.const -9223372036854775808)) (br_if 0 (i32.const 0)) ".repeat(60_000);
+    let module = wat::parse_str(format!("(module (func {body}))")).unwrap();
+    let mut artifact = vm_artifact(&server.root.path().join("artifacts"), &module, "3");
+    artifact["kind"] = json!("wasm");
+    artifact["mime_type"] = json!("application/wasm");
+    server.file("artifacts/manifest.jsonl", &jsonl(&[artifact]));
+    let route = "/api/wasm/graph?artifact_id=1&function=0";
+    let mut stopped = Vec::new();
+    for reader in 0..5 {
+        let answer = server
+            .client
+            .get(format!("{}{route}", server.url))
+            .timeout(STALL)
+            .send()
+            .await
+            .unwrap_or_else(|error| panic!("graph {reader} got no answer: {error}"));
+        assert_eq!(answer.status(), 200);
+        stopped.push(answer);
+    }
+    let other = server
+        .client
+        .get(format!("{}/api/wasm/functions?artifact_id=1", server.url))
+        .timeout(STALL)
+        .send()
+        .await
+        .expect("a read answers beside clients that stopped reading");
+    assert_eq!(other.status(), 200);
+    let health: Value = server.get("/api/health").await.json().await.unwrap();
+    assert_eq!(health["api_calls"]["free_reader_slots"], 4);
+    // Each of them still gets the whole answer when it reads on.
+    for answer in stopped {
+        let length = answer.content_length().expect("the length is known");
+        assert!(length > 9 << 20, "{length}");
+        let text = answer.bytes().await.unwrap();
+        assert_eq!(text.len() as u64, length);
+        let graph: Value = serde_json::from_slice(&text).unwrap();
+        assert_eq!(graph["block_count"], 60_001);
     }
 }

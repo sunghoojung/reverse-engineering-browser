@@ -567,7 +567,8 @@ async fn health_names_the_oldest_unanswered_call_while_every_slot_is_held() {
     assert_eq!(
         calls(&app).await,
         json!({"reader_slots":4,"free_reader_slots":4,"answered":0,"unanswered":0,
-            "oldest_unanswered":null})
+            "oldest_unanswered":null,"export_places":2,"free_export_places":2,
+            "streaming":0,"oldest_streaming":null})
     );
     assert_eq!(get(&app, "/api/no-such-read").await.status(), 404);
     let slots = app.io.clone().acquire_many_owned(4).await.unwrap();
@@ -604,7 +605,8 @@ async fn health_names_the_oldest_unanswered_call_while_every_slot_is_held() {
     assert_eq!(
         calls(&app).await,
         json!({"reader_slots":4,"free_reader_slots":4,"answered":3,"unanswered":0,
-            "oldest_unanswered":null})
+            "oldest_unanswered":null,"export_places":2,"free_export_places":2,
+            "streaming":0,"oldest_streaming":null})
     );
 }
 

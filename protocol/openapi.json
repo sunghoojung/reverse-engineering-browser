@@ -25576,14 +25576,18 @@
           },
           "api_calls": {
             "type": "object",
-            "description": "The API calls this backend is answering, other than health itself. A call counts as answered once its response starts, so a body that is still streaming is not listed, though it can hold a reader slot.",
+            "description": "The API calls this backend is answering, other than health itself. A call counts as answered once its response starts. A body that is still being sent never holds a reader slot; while it holds one of the export places it is counted in streaming.",
             "additionalProperties": false,
             "required": [
               "reader_slots",
               "free_reader_slots",
               "answered",
               "unanswered",
-              "oldest_unanswered"
+              "oldest_unanswered",
+              "export_places",
+              "free_export_places",
+              "streaming",
+              "oldest_streaming"
             ],
             "properties": {
               "reader_slots": {
@@ -25626,6 +25630,51 @@
                       "waiting_ms": {
                         "type": "integer",
                         "minimum": 0
+                      }
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "export_places": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "How many request exports and backend maps run at once. A call past them answers 429."
+              },
+              "free_export_places": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "streaming": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Exports whose body is being sent and that hold an export place. One whose client takes nothing for two seconds gives its place up and is not counted until it goes on."
+              },
+              "oldest_streaming": {
+                "description": "The one of them that started first, or null.",
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "method",
+                      "path",
+                      "open_ms"
+                    ],
+                    "properties": {
+                      "method": {
+                        "type": "string"
+                      },
+                      "path": {
+                        "type": "string",
+                        "description": "The route, without its query."
+                      },
+                      "open_ms": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Time since its answer started."
                       }
                     }
                   },
@@ -44644,10 +44693,13 @@
           "native_capture_unavailable",
           "debugger_unavailable",
           "artifact_integrity",
+          "evidence_unavailable",
+          "index_unavailable",
+          "storage_failed",
           "confirmation_required",
           "dialog_open"
         ],
-        "description": "Stable bounded application reason. artifact_integrity means retained bytes no longer match the size or SHA-256 in their manifest record, so reading them again cannot help. confirmation_required means the stored state behind the request, such as a sensitive selected artifact, needs the confirmation that details.confirmation names; nothing was read or run, and a retry needs the researcher's confirmation, never a default. dialog_open means a dialog of the page is open, so nothing was sent; answer it with browser_action answer_dialog. invalid_request/state_conflict/protocol_error are coarse classifications; precise reasons are only supplied by migrated source paths. application_failed does not imply rollback or no side effects. A command-exchange timeout or lost/malformed reply uses command_outcome_unknown, not a confirmed-no-op claim. This can include interrupted queued or partial writes and does not prove a send completed."
+        "description": "Stable bounded application reason. artifact_integrity means retained bytes no longer match the size or SHA-256 in their manifest record, so reading them again cannot help. evidence_unavailable means a file of the session is missing, cannot be read or is not the plain file a capture stores; the error names it, and the same request is answered once the file or its permissions are restored. index_unavailable means an index made from the stores is behind them or could not be used; the evidence is whole, so ask again. storage_failed means a file the application keeps for itself, such as a saved document, an analysis or an answer in the temporary folder, could not be read, written or removed; the error says which and what to do, usually to free disk space or give write access, then repeat the call. confirmation_required means the stored state behind the request, such as a sensitive selected artifact, needs the confirmation that details.confirmation names; nothing was read or run, and a retry needs the researcher's confirmation, never a default. dialog_open means a dialog of the page is open, so nothing was sent; answer it with browser_action answer_dialog. invalid_request/state_conflict/protocol_error are coarse classifications; precise reasons are only supplied by migrated source paths. application_failed does not imply rollback or no side effects. A command-exchange timeout or lost/malformed reply uses command_outcome_unknown, not a confirmed-no-op claim. This can include interrupted queued or partial writes and does not prove a send completed."
       },
       "ErrorDetails": {
         "type": "object",

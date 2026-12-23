@@ -65,9 +65,11 @@ impl Spool {
     /// and it shares the store's volume rather than the system's. Publication
     /// creates the store anyway.
     pub(crate) fn new(directory: &Path) -> Result<Self> {
-        std::fs::create_dir_all(directory)?;
+        let file = std::fs::create_dir_all(directory)
+            .and_then(|()| tempfile::tempfile_in(directory))
+            .map_err(|error| crate::durable::refused(directory, "written", error))?;
         Ok(Self {
-            file: BufWriter::with_capacity(CHUNK, tempfile::tempfile_in(directory)?),
+            file: BufWriter::with_capacity(CHUNK, file),
             written: 0,
             ranges: Vec::new(),
             findings: Vec::new(),

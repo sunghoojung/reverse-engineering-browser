@@ -5,14 +5,13 @@ use crate::support::source_facts::{
 };
 use crate::support::{Server, assert_contract_response};
 #[cfg(unix)]
-use crate::support::{worker_started, worker_stopped};
+use crate::support::{program, worker_started, worker_stopped};
 use serde_json::{Value, json};
 use std::{path::Path, process::Command, time::Duration};
 
 #[cfg(unix)]
 #[tokio::test]
 async fn deobfuscation_reuses_the_analysis_of_identical_bytes() {
-    use std::os::unix::fs::PermissionsExt;
     let directory = tempfile::tempdir().unwrap();
     let runs = directory.path().join("runs");
     let worker = directory.path().join("deobfuscation-worker");
@@ -26,15 +25,13 @@ async fn deobfuscation_reuses_the_analysis_of_identical_bytes() {
         "transformations_truncated": false,
         "assumptions": [],
     });
-    std::fs::write(
+    program(
         &worker,
-        format!(
-            "#!/bin/sh\nIFS= read -r request\necho run >> '{}'\nprintf '%s\\n' '{reply}'\n",
+        &format!(
+            "IFS= read -r request\necho run >> '{}'\nprintf '%s\\n' '{reply}'\n",
             runs.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let server =
         Server::start_with_args(&["--deobfuscator".into(), worker.display().to_string()]).await;
     put_source_facts_artifact(&server, source.as_bytes(), "javascript");

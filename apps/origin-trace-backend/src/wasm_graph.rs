@@ -22,7 +22,7 @@ use decoder::decode;
 use serde_json::Value;
 use std::{path::Path, sync::atomic::AtomicBool};
 
-pub(crate) use document::function_graph_to;
+pub(crate) use document::{Out, function_graph_to};
 pub(crate) use index::{Functions, function_index_named, functions};
 pub(crate) use operands::operands;
 

@@ -27,6 +27,7 @@ mod requests;
 mod response;
 mod session;
 mod sources;
+mod streamed;
 #[cfg(test)]
 mod tests;
 mod vm_analysis;
@@ -313,7 +314,7 @@ pub struct App {
     capture: Mutex<()>,
     /// The reader slots, `READER_SLOTS` of them.
     io: Arc<Semaphore>,
-    api_calls: api_calls::ApiCalls,
+    api_calls: Arc<api_calls::ApiCalls>,
     package_io: Arc<Semaphore>,
     /// Streamed request exports, which run for as long as their client reads.
     exports: Arc<Semaphore>,
@@ -357,6 +358,8 @@ pub struct App {
 }
 /// How many reads of the stores and artifacts run at once.
 const READER_SLOTS: usize = 4;
+/// How many request exports and backend maps run at once.
+const EXPORT_PLACES: usize = 2;
 /// How often, and for how long at a time, the background indexer folds.
 const INDEX_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -449,9 +452,9 @@ impl App {
             options,
             capture: Mutex::new(()),
             io: Arc::new(Semaphore::new(READER_SLOTS)),
-            api_calls: api_calls::ApiCalls::default(),
+            api_calls: Arc::default(),
             package_io: Arc::new(Semaphore::new(2)),
-            exports: Arc::new(Semaphore::new(2)),
+            exports: Arc::new(Semaphore::new(EXPORT_PLACES)),
             backend_maps: Arc::default(),
             xrefs: Arc::default(),
             gaps: Arc::default(),
@@ -564,7 +567,7 @@ impl App {
         let mut value = match path {
             "/api/health" => {
                 let capture = self.capture_view();
-                json!({"status":"ok","instance_id":self.instance_id,"store":self.options.store,"store_exists":self.options.store.exists(),"trace_store":self.options.trace_store,"trace_store_exists":self.options.trace_store.exists(),"signal_store":self.options.signal_store,"signal_store_exists":self.options.signal_store.exists(),"artifact_store":self.options.artifacts,"artifact_store_exists":self.options.artifacts.exists(),"artifact_receiver_configured":self.options.artifact_socket.is_some(),"artifact_receiver_connected":self.receiver_connected().await,"api_collection_store":self.collection.path,"api_collection_store_exists":self.collection.path.exists(),"local_analyst_store":self.workspace.path,"local_analyst_store_exists":self.workspace.path.exists(),"local_analyst_runner_available":self.analyst.state()["available"],"decoder_available":self.decoder.state()["available"],"broker_connected":capture.source_connected(),"capture_mode":capture.mode.as_str(),"capture_state":capture.state.as_str(),"debugger_state":"unavailable","api_calls":self.api_calls.document(self.io.available_permits())})
+                json!({"status":"ok","instance_id":self.instance_id,"store":self.options.store,"store_exists":self.options.store.exists(),"trace_store":self.options.trace_store,"trace_store_exists":self.options.trace_store.exists(),"signal_store":self.options.signal_store,"signal_store_exists":self.options.signal_store.exists(),"artifact_store":self.options.artifacts,"artifact_store_exists":self.options.artifacts.exists(),"artifact_receiver_configured":self.options.artifact_socket.is_some(),"artifact_receiver_connected":self.receiver_connected().await,"api_collection_store":self.collection.path,"api_collection_store_exists":self.collection.path.exists(),"local_analyst_store":self.workspace.path,"local_analyst_store_exists":self.workspace.path.exists(),"local_analyst_runner_available":self.analyst.state()["available"],"decoder_available":self.decoder.state()["available"],"broker_connected":capture.source_connected(),"capture_mode":capture.mode.as_str(),"capture_state":capture.state.as_str(),"debugger_state":"unavailable","api_calls":self.api_calls.document(self.io.available_permits(), self.exports.available_permits())})
             }
             "/api/session/context" => return self.session_context_route(q, headers).await,
             "/api/browser/tabs" => {
@@ -914,12 +917,17 @@ impl App {
                 let recordings = self.recordings.clone();
                 self.blocking(move || {
                     recordings.clear_derived(&folder).map_err(|error| {
-                        Error::new(500, format!("Clear removed the recording but not what was made from it (its index and its replays): {error}. Clear again to finish."))
+                        Error::storage(format!("Clear removed the recording but not what was made from it (its index and its replays): {error}. Clear again to finish."))
                     })
                 })
                 .await?;
             }
+            let recording = match &removed {
+                Some(_) => " Only the recording was cleared.",
+                None => "",
+            };
             let (gaps, sites) = (self.gaps.clone(), self.observation_sites.clone());
+            let xrefs = self.xrefs.clone();
             let indexes = self.indexes.clone();
             let cleared = self
                 .requests
@@ -934,10 +942,9 @@ impl App {
                         ]),
                     )
                     .map_err(|error| {
-                        Error::new(
-                            500,
-                            format!("The clear was not recorded, so nothing was cleared: {error}"),
-                        )
+                        Error::storage(format!(
+                            "The clear could not be recorded in the session folder ({error}), so the events and artifacts stay.{recording} Free disk space or give your user write access to the folder, then clear again."
+                        ))
                     })?;
                     index.discard()?;
                     indexes
@@ -945,6 +952,7 @@ impl App {
                         .unwrap_or_else(|poisoned| poisoned.into_inner())
                         .discard()?;
                     gaps.reset();
+                    xrefs.clear();
                     // Kept observation sites belong to the evidence being cleared.
                     sites
                         .lock()

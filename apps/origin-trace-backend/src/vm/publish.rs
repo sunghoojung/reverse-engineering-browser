@@ -57,13 +57,10 @@ pub(super) fn publish(
                 // a replaced one, so the previous chain stays as it was.
                 documents.fail_from(
                     index,
-                    Error::new(
-                        500,
-                        format!(
-                            "The previous {} could not be removed, so the VM analysis documents were not replaced: {error}",
-                            CHAIN[index]
-                        ),
-                    ),
+                    Error::storage(format!(
+                        "The VM analysis documents were not replaced: the previous {}",
+                        crate::durable::refused(&paths[index], "removed", error)
+                    )),
                 );
                 return Ok(());
             }

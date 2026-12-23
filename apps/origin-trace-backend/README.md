@@ -73,6 +73,11 @@ the backend for good.
   and fails when one gets no answer.
 - `src/app/api_calls.rs` lists the unanswered calls for `/api/health`, which
   takes no slot and no lock that is held during a read.
+- A client can stop reading an answer and stay connected, so no answer holds
+  what others wait for while its body is sent. `src/app/streamed.rs` has the two
+  ways to send one too large for memory: `Spool` writes it to a temporary file
+  under the slot and sends it after, and `placed` writes it while the client
+  reads and gives its export place up when the client stops.
 
 ## Graph layout
 

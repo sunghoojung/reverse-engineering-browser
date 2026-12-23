@@ -338,8 +338,11 @@ the stores and artifacts that run at once. Between two reads of health a busy
 backend answers more calls and a stuck one does not. Health takes no reader slot
 and waits for no read, so it answers while everything else waits. A call that
 waits on purpose, such as `wait_for_events`, is named only once it is past the
-wait it asked for, and an answer that streams its body counts as answered when
-the stream starts, though it can hold a slot until it ends.
+wait it asked for. An answer counts as answered when its body starts to be sent.
+No body holds a reader slot while it is sent, however slowly its client reads.
+A request export holds one of the `export_places` instead: `streaming` counts
+those that do, `oldest_streaming` names the first (`method`, `path`, `open_ms`),
+and with no `free_export_places` the next export or backend map answers 429.
 
 The last call stops capture. A server without configured live services still
 exposes stored-evidence operations and returns explicit unavailable state or 409
@@ -348,7 +351,8 @@ for live controls. Every retired `/api/debugger` route returns 410
 
 A retained artifact whose bytes no longer match the size or SHA-256 in its
 manifest record answers 500 with `artifact_integrity`. Reading it again cannot
-help, unlike any other 500.
+help. The other codes of a 500 that a caller can act on are listed under
+[error reasons](#error-reasons-and-uncertain-outcomes).
 
 A request whose target needs a confirmation that only stored state shows, such
 as an analyst run over a sensitive artifact, answers 400 with
@@ -1291,8 +1295,21 @@ JSON error responses retain their existing HTTP status and human `error` text,
 and add `code` and bounded `details`. `ErrorCode` and `ErrorDetails` in the
 OpenAPI document own these fields. Precise reasons are assigned only where the
 source establishes the failure; legacy cases may use `unspecified` or a coarse
-reason. A request-body timeout is before action dispatch. Interrupted command
-writes, missing/malformed replies, or workspace directory-sync failure after
+reason. Three codes name what a caller can put right when a read or a save
+fails (500, or 503 while an index catches up). The `error` text names the file
+and says what to do:
+
+| Code | What failed | What to do |
+| --- | --- | --- |
+| `evidence_unavailable` | A file of the session is missing, cannot be read, or is a link or folder where a capture stores a file | Restore the file from another copy of the session, or give your user read access, then ask again |
+| `index_unavailable` | An index made from the stores is behind them or could not be used. The evidence is whole | Ask again. If it stays so, delete the index files the text names; they are built again |
+| `storage_failed` | A file the application keeps for itself (a saved document or site, an analysis, an answer in the temporary folder, the clear journal) could not be read, written or removed | Free disk space or give your user write access, then repeat the call |
+
+A 500 that stays `unspecified` leaves a caller nothing to put right: it is a
+fault of the backend, or an I/O error whose file is not known.
+
+A request-body timeout is before action dispatch. Interrupted command writes,
+missing/malformed replies, or workspace directory-sync failure after
 publication can have `command_outcome_unknown`; this never proves no effect or
 authorizes a retry. Dynamic failure reasons do not
 replace the [advisory effects and common guards](#execution-metadata).
@@ -1886,6 +1903,8 @@ then each row's byte range of the event store is read, and a body is read from
 its artifact in 96 KiB pieces while it is written. So memory holds one batch, one
 row's records and one piece of a body, however long the session and however
 large the body is. At most two exports run at once; a third is refused with 429.
+An export whose client takes nothing for two seconds gives its place up, and
+waits for one when its client reads on.
 
 - Each hop is one entry. A redirect keeps its own entry with the redirect
   status and `redirectURL`, the next hop's URL. A request that failed, was
@@ -2369,8 +2388,12 @@ response's `snapshot` to page within one list; each list has its own
 `next_offset`, null at its last row. The first page of a selection reads the
 whole store for its totals. Until another selection is read, its later pages
 start near their first row and stop at their last, in one read for both
-directions. Without `snapshot`, a page of a store that grew counts it again, so
-its totals include the new links. A store scan that exceeds its
+directions. Without `snapshot`, a page is counted again when the store grew, or
+when something else the list was made from changed: the artifact manifest for
+`api` and `artifact`, the loaded VM analysis for `vm_handler`. So a selection
+that was `unavailable` is found by the next call once its artifact or its
+analysis is there. With `snapshot`, a list keeps to what it was on its first
+page. A store scan that exceeds its
 30-second deadline sets `coverage.status` to `partial` with `scan-deadline`, and
 counts cover only what was read; a later page the deadline cut short says the
 same and can lack rows its totals count. A malformed record is counted and

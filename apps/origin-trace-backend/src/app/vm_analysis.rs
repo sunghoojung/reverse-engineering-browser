@@ -255,6 +255,7 @@ impl App {
                             error.status,
                             format!("VM opcode workspace is unavailable: {}", error.message),
                         )
+                        .with_reason(error.reason.clone())
                     })?,
                 headers,
             ),

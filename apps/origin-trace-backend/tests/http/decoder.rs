@@ -1,7 +1,7 @@
 //! The decoder worker over HTTP: queueing, cancellation and the real worker.
 use crate::support::{Server, assert_contract_response};
 #[cfg(unix)]
-use crate::support::{process_runs, worker_started, worker_stopped};
+use crate::support::{process_runs, program, worker_started, worker_stopped};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{path::Path, process::Command, time::Duration};
@@ -9,18 +9,15 @@ use std::{path::Path, process::Command, time::Duration};
 #[cfg(unix)]
 #[tokio::test]
 async fn decoder_requests_wait_their_turn_and_a_signal_is_named() {
-    use std::os::unix::fs::PermissionsExt;
     let helper_root = tempfile::tempdir().unwrap();
     let decoder = helper_root.path().join("decoder-fixture");
     // A transform takes 0.1 s, so the queue below waits well past the two
     // seconds a request once had to reach the decoder. A JWT inspection
     // ends on a signal.
-    std::fs::write(
+    program(
         &decoder,
-        "#!/bin/sh\n/bin/cat >/dev/null\ncase \"$1\" in\n  transform) /bin/sleep 0.1; printf ok ;;\n  *) kill -KILL $$ ;;\nesac\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&decoder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        "/bin/cat >/dev/null\ncase \"$1\" in\n  transform) /bin/sleep 0.1; printf ok ;;\n  *) kill -KILL $$ ;;\nesac\n",
+    );
     let server =
         Server::start_with_args(&["--decoder".into(), decoder.display().to_string()]).await;
     let mut queue = tokio::task::JoinSet::new();
@@ -61,20 +58,17 @@ async fn decoder_requests_wait_their_turn_and_a_signal_is_named() {
 #[cfg(unix)]
 #[tokio::test]
 async fn decoder_runs_until_its_request_goes_away() {
-    use std::os::unix::fs::PermissionsExt;
     let helper_root = tempfile::tempdir().unwrap();
     let decoder = helper_root.path().join("decoder-fixture");
     let started = helper_root.path().join("started");
     // SHA-256 never finishes; SHA-512 answers at once.
-    std::fs::write(
+    program(
         &decoder,
-        format!(
-            "#!/bin/sh\n/bin/cat >/dev/null\ncase \"$2\" in\n  sha256) printf $$ > '{}'; exec /bin/sleep 600 ;;\n  *) printf ok ;;\nesac\n",
+        &format!(
+            "/bin/cat >/dev/null\ncase \"$2\" in\n  sha256) printf $$ > '{}'; exec /bin/sleep 600 ;;\n  *) printf ok ;;\nesac\n",
             started.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&decoder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let server =
         Server::start_with_args(&["--decoder".into(), decoder.display().to_string()]).await;
     let transform = |operation_id: u64, operation: &str| {

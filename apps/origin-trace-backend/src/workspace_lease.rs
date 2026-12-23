@@ -1,6 +1,9 @@
 //! Cooperative workspace transaction lock. The stable sidecar is never renamed
 //! or removed; locking the atomically replaced data file would split ownership.
-use crate::error::{Code, Error, Result};
+use crate::{
+    durable,
+    error::{Code, Error, Result},
+};
 use std::path::Path;
 
 #[cfg(unix)]
@@ -103,7 +106,8 @@ mod unix {
             DirBuilder::new()
                 .recursive(true)
                 .mode(0o700)
-                .create(parent)?;
+                .create(parent)
+                .map_err(|error| durable::refused(parent, "written", error))?;
             let parent_name = name(parent.as_os_str())?;
             // Parent aliases open the same directory inode. All transaction I/O
             // remains relative to this pinned descriptor, even if the path moves.
@@ -114,7 +118,8 @@ mod unix {
                 )
             };
             if fd < 0 {
-                return Err(std::io::Error::last_os_error().into());
+                let error = std::io::Error::last_os_error();
+                return Err(durable::refused(parent, "written", error));
             }
             let directory = unsafe { File::from_raw_fd(fd) };
             let metadata = directory.metadata()?;
@@ -162,10 +167,9 @@ mod unix {
                         "Workspace is busy saving in another window or process; reload before saving again",
                     ));
                 }
-                return Err(Error::new(
-                    500,
-                    "Workspace writer lock could not be acquired",
-                ));
+                return Err(Error::storage(format!(
+                    "Workspace writer lock could not be acquired: {error}. Keep the workspace on a local disk, then repeat the call."
+                )));
             }
             let lease = Self {
                 directory,
@@ -221,6 +225,10 @@ mod unix {
             Ok(Some(bytes))
         }
         pub fn write(&self, bytes: &[u8]) -> Result<()> {
+            let failed = |error: std::io::Error| {
+                let target = Path::new(OsStr::from_bytes(self.target.to_bytes()));
+                durable::refused(target, "written", error)
+            };
             let (temporary_name, mut temporary) = (0..64)
                 .find_map(|_| {
                     let sequence = TEMPORARY.fetch_add(1, Ordering::Relaxed);
@@ -241,7 +249,7 @@ mod unix {
                     ) {
                         Ok(file) => Some(Ok((name, file))),
                         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => None,
-                        Err(error) => Some(Err(Error::from(error))),
+                        Err(error) => Some(Err(failed(error))),
                     }
                 })
                 .unwrap_or_else(|| {
@@ -249,7 +257,9 @@ mod unix {
                 })?;
             let mut renamed = false;
             let result = (|| {
-                temporary.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+                temporary
+                    .set_permissions(std::fs::Permissions::from_mode(0o600))
+                    .map_err(failed)?;
                 let mut target = std::mem::MaybeUninit::<libc::stat>::uninit();
                 if unsafe {
                     libc::fstatat(
@@ -267,10 +277,12 @@ mod unix {
                         ));
                     }
                 } else if std::io::Error::last_os_error().kind() != std::io::ErrorKind::NotFound {
-                    return Err(std::io::Error::last_os_error().into());
+                    return Err(failed(std::io::Error::last_os_error()));
                 }
-                temporary.write_all(bytes)?;
-                temporary.sync_all()?;
+                temporary
+                    .write_all(bytes)
+                    .and_then(|()| temporary.sync_all())
+                    .map_err(failed)?;
                 if unsafe {
                     libc::renameat(
                         self.directory.as_raw_fd(),
@@ -280,7 +292,7 @@ mod unix {
                     )
                 } != 0
                 {
-                    return Err(std::io::Error::last_os_error().into());
+                    return Err(failed(std::io::Error::last_os_error()));
                 }
                 renamed = true;
                 self.directory.sync_all().map_err(|_| Error::new(500, "Workspace save was published but directory synchronization failed; reload to establish its outcome").with_code(Code::CommandOutcomeUnknown))?;

@@ -801,23 +801,18 @@ every record has no such count and samples to its limit.
 
 Through v0.6.1 a capture that was stopped by hand lost the omitted count of the
 window that was open: the browser closed the queue before the renderer heard of
-the stop. Now the browser says so first, while the queues are open:
-
-1. A renderer that paces its records asks `NativeProbeHost.AwaitStreamEnd` once
-   per configuration, from its IO thread. That is the thread the answer comes
-   back to, so a page that never leaves its loop does not delay it.
-2. At the stop the browser answers with `write_counts` true. The renderer ends
-   its sampling at once, publishes the omitted counts 10 ms later, when no thread
-   still adds to them, and sets `last_counts_written` in the queue's header.
-3. The browser keeps the queue drained until it sees that word, for at most
-   250 ms in all for every renderer, and then closes the queues as before.
+the stop. Now the browser says so first, while the queues are open, and waits up
+to 250 ms: a paced renderer ends its sampling at once and publishes the omitted
+counts 10 ms later, also while the page never leaves its loop. The exchange and
+the other counts it carries are in
+[the last counts](native-stream-end-v1.md#the-last-counts).
 
 An execution after the renderer heard of the stop is neither recorded nor
-counted. A renderer that does not answer in time loses its count as before. So
-does one that ends by itself while its window is open: a closed tab, a crash, or
-a quit from the browser's own menu, which closes the tabs first. Its named gap
-and its identities are stored. A configuration that ends in any other way is
-answered with `write_counts` false, which changes nothing in the renderer.
+counted. A session that keeps every record takes part in the exchange for those
+other counts only, and records until its queue closes. A renderer that does not
+answer in time loses its count as before. So does one that ends by itself while
+its window is open: a closed tab, a crash, or a quit from the browser's own
+menu, which closes the tabs first. Its named gap and its identities are stored.
 
 ### What the steps cost
 

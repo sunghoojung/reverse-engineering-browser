@@ -206,7 +206,9 @@ ordinal beside the ring's drop count; a start refused as input takes none.
 A start that is refused or dropped is not recorded, so V8 neither carries nor
 settles that call and it never counts as open.
 A gap the ring could not take is held and written before the next start or
-settle record once the ring has room, or when the configuration ends; the
+settle record once the ring has room. A page that makes no such record again has
+it written before a capture that is stopped by hand closes the queue, and before
+the time limit ([the last counts](native-stream-end-v1.md#the-last-counts)). The
 ring's drop counter covers it until then.
 The renderer counts recorded starts that have not settled, so a loader start
 outside script is reported as unknown only while one may be open. A settle

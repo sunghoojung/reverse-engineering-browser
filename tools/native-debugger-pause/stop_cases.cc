@@ -5,6 +5,7 @@
 
 // Stops, breakpoints and deadlines: that a page is never held without the
 // state saying so, and that every refusal says why.
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <string>
@@ -17,6 +18,20 @@ namespace {
 
 constexpr char kPlainStop[] = R"({"reason":"exception","callFrames":[{"callFrameId":"f0"}]})";
 constexpr char kPause[] = R"({"action":"pause","confirm_pause":true})";
+constexpr char kOutOfMemory[] = R"({"reason":"OOM","callFrames":[{"callFrameId":"f0"}]})";
+// Before the first statement of a script, for a client of the page that asked.
+constexpr char kNewScript[] =
+    R"({"reason":"instrumentation","data":{"scriptId":"9"},"callFrames":[{"callFrameId":"f0"}]})";
+
+std::size_t StopsRecorded(Tab& tab) {
+  std::size_t count = 0;
+  tab.Do([&] {
+    count = static_cast<std::size_t>(std::ranges::count(
+        reb::NativeRequestStackWalk::records, reb::NativeProbeType::kDebuggerPaused,
+        &reb::NativeRequestStackWalk::Record::type));
+  });
+  return count;
+}
 
 void CheckHeldAndLetGo(Tab& tab) {
   Check(tab.StoppedState().arrived, "a state of a stopped page");
@@ -162,22 +177,106 @@ void CommandThatComesTooLate(Tab& tab) {
   tab.Do([&] { Check(tab.page.Count("Debugger.pause") == 0, "a late command that never ran"); });
 }
 
+// The document beside the selected one runs all the time, a timer every few
+// milliseconds for instance, and the selected one now and then.
 void PauseIsNotUsedUpByAnotherDocument(Tab& tab) {
   tab.Select(Tab::kTop);
-  const Reply reply = tab.Ask(Operation::kPause, Tab::kTop, 0, kPause);
-  CheckWord(reply, "status", "ok");
-  Check(tab.State().Is("pause_pending", true), "a pause that is still to come");
-  for (int round = 0; round < 3; ++round) {
+  CheckWord(tab.Ask(Operation::kPause, Tab::kTop, 0, kPause), "status", "ok");
+  for (int round = 0; round < 20; ++round) {
     tab.Script([&] { tab.page.RunStatement(*tab.child); });
-    tab.Eventually([&] { return !tab.page.stopped && tab.page.pause_requested; },
-                   "a pause asked for again after the other document's stop");
-    Check(tab.State().Is("pause_pending", true), "a pause that is still to come");
   }
+  tab.Settle();
+  const Reply waiting = tab.State();
+  Check(waiting.Is("pause_pending", true), "a pause that is still to come");
+  Check(waiting.Is("stopped_elsewhere", false), "no stop in the other document");
+  tab.Do([&] {
+    Check(tab.page.Count("Debugger.pause") == 1 && tab.page.Count("Debugger.resume") == 0,
+          "a pause that is asked for once and a page that nothing stopped");
+  });
+  Check(StopsRecorded(tab) == 0, "no record of a stop that is not one");
   tab.Script([&] { tab.page.RunStatement(*tab.top); });
   const Reply state = tab.StoppedState();
   CheckWord(state, "pause.reason", "pause");
   Check(state.Is("pause_pending", false), "a pause that came");
+  Check(StopsRecorded(tab) == 1, "one record of one stop");
   tab.Resume(Tab::kTop);
+}
+
+// A breakpoint in a script both documents run, the other one's exceptions, and
+// script of a document that is not there any more.
+void NothingStopsAnotherDocument(Tab& tab) {
+  tab.Select(Tab::kTop);
+  tab.StopAt(*tab.child, kPlainStop);
+  tab.StopAt(*tab.child, R"({"reason":"other","hitBreakpoints":["bp-1"],"callFrames":[]})");
+  tab.StopAt(*tab.child, kNewScript);
+  tab.Do([&] { tab.child->shows_script = false; });
+  tab.StopAt(*tab.child, kPlainStop);
+  tab.Settle();
+  const Reply state = tab.State();
+  Check(state.Is("paused", false) && state.Is("stopped_elsewhere", false),
+        "a page that nothing stopped");
+  Check(StopsRecorded(tab) == 0, "no record of a stop that is not one");
+}
+
+// Whatever V8 tells of a stop in another document, that stop has no lease, no
+// frames and no reason here. It is named, it ends by itself, and a pause that
+// waits goes on waiting.
+void CheckEndsByItself(Tab& tab, const std::function<void()>& stop, const bool waiting) {
+  if (waiting) {
+    CheckWord(tab.Ask(Operation::kPause, Tab::kTop, 0, kPause), "status", "ok");
+  }
+  std::size_t resumed = 0;
+  tab.Do([&] { resumed = tab.page.Count("Debugger.resume"); });
+  const std::size_t recorded = StopsRecorded(tab);
+  tab.Script(stop);
+  tab.Eventually(
+      [&] { return tab.page.Count("Debugger.resume") == resumed + 1 && !tab.page.stopped; },
+      "the other document runs again");
+  Check(StopsRecorded(tab) == recorded + 1, "a stop that is told");
+  tab.Do([] {
+    // Of the stop and of its end.
+    const auto& records = reb::NativeRequestStackWalk::records;
+    const auto told = records.end() - 2;
+    Check(told[0].type == reb::NativeProbeType::kDebuggerPaused &&
+              told[1].type == reb::NativeProbeType::kDebuggerResumed,
+          "two records of one stop");
+    Check(told[0].tail[0] == reb::kNativeDebuggerPauseReasonOther &&
+              told[1].tail[0] == reb::kNativeDebuggerPauseEndForeign,
+          "records that name no reason of the selected document");
+    // The first record is of its selection.
+    Check(told[0].frame_id == told[1].frame_id && told[0].frame_id != records.front().frame_id,
+          "records that name another document than the selected one");
+  });
+  const Reply state = tab.State();
+  Check(state.Is("paused", false) && state.Null("pause"), "no stop of the selected document");
+  Check(state.Null("lease") || state.Word("lease.state") == "released", "no lease of that stop");
+  Check(state.Is("pause_pending", waiting), "a pause that is still to come, if one was asked for");
+  if (waiting) {
+    tab.Script([&] { tab.page.RunStatement(*tab.top); });
+    CheckWord(tab.StoppedState(), "pause.reason", "pause");
+    tab.Resume(Tab::kTop);
+  }
+}
+
+// The one stop V8 tells of wherever it is. With a pause that waits it has two
+// reasons.
+void StopInAnotherDocument(Tab& tab) {
+  tab.Select(Tab::kTop);
+  for (const bool waiting : {false, true}) {
+    CheckEndsByItself(tab, [&] { tab.page.Stop(*tab.child, kOutOfMemory); }, waiting);
+  }
+}
+
+// The document is looked at here as well, whatever the message says.
+void StopNobodyAskedAbout(Tab& tab) {
+  tab.Select(Tab::kTop);
+  for (const char* params :
+       {kPlainStop, kNewScript, R"({"reason":"step","callFrames":[]})",
+        R"({"reason":"other","hitBreakpoints":["bp-1"],"callFrames":[]})", "null"}) {
+    for (const bool waiting : {false, true}) {
+      CheckEndsByItself(tab, [&] { tab.page.StopUnasked(*tab.child, params); }, waiting);
+    }
+  }
 }
 
 // A script of `at` that runs until the case ends it.
@@ -229,22 +328,15 @@ void CommandsInTheMiddleOfAScript(Tab& tab) {
   script.End();
 }
 
-// The pause lands in the middle of another document's script. That script is
-// stopped once, not at each of its statements, and the pause still comes.
+// The pause lands in the middle of another document's script, which runs on.
 void PauseInTheMiddleOfAnotherScript(Tab& tab) {
   tab.Select(Tab::kTop);
   LongScript script(tab, *tab.child);
   CheckWord(tab.Ask(Operation::kPause, Tab::kTop, 0, kPause), "status", "ok");
-  tab.Eventually([&] { return tab.page.Count("Debugger.resume") != 0 && !tab.page.stopped; },
-                 "the other document runs again");
   script.RunOn();
   Check(tab.State().Is("pause_pending", true), "a pause that is still to come");
-  tab.Do([&] {
-    Check(tab.page.Count("Debugger.resume") == 1, "one stop of one script");
-    Check(!tab.page.pause_requested, "nothing asked for again inside that script");
-  });
   script.End();
-  tab.Eventually([&] { return tab.page.pause_requested; }, "the pause is asked for again");
+  Check(StopsRecorded(tab) == 0, "no record of a stop that is not one");
   tab.Script([&] { tab.page.RunStatement(*tab.top); });
   CheckWord(tab.StoppedState(), "pause.reason", "pause");
   tab.Resume(Tab::kTop);
@@ -283,7 +375,7 @@ void PauseTakenBack(Tab& tab) {
     Check(tab.page.Count("Debugger.resume") == 0, "a page that nothing stopped");
   });
 
-  // Another document used the request up, and its stop has not ended yet.
+  // It is taken back while another document's stop has not ended yet.
   CheckWord(tab.Ask(Operation::kPause, Tab::kTop, 0, kPause), "status", "ok");
   tab.Do([] { World::Get().renderer_blocked = true; });
   std::future<Reply> late = tab.AskSoon(Operation::kResume, Tab::kTop, 0, R"({"action":"resume"})");
@@ -291,15 +383,13 @@ void PauseTakenBack(Tab& tab) {
                  "the command reached the renderer");
   tab.Do([&] {
     World::Get().renderer_blocked = false;
-    tab.page.pause_requested = false;
-    tab.page.Stop(*tab.child, R"({"reason":"step","callFrames":[]})");
+    tab.page.Stop(*tab.child, kOutOfMemory);
   });
   CheckWord(late.get(), "status", "ok");
   tab.Settle();
-  tab.Do([&] {
-    Check(!tab.page.pause_requested && tab.page.Count("Debugger.stepOut") == 0,
-          "nothing that goes on looking for the selected document");
-  });
+  tab.Script([&] { tab.page.RunStatement(*tab.top); });
+  tab.Settle();
+  Check(tab.State().Is("paused", false), "a page that nothing stops any more");
 
   tab.StopAt(*tab.top, kPlainStop);
   tab.StoppedState();
@@ -309,13 +399,22 @@ void PauseTakenBack(Tab& tab) {
   tab.Resume(Tab::kTop);
 }
 
+// A step that leaves the document goes on until it is back.
 void StepThroughAnotherDocument(Tab& tab) {
   tab.Select(Tab::kTop);
-  tab.StopAt(*tab.child, R"({"reason":"step","callFrames":[]})");
-  tab.Eventually([&] { return tab.page.Count("Debugger.stepOut") == 1 && !tab.page.stopped; },
-                 "a step that goes on until it is back");
-  tab.StopAt(*tab.top, R"({"reason":"step","callFrames":[]})");
+  tab.StopAt(*tab.top, kPlainStop);
+  tab.StoppedState();
+  CheckWord(tab.Ask(Operation::kStepInto, Tab::kTop, tab.Lease(), R"({"action":"step_into"})"),
+            "status", "ok");
+  tab.Eventually([&] { return !tab.page.stopped; }, "a step lets the page go");
+  for (int round = 0; round < 3; ++round) {
+    tab.Script([&] { tab.page.RunStatement(*tab.child); });
+  }
+  tab.Settle();
+  Check(tab.State().Is("paused", false), "a step that is not over");
+  tab.Script([&] { tab.page.RunStatement(*tab.top); });
   CheckWord(tab.StoppedState(), "pause.reason", "step");
+  Check(StopsRecorded(tab) == 2, "the stop before the step and the one after it");
   tab.Resume(Tab::kTop);
 }
 
@@ -330,7 +429,7 @@ void ReleaseOfAStopElsewhere(Tab& tab) {
                  "the release reached the renderer");
   tab.Do([&] {
     World::Get().renderer_blocked = false;
-    tab.page.Stop(*tab.child, kPlainStop);
+    tab.page.Stop(*tab.child, kOutOfMemory);
   });
   const Reply reply = release.get();
   CheckWord(reply, "status", "ok");
@@ -483,6 +582,9 @@ void AddStopCases(std::vector<Case>& cases) {
        {"the state of a stopped page that does not answer", StateOfAStoppedPageThatDoesNotAnswer},
        {"a command that comes too late", CommandThatComesTooLate},
        {"a pause is not used up by another document", PauseIsNotUsedUpByAnotherDocument},
+       {"nothing stops another document", NothingStopsAnotherDocument},
+       {"a stop in another document", StopInAnotherDocument},
+       {"a stop in another document that V8 did not ask about", StopNobodyAskedAbout},
        {"commands in the middle of a script", CommandsInTheMiddleOfAScript},
        {"a pause in the middle of another script", PauseInTheMiddleOfAnotherScript},
        {"a pause that is taken back", PauseTakenBack},

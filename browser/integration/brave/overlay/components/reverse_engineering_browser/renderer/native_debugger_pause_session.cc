@@ -139,18 +139,19 @@ void NativeDebuggerPauseSession::Clear(const std::uint8_t reason) {
   tail[0] = 2;
   tail[1] = reason;
   Put32(tail, 4, dropped);
-  EmitRecord(static_cast<std::uint8_t>(NativeProbeType::kDebuggerAttached), tail);
+  EmitRecord(static_cast<std::uint8_t>(NativeProbeType::kDebuggerAttached), tail, frame_id_);
   observer_.cleared.Run(reason, dropped);
 }
 
 void NativeDebuggerPauseSession::EmitRecord(const std::uint8_t record,
-                                            const std::array<std::uint8_t, 48>& tail) const {
+                                            const std::array<std::uint8_t, 48>& tail,
+                                            const std::uint64_t frame_id) const {
   // The same walk the phase 1 observations use, so a pause record names the
   // same scripts a request stack would and shares their 128-byte layout. The
-  // frame is this session's own document rather than whatever context happens
-  // to be entered: attach, clear and breakpoint records are written with no
-  // script running, and the broker refuses a record without a frame.
-  NativeRequestStackWalk::RecordObservation(static_cast<NativeProbeType>(record), 0, 0, frame_id_,
+  // caller names the frame rather than whatever context happens to be entered:
+  // attach, clear and breakpoint records are written with no script running,
+  // and the broker refuses a record without a frame.
+  NativeRequestStackWalk::RecordObservation(static_cast<NativeProbeType>(record), 0, 0, frame_id,
                                             tail);
 }
 
@@ -171,16 +172,15 @@ void NativeDebuggerPauseSession::OnInspectorEvent(const std::string_view method,
     return;
   }
   if (method == "Debugger.paused") {
-    // An inspector session belongs to its local root's context group, so a
-    // breakpoint, an exception or a page's own `debugger;` in another
-    // same-process document of that group stops here too. Only the selected
-    // document is authorized. V8 delivers this with the paused script's context
-    // entered, which is the same identity every renderer record uses.
-    const std::uint64_t stopped = FrameIdOf(blink::WebLocalFrame::FrameForCurrentContext());
-    if (frame_id_ != 0 && stopped != 0 && stopped != frame_id_) {
-      OnForeignPause(params);
-    } else {
+    // V8 asks `AcceptsPauseIn` before it stops, but for two stops that it tells
+    // of wherever they are: the one a page was already in when this session
+    // came, and running out of memory. The reason does not say which stop this
+    // is, so the document is looked at every time.
+    const blink::WebLocalFrame* const frame = blink::WebLocalFrame::FrameForCurrentContext();
+    if (AcceptsPauseIn(frame)) {
       OnPaused(params);
+    } else {
+      OnForeignPause(frame);
     }
   } else if (method == "Debugger.resumed") {
     OnResumed();
@@ -189,6 +189,10 @@ void NativeDebuggerPauseSession::OnInspectorEvent(const std::string_view method,
   } else if (method == "Debugger.breakpointConditionFailed" && params) {
     OnConditionFailed(*params);
   }
+}
+
+bool NativeDebuggerPauseSession::AcceptsPauseIn(const blink::WebLocalFrame* frame) const {
+  return !cleared_ && frame && FrameIdOf(frame) == frame_id_;
 }
 
 void NativeDebuggerPauseSession::OnPaused(const base::DictValue* params) {
@@ -221,7 +225,7 @@ void NativeDebuggerPauseSession::OnPaused(const base::DictValue* params) {
   Put16(tail, 4, static_cast<std::uint16_t>(async_frames));
   Put64(tail, 8, lease_);
   Put32(tail, 16, static_cast<std::uint32_t>(stop_breakpoint_));
-  EmitRecord(static_cast<std::uint8_t>(NativeProbeType::kDebuggerPaused), tail);
+  EmitRecord(static_cast<std::uint8_t>(NativeProbeType::kDebuggerPaused), tail, frame_id_);
 
   // Before the main thread enters the nested loop: the browser's deadline
   // starts at the pause, not when a client first asks about it.
@@ -230,28 +234,22 @@ void NativeDebuggerPauseSession::OnPaused(const base::DictValue* params) {
                        static_cast<std::uint32_t>(stop_.frames.size()), async_frames, truncated);
 }
 
-void NativeDebuggerPauseSession::OnForeignPause(const base::DictValue* params) {
+void NativeDebuggerPauseSession::OnForeignPause(const blink::WebLocalFrame* const frame) {
   if (foreign_.lease != 0) {
     return;
   }
-  const std::string reason = params ? NativeDebuggerWord(*params, "reason") : std::string();
-  foreign_ = {.lease = next_lease_++, .step = reason == "step", .started = base::TimeTicks::Now()};
-  // A `pause` stops at the next statement anywhere in the context group, so
-  // one asked for the selected document can land here. V8 calls that "other",
-  // as it does a page's own `debugger;`; this session's request tells the two
-  // apart, as it does for a stop of the selected document.
-  const std::uint8_t code = !params ? kNativeDebuggerPauseReasonOther
-                            : reason == "exception" || reason == "promiseRejection"
-                                ? kNativeDebuggerPauseReasonException
-                            : foreign_.step    ? kNativeDebuggerPauseReasonStep
-                            : pause_requested_ ? kNativeDebuggerPauseReasonPause
-                                               : kNativeDebuggerPauseReasonDebuggerStatement;
+  foreign_ = {.lease = next_lease_++,
+              // Script of a document that is not shown any more has no frame, and
+              // the broker refuses a record without one.
+              .frame_id = frame ? FrameIdOf(frame) : frame_id_,
+              .started = base::TimeTicks::Now()};
   std::array<std::uint8_t, 48> stopped{};
-  stopped[0] = code;
+  stopped[0] = kNativeDebuggerPauseReasonOther;
   Put64(stopped, 8, foreign_.lease);
-  EmitRecord(static_cast<std::uint8_t>(NativeProbeType::kDebuggerPaused), stopped);
+  EmitRecord(static_cast<std::uint8_t>(NativeProbeType::kDebuggerPaused), stopped,
+             foreign_.frame_id);
   PushState();
-  observer_.paused.Run(foreign_.lease, code, 0, 0, 0, false);
+  observer_.paused.Run(foreign_.lease, kNativeDebuggerPauseReasonOther, 0, 0, 0, false);
   // Resuming from inside this notification would be lost: V8 enters
   // `runMessageLoopOnPause` after it returns whatever happened here, and a
   // quit asked for before that loop starts does nothing. The resume is posted
@@ -268,25 +266,10 @@ void NativeDebuggerPauseSession::EndForeignStop(const std::uint64_t lease) {
   base::DictValue release;
   release.Set("objectGroup", kNativeDebuggerPauseObjectGroup);
   inspector_.Send("Runtime.releaseObjectGroup", std::move(release));
-  // A step that walked into the other document goes on until it is back, which
-  // is what a researcher stepping through their own document asked for.
-  inspector_.Send(stop.step && !cleared_ ? "Debugger.stepOut" : "Debugger.resume");
-  ReportResumed(stop.lease, kNativeDebuggerPauseEndForeign, stop.started);
-  if (pause_requested_ && !cleared_) {
-    // That stop used V8's one pause request up. Asked again here, it would
-    // stop at the very next statement of the same script, over and over; after
-    // that script it stops at the next one, until that is the selected
-    // document's.
-    observer_.post_after_script.Run(
-        base::BindOnce(&NativeDebuggerPauseSession::PauseAgain, base::RetainedRef(this)));
-  }
+  // A pause that waits is not used up by it: V8 goes on with that by itself.
+  inspector_.Send("Debugger.resume");
+  ReportResumed(stop.lease, kNativeDebuggerPauseEndForeign, stop.started, stop.frame_id);
   PushState();
-}
-
-void NativeDebuggerPauseSession::PauseAgain() {
-  if (pause_requested_ && !cleared_ && !paused_ && foreign_.lease == 0) {
-    inspector_.Send("Debugger.pause");
-  }
 }
 
 void NativeDebuggerPauseSession::OnResumed() {
@@ -304,7 +287,7 @@ void NativeDebuggerPauseSession::OnResumed() {
   base::DictValue release;
   release.Set("objectGroup", kNativeDebuggerPauseObjectGroup);
   inspector_.Send("Runtime.releaseObjectGroup", std::move(release));
-  ReportResumed(lease, kNativeDebuggerPauseEndElsewhere, lease_started_);
+  ReportResumed(lease, kNativeDebuggerPauseEndElsewhere, lease_started_, frame_id_);
   PushState();
 }
 
@@ -350,14 +333,15 @@ void NativeDebuggerPauseSession::ForgetStop() {
 
 void NativeDebuggerPauseSession::ReportResumed(const std::uint64_t lease,
                                                const std::uint8_t end,
-                                               const base::TimeTicks started) {
+                                               const base::TimeTicks started,
+                                               const std::uint64_t frame_id) {
   const auto paused_ms = static_cast<std::uint32_t>(std::clamp<std::int64_t>(
       (base::TimeTicks::Now() - started).InMilliseconds(), 0, kNativeDebuggerPauseLeaseMs));
   std::array<std::uint8_t, 48> tail{};
   tail[0] = end;
   Put32(tail, 4, paused_ms);
   Put64(tail, 8, lease);
-  EmitRecord(static_cast<std::uint8_t>(NativeProbeType::kDebuggerResumed), tail);
+  EmitRecord(static_cast<std::uint8_t>(NativeProbeType::kDebuggerResumed), tail, frame_id);
   observer_.resumed.Run(lease, end, paused_ms);
 }
 
@@ -374,7 +358,7 @@ void NativeDebuggerPauseSession::EndStop(const std::string_view method,
   release.Set("objectGroup", kNativeDebuggerPauseObjectGroup);
   inspector_.Send("Runtime.releaseObjectGroup", std::move(release));
   inspector_.Send(method);
-  ReportResumed(lease, end, lease_started_);
+  ReportResumed(lease, end, lease_started_, frame_id_);
   PushState();
 }
 
@@ -699,7 +683,7 @@ NativeDebuggerPauseSession::Result NativeDebuggerPauseSession::Select() {
   attached_ = true;
   std::array<std::uint8_t, 48> tail{};
   tail[0] = 1;
-  EmitRecord(static_cast<std::uint8_t>(NativeProbeType::kDebuggerAttached), tail);
+  EmitRecord(static_cast<std::uint8_t>(NativeProbeType::kDebuggerAttached), tail, frame_id_);
   // The browser answers a later state read from what it was told, so it is
   // told that this document is armed and nothing has ended.
   observer_.cleared.Run(kNativeDebuggerPauseClearNone, 0);
@@ -772,7 +756,7 @@ NativeDebuggerPauseSession::Result NativeDebuggerPauseSession::SetBreakpoint(
   Put32(tail, 8, breakpoint.line);
   if (!reply.ok()) {
     tail[0] = 3;
-    EmitRecord(static_cast<std::uint8_t>(NativeProbeType::kDebuggerBreakpoint), tail);
+    EmitRecord(static_cast<std::uint8_t>(NativeProbeType::kDebuggerBreakpoint), tail, frame_id_);
     std::string reason = reply.kind == Answer::kError
                              ? Words(reply.error)
                              : std::string("V8's answer could not be read.");
@@ -799,7 +783,7 @@ NativeDebuggerPauseSession::Result NativeDebuggerPauseSession::SetBreakpoint(
   Put32(tail, 4, breakpoint.script_id);
   Put32(tail, 8, breakpoint.line);
   Put32(tail, 12, static_cast<std::uint32_t>(breakpoint.id));
-  EmitRecord(static_cast<std::uint8_t>(NativeProbeType::kDebuggerBreakpoint), tail);
+  EmitRecord(static_cast<std::uint8_t>(NativeProbeType::kDebuggerBreakpoint), tail, frame_id_);
   base::DictValue extra;
   extra.Set("breakpoint", BreakpointBody(breakpoint));
   breakpoints_.push_back(std::move(breakpoint));
@@ -825,7 +809,7 @@ NativeDebuggerPauseSession::Result NativeDebuggerPauseSession::RemoveBreakpoint(
   Put32(tail, 4, found->script_id);
   Put32(tail, 8, found->line);
   Put32(tail, 12, static_cast<std::uint32_t>(found->id));
-  EmitRecord(static_cast<std::uint8_t>(NativeProbeType::kDebuggerBreakpoint), tail);
+  EmitRecord(static_cast<std::uint8_t>(NativeProbeType::kDebuggerBreakpoint), tail, frame_id_);
   breakpoints_.erase(found);
   PushState();
   return Reply(Status::kOk, kAction, false, base::DictValue());
@@ -881,12 +865,7 @@ NativeDebuggerPauseSession::Result NativeDebuggerPauseSession::TakePauseBack(
     return Refuse(Status::kNotPaused, action, "The page is not paused, and no pause is waiting.");
   }
   pause_requested_ = false;
-  // A stop in another document has used V8's request up, and ends as a stop
-  // nothing asked for.
-  foreign_.step = false;
-  if (foreign_.lease == 0) {
-    inspector_.Send("Debugger.cancelPause");
-  }
+  inspector_.Send("Debugger.cancelPause");
   PushState();
   base::DictValue extra;
   extra.Set("reason", "The waiting pause was taken back. The page had not stopped.");

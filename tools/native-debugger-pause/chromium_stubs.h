@@ -49,8 +49,6 @@ class WebDocument {
   const DocumentToken token_;
 };
 
-enum class TaskType { kInternalDefault };
-
 class WebFrame {
  public:
   WebFrame* Parent() const { return parent; }
@@ -62,9 +60,6 @@ class WebLocalFrame : public WebFrame {
   static WebLocalFrame* FrameForCurrentContext() { return current_context; }
   LocalFrameToken GetLocalFrameToken() const { return token; }
   WebDocument GetDocument() const { return WebDocument(document); }
-  scoped_refptr<base::SingleThreadTaskRunner> GetTaskRunner(TaskType) {
-    return base::RunnerOf(stand_in::Queue::kPage);
-  }
 
   static inline WebLocalFrame* current_context = nullptr;
   LocalFrameToken token{base::UnguessableToken::Create()};

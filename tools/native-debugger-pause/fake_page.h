@@ -40,6 +40,8 @@ struct Frame {
   blink::WebLocalFrame web;
   std::shared_ptr<content::RenderFrame> render;
   content::RenderFrameHost host;
+  // Blink names no frame for script of a document that its frame has replaced.
+  bool shows_script = true;
 };
 
 // Every member but the constructor runs on the test's one main thread.
@@ -50,11 +52,15 @@ class Page {
   // A document the Console has given `console_id`.
   Frame& Add(std::uint64_t console_id, Frame* parent = nullptr);
 
-  // Page script stops with V8's `params`, as text, and stays in the nested loop
-  // until something lets it go.
+  // Page script has a reason of V8's to stop, `params` as text, and stays in the
+  // nested loop until something lets it go. V8 asks its client first: script of
+  // a document the client does not accept runs on, unless memory ran out, which
+  // is told of wherever it is.
   void Stop(Frame& at, std::string_view params);
-  // One statement of the frame's own script. A pause that was asked for stops
-  // here, whichever frame it is.
+  // The same from a V8 that does not ask.
+  void StopUnasked(Frame& at, std::string_view params);
+  // One statement of the frame's own script. A pause or a step that was asked
+  // for stops here if the client accepts the frame, and waits on if not.
   void RunStatement(Frame& at);
   // One script of the frame, statement after statement until `ended`. The
   // browser and the renderer's other threads go on beside it, and a command
@@ -90,6 +96,7 @@ class Page {
 
   bool stopped = false;
   bool pause_requested = false;
+  bool step_requested = false;
   std::size_t statements = 0;
   bool dead = false;
   content::WebContents contents;
@@ -99,6 +106,8 @@ class Page {
   friend class blink::WebNativeDebugger;
 
   std::string Answer(const std::string& method, const base::DictValue& params);
+  // `params` with every reason V8 has for this stop.
+  std::string WithReasons(std::string_view params);
   // Lets a stopped page go, which sets every frame still in the tree going.
   void Continue();
 
@@ -109,7 +118,12 @@ class Page {
   Inspector* inspector_ = nullptr;
   // V8 is in the loop of a stop, which it leaves after what let the page go.
   bool in_stop_ = false;
+  // That stop is one the client accepted.
+  bool stop_is_here_ = false;
   bool quit_ = false;
+  // V8 notes the reason "other" for a pause that is asked for while no script
+  // runs, and lists it beside the reason of the next stop it tells of.
+  bool noted_pause_ = false;
   int next_breakpoint_ = 1;
 };
 

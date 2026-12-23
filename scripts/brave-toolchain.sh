@@ -278,6 +278,7 @@ readonly probe_objects=(
   "obj/v8/src/inspector/inspector/injected-script.o"
   "obj/v8/src/inspector/inspector/string-util.o"
   "obj/v8/src/inspector/inspector/v8-debugger-agent-impl.o"
+  "obj/v8/src/inspector/inspector/v8-inspector-impl.o"
   "obj/v8/src/inspector/inspector/v8-inspector-session-impl.o"
   "obj/v8/src/inspector/inspector/v8-runtime-agent-impl.o"
   "obj/v8/src/inspector/inspector/value-mirror.o"

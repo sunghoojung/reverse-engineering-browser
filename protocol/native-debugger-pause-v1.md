@@ -6,8 +6,8 @@ by maintainer decision before it had been compiled; the v0.6.0 Brave build
 (source `5d0a7972`) contains it, and the whole path was verified live on that
 build on 2026-12-13, as listed under [Live verification](#live-verification).
 The browser half needs V8 `0055`, which reads an object in pages and without
-running the page, bounds the text of a value and checks a condition before it is
-set.
+running the page, bounds the text of a value, checks a condition before it is
+set and asks whose code may stop.
 It runs only in a session that turns the experiment on (Gate below); in any
 other session `get_native_debugger` reports the pausing debugger
 `unsupported` and every pausing action is refused before anything is sent.
@@ -41,9 +41,13 @@ needs Blink hook points of its own, which a later phase can add once it can
 be compiled. Phase 1 records all four without pausing today.
 
 A manually opened DevTools window shares V8's pause state with this
-experiment: both attach sessions to the same context group, so a lease here
-can resume a pause DevTools is holding and the exception mode is whichever
-was set last. Do not open DevTools on the document you are debugging.
+experiment: both attach sessions to the same context group, so a stop in the
+selected document is one stop for both, a lease here can resume it while
+DevTools holds it, and the exception mode is whichever was set last. Apart from
+such a stop, what each of them waits for, a pause or a step, is its own: neither
+uses up, hides or takes back that of the other, whether the window is on this tab
+or on another one of the process. Do not open DevTools on the document you are
+debugging.
 
 A pause is not confined to one document, and this contract does not claim it
 is. An inspector session belongs to its local root's context group, and a
@@ -54,13 +58,23 @@ one until the page runs again.
 What is confined is narrower than "one document", and these are the exact
 limits:
 
+- Only code of the selected document stops the thread for this debugger. V8
+  asks before each stop whose code it is, and the other documents of the group
+  run on through a waiting pause, a step, a breakpoint, an exception and their
+  own `debugger;`. Whose code it is counts, not whose builtin that code calls.
 - A breakpoint names one script by its id, or a URL. V8 sets one by URL in
-  every document of the group, but only a stop in the selected document is a
-  pause; one in another document is ended at once, like any foreign stop.
-- A stop that did not come from the selected document is not read: no frames,
-  no values and no lease are produced for it, and a conforming browser ends
-  it as described under Browser requirements. It still stopped the thread
-  until that resume takes effect.
+  every document of the group. In another document it stops nothing and counts
+  no hit, but its condition, or a logpoint's message, is still evaluated there.
+  With a DevTools window on the tab, that window stops there: V8 tells it of a
+  breakpoint whoever set it.
+- Two stops are told wherever they are: one the page was already in when the
+  document was selected, and memory running out. The reason that comes with a
+  stop does not say so: with a `pause` waiting, V8 gives memory running out as
+  one of two reasons. The browser therefore looks for itself which document each
+  stop is in. A stop in another document is not read: no frames and no values
+  are produced for it, its two records name the document it was in, and a
+  conforming browser ends it as described under Browser requirements. It still
+  stopped the thread until that resume takes effect.
 - A paused stack is whatever V8 reports for the stopped thread, which is not
   the same as "only the selected document". When a same-process document of
   the group calls into the selected one, its frames are on that stack, and
@@ -431,18 +445,33 @@ does not stop the page; the breakpoint's `condition_error` then holds the first
 error, at most 256 bytes. V8 reports one error for each breakpoint and never
 takes it back, so the condition may have worked since.
 
-`pause` stops the selected document at the next JavaScript it runs. A stop
-that another document of the same process makes first does not use it up: that
-stop is ended, the request is made again once that script is over, and
-`pause_pending` stays true until the selected document stops.
+`pause` stops the selected document at the first statement it runs, however much
+the other documents of the same process run before it, and `pause_pending` stays
+true until then. A step that leaves the selected document, into another one or
+past the end of its script, waits in the same way and lands at the next statement
+the selected document runs. V8 is at one step at a time. When a breakpoint or a
+`debugger;` of another document comes up on the way, or a DevTools window begins
+a step of its own, V8 forgets how far this step was to go, so it lands at that
+next statement too, which can be inside a function that `step_over` was to pass.
+The other way round, a stop here ends a step that a DevTools window of another
+tab in the same process is at. That one then lands at the next function its page
+calls.
 
-A waiting pause costs the documents beside it time. V8 stops at the next script
-of any of them, so while the selected document runs nothing, every script that a
-busy one runs, each call of a timer for instance, is stopped once and let go at
-once. Each of these stops writes a `debugger_paused` and a `debugger_resumed`
-record, and the page can measure it. It goes on until
-the selected document runs a script, the pause is taken back, or the
-authorization ends, which is at the latest five minutes after the last command.
+One way into the selected document is not seen. A WebAssembly module of another
+document that was given one of its functions, and has called it many times, calls
+it without V8's debugger. A pause or a step then waits on until the document runs
+in any other way, and `pause_pending` stays true for the pause.
+
+A waiting pause or step stops no other document and writes no record, but it
+costs every document of the process time, which a page can measure. V8 drops the
+optimized code it has when the wait begins, makes no more until it ends, and looks
+at each function that is called. On an Apple silicon Mac that is 25 to 40 ns for a
+function of a script, whose call takes 5 ns otherwise, and 250 to 400 ns for a
+WebAssembly function, whose call takes 3 ns otherwise. A WebAssembly program in
+another document that makes many small calls therefore runs about a hundred times
+slower meanwhile. It goes on until the selected document runs a script, the
+request is taken back, or the authorization ends, which is at the latest five
+minutes after the last command.
 
 `resume` without a `lease_id` takes a waiting pause back. It answers `ok` with
 `resumed` false and says so in `reason`, `pause_pending` is false from then on,
@@ -565,9 +594,12 @@ would need it is refused instead of made. So:
   `Error.prepareStackTrace` is not called. A part that a getter or a Proxy stands
   in front of is left out, and so is a stored `name` or `message` that is no
   string. The text says so: `[name not read]`, `[message not read]` or
-  `[stack not read]`. What the page stored is in the rows of the Error. Once the
-  page has read `stack`
-  itself, the text it got is stored in the Error, and that one is shown.
+  `[stack not read]`. The class V8 made the object of stands before a name that
+  was not read, so that the text still says what it is: an Error whose `name` and
+  `message` are both objects reads `Error [name not read]: [message not read]`,
+  and its frames follow. What the page stored is in the rows of the Error. Once
+  the page has read `stack` itself, the text it got is stored in the Error, and
+  that one is shown.
 - The browser's own objects answer their `name`, `message` and `length`, a
   `DOMException` and a `NodeList` for instance. That is code of the browser, and
   it runs nothing of the page.
@@ -645,6 +677,18 @@ Requirements a conforming implementation meets:
 - **No read waits for a page.** The renderer sends its state to the browser
   whenever it changes, before the thread stops in particular, so the browser
   can answer for a page that cannot.
+- **V8 is told whose code may stop** (`Channel::acceptsPauseIn`, which Blink's
+  `WebNativeDebugger::Client::AcceptsPauseIn` answers), and a request of this
+  session goes on waiting until such code runs. An implementation that lets V8
+  stop anywhere in the group and then asks again loses to a busy document: one
+  with a 10 ms timer took every request before the selected document's 40 ms
+  timer ran, and each of these stops wrote two records.
+- **Without such a session V8 is as it was.** V8 has room for one request, the
+  pause or the step of whichever session asked last. A session that says at its
+  start that it limits its pauses (`Channel::limitsPauses`) keeps its request
+  beside that one, and all that this needs is asked for only while such a session
+  is attached in the process. A DevTools window without one runs V8's own code.
+- **The document of every stop is looked at**, whatever reason V8 gives for it.
 - **A foreign stop is ended from inside the loop.** Calling `Debugger.resume`
   during the pause notification is not enough: V8 calls
   `runMessageLoopOnPause` afterwards regardless, and a quit requested before
@@ -666,7 +710,9 @@ Requirements a conforming implementation meets:
   a `reason`.
 - **Records name the selected document's frame**, taken once at selection,
   because they are written with no script running and a record without a
-  frame is invalid.
+  frame is invalid. The two of a stop in another document name that document's
+  frame. Only when that document is no longer shown, and so has no frame, do
+  they name the selected one's.
 - **The command deadline is stamped at accept time**, as the socket section
   says.
 - **Nothing is created without the switch**: no agent, no observer, no
@@ -704,16 +750,23 @@ deeper than the bound), `u16` frames recorded (at most 1,024), `u16` async
 frames (at most 32; the state can show more), `u64` lease id at offset 8, `u32` breakpoint id at
 offset 16, which only a breakpoint pause carries. Reason 5 cannot occur while
 quiet mode is on, except for the stop in another document that the v0.6.0
-Brave mislabels, as [Live verification](#live-verification) describes.
+Brave mislabels, as [Live verification](#live-verification) describes. A stop in
+another document has reason 6 and no frames, and the record names that document's
+frame. A recording of the v0.6.1 Brave or an older one names the selected
+document's there.
 
 `debugger_resumed` (80): `u8` end (1 resume, 2 step, 3 release, 4 lease
 expired, 5 authorization cleared, 6 a stop in another document of the same
 context group that was ended at once, 7 a pause something else continued, a
 DevTools window on the same isolate for instance), `u32` paused duration in
-milliseconds at offset 4, `u64` lease id at offset 8. End 6 carries a lease
-number that joins its two records. The browser process is told of such a stop and
-keeps a deadline for it, as [Browser requirements](#browser-requirements) says,
-but no client can name the lease.
+milliseconds at offset 4, `u64` lease id at offset 8. End 6 is rare: only the two
+stops that are told wherever they are have it, as
+[the limits](#what-this-is-not) say. A recording of the v0.6.1 Brave or an older
+one has it for every stop beside the selected document, with the reason of that
+stop. It carries a lease number that joins its two records. The browser process
+is told of such a stop and keeps a deadline for it, as
+[Browser requirements](#browser-requirements) says, but no client can name the
+lease.
 
 `debugger_breakpoint` (80): `u8` phase (1 set, 2 removed, 3 refused), `u8`
 kind (1 line, 2 conditional, 3 logpoint), `u32` script id at offset 4 and
@@ -753,16 +806,26 @@ compiles, and `make native-debugger-pause-compile` links the real host, agent
 and session with a stand-in page, task runners and pipes and runs them on real
 threads under the address and undefined-behaviour sanitizers: every way a
 document goes in every state, stops that cannot be read, a page that does not
-answer, commands that arrive in the middle of a script, breakpoints, and values. `tools/check-native-v8-runtime.py` runs the V8
-half (`test-reb-inspector-pages`) in the pinned V8. The stand-in page is not
+answer, commands that arrive in the middle of a script, breakpoints, and values.
+`tools/check-native-v8-runtime.py` runs the V8 half in the pinned V8:
+`test-reb-inspector-pages` reads objects, and `test-reb-inspector-stops` has a
+selected document, a busy one beside it and one of another tab. The stand-in page is not
 Blink, so none of this is evidence that a Brave build works; the live checks
 below are what show that one does.
 
 ## Live verification
 
-The browser that carries the changes of 2026-12-23 has not been run live yet.
-Its steps are in [paired release](../docs/development/paired-release.md). What
-follows was seen in builds before them, and names what they changed.
+A development build of 2026-12-23 ran the `pausing` session of
+[paired release](../docs/development/paired-release.md): 29 of its 31 cases
+passed. Six pauses of a page with a busy same-process iframe never landed. The
+browser of that build let V8 stop anywhere in the process and asked again after
+each stop in the iframe, whose 10 ms timer then took the next request too; the
+page's own 40 ms timer never did, and the store got more than 4,000 records of
+stops that were none. V8 now asks first, as **V8 is told whose code may stop**
+says. That has passed the checks above and has not been run live yet. The other
+case expected the text of an Error without its class.
+
+What follows was seen in the builds before it.
 
 Run on 2026-12-13 against the v0.6.0 Brave (source `5d0a7972`, which
 includes the browser half), each in an isolated session started through
@@ -799,7 +862,7 @@ session.
   0.21 s with the page still paused.
 - Same-process iframes: with one child selected, its sibling's own
   `debugger;` stopped the thread 321 times and each stop was ended at once
-  (end 6, 0 to 3 ms) with nothing reported. An action naming another document
+  (end 6, 0 to 3 ms) with nothing reported; it now stops nothing. An action naming another document
   was `not_authorized`. Removing the selected iframe from inside
   `evaluate_on_frame` lost that reply (the backend answered
   `command_outcome_unknown` after its exchange deadline) and cleared the
@@ -810,8 +873,8 @@ session.
 - `pause` with a busy same-process iframe selected did not land in 6 s, twice:
   a pause request stops at the next JavaScript the renderer runs, which there
   was the parent's or sibling's, and that stop is not the selected document's,
-  so it is ended at once as above. The request used to be gone with it; it is
-  now made again until the selected document stops. With quiet mode on,
+  so it is ended at once as above. The request was gone with it. V8 now waits
+  for the selected document. With quiet mode on,
   the v0.6.0 Brave recorded that stop's `debugger_paused` with reason 5,
   which the record layout above rules out: in that build `OnForeignPause` in
   `native_debugger_pause_session.cc` did not consult the pending pause

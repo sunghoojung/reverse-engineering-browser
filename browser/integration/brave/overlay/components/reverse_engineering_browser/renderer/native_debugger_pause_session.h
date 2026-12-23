@@ -72,9 +72,6 @@ class NativeDebuggerPauseSession final : public NativeDebuggerInspector::Listene
     // the notification did, and a quit requested before the loop starts is
     // lost.
     base::RepeatingCallback<void(base::OnceClosure)> post;
-    // Posts a task that waits for the page: it runs once the script now on the
-    // stack has ended and nothing is paused.
-    base::RepeatingCallback<void(base::OnceClosure)> post_after_script;
   };
 
   // `target_id` is the browser's identity for this document and `replaced` the
@@ -128,21 +125,26 @@ class NativeDebuggerPauseSession final : public NativeDebuggerInspector::Listene
     std::string condition_error;
   };
 
-  // A stop in another document of the same context group. Nothing of it is
-  // read: no frames, no values, and the selected document is not paused, so no
-  // client command can name its lease. The lease exists so that the browser's
-  // deadline covers the stop even if the task that ends it never runs.
+  // A stop in another document of the same context group that V8 tells of all
+  // the same. Nothing of it is read: no frames, no values, and the selected
+  // document is not paused, so no client command can name its lease. The lease
+  // exists so that the browser's deadline covers the stop even if the task that
+  // ends it never runs.
   struct ForeignStop {
     std::uint64_t lease = 0;
-    bool step = false;
+    // The document it is in, which its two records name.
+    std::uint64_t frame_id = 0;
     base::TimeTicks started;
   };
 
   // NativeDebuggerInspector::Listener:
   void OnInspectorEvent(std::string_view method, const base::DictValue* params) override;
+  // Only the selected document is authorized, so V8 stops nowhere else for this
+  // session, and a pause or a step waits until that document runs.
+  bool AcceptsPauseIn(const blink::WebLocalFrame* frame) const override;
 
   void OnPaused(const base::DictValue* params);
-  void OnForeignPause(const base::DictValue* params);
+  void OnForeignPause(const blink::WebLocalFrame* frame);
   void OnResumed();
   void OnBreakpointResolved(const base::DictValue& params);
   void OnConditionFailed(const base::DictValue& params);
@@ -151,10 +153,11 @@ class NativeDebuggerPauseSession final : public NativeDebuggerInspector::Listene
   // reply says the page resumed and carries no new pause.
   void EndStop(std::string_view method, std::uint8_t end, const char* lease_state);
   void EndForeignStop(std::uint64_t lease);
-  // A pause that a stop in another document used up is asked for again.
-  void PauseAgain();
   void ForgetStop();
-  void ReportResumed(std::uint64_t lease, std::uint8_t end, base::TimeTicks started);
+  void ReportResumed(std::uint64_t lease,
+                     std::uint8_t end,
+                     base::TimeTicks started,
+                     std::uint64_t frame_id);
 
   Result State();
   Result Select();
@@ -185,12 +188,14 @@ class NativeDebuggerPauseSession final : public NativeDebuggerInspector::Listene
   base::DictValue StateBody(bool include_frames) const;
   base::DictValue PauseBody(bool include_frames) const;
   base::DictValue LeaseBody() const;
-  void EmitRecord(std::uint8_t record, const std::array<std::uint8_t, 48>& tail) const;
+  void EmitRecord(std::uint8_t record,
+                  const std::array<std::uint8_t, 48>& tail,
+                  std::uint64_t frame_id) const;
 
   // Null once the authorization has ended.
   base::raw_ptr<blink::WebLocalFrame> frame_;
-  // The selected document's own frame, so every record names it even when no
-  // V8 context is entered and the broker would otherwise refuse the record.
+  // The selected document's own frame, so a record names it even when no V8
+  // context is entered and the broker would otherwise refuse the record.
   const std::uint64_t frame_id_;
   const bool child_;
   const std::uint64_t target_id_;
@@ -216,8 +221,7 @@ class NativeDebuggerPauseSession final : public NativeDebuggerInspector::Listene
   std::uint64_t stop_breakpoint_ = 0;
   ForeignStop foreign_;
   // True from a `pause` until the selected document stops, so V8's reason
-  // "other" with no breakpoint can be told from the page's own `debugger;`,
-  // and a stop elsewhere that used the request up is followed by another.
+  // "other" with no breakpoint can be told from the page's own `debugger;`.
   bool pause_requested_ = false;
 
   // A deadline operation that arrived while a call was on the stack. It runs

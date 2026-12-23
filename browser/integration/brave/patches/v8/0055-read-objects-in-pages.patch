@@ -85,8 +85,39 @@ index 7f1e082..31105f3 100644
    # Terminate current or next JavaScript execution.
    # Will cancel the termination when the outer-most script execution ends.
    experimental command terminateExecution
+diff --git a/include/v8-inspector.h b/include/v8-inspector.h
+index 2f80c9f..d64f04f 100644
+--- a/include/v8-inspector.h
++++ b/include/v8-inspector.h
+@@ -437,6 +437,16 @@ class V8_EXPORT V8Inspector {
+                               std::unique_ptr<StringBuffer> message) = 0;
+     virtual void sendNotification(std::unique_ptr<StringBuffer> message) = 0;
+     virtual void flushProtocolNotifications() = 0;
++    // Whether this session is paused only where `acceptsPauseIn` says so. Asked
++    // once, when the session starts. While no session does, V8 pauses as it
++    // always has.
++    virtual bool limitsPauses() const { return false; }
++    // Whether a session that limits its pauses may be told of one in `context`,
++    // a context of its group. What it asks for, a pause or a step, waits for a
++    // context it accepts, and the others run on. Only running out of memory is
++    // told of in any context. Runs no script and is asked at every call while
++    // something waits.
++    virtual bool acceptsPauseIn(v8::Local<v8::Context> context) { return true; }
+   };
+ 
+   class V8_EXPORT ManagedChannel
+@@ -447,6 +457,9 @@ class V8_EXPORT V8Inspector {
+                               std::unique_ptr<StringBuffer> message) = 0;
+     virtual void sendNotification(std::unique_ptr<StringBuffer> message) = 0;
+     virtual void flushProtocolNotifications() = 0;
++    // As for `Channel`.
++    virtual bool limitsPauses() const { return false; }
++    virtual bool acceptsPauseIn(v8::Local<v8::Context> context) { return true; }
+     virtual void Trace(cppgc::Visitor* visitor) const {}
+   };
+ 
 diff --git a/src/debug/debug-interface.cc b/src/debug/debug-interface.cc
-index e36ddde..f6be5ba 100644
+index e36ddde..3d3851f 100644
 --- a/src/debug/debug-interface.cc
 +++ b/src/debug/debug-interface.cc
 @@ -7,6 +7,7 @@
@@ -108,7 +139,42 @@ index e36ddde..f6be5ba 100644
  #include "src/objects/js-generator-inl.h"
  #include "src/objects/script-inl.h"
  #include "src/objects/shared-function-info-inl.h"
-@@ -1088,6 +1091,77 @@ MaybeLocal<UnboundScript> CompileInspectorScript(Isolate* v8_isolate,
+@@ -428,6 +431,34 @@ void ClearStepping(Isolate* v8_isolate) {
+   isolate->debug()->ClearStepping();
+ }
+ 
++void SetWaitsForBreak(Isolate* v8_isolate, bool waits) {
++  i::Isolate* isolate = reinterpret_cast<i::Isolate*>(v8_isolate);
++  EnterV8BasicScope api_scope(isolate);
++  isolate->debug()->SetWaitsForBreak(waits);
++}
++
++void BreakIfWaitedForHere(Isolate* v8_isolate) {
++  i::Isolate* isolate = reinterpret_cast<i::Isolate*>(v8_isolate);
++  EnterV8BasicScope api_scope(isolate);
++  isolate->debug()->BreakIfWaitedForHere();
++}
++
++void SetStepIsLimited(Isolate* v8_isolate, bool limited) {
++  i::Isolate* isolate = reinterpret_cast<i::Isolate*>(v8_isolate);
++  EnterV8BasicScope api_scope(isolate);
++  isolate->debug()->SetStepIsLimited(limited);
++}
++
++bool IsStepping(Isolate* v8_isolate) {
++  return reinterpret_cast<i::Isolate*>(v8_isolate)->debug()->IsStepping();
++}
++
++void DropStep(Isolate* v8_isolate) {
++  i::Isolate* isolate = reinterpret_cast<i::Isolate*>(v8_isolate);
++  EnterV8NoScriptNoExceptionScope api_scope(isolate);
++  isolate->debug()->DropStep();
++}
++
+ void BreakRightNow(Isolate* v8_isolate,
+                    base::EnumSet<debug::BreakReason> break_reasons) {
+   i::Isolate* isolate = reinterpret_cast<i::Isolate*>(v8_isolate);
+@@ -1088,6 +1119,77 @@ MaybeLocal<UnboundScript> CompileInspectorScript(Isolate* v8_isolate,
    return api_scope.Escape(ToApiHandle<UnboundScript>(result));
  }
  
@@ -186,7 +252,7 @@ index e36ddde..f6be5ba 100644
  #if V8_ENABLE_WEBASSEMBLY
  void EnterDebuggingForIsolate(Isolate* v8_isolate) {
    i::Isolate* isolate = reinterpret_cast<i::Isolate*>(v8_isolate);
-@@ -1591,6 +1665,18 @@ std::unique_ptr<PropertyIterator> PropertyIterator::Create(
+@@ -1591,6 +1693,18 @@ std::unique_ptr<PropertyIterator> PropertyIterator::Create(
        isolate, Utils::OpenDirectHandle(*object), skip_indices);
  }
  
@@ -206,10 +272,37 @@ index e36ddde..f6be5ba 100644
  
  namespace internal {
 diff --git a/src/debug/debug-interface.h b/src/debug/debug-interface.h
-index 20a3b98..28003b9 100644
+index 20a3b98..90d522e 100644
 --- a/src/debug/debug-interface.h
 +++ b/src/debug/debug-interface.h
-@@ -281,6 +281,19 @@ V8_EXPORT_PRIVATE std::optional<v8::ScriptOrigin> GetScriptOrigin(
+@@ -151,6 +151,26 @@ V8_EXPORT_PRIVATE void PrepareStep(Isolate* isolate, StepAction action,
+                                    bool enter_functions = false);
+ bool PrepareRestartFrame(Isolate* isolate, int callFrameOrdinal);
+ void ClearStepping(Isolate* isolate);
++
++// For sessions that limit where they pause. A step and a break on the next call
++// are one request in V8: the latest one replaces the others, and any break ends
++// it. What these sessions wait for is therefore kept beside it, and the two
++// neither use each other up nor hold each other back.
++//
++// While something |waits|, V8 breaks at the next statement of a context that
++// `DebugDelegate::WaitsForBreakIn` names: one of a function that is called or
++// goes on from now on, or of the nearest caller.
++void SetWaitsForBreak(Isolate* isolate, bool waits);
++// Breaks at once if a break is waited for where the thread is.
++void BreakIfWaitedForHere(Isolate* isolate);
++// Whether the step V8 is at asks `DebugDelegate::MayStepIn` before it enters a
++// function.
++void SetStepIsLimited(Isolate* isolate, bool limited);
++// Whether V8 is at a step, which one over an `await` stays until the function
++// goes on.
++bool IsStepping(Isolate* isolate);
++// Ends that step. Unlike `ClearStepping`, one over an `await` as well.
++void DropStep(Isolate* isolate);
+ V8_EXPORT_PRIVATE void BreakRightNow(
+     Isolate* isolate, base::EnumSet<BreakReason> break_reason = {});
+ 
+@@ -281,6 +301,19 @@ V8_EXPORT_PRIVATE std::optional<v8::ScriptOrigin> GetScriptOrigin(
  MaybeLocal<UnboundScript> CompileInspectorScript(Isolate* isolate,
                                                   Local<String> source);
  
@@ -229,7 +322,18 @@ index 20a3b98..28003b9 100644
  enum ExceptionType { kException, kPromiseRejection };
  
  class DebugDelegate {
-@@ -686,8 +699,20 @@ class V8_EXPORT_PRIVATE PropertyIterator {
+@@ -331,6 +364,10 @@ class DebugDelegate {
+                                             debug::BreakpointId breakpoint_id,
+                                             bool exception_thrown,
+                                             v8::Local<v8::Value> exception) {}
++
++  // See `SetWaitsForBreak` and `SetStepIsLimited`. Not asked otherwise.
++  virtual bool WaitsForBreakIn(v8::Local<v8::Context> context) { return false; }
++  virtual bool MayStepIn(v8::Local<v8::Context> context) { return true; }
+ };
+ 
+ V8_EXPORT_PRIVATE void SetDebugDelegate(Isolate* isolate,
+@@ -686,8 +723,20 @@ class V8_EXPORT_PRIVATE PropertyIterator {
        v8::Local<v8::Context> context, v8::Local<v8::Object> object,
        bool skip_indices = false);
  
@@ -399,6 +503,241 @@ index 410a2de..4d06c65 100644
  };
  }  // namespace internal
  }  // namespace v8
+diff --git a/src/debug/debug.cc b/src/debug/debug.cc
+index 08b0233..525850d 100644
+--- a/src/debug/debug.cc
++++ b/src/debug/debug.cc
+@@ -720,8 +720,11 @@ void Debug::Break(JavaScriptFrame* frame,
+   // Find actual break points, if any, and trigger debug break event.
+   ClearMutedLocation();
+   bool has_break_points;
+-  bool scheduled_break =
+-      scheduled_break_on_function_call() || shouldPauseAfterInstrumentation;
++  bool scheduled_break = scheduled_break_on_function_call() ||
++                         shouldPauseAfterInstrumentation ||
++                         (!location.IsDebugBreakAtEntry() &&
++                          WaitsForBreakIn(direct_handle(
++                              break_target->native_context(), isolate_)));
+   MaybeHandle<FixedArray> break_points_hit =
+       CheckBreakPoints(debug_info, &location, &has_break_points);
+   if (!break_points_hit.is_null() || break_on_next_function_call() ||
+@@ -815,6 +818,7 @@ void Debug::Break(JavaScriptFrame* frame,
+         } else {
+           PrepareStep(StepOut);
+         }
++        FloodWaitingCaller();
+         return;
+       }
+       FrameSummary summary = FrameSummary::GetInnermost(frame);
+@@ -1394,6 +1398,101 @@ void Debug::ClearBreakOnNextFunctionCall() {
+   UpdateHookOnFunctionCall();
+ }
+ 
++void Debug::SetWaitsForBreak(bool waits) {
++  RCS_SCOPE(isolate_, RuntimeCallCounterId::kDebugger);
++  // What was armed for it in callers may be past. A step and a break on the
++  // next call have armed what they need themselves.
++  if (waits_for_break_ && last_step_action() == StepNone &&
++      !break_on_next_function_call()) {
++    ClearOneShot();
++  }
++  waits_for_break_ = waits;
++  UpdateHookOnFunctionCall();
++  FloodWaitingCaller();
++}
++
++void Debug::FloodWaitingCaller() {
++  if (!waits_for_break_) return;
++  HandleScope scope(isolate_);
++#if V8_ENABLE_WEBASSEMBLY
++  wasm::WasmCodeRefScope code_ref_scope;
++#endif  // V8_ENABLE_WEBASSEMBLY
++  for (DebuggableStackFrameIterator it(isolate_); !it.done(); it.Advance()) {
++#if V8_ENABLE_DRUMBRAKE
++    if (it.frame()->is_wasm_interpreter_entry()) continue;
++#endif  // V8_ENABLE_DRUMBRAKE
++    HandleScope inner_scope(isolate_);
++    if (!WaitsForBreakIn(it.GetTopValidFrame().native_context())) continue;
++#if V8_ENABLE_WEBASSEMBLY
++    if (it.frame()->is_wasm()) {
++      WasmFrame* wasm_frame = WasmFrame::cast(it.frame());
++      if (!wasm_frame->wasm_code()->is_inspectable()) continue;
++      wasm::DebugInfo* debug_info = wasm_frame->native_module()->GetDebugInfo();
++      if (debug_info->IsFrameBlackboxed(wasm_frame)) continue;
++      debug_info->PrepareStepOutTo(wasm_frame);
++      return;
++    }
++#endif  // V8_ENABLE_WEBASSEMBLY
++    std::vector<Handle<SharedFunctionInfo>> infos;
++    JavaScriptFrame::cast(it.frame())->GetFunctions(&infos);
++    for (; !infos.empty(); infos.pop_back()) {
++      if (IsBlackboxed(infos.back())) continue;
++      FloodWithOneShot(infos.back());
++      return;
++    }
++  }
++}
++
++void Debug::BreakIfWaitedForHere() {
++  RCS_SCOPE(isolate_, RuntimeCallCounterId::kDebugger);
++  {
++    HandleScope scope(isolate_);
++    DebuggableStackFrameIterator it(isolate_);
++    if (it.done()) return;
++#if V8_ENABLE_WEBASSEMBLY
++    wasm::WasmCodeRefScope code_ref_scope;
++#if V8_ENABLE_DRUMBRAKE
++    if (it.frame()->is_wasm_interpreter_entry()) return;
++#endif  // V8_ENABLE_DRUMBRAKE
++    // Optimized Wasm cannot stop where it is, see `HandleDebugBreak`.
++    if (it.frame()->is_wasm() &&
++        !WasmFrame::cast(it.frame())->wasm_code()->is_liftoff()) {
++      return;
++    }
++#endif  // V8_ENABLE_WEBASSEMBLY
++    // A function that has not begun stops at its first statement.
++    if (it.frame()->is_javascript() && BreakLocation::IsPausedInJsFunctionEntry(
++                                           JavaScriptFrame::cast(it.frame()))) {
++      return;
++    }
++    if (!WaitsForBreakIn(it.GetTopValidFrame().native_context())) return;
++  }
++  HandleDebugBreak(kIgnoreIfAllFramesBlackboxed, {});
++}
++
++void Debug::SetStepIsLimited(bool limited) {
++  step_is_limited_ = limited;
++  UpdateHookOnFunctionCall();
++}
++
++void Debug::DropStep() {
++  clear_suspended_generator();
++  ClearStepping();
++}
++
++bool Debug::PrepareLimitedBreakIn(DirectHandle<JSFunction> function) {
++  RCS_SCOPE(isolate_, RuntimeCallCounterId::kDebugger);
++  if (isolate_->debug_execution_mode() == DebugInfo::kSideEffects) return true;
++  DirectHandle<NativeContext> context(function->native_context(), isolate_);
++  if (WaitsForBreakIn(context) && !ignore_events() && !in_debug_scope() &&
++      !break_disabled()) {
++    FloodWithOneShot(handle(function->shared(), isolate_));
++  }
++  return (last_step_action() >= StepInto || step_over_enters_functions() ||
++          break_on_next_function_call()) &&
++         MayBreakIn(context);
++}
++
+ void Debug::PrepareStepIn(DirectHandle<JSFunction> function) {
+   RCS_SCOPE(isolate_, RuntimeCallCounterId::kDebugger);
+   const bool step_in = last_step_action() >= StepInto ||
+@@ -1628,6 +1727,7 @@ void Debug::PrepareStep(StepAction step_action) {
+                   DCHECK(!has_suspended_generator());
+                   thread_local_.suspended_generator_ = *awaited_by;
+                   ClearStepping();
++                  FloodWaitingCaller();
+                   return;
+                 }
+               }
+@@ -2809,6 +2909,27 @@ bool Debug::ShouldEnterFunction(DirectHandle<SharedFunctionInfo> shared) {
+       GetDebugLocation(script, shared->EndPosition()));
+ }
+ 
++bool Debug::WaitsForBreakIn(DirectHandle<NativeContext> context) {
++  if (!waits_for_break_ || !debug_delegate_) return false;
++  SuppressDebug while_processing(this);
++  PostponeInterruptsScope no_interrupts(isolate_);
++  DisableBreak no_recursive_break(this);
++  RCS_SCOPE(isolate_, RuntimeCallCounterId::kDebuggerCallback);
++  return debug_delegate_->WaitsForBreakIn(v8::Utils::ToLocal(context));
++}
++
++bool Debug::MayBreakIn(DirectHandle<NativeContext> context) {
++  if (!step_is_limited_ || !debug_delegate_ || break_on_next_function_call() ||
++      scheduled_break_on_function_call()) {
++    return true;
++  }
++  SuppressDebug while_processing(this);
++  PostponeInterruptsScope no_interrupts(isolate_);
++  DisableBreak no_recursive_break(this);
++  RCS_SCOPE(isolate_, RuntimeCallCounterId::kDebuggerCallback);
++  return debug_delegate_->MayStepIn(v8::Utils::ToLocal(context));
++}
++
+ bool Debug::IsBlackboxed(DirectHandle<SharedFunctionInfo> shared) {
+   RCS_SCOPE(isolate_, RuntimeCallCounterId::kDebugger);
+   if (!debug_delegate_) return !shared->IsSubjectToDebugging();
+@@ -2967,7 +3088,15 @@ void Debug::UpdateHookOnFunctionCall() {
+       thread_local_.last_step_action_ == StepInto ||
+       step_over_enters_functions() ||
+       isolate_->debug_execution_mode() == DebugInfo::kSideEffects ||
+-      thread_local_.break_on_next_function_call_;
++      thread_local_.break_on_next_function_call_ || waits_for_break_;
++  // The optimized code of one context can call a function of another without a
++  // look at the hook. V8 makes no such code while the hook is set, so what
++  // there is goes once, entered in the middle of a loop or not.
++  const bool sees_every_call = hook_on_function_call_ && has_limited_requests();
++  if (sees_every_call && !sees_every_call_) {
++    Deoptimizer::DeoptimizeAll(isolate_);
++  }
++  sees_every_call_ = sees_every_call;
+ }
+ 
+ void Debug::HandleDebugBreak(IgnoreBreakMode ignore_break_mode,
+diff --git a/src/debug/debug.h b/src/debug/debug.h
+index 66234d2..beeabc6 100644
+--- a/src/debug/debug.h
++++ b/src/debug/debug.h
+@@ -339,6 +339,26 @@ class V8_EXPORT_PRIVATE Debug {
+   void SetBreakOnNextFunctionCall();
+   void ClearBreakOnNextFunctionCall();
+ 
++  // For sessions that limit where they pause, see debug-interface.h.
++  void SetWaitsForBreak(bool waits);
++  void BreakIfWaitedForHere();
++  void SetStepIsLimited(bool limited);
++  bool IsStepping() const {
++    return thread_local_.last_step_action_ != StepNone ||
++           has_suspended_generator();
++  }
++  void DropStep();
++  bool WaitsForBreakIn(DirectHandle<NativeContext> context);
++  // Whether V8's own request, a step or a break on the next call, may break in
++  // a function of |context|.
++  bool MayBreakIn(DirectHandle<NativeContext> context);
++  bool has_limited_requests() const {
++    return waits_for_break_ || step_is_limited_;
++  }
++  // Does for a call of |function| what those sessions need. Returns whether
++  // V8's own request needs a look at it as well.
++  bool PrepareLimitedBreakIn(DirectHandle<JSFunction> function);
++
+   void DiscardBaselineCode(Tagged<SharedFunctionInfo> shared);
+   void DiscardAllBaselineCode();
+ 
+@@ -547,6 +567,8 @@ class V8_EXPORT_PRIVATE Debug {
+   void UpdateDebugInfosForExecutionMode();
+   void UpdateState();
+   void UpdateHookOnFunctionCall();
++  // Arms the nearest caller that a break is waited for in.
++  void FloodWaitingCaller();
+   void Unload();
+ 
+   // Return the number of virtual frames below debugger entry.
+@@ -771,6 +793,13 @@ class V8_EXPORT_PRIVATE Debug {
+   // Set by SetReadingDelegate.
+   bool delegate_only_reads_ = false;
+ 
++  // Set by SetWaitsForBreak and SetStepIsLimited.
++  bool waits_for_break_ = false;
++  bool step_is_limited_ = false;
++  // Whether one of the two needs to see every call, and V8 holds no optimized
++  // code since then.
++  bool sees_every_call_ = false;
++
+   friend class Isolate;
+   friend class DebugScope;
+   friend class DisableBreak;
 diff --git a/src/execution/execution.cc b/src/execution/execution.cc
 index 68da422..f4eec72 100644
 --- a/src/execution/execution.cc
@@ -788,7 +1127,7 @@ index db03343..22b72f8 100644
  V8_EXPORT_PRIVATE String16 toString16(const StringView&);
  V8_EXPORT_PRIVATE StringView toStringView(const String16&);
 diff --git a/src/inspector/v8-debugger-agent-impl.cc b/src/inspector/v8-debugger-agent-impl.cc
-index eb5621c..f63a16e 100644
+index eb5621c..23be56f 100644
 --- a/src/inspector/v8-debugger-agent-impl.cc
 +++ b/src/inspector/v8-debugger-agent-impl.cc
 @@ -73,6 +73,8 @@ static const char kBacktraceObjectGroup[] = "backtrace";
@@ -809,7 +1148,7 @@ index eb5621c..f63a16e 100644
  
      if (iterator->HasLocationInfo()) {
        String16 scriptId = String16::fromInteger(iterator->GetScriptId());
-@@ -565,6 +567,7 @@ Response V8DebuggerAgentImpl::disable() {
+@@ -565,9 +567,12 @@ Response V8DebuggerAgentImpl::disable() {
    }
    m_breakpointIdToDebuggerBreakpointIds.clear();
    m_debuggerBreakpointIdToBreakpointId.clear();
@@ -817,7 +1156,12 @@ index eb5621c..f63a16e 100644
    m_wasmDisassemblies.clear();
    m_debugger->setAsyncCallStackDepth(this, 0);
    clearBreakDetails();
-@@ -688,7 +691,8 @@ Response V8DebuggerAgentImpl::setBreakpointByUrl(
++  dropRequests();
++  m_isPausedHere = false;
+   m_skipAllPauses = false;
+   m_skipAllPausesFromEmbedder = false;
+   m_state->setBoolean(DebuggerAgentState::skipAllPauses, false);
+@@ -688,7 +693,8 @@ Response V8DebuggerAgentImpl::setBreakpointByUrl(
      std::optional<String16> optionalScriptHash,
      std::optional<int> optionalColumnNumber,
      std::optional<String16> optionalCondition,
@@ -827,7 +1171,7 @@ index eb5621c..f63a16e 100644
      std::unique_ptr<protocol::Array<protocol::Debugger::Location>>* locations) {
    if (!enabled()) return Response::ServerError(kDebuggerNotEnabled);
  
-@@ -728,6 +732,10 @@ Response V8DebuggerAgentImpl::setBreakpointByUrl(
+@@ -728,6 +734,10 @@ Response V8DebuggerAgentImpl::setBreakpointByUrl(
    breakpoint_info.selector = selector;
    String16 condition = optionalCondition.value_or(String16());
    breakpoint_info.condition = condition;
@@ -838,7 +1182,7 @@ index eb5621c..f63a16e 100644
  
    String16 breakpointId =
        embedderBreakpointId.isEmpty()
-@@ -738,6 +746,8 @@ Response V8DebuggerAgentImpl::setBreakpointByUrl(
+@@ -738,6 +748,8 @@ Response V8DebuggerAgentImpl::setBreakpointByUrl(
          "Breakpoint at specified location already exists.");
    }
  
@@ -847,7 +1191,7 @@ index eb5621c..f63a16e 100644
    Matcher matcher(m_inspector, type, selector);
  
    std::vector<String16> allScriptIds;
-@@ -808,7 +818,8 @@ Response V8DebuggerAgentImpl::setBreakpointByUrl(
+@@ -808,7 +820,8 @@ Response V8DebuggerAgentImpl::setBreakpointByUrl(
  
  Response V8DebuggerAgentImpl::setBreakpoint(
      std::unique_ptr<protocol::Debugger::Location> location,
@@ -857,7 +1201,7 @@ index eb5621c..f63a16e 100644
      std::unique_ptr<protocol::Debugger::Location>* actualLocation) {
    String16 breakpointId = generateBreakpointId(
        BreakpointType::kByScriptId, location->getScriptId(),
-@@ -820,6 +831,10 @@ Response V8DebuggerAgentImpl::setBreakpoint(
+@@ -820,6 +833,10 @@ Response V8DebuggerAgentImpl::setBreakpoint(
      return Response::ServerError(
          "Breakpoint at specified location already exists.");
    }
@@ -868,7 +1212,7 @@ index eb5621c..f63a16e 100644
    *actualLocation = setBreakpointImpl(breakpointId, location->getScriptId(),
                                        optionalCondition.value_or(String16()),
                                        location->getLineNumber(),
-@@ -827,10 +842,38 @@ Response V8DebuggerAgentImpl::setBreakpoint(
+@@ -827,10 +844,38 @@ Response V8DebuggerAgentImpl::setBreakpoint(
    if (!*actualLocation) {
      return Response::ServerError("Could not resolve breakpoint");
    }
@@ -907,7 +1251,7 @@ index eb5621c..f63a16e 100644
  Response V8DebuggerAgentImpl::setBreakpointOnFunctionCall(
      const String16& functionObjectId, std::optional<String16> optionalCondition,
      String16* outBreakpointId) {
-@@ -943,6 +986,7 @@ void V8DebuggerAgentImpl::removeBreakpointImpl(
+@@ -943,6 +988,7 @@ void V8DebuggerAgentImpl::removeBreakpointImpl(
      const String16& breakpointId,
      const std::vector<std::shared_ptr<V8DebuggerScript>>& scripts) {
    DCHECK(enabled());
@@ -915,22 +1259,90 @@ index eb5621c..f63a16e 100644
    BreakpointIdToDebuggerBreakpointIdsMap::iterator
        debuggerBreakpointIdsIterator =
            m_breakpointIdToDebuggerBreakpointIds.find(breakpointId);
-@@ -1554,6 +1598,14 @@ void V8DebuggerAgentImpl::cancelPauseOnNextStatement() {
+@@ -1293,6 +1339,7 @@ Response V8DebuggerAgentImpl::restartFrame(
+                                 callFrameOrdinal)) {
+     return Response::ServerError("Restarting frame failed");
+   }
++  hasStepped();
+   m_skipList.clear();
+   m_session->releaseObjectGroup(kBacktraceObjectGroup);
+   *newCallFrames = std::make_unique<Array<CallFrame>>();
+@@ -1554,9 +1601,50 @@ void V8DebuggerAgentImpl::cancelPauseOnNextStatement() {
    popBreakDetails();
  }
  
 +Response V8DebuggerAgentImpl::cancelPause() {
 +  if (!enabled()) return Response::ServerError(kDebuggerNotEnabled);
++  if (m_session->limitsPauses()) {
++    if (m_isPausedHere) return Response::ServerError(kDebuggerPaused);
++    clearBreakDetails();
++    dropRequests();
++    return Response::Success();
++  }
 +  if (m_debugger->isPaused()) return Response::ServerError(kDebuggerPaused);
 +  clearBreakDetails();
 +  m_debugger->cancelPause(m_session->contextGroupId());
 +  return Response::Success();
 +}
 +
++void V8DebuggerAgentImpl::pausedWhereAccepted() {
++  m_isPausedHere = true;
++  dropRequests();
++}
++
++void V8DebuggerAgentImpl::dropRequests() {
++  if (m_askedFor.empty()) return;
++  m_askedFor = {};
++  m_debugger->dropRequestsOf(m_session);
++}
++
++void V8DebuggerAgentImpl::hasStepped() {
++  if (m_session->limitsPauses()) m_askedFor = {v8::debug::BreakReason::kStep};
++  m_debugger->stepBelongsTo(m_session);
++}
++
  Response V8DebuggerAgentImpl::pause() {
    if (!enabled()) return Response::ServerError(kDebuggerNotEnabled);
  
-@@ -1958,8 +2010,8 @@ Response V8DebuggerAgentImpl::currentCallFrames(
++  if (m_session->limitsPauses()) {
++    // A pause of another session elsewhere does not stand in for this one.
++    if (m_isPausedHere) return Response::Success();
++    if (m_breakReason.empty() && !m_debugger->canBreakProgram()) {
++      pushBreakDetails(protocol::Debugger::Paused::ReasonEnum::Other, nullptr);
++    }
++    m_askedFor.Add(v8::debug::BreakReason::kScheduled);
++    m_debugger->breakWhereAccepted();
++    return Response::Success();
++  }
++
+   if (m_debugger->isInInstrumentationPause()) {
+     // If we are inside an instrumentation pause, remember the pause request
+     // so that we can enter the requested pause once we are done
+@@ -1610,6 +1698,7 @@ Response V8DebuggerAgentImpl::stepOver(
+   m_session->releaseObjectGroup(kBacktraceObjectGroup);
+   m_debugger->stepOverStatement(m_session->contextGroupId(),
+                                 !m_enterRanges.empty());
++  hasStepped();
+   return Response::Success();
+ }
+ 
+@@ -1629,6 +1718,7 @@ Response V8DebuggerAgentImpl::stepInto(
+   m_session->releaseObjectGroup(kBacktraceObjectGroup);
+   m_debugger->stepIntoStatement(m_session->contextGroupId(),
+                                 inBreakOnAsyncCall.value_or(false));
++  hasStepped();
+   return Response::Success();
+ }
+ 
+@@ -1637,6 +1727,7 @@ Response V8DebuggerAgentImpl::stepOut() {
+   m_skipList.clear();
+   m_session->releaseObjectGroup(kBacktraceObjectGroup);
+   m_debugger->stepOutOfFunction(m_session->contextGroupId());
++  hasStepped();
+   return Response::Success();
+ }
+ 
+@@ -1958,8 +2049,8 @@ Response V8DebuggerAgentImpl::currentCallFrames(
  
      auto frame = CallFrame::create()
                       .setCallFrameId(callFrameId)
@@ -941,7 +1353,7 @@ index eb5621c..f63a16e 100644
                       .setLocation(std::move(location))
                       .setUrl(String16())
                       .setScopeChain(std::move(scopes))
-@@ -1996,8 +2048,17 @@ V8DebuggerAgentImpl::currentAsyncStackTrace() {
+@@ -1996,8 +2087,17 @@ V8DebuggerAgentImpl::currentAsyncStackTrace() {
    std::shared_ptr<AsyncStackTrace> asyncParent =
        m_debugger->currentAsyncParent();
    if (!asyncParent) return nullptr;
@@ -961,8 +1373,38 @@ index eb5621c..f63a16e 100644
  }
  
  std::unique_ptr<protocol::Runtime::StackTraceId>
+@@ -2244,6 +2344,7 @@ void V8DebuggerAgentImpl::setScriptInstrumentationBreakpointIfNeeded(
+ 
+ void V8DebuggerAgentImpl::didPauseOnInstrumentation(
+     v8::debug::BreakpointId instrumentationId) {
++  if (m_session->limitsPauses()) pausedWhereAccepted();
+   String16 breakReason = protocol::Debugger::Paused::ReasonEnum::Other;
+   std::unique_ptr<protocol::DictionaryValue> breakAuxData;
+ 
+@@ -2289,6 +2390,13 @@ void V8DebuggerAgentImpl::didPause(
+   // command supplies its own.
+   m_skipList.clear();
+   m_enterRanges.clear();
++  if (m_session->limitsPauses()) {
++    std::shared_ptr<InspectedContext> context =
++        m_inspector->getContext(m_session->contextGroupId(), contextId);
++    if (context && m_session->acceptsPauseIn(context->context())) {
++      pausedWhereAccepted();
++    }
++  }
+ 
+   std::vector<BreakReason> hitReasons;
+ 
+@@ -2409,6 +2517,7 @@ void V8DebuggerAgentImpl::didPause(
+ }
+ 
+ void V8DebuggerAgentImpl::didContinue() {
++  m_isPausedHere = false;
+   m_frontend.resumed();
+   m_frontend.flush();
+ }
 diff --git a/src/inspector/v8-debugger-agent-impl.h b/src/inspector/v8-debugger-agent-impl.h
-index ef1cb28..7aa97c3 100644
+index ef1cb28..012e812 100644
 --- a/src/inspector/v8-debugger-agent-impl.h
 +++ b/src/inspector/v8-debugger-agent-impl.h
 @@ -72,12 +72,14 @@ class V8DebuggerAgentImpl : public protocol::Debugger::Backend {
@@ -1000,7 +1442,17 @@ index ef1cb28..7aa97c3 100644
    void setBreakpointFor(v8::Local<v8::Function> function,
                          v8::Local<v8::String> condition,
                          BreakpointSource source);
-@@ -230,6 +236,8 @@ class V8DebuggerAgentImpl : public protocol::Debugger::Backend {
+@@ -213,6 +219,9 @@ class V8DebuggerAgentImpl : public protocol::Debugger::Backend {
+                            const v8::debug::Location& end);
+ 
+   bool acceptsPause(bool isOOMBreak) const;
++  // What a session that limits its pauses asked for and has not had yet:
++  // `kScheduled` for a pause, `kStep` for a step.
++  v8::debug::BreakReasons askedFor() const { return m_askedFor; }
+ 
+   void ScriptCollected(const V8DebuggerScript* script);
+ 
+@@ -230,6 +239,8 @@ class V8DebuggerAgentImpl : public protocol::Debugger::Backend {
  
    void setPauseOnExceptionsImpl(int);
  
@@ -1009,7 +1461,7 @@ index ef1cb28..7aa97c3 100644
    std::unique_ptr<protocol::Debugger::Location> setBreakpointImpl(
        const String16& breakpointId, const String16& scriptId,
        const String16& condition, int lineNumber, int columnNumber);
-@@ -284,6 +292,8 @@ class V8DebuggerAgentImpl : public protocol::Debugger::Backend {
+@@ -284,6 +295,8 @@ class V8DebuggerAgentImpl : public protocol::Debugger::Backend {
    ScriptsMap m_scripts;
    BreakpointIdToDebuggerBreakpointIdsMap m_breakpointIdToDebuggerBreakpointIds;
    DebuggerBreakpointIdToBreakpointIdMap m_debuggerBreakpointIdToBreakpointId;
@@ -1018,11 +1470,26 @@ index ef1cb28..7aa97c3 100644
    std::map<String16, std::unique_ptr<DisassemblyCollectorImpl>>
        m_wasmDisassemblies;
    size_t m_nextWasmDisassemblyStreamId = 0;
+@@ -304,6 +317,14 @@ class V8DebuggerAgentImpl : public protocol::Debugger::Backend {
+   using BreakReason =
+       std::pair<String16, std::unique_ptr<protocol::DictionaryValue>>;
+   std::vector<BreakReason> m_breakReason;
++  // Only of a session that limits its pauses.
++  v8::debug::BreakReasons m_askedFor;
++  // It was told of the pause the thread is in, in a context it accepts.
++  bool m_isPausedHere = false;
++
++  void pausedWhereAccepted();
++  void dropRequests();
++  void hasStepped();
+ 
+   void pushBreakDetails(
+       const String16& breakReason,
 diff --git a/src/inspector/v8-debugger.cc b/src/inspector/v8-debugger.cc
-index 4ca9548..a19f55d 100644
+index 4ca9548..c26d44e 100644
 --- a/src/inspector/v8-debugger.cc
 +++ b/src/inspector/v8-debugger.cc
-@@ -223,6 +223,23 @@ void V8Debugger::setPauseOnNextCall(bool pause, int targetContextGroupId) {
+@@ -223,6 +223,101 @@ void V8Debugger::setPauseOnNextCall(bool pause, int targetContextGroupId) {
    }
  }
  
@@ -1041,12 +1508,277 @@ index 4ca9548..a19f55d 100644
 +  if (hasScheduledBreakOnNextFunctionCall()) {
 +    v8::debug::SetBreakOnNextFunctionCall(m_isolate);
 +  }
++  if (!m_inspector->limitedSessions().empty()) waitForLimitedSessions();
++}
++
++void V8Debugger::breakWhereAccepted() {
++  waitForLimitedSessions();
++  if (isPaused()) return;
++  // A loop may have no statement of its own.
++  m_isolate->RequestInterrupt(
++      [](v8::Isolate* isolate, void*) {
++        v8::debug::BreakIfWaitedForHere(isolate);
++      },
++      nullptr);
++}
++
++void V8Debugger::stepBelongsTo(V8InspectorSessionImpl* session) {
++  if (session->limitsPauses()) {
++    // Kept, it would make V8 skip the breakpoints of every other page.
++    m_targetContextGroupId = 0;
++    setLimitedStep(session->sessionId());
++  } else if (m_limitedStepSessionId) {
++    setLimitedStep(0);
++  }
++}
++
++void V8Debugger::dropRequestsOf(V8InspectorSessionImpl* session) {
++  if (m_limitedStepSessionId == session->sessionId() &&
++      v8::debug::IsStepping(m_isolate)) {
++    v8::debug::DropStep(m_isolate);
++    if (hasScheduledBreakOnNextFunctionCall()) {
++      v8::debug::SetBreakOnNextFunctionCall(m_isolate);
++    }
++  }
++  waitForLimitedSessions();
++}
++
++void V8Debugger::setLimitedStep(int sessionId) {
++  m_limitedStepSessionId = sessionId;
++  v8::debug::SetStepIsLimited(m_isolate, sessionId != 0);
++}
++
++v8::debug::BreakReasons V8Debugger::waitsFor(
++    V8InspectorSessionImpl* session) const {
++  v8::debug::BreakReasons reasons = session->debuggerAgent()->askedFor();
++  if (session->sessionId() == m_limitedStepSessionId) {
++    reasons.Remove(v8::debug::BreakReason::kStep);
++  }
++  return reasons;
++}
++
++void V8Debugger::waitForLimitedSessions() {
++  // A break that was none for the step has ended it in V8. It goes on to the
++  // next statement that the session accepts.
++  if (m_limitedStepSessionId && !v8::debug::IsStepping(m_isolate)) {
++    setLimitedStep(0);
++  }
++  bool waits = false;
++  for (V8InspectorSessionImpl* session : m_inspector->limitedSessions()) {
++    waits = waits || !waitsFor(session).empty();
++  }
++  v8::debug::SetWaitsForBreak(m_isolate, waits);
++}
++
++bool V8Debugger::WaitsForBreakIn(v8::Local<v8::Context> context) {
++  const int contextGroupId = m_inspector->contextGroupId(context);
++  for (V8InspectorSessionImpl* session : m_inspector->limitedSessions()) {
++    if (session->contextGroupId() == contextGroupId &&
++        !waitsFor(session).empty() && session->acceptsPauseIn(context)) {
++      return true;
++    }
++  }
++  return false;
++}
++
++bool V8Debugger::MayStepIn(v8::Local<v8::Context> context) {
++  const int contextGroupId = m_inspector->contextGroupId(context);
++  V8InspectorSessionImpl* session =
++      m_inspector->sessionById(contextGroupId, m_limitedStepSessionId);
++  return session && session->acceptsPauseIn(context);
 +}
 +
  bool V8Debugger::canBreakProgram() {
    return v8::debug::CanBreakProgram(m_isolate);
  }
-@@ -777,6 +794,15 @@ void V8Debugger::BreakpointConditionEvaluated(
+@@ -473,6 +568,96 @@ void V8Debugger::clearContinueToLocation() {
+   m_continueToLocationStack.reset();
+ }
+ 
++void V8Debugger::handleBreak(
++    v8::Local<v8::Context> pausedContext, v8::Local<v8::Value> exception,
++    const std::vector<v8::debug::BreakpointId>& breakpointIds,
++    v8::debug::BreakReasons breakReasons,
++    v8::debug::ExceptionType exceptionType, bool isUncaught) {
++  if (m_inspector->limitedSessions().empty() || isPaused()) {
++    handleProgramBreak(pausedContext, exception, breakpointIds, breakReasons,
++                       exceptionType, isUncaught);
++    return;
++  }
++
++  // V8 names the context it is in, which is another one than that of the code
++  // that stops while this code calls a builtin of another document.
++  {
++    auto frames = v8::debug::StackTraceIterator::Create(m_isolate);
++    v8::Local<v8::Context> stopped;
++    if (!frames->Done() &&
++        m_inspector->contextById(frames->GetContextId()).ToLocal(&stopped)) {
++      pausedContext = stopped;
++    }
++  }
++  // Whoever is told looks for the document in the current context.
++  v8::Context::Scope contextScope(pausedContext);
++  const int contextGroupId = m_inspector->contextGroupId(pausedContext);
++
++  using v8::debug::BreakReason;
++  // V8 stops for these whether or not anybody asked.
++  const bool hasOwnReason =
++      !breakpointIds.empty() ||
++      breakReasons.contains_any({BreakReason::kException, BreakReason::kAssert,
++                                 BreakReason::kDebuggerStatement});
++  bool isTheirs = false;
++  v8::debug::BreakReasons askedFor;
++  for (V8InspectorSessionImpl* session : m_inspector->limitedSessions()) {
++    if (session->contextGroupId() != contextGroupId ||
++        !session->acceptsPauseIn(pausedContext)) {
++      continue;
++    }
++    askedFor.Add(session->debuggerAgent()->askedFor());
++    isTheirs = hasOwnReason || !askedFor.empty();
++  }
++  const bool isOtherPage =
++      m_targetContextGroupId && m_targetContextGroupId != contextGroupId;
++
++  if (!isTheirs && isOtherPage) {
++    // V8 goes on with a step of its own, for the page that was asked for.
++    setLimitedStep(0);
++  } else if (!isTheirs && m_limitedStepSessionId && !m_targetContextGroupId &&
++             !hasScheduledBreakOnNextFunctionCall() && breakpointIds.empty() &&
++             breakReasons == v8::debug::BreakReasons({BreakReason::kStep})) {
++    // No more than a step that has left the contexts it is for.
++    waitForLimitedSessions();
++    return;
++  } else if (breakReasons.empty() && breakpointIds.empty()) {
++    breakReasons = askedFor;
++  }
++
++  // Theirs is a stop of this page, whatever V8 was asked for in another. That
++  // goes on after it, a step as a pause at the next call.
++  auto request = std::tie(m_targetContextGroupId, m_pauseOnNextCallRequested,
++                          m_pauseOnAsyncCall, m_taskWithScheduledBreak,
++                          m_externalAsyncTaskPauseRequested,
++                          m_taskWithScheduledBreakPauseRequested);
++  using Request = std::tuple<int, bool, bool, void*, bool, bool>;
++  Request otherPage;
++  bool otherPageSteps = false;
++  if (isTheirs && isOtherPage) {
++    otherPageSteps =
++        !m_limitedStepSessionId && (breakReasons.contains(BreakReason::kStep) ||
++                                    v8::debug::IsStepping(m_isolate));
++    otherPage = request;
++    request = Request();
++  }
++
++  handleProgramBreak(pausedContext, exception, breakpointIds, breakReasons,
++                     exceptionType, isUncaught);
++
++  if (std::get<0>(otherPage) && m_targetContextGroupId == 0) {
++    request = otherPage;
++    if (otherPageSteps &&
++        (m_limitedStepSessionId || !v8::debug::IsStepping(m_isolate))) {
++      m_pauseOnNextCallRequested = true;
++    }
++    if (hasScheduledBreakOnNextFunctionCall()) {
++      v8::debug::SetBreakOnNextFunctionCall(m_isolate);
++    }
++  }
++  waitForLimitedSessions();
++}
++
+ void V8Debugger::handleProgramBreak(
+     v8::Local<v8::Context> pausedContext, v8::Local<v8::Value> exception,
+     const std::vector<v8::debug::BreakpointId>& breakpointIds,
+@@ -510,9 +695,10 @@ void V8Debugger::handleProgramBreak(
+   bool hasAgents = false;
+ 
+   m_inspector->forEachSession(
+-      contextGroupId,
+-      [isOOMBreak, &hasAgents](V8InspectorSessionImpl* session) {
+-        if (session->debuggerAgent()->acceptsPause(isOOMBreak)) {
++      contextGroupId, [&pausedContext, isOOMBreak,
++                       &hasAgents](V8InspectorSessionImpl* session) {
++        if (session->debuggerAgent()->acceptsPause(isOOMBreak) &&
++            (isOOMBreak || session->acceptsPauseIn(pausedContext))) {
+           hasAgents = true;
+         }
+       });
+@@ -532,7 +718,8 @@ void V8Debugger::handleProgramBreak(
+       contextGroupId,
+       [&pausedContext, &exception, &breakpointIds, &exceptionType, &isUncaught,
+        isOOMBreak, &breakReasons](V8InspectorSessionImpl* session) {
+-        if (session->debuggerAgent()->acceptsPause(isOOMBreak)) {
++        if (session->debuggerAgent()->acceptsPause(isOOMBreak) &&
++            (isOOMBreak || session->acceptsPauseIn(pausedContext))) {
+           session->debuggerAgent()->didPause(
+               InspectedContext::contextId(pausedContext), exception,
+               breakpointIds, exceptionType, isUncaught, breakReasons);
+@@ -633,8 +820,10 @@ V8Debugger::ActionAfterInstrumentation V8Debugger::BreakOnInstrumentation(
+   int contextGroupId = m_inspector->contextGroupId(pausedContext);
+   bool hasAgents = false;
+   m_inspector->forEachSession(
+-      contextGroupId, [&hasAgents](V8InspectorSessionImpl* session) {
+-        if (session->debuggerAgent()->acceptsPause(false /* isOOMBreak */)) {
++      contextGroupId,
++      [&pausedContext, &hasAgents](V8InspectorSessionImpl* session) {
++        if (session->debuggerAgent()->acceptsPause(false /* isOOMBreak */) &&
++            session->acceptsPauseIn(pausedContext)) {
+           hasAgents = true;
+         }
+       });
+@@ -643,8 +832,10 @@ V8Debugger::ActionAfterInstrumentation V8Debugger::BreakOnInstrumentation(
+   m_pausedContextGroupId = contextGroupId;
+   m_instrumentationPause = true;
+   m_inspector->forEachSession(
+-      contextGroupId, [instrumentationId](V8InspectorSessionImpl* session) {
+-        if (session->debuggerAgent()->acceptsPause(false /* isOOMBreak */)) {
++      contextGroupId,
++      [&pausedContext, instrumentationId](V8InspectorSessionImpl* session) {
++        if (session->debuggerAgent()->acceptsPause(false /* isOOMBreak */) &&
++            session->acceptsPauseIn(pausedContext)) {
+           session->debuggerAgent()->didPauseOnInstrumentation(
+               instrumentationId);
+         }
+@@ -662,11 +853,13 @@ V8Debugger::ActionAfterInstrumentation V8Debugger::BreakOnInstrumentation(
+ 
+   hasAgents = false;
+   m_inspector->forEachSession(
+-      contextGroupId, [&hasAgents](V8InspectorSessionImpl* session) {
++      contextGroupId,
++      [&pausedContext, &hasAgents](V8InspectorSessionImpl* session) {
+         if (session->debuggerAgent()->enabled()) {
+           session->debuggerAgent()->didContinue();
+         }
+-        if (session->debuggerAgent()->acceptsPause(false /* isOOMBreak */)) {
++        if (session->debuggerAgent()->acceptsPause(false /* isOOMBreak */) &&
++            session->acceptsPauseIn(pausedContext)) {
+           hasAgents = true;
+         }
+       });
+@@ -683,8 +876,7 @@ void V8Debugger::BreakProgramRequested(
+     v8::Local<v8::Context> pausedContext,
+     const std::vector<v8::debug::BreakpointId>& break_points_hit,
+     v8::debug::BreakReasons reasons) {
+-  handleProgramBreak(pausedContext, v8::Local<v8::Value>(), break_points_hit,
+-                     reasons);
++  handleBreak(pausedContext, v8::Local<v8::Value>(), break_points_hit, reasons);
+ }
+ 
+ void V8Debugger::ExceptionThrown(v8::Local<v8::Context> pausedContext,
+@@ -692,10 +884,9 @@ void V8Debugger::ExceptionThrown(v8::Local<v8::Context> pausedContext,
+                                  v8::Local<v8::Value> promise, bool isUncaught,
+                                  v8::debug::ExceptionType exceptionType) {
+   std::vector<v8::debug::BreakpointId> break_points_hit;
+-  handleProgramBreak(
+-      pausedContext, exception, break_points_hit,
+-      v8::debug::BreakReasons({v8::debug::BreakReason::kException}),
+-      exceptionType, isUncaught);
++  handleBreak(pausedContext, exception, break_points_hit,
++              v8::debug::BreakReasons({v8::debug::BreakReason::kException}),
++              exceptionType, isUncaught);
+ }
+ 
+ bool V8Debugger::IsFunctionBlackboxed(v8::Local<v8::debug::Script> script,
+@@ -777,6 +968,15 @@ void V8Debugger::BreakpointConditionEvaluated(
        message->GetLineNumber(context).FromMaybe(0),
        message->GetStartColumn() + 1, createStackTrace(message->GetStackTrace()),
        origin.ScriptId());
@@ -1062,7 +1794,7 @@ index 4ca9548..a19f55d 100644
  }
  
  void V8Debugger::AsyncEventOccurred(v8::debug::DebugAsyncActionType type,
-@@ -940,7 +966,8 @@ v8::MaybeLocal<v8::Value> V8Debugger::generatorScopes(
+@@ -940,7 +1140,8 @@ v8::MaybeLocal<v8::Value> V8Debugger::generatorScopes(
  }
  
  v8::MaybeLocal<v8::Array> V8Debugger::collectionsEntries(
@@ -1072,7 +1804,7 @@ index 4ca9548..a19f55d 100644
    v8::Isolate* isolate = v8::Isolate::GetCurrent();
    v8::Local<v8::Array> entries;
    bool isKeyValue = false;
-@@ -956,7 +983,16 @@ v8::MaybeLocal<v8::Array> V8Debugger::collectionsEntries(
+@@ -956,7 +1157,16 @@ v8::MaybeLocal<v8::Array> V8Debugger::collectionsEntries(
             .FromMaybe(false)) {
      return v8::MaybeLocal<v8::Array>();
    }
@@ -1090,7 +1822,7 @@ index 4ca9548..a19f55d 100644
      v8::Local<v8::Value> item;
      if (!entries->Get(context, i).ToLocal(&item)) continue;
      v8::Local<v8::Value> value;
-@@ -1028,14 +1064,15 @@ v8::MaybeLocal<v8::Array> V8Debugger::privateMethods(
+@@ -1028,14 +1238,15 @@ v8::MaybeLocal<v8::Array> V8Debugger::privateMethods(
  }
  
  v8::MaybeLocal<v8::Array> V8Debugger::internalProperties(
@@ -1109,7 +1841,7 @@ index 4ca9548..a19f55d 100644
                         toV8StringInternalized(m_isolate, "[[Entries]]"));
      createDataProperty(context, properties, properties->Length(), entries);
 diff --git a/src/inspector/v8-debugger.h b/src/inspector/v8-debugger.h
-index b4a35c9..2779d37 100644
+index b4a35c9..85876b0 100644
 --- a/src/inspector/v8-debugger.h
 +++ b/src/inspector/v8-debugger.h
 @@ -5,11 +5,14 @@
@@ -1127,7 +1859,14 @@ index b4a35c9..2779d37 100644
  #include <vector>
  
  #include "include/v8-inspector.h"
-@@ -34,6 +37,30 @@ struct V8StackTraceId;
+@@ -28,12 +31,37 @@ class StackFrame;
+ class V8Debugger;
+ class V8DebuggerAgentImpl;
+ class V8InspectorImpl;
++class V8InspectorSessionImpl;
+ class V8RuntimeAgentImpl;
+ class V8StackTraceImpl;
+ struct V8StackTraceId;
  
  enum class WrapMode { kJson, kIdOnly, kPreview, kDeep };
  
@@ -1158,7 +1897,7 @@ index b4a35c9..2779d37 100644
  struct WrapSerializationOptions {
    int maxDepth = v8::internal::kMaxInt;
    v8::Global<v8::Object> additionalParameters;
-@@ -74,6 +101,8 @@ class V8Debugger : public v8::debug::DebugDelegate,
+@@ -74,10 +102,23 @@ class V8Debugger : public v8::debug::DebugDelegate,
    void breakProgramOnAssert(int targetContextGroupId);
  
    void setPauseOnNextCall(bool, int targetContextGroupId);
@@ -1167,7 +1906,22 @@ index b4a35c9..2779d37 100644
    void stepIntoStatement(int targetContextGroupId, bool breakOnAsyncCall);
    void stepOverStatement(int targetContextGroupId, bool enterFunctions);
    void stepOutOfFunction(int targetContextGroupId);
-@@ -110,11 +139,44 @@ class V8Debugger : public v8::debug::DebugDelegate,
+ 
++  // What sessions that limit their pauses ask for. It never takes the place of
++  // V8's one request above, which the sessions of every page share, so neither
++  // uses up nor holds back the other.
++  //
++  // The pause that such a session waits for, where the thread is or later.
++  void breakWhereAccepted();
++  // The step that V8 was given last is one of |session|.
++  void stepBelongsTo(V8InspectorSessionImpl* session);
++  // That session asks for nothing any more.
++  void dropRequestsOf(V8InspectorSessionImpl* session);
++
+   void terminateExecution(v8::Local<v8::Context> context,
+                           std::unique_ptr<TerminateExecutionCallback> callback);
+ 
+@@ -110,11 +151,44 @@ class V8Debugger : public v8::debug::DebugDelegate,
  
    std::shared_ptr<StackFrame> symbolize(v8::Local<v8::StackFrame> v8Frame);
  
@@ -1213,7 +1967,26 @@ index b4a35c9..2779d37 100644
  
    v8::Local<v8::Array> queryObjects(v8::Local<v8::Context> context,
                                      v8::Local<v8::Object> prototype);
-@@ -184,8 +246,6 @@ class V8Debugger : public v8::debug::DebugDelegate,
+@@ -165,6 +239,18 @@ class V8Debugger : public v8::debug::DebugDelegate,
+       v8::Isolate* isolate, void*);
+   void installTerminateExecutionCallbacks(v8::Local<v8::Context> context);
+ 
++  // `handleProgramBreak`, with what sessions that limit their pauses need
++  // around it.
++  void handleBreak(
++      v8::Local<v8::Context> pausedContext, v8::Local<v8::Value> exception,
++      const std::vector<v8::debug::BreakpointId>& hitBreakpoints,
++      v8::debug::BreakReasons break_reasons,
++      v8::debug::ExceptionType exception_type = v8::debug::kException,
++      bool isUncaught = false);
++  void waitForLimitedSessions();
++  void setLimitedStep(int sessionId);
++  // What the session asked for and V8 is not at yet.
++  v8::debug::BreakReasons waitsFor(V8InspectorSessionImpl* session) const;
+   void handleProgramBreak(
+       v8::Local<v8::Context> pausedContext, v8::Local<v8::Value> exception,
+       const std::vector<v8::debug::BreakpointId>& hitBreakpoints,
+@@ -184,8 +270,6 @@ class V8Debugger : public v8::debug::DebugDelegate,
                                             v8::Local<v8::Function>);
    v8::MaybeLocal<v8::Value> generatorScopes(v8::Local<v8::Context>,
                                              v8::Local<v8::Value>);
@@ -1222,7 +1995,25 @@ index b4a35c9..2779d37 100644
    v8::MaybeLocal<v8::Array> privateMethods(v8::Local<v8::Context> context,
                                             v8::Local<v8::Value> value);
  
-@@ -332,6 +392,7 @@ class V8Debugger : public v8::debug::DebugDelegate,
+@@ -229,6 +313,8 @@ class V8Debugger : public v8::debug::DebugDelegate,
+                                     v8::debug::BreakpointId breakpoint_id,
+                                     bool exception_thrown,
+                                     v8::Local<v8::Value> exception) override;
++  bool WaitsForBreakIn(v8::Local<v8::Context> context) override;
++  bool MayStepIn(v8::Local<v8::Context> context) override;
+ 
+   int currentContextGroupId();
+ 
+@@ -245,6 +331,8 @@ class V8Debugger : public v8::debug::DebugDelegate,
+   size_t m_originalHeapLimit = 0;
+   bool m_scheduledOOMBreak = false;
+   int m_targetContextGroupId = 0;
++  // The session that limits its pauses and whose step V8 is at, or 0.
++  int m_limitedStepSessionId = 0;
+   int m_pausedContextGroupId = 0;
+   bool m_instrumentationPause = false;
+   bool m_requestedPauseAfterInstrumentation = false;
+@@ -332,6 +420,7 @@ class V8Debugger : public v8::debug::DebugDelegate,
    std::unique_ptr<TerminateExecutionCallback> m_terminateExecutionCallback;
    v8::Global<v8::Context> m_terminateExecutionCallbackContext;
    bool m_terminateExecutionReported = true;
@@ -1230,11 +2021,73 @@ index b4a35c9..2779d37 100644
  };
  
  }  // namespace v8_inspector
+diff --git a/src/inspector/v8-inspector-impl.cc b/src/inspector/v8-inspector-impl.cc
+index 5f89266..32487c8 100644
+--- a/src/inspector/v8-inspector-impl.cc
++++ b/src/inspector/v8-inspector-impl.cc
+@@ -185,6 +185,12 @@ class ChannelWrapper : public V8Inspector::ManagedChannel {
+     channel_->flushProtocolNotifications();
+   }
+ 
++  bool limitsPauses() const override { return channel_->limitsPauses(); }
++
++  bool acceptsPauseIn(v8::Local<v8::Context> context) override {
++    return channel_->acceptsPauseIn(context);
++  }
++
+  private:
+   V8Inspector::Channel* channel_;
+ };
+@@ -246,10 +252,12 @@ V8InspectorSessionImpl* V8InspectorImpl::connectImpl(
+       this, contextGroupId, sessionId, channel, state, client_trust_level,
+       std::move(debuggerBarrier), std::move(embedder_state));
+   m_sessions[contextGroupId][sessionId] = session;
++  if (session->limitsPauses()) m_limitedSessions.push_back(session);
+   return session;
+ }
+ 
+ void V8InspectorImpl::disconnect(V8InspectorSessionImpl* session) {
++  std::erase(m_limitedSessions, session);
+   auto& map = m_sessions[session->contextGroupId()];
+   map.erase(session->sessionId());
+   if (map.empty()) {
+diff --git a/src/inspector/v8-inspector-impl.h b/src/inspector/v8-inspector-impl.h
+index 249fd33..f9fde64 100644
+--- a/src/inspector/v8-inspector-impl.h
++++ b/src/inspector/v8-inspector-impl.h
+@@ -148,6 +148,11 @@ class V8InspectorImpl : public V8Inspector {
+   void forEachSession(
+       int contextGroupId,
+       const std::function<void(V8InspectorSessionImpl*)>& callback);
++  // Those of every context group that limit where they pause. While there are
++  // none, a pause is V8's own from beginning to end.
++  const std::vector<V8InspectorSessionImpl*>& limitedSessions() const {
++    return m_limitedSessions;
++  }
+   int64_t generateUniqueId();
+   V8_EXPORT_PRIVATE v8::MaybeLocal<v8::Object> getAssociatedExceptionData(
+       v8::Local<v8::Value> exception);
+@@ -199,6 +204,7 @@ class V8InspectorImpl : public V8Inspector {
+ 
+   // contextGroupId -> sessionId -> session
+   std::unordered_map<int, std::map<int, V8InspectorSessionImpl*>> m_sessions;
++  std::vector<V8InspectorSessionImpl*> m_limitedSessions;
+   // contextGroupId -> debugger barrier
+   std::unordered_map<int, std::weak_ptr<V8DebuggerBarrier>> m_debuggerBarriers;
+ 
 diff --git a/src/inspector/v8-inspector-session-impl.cc b/src/inspector/v8-inspector-session-impl.cc
-index a894e37..77c6696 100644
+index a894e37..182b049 100644
 --- a/src/inspector/v8-inspector-session-impl.cc
 +++ b/src/inspector/v8-inspector-session-impl.cc
-@@ -239,6 +239,7 @@ Response V8InspectorSessionImpl::findInjectedScript(
+@@ -112,6 +112,7 @@ V8InspectorSessionImpl::V8InspectorSessionImpl(
+       m_sessionId(sessionId),
+       m_inspector(inspector),
+       m_channel(channel),
++      m_limitsPauses(channel->limitsPauses()),
+       m_customObjectFormatterEnabled(false),
+       m_dispatcher(this),
+       m_state(ParseState(savedState)),
+@@ -239,6 +240,7 @@ Response V8InspectorSessionImpl::findInjectedScript(
      if (m_customObjectFormatterEnabled) {
        injectedScript->setCustomObjectFormatterEnabled(true);
      }
@@ -1242,7 +2095,7 @@ index a894e37..77c6696 100644
    }
    if (inspectedContext) *inspectedContext = context;
    return Response::Success();
-@@ -362,6 +363,23 @@ void V8InspectorSessionImpl::setCustomObjectFormatterEnabled(bool enabled) {
+@@ -362,6 +364,23 @@ void V8InspectorSessionImpl::setCustomObjectFormatterEnabled(bool enabled) {
        });
  }
  
@@ -1267,7 +2120,7 @@ index a894e37..77c6696 100644
    m_inspector->forEachContext(m_contextGroupId,
                                [&agent](InspectedContext* context) {
 diff --git a/src/inspector/v8-inspector-session-impl.h b/src/inspector/v8-inspector-session-impl.h
-index 8a87b95..db7eb40 100644
+index 8a87b95..58644b4 100644
 --- a/src/inspector/v8-inspector-session-impl.h
 +++ b/src/inspector/v8-inspector-session-impl.h
 @@ -66,6 +66,9 @@ class V8InspectorSessionImpl : public V8InspectorSession,
@@ -1280,9 +2133,25 @@ index 8a87b95..db7eb40 100644
    std::unique_ptr<protocol::Runtime::RemoteObject> wrapObject(
        v8::Local<v8::Context>, v8::Local<v8::Value>, const String16& groupName,
        bool generatePreview);
-@@ -156,6 +159,7 @@ class V8InspectorSessionImpl : public V8InspectorSession,
+@@ -127,6 +130,13 @@ class V8InspectorSessionImpl : public V8InspectorSession,
+                           bool includeCommandLineAPI = false) override;
+   void stop() override;
+ 
++  // See `V8Inspector::Channel`. A session that does not limit its pauses
++  // accepts one anywhere.
++  bool limitsPauses() const { return m_limitsPauses; }
++  bool acceptsPauseIn(v8::Local<v8::Context> context) const {
++    return !m_limitsPauses || m_channel->acceptsPauseIn(context);
++  }
++
+   V8Inspector::ClientTrustLevel clientTrustLevel() {
+     return m_clientTrustLevel;
+   }
+@@ -155,7 +165,9 @@ class V8InspectorSessionImpl : public V8InspectorSession,
+   int m_sessionId;
    V8InspectorImpl* m_inspector;
    cppgc::Persistent<V8Inspector::ManagedChannel> m_channel;
++  const bool m_limitsPauses;
    bool m_customObjectFormatterEnabled;
 +  size_t m_maxTextLength = 0;
  
@@ -1850,15 +2719,49 @@ index b758401..aab484f 100644
    static std::vector<PrivatePropertyMirror> getPrivateProperties(
        v8::Local<v8::Context> context, v8::Local<v8::Object> object,
        bool accessorPropertiesOnly);
+diff --git a/src/runtime/runtime-debug.cc b/src/runtime/runtime-debug.cc
+index 46e216e..b6c5993 100644
+--- a/src/runtime/runtime-debug.cc
++++ b/src/runtime/runtime-debug.cc
+@@ -780,6 +780,10 @@ RUNTIME_FUNCTION(Runtime_DebugOnFunctionCall) {
+   DirectHandle<JSFunction> fun = args.at<JSFunction>(0);
+   DirectHandle<Object> receiver = args.at(1);
+   if (isolate->debug()->needs_check_on_function_call()) {
++    if (isolate->debug()->has_limited_requests() &&
++        !isolate->debug()->PrepareLimitedBreakIn(fun)) {
++      return ReadOnlyRoots(isolate).undefined_value();
++    }
+     // Ensure that the callee will perform debug check on function call too.
+     DirectHandle<SharedFunctionInfo> shared(fun->shared(), isolate);
+     isolate->debug()->DeoptimizeFunction(shared);
+diff --git a/src/runtime/runtime-wasm.cc b/src/runtime/runtime-wasm.cc
+index 4819fb9..8e8f84c 100644
+--- a/src/runtime/runtime-wasm.cc
++++ b/src/runtime/runtime-wasm.cc
+@@ -1794,7 +1794,12 @@ bool ExecuteWasmDebugBreaks(
+     }
+   }
+ 
+-  if (debug_info->IsStepping(frame) && !debug_info->IsFrameBlackboxed(frame)) {
++  DirectHandle<NativeContext> context{trusted_instance_data->native_context(),
++                                      isolate};
++  if (((debug_info->IsStepping(frame) &&
++        isolate->debug()->MayBreakIn(context)) ||
++       isolate->debug()->WaitsForBreakIn(context)) &&
++      !debug_info->IsFrameBlackboxed(frame)) {
+     debug_info->ClearStepping(isolate);
+     StepAction step_action = isolate->debug()->last_step_action();
+     v8::debug::BreakReasons break_reasons =
 diff --git a/test/cctest/BUILD.gn b/test/cctest/BUILD.gn
-index 14ad8e7..f64f927 100644
+index 8a6fdc8..02ed76d 100644
 --- a/test/cctest/BUILD.gn
 +++ b/test/cctest/BUILD.gn
-@@ -180,6 +180,7 @@ v8_cluster_source_set("cctest_sources") {
+@@ -184,6 +184,8 @@ v8_cluster_source_set("cctest_sources") {
      "test-usecounters.cc",
      "test-utils.cc",
      "test-reb-js-dispatch-workers.cc",
 +    "test-reb-inspector-pages.cc",
++    "test-reb-inspector-stops.cc",
      "test-verifiers.cc",
      "trace-extension.cc",
      "trace-extension.h",
@@ -1899,7 +2802,7 @@ index 35267c9..7936ed2 100644
    CurrentHost current(&host);
 diff --git a/test/cctest/test-reb-inspector-pages.cc b/test/cctest/test-reb-inspector-pages.cc
 new file mode 100644
-index 0000000..b5307f2
+index 0000000..3dbd797
 --- /dev/null
 +++ b/test/cctest/test-reb-inspector-pages.cc
 @@ -0,0 +1,853 @@
@@ -2755,4 +3658,1058 @@ index 0000000..b5307f2
 +  session.Run("\nfunction h() { return 1; } h();");
 +  CHECK_EQ(3, stops.size());
 +  CHECK_EQ(std::string::npos, stops.back().find("\"hitBreakpoints\":[]"));
++}
+diff --git a/test/cctest/test-reb-inspector-stops.cc b/test/cctest/test-reb-inspector-stops.cc
+new file mode 100644
+index 0000000..447b4c0
+--- /dev/null
++++ b/test/cctest/test-reb-inspector-stops.cc
+@@ -0,0 +1,1048 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++// Which document a pause or a step may stop in, when several of them share a
++// thread. A session says so itself (`Channel::limitsPauses`); one that says
++// nothing, a DevTools window, stops in all of its context group, as it does in
++// a V8 without such sessions.
++
++#include <functional>
++#include <map>
++#include <memory>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "include/v8-function.h"
++#include "include/v8-inspector.h"
++#include "src/base/platform/elapsed-timer.h"
++#include "test/cctest/cctest.h"
++
++namespace {
++
++using v8_inspector::StringBuffer;
++using v8_inspector::StringView;
++using v8_inspector::V8Inspector;
++
++constexpr int kTab = 1;
++constexpr int kOtherTab = 2;
++
++v8::Local<v8::String> Text(const std::string& text) {
++  return v8::String::NewFromUtf8(CcTest::isolate(), text.c_str())
++      .ToLocalChecked();
++}
++
++// The value after `key` in a protocol message, up to the next `,` or `}`.
++std::string Field(const std::string& message, const std::string& key,
++                  size_t from = 0) {
++  size_t at = message.find("\"" + key + "\":", from);
++  if (at == std::string::npos) return "";
++  at += key.size() + 3;
++  std::string value = message.substr(at, message.find_first_of(",}", at) - at);
++  std::erase(value, '"');
++  return value;
++}
++
++void Expect(const std::string& stops, const std::string& seen,
++            int line = __builtin_LINE()) {
++  if (stops != seen) printf("line %d, seen: %s\n", line, seen.c_str());
++  CHECK_EQ(stops, seen);
++}
++
++// One session, as its client sees it.
++class Watcher final : public V8Inspector::Channel {
++ public:
++  Watcher(V8Inspector* inspector, v8::Local<v8::Context> only, int tab) {
++    if (!only.IsEmpty()) only_.Reset(CcTest::isolate(), only);
++    session_ =
++        inspector->connect(tab, this, StringView(), V8Inspector::kFullyTrusted);
++    Send("Debugger.enable");
++  }
++
++  std::string Send(const std::string& method,
++                   const std::string& params = "{}") {
++    answer_.clear();
++    const std::string text =
++        "{\"id\":7,\"method\":\"" + method + "\",\"params\":" + params + "}";
++    session_->dispatchProtocolMessage(
++        StringView(reinterpret_cast<const uint8_t*>(text.data()), text.size()));
++    CHECK_EQ(std::string::npos, answer_.find("\"error\""));
++    return answer_;
++  }
++  void Break(const std::string& url, int line,
++             const std::string& condition = "") {
++    Send("Debugger.setBreakpointByUrl",
++         "{\"url\":\"" + url + "\",\"lineNumber\":" + std::to_string(line) +
++             ",\"condition\":\"" + condition + "\"}");
++  }
++  // A stop at the next statement for a listener that an event breakpoint names,
++  // and the end of that listener.
++  void Announce() { session_->schedulePauseOnNextStatement(kWhy, kNoDetails); }
++  void TakeBack() { session_->cancelPauseOnNextStatement(); }
++  // A stop where the page is, for a DOM breakpoint.
++  void BreakHere() { session_->breakProgram(kWhy, kNoDetails); }
++
++  // `reason script:line` of every stop this session was told of since the last
++  // call, each followed by a space.
++  std::string Stops() { return std::exchange(stops_, ""); }
++
++ private:
++  bool limitsPauses() const override { return !only_.IsEmpty(); }
++  bool acceptsPauseIn(v8::Local<v8::Context> context) override {
++    return only_ == context;
++  }
++  static inline const StringView kWhy{reinterpret_cast<const uint8_t*>("why"),
++                                      3};
++  static inline const StringView kNoDetails{
++      reinterpret_cast<const uint8_t*>("{}"), 2};
++
++  static std::string Words(const StringBuffer& message) {
++    const StringView view = message.string();
++    std::string text;
++    for (size_t i = 0; i < view.length(); ++i) {
++      text += view.is8Bit() ? static_cast<char>(view.characters8()[i])
++                            : static_cast<char>(view.characters16()[i]);
++    }
++    return text;
++  }
++  void sendResponse(int, std::unique_ptr<StringBuffer> message) override {
++    answer_ = Words(*message);
++  }
++  void sendNotification(std::unique_ptr<StringBuffer> message) override {
++    const std::string text = Words(*message);
++    if (text.find("\"Debugger.scriptParsed\"") != std::string::npos) {
++      scripts_[Field(text, "scriptId")] = Field(text, "url");
++    }
++    if (text.find("\"Debugger.paused\"") == std::string::npos) return;
++    // Blink's half looks for the document it is told of in the current context.
++    if (limitsPauses()) CHECK(only_ == CcTest::isolate()->GetCurrentContext());
++    // The reason stands after the frames, the innermost one of which is first.
++    const size_t place = text.find("\"location\":");
++    stops_ += Field(text, "reason", text.rfind("\"reason\":")) + " " +
++              scripts_[Field(text, "scriptId", place)] + ":" +
++              Field(text, "lineNumber", place) + " ";
++  }
++  void flushProtocolNotifications() override {}
++
++  v8::Global<v8::Context> only_;
++  std::unique_ptr<v8_inspector::V8InspectorSession> session_;
++  std::string answer_;
++  std::string stops_;
++  std::map<std::string, std::string> scripts_;
++};
++
++// A tab with the document that is debugged and a busy one beside it, and a
++// document of another tab in the same process.
++class Tabs final : public v8_inspector::V8InspectorClient {
++ public:
++  Tabs()
++      : isolate_(CcTest::isolate()),
++        scope_(isolate_),
++        inspector_(V8Inspector::create(isolate_, this)),
++        selected(New(kTab)),
++        busy(New(kTab)),
++        far(New(kOtherTab)) {
++    ours = Watch(selected);
++    Give(selected, "busy", busy->Global());
++    Give(busy, "selected", selected->Global());
++    Give(far, "selected", selected->Global());
++  }
++  ~Tabs() override {
++    ours.reset();
++    for (v8::Local<v8::Context> context : {selected, busy, far}) {
++      inspector_->contextDestroyed(context);
++    }
++  }
++
++  std::unique_ptr<Watcher> Watch(v8::Local<v8::Context> only) {
++    return std::make_unique<Watcher>(inspector_.get(), only, kTab);
++  }
++  // A DevTools window, on this tab or another.
++  std::unique_ptr<Watcher> OpenTools(int tab = kTab) {
++    return std::make_unique<Watcher>(inspector_.get(), v8::Local<v8::Context>(),
++                                     tab);
++  }
++
++  void Give(v8::Local<v8::Context> context, const std::string& name,
++            v8::Local<v8::Value> value) {
++    v8::Context::Scope scope(context);
++    context->Global()->Set(context, Text(name), value).Check();
++  }
++  // `name()` of that document's scripts calls back here.
++  void GiveCall(v8::Local<v8::Context> context, const std::string& name,
++                std::function<void()> call) {
++    calls_.push_back(std::make_unique<std::function<void()>>(std::move(call)));
++    v8::Context::Scope scope(context);
++    Give(context, name,
++         v8::Function::New(
++             context,
++             [](const v8::FunctionCallbackInfo<v8::Value>& info) {
++               (*static_cast<std::function<void()>*>(
++                   info.DataV2().As<v8::External>()->Value(
++                       v8::kExternalPointerTypeTagDefault)))();
++             },
++             v8::External::New(isolate_, calls_.back().get(),
++                               v8::kExternalPointerTypeTagDefault))
++             .ToLocalChecked());
++  }
++
++  // One script of a document, from the event loop.
++  void Run(v8::Local<v8::Context> context, const std::string& url,
++           const std::string& source) {
++    RunIn({context}, url, source);
++  }
++  // The same, compiled once for both documents of the tab.
++  void RunInBoth(const std::string& url, const std::string& source) {
++    RunIn({selected, busy}, url, source);
++  }
++  // One call of a function by the event loop, as a timer makes it.
++  void Call(v8::Local<v8::Context> context, const std::string& name,
++            int argument = 0) {
++    v8::HandleScope handles(isolate_);
++    v8::Context::Scope scope(context);
++    v8::TryCatch caught(isolate_);
++    v8::Local<v8::Value> arguments[] = {v8::Integer::New(isolate_, argument)};
++    USE(Get(context, name)
++            .As<v8::Function>()
++            ->Call(context, context->Global(), 1, arguments));
++  }
++  v8::Local<v8::Value> Get(v8::Local<v8::Context> context,
++                           const std::string& name) {
++    return context->Global()->Get(context, Text(name)).ToLocalChecked();
++  }
++
++  // What is done at the next stops, one after another. Nothing lets it go.
++  std::vector<std::function<void()>> at_stop;
++  // Every time the thread was stopped, for whomever.
++  int stops = 0;
++
++ private:
++  void RunIn(const std::vector<v8::Local<v8::Context>>& contexts,
++             const std::string& url, const std::string& source) {
++    v8::HandleScope handles(isolate_);
++    v8::Local<v8::UnboundScript> script;
++    for (v8::Local<v8::Context> context : contexts) {
++      v8::Context::Scope scope(context);
++      v8::TryCatch caught(isolate_);
++      if (script.IsEmpty()) {
++        v8::ScriptOrigin origin(Text(url));
++        script = v8::Script::Compile(context, Text(source), &origin)
++                     .ToLocalChecked()
++                     ->GetUnboundScript();
++      }
++      USE(script->BindToCurrentContext()->Run(context));
++    }
++  }
++  v8::Local<v8::Context> New(int tab) {
++    v8::Local<v8::Context> context = v8::Context::New(isolate_);
++    // V8 compares these by identity.
++    context->SetSecurityToken(v8::String::NewFromUtf8Literal(
++        isolate_, "one origin", v8::NewStringType::kInternalized));
++    inspector_->contextCreated(
++        v8_inspector::V8ContextInfo(context, tab, StringView()));
++    return context;
++  }
++  void runMessageLoopOnPause(int) override {
++    ++stops;
++    if (at_stop.empty()) return;
++    std::function<void()> next = std::move(at_stop.front());
++    at_stop.erase(at_stop.begin());
++    next();
++  }
++  v8::Local<v8::Context> ensureDefaultContextInGroup(int) override {
++    return selected;
++  }
++
++  v8::Isolate* const isolate_;
++  v8::HandleScope scope_;
++  std::unique_ptr<V8Inspector> inspector_;
++  std::vector<std::unique_ptr<std::function<void()>>> calls_;
++
++ public:
++  const v8::Local<v8::Context> selected;
++  const v8::Local<v8::Context> busy;
++  const v8::Local<v8::Context> far;
++  std::unique_ptr<Watcher> ours;
++};
++
++}  // namespace
++
++// The first statement the selected document runs is the one that stops, however
++// much the others run before it, and none of theirs does.
++TEST(RebInspectorPauseWaitsForItsDocument) {
++  Tabs tabs;
++  tabs.Run(tabs.busy, "busy.js",
++           "var turns = 0;\nfunction tick() {\n  turns++;\n  more();\n}\n"
++           "function more() { turns++; }");
++  tabs.Run(tabs.far, "far.js", "var turns = 0; function tick() { turns++; }");
++  tabs.Run(tabs.selected, "own.js", "function tick() {\n  return 1;\n}");
++  tabs.ours->Send("Debugger.pause");
++  for (int i = 0; i < 100; ++i) {
++    tabs.Call(tabs.busy, "tick");
++    tabs.Call(tabs.far, "tick");
++  }
++  CHECK_EQ(0, tabs.stops);
++  tabs.Call(tabs.selected, "tick");
++  Expect("other own.js:1 ", tabs.ours->Stops());
++  CHECK_EQ(1, tabs.stops);
++  // It is used up now.
++  tabs.Call(tabs.selected, "tick");
++  tabs.Call(tabs.busy, "tick");
++  CHECK_EQ(1, tabs.stops);
++  // A whole script stops at its first statement as a function does.
++  tabs.ours->Send("Debugger.pause");
++  tabs.Call(tabs.busy, "tick");
++  tabs.Run(tabs.selected, "late.js", "\n\nvar late = 1;");
++  Expect("other late.js:2 ", tabs.ours->Stops());
++  CHECK_EQ(2, tabs.stops);
++}
++
++// The document beside it may be the one that calls the selected one. Its
++// optimized code calls a strict function that never stopped without asking the
++// debugger.
++TEST(RebInspectorPauseStopsInACallFromBesideIt) {
++  i::v8_flags.allow_natives_syntax = true;
++  Tabs tabs;
++  tabs.Run(tabs.selected, "own.js",
++           "'use strict';\nfunction own() {\n  return 1;\n}\n"
++           "function other() {\n  return 2;\n}");
++  for (const char* name : {"own", "other"}) {
++    tabs.Give(tabs.busy, name, tabs.Get(tabs.selected, name));
++  }
++  tabs.Run(tabs.busy, "busy.js",
++           "function tick() { return own() + 1; }\n"
++           "function warm() { return other() + 1; }");
++  tabs.ours->Send("Debugger.pause");
++  tabs.Call(tabs.busy, "tick");
++  Expect("other own.js:2 ", tabs.ours->Stops());
++
++  tabs.Run(tabs.busy, "warm.js",
++           "%PrepareFunctionForOptimization(warm); warm(); warm();"
++           "%OptimizeFunctionOnNextCall(warm); warm();"
++           "var optimized = (%GetOptimizationStatus(warm) & 32) != 0;");
++  CHECK(!i::v8_flags.turbofan || tabs.Get(tabs.busy, "optimized")->IsTrue());
++  tabs.ours->Send("Debugger.pause");
++  tabs.Call(tabs.busy, "warm");
++  Expect("other own.js:5 ", tabs.ours->Stops());
++  CHECK_EQ(2, tabs.stops);
++}
++
++// Asked for while a script of the other document runs, the pause lands where
++// that one returns to, if that is the selected document.
++TEST(RebInspectorPauseComesBackToItsDocument) {
++  Tabs tabs;
++  tabs.GiveCall(tabs.busy, "ask",
++                [&tabs] { tabs.ours->Send("Debugger.pause"); });
++  tabs.GiveCall(tabs.far, "ask",
++                [&tabs] { tabs.ours->Send("Debugger.pause"); });
++  const std::string work =
++      "var turns = 0; function more() { turns++; }\n"
++      "function work() {\n  ask();\n  more();\n  more();\n}";
++  tabs.Run(tabs.busy, "busy.js", work);
++  tabs.Run(tabs.far, "far.js", work);
++  tabs.Give(tabs.selected, "work", tabs.Get(tabs.busy, "work"));
++  tabs.Run(tabs.selected, "own.js",
++           "function outer() {\n  work();\n  return 2;\n}");
++  tabs.Call(tabs.selected, "outer");
++  Expect("other own.js:2 ", tabs.ours->Stops());
++
++  // Nobody to return to: the next script of the selected document. What ran in
++  // the meantime, in this tab or another, does not make a step of it.
++  for (v8::Local<v8::Context> context : {tabs.busy, tabs.far}) {
++    tabs.Call(context, "work");
++    tabs.Call(tabs.busy, "more");
++    tabs.Call(tabs.far, "more");
++    Expect("", tabs.ours->Stops());
++    tabs.Run(tabs.selected, "late.js", "\nvar late = 1;");
++    Expect("other late.js:1 ", tabs.ours->Stops());
++  }
++  CHECK_EQ(3, tabs.stops);
++
++  // A function that waits goes on as a function that is called does.
++  tabs.Run(
++      tabs.selected, "wait.js",
++      "var go; const gone = new Promise(done => go = done);\n"
++      "async function waits() {\n  await gone;\n  go = null;\n}\nwaits();");
++  tabs.Give(tabs.busy, "more", tabs.Get(tabs.selected, "go"));
++  tabs.Call(tabs.busy, "work");
++  Expect("other wait.js:3 ", tabs.ours->Stops());
++}
++
++// A script does not see a request at once, only when it calls or loops next. By
++// then it may be taken back, or a breakpoint may have been the stop.
++TEST(RebInspectorPauseInAScriptIsOneStop) {
++  Tabs tabs;
++  std::vector<std::string> methods;
++  tabs.GiveCall(tabs.selected, "ask", [&] {
++    for (const std::string& method : methods) tabs.ours->Send(method);
++  });
++  tabs.Run(tabs.selected, "own.js",
++           "function more() {\n  return 1;\n}\n"
++           "function work() {\n  ask();\n  more();\n  more();\n}");
++  methods = {"Debugger.pause", "Debugger.cancelPause"};
++  tabs.Call(tabs.selected, "work");
++  tabs.Call(tabs.selected, "work");
++  Expect("", tabs.ours->Stops());
++  methods = {"Debugger.pause", "Debugger.pause"};
++  tabs.Call(tabs.selected, "work");
++  Expect("other own.js:5 ", tabs.ours->Stops());
++  CHECK_EQ(1, tabs.stops);
++
++  // Its loop may have no statement at all to stop at.
++  tabs.Run(tabs.selected, "spin.js",
++           "function spin() {\n  ask();\n  for (;;);\n}");
++  tabs.at_stop = {[] { CcTest::isolate()->TerminateExecution(); }};
++  tabs.Call(tabs.selected, "spin");
++  Expect("other spin.js:2 ", tabs.ours->Stops());
++  CHECK_EQ(2, tabs.stops);
++}
++
++// The module (func (import "m" "f")) (func (export "g") call 0 nop) of the
++// selected document, between its script and the other document's.
++TEST(RebInspectorPauseComesBackToItsWasm) {
++  Tabs tabs;
++  tabs.GiveCall(tabs.busy, "ask",
++                [&tabs] { tabs.ours->Send("Debugger.pause"); });
++  tabs.Run(tabs.busy, "busy.js",
++           "function more() {}\nfunction work() {\n  ask();\n  more();\n}");
++  tabs.Give(tabs.selected, "work", tabs.Get(tabs.busy, "work"));
++  tabs.Run(tabs.selected, "own.js",
++           "const bytes = new Uint8Array([0,97,115,109,1,0,0,0,1,4,1,96,0,0,"
++           "2,7,1,1,109,1,102,0,0,3,2,1,0,7,5,1,1,103,0,1,10,7,1,5,0,16,0,1,"
++           "11]);\n"
++           "const {g} = new WebAssembly.Instance("
++           "new WebAssembly.Module(bytes), {m: {f: work}}).exports;\n"
++           "function outer() {\n  g();\n  return 2;\n}");
++  tabs.Call(tabs.selected, "outer");
++  const std::string stops = tabs.ours->Stops();
++  Expect("other wasm://", stops.substr(0, 13));
++  CHECK_EQ(1, tabs.stops);
++}
++
++// A step that leaves the selected document goes on until it is back.
++TEST(RebInspectorStepStaysInItsDocument) {
++  Tabs tabs;
++  tabs.Run(tabs.busy, "busy.js",
++           "function work(call) {\n  const made = call();\n  return made;\n}\n"
++           "function idle() {\n  return 1;\n}");
++  tabs.Give(tabs.selected, "work", tabs.Get(tabs.busy, "work"));
++  tabs.Give(tabs.selected, "idle", tabs.Get(tabs.busy, "idle"));
++  tabs.Run(tabs.selected, "own.js",
++           "function inner() {\n  return 1;\n}\n"
++           "function outer() {\n  work(inner);\n  return 2;\n}\n"
++           "function plain() {\n  idle() + Math.max(1, 2);\n  return 2;\n}");
++  const auto step = [&tabs](const std::string& method) {
++    return [&tabs, method] { tabs.ours->Send("Debugger." + method); };
++  };
++  // Into the call of the other document, and to what that one calls.
++  tabs.ours->Send("Debugger.pause");
++  tabs.at_stop = {step("stepInto")};
++  tabs.Call(tabs.selected, "outer");
++  Expect("other own.js:4 step own.js:1 ", tabs.ours->Stops());
++  // Out of that one again.
++  tabs.ours->Send("Debugger.pause");
++  tabs.at_stop = {step("stepInto"), step("stepOut")};
++  tabs.Call(tabs.selected, "outer");
++  Expect("other own.js:4 step own.js:1 step own.js:5 ", tabs.ours->Stops());
++  // One that never comes back here is stepped over.
++  tabs.ours->Send("Debugger.pause");
++  tabs.at_stop = {step("stepInto")};
++  tabs.Call(tabs.selected, "plain");
++  Expect("other own.js:8 step own.js:9 ", tabs.ours->Stops());
++  // Over the end of the script. The step waits for the next one.
++  tabs.ours->Send("Debugger.pause");
++  tabs.at_stop = {step("stepOver"), step("stepOver"), step("stepOver"),
++                  step("stepOver")};
++  tabs.Call(tabs.selected, "inner");
++  Expect("other own.js:1 step own.js:1 ", tabs.ours->Stops());
++  tabs.at_stop.clear();
++  const int before = tabs.stops;
++  for (int i = 0; i < 100; ++i) {
++    tabs.Run(tabs.busy, "tick.js", "work(() => 1);");
++  }
++  CHECK_EQ(before, tabs.stops);
++  tabs.Call(tabs.selected, "inner");
++  Expect("step own.js:1 ", tabs.ours->Stops());
++
++  // Over an `await`, to where that function goes on and nowhere before it.
++  tabs.Run(tabs.selected, "wait.js",
++           "var go; const gone = new Promise(done => go = done);\n"
++           "async function waits() {\n  await gone;\n  return 3;\n}");
++  tabs.ours->Send("Debugger.pause");
++  tabs.at_stop = {step("stepOver")};
++  tabs.Call(tabs.selected, "waits");
++  Expect("other wait.js:2 ", tabs.ours->Stops());
++  tabs.ours->Break("tick.js", 0);
++  tabs.Run(tabs.busy, "tick.js", "work(() => 1);");
++  tabs.Call(tabs.selected, "inner");
++  Expect("", tabs.ours->Stops());
++  tabs.Call(tabs.selected, "go");
++  Expect("step wait.js:3 ", tabs.ours->Stops());
++
++  // A call of the other document that steps out into it, which is no step of a
++  // DevTools window either.
++  std::unique_ptr<Watcher> tools = tabs.OpenTools();
++  tabs.Give(tabs.busy, "inner", tabs.Get(tabs.selected, "inner"));
++  tabs.ours->Send("Debugger.pause");
++  tabs.at_stop = {step("stepOut")};
++  tabs.Run(tabs.busy, "calls.js", "work(inner);\nwork(() => 1);");
++  Expect("other own.js:1 ", tabs.ours->Stops());
++  tabs.Call(tabs.selected, "inner");
++  Expect("step own.js:1 ", tabs.ours->Stops());
++  Expect("other own.js:1 step own.js:1 ", tools->Stops());
++}
++
++// Two documents can run one compiled script, and then what is armed in it is
++// armed for both.
++TEST(RebInspectorSharedScriptStopsInItsDocument) {
++  Tabs tabs;
++  const std::string source =
++      "function f(n) {\n  if (n) other.f(n - 1);\n  return n;\n}";
++  tabs.Give(tabs.selected, "other", tabs.busy->Global());
++  tabs.Give(tabs.busy, "other", tabs.selected->Global());
++  tabs.RunInBoth("shared.js", source);
++  tabs.ours->Send("Debugger.pause");
++  tabs.at_stop = {[&tabs] { tabs.ours->Send("Debugger.stepInto"); }};
++  tabs.Call(tabs.selected, "f", 2);
++  // f(2) here, f(1) there, f(0) here.
++  Expect("other shared.js:1 step shared.js:1 ", tabs.ours->Stops());
++
++  tabs.ours->Break("shared.js", 2);
++  tabs.Call(tabs.busy, "f", 0);
++  Expect("", tabs.ours->Stops());
++  tabs.Call(tabs.selected, "f", 0);
++  Expect("other shared.js:2 ", tabs.ours->Stops());
++  CHECK_EQ(3, tabs.stops);
++}
++
++// What stops a page whether or not anybody asked is no stop of this session in
++// another document either, and does not use a waiting pause up. Whose code it
++// is counts, not whose builtin that code calls.
++TEST(RebInspectorNothingStopsBesideItsDocument) {
++  Tabs tabs;
++  const std::string source =
++      "function trouble() {\n  debugger;\n  try { throw 1; } catch {}\n"
++      "  try { other.JSON.parse('{'); } catch {}\n  return 1;\n}";
++  tabs.Give(tabs.selected, "other", tabs.busy->Global());
++  tabs.Give(tabs.busy, "other", tabs.selected->Global());
++  tabs.Run(tabs.busy, "busy.js", source);
++  tabs.Run(tabs.selected, "own.js", source);
++  tabs.ours->Send("Debugger.setPauseOnExceptions", "{\"state\":\"all\"}");
++  tabs.ours->Break("busy.js", 4);
++  tabs.ours->Break("own.js", 4);
++  for (const bool waiting : {false, true}) {
++    if (waiting) tabs.ours->Send("Debugger.pause");
++    tabs.Call(tabs.busy, "trouble");
++    tabs.Call(tabs.busy, "trouble");
++    Expect("", tabs.ours->Stops());
++    if (waiting) {
++      tabs.Run(tabs.selected, "late.js", "\nvar late = 1;");
++      Expect("other late.js:1 ", tabs.ours->Stops());
++    }
++    tabs.Call(tabs.selected, "trouble");
++    Expect(
++        "other own.js:1 exception own.js:2 exception own.js:3 other own.js:4 ",
++        tabs.ours->Stops());
++  }
++  CHECK_EQ(9, tabs.stops);
++}
++
++// A DevTools window on the same tab stops where it always did, and neither of
++// the two takes the other's request.
++TEST(RebInspectorTwoSessionsWaitForTheirOwn) {
++  Tabs tabs;
++  tabs.Run(tabs.busy, "busy.js",
++           "var turns = 0;\nfunction tick() {\n  turns++;\n  turns++;\n  "
++           "turns++;\n}");
++  tabs.Run(tabs.selected, "own.js", "function tick() {\n  return 1;\n}");
++  std::unique_ptr<Watcher> tools = tabs.OpenTools();
++
++  // Its breakpoint beside a waiting pause of ours, and a step from there.
++  tools->Break("busy.js", 3);
++  tabs.ours->Send("Debugger.pause");
++  tabs.at_stop = {[&tools] { tools->Send("Debugger.stepOver"); }};
++  tabs.Call(tabs.busy, "tick");
++  Expect("other busy.js:3 step busy.js:4 ", tools->Stops());
++  Expect("", tabs.ours->Stops());
++  tabs.Call(tabs.selected, "tick");
++  Expect("other own.js:1 ", tabs.ours->Stops());
++  Expect("other own.js:1 ", tools->Stops());
++
++  // Both ask. The first script is for DevTools, ours still waits.
++  tabs.ours->Send("Debugger.pause");
++  tools->Send("Debugger.pause");
++  tabs.Run(tabs.busy, "both.js", "\nvar both = 1;");
++  Expect("other both.js:1 ", tools->Stops());
++  Expect("", tabs.ours->Stops());
++  tabs.Run(tabs.busy, "both.js", "\nvar both = 2;");
++  Expect("", tools->Stops());
++  tabs.Call(tabs.selected, "tick");
++  Expect("other own.js:1 ", tabs.ours->Stops());
++  tools->Stops();
++
++  // Ours is taken back, DevTools still waits.
++  tabs.ours->Send("Debugger.pause");
++  tools->Send("Debugger.pause");
++  tabs.ours->Send("Debugger.cancelPause");
++  tabs.Run(tabs.busy, "both.js", "\nvar both = 3;");
++  Expect("other both.js:1 ", tools->Stops());
++
++  // The same while DevTools is stopped.
++  tabs.ours->Send("Debugger.pause");
++  tabs.at_stop = {[&tabs] { tabs.ours->Send("Debugger.cancelPause"); }};
++  tabs.Call(tabs.busy, "tick");
++  Expect("other busy.js:3 ", tools->Stops());
++  tabs.Call(tabs.selected, "tick");
++  Expect("", tabs.ours->Stops());
++
++  // DevTools goes with its request, ours still waits.
++  tabs.ours->Send("Debugger.pause");
++  tools->Send("Debugger.pause");
++  tools.reset();
++  const int before = tabs.stops;
++  tabs.Call(tabs.busy, "tick");
++  CHECK_EQ(before, tabs.stops);
++  tabs.Call(tabs.selected, "tick");
++  Expect("other own.js:1 ", tabs.ours->Stops());
++
++  // Ours goes with its request, and stops nobody.
++  tools = tabs.OpenTools();
++  tabs.ours->Send("Debugger.pause");
++  tabs.Call(tabs.busy, "tick");
++  tabs.ours.reset();
++  tabs.Call(tabs.selected, "tick");
++  Expect("", tools->Stops());
++}
++
++// What a waiting pause costs the documents beside it is printed, so that it
++// stands in the log of every run: the calls of a script that is never
++// optimized.
++TEST(RebInspectorWaitingPauseCostIsPrinted) {
++  i::v8_flags.allow_natives_syntax = true;
++  Tabs tabs;
++  tabs.Run(tabs.busy, "busy.js",
++           "var turns = 0; function more() { turns++; }\n"
++           "function script(n) { for (let i = 0; i < n; i++) more(); }\n"
++           "%NeverOptimizeFunction(script);\n"
++           // An empty function, and `wasm(n)`, which calls it n times.
++           "const bytes = new Uint8Array([0,97,115,109,1,0,0,0,1,8,2,96,0,0,"
++           "96,1,127,0,3,3,2,0,1,7,8,1,4,119,97,115,109,0,1,10,21,2,2,0,11,"
++           "16,0,3,64,16,0,32,0,65,1,107,34,0,13,0,11,11]);\n"
++           "var wasm = new WebAssembly.Instance("
++           "new WebAssembly.Module(bytes)).exports.wasm;");
++  constexpr int kCalls = 100000;
++  for (const char* kind : {"script", "wasm"}) {
++    double cost[2];
++    for (const bool waiting : {false, true}) {
++      tabs.Call(tabs.busy, kind, kCalls);
++      if (waiting) tabs.ours->Send("Debugger.pause");
++      v8::base::ElapsedTimer timer;
++      timer.Start();
++      tabs.Call(tabs.busy, kind, kCalls);
++      cost[waiting] = timer.Elapsed().InMillisecondsF();
++    }
++    tabs.ours->Send("Debugger.cancelPause");
++    printf(
++        "%d %s calls beside the selected document: %.2f ms, %.2f ms while a "
++        "pause waits\n",
++        kCalls, kind, cost[0], cost[1]);
++  }
++  CHECK_EQ(0, tabs.stops);
++}
++
++// An event listener breakpoint asks for a stop before each listener it names
++// and takes that back after one that did not stop. A step that is under way
++// goes on, whoever asked for it, and whether or not a session limits its stops.
++TEST(RebInspectorEventBreakpointLeavesAStepAlone) {
++  enum Case { kToolsAlone, kToolsBesideOurs, kOursBesideTools };
++  for (const Case who : {kToolsAlone, kToolsBesideOurs, kOursBesideTools}) {
++    Tabs tabs;
++    if (who == kToolsAlone) tabs.ours.reset();
++    std::unique_ptr<Watcher> tools = tabs.OpenTools();
++    tabs.GiveCall(tabs.selected, "dispatch", [&] {
++      tools->Announce();
++      tools->TakeBack();
++    });
++    tabs.Run(tabs.selected, "own.js",
++             "function inner() {\n  return 1;\n}\n"
++             "function outer() {\n  dispatch() + inner();\n  return 2;\n}");
++    Watcher* steps = who == kOursBesideTools ? tabs.ours.get() : tools.get();
++    steps->Send("Debugger.pause");
++    tabs.at_stop = {[&] { steps->Send("Debugger.stepOver"); }};
++    tabs.Call(tabs.selected, "outer");
++    Expect("other own.js:4 step own.js:5 ", steps->Stops());
++    // One that is not taken back stops, once.
++    tools->Stops();
++    tabs.GiveCall(tabs.selected, "dispatch", [&] { tools->Announce(); });
++    tabs.Call(tabs.selected, "outer");
++    Expect("why own.js:1 ", tools->Stops());
++    tabs.Call(tabs.selected, "inner");
++    Expect("", tools->Stops());
++  }
++}
++
++// The listener has been entered and not begun when ours asks for its pause.
++TEST(RebInspectorPauseLeavesAnEventBreakpointAlone) {
++  Tabs tabs;
++  std::unique_ptr<Watcher> tools = tabs.OpenTools();
++  tabs.GiveCall(tabs.busy, "dispatch", [&] {
++    tools->Announce();
++    const auto ask = [](v8::Isolate*, void* ours) {
++      static_cast<Watcher*>(ours)->Send("Debugger.pause");
++    };
++    CcTest::isolate()->RequestInterrupt(ask, tabs.ours.get());
++  });
++  tabs.Run(tabs.busy, "busy.js",
++           "function listener() {\n  return 1;\n}\n"
++           "function event() { dispatch() + listener(); }");
++  tabs.ours->Send("Debugger.pause");
++  tabs.Call(tabs.busy, "event");
++  Expect("why busy.js:1 ", tools->Stops());
++}
++
++// The same module as above in the document beside the selected one. What ours
++// waits for, a pause or a step, does not hide a breakpoint in its functions.
++TEST(RebInspectorWaitingLeavesWasmBreakpointsAlone) {
++  Tabs tabs;
++  std::unique_ptr<Watcher> tools = tabs.OpenTools();
++  tabs.Run(tabs.busy, "busy.js",
++           "const bytes = new Uint8Array([0,97,115,109,1,0,0,0,1,4,1,96,0,0,"
++           "2,7,1,1,109,1,102,0,0,3,2,1,0,7,5,1,1,103,0,1,10,7,1,5,0,16,0,1,"
++           "11]);\n"
++           "var g = new WebAssembly.Instance("
++           "new WebAssembly.Module(bytes), {m: {f: () => {}}}).exports.g;\n"
++           "function call_g() { g(); }");
++  tabs.Run(tabs.selected, "own.js", "function tick() {\n  return 1;\n}");
++  for (const char* column : {"39", "41"}) {  // The call and the nop after it.
++    tools->Send("Debugger.setBreakpointByUrl",
++                "{\"urlRegex\":\"wasm://.*\",\"lineNumber\":0,"
++                "\"columnNumber\":" +
++                    std::string(column) + "}");
++  }
++  for (const bool stepping : {false, true}) {
++    tabs.ours->Send("Debugger.pause");
++    if (stepping) {
++      const auto step = [&] { tabs.ours->Send("Debugger.stepInto"); };
++      tabs.at_stop = {step, step};
++      tabs.Call(tabs.selected, "tick");
++      CHECK(tabs.at_stop.empty());
++      tabs.ours->Stops();
++      tools->Stops();
++    }
++    const int before = tabs.stops;
++    tabs.Call(tabs.busy, "call_g");
++    CHECK_EQ(before + 2, tabs.stops);
++    Expect("", tabs.ours->Stops());
++    CHECK_EQ(0, tools->Stops().find("other wasm://"));
++    tabs.Call(tabs.selected, "tick");
++    Expect(stepping ? "step own.js:1 " : "other own.js:1 ", tabs.ours->Stops());
++    tools->Stops();
++  }
++}
++
++// What a session waits for goes with it, a step over an `await` too, and what
++// another one waits for does not.
++TEST(RebInspectorAwaitStepGoesWithItsSession) {
++  const char* source =
++      "var go; const gone = new Promise(done => go = done);\n"
++      "async function waits() {\n  await gone;\n  go = null;\n}";
++  for (const bool cancels : {false, true}) {
++    Tabs tabs;
++    std::unique_ptr<Watcher> tools = tabs.OpenTools();
++    tabs.Run(tabs.selected, "wait.js", source);
++    tabs.ours->Send("Debugger.pause");
++    tabs.at_stop = {[&] { tabs.ours->Send("Debugger.stepOver"); }};
++    tabs.Call(tabs.selected, "waits");
++    Expect("other wait.js:2 ", tools->Stops());
++    if (cancels) {
++      tabs.ours->Send("Debugger.cancelPause");
++    } else {
++      tabs.ours.reset();
++    }
++    tabs.Call(tabs.selected, "go");
++    Expect("", tools->Stops());
++  }
++  Tabs tabs;
++  std::unique_ptr<Watcher> tools = tabs.OpenTools();
++  tabs.Run(tabs.selected, "wait.js", source);
++  tools->Send("Debugger.pause");
++  tabs.at_stop = {[&] { tools->Send("Debugger.stepOver"); }};
++  tabs.Call(tabs.selected, "waits");
++  tabs.ours->Send("Debugger.pause");
++  tabs.ours.reset();
++  tools->Stops();
++  tabs.Call(tabs.selected, "go");
++  Expect("step wait.js:3 ", tools->Stops());
++}
++
++// DevTools steps over an `await` of the document beside the selected one, which
++// may go on at once, much later or never.
++TEST(RebInspectorPauseOutlivesAnAwaitBesideIt) {
++  Tabs tabs;
++  std::unique_ptr<Watcher> tools = tabs.OpenTools();
++  tabs.Run(tabs.busy, "busy.js",
++           "var go; const gone = new Promise(done => go = done);\n"
++           "async function waits() {\n  await gone;\n  go = null;\n}");
++  tabs.Give(tabs.selected, "waits", tabs.Get(tabs.busy, "waits"));
++  tabs.Run(tabs.selected, "own.js",
++           "function tick() {\n  return 1;\n}\n"
++           "function outer() {\n  waits();\n  return 2;\n}");
++  tools->Break("busy.js", 2);
++  const auto step = [&] { tools->Send("Debugger.stepOver"); };
++  tabs.ours->Send("Debugger.pause");
++  tabs.at_stop = {step};
++  tabs.Call(tabs.busy, "waits");
++  Expect("other busy.js:2 ", tools->Stops());
++  tabs.Call(tabs.selected, "tick");
++  Expect("other own.js:1 ", tabs.ours->Stops());
++
++  // The selected document called it: its next statement is the one.
++  tabs.GiveCall(tabs.busy, "ask",
++                [&tabs] { tabs.ours->Send("Debugger.pause"); });
++  tabs.Run(tabs.busy, "ask.js",
++           "async function asks() {\n  ask();\n  await gone;\n}");
++  tabs.Give(tabs.selected, "waits", tabs.Get(tabs.busy, "asks"));
++  tools->Break("ask.js", 2);
++  tools->Stops();
++  tabs.at_stop = {step};
++  tabs.Call(tabs.selected, "outer");
++  Expect("other own.js:5 ", tabs.ours->Stops());
++
++  // Or it ran what goes on after one, and DevTools steps out of that.
++  i::v8_flags.allow_natives_syntax = true;
++  tabs.Run(tabs.busy, "gate.js",
++           "var open; const gate = new Promise(done => open = done);\n"
++           "async function inner() {\n  await gate;\n  return 1;\n}\n"
++           "async function awaits() { await inner(); }");
++  tabs.Give(tabs.selected, "open", tabs.Get(tabs.busy, "open"));
++  tabs.Run(tabs.selected, "run.js",
++           "function run() {\n  open();\n  %PerformMicrotaskCheckpoint();\n"
++           "  return 1;\n}");
++  tabs.Call(tabs.busy, "awaits");
++  tools->Break("gate.js", 3);
++  tabs.at_stop = {[&] {
++    tabs.ours->Send("Debugger.pause");
++    tools->Send("Debugger.stepOut");
++  }};
++  tabs.Call(tabs.selected, "run");
++  Expect("other run.js:3 ", tabs.ours->Stops());
++}
++
++// Another tab of the process, debugged by a DevTools window of its own. All
++// that stops it goes on to do so while ours waits, for as long as that takes,
++// and leaves ours as it is.
++TEST(RebInspectorOtherTabKeepsItsStops) {
++  Tabs tabs;
++  std::unique_ptr<Watcher> tools = tabs.OpenTools(kOtherTab);
++  tabs.GiveCall(tabs.far, "dom", [&tools] { tools->BreakHere(); });
++  tabs.Run(tabs.far, "far.js",
++           "function trouble() {\n  debugger;\n  try { throw 1; } catch {}\n"
++           "  dom();\n  return 1;\n}\nfunction tick() {\n  return 1;\n}");
++  tabs.Run(tabs.selected, "own.js", "function tick() {\n  return 1;\n}");
++  tabs.Run(tabs.selected, "wait.js",
++           "var go; let gone;\n"
++           "async function waits() {\n  await gone;\n  go = null;\n}\n"
++           "function again() { gone = new Promise(done => go = done); }");
++  tools->Send("Debugger.setPauseOnExceptions", "{\"state\":\"all\"}");
++  tools->Break("far.js", 4);
++  const std::string all =
++      "other far.js:1 exception far.js:2 why far.js:3 other far.js:4 ";
++  enum Ours { kNothing, kPause, kStep, kAwaitStep };
++  for (const Ours waits : {kNothing, kPause, kStep, kAwaitStep}) {
++    if (waits != kNothing) tabs.ours->Send("Debugger.pause");
++    if (waits == kStep) {
++      const auto step = [&] { tabs.ours->Send("Debugger.stepOut"); };
++      tabs.at_stop = {step};
++      tabs.Call(tabs.selected, "tick");
++    }
++    if (waits == kAwaitStep) {
++      tabs.Call(tabs.selected, "again");
++      tabs.ours->Stops();
++      tabs.ours->Send("Debugger.pause");
++      tabs.at_stop = {[&] { tabs.ours->Send("Debugger.stepOver"); }};
++      tabs.Call(tabs.selected, "waits");
++    }
++    tabs.ours->Stops();
++    for (int i = 0; i < 2; ++i) {
++      tabs.Call(tabs.far, "trouble");
++      Expect(all, tools->Stops());
++    }
++    // A pause of its own is its own too.
++    tools->Send("Debugger.pause");
++    tabs.Call(tabs.far, "tick");
++    Expect("other far.js:7 ", tools->Stops());
++    Expect("", tabs.ours->Stops());
++    if (waits == kAwaitStep) {
++      tabs.Call(tabs.selected, "go");
++      Expect("step wait.js:3 ", tabs.ours->Stops());
++    }
++    tabs.Call(tabs.selected, "tick");
++    Expect(waits == kPause  ? "other own.js:1 "
++           : waits == kStep ? "step own.js:1 "
++                            : "",
++           tabs.ours->Stops());
++  }
++
++  // Both wait. Whichever document runs first stops first, and the other request
++  // is still there after it.
++  for (const bool far_first : {false, true}) {
++    tabs.ours->Send("Debugger.pause");
++    tools->Send("Debugger.pause");
++    if (far_first) tabs.Call(tabs.far, "tick");
++    tabs.Call(tabs.selected, "tick");
++    if (!far_first) tabs.Call(tabs.far, "tick");
++    Expect("other own.js:1 ", tabs.ours->Stops());
++    Expect("other far.js:7 ", tools->Stops());
++  }
++
++  // Nor does what that window waits for hide a breakpoint of ours.
++  tabs.ours->Break("own.js", 1);
++  tools->Send("Debugger.pause");
++  tabs.Call(tabs.selected, "tick");
++  Expect("other own.js:1 ", tabs.ours->Stops());
++  tabs.Call(tabs.far, "tick");
++  Expect("other far.js:7 ", tools->Stops());
++
++  // A step of its own that ours came between goes on in its page.
++  tabs.Run(tabs.far, "calls.js",
++           "function calls() {\n  selected.tick();\n  tick();\n}");
++  tools->Send("Debugger.pause");
++  tabs.at_stop = {[&tools] { tools->Send("Debugger.stepOver"); }};
++  tabs.Call(tabs.far, "calls");
++  Expect("other own.js:1 ", tabs.ours->Stops());
++  Expect("other calls.js:1 other far.js:7 ", tools->Stops());
++  tabs.Call(tabs.far, "tick");
++  Expect("", tools->Stops());
++}
++
++// A break before the first statement of every script, which a client of the
++// page can ask V8 for, is no stop of ours in another document either.
++TEST(RebInspectorInstrumentationStaysInItsDocument) {
++  Tabs tabs;
++  std::unique_ptr<Watcher> tools = tabs.OpenTools();
++  tools->Send("Debugger.setInstrumentationBreakpoint",
++              "{\"instrumentation\":\"beforeScriptExecution\"}");
++  tabs.ours->Send("Debugger.pause");
++  tabs.Run(tabs.busy, "busy.js", "var a = 1;\nvar b = 2;");
++  Expect("instrumentation busy.js:0 ", tools->Stops());
++  Expect("", tabs.ours->Stops());
++  tabs.Run(tabs.selected, "own.js", "var a = 1;\nvar b = 2;");
++  Expect("other own.js:0 ", tabs.ours->Stops());
++  CHECK_EQ(2, tabs.stops);
++}
++
++// Asked for while another session holds the thread, in another tab or in
++// another document of this one, a pause is a pause all the same.
++TEST(RebInspectorPauseAskedForAtAnotherStop) {
++  Tabs tabs;
++  std::unique_ptr<Watcher> near_tools = tabs.OpenTools();
++  std::unique_ptr<Watcher> far_tools = tabs.OpenTools(kOtherTab);
++  tabs.Run(tabs.busy, "busy.js", "function tick() {\n  debugger;\n}");
++  tabs.Run(tabs.far, "far.js", "function tick() {\n  debugger;\n}");
++  tabs.Run(tabs.selected, "own.js", "function tick() {\n  return 1;\n}");
++  for (v8::Local<v8::Context> context : {tabs.busy, tabs.far}) {
++    tabs.at_stop = {[&tabs] { tabs.ours->Send("Debugger.pause"); }};
++    tabs.Call(context, "tick");
++    CHECK(tabs.at_stop.empty());
++    Expect("", tabs.ours->Stops());
++    tabs.Call(tabs.selected, "tick");
++    Expect("other own.js:1 ", tabs.ours->Stops());
++    tabs.Call(tabs.selected, "tick");
++    Expect("", tabs.ours->Stops());
++  }
++
++  // Nor does the stop at which this session turned its debugger off.
++  tabs.ours->Send("Debugger.pause");
++  tabs.at_stop = {[&tabs] { tabs.ours->Send("Debugger.disable"); }};
++  tabs.Call(tabs.selected, "tick");
++  tabs.ours->Stops();
++  tabs.ours->Send("Debugger.enable");
++  tabs.ours->Send("Debugger.pause");
++  tabs.Call(tabs.selected, "tick");
++  Expect("other own.js:1 ", tabs.ours->Stops());
++}
++
++// "Deactivate breakpoints" in a DevTools window gives up the pause of that
++// window, not ours.
++TEST(RebInspectorDeactivatingBreakpointsLeavesAPause) {
++  Tabs tabs;
++  std::unique_ptr<Watcher> tools = tabs.OpenTools();
++  tabs.Run(tabs.busy, "busy.js", "function tick() {\n  return 1;\n}");
++  tabs.Run(tabs.selected, "own.js", "function tick() {\n  return 1;\n}");
++  tabs.ours->Send("Debugger.pause");
++  tools->Send("Debugger.pause");
++  tools->Send("Debugger.setBreakpointsActive", "{\"active\":false}");
++  tabs.Call(tabs.busy, "tick");
++  CHECK_EQ(0, tabs.stops);
++  tabs.Call(tabs.selected, "tick");
++  Expect("other own.js:1 ", tabs.ours->Stops());
++  CHECK_EQ(1, tabs.stops);
++}
++
++// The statement that was to be the stop throws, and the exception is the stop.
++// There is no second one for the same request.
++TEST(RebInspectorPauseAtAThrowIsOneStop) {
++  Tabs tabs;
++  tabs.GiveCall(tabs.busy, "ask",
++                [&tabs] { tabs.ours->Send("Debugger.pause"); });
++  tabs.Run(tabs.busy, "busy.js",
++           "function more() {}\nfunction work() {\n  ask();\n  more();\n}");
++  tabs.Give(tabs.selected, "work", tabs.Get(tabs.busy, "work"));
++  tabs.Run(tabs.selected, "own.js",
++           "function outer() {\n  try {\n    work() + missing;\n  } catch {}\n"
++           "  return 2;\n}\n"
++           "function steps() {\n  try {\n    missing;\n  } catch {}\n"
++           "  return 2;\n}");
++  tabs.ours->Send("Debugger.setPauseOnExceptions", "{\"state\":\"all\"}");
++  tabs.Call(tabs.selected, "outer");
++  Expect("exception own.js:2 ", tabs.ours->Stops());
++  CHECK_EQ(1, tabs.stops);
++  // Nor for a step over a statement that throws.
++  tabs.ours->Send("Debugger.pause");
++  tabs.at_stop = {[&tabs] { tabs.ours->Send("Debugger.stepOver"); }};
++  tabs.Call(tabs.selected, "steps");
++  CHECK_EQ(3, tabs.stops);
++}
++
++// A loop of the document beside it goes over to optimized code in its middle,
++// and that code calls a strict function of the selected document as it is.
++TEST(RebInspectorPauseStopsInACallFromALoopBesideIt) {
++  i::v8_flags.allow_natives_syntax = true;
++  i::v8_flags.maglev_osr = false;
++  for (const bool running : {false, true}) {
++    Tabs tabs;
++    tabs.Run(tabs.selected, "own.js",
++             "'use strict';\nfunction own(i) {\n  return i;\n}");
++    tabs.Give(tabs.busy, "own", tabs.Get(tabs.selected, "own"));
++    bool asks = false;
++    const auto ask = [&] {
++      if (asks) tabs.ours->Send("Debugger.pause");
++    };
++    tabs.GiveCall(tabs.busy, "ask", ask);
++    tabs.Run(tabs.busy, "busy.js",
++             "var optimized = false;\n"
++             "function loop(turns) {\n"
++             "  ask();\n"
++             "  let sum = 0;\n"
++             "  for (let i = 0; i < turns; i++) {\n"
++             "    if (i > 5) sum += own(i);\n"
++             "    if (i == 20) %OptimizeOsr();\n"
++             "    if (i == 50) optimized = %CurrentFrameIsTurbofan();\n"
++             "  }\n"
++             "  return sum;\n"
++             "}\n"
++             "%PrepareFunctionForOptimization(loop);\n"
++             "loop(10);\nloop(10);\nloop(100);");
++    CHECK(!i::v8_flags.turbofan || tabs.Get(tabs.busy, "optimized")->IsTrue());
++    if (running) {
++      asks = true;
++    } else {
++      tabs.ours->Send("Debugger.pause");
++    }
++    tabs.Call(tabs.busy, "loop", 19);
++    Expect("other own.js:2 ", tabs.ours->Stops());
++    CHECK_EQ(1, tabs.stops);
++  }
 +}

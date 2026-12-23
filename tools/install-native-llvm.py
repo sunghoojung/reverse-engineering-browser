@@ -7,13 +7,20 @@ compiler, linker, archive tools and Clang resource directory are extracted.
 """
 
 import argparse
+import contextlib
 import hashlib
+import http.client
+import http.server
+import io
 import json
 from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
+import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,6 +29,9 @@ FLAGS = ["-fdiagnostics-show-inlining-chain", "-fno-lifetime-dse",
          "-fsanitize-ignore-for-ubsan-feature=return"]
 RELEASE_PREFIX = "https://github.com/llvm/llvm-project/releases/download/"
 MAX_ARCHIVE_BYTES = 2 * 1024**3
+# The pause doubles after every try: 5, 10, 20, 40 and 80 seconds.
+DOWNLOAD_TRIES = 6
+DOWNLOAD_PAUSE_SECONDS = 5
 # Written inside a prefix this tool creates, so a rerun can tell its own
 # incomplete extraction from a toolchain it must never overwrite.
 PREFIX_MARKER = ".reb-native-llvm.json"
@@ -88,6 +98,56 @@ def validate_manifest(manifest):
     return manifest
 
 
+def fetch(url, target, size, timeout):
+    """Ask once for the bytes target still lacks, and append what arrives."""
+    held = target.stat().st_size
+    request = urllib.request.Request(url, headers={"Range": f"bytes={held}-"} if held else {})
+    with urllib.request.urlopen(request, timeout=timeout) as source, target.open("ab") as output:
+        if held and source.status != 206:
+            print("The server sends the archive from its start again", flush=True)
+            output.truncate(0)
+            held = 0
+        elif held and not source.headers.get("Content-Range", "").startswith(f"bytes {held}-"):
+            output.truncate(0)
+            raise OSError("The server sent another part of the archive than the one asked for")
+        # read1 hands over what has arrived, so a time-out loses none of it.
+        while data := source.read1(1024 * 1024):
+            held += len(data)
+            if held > size:
+                raise ValueError("Archive exceeded pinned size")
+            output.write(data)
+    if held < size:
+        raise OSError(f"The connection ended after {held} of {size} bytes")
+
+
+def download(url, target, size, sha256, tries=DOWNLOAD_TRIES, pause=DOWNLOAD_PAUSE_SECONDS, timeout=120):
+    """Fetch the pinned archive, going on where a broken connection stopped.
+
+    Only a failed transfer is tried again. The size and digest are checked over
+    the whole file at the end, however many pieces it came in, and wrong bytes
+    are never fetched again.
+    """
+    target.write_bytes(b"")
+    for attempt in range(1, tries + 1):
+        try:
+            fetch(url, target, size, timeout)
+            break
+        except (OSError, http.client.HTTPException) as error:
+            if isinstance(error, urllib.error.HTTPError) and error.code in (404, 410):
+                raise
+            held = target.stat().st_size
+            print(f"Download try {attempt} of {tries} failed with {held} of {size} bytes held: {error}", flush=True)
+            if attempt == tries:
+                raise RuntimeError(f"The archive did not arrive in {tries} tries: {error}") from error
+            time.sleep(pause * 2 ** (attempt - 1))
+    digest = hashlib.sha256()
+    with target.open("rb") as archive:
+        while data := archive.read(4 * 1024 * 1024):
+            digest.update(data)
+    if target.stat().st_size != size or digest.hexdigest() != sha256:
+        raise ValueError("Archive identity mismatch")
+
+
 def check_claim(claim, marker, incomplete, complete):
     """A rerun replaces only this tool's own unfinished directory."""
     with tempfile.TemporaryDirectory() as directory:
@@ -119,6 +179,78 @@ def check_claim(claim, marker, incomplete, complete):
         assert (target / "kept").exists()
 
 
+def check_download():
+    """Download from a local server that fails in the ways a real one does."""
+    body = b"".join(hashlib.sha256(bytes([block % 256, block // 256])).digest() for block in range(40_000))
+    size, part = len(body), 500_000
+    wrong = body[:-1] + bytes([body[-1] ^ 1])
+
+    def serve(answers, tries=4, timeout=30):
+        """One answer per request: status, first byte, bytes sent, content, whether to hang."""
+        ranges, release = [], threading.Event()
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_GET(self):
+                status, start, sent, content, hang = answers[min(len(ranges), len(answers) - 1)]
+                ranges.append(self.headers.get("Range"))
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(content) - start))
+                if status == 206:
+                    self.send_header("Content-Range", f"bytes {start}-{len(content) - 1}/{len(content)}")
+                self.end_headers()
+                # A client that refuses the rest of an answer closes it early.
+                with contextlib.suppress(ConnectionError):
+                    self.wfile.write(content[start:start + sent])
+                    self.wfile.flush()
+                if hang:
+                    release.wait(30)
+
+        with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server, \
+                tempfile.TemporaryDirectory() as directory:
+            threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+            target = Path(directory) / "archive"
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    download(f"http://127.0.0.1:{server.server_port}/archive", target, size,
+                             hashlib.sha256(body).hexdigest(), tries=tries, pause=0.01, timeout=timeout)
+                assert target.read_bytes() == body
+                return ranges, None
+            except (ValueError, RuntimeError, OSError) as error:
+                return ranges, error
+            finally:
+                release.set()
+                server.shutdown()
+
+    rest = f"bytes={part}-"
+    cases = (
+        ("a whole answer", [(200, 0, size, body, False)], [None], None),
+        ("dropped twice, then resumed",
+         [(200, 0, part, body, False), (206, part, part, body, False), (206, 2 * part, size, body, False)],
+         [None, rest, f"bytes={2 * part}-"], None),
+        ("dropped, then Range ignored",
+         [(200, 0, part, body, False), (200, 0, size, body, False)], [None, rest], None),
+        ("dropped, then another part sent",
+         [(200, 0, part, body, False), (206, part + 1, size, body, False), (200, 0, size, body, False)],
+         [None, rest, None], None),
+        ("busy at first", [(503, 0, size, b"busy", False), (200, 0, size, body, False)], [None, None], None),
+        ("wrong bytes", [(200, 0, size, wrong, False)], [None], "identity mismatch"),
+        ("wrong bytes after a drop",
+         [(200, 0, part, body, False), (206, part, size, wrong, False)], [None, rest], "identity mismatch"),
+        ("more bytes than pinned", [(200, 0, size + 1, body + b"x", False)], [None], "exceeded pinned size"),
+        ("never whole", [(200, 0, 0, body, False)], [None] * 4, "did not arrive in 4 tries"),
+        ("not there", [(404, 0, size, b"none", False)], [None], "404"),
+    )
+    for name, answers, requests, failure in cases:
+        ranges, error = serve(answers)
+        assert ranges == requests, (name, ranges)
+        assert (error is None) if failure is None else (failure in str(error)), (name, error)
+    ranges, error = serve([(200, 0, part, body, True), (206, part, size, body, False)], timeout=1)
+    assert ranges == [None, rest] and error is None, ("a stalled connection", ranges, error)
+
+
 def self_test():
     good = {"version": 2, "compiler_major": 23, "release": "llvmorg-23.1.4",
             "url": RELEASE_PREFIX + "llvmorg-23.1.4/LLVM-23.1.4-Linux-X64.tar.zst",
@@ -138,7 +270,9 @@ def self_test():
         else:
             raise AssertionError("Invalid manifest accepted: " + field)
     check_claim(claim_prefix, PREFIX_MARKER, ("installing", "failed"), "passed")
-    print("PASS official LLVM release manifest validation and prefix recovery; no download performed")
+    check_download()
+    print("PASS official LLVM release manifest validation, prefix recovery and download retries "
+          "against a local server; nothing fetched from outside")
 
 
 def main():
@@ -171,17 +305,7 @@ def main():
             raise RuntimeError("Missing required tool: zstd")
         with tempfile.TemporaryDirectory(prefix="llvm-release-", dir=prefix.parent) as downloads:
             archive = Path(downloads) / "llvm.tar.zst"
-            digest = hashlib.sha256()
-            received = 0
-            with urllib.request.urlopen(manifest["url"], timeout=120) as source, archive.open("wb") as output:
-                while data := source.read(4 * 1024 * 1024):
-                    received += len(data)
-                    if received > manifest["size"]:
-                        raise ValueError("Archive exceeded pinned size")
-                    digest.update(data)
-                    output.write(data)
-            if received != manifest["size"] or digest.hexdigest() != manifest["sha256"]:
-                raise ValueError("Archive identity mismatch")
+            download(manifest["url"], archive, manifest["size"], manifest["sha256"])
             members = [manifest["root"] + "/" + member for member in manifest["members"]]
             # Release archives use a 1 GiB zstd window; the default decoder limit is lower.
             decompress = subprocess.Popen(["zstd", "-dc", "--long=31", str(archive)],

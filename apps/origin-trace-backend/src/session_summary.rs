@@ -11,6 +11,7 @@ use crate::{
     count_text::plural,
     error::Result,
     event_index::{self, Indexes},
+    evidence,
     index_db::{self, Position, SqlResult},
     request_tabs::RequestTabs,
     session_completeness, session_context,
@@ -787,6 +788,7 @@ pub fn build(
             ] {
                 item[key] = artifact[key].clone();
             }
+            evidence::copy_completion(artifact, &mut item);
             item["url_label"] = session_context::url_label(&artifact["url"]);
             item
         })

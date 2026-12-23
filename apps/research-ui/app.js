@@ -609,6 +609,7 @@ const sourceTreeView = createSourceTree({
   scope: () => globalThis.RebDebuggerSidebar?.sourceScope() ?? null,
   hideInternal: () => state.hideBrowserInternal, internalToggle: internal => sourceInternalToggle(internal),
   kindLabel: source => sourceKindLabel(source.kind),
+  cutLabel: source => artifactCutLabel(source.completion),
   researcherName(source) {
     const names = globalThis.RebEvidenceNames?.controller?.() ?? null;
     return names?.has('captured-artifact') ? names.nameFor('artifact', source) : null;

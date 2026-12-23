@@ -29816,6 +29816,9 @@
           },
           "sensitive": {
             "type": "boolean"
+          },
+          "completion": {
+            "$ref": "#/components/schemas/ArtifactCompletion"
           }
         },
         "required": [
@@ -29836,6 +29839,16 @@
           "sensitive"
         ],
         "additionalProperties": false
+      },
+      "ArtifactCompletion": {
+        "type": "string",
+        "x-reb-content": false,
+        "enum": [
+          "aborted",
+          "cancelled",
+          "unobserved"
+        ],
+        "description": "Only on a script or module that the network sent and that did not end with its last byte: the stored bytes are what arrived, so they may be only the start of the file. aborted is an answer that broke off, cancelled a load that was stopped, unobserved one whose end was not seen. A record without it is whole, except that browsers up to 0.6.1 store a cut one without saying so: there the outcome of its request says it."
       },
       "Artifacts": {
         "type": "object",
@@ -40606,6 +40619,9 @@
               "sha256": {
                 "type": "string",
                 "pattern": "^[0-9a-f]{64}$"
+              },
+              "completion": {
+                "$ref": "#/components/schemas/ArtifactCompletion"
               }
             }
           },
@@ -40916,6 +40932,9 @@
                   "type": "integer",
                   "minimum": 0,
                   "description": "Lone surrogates in this artifact. They are searched and shown as U+FFFD, so a match can start or end on one; the stored bytes keep each as a three-byte sequence, which is not valid UTF-8, so valid_utf8 is false for it."
+                },
+                "completion": {
+                  "$ref": "#/components/schemas/ArtifactCompletion"
                 }
               }
             }
@@ -58050,6 +58069,9 @@
                     "sha256": {
                       "type": "string",
                       "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "completion": {
+                      "$ref": "#/components/schemas/ArtifactCompletion"
                     },
                     "url_label": {
                       "type": [

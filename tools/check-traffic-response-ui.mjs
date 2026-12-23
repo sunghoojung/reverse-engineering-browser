@@ -53,7 +53,7 @@ const context = createContext({
     }, cancel() {gate.cancelled = true;}}));
   }
 });
-runInContext(`${sourceSyntax}\n${await ui('source_format.js')}\n${await ui('code_view.js')}\n${await ui('source_facts.js')}\n${await ui('traffic_view.js')}\n${await ui('traffic_view_rows.js')}\n${await ui('traffic_view_coverage.js')}\n${await ui('traffic_payload_model.js')}\n${await ui('traffic_payload.js')}\n${await ui('traffic_body_view.js')}\n${await ui('traffic_response.js')}
+runInContext(`${sourceSyntax}\n${await ui('evidence_models_responses.js')}\n${await ui('source_format.js')}\n${await ui('code_view.js')}\n${await ui('source_facts.js')}\n${await ui('traffic_view.js')}\n${await ui('traffic_view_rows.js')}\n${await ui('traffic_view_coverage.js')}\n${await ui('traffic_payload_model.js')}\n${await ui('traffic_payload.js')}\n${await ui('traffic_body_view.js')}\n${await ui('traffic_response.js')}
 globalThis.api = {trafficResponseCapture, trafficResponseRows, trafficResponseArtifact, trafficImageType, createTrafficResponse, createSourceLayoutWorker, createTrafficArtifactLookup,
   responseBodyCase, trafficMemoryCacheSource, trafficServiceWorkerFetches};`, context);
 const {api} = context;
@@ -481,7 +481,19 @@ await show(request(null));
 assert.doesNotMatch(panel.textContent, /cut short/);
 acknowledged.payload = Buffer.from('completion_unobserved').toString('hex');
 await show(request(null));
-assert.match(panel.textContent, /by this response\. The request reported no end, so the text may be cut short\./);
+assert.match(panel.textContent, /by this response\. May be cut short: the end of the answer was not seen\./);
+// What the artifact itself says comes first, and a browser that marked none
+// leaves it to the outcome of the request.
+acknowledged.payload = Buffer.from('accepted').toString('hex');
+for (const [completion, outcome, said] of [
+  ['aborted', {}, /Cut short: the answer broke off/], ['cancelled', {failed: true, errorCode: -355}, /Cut short: the load was stopped/],
+  ['unobserved', {}, /May be cut short/], [undefined, {failed: true, errorCode: -354}, /Cut short: the answer broke off/],
+  [undefined, {failed: true, errorCode: -3}, /Cut short: the load was stopped/]]) {
+  unended.completion = completion;
+  await show({...request(null), ...outcome});
+  assert.match(panel.textContent, said);
+}
+delete unended.completion;
 state.artifacts.pop();
 await show(request(record({artifact_id: '901', byte_size: 4, sha256: 'b'.repeat(64), mime_type: 'application/json'})));
 assert.match(panel.textContent, /not in the artifact manifest: its acknowledgment is pending/);

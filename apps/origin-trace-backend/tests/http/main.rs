@@ -12,6 +12,7 @@ mod capture;
 mod cli;
 mod concurrent_reads;
 mod cookie_provenance;
+mod cut_sources;
 #[cfg(unix)]
 mod damaged_indexes;
 mod decoder;

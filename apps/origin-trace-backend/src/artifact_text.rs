@@ -186,14 +186,16 @@ fn is_script(artifact: &Value) -> bool {
 }
 
 fn artifact_identity(artifact: &Value) -> Value {
-    json!({
+    let mut identity = json!({
         "artifact_id": artifact["artifact_id"],
         "session_id": artifact["session_id"],
         "kind": artifact["kind"],
         "mime_type": artifact["mime_type"],
         "byte_size": artifact["byte_size"],
         "sha256": artifact["sha256"],
-    })
+    });
+    evidence::copy_completion(artifact, &mut identity);
+    identity
 }
 
 /// Bytes as the text of one page.
@@ -739,13 +741,15 @@ pub fn search(root: &Path, request: &SearchRequest, cancelled: &AtomicBool) -> R
             Error::new(500, "Artifact changed during the search; search again")
                 .with_code(Code::ArtifactIntegrity)
         })?;
-        files.push(json!({
+        let mut file = json!({
             "artifact_id": artifact["artifact_id"],
             "matches": end - start,
             "first_match": start,
             "valid_utf8": tally.not_utf8.binary_search(&index).is_err(),
             "lone_surrogates": tally.lone[index],
-        }));
+        });
+        evidence::copy_completion(artifact, &mut file);
+        files.push(file);
         let mut rank = start;
         'file: for text in searched(artifact, &stored).0 {
             let bytes = text.bytes();

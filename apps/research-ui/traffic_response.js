@@ -449,11 +449,15 @@ function createTrafficResponse({getArtifacts, getEvents, contentSession, readabl
     return event ? decodePayload(event) || 'unknown reason' : null;
   }
 
-  // A service worker's script or module kept though its request reported no end
-  // (protocol/native-network-v3.md "What a service worker answers").
-  function unconfirmed(artifact) {
-    return (getEvents() ?? []).some(event => event.type === 'artifact_captured' && event.artifact_id === artifact.artifact_id &&
+  // How a kept script or module ended when not with its last byte (protocol/
+  // native-network-v3.md "Scripts and modules cut short"). Browsers that did not
+  // mark one left it to its capture record or to the outcome of its request.
+  function completionOf(request, artifact) {
+    if (artifact.completion) return artifact.completion;
+    const unconfirmed = (getEvents() ?? []).some(event => event.type === 'artifact_captured' && event.artifact_id === artifact.artifact_id &&
       event.session_id === artifact.session_id && decodePayload(event) === 'completion_unobserved');
+    if (unconfirmed) return 'unobserved';
+    return request.failed ? request.errorCode === -3 ? 'cancelled' : 'aborted' : null;
   }
 
   // Past the catalog's cap, or not in it yet: read the artifact by ID.
@@ -639,7 +643,8 @@ function createTrafficResponse({getArtifacts, getEvents, contentSession, readabl
     const refusal = artifact ? null : refusalOf(shownFrom) ?? (found?.status === 'refused' ? found.reason || 'unknown reason' : null);
     const view = artifact ? viewOf(artifact) : null;
     const own = artifact && !record && !source;
-    const cut = own && unconfirmed(artifact) ? ' The request reported no end, so the text may be cut short.' : '';
+    const cutText = own ? artifactCutText(completionOf(request, artifact)) : '';
+    const cut = cutText && ` ${cutText}`;
     const key = JSON.stringify([cut, request?.id, request?.origin, tab, record, kind, request?.responseStarted?.sequenceNumber, artifact?.artifact_id,
       tried.map(entry => [entry.item.artifactId, entry.refused]), source && [source.id, source.found, source.reason, source.body, source.mimeType],
       fetches && [fetches.status, fetches.capped, fetches.searched, fetches.rows.map(row => [row.id, row.responseBodyIndex?.case])],

@@ -43,9 +43,11 @@ export async function checkSourceTreeModel(root) {
   const syntax=await readFile(join(root,'apps/research-ui/source_syntax.js'),'utf8');
   const facts=await readFile(join(root,'apps/research-ui/source_facts.js'),'utf8');
   const tree=await readFile(join(root,'apps/research-ui/source_tree.js'),'utf8');
+  const responses=await readFile(join(root,'apps/research-ui/evidence_models_responses.js'),'utf8');
   const part=(text,start,end)=>{const from=text.indexOf(start),to=text.indexOf(end,from);assert(from>=0&&to>from,`Missing ${start}`);return text.slice(from,to);};
   // The production module and the production app.js wiring, including the Console hook.
   const program=countTextSource+part(facts,'const sourceFactsFields','function sourceFactsUnavailable')+
+    part(responses,'      const artifactCompletions = ','      function isArtifact(')+
     part(syntax,'      function sourceName(','      function formatByteSize(')+
     part(app,'      function sourceIdentity(','      function retireSourceAnalysis(')+
     part(app,'      function sourceDisplayName(','      function selectedSource(')+

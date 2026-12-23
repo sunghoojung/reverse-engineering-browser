@@ -20,7 +20,7 @@ pub use blobs::{Blobs, VerifiedReader, verified_range, verified_range_cancellabl
 pub(crate) use identity::observed_identity;
 pub use identity::resource_etag;
 
-pub const PUBLIC_ARTIFACT_FIELDS: [&str; 15] = [
+pub const PUBLIC_ARTIFACT_FIELDS: [&str; 16] = [
     "protocol_version",
     "artifact_id",
     "session_id",
@@ -36,7 +36,31 @@ pub const PUBLIC_ARTIFACT_FIELDS: [&str; 15] = [
     "byte_size",
     "sha256",
     "sensitive",
+    "completion",
 ];
+/// How the answer that carried a script or module ended when not with its last
+/// byte (artifact-transfer-channel.md). A record of whole content names none.
+pub(crate) const ARTIFACT_COMPLETIONS: [&str; 3] = ["aborted", "cancelled", "unobserved"];
+
+/// Puts the completion of a record on a shorter answer that names it, so that
+/// half a program says so wherever it is found.
+pub(crate) fn copy_completion(artifact: &Value, answer: &mut Value) {
+    if let Some(completion) = artifact.get("completion") {
+        answer["completion"] = completion.clone();
+    }
+}
+
+/// That these bytes may be only the start of a script or module, in the words
+/// of the UI, or nothing if they are whole as far as the record says.
+pub(crate) fn cut_short(artifact: &Value) -> Option<&'static str> {
+    Some(match artifact["completion"].as_str()? {
+        "aborted" => "Cut short: the answer broke off, so this may be only the start of the file.",
+        "cancelled" => {
+            "Cut short: the load was stopped, so this may be only the start of the file."
+        }
+        _ => "May be cut short: the end of the answer was not seen.",
+    })
+}
 pub fn canonical(value: &Value, bits: u32, nonzero: bool) -> bool {
     validation::canonical(value, bits, nonzero, "Identifier").is_ok()
 }
@@ -326,6 +350,13 @@ pub fn validate_artifact(artifact: &mut Value) -> Result<()> {
         return Err(malformed());
     }
     let recorded = |field: &str| artifact.get(field).is_some();
+    if recorded("completion")
+        && !(ARTIFACT_COMPLETIONS.contains(&artifact["completion"].as_str().unwrap_or(""))
+            && matches!(artifact["kind"].as_str(), Some("javascript" | "wasm"))
+            && artifact["capture_origin"] == "network_response")
+    {
+        return Err(malformed());
+    }
     if !recorded("execution_context_id") && !recorded("capture_origin") {
         if is_network_request_artifact(artifact)
             || matches!(

@@ -455,6 +455,7 @@ function createSourceTree(options) {
     if (researcher.textContent !== (name ?? '')) researcher.textContent = name ?? '';
     researcher.hidden = !name;
     const kind = file ? options.kindLabel(node.source) : null;
+    const cut = file ? options.cutLabel(node.source) : '';
     icon.className = file ? 'source-file-icon' : 'source-tree-icon';
     icon.dataset.icon = node.icon;
     // eval and new Function code takes the dynamic color, like its group.
@@ -466,9 +467,9 @@ function createSourceTree(options) {
     // A folder's number counts its files; a file's is its artifact ID, so it is written as one, once.
     detail.textContent = !file ? String(count) : label.endsWith(id) || node.suffix?.endsWith(`#${id}`) ? '' : `#${id}`;
     const url = file ? node.source.url || '(anonymous)' : node.title ?? label, shown = sourceTreeCut(url, SOURCE_TREE_LIMITS.title);
-    const where = `${shown}${shown === url ? '' : ` (${countText(url.length, 'character')})`}${file ? ` · artifact ${id}` : ''}`;
+    const where = `${shown}${shown === url ? '' : ` (${countText(url.length, 'character')})`}${file ? ` · artifact ${id}${cut ? ` · ${cut}` : ''}` : ''}`;
     row.title = name ? `${name} (researcher name) · ${where}` : where;
-    const described = file ? `${kind?.[1] ?? node.source.kind}, artifact ${id}` : `${count} ${count === 1 ? 'file' : 'files'}`;
+    const described = file ? `${kind?.[1] ?? node.source.kind}, artifact ${id}${cut ? `, ${cut}` : ''}` : `${count} ${count === 1 ? 'file' : 'files'}`;
     row.setAttribute('aria-label', `${name ? `${name} (researcher name), ` : ''}${label}${node.suffix ? ` ${node.suffix}` : ''}, ${described}`);
     if (file) {
       row.dataset.artifactId = node.source.artifact_id;

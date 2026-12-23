@@ -2085,7 +2085,9 @@ unfiltered route, so a misspelled filter cannot return unfiltered records.
 `manifest.jsonl`. A `kind` is one of the fixed list in the contract, which the
 store validates as well, so another one is refused with 400 and that list. Records keep the public fields of the unfiltered route. A line
 of the scanned range that is no valid record, or repeats an artifact ID already
-read in it, is left out and counted in `query.malformed_lines`. Wasm
+read in it, is left out and counted in `query.malformed_lines`. A script or
+module that was [cut short](native-network-v3.md#scripts-and-modules-cut-short)
+has `completion`, here and wherever an answer names it. Wasm
 modules usually have a `wasm://wasm/<hex>` URL, so select them with `kind=wasm`
 or `frame_id`, not `host`.
 
@@ -2321,8 +2323,9 @@ transfer ends as HTTP ends one is whole.
   `credential_values_withheld`; or, for headers, a block's state or
   `network_block_<reason>` when the network service never reported a block that
   may have been sent, so the browser's provisional one stands. A body that
-  stopped early (`partial`, `aborted`, `cancelled`) is written as far as it
-  came and is listed too. `content.comment`, `postData.comment` and
+  stopped early (`partial`, `aborted`, `cancelled`, or `unobserved` for a script
+  or module whose end was not seen) is written as far as it came and is listed
+  too. `content.comment`, `postData.comment` and
   `request.comment` repeat it for readers that skip `_reb`.
 - `log._reb.missing` counts those entries by part and reason, and
   `incomplete_entries` the entries that miss anything. `log._reb.complete` is

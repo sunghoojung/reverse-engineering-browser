@@ -254,7 +254,12 @@ pub(super) fn response_body(
         "source_artifact" => {
             let mut created = artifacts.iter().filter(|artifact| is_source(row, artifact));
             match (created.next(), created.next()) {
-                (Some(artifact), None) => Some((Some(artifact), None, None)),
+                (Some(artifact), None) => {
+                    if let Some(reason) = source_stopped(row, artifact) {
+                        gap(reason);
+                    }
+                    Some((Some(artifact), None, None))
+                }
                 (None, _) => {
                     // A finished response of no bytes leaves nothing to retain.
                     if row["resource_size"] != 0 || row["failed"] == true {
@@ -330,6 +335,20 @@ fn is_source(row: &Value, artifact: &Value) -> bool {
         && artifact["capture_origin"] == "network_response"
         && artifact["session_id"] == response["session_id"]
         && artifact["creator_event_id"] == response["sequence_number"]
+}
+
+/// Why the script or module of a response may be only its start: what its record
+/// says or, for a browser that did not mark one, how the request ended.
+fn source_stopped(row: &Value, artifact: &Value) -> Option<&'static str> {
+    let marked = artifact["completion"].as_str();
+    evidence::ARTIFACT_COMPLETIONS
+        .into_iter()
+        .find(|completion| marked == Some(completion))
+        .or_else(|| match (&row["failed"], &row["error_code"]) {
+            (Value::Bool(true), code) if *code == -3 => Some("cancelled"),
+            (Value::Bool(true), _) => Some("aborted"),
+            _ => None,
+        })
 }
 
 /// Why the header block written for one side of a hop is not what was sent or

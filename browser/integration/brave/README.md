@@ -361,13 +361,16 @@ run loop stops and before the browser's threads are shut down. SIGTERM, which
 is how a live session ends its browser, never gets there: Chromium answers it
 with `chrome::SessionEnding()`, which ends the process inside that function.
 `0028-flush-native-capture-at-session-end` therefore calls the same flush after
-`EndSession()` in `BraveBrowserProcessImpl`. The flush stops the
-session, which closes and drains every page process's queue and writes each
-stream's end record, then sends the ring and the spill, writes the browser
-stream's end record and closes the connection. It waits at most three seconds, by
-polling, because the main thread must not block on a lock or an event there; no
-page thread ever waits for it. A session that reaches its deadline while the
-browser keeps running ends the same way: `NativeProbeSession::StartSession` arms
+`EndSession()` in `BraveBrowserProcessImpl`. The flush first asks each page
+process that paces its Wasm records for the omitted counts of its open window
+and waits up to 250 ms for them
+([the last window](../../../protocol/native-wasm-dispatch-v1.md#the-last-window)),
+then stops the session, which closes and drains every page process's queue and
+writes each stream's end record, then sends the ring and the spill, writes the
+browser stream's end record and closes the connection. It waits at most three
+seconds in all, by polling, because the main thread must not block on a lock or
+an event there; no page thread ever waits for it. A session that reaches its
+deadline while the browser keeps running ends the same way: `NativeProbeSession::StartSession` arms
 a delayed task on the browser sequence (`common/native_session_expiry.h`) that
 stops the session with reason `session_expired`, so every stream's end record is
 written before the broker stops waiting for them. The end records and the numbers

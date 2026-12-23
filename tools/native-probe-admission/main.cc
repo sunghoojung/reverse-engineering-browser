@@ -2880,6 +2880,7 @@ int main(int argc, char** argv) {
   Run<&NativeWasmSkipsLeaveTheSameRecords>();
   Run<&NativeWasmSkipsEndFromAnotherThread>();
   Run<&NativeWasmFinalWindowIsCounted>();
+  Run<&NativeWasmStoppedWindowIsCounted>();
   Run<&NativeWasmSkipNeedsARecordedGap>();
   Run<&NativeWasmLateSkipsJoinNoWindow>();
   Run<&NativeWasmUnobservedStepsNeverCall>();

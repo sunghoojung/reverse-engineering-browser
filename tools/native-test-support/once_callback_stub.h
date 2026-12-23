@@ -27,6 +27,7 @@ class OnceCallback<R(Args...)> {
     return impl->Call(std::forward<Args>(args)...);
   }
   explicit operator bool() const { return impl_ != nullptr; }
+  void Reset() { impl_.reset(); }
 
  private:
   struct Base {

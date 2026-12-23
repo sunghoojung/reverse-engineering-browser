@@ -370,6 +370,9 @@ struct TestIoTaskRunner {
   };
   inline static std::vector<Task> tasks;
   const TestIoTaskRunner* operator->() const { return this; }
+  bool PostTask(Location where, OnceClosure task) const {
+    return PostDelayedTask(where, std::move(task), {});
+  }
   bool PostDelayedTask(Location, OnceClosure task, const TimeDelta delay) const {
     const std::lock_guard<std::mutex> hold(lock);
     tasks.push_back(
@@ -396,8 +399,10 @@ inline std::vector<std::int64_t> RunIoTasks(const bool only_due = false) {
   }
   return delays;
 }
+// Becomes the callback of whatever it is given to: a closure, or an answer that
+// takes arguments.
 template <class... Args>
-OnceClosure BindOnce(Args&&... args) {
+auto BindOnce(Args&&... args) {
   return std::bind_front(std::forward<Args>(args)...);
 }
 template <class T>
@@ -540,6 +545,14 @@ struct NativeProbeHost {
   inline static std::mutex sent_lock;
   inline static std::vector<std::vector<std::uint64_t>> sent;
   void EventsAvailable() { ++notifications; }
+  // The renderer's open asks for the end of its stream, oldest first. The test
+  // answers them as the browser does.
+  using AwaitStreamEndCallback = std::function<void(bool)>;
+  inline static std::vector<AwaitStreamEndCallback> stream_end_waiters;
+  void AwaitStreamEnd(AwaitStreamEndCallback callback) {
+    const std::lock_guard<std::mutex> hold(sent_lock);
+    stream_end_waiters.push_back(std::move(callback));
+  }
   // How many rings each request asked for, in order.
   inline static std::mutex ring_request_lock;
   inline static std::vector<std::uint32_t> ring_requests;

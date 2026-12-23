@@ -276,13 +276,13 @@
         const includeArtifacts = analystElements.includeArtifacts.checked;
         const includeEvents = analystElements.includeEvents.checked;
         const includeVm = analystElements.includeVm.checked;
-        // The script gets the analysis of what is stored now, whatever the page
-        // last showed of it, and whether or not this screen stays open. Of a
-        // session that grows faster than it is analyzed it gets the last one,
-        // marked `store_changed`.
+        // The script gets an analysis of all that is stored now, whatever the
+        // page last showed of it, and whether or not this screen stays open.
+        // `store_changed` says that records were stored since.
         if (includeVm) {
           await refreshVmAnalysis(undefined, () => {
-            progress(`VM analysis, ${vmAnalysisProgressText(state.vmAnalysisProgress)}`);
+            const at = vmAnalysisProgressText(state.vmAnalysisProgress);
+            progress(`VM analysis${at && `, ${at}`}`);
             return !signal.aborted;
           });
           signal.throwIfAborted();

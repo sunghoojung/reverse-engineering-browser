@@ -79,9 +79,10 @@ fn waiting(answer: Result<Answer>) -> Value {
         Err(error) => panic!("{error}"),
     }
 }
-fn earlier(answer: Result<Answer>) -> Arc<Published> {
+/// The documents, and the time in milliseconds up to which they hold.
+fn earlier(answer: Result<Answer>) -> (Arc<Published>, u64) {
     match answer {
-        Ok(Answer::Earlier(documents, _)) => documents,
+        Ok(Answer::Earlier(documents, up_to_ms)) => (documents, up_to_ms),
         Ok(Answer::Ready(_)) => panic!("the run was held"),
         Ok(Answer::Running(waiting)) => panic!("{}", waiting.document()),
         Err(error) => panic!("{error}"),
@@ -184,13 +185,35 @@ async fn a_caller_a_growing_session_outruns_gets_the_last_analysis() {
         fixture.append();
         // Every such caller gets it, not only the first.
         for _ in 0..2 {
-            let documents = earlier(fixture.call(Duration::ZERO).await.unwrap());
+            let (documents, _) = earlier(fixture.call(Duration::ZERO).await.unwrap());
             assert_eq!(events_of(&documents), events);
         }
     }
     drop(held);
     let documents = ready(fixture.call(LONG).await.unwrap());
     assert_eq!(events_of(&documents), fixture.events_digest());
+}
+
+/// A caller that asks again until the answer holds all that was stored when it
+/// first asked gets there in a session that never stops growing, also when the
+/// run had begun before it asked.
+#[tokio::test]
+async fn an_earlier_answer_holds_up_to_the_last_call_that_saw_its_state() {
+    let fixture = Fixture::new();
+    let held = fixture.service.hold();
+    let first = fixture.call(LONG);
+    fixture.running().await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let asked = crate::validation::now_ms();
+    waiting(fixture.call(Duration::ZERO).await.unwrap());
+    let answered = crate::validation::now_ms();
+    drop(held);
+    ready(first.await.unwrap());
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let _held = fixture.service.hold();
+    fixture.append();
+    let (_, up_to_ms) = earlier(fixture.call(Duration::ZERO).await.unwrap());
+    assert!((asked..=answered).contains(&up_to_ms), "{up_to_ms}");
 }
 
 #[tokio::test]

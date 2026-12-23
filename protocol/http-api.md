@@ -273,8 +273,8 @@ to an answer that has changed. A call with effects is never repeated, so its cut
 result has no parts. An `incomplete` sentence of the answer stays whole beside
 `document`.
 
-A VM analysis of a long session takes longer than one call may. Its three reads
-pass `wait_ms` and answer `status: running` with `progress` until it is done: see
+A VM analysis of a long session takes longer than one call may. When its
+`wait_ms` runs out, each of its three reads says so in the answer: see
 [VM analysis runs](#vm-analysis-runs).
 
 Each tool `inputSchema` is a closed JSON Schema. Component `$ref` values are
@@ -2613,8 +2613,9 @@ from its start.
 - The last analysis published answers with `store_changed: true`, so a session
   that grows faster than it is analyzed still has an answer. It holds every
   record stored before `analyzed_up_to_ms` (Unix milliseconds). The run goes on:
-  send the request again for the newer one. Both fields are outside the document
-  digest.
+  send the request again for the newer one. A client that needs all that was
+  stored at some time repeats it until that time is reached or the mark is gone.
+  Both fields are outside the document digest.
 - While the first analysis runs there is none, and the answer is 202 with
   `status: running` and `progress`: the part that runs now (`phase` of `phases`),
   `done` of `total` in `unit`, and `elapsed_ms`. It holds nothing of the analysis,

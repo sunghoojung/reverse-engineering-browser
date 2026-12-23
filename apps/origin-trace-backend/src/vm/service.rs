@@ -72,8 +72,9 @@ struct Inputs {
 }
 
 struct Run {
-    /// None until the run has looked at the stores.
-    inputs: Option<Inputs>,
+    /// None until the run has looked at the stores. With them, when the stores
+    /// were last seen in this state, in Unix milliseconds.
+    inputs: Option<(Inputs, u64)>,
     started: Instant,
     progress: Arc<Progress>,
 }
@@ -81,7 +82,7 @@ struct Run {
 struct Latest {
     run: u64,
     inputs: Inputs,
-    /// When the stores were last seen in this state, in Unix milliseconds.
+    /// As of its [`Run`].
     seen_ms: u64,
     documents: Arc<Published>,
 }
@@ -194,11 +195,14 @@ impl Service {
                 latest.seen_ms = latest.seen_ms.max(seen_ms);
                 return Ok(Answer::Ready(latest.documents.clone()));
             }
-            let joins = state
-                .running
-                .as_ref()
-                .and_then(|run| run.inputs.as_ref())
-                .is_some_and(|running| running.same(&inputs));
+            let mut joins = false;
+            if let Some((running, seen)) =
+                state.running.as_mut().and_then(|run| run.inputs.as_mut())
+                && running.same(&inputs)
+            {
+                *seen = seen_ms.max(*seen);
+                joins = true;
+            }
             let run = state.begun + u64::from(!joins);
             if !joins {
                 self.0.start(&mut state)?;
@@ -318,7 +322,7 @@ impl Shared {
                     continue;
                 }
                 if let Some(running) = &mut state.running {
-                    running.inputs = Some(inputs.clone());
+                    running.inputs = Some((inputs.clone(), seen_ms));
                 }
             }
             #[cfg(test)]
@@ -343,6 +347,9 @@ impl Shared {
             let run = state.begun;
             let replaced = match analyzed {
                 Ok(documents) => {
+                    // A caller that joined has seen the same state later.
+                    let running = state.running.as_ref().and_then(|run| run.inputs.as_ref());
+                    let seen_ms = running.map_or(seen_ms, |(_, seen_ms)| *seen_ms);
                     state.failed = None;
                     state.latest.replace(Latest {
                         run,

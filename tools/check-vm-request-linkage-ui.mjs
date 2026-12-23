@@ -657,23 +657,33 @@ async function checkFollowingTheSession(create) {
   await poll(growing); growing.state.vmAnalysisRestUntil = 0; await poll(growing);
   assert.equal(vmCalls(growing).length, 3, 'After the rest the next poll reads again');
 
-  // An answer marked `store_changed` is of an earlier state. It is never
-  // called whole, and its own time is the one given.
-  const outrun = create(), label = () => outrun.elements.vmAnalysisScope;
-  const upTo = new Date(2026, 0, 2, 3, 4, 5), upToText = `Analyzed up to ${upTo.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit'})}`;
-  let marked = {...separate('b'), store_changed: true, analyzed_up_to_ms: upTo.getTime(), results: []};
-  outrun.reply = url => url.startsWith('/api/analysis/vm?') ? response(marked, 200, `tag-${marked.document_digest.slice(0, 1)}-${marked.store_changed}`) : f.reply(url);
-  show(outrun, 'vm'); await poll(outrun);
-  assert.equal(label().textContent, upToText);
+  // An answer marked `store_changed` is of an earlier state. It is shown with
+  // its own time, never called whole, and the page asks again until an answer
+  // holds every record stored when it first asked.
+  const outrun = create(), label = () => outrun.elements.vmAnalysisScope, asked = [];
+  outrun.reply = (url, options) => {
+    if (!url.startsWith('/api/analysis/vm?')) return f.reply(url);
+    const answer = deferred(); asked.push(Object.assign(answer, {tag: options.headers['If-None-Match']})); return answer.promise;
+  };
+  const clock = time => `Analyzed up to ${new Date(time).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit'})}`;
+  const marked = (name, upTo, fields = {}) => response({...separate(name), store_changed: true, analyzed_up_to_ms: upTo, ...fields}, 200, `tag-${name}-${upTo}`);
+  show(outrun, 'vm');
+  const first = poll(outrun); await drain();
+  const old = new Date(2026, 0, 2, 3, 4, 5).getTime();
+  asked.shift().resolve(marked('b', old, {results: []})); await drain();
+  assert.equal(label().textContent, clock(old));
   assert.match(label().title, /^Records stored since then are not in these findings yet/);
   assert.match(outrun.elements.vmNotice.textContent, /^No VM findings yet\. The newest records are still being analyzed\./);
-  marked = separate('c'); await outrun.followVmAnalysis(true);
+  assert.equal(asked[0].tag, `tag-b-${old}`, 'The earlier answer is shown, and asked again for the newer one');
+  asked.shift().resolve(response(null, 304)); await drain();
+  assert.equal(label().textContent, clock(old), 'An unchanged marked answer stays one of an earlier state');
+  asked.shift().resolve(response(separate('c'))); await first;
   assert.equal(label().textContent, 'Whole session analyzed');
-  marked = {...separate('c'), store_changed: true, analyzed_up_to_ms: upTo.getTime()}; await outrun.followVmAnalysis(true);
-  assert.equal(label().textContent, upToText, 'An analysis that was whole before is named by its own time');
-  outrun.reply = (url, options) => url.startsWith('/api/analysis/vm?') && options.headers['If-None-Match'] ? response(null, 304) : f.reply(url);
-  await outrun.followVmAnalysis(true);
-  assert.equal(label().textContent, upToText, 'An unchanged marked answer stays one of an earlier state');
+  const second = outrun.followVmAnalysis(true); await drain();
+  const now = Date.now() + 1000;
+  asked.shift().resolve(marked('d', now)); await second;
+  assert.equal(label().textContent, clock(now));
+  assert.equal(asked.length, 0, 'A session that goes on growing does not keep the read going');
 
   // A running analysis says how far it is. The page asks again until it is
   // there, a poll meanwhile joins that read, and a record that arrived during

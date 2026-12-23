@@ -203,48 +203,54 @@
         const query = `?${new URLSearchParams({...(selection ? {request_id: selection.request_id,
           session_id: selection.root_event.session_id, root_process_id: String(selection.root_event.process_id),
           root_sequence_number: selection.root_event.sequence_number} : {}), view: 'findings', wait_ms: String(VM_ANALYSIS_WAIT_MS)})}`;
-        const headers = state.vmAnalysisEtag ? {'If-None-Match': state.vmAnalysisEtag} : {};
         state.vmAnalysisStatus = 'loading';
         state.vmAnalysisError = null;
         // The answer holds every record stored by now, so by this poll at least.
+        // While that analysis runs the answer can be an earlier one: it is shown,
+        // and asked again for the one that holds them.
         const revision = state.evidenceRevision, time = new Date();
+        const earlier = () => state.vmAnalysisDocument?.store_changed === true && state.vmAnalysisDocument.analyzed_up_to_ms < time;
         if (!sameSelection) renderVmLab();
         try {
-          const answer = await readVmDocument(`/api/analysis/vm${query}`, headers, current, wanted);
-          if (!current()) return;
-          if (!answer) {
-            // Nothing shows the analysis any more. It goes on in the backend, and
-            // the next view of it finds it further on or done.
-            if (state.vmAnalysisDocument) state.vmAnalysisStatus = 'ready';
-            return;
-          }
-          const {response, document} = answer;
-          if (response.status === 304) {
-            if (selection && (!state.vmAnalysisDocument || !vmAnalysisMatchesSelection(state.vmAnalysisDocument, selection))) {
-              throw new TypeError('VM analysis cache has no matching selection');
+          do {
+            const headers = state.vmAnalysisEtag ? {'If-None-Match': state.vmAnalysisEtag} : {};
+            const answer = await readVmDocument(`/api/analysis/vm${query}`, headers, current, wanted);
+            if (!current()) return;
+            if (!answer) {
+              // Nothing shows the analysis any more. It goes on in the backend, and
+              // the next view of it finds it further on or done.
+              if (state.vmAnalysisDocument) state.vmAnalysisStatus = 'ready';
+              return;
             }
-            state.vmAnalysisStatus = 'ready';
-            noteVmAnalysisCovers(revision, time);
-            await refreshVmOpcodeWorkspace(null, key, current, wanted);
-          } else {
-            if (!response.ok) {
-              const failure = await response.json().catch(() => null);
-              throw new Error(failure?.code === 'dependency_unavailable' && typeof failure.error === 'string'
-                ? failure.error.slice(0, 1024) : `Analyzer returned ${response.status}`);
+            const {response, document} = answer;
+            if (response.status === 304) {
+              if (selection && (!state.vmAnalysisDocument || !vmAnalysisMatchesSelection(state.vmAnalysisDocument, selection))) {
+                throw new TypeError('VM analysis cache has no matching selection');
+              }
+              state.vmAnalysisStatus = 'ready';
+              noteVmAnalysisCovers(revision, time);
+              await refreshVmOpcodeWorkspace(null, key, current, wanted);
+            } else {
+              if (!response.ok) {
+                const failure = await response.json().catch(() => null);
+                throw new Error(failure?.code === 'dependency_unavailable' && typeof failure.error === 'string'
+                  ? failure.error.slice(0, 1024) : `Analyzer returned ${response.status}`);
+              }
+              if (!isVmAnalysisDocument(document) || !vmAnalysisMatchesSelection(document, selection)) {
+                throw new TypeError('Malformed or mismatched VM analysis response');
+              }
+              state.vmAnalysisEtag = response.headers.get('ETag');
+              state.vmAnalysisStatus = 'ready';
+              state.vmAnalysisDocument = document;
+              state.lastValidAnalysisFindings = vmFindingsFromAnalysis(document);
+              state.vmFindings = vmVisibleFindings(state);
+              noteVmAnalysisCovers(revision, time);
+              await refreshVmOpcodeWorkspace(document, key, current, wanted);
             }
-            if (!isVmAnalysisDocument(document) || !vmAnalysisMatchesSelection(document, selection)) {
-              throw new TypeError('Malformed or mismatched VM analysis response');
-            }
-            state.vmAnalysisEtag = response.headers.get('ETag');
-            state.vmAnalysisStatus = 'ready';
-            state.vmAnalysisDocument = document;
-            state.lastValidAnalysisFindings = vmFindingsFromAnalysis(document);
-            state.vmFindings = vmVisibleFindings(state);
-            noteVmAnalysisCovers(revision, time);
-            await refreshVmOpcodeWorkspace(document, key, current, wanted);
-          }
-          if (!current()) return;
-          await refreshVmHostLinks(wanted);
+            if (!current()) return;
+            await refreshVmHostLinks(wanted);
+            if (current() && response.status !== 304 && earlier()) renderVmLab();
+          } while (current() && earlier() && wanted());
         } catch (error) {
           if (!current()) return;
           retainVmAnalysisOnFailure(state,

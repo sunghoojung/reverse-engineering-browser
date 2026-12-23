@@ -63,10 +63,11 @@ session, each poll that found new evidence reads it again, but never sooner than
 ten times what the last read took, at most 30 seconds, so the page's cost does
 not follow the capture rate. The end of the VM menu row says which part of the
 session the findings hold for: **Whole session analyzed**, or **Analyzed up to**
-the time of the read when records came after it. While the backend is still
-analyzing, the notice says how far it is, and leaving the view ends the
-questions, not the analysis. An Analyst script that takes the VM analysis waits
-for the one of what is stored when it starts.
+the last time they held every stored record. While the backend is still
+analyzing, the page shows the last analysis there is, or how far the first one
+is, and asks again until an answer holds every record stored when it first
+asked. Leaving the view ends the questions, not the analysis. An Analyst script
+that takes the VM analysis waits for such an answer too.
 
 ## VM desktop workspace
 

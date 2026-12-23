@@ -24,8 +24,8 @@ root `BUILD.gn`:
 The cctests of patches `0031`, `0033` and `0036` had this code inside them. They
 now use the library, so the tests and the program run the same code. (The cctest
 of patch `0035` keeps a small replayer of its own.) V8 patch `0045` adds the part
-that plays a light recording, and `0046` what [pages of real sites](#pages-of-real-sites)
-do. The standalone V8 jobs build the program and run it
+that plays a light recording, and `0046` and `0053` what
+[pages of real sites](#pages-of-real-sites) do. The standalone V8 jobs build the program and run it
 on every recording the cctests write.
 
 A replay needs the V8 revision, patches and flags that recorded, so the program
@@ -114,6 +114,17 @@ closed the stream and `process_exit` when it stops where its process did, as a
 renderer's main stream does. Neither says that the page had finished: a match
 covers what the page did until the recording stopped. It is `neither` for a
 stream the recorder or the producer gave up.
+
+A process can end in the middle of page code. The replay goes on to the last word
+and the run is `matched`, or `matched_incomplete` with one more line in
+`recording_lacks` when the recording does not hold all of what the page had done:
+
+- A light recording says where the page was only when it calls out. When its code was
+  still running at the end, the line begins `the steps after the last input, at word`
+  and names that word and the place of the last call. How far the page got after it
+  is in no recording.
+- The recording can stop between a record and what tells what it belongs to. The line
+  then begins `what the words from`, with the number of the first such word.
 
 A changed input that alters no decision and nothing the page hands out cannot be
 seen by any replay. The digests of the chunk files are what protect against that,
@@ -213,7 +224,7 @@ happens at each:
 | An object with access checks, such as a cross-origin window | made with nothing in it. The page gets what the recording shows the browser answering |
 | A function that the browser compiled itself | the handler in an attribute, such as `onclick`, is compiled again from its text. Another is refused, with its script |
 | Another window in the same thread, such as a same-site frame | made from the same dump |
-| The global of a worker | its own interfaces need a dump of a worker, which `collect.mjs --page full --constants` leaves as `worker.json`. Without it a worker that uses them leaves the recording |
+| The global of a worker | each kind has interfaces of its own and needs a dump of its own. `collect.mjs --page full --constants` leaves `worker.json`, `shared-worker.json`, `service-worker.json` and `audio-worklet.json`. Without one a worker that uses them leaves the recording. No dump can be made of a paint, layout or animation worklet |
 | A function whose source is not native, in a dump taken after page code ran | made, and listed under `problems` |
 | A class that answers for names or numbers (an interceptor) | made only when the recording shows one answering. If none ever answered, a lookup finds nothing, and in the browser it would have been a recorded call: the replay leaves the recording there |
 | A plain property that the browser makes at first use | the same: from the recording |
@@ -366,7 +377,10 @@ It prints one line for each stream, with the folder of that replay below it, and
 then the count: `matched`, or the verdict with the place and the reason. A stream
 the program cannot play does not stop the next one. The exit code is that of the
 worst stream. `--worker-global` is the dump for the streams of workers, whose
-global is another than the page's.
+global is another than the page's. Give it once for each kind the page has: dedicated,
+shared and service workers and audio worklets each have a global of their own. The tool
+reads in every dump whose global it is and picks the one for the thread. A stream of a
+kind that no given dump fits is refused, and the reason names the file to make.
 
 Each replay is stored under `<session>/recording-replays/<n>/`, never under
 `recording/` or in the event store. `replay.json` is the program's report, and

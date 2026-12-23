@@ -75,7 +75,7 @@ and only the sessions of failed cases are kept there.
 | `--site-shapes` | Run the [site shapes](#the-site-shapes) instead of the seven |
 | `--replay-program PATH` | Replay the page's streams with `tools/replay-recording.py` and this `reb-replay`. It runs the recorded code of these owned pages again. Without it, replay is not checked |
 | `--replay-global PATH` | The `tools/global-shape` dump of the browser under test, passed to the replay |
-| `--replay-worker-global PATH` | The dump of a worker's global, for the streams of workers. Without it they get the other dump |
+| `--replay-worker-global PATH` | The dump of a worker's global, for the streams of its kind of worker, repeatable. Without any they get the other dump |
 | `--light` | A light recording instead ([below](#the-light-recording)). A case passes when nothing failed and every outside input is held; it shows as `inputs held`, never `complete`. With `--replay-program` the replay is checked too; the program must have V8 patch `0045` |
 
 ### The site shapes
@@ -359,7 +359,7 @@ and not compared); the pair has not been tried.
 Describe the global of the browser that recorded and replay the session. Every
 stream is played, and each gets a line and a folder of its own. `--stream` plays one
 alone (the manifest lists each stream's thread and size), and a page with workers
-needs `--worker-global` as well:
+needs `--worker-global` as well, once for each kind of worker:
 
 ```sh
 cd "$REPO"

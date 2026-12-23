@@ -166,7 +166,9 @@ capture configuration costs a page that times itself. See
 `tools/global-shape/collect.mjs` opens an owned loopback page in a browser with a new
 profile and writes what `walk.js` finds there: the names, kinds and order of
 everything on the page's global, with digests in place of values. `compare.mjs` names
-each difference between two dumps. The result and its use are in
+each difference between two dumps. With `--page full` it also leaves one dump for each
+kind of worker: dedicated, shared, service, and an audio worklet. The last two need a
+secure page, so not with `--insecure`. The result and its use are in
 [reading values from a replay](../docs/product/value-replay-v1.md#the-pages-global).
 
 ## Integrated browser inputs

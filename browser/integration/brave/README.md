@@ -1072,6 +1072,18 @@ and refuses a recording of an older browser that names such properties and does 
 hold them. `test-reb-host-inputs` holds the rules, and `test-reb-replay-globals`
 replays a page that reads such a `stack`. The patch needs no Chromium change.
 
+V8 patch `0053` lets `reb-replay` play what
+[ordinary pages](../../../docs/product/replay-tool-v1.md#pages-of-real-sites) do and it
+could not: an error nobody catches, options with getters, `isTrusted` of an event,
+`new Image()`, records such as the headers of a `fetch`, a stream piped through
+another, a second window, and the documents that follow in a process after a
+navigation. A recording that ends in the middle of page code is played to its end, and
+a match says what of the page's run the recording does not hold. The patch changes
+`src/reb-replay/` and its tests. In the V8 of a browser it adds one test to a hook of
+the recorder, for a flag that only a replay sets, so recordings stay the same.
+`test-reb-replay-pages` records such pages complete and light, and replays them. The
+patch needs no Chromium change and applies on top of `0051`, with or without `0052`.
+
 V8 patch `0039` moves the replaying code of those tests into a library,
 `src/reb-replay/`, and adds the program `reb-replay`, which replays a recording
 folder. In V8 it changes three places a browser runs, each behind one pointer that

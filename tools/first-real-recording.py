@@ -76,7 +76,7 @@ SITE_CASES = [(name, f"{name}.html", {1: 1}) for name in (
     "canvas-pixels", "frozen", "listed-names")]
 SITE_CASES += [("other-site", "other-site.html", {1: 2}), ("blob-worker", "blob-worker.html", {1: 1, 2: 1}),
                ("worker-global", "worker-global.html", {1: 1, 2: 1})]
-KINDS = {1: "main thread", 2: "dedicated worker"}
+KINDS = {1: "main thread", 2: "dedicated worker", 3: "shared worker", 4: "service worker", 6: "audio worklet"}
 CONTENT_TYPES = {".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm",
                  ".json": "application/json"}
 SETTINGS_KEPT = re.compile(r"REB_.*_BINARY|REB_ORIGIN_TRACE_BACKEND|REB_VM_ANALYZER|REB_DEOBFUSCATOR_WORKER")
@@ -317,10 +317,11 @@ class Browser:
         command = [sys.executable, str(self.options.replay_tool), "--session", str(directory),
                    "--program", str(self.options.replay_program), "--stream", str(stream),
                    "--confirm-offline-execution"]
-        described = self.options.replay_worker_global if kind != 1 else None
-        described = described or self.options.replay_global
-        if described:
-            command += ["--global", str(described)]
+        # The tool picks the one of this thread's kind.
+        if self.options.replay_global:
+            command += ["--global", str(self.options.replay_global)]
+        for described in self.options.replay_worker_global:
+            command += ["--worker-global", str(described)]
         done = subprocess.run(command, capture_output=True, text=True, check=False, timeout=3900)
         verdict = {0: "matched", 3: "left", 4: "refused", 5: "matched_incomplete"}.get(done.returncode)
         said = (done.stdout + done.stderr).strip()
@@ -627,7 +628,8 @@ def parse(arguments):
     parser.add_argument("--site-shapes", action="store_true")
     parser.add_argument("--replay-program", type=Path)
     parser.add_argument("--replay-global", type=Path, help="a tools/global-shape dump of the browser under test")
-    parser.add_argument("--replay-worker-global", type=Path, help="the same of a worker, for the workers' streams")
+    parser.add_argument("--replay-worker-global", type=Path, action="append", default=[],
+                        help="the same of a worker, once for each kind of worker")
     parser.add_argument("--light", action="store_true")
     parser.add_argument("--reb-api", type=Path, default=target / "reb-api")
     parser.add_argument("--backend", type=Path, help="default: origin-trace-backend beside --reb-api")
@@ -635,7 +637,8 @@ def parse(arguments):
     parser.add_argument("--end-timeout", type=int, default=1100, help="the verifier alone may take 15 minutes")
     parser.add_argument("--index-timeout", type=int, default=600)
     options = parser.parse_args(arguments)
-    for name in ("brave_binary", "sessions_root", "reb_api", "replay_program", "replay_global", "replay_worker_global", "backend"):
+    options.replay_worker_global = [path.expanduser().absolute() for path in options.replay_worker_global]
+    for name in ("brave_binary", "sessions_root", "reb_api", "replay_program", "replay_global", "backend"):
         value = getattr(options, name)
         if value is not None:
             setattr(options, name, value.expanduser().absolute())

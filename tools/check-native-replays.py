@@ -35,6 +35,7 @@ RECORD_BIT, ENTRY_BIT = 1 << 63, 1 << 62
 STREAM_BEGIN, STREAM_END, TASK_BEGIN, BLOB_BEGIN, BLOB_DATA = 1, 8, 9, 4, 5
 JS_FUNCTION, JS_SCRIPT = 0x10, 0x17
 HOST_ENTITY, HOST_CALL, HOST_RETURN, HOST_READ, HOST_PLACE = 0x30, 0x32, 0x33, 0x39, 0x3E
+HOST_ENTER, HOST_EXIT = 0x34, 0x35
 FUNCTION_ENTITY = 2
 WASM_CALL_WENT_ON = 12  # a kind of HOST_READ
 INT_TAG, NOT_KEPT_TAG = 0x04, 0x0D
@@ -675,6 +676,66 @@ def check_not_whole(replays, folders, scratch):
     return checked
 
 
+def check_cut_in_page_code(replays, folders):
+    """A page that runs when its process ends leaves a stream cut in the middle of its code."""
+    checked = []
+
+    def one(source, words, *extra):
+        folder = replays.scratch / f"cut-{replays.count}"
+        write_recording(folder, words)
+        manifest = json.loads((folder / "manifest.json").read_text())
+        manifest["streams"][0]["state"] = "producer_gone"
+        (folder / "manifest.json").write_text(json.dumps(manifest))
+        if (source / "global.json").is_file():
+            shutil.copy(source / "global.json", folder)
+        return replays.run(folder, source.name, *extra)
+
+    # Every step up to the last word matches, and so does every state up to there.
+    # The replay's own recording has all those words and then an end, as its readers need.
+    stack = folders / "host-inputs-Replay-values-stack-machine"
+    ran, truth = words_of(stack), (stack / "truth.jsonl").read_text().splitlines()
+    recipe = replays.scratch / "recipe-cut.json"
+    recipe.write_text(json.dumps(javascript_recipe(stack, "switch (op)", ["pc", "op", "sp", "count", "limit", "stack"])))
+    # The page's decisions stand between the records.
+    steps = set(range(len(ran))) - {word for at, _, _, count in records(ran) for word in range(at, at + 1 + count)}
+    before = 0
+    for part in (3, 6, 9):
+        cut = ran[:sorted(steps)[len(steps) * part // 10] + 1]
+        answer = one(stack, cut, "--values", str(recipe))
+        read = [json.loads(line)["values"] for line in (answer["out"] / "values.jsonl").read_text().splitlines()]
+        told = f"a complete recording of {len(cut)} words: {answer['verdict']}, {len(read)} states: {answer['why']}"
+        assert answer["verdict"] == "matched" and answer["ended_by"] == "process_exit", told
+        replayed = words_of(answer["out"] / "recording")
+        assert first_difference(cut, replayed[:len(cut)]) is None, told
+        assert whole(replayed) and replayed[-1] == len(replayed) - 2, (told, replayed[-1], len(replayed))
+        assert before <= len(read) <= len(truth) and read == [json.loads(line) for line in truth[:len(read)]], told
+        before = len(read)
+        checked.append(told)
+    assert before > 100, before
+    # A dialog that is open when the process ends leaves the page in a call. The
+    # word after a whole record is the one V8 had in progress.
+    call = [at + 1 + count for at, kind, _, count in records(ran) if kind == HOST_CALL][-1]
+    answer = one(stack, ran[:call] + [0])
+    assert answer["verdict"] == "matched" and answer["word"] == call, answer
+
+    # A light recording has no step after its last input, so where the page's code
+    # still ran the replay names that input. Where it did not, nothing is missing.
+    page = folders / f"{LIGHT}PageOptions"
+    ran = words_of(page)
+    found = list(records(ran))
+    inside = next(at + 1 + count for at, kind, _, count in found[len(found) // 2:] if kind == HOST_RETURN)
+    outside = next(at + 1 + count for at, kind, _, count in found if kind == HOST_EXIT)
+    for end, verdict in ((inside, "matched_incomplete"), (outside, "matched")):
+        answer = one(page, ran[:end] + [0])
+        told = f"a light recording of {end} words: {answer['verdict']}: {answer['why']}"
+        assert answer["verdict"] == verdict and answer["ended_by"] == "process_exit", told
+        assert ("the steps after the last input, at word" in answer["why"]) == (verdict != "matched"), told
+        checked.append(told)
+    for line in checked:
+        print("  " + line, flush=True)
+    return checked
+
+
 def check_host_zone(replays, folders):
     """The time zone is the recording's: another one on the host changes nothing."""
     # A zone no recording is made in, 45 minutes off any whole hour.
@@ -765,6 +826,7 @@ def main():
             ("light broken", lambda: check_light_broken(replays, folders)),
             ("crafted", lambda: check_crafted(replays, folders, scratch)),
             ("not whole", lambda: check_not_whole(replays, folders, scratch)),
+            ("cut in page code", lambda: check_cut_in_page_code(replays, folders)),
             ("stack machine", lambda: check_values(
                 replays, folders / "host-inputs-Replay-values-stack-machine",
                 javascript_recipe(folders / "host-inputs-Replay-values-stack-machine", "switch (op)",

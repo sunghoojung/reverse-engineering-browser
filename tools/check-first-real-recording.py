@@ -215,13 +215,13 @@ def check_replay_tool_answers(root):
     tool.write_text("import sys\nprint('The replay failed: Debug check failed')\nprint('frame\\n' * 500)\nsys.exit(1)\n")
     state, said = browser.replay(root, 1, 1)
     assert state == "failed" and "Debug check failed" in said, said
-    # A worker's stream is replayed with the worker's description when there is one.
-    tool.write_text("import sys\nprint('The replay failed: ' + sys.argv[sys.argv.index('--global') + 1])\nsys.exit(1)\n")
-    for given, kind, used in [((), 2, "page.json"), (("--replay-worker-global", "/worker.json"), 2, "worker.json"),
-                              (("--replay-worker-global", "/worker.json"), 1, "page.json")]:
-        browser.options = options_for(root, "--replay-program", "/bin/true", "--replay-global", "/page.json", *given)
-        browser.options.replay_tool = tool
-        assert used in browser.replay(root, 1, kind)[1]
+    # The replay tool gets every description there is, and picks the thread's own.
+    tool.write_text("import sys\nprint('The replay failed: ' + ' '.join(sys.argv[1:]))\nsys.exit(1)\n")
+    browser.options = options_for(root, "--replay-program", "/bin/true", "--replay-global", "/page.json",
+                                  "--replay-worker-global", "/worker.json", "--replay-worker-global", "/shared.json")
+    browser.options.replay_tool = tool
+    given = "--global /page.json --worker-global /worker.json --worker-global /shared.json"
+    assert given in browser.replay(root, 1, 2)[1]
 
 
 def check_run_and_report(root):

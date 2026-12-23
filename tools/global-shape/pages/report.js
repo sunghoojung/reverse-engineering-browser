@@ -47,9 +47,12 @@ const getters = function* () {
   }
 };
 
+const globalShape = () =>
+  describeGlobalShape(globalThis, forReplay ? { constants: true, getters: getters() } : {});
+
 const reportGlobalShape = (name) => {
   const begin = performance.now();
-  const dump = describeGlobalShape(globalThis, forReplay ? { constants: true, getters: getters() } : {});
+  const dump = globalShape();
   const milliseconds = Math.round(performance.now() - begin);
   return fetch(`/dump/${name}?${milliseconds}`, { method: 'POST', body: JSON.stringify(dump) });
 };

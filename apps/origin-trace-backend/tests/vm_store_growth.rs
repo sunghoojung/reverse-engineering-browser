@@ -48,30 +48,25 @@ fn session(root: &Path, records: u64) {
 }
 
 /// How many dispatches the analysis of a session accepted, and the most
-/// memory its process held, in bytes.
+/// memory any analysis of this process held so far, in bytes.
 fn analyzed(records: u64) -> (u64, u64) {
     let root = tempfile::tempdir().unwrap();
     session(root.path(), records);
-    let child = Command::new(env!("CARGO_BIN_EXE_origin-trace-vm"))
+    let status = Command::new(env!("CARGO_BIN_EXE_origin-trace-vm"))
         .arg("--artifacts")
         .arg(root.path())
         .arg("--events")
         .arg(root.path().join("events.jsonl"))
         .stdout(std::process::Stdio::null())
-        .spawn()
+        .status()
         .unwrap();
-    let mut status = 0;
-    // SAFETY: `usage` is a plain C struct the call fills in, and nothing else
-    // waits for this child.
+    assert!(status.success());
+    // SAFETY: `usage` is a plain C struct the call fills in.
     let peak = unsafe {
         let mut usage: libc::rusage = std::mem::zeroed();
-        assert_eq!(
-            libc::wait4(child.id() as i32, &mut status, 0, &mut usage),
-            child.id() as i32
-        );
+        assert_eq!(libc::getrusage(libc::RUSAGE_CHILDREN, &mut usage), 0);
         usage.ru_maxrss as u64
     };
-    assert_eq!(status, 0);
     let workspace: Value = serde_json::from_slice(
         &fs::read(root.path().join("analysis/vm-opcode-workspace-v2.json")).unwrap(),
     )
@@ -83,8 +78,10 @@ fn analyzed(records: u64) -> (u64, u64) {
 
 #[test]
 fn ten_times_the_records_of_the_same_sites_cost_no_more_memory() {
-    // Both keep the most rows a workspace lists.
-    let (few, many) = (analyzed(5_000), analyzed(50_000));
+    // Both keep the most rows a workspace lists. The small one goes first, so
+    // that what the second adds to the peak is its own.
+    let few = analyzed(5_000);
+    let many = analyzed(50_000);
     assert_eq!((few.0, many.0), (5_000, 50_000));
     let grown = many.1.saturating_sub(few.1);
     assert!(

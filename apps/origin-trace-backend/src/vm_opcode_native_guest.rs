@@ -570,7 +570,7 @@ pub(super) fn collect(
     root: &Path,
     module: &Value,
     bytes: &[u8],
-    mut wasm: Option<&mut Module<'_>>,
+    wasm: Option<&mut Module<'_>>,
     artifacts: &SnapshotArtifacts,
     stream: &Stream,
 ) -> Samples {
@@ -582,7 +582,7 @@ pub(super) fn collect(
         return result;
     };
     // Without a module no record can be checked against its exact site.
-    let Some(wasm) = wasm.as_deref_mut() else {
+    let Some(wasm) = wasm else {
         result.undecodable = named.malformed + named.dispatches.len() as u64;
         return result;
     };

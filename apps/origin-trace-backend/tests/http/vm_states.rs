@@ -6,33 +6,6 @@ use serde_json::{Value, json};
 #[path = "../support/vm_states.rs"]
 mod guests;
 
-/// A replay that followed two dispatchers and came to the first of them.
-fn write_replay(server: &Server, states: &guests::File) {
-    let file = |name: &str, value: Value| {
-        server.file(
-            &format!("recording-replays/1/{name}"),
-            value.to_string().as_bytes(),
-        )
-    };
-    server.file("recording-replays/1/states.bin", &states.0);
-    file(
-        "run.json",
-        json!({"schema": "reb-recording-replay-run-v1", "derived": true, "verdict": "matched", "stream": 1, "word": 7}),
-    );
-    let follow = json!({"site": {"source_sha256": "ab", "anchor_offset": 5}, "follow": true});
-    file(
-        "input-values.json",
-        json!({"schema": "reb-replay-values-v1", "javascript": [follow, follow]}),
-    );
-    file(
-        "replay.json",
-        json!({"values": {"sites": [
-            {"found": true, "offset": 7, "states": 610, "followed": 610, "left_out": 0, "problem": ""},
-            {"found": false, "offset": 0, "states": 0, "followed": 0, "left_out": 0, "problem": "the script never ran"},
-        ]}}),
-    );
-}
-
 struct Asker<'a>(&'a Server);
 
 impl Asker<'_> {
@@ -71,7 +44,7 @@ async fn a_machine_is_read_from_its_replay_by_contract() {
     assert_eq!(empty["tools"]["ready"], false, "{empty:#}");
 
     let (states, steps, _) = guests::stack_machine(40);
-    write_replay(&server, &states);
+    guests::write_replay(server.root.path(), &states);
     let listed = ask.get("", "?wait_ms=50", 200).await;
     let sites = listed["replays"][0]["sites"].as_array().unwrap();
     assert_eq!((sites.len(), sites[0]["steps"].clone()), (2, json!(610)));
@@ -181,7 +154,7 @@ async fn a_machine_is_read_from_its_replay_by_contract() {
 async fn a_machine_in_webassembly_and_a_loop_that_is_none_are_read_by_contract() {
     let server = Server::start().await;
     let ask = Asker(&server);
-    write_replay(&server, &guests::register_machine(100).0);
+    guests::write_replay(server.root.path(), &guests::register_machine(100).0);
     let machine = ask.get("/machine", "?replay=1", 200).await;
     assert_eq!(
         (machine["language"].clone(), machine["verdict"].clone()),
@@ -211,7 +184,7 @@ async fn a_machine_in_webassembly_and_a_loop_that_is_none_are_read_by_contract()
     ask.get("/machine", "?replay=1&position=0&program=1", 422)
         .await;
     // Another file in the same place is read anew.
-    write_replay(&server, &guests::reader_loop(30));
+    guests::write_replay(server.root.path(), &guests::reader_loop(30));
     let machine = ask.get("/machine", "?replay=1", 200).await;
     assert_eq!(
         (machine["verdict"].clone(), machine["position"].clone()),
@@ -227,12 +200,12 @@ async fn a_machine_in_webassembly_and_a_loop_that_is_none_are_read_by_contract()
     }
     // Half a file is one whose replay was stopped, and other bytes are damage.
     let (states, ..) = guests::stack_machine(40);
-    write_replay(
-        &server,
+    guests::write_replay(
+        server.root.path(),
         &guests::File(states.0[..states.0.len() / 2].to_vec()),
     );
     assert_eq!(ask.get("/machine", "?replay=1", 200).await["whole"], false);
-    write_replay(&server, &guests::File(b"no states".to_vec()));
+    guests::write_replay(server.root.path(), &guests::File(b"no states".to_vec()));
     let refused = ask.get("/machine", "?replay=1", 422).await;
     assert!(
         refused["error"]

@@ -597,8 +597,13 @@ it.
 
   What it writes is a derived record, never captured evidence. It is as sensitive
   as the recording, goes with it on `capture clear` and is never in an evidence
-  package. No API operation or MCP tool starts a replay, and nothing starts one
-  from analysis or on a schedule.
+  package. One API operation and MCP tool starts a replay, `vm_state_action`
+  (the VM workspace's "Find the VMs" button), which runs it through this launcher to
+  read [what a guest VM held](docs/product/vm-states-v1.md). It refuses a request
+  without `confirm_offline_execution: true` before it reads anything, refuses a
+  session that has not ended, and through `reb-api mcp` is listed only at Full access,
+  as every read of those states is. Nothing starts a replay from analysis or on a
+  schedule.
 
 - The native Console defaults to a separate disposable browser profile. Explicit
   Live capture mode additionally requires a specifically selected native document

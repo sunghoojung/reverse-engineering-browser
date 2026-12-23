@@ -1,0 +1,147 @@
+# The states of a guest VM, v1
+
+A guest VM is an interpreter that a page brings along, in JavaScript or in
+WebAssembly. It has a program of its own, and often registers, a stack and a memory
+of its own. This part of Origin Trace shows what such a VM held at every step of its
+run, and works out by itself which value is what.
+
+It is built on [light recordings](replay-tool-v1.md#a-light-recording) and the
+[replay tool](replay-tool-v1.md). The page runs close to its own speed while it is
+recorded. The heavy work, looking at everything the VM can reach at each of its
+steps, happens later and offline.
+
+## From a page to its states
+
+1. Record a page you own or are authorized to test, with `light_recording` (or
+   `complete_recording`), and end the session.
+2. Start the job: "Find the VMs" in the VM workspace, or `vm_state_action` `start`.
+   It plays the recording again through
+   [`tools/replay-recording.py`](../../tools/replay-recording.py), which takes the
+   network and the rest of the machine away from the recorded code.
+3. The job reads from the steps of that replay which places of the code choose
+   between many handlers. It has a short look, of 4,096 steps, at the six likeliest,
+   and at the next 24 when none of them is a VM for sure. With none in a thread it
+   goes on to the next thread.
+4. Where registers, a stack or a program are found, the recording is played once
+   more and every step is kept, in `states.bin`
+   ([format](../../protocol/vm-states-v1.md)). When the short look already had every
+   step, it is the one that stays.
+
+The replays stand in the session's `recording-replays/`, user-only, and go with
+`capture clear`. One job runs at a time.
+
+## What is found, and how
+
+Names are never looked at: an obfuscated page has none that mean anything. What
+counts is how values change over some thousand steps.
+
+| Role | What it does |
+| --- | --- |
+| Position | A number that walks through a list, and what it lands on tells which handler runs |
+| Program | The list, text or bytes it walks through |
+| Instruction | What was fetched from the program for this step |
+| Registers | A list whose changing slot is the one the instruction names |
+| Stack | A list that gets longer and shorter at its end, or the slots below a pointer that goes up and down |
+| Variables | Slots that an instruction names and that are not where it computes |
+| Memory | A list or bytes where a register or a pointer says which slot changes |
+| Output, scratch, counter, flag, handlers | What only grows, what every instruction overwrites, what counts, what takes two values, and the table the dispatcher calls from |
+
+This covers every way a page can build one that we know of:
+
+- a `switch`, a ladder of `if`s, a table of functions, or handlers that call the next;
+- a program in a list of numbers, in a typed array, in a text, as one list for each
+  instruction, or in the memory of a WebAssembly module;
+- registers in a list, on an object, in variables of their own, or in memory;
+- operands cut out of one number, or standing behind the operation.
+
+In WebAssembly nothing has a name or a type. There are locals, one memory and what
+the dispatcher picked, and each write is explained by an address: a pointer, plus a
+slot number from the instruction times the size of a slot.
+
+Each role has what was counted for it (`why`) and how sure that makes it:
+
+- **strong**: it held on nearly every step that was looked at;
+- **likely**: it held on most, or one part of it was not worked out;
+- **unsure**: a guess, shown as one.
+
+When the search names the wrong value, choose another: `position` and `program` take
+the ID of any value, and everything else is worked out again from there. Nothing is
+stored: the choice is part of the question.
+
+A place that chooses between handlers and is no VM, such as a tokenizer, is shown as
+"none", with the reason and with its values.
+
+## What an instruction did
+
+For each operation the search looks for the one rule that gives what the
+instruction stored: a value, or two values and an operator, such as
+`registers[3] = registers[1] ^ 77`. A rule is taken only when it gives the stored
+value on every run that was looked at, and it is computed again at each step that is
+shown. Where it does not give the value, or no rule was found, the answer says what
+changed and `understood` is false.
+
+That is also how a value is followed. `trace_vm_value` goes back over the
+instructions that made it, to the constants and inputs it came from, and forward to
+the ones that use it. A write that leaves a value as it was (`a ^ 0`) changes
+nothing in the states and is found by its rule.
+
+## Speed and size
+
+Measured on the pages of our own that the lane was built with, and on one made-up
+run, on an Apple M-series laptop.
+
+| | |
+| --- | --- |
+| The whole job, seven VMs in JavaScript and WebAssembly (Lua and QuickJS among them) | 1 to 11 seconds |
+| States of 2,077 steps of Lua in WebAssembly, memory 16 MiB | 0.5 MB |
+| Reading a run of 1,000,000 steps, once | 0.1 s |
+| Finding its roles and rules, once | 0.5 s |
+| Any step of it, with what changed since any other | 0.1 ms |
+| A page of 100 steps | 0.5 ms |
+
+The states of a long run are kept in files without a name that the system maps, so
+they do not have to fit into memory. The four machines read last stay open.
+
+## What it cannot do
+
+- Values that live only in locals of a WebAssembly function other than the
+  dispatcher's are not reached. The answer then says the machine is unsure, and why.
+- A value set and used up inside one instruction is not seen: the state is read once
+  for each step, at the dispatcher.
+- A program that is decrypted as it runs is shown as `sealed`: its operations are
+  numbered by the handler the dispatcher picked.
+- Handlers that each choose the next have no one dispatcher. Such a program shows as
+  several places with a part of the run each.
+- A replay that left the recording shows a run of its own from there on. Every answer
+  has the verdict of its replay.
+- What was too much to keep at one step is counted in `left_out`.
+
+## Who may start it
+
+The job runs captured code, so [SAFETY.md](../../SAFETY.md) sets the rules: only on
+a request that says so (`confirm_offline_execution`), only for a target the
+session's authorization covers, for an agent only at Full access, never on a
+schedule, and never from an analysis. The values are captured content, so through
+`reb-api mcp` every read of them is listed at Full access only.
+
+## Setting it up
+
+The job needs `reb-replay`, which is built with the browser
+([where it lives](replay-tool-v1.md#where-it-lives)), and for a page's recording the
+dump of that browser's global. The backend looks for `reb-replay/reb-replay` beside
+itself, or `build/reb-replay/reb-replay` in a source checkout, and beside it for
+`window.json` and `worker.json`, the names `tools/global-shape/collect.mjs` gives
+its dumps. `--replay-program`, `--replay-global`, `--replay-worker-global` and
+`--replay-launcher` (or `REB_REPLAY_PROGRAM`, `REB_REPLAY_GLOBAL`,
+`REB_REPLAY_WORKER_GLOBAL` and `REB_REPLAY_LAUNCHER`) name others. Without the
+program every read still works on replays that are there, and `tools.missing` says
+why no job can start.
+
+## Where the code is
+
+- `src/reb-replay/` in V8 patch `0048`: follows a dispatcher and writes the file.
+- `apps/origin-trace-backend/src/vm_state/`: reads the file (`machine`), finds the
+  roles (`finder`, `finder_wasm`) and the rules (`meaning`), and answers (`view`,
+  `listing`, `trace`, `picture`).
+- `apps/origin-trace-backend/src/vm_replay/`: the job, and the machines kept open.
+- `apps/origin-trace-backend/src/app/vm_states.rs`: the routes.

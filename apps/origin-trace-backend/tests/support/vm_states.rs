@@ -2,6 +2,8 @@
 //! guest VMs that run here and write what they hold at every step, the way a replay
 //! that follows them does.
 #![allow(dead_code)]
+use serde_json::{Value, json};
+use std::path::Path;
 
 /// Kinds of a place's key.
 pub const NAME: u8 = 0;
@@ -321,4 +323,31 @@ pub fn reader_loop(times: usize) -> File {
     }
     file.end(steps);
     file
+}
+
+/// The folder a replay leaves in a session: it followed two dispatchers and came to
+/// the first of them.
+pub fn write_replay(session: &Path, states: &File) {
+    let folder = session.join("recording-replays/1");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("states.bin"), &states.0).unwrap();
+    let file = |name: &str, value: Value| {
+        std::fs::write(folder.join(name), value.to_string()).unwrap();
+    };
+    file(
+        "run.json",
+        json!({"schema": "reb-recording-replay-run-v1", "derived": true, "verdict": "matched", "stream": 1, "word": 7}),
+    );
+    let follow = json!({"site": {"source_sha256": "ab", "anchor_offset": 5}, "follow": true});
+    file(
+        "input-values.json",
+        json!({"schema": "reb-replay-values-v1", "javascript": [follow, follow]}),
+    );
+    file(
+        "replay.json",
+        json!({"values": {"sites": [
+            {"found": true, "offset": 7, "states": 610, "followed": 610, "left_out": 0, "problem": ""},
+            {"found": false, "offset": 0, "states": 0, "followed": 0, "left_out": 0, "problem": "the script never ran"},
+        ]}}),
+    );
 }

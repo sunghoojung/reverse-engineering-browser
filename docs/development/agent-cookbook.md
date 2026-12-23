@@ -39,7 +39,7 @@ call the level does not list is refused with the level that does.
 | Read only | 1 to 12, 23, 28 to 31, 36, and reading names in 26 |
 | Ask for actions, or Auto-approve (the same tools) | 13, 18 to 20, 25, saving names in 26 |
 | Full access, or `--allow-effects --allow-session-start` | 14 to 17 and 32 to 35, which act on a session the agent started |
-| Full access, or `--allow-content` | 21 and 22, the text search in 23, the screenshot and page text in 33, and the handler source in 36; 27 needs `--allow-effects` too |
+| Full access, or `--allow-content` | 21 and 22, the text search in 23, the screenshot and page text in 33, and the handler source in 36; 27 and 38 need `--allow-effects` too |
 
 24 is about Full access itself, and 37 gives each agent its own level.
 
@@ -1240,7 +1240,8 @@ is there. `reasons` says what is not.
 It records only what came into the page from outside and leaves the compilers on,
 so the page runs much closer to its own speed. It holds no steps: a session gets
 one mode or the other, and the step reads answer 409. The steps come from a later
-replay, which the researcher starts:
+replay. Recipe 38 starts one that also keeps the states of a guest VM. For the steps
+alone the researcher starts
 [`tools/replay-recording.py`](../product/replay-tool-v1.md#beside-the-session) plays
 every thread offline and says for each whether it was the same run.
 `list_recording_streams` then lists it under `replays`, and `get_recording_steps`,
@@ -1363,6 +1364,55 @@ python3 tools/vmre.py handlers --endpoint-file FILE --permission full
 python3 tools/vmre.py program  --endpoint-file FILE --permission full
 ```
 
+## 38. Read the registers, the stack and the memory of a guest VM
+
+For a VM in JavaScript or in WebAssembly, on a page the researcher owns or is
+authorized to test. Record it with `"light_recording": true` (recipe 34), end the
+session, and have the recording played again. This runs the captured code offline
+and in a sandbox, so say so to the researcher before the first time.
+
+```text
+vm_state_action {"body": {"action": "start", "confirm_offline_execution": true}}
+get_vm_states {"wait_ms": 60000}
+```
+
+Ask again while `job.running` is true. `job.outcome` `followed` means there are
+states, in `job.replay` and `job.site`. `no_machine` and `no_dispatcher` are answers
+too: `job.looked_at` has the reason for each place, and `vm_state_action` with
+`dispatcher` follows any of them all the same. `tools.missing` says when this
+computer has no replay program.
+
+Then ask what the VM is made of, and read its program and its run:
+
+```text
+get_vm_machine {"replay": "<replays[0].replay.number>"}
+get_vm_program {"replay": "<replays[0].replay.number>", "limit": 100}
+get_vm_steps {"replay": "<replays[0].replay.number>", "step": 0, "limit": 50}
+get_vm_state {"replay": "<replays[0].replay.number>", "step": 20}
+```
+
+Pass `site` when the replay has more than one VM. Read `verdict`, `sure` and `why` of
+`get_vm_machine` before you rely on a name such as "registers": they are found by how
+values behave. When the position is the wrong value, pass the ID of the right one as
+`position` with every read. The state at a step is what the VM held before that
+instruction ran; what the instruction did shows at the next step.
+
+To follow a value, take the cell a step wrote, or any ID from `get_vm_state`:
+
+```text
+get_vm_steps {"replay": "<replays[0].replay.number>", "writes": "<rows[0].wrote[0].cell>", "limit": 5}
+trace_vm_value {"replay": "<replays[0].replay.number>", "cell": "<rows[0].wrote[0].cell>", "step": 20}
+trace_vm_value {"replay": "<replays[0].replay.number>", "cell": "<rows[0].wrote[0].cell>", "step": 20, "direction": "forward"}
+get_vm_value {"replay": "<replays[0].replay.number>", "cell": "<rows[0].wrote[0].cell>", "step": 20}
+get_vm_pictures {"replay": "<replays[0].replay.number>", "cells": "<rows[0].wrote[0].cell>", "columns": 40}
+```
+
+A row whose `end` is `constant` is a number of the program, `start` was there before
+the first step, and `unknown` is an instruction whose rule was not worked out, so read
+the state before and after it. `understood` false says the same of a step. Report the
+`verdict` of the `replay` in the answer with what you found: nothing in it was
+captured from the page, and below `matched` it is not proved that the page did it.
+
 ## Response shapes at a glance
 
 | Tool | Look at |
@@ -1384,6 +1434,11 @@ python3 tools/vmre.py program  --endpoint-file FILE --permission full
 | `get_native_console` | `binding_id`, `targets` (`frame`, `origin`, `top_relation`, `out_of_process`), `selection` |
 | `native_console_action` `evaluate` | `status`, `type`, `text`, `truncated` |
 | `get_recording_dispatchers` | `dispatchers` (`form`, `executions`, `handler_count`, `score`, `handlers`), or `sequence.choices`, `sequence.next_cursor`, `sequence.exhausted`; `complete`, `index.error` |
+| `get_vm_states` | `tools.missing`, `job` (`doing`, `outcome`, `replay`, `site`, `looked_at`), `replays` |
+| `get_vm_machine` | `verdict`, `sure`, `note`, `roles` (`id`, `role`, `sure`, `why`), `operations.rows` (`op`, `does`), `sealed`, `left_out` |
+| `get_vm_steps`, `get_vm_program` | `rows` (`at`, `op`, `does`, `understood`), then `next_step` or `next_at` |
+| `get_vm_state` | `instruction`, `rows` (`id`, `value`, `changed`, `was`, `set_by`, `items`, `items_left`) |
+| `trace_vm_value` | `rows` (`node`, `from`, `does`, `end`), `unfinished` |
 | `get_native_console_document_start` | `document_start.scripts`, `pending_renderer_processes`, `output.records` |
 | `get_live_wasm` | `availability`, `reason`, `attachments`, `budget`, `observations` |
 | `live_wasm_action` | `status`, `entered`, `memory`, `results` |

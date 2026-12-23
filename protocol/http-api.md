@@ -2173,7 +2173,8 @@ nothing in the answer was captured from the page), `verdict`, `recorded_stream` 
 `agreed_to_word`, the word of the recorded stream up to which the replay agreed with
 it. An answer without `replay` is about the recording. The stream of a replay keeps
 the recorded number, and its words and steps are counted anew. A replay that `failed`
-or is `unfinished` answers 404, and nothing starts a replay from here.
+or is `unfinished` answers 404, and none of these operations starts a replay. One
+does, for [the states of a guest VM](#guest-vm-states).
 
 - `GET /api/recording/streams` (`list_recording_streams`): `recording`, the
   verdict of the recording as a whole, and `streams`, each stream with the
@@ -2409,6 +2410,55 @@ checks: it refuses, removing nothing, while the recorder holds the folder) and
 before the events and every other step, so that no later failure leaves them
 behind; a clear that cannot remove one answers 500 and finishes when repeated.
 An evidence package never contains any of them.
+
+## Guest VM states
+
+Nine operations read what a guest VM held at every step of a replay, and start the
+replay that keeps it. [The design](../docs/product/vm-states-v1.md) says how the VM
+and its registers are found, and [the file format](vm-states-v1.md) what is read.
+Every value is captured content, so through `reb-api mcp` all nine are listed only
+with `--allow-content`; `vm_state_action` needs `--allow-effects` as well.
+
+- `GET /api/recording/states` (`get_vm_states`): the replays that hold states, each
+  with its `sites` (a followed dispatcher each, with the verdict of the job's short
+  look), the `job`, and `tools`, which says whether a job can be started here and
+  what is missing. `wait_ms` (0 to 60000) waits for a running job to end; at most
+  eight reads wait at once, the event waits included.
+- `POST /api/recording/states/actions` (`vm_state_action`): `start` with
+  `confirm_offline_execution: true` plays the recording again, offline, and answers
+  at once with the job. Without the confirmation it is 400 and nothing is read. 409
+  `state_conflict` when a job runs or the replay program is not here. `stream` names
+  a thread, `dispatcher` one place of `get_recording_dispatchers`, and `most_steps`
+  ends the states of each VM after so many steps; the default is every step. `stop`
+  ends the job and the program it started.
+- `GET /api/recording/states/machine` (`get_vm_machine`): the verdict, `roles` and
+  `operations`.
+- `GET /api/recording/states/program` (`get_vm_program`): the program as it ran.
+- `GET /api/recording/states/steps` (`get_vm_steps`): the run, filtered by
+  `operation`, `at` (a place in the program) or `writes` (a cell).
+- `GET /api/recording/states/at` (`get_vm_state`): everything that has a role, at
+  one step, with what changed since another.
+- `GET /api/recording/states/value` (`get_vm_value`): one value in full, in pages.
+- `GET /api/recording/states/trace` (`trace_vm_value`): what a value was made of, or
+  what used it.
+- `GET /api/recording/states/pictures` (`get_vm_pictures`): how values behave over
+  many steps, in as many numbers as a picture has columns.
+
+The seven reads of one VM take `replay` (from `get_vm_states`) and `site` (default
+0), and `position` and `program`, which name another value for these roles when the
+search was wrong. They change that answer only.
+
+A *step* is one instruction of the guest VM, from 0. A *cell* is one thing that can
+change: `12` is what stands at place 12, `12.length` the length of its list, `12[7]`
+an item, and `12@4096` the four bytes at address 4096 of a memory. Places are
+numbered in the order the replay met them, so an ID holds for one site of one replay.
+Every answer has `replay`, with the verdict of that replay: nothing in it was
+captured from the page.
+
+The first read of a machine reads the whole file and works out its roles; the four
+machines read last stay in memory. A file that does not hold what the format says is
+422 with the byte it fails at. A file without its end record is one whose replay was
+stopped: `whole` is false and the steps it has are read.
 
 ## Cross-references
 

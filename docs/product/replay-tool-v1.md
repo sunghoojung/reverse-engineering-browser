@@ -339,6 +339,9 @@ a machine with hundreds of decoded strings within reach, and 150 µs in Lua and
 QuickJS compiled to WebAssembly with 16 MiB of memory.
 `tools/followed_replay_checks.py` holds the checks that CI runs.
 
+Origin Trace writes such recipes itself and works out which of the values are the
+registers, the stack and the memory: [the states of a guest VM](vm-states-v1.md).
+
 ## Beside the session
 
 `tools/replay-recording.py` runs the program on a session's recording: on every

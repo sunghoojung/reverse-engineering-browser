@@ -228,6 +228,33 @@ file and is counted, not compared. V8's files are UTF-8 with each lone
 surrogate replaced, which a script marked as holding one is allowed; every other
 byte must match.
 
+## Guest VM states
+
+`src/vm_state/` reads the `states.bin` of a replay
+([contract](../../protocol/vm-states-v1.md)) and answers about it
+([design](../../docs/product/vm-states-v1.md)):
+
+- `machine` makes an index in one pass over the file: the changes of each cell, in
+  order, so that what a cell held at a step is one search. `column` keeps a long run
+  in a file without a name that is mapped, so a run does not have to fit into memory.
+- `finder` (JavaScript) and `finder_wasm` say which value has which role, `meaning`
+  which rule gives what an instruction stored, and `silent` which instructions wrote
+  a value that was there already. `model` puts them together.
+- `view`, `listing`, `trace` and `picture` make the answers.
+
+`src/vm_replay/` runs the job: it reads the dispatchers of a recording, writes a
+recipe, starts `tools/replay-recording.py` in a process group of its own, and keeps
+the four machines read last. Only `POST /api/recording/states/actions` starts it.
+
+Which runs of an instruction are looked at is drawn at uneven distances
+(`spread.rs`). Every n-th is wrong here: a guest VM runs in loops, and every n-th run
+can be the same place of the loop.
+
+`tests/support/vm_states.rs` has guests that run in the test and write what they
+hold, so each answer is checked against what the guest itself says. For timing,
+`cargo test --release --lib vm_state::tests::a_long_run -- --ignored --nocapture`
+reads a run of `STEPS` steps.
+
 ## Native Wasm observations
 
 See [native-wasm-dispatch-v1](../../protocol/native-wasm-dispatch-v1.md). Runtime

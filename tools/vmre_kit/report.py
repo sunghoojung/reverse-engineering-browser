@@ -250,7 +250,8 @@ def ran_again(session: Session, machine: Machine, how: rerun.Reads, inputs: reru
     if result.outcome["status"] != "returned":
         session.miss("the rest of the run", ending)
     if same is None:
-        session.miss("whether the page made this run", "no whole order was recorded to compare it with; use complete_recording")
+        session.miss("whether the page made this run", "no whole order was kept to compare it with"
+                     + (f": {machine.holes}" if machine.holes else "") + "; use complete_recording")
     elif not same:
         session.miss("the run that the page made", "this is another one, as said above")
 

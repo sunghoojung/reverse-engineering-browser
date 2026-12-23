@@ -24,6 +24,7 @@ from unittest import mock
 from agent_swarm import owned_vm
 from agent_swarm.backend import Backend
 from vmre_kit import bytecode, machine, pagereads, programs, report, rerun, verbs
+from vmre_kit.machines import Handler, Machine, Run, Step
 from vmre_kit.mcp import TARGET, Refused
 from vmre_kit.rerun import Inputs
 from vmre_kit.session import NotAuthorized, Session
@@ -702,8 +703,9 @@ class OnASession(unittest.TestCase):
         self.assertRegex(written, r"slot 1, 3 \| code at \d+ to \d+, calls f3 \| 1x")
         self.assertRegex(written, r"slot any other \| .*never chosen\n")
 
-    def rerun(self, words: list[int], confirm: bool = True, level: str = "full") -> tuple[Session, str]:
-        """`rerun` on the machine that decrypts its program, with the recording and the page's script from stand-ins."""
+    def rerun(self, words: list[int], confirm: bool = True, level: str = "full", samples: list | None = None) -> tuple[Session, str]:
+        """`rerun` on the machine that decrypts its program, with the page's script from a stand-in, and the recording too or
+        these samples in its place."""
         script = f"const words = {words};".encode()
         artifact = {"artifact_id": "90", "kind": "javascript", "byte_size": len(script), "sha256": "5" * 64, "url": "http://127.0.0.1/a.js"}
         function = {"kind": "wasm", "function": 1, "id": 1, "module_sha256": hashlib.sha256(self.sealed).hexdigest()}
@@ -725,8 +727,10 @@ class OnASession(unittest.TestCase):
             return {"sequence": {"choices": [{"handler": one, "depth": 1, "step": at} for at, one in enumerate(steps)], "exhausted": True, "index_complete": True}}
         with tempfile.TemporaryDirectory() as folder, self.backend.client("--permission", level) as client:
             session = Session(Overlay({
-                "list_recording_streams": lambda **_: WHOLE,
-                "get_recording_dispatchers": dispatchers, "get_artifacts": artifacts, "get_artifact_text": text}, client))
+                **({"list_recording_streams": lambda **_: WHOLE, "get_recording_dispatchers": dispatchers} if samples is None else
+                   {"list_recording_streams": lambda **_: {"recorded": False, "streams": []},
+                    "get_events": records("14", self.sealed_site, samples)}),
+                "get_artifacts": artifacts, "get_artifact_text": text}, client))
             said = captured(lambda: verbs.rerun(session, verbs.Options(
                 Path(folder), out=Path(folder, "out.txt"), confirm_offline_execution=confirm, inputs=Inputs(words=["64=90"]))))
             return session, said
@@ -745,14 +749,41 @@ class OnASession(unittest.TestCase):
         self.assertIn("it leaves the recorded order at step 2 of 5", said)
         self.assertTrue(any(line.startswith("the run that the page made") for line in session.missing), session.missing)
 
-    def test_a_run_with_no_recorded_order_beside_it_is_not_called_another_one(self) -> None:
-        sampled = SimpleNamespace(handlers=[], runs=[], site=SimpleNamespace(stream=None))
-        unknown = rerun.compared(sampled, [])
-        self.assertEqual(unknown[0], None)
-        with mock.patch.object(rerun, "compared", return_value=unknown):
-            session, said = self.rerun(self.sealed_words)
-        self.assertIn("there is no recorded order to compare with", said)
-        self.assertEqual([line.partition(":")[0] for line in session.missing], ["whether the page made this run"])
+    def test_a_run_is_compared_with_samples_that_are_all_there(self) -> None:
+        slots = [{4: 1, 5: 2, 3: 0}[function] for function in self.sealed_order]
+        chosen = [(at, slot, function) for at, (slot, function) in enumerate(zip(slots, self.sealed_order))]
+        session, said = self.rerun(self.sealed_words, samples=chosen)
+        self.assertEqual(session.missing, [])
+        self.assertIn("it chose what the samples say at all 5 steps, so these inputs are the page's", said)
+        session, said = self.rerun(self.sealed_words, samples=[*chosen[:3], (3, 0, 3)])
+        self.assertIn("it leaves the sampled order at step 4 of 4: another input than the page's", said)
+        self.assertEqual([line.partition(":")[0] for line in session.missing], ["the run that the page made"])
+        for some in ([*chosen[:2], *chosen[3:]], [*chosen[:2], "gap", *chosen[2:4]]):
+            session, said = self.rerun(self.sealed_words, samples=some)
+            self.assertIn("there is no whole order of the page to compare with", said)
+            self.assertEqual([line.partition(":")[0] for line in session.missing], ["whether the page made this run"])
+
+    def test_which_order_a_run_is_compared_with(self) -> None:
+        """Threads that are mixed are told apart, and a run may be one that the samples show in two parts."""
+        steps = [rerun.Ran(slot) for slot in (3, 1, 4)]
+
+        def compared(*runs: list, stream: dict | None = None, holes: str | None = None) -> bool | None:
+            handlers = [Handler(f"f{slot}", "", "", [slot]) for slot in (1, 3, 4)]
+            return rerun.compared(Machine(SimpleNamespace(stream=stream), handlers, [Run("", steps) for steps in runs], holes=holes), steps)[0]
+        whole = [Step("f3", 0, 3, 1), Step("f1", 0, 1, 1), Step("f4", 0, 4, 1)]
+        other = [Step("f4", 0, 4, 2), Step("f3", 0, 3, 2)]
+        self.assertTrue(compared(whole))
+        self.assertTrue(compared(["2 threads are mixed here", whole[0], other[0], whole[1], other[1], whole[2]]))
+        self.assertTrue(compared(other, whole))
+        self.assertTrue(compared([*whole, *other]))
+        self.assertTrue(compared(whole[:1], whole[1:]))
+        self.assertIs(compared(whole[:1], whole[1:], stream={"stream": 1}), False)
+        self.assertIs(compared(other), False)
+        self.assertIs(compared([*whole[:2], Step("f4", 0, 9, 1)]), False)
+        self.assertTrue(compared([Step("f3"), Step("f1"), Step("f4")], stream={"stream": 1}))
+        self.assertIsNone(compared())
+        self.assertIsNone(compared(whole[:2], holes="1 samples lost"))
+        self.assertTrue(compared(whole, holes="1 samples lost"))
 
     def test_captured_code_runs_only_when_that_was_confirmed(self) -> None:
         with self.assertRaisesRegex(verbs.Failed, "--confirm-offline-execution"):

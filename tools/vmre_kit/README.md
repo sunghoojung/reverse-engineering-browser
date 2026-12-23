@@ -154,8 +154,8 @@ python3 tools/vmre.py rerun --endpoint-file "$FILE" --permission full --confirm-
 bytes each, and `--bytes` one byte each or a saved buffer; `program` prints the
 lists there are. `--write` is one 4-byte number and `--text` a text. `--call` and
 `--arg i32:5` name the function and its arguments, and `--import env.now=5` what
-an import returns. It compares the run with the recorded order, so it can say
-whether these inputs are the page's. With another input it shows branches the
+an import returns. It compares the run with the recorded order, or with samples
+none of which is missing, so it can say whether these inputs are the page's. With another input it shows branches the
 page never took. It knows one shape: a counter and a last-read word at fixed
 places in memory. For another shape name the places yourself with `observe`
 ([contract](../../protocol/wasm-run-v1.md#observed-instructions)).

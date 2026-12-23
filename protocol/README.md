@@ -431,7 +431,7 @@ pages and the local HTTP/CLI contract.
 
 - [Investigation notebook v1](investigation-notebook-v1.md): bounded local research notes and exact retained evidence pins in the existing Analyst library.
 
-[Native WebSocket records v1](native-websocket-v1.md) records WebSocket connections, handshakes and whole messages in the browser: event types 55 to 58, artifact kind 15 with capture origin 21, the message log, and the exclusions for kinds of connection that are not recorded.
+[Native WebSocket records v1](native-websocket-v1.md) records WebSocket connections, handshakes and whole messages in the browser: event types 55 to 58, artifact kind 15 with capture origin 21, the message log, and the exclusions for kinds of connection that are not recorded. [WebSocket capture v1](websocket-capture-v1.md) (retired with CDP) specified bounded CDP message identities, raw payload encoding, loss counters and Traffic inspection.
 
 - [VM execution semantics v1](vm-semantics-v1.md): bounded supplied traces, exact step provenance, declarative hypotheses and differential validation; capture-backend-neutral, no automatic code execution.
 
@@ -469,7 +469,8 @@ kept as historical records: [API observation catalog v1](api-observation-catalog
 [Element screenshot v1](element-screenshot-v1.md),
 [Live Wasm inspection v1](live-wasm-inspection-v1.md)
 (successor for attached-instance commands: [live Wasm instance commands v1](live-wasm-instance-v1.md)),
-and [Paused import-object map v1](paused-import-object-v1.md).
+[Paused import-object map v1](paused-import-object-v1.md) and
+[WebSocket capture v1](websocket-capture-v1.md).
 [Native Wasm dispatch observations](native-wasm-dispatch-v1.md) use a separate
 typed128-byte payload and exact artifact/site validation; they are not legacy
 guest-PC samples.

@@ -3015,7 +3015,7 @@
                 }
               },
               "X-Message-Whole": {
-                "description": "true when the body is the whole message.",
+                "description": "true when the body is the whole message, and its end came.",
                 "schema": {
                   "type": "string",
                   "enum": [
@@ -28977,7 +28977,7 @@
                 },
                 "_reb_missing": {
                   "type": "string",
-                  "description": "Why data does not hold it whole."
+                  "description": "Why data does not hold it whole, as missing in get_websocket_messages: unfinished when the message was cut before its end. The entry's _reb.missing names it too."
                 }
               }
             }
@@ -55925,7 +55925,7 @@
                 "boolean",
                 "null"
               ],
-              "description": "The page's wasClean."
+              "description": "The page's wasClean: false too after a whole closing handshake when not all the page sent had left it."
             },
             "code": {
               "type": [
@@ -56262,7 +56262,7 @@
                               "boolean",
                               "null"
                             ],
-                            "description": "Of a dropped entry: wasClean."
+                            "description": "Of a dropped entry: the page's wasClean."
                           },
                           "reason": {
                             "type": [
@@ -56641,7 +56641,7 @@
                           "string",
                           "null"
                         ],
-                        "description": "Why bytes are not here: disk_reserve, transfer_refused or artifact_unavailable (the browser could not hand the segment over), the reason of an artifact_capture_failed event, record_missing (the segment's own record is lost), not_in_store (the manifest does not have it, or while the session runs not yet), captured_cut (the capture ended in the middle of it), file_damaged, other_content, log_malformed or log_damaged (what is stored is not what was written), not_kept (this session kept sizes only)."
+                        "description": "Why bytes are not here: disk_reserve, transfer_refused or artifact_unavailable (the browser could not hand the segment over), the reason of an artifact_capture_failed event, record_missing (the segment's own record is lost), not_in_store (the manifest does not have it, or while the session runs not yet), captured_cut (the capture ended in the middle of it), file_damaged, other_content, log_malformed or log_damaged (what is stored is not what was written), not_kept (this session kept sizes only). Or unfinished: all that came is here, and the connection or its capture ended before the rest."
                       },
                       "preview": {
                         "type": [
@@ -56890,7 +56890,7 @@
                     "string",
                     "null"
                   ],
-                  "description": "Why bytes are not here: disk_reserve, transfer_refused or artifact_unavailable (the browser could not hand the segment over), the reason of an artifact_capture_failed event, record_missing (the segment's own record is lost), not_in_store (the manifest does not have it, or while the session runs not yet), captured_cut (the capture ended in the middle of it), file_damaged, other_content, log_malformed or log_damaged (what is stored is not what was written), not_kept (this session kept sizes only)."
+                  "description": "Why bytes are not here: disk_reserve, transfer_refused or artifact_unavailable (the browser could not hand the segment over), the reason of an artifact_capture_failed event, record_missing (the segment's own record is lost), not_in_store (the manifest does not have it, or while the session runs not yet), captured_cut (the capture ended in the middle of it), file_damaged, other_content, log_malformed or log_damaged (what is stored is not what was written), not_kept (this session kept sizes only). Or unfinished: all that came is here, and the connection or its capture ended before the rest."
                 }
               }
             },
@@ -56937,7 +56937,7 @@
             },
             "complete": {
               "type": "boolean",
-              "description": "text is the whole message."
+              "description": "text is the whole message, and its end came."
             },
             "replacements": {
               "type": "integer",

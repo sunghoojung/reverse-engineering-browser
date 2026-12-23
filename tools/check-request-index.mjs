@@ -15,7 +15,7 @@ const view = load(['apps/research-ui/count_text.js', 'apps/research-ui/evidence_
   'apps/research-ui/traffic_view_coverage.js', 'apps/research-ui/traffic_filter.js',
   'apps/research-ui/traffic_response.js', 'apps/research-ui/traffic_messages.js'], `trafficSortedRequests, trafficSearchRequests,
   trafficRequestDomain, trafficIndexRequest, trafficParseFilter, trafficApplyFilter, trafficBrowserInternal, trafficSizeCell, trafficWaterfall,
-  trafficInitiatorFrame, trafficStatusCell, trafficHeadersLostText, responseBodyCase, trafficWatchText`);
+  trafficInitiatorFrame, trafficStatusCell, trafficHeadersLostText, trafficHeadersLostTotal, responseBodyCase, trafficWatchText`);
 
 const model = requestsFromEvents(golden.events, 'live');
 // Tabs and the unresolved reason come from tab sets and links, as Traffic attaches them.
@@ -156,6 +156,10 @@ for (const [raw, expected] of Object.entries(golden.filters)) {
   assert.deepEqual([...result.matches.keys()], expected.ids, `filter ${raw}`);
   assert.deepEqual(result.sizes, expected.sizes, `filter ${raw} sizes`);
   assert.equal(result.hiddenInternal, expected.hidden_internal, `filter ${raw} hidden`);
+  // The footer's count is of the rows that are marked, whichever side counts them.
+  const parts = total => ({...total, parts: total.parts.map(({part, reason, requests}) => `${part} ${reason} ${requests}`).sort()});
+  assert.deepEqual(parts(expected.headers_lost), parts(view.trafficHeadersLostTotal(shownRows.filter(row => expected.ids.includes(row.id)))),
+    `filter ${raw} lost headers`);
   assert.deepEqual([result.timeline.first?.toString() ?? null, result.timeline.last?.toString() ?? null, result.timeline.buckets],
     [expected.timeline.first_time_ns, expected.timeline.last_time_ns, expected.timeline.buckets], `filter ${raw} timeline`);
 }

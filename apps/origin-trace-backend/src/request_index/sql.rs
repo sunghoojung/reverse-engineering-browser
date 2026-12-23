@@ -54,7 +54,9 @@ CREATE TABLE IF NOT EXISTS rows(
     end_offset INTEGER NOT NULL,
     loader INTEGER NOT NULL,
     start_request TEXT,
-    cookie_lists INTEGER NOT NULL);
+    cookie_lists INTEGER NOT NULL,
+    -- What of its headers and cookies was lost, and why (`lost_headers::Lost`).
+    lost INTEGER NOT NULL);
 -- Each row's folded state as JSON (`encode`).
 CREATE TABLE IF NOT EXISTS states(ordinal INTEGER PRIMARY KEY, data BLOB NOT NULL);
 -- Third-party rows compare their site with their tab's latest document.

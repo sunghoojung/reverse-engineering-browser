@@ -1,6 +1,7 @@
 //! Rows that say which header blocks and cookie lists were not kept
 //! (protocol/native-network-v3.md "Missing final blocks").
 use super::*;
+use std::collections::BTreeMap;
 
 const DIGEST: [u8; 32] = [7; 32];
 
@@ -201,6 +202,36 @@ fn a_row_says_which_headers_and_cookies_were_lost() {
             ],
         ]
     );
+    // The total counts the rows that list a loss, and each part they list.
+    let (mut marked, mut parts) = (0, BTreeMap::new());
+    for row in &rows {
+        marked += usize::from(!row.is_empty());
+        for part in row {
+            *parts.entry(part.clone()).or_insert(0) += 1;
+        }
+    }
+    let total = |answer: &Value| {
+        let lost = &answer["headers_lost"];
+        let parts = lost["parts"].as_array().unwrap().iter().map(|part| {
+            let name = |field: &str| part[field].as_str().unwrap().to_owned();
+            (
+                format!("{} {}", name("part"), name("reason")),
+                part["requests"].as_u64().unwrap() as usize,
+            )
+        });
+        (
+            lost["requests"].as_u64().unwrap() as usize,
+            parts.collect::<BTreeMap<_, _>>(),
+        )
+    };
+    assert_eq!(total(&answer), (marked, parts));
+    assert_eq!(
+        (marked, &answer["headers_lost"]["cookies_only"]),
+        (9, &json!(5))
+    );
+    // It counts what the query selects, however short the page.
+    let answer = page(&mut index, "sort=capture&order=asc&limit=1&type=socket");
+    assert_eq!(total(&answer), (0, BTreeMap::new()));
     // The requests whose lists have no record, and the open one, whose lists
     // may still come, for a cookie's provenance.
     let without = index.requests_without_lists("1").unwrap();

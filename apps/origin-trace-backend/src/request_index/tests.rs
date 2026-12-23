@@ -207,7 +207,7 @@ fn request_index_ui_parity_golden() {
         (
             raw.to_owned(),
             json!({"ids": ids(&answer), "sizes": answer["sizes"], "hidden_internal": answer["hidden_internal"],
-                "timeline": answer["timeline"]}),
+                "headers_lost": answer["headers_lost"], "timeline": answer["timeline"]}),
         )
     });
     // The events as a row's store read delivers them to Traffic: a filtered

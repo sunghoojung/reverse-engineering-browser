@@ -328,21 +328,20 @@ assert.doesNotMatch(cookiesPanel.textContent, /cdp-header-needle/);
     delete context.beforeCookies;
   }
 }
-// The Traffic footer names header sets and cookie lists that were not kept,
-// late ones and requests without the headers that were sent, each with its reason.
-runInContext(`state.headerCoverage = trafficHeaderCoverage([{headerBlocks: [
-  {kind: 'request', source: 'browser', state: 'captured', hop: 0},
-  {kind: 'response', source: 'browser', state: 'not_captured_session_budget', hop: 0, unattributedBlocks: 1}],
-  events: [{category: 'network', type: 'response_started', flags: 2, browser_context_id_high: '1', browser_context_id_low: '2'},
-    {category: 'network', type: 'request_completed', flags: 0, browser_context_id_high: '1', browser_context_id_low: '2'}]}]);
-  renderTrafficWindowStatus(1, 1, false);`, context);
+// The Traffic footer counts the rows that lost headers or cookies, each part
+// with its reason, and names the records that came too late for any row.
+runInContext(`state.lateHeaderRecords = trafficLateHeaderRecords([{headerBlocks: [
+  {kind: 'response', source: 'browser', state: 'not_captured_session_budget', hop: 0, unattributedBlocks: 1}]}]);
+  renderTrafficWindowStatus(5, 5, false, '', {headersLost: {requests: 3, cookies_only: 1, parts: [
+    {part: 'request_headers', reason: 'no_record', requests: 1}, {part: 'response_headers', reason: 'not_captured_session_budget', requests: 1},
+    {part: 'sent_cookies', reason: 'no_record', requests: 2}]}});`, context);
 // One footer item, whatever the number of reasons: a button whose breakdown
 // opens below it and closes with Escape, returning focus to the button.
-assert.doesNotMatch(document.getElementById('request-window-status').textContent, /not kept|without the headers|header set/);
+assert.doesNotMatch(document.getElementById('request-window-status').textContent, /not kept|lost|header set/);
 const gapsButton = document.getElementById('request-header-gaps');
 const gapsDetail = document.getElementById('request-header-gaps-detail');
 assert.equal(gapsButton.hidden, false);
-assert.equal(gapsButton.textContent, '3 header sets missing');
+assert.equal(gapsButton.textContent, 'Headers lost in 2 requests, cookies in 1');
 assert.equal(gapsButton.getAttribute('aria-controls'), 'request-header-gaps-detail');
 assert.equal(gapsButton.getAttribute('aria-expanded'), 'false');
 assert.equal(gapsDetail.hidden, true);
@@ -350,10 +349,15 @@ gapsButton.dispatchEvent(new window.Event('click'));
 assert.equal(gapsButton.getAttribute('aria-expanded'), 'true');
 assert.equal(gapsDetail.hidden, false);
 assert.deepEqual([...gapsDetail.querySelectorAll('li')].map(item => item.textContent),
-  ['1 header set not kept: past the limit of an older browser', '1 header set arrived too late to belong to a request',
-    '1 request without the headers that were sent: answered by the HTTP cache']);
+  ['Request headers of 1 request, sent cookies of 2 requests: no record of them arrived',
+    'Response headers of 1 request: past the limit of an older browser', '1 header set arrived too late to belong to a request']);
 assert.deepEqual([...gapsDetail.querySelectorAll('li')].map(item => item.title),
-  ['not_captured_session_budget ×1', 'unattributed_header_blocks ×1', 'from_cache ×1'], 'each line keeps its recorded reason names');
+  ['no_record: request_headers ×1, sent_cookies ×2', 'not_captured_session_budget: response_headers ×1', 'unattributed_header_blocks ×1'],
+  'each line keeps its recorded reason names');
+// Rows that wait for another query's answer keep the count of theirs, open or not.
+runInContext(`renderTrafficWindowStatus(null, 5, false, 'reading the request index', {headersLost: null});`, context);
+assert.equal(gapsButton.textContent, 'Headers lost in 2 requests, cookies in 1');
+assert.equal(gapsDetail.hidden, false);
 {
   let focused = null;
   const focus = window.HTMLElement.prototype.focus;
@@ -364,7 +368,7 @@ assert.deepEqual([...gapsDetail.querySelectorAll('li')].map(item => item.title),
   assert.equal(gapsButton.getAttribute('aria-expanded'), 'false');
   assert.equal(focused, gapsButton, 'Escape returns focus to the button');
 }
-runInContext('state.headerCoverage = null; renderTrafficWindowStatus(1, 1, false);', context);
+runInContext('state.lateHeaderRecords = null; renderTrafficWindowStatus(1, 1, false);', context);
 assert.equal(gapsButton.hidden, true, 'no gap, no button');
 // Each footer item is its own span, the counts marked to stay on one line,
 // and the text reads as the items joined by " · ".

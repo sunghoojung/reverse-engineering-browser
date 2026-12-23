@@ -287,7 +287,9 @@ requests in the snapshot), `facets.tabs` (count, first time, up to 8 domains and
 `extension:<id>` and a row with no owner under tab `0`) and `facets.domains` (every domain within the `tab_id` filter with its count), `sizes` (the
 matching rows' summed `transfer_size` and `resource_size`, and in
 `transferred_unknown` and `resources_unknown` how many of them each total leaves
-out because that size is null), `hidden_internal`
+out because that size is null), `headers_lost` (`requests`, the matching rows
+whose own `headers_lost` is not empty, `cookies_only`, those of them that lost no
+headers, and `parts`, how many of them list each `{part, reason}`), `hidden_internal`
 (rows `hide_internal` removed that every other filter admitted), `timeline`
 (first start, last record and 120 equal buckets of starts over the rows every
 filter but the time range admits), `index` coverage, the `query` echo and

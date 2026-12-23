@@ -29323,6 +29323,7 @@
           "facets",
           "index",
           "sizes",
+          "headers_lost",
           "hidden_internal",
           "timeline",
           "connections",
@@ -29423,6 +29424,55 @@
               "resources_unknown": {
                 "type": "integer",
                 "minimum": 0
+              }
+            }
+          },
+          "headers_lost": {
+            "type": "object",
+            "required": [
+              "requests",
+              "cookies_only",
+              "parts"
+            ],
+            "additionalProperties": false,
+            "description": "How many of the matching requests list something in headers_lost, and what.",
+            "properties": {
+              "requests": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "cookies_only": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Those of them that lost cookie lists and no headers."
+              },
+              "parts": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "part",
+                    "reason",
+                    "requests"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "part": {
+                      "x-reb-content": false,
+                      "type": "string",
+                      "description": "As in headers_lost of a request."
+                    },
+                    "reason": {
+                      "x-reb-content": false,
+                      "type": "string",
+                      "description": "As in headers_lost of a request."
+                    },
+                    "requests": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                }
               }
             }
           },

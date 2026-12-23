@@ -36,7 +36,7 @@ const context = createContext({
   }
 });
 runInContext(`${source};globalThis.api={trafficHeaderLines, trafficHeaderHops, renderTrafficHeaders,
-  trafficHeaderCoverage, trafficHeaderCoverageNotice, trafficHeaderGapCount};`, context);
+  trafficHeadersLostTotal, trafficHeadersLostLines, trafficHeadersLostNotice, trafficLateHeaderRecords};`, context);
 const {api} = context;
 const panel = document.getElementById('panel');
 const sha = text => createHash('sha256').update(text).digest('hex');
@@ -196,8 +196,6 @@ assert.equal(panel.querySelector('pre')?.textContent, 'Location: /final\r\nSet-C
     assert.match(await reasonOf(unexplained, [gapAt(20 + 2000000000)]), /its factory had no DevTools observer/);
     const cachedRow = timed([browser('request_started'), browser('response_started', {flags: 2}), browser('request_completed')]);
     assert.match(await reasonOf(cachedRow, [gapAt(15)]), /The HTTP cache answered it/);
-    const coverage = api.trafficHeaderCoverage([unexplained], [gapAt(15)]);
-    assert.deepEqual(Object.fromEntries(coverage.missing), {record_dropped: 1});
   }
   // An earlier hop without its block is never blamed on the final response.
   const redirected = row([browser('request_started'), browser('request_redirected'), browser('response_started', {flags: 2}),
@@ -219,23 +217,29 @@ assert.equal(panel.querySelector('pre')?.textContent, 'Location: /final\r\nSet-C
   const hopZero = [...reportedView.querySelectorAll('details')].find(node => node.dataset.section === 'request-0').textContent;
   assert.match(hopZero, /Nothing was sent for this redirect hop: it was an internal redirect, such as an HSTS upgrade/);
   assert.doesNotMatch(hopZero, /DevTools observer/);
-  // The footer counts each reason once per request, and what was not retained.
-  const sent = row([browser('request_started'), browser('request_completed')],
-    [block('request', 'network', 'cookie: a=1\r\n')]);
-  const refused = row([browser('request_started'), browser('request_completed')], [
-    block('request', 'network', 'a: b\r\n', {state: 'not_captured_session_budget', unattributedBlocks: 2}),
-    block('response', 'browser', 'a: b\r\n', {state: 'not_captured_block_limit'})]);
-  refused.cookieLists = [{direction: 'sent', state: 'not_captured_transfer_refused', hop: 0, unattributedLists: 1}];
-  const coverage = api.trafficHeaderCoverage([...rows, redirected, sent, refused]);
-  assert.deepEqual(Object.fromEntries(coverage.missing), {from_cache: 2, failed: 1, download: 1, service_worker: 2, not_reported: 1});
-  assert.equal(api.trafficHeaderCoverageNotice(coverage),
-    '2 header sets not kept: 1 past the limit of an older browser, 1 too large · 1 cookie list not kept: the queue was full · ' +
-    '3 header sets arrived too late to belong to a request · 7 requests without the headers that were sent: ' +
-    '2 answered by the HTTP cache, 1 failed first, 1 became a download, 2 answered by a service worker, 1 not reported by the browser');
-  assert.equal(api.trafficHeaderCoverageNotice(api.trafficHeaderCoverage([sent])), '', 'a complete row adds nothing');
-  // The footer shows one count for all of them.
-  assert.equal(api.trafficHeaderGapCount(coverage), 3 + 3 + 7);
-  assert.equal(api.trafficHeaderGapCount(api.trafficHeaderCoverage([sent])), 0);
+  // The footer counts the rows that list a loss, by the parts they list: an
+  // answer of the cache or a failure before anything was sent is none.
+  const lost = (...pairs) => ({headersLost: pairs.map(([part, reason]) => ({part, reason}))});
+  const marked = [lost(['request_headers', 'no_record'], ['sent_cookies', 'no_record']), lost(['request_headers', 'no_record'], ['sent_cookies', 'no_record']),
+    lost(['response_headers', 'not_captured_block_limit']), lost(['sent_cookies', 'no_record'])];
+  const total = api.trafficHeadersLostTotal([...marked, lost(), {}]);
+  const texts = (counted, late) => [...api.trafficHeadersLostLines(counted, late)].map(({text}) => text);
+  assert.deepEqual([total.requests, total.cookies_only], [4, 1]);
+  assert.equal(api.trafficHeadersLostNotice(total, null), 'Headers lost in 3 requests, cookies in 1');
+  assert.equal(api.trafficHeadersLostNotice(api.trafficHeadersLostTotal([marked[3]]), null), 'Cookies lost in 1 request');
+  assert.deepEqual(texts(total, null), ['Request headers of 2 requests, sent cookies of 3 requests: no record of them arrived',
+    'Response headers of 1 request: too large']);
+  assert.deepEqual(texts(api.trafficHeadersLostTotal([marked[0]]), null), ['Request headers and sent cookies of 1 request: no record of them arrived']);
+  // Records that came after their request belong to no row: named, not counted.
+  const late = api.trafficLateHeaderRecords([row([], [block('request', 'network', 'a: b\r\n', {unattributedBlocks: 2}),
+    block('response', 'network', 'a: b\r\n', {unattributedBlocks: 3})]), {cookieLists: [{direction: 'sent', state: 'captured', hop: 0, unattributedLists: 1}]}]);
+  assert.deepEqual({...late}, {blocks: 3, lists: 1});
+  assert.equal(api.trafficHeadersLostNotice(total, late), 'Headers lost in 3 requests, cookies in 1');
+  assert.equal(texts(total, late).at(-1), '3 header sets and 1 cookie list arrived too late to belong to a request');
+  // With no row marked the footer still says that they came.
+  const none = api.trafficHeadersLostTotal([lost(), {}]);
+  assert.equal(api.trafficHeadersLostNotice(none, late), '3 header sets and 1 cookie list too late');
+  assert.equal(api.trafficHeadersLostNotice(none, api.trafficLateHeaderRecords(rows)), '');
 }
 
 // Integrity failure, refusal and every not-retained state read as sentences.

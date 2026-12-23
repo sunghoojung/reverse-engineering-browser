@@ -2,7 +2,7 @@
 //! facets a page reads from it, and the whole selection an export reads.
 use super::{
     Member, NO_ALPN, RequestIndex, Row, Summary, TAB_DOMAINS, TIMELINE_BUCKETS, clamp,
-    lost_headers::lost,
+    lost_headers::{self, lost},
     query::RequestQuery,
     root, scheme_name,
     sql::{Condition, asking_row, collect, load, load_id, matching, order, preflights, row_tabs},
@@ -133,6 +133,7 @@ impl RequestIndex {
                 params_from_iter(&values),
             )
             .sql()?;
+        let headers_lost = lost_headers::total(db)?;
         let summary = Summary {
             matching,
             hidden_internal: hidden_internal as u64,
@@ -140,6 +141,7 @@ impl RequestIndex {
             resources: resources as u64,
             transferred_unknown: unknown[0] as u64,
             resources_unknown: unknown[1] as u64,
+            headers_lost,
             timeline,
         };
         self.selection = Some((key, self.generation, summary.clone()));
@@ -338,7 +340,7 @@ impl RequestIndex {
         document["blocked_reason"] = json!(row.blocked);
         document["headers_lost"] = json!(
             lost(&row)
-                .into_iter()
+                .named()
                 .map(|(part, reason)| json!({"part": part, "reason": reason}))
                 .collect::<Vec<_>>()
         );

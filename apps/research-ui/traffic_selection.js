@@ -338,6 +338,21 @@
         scrollTrafficTo(position);
       }
 
+      // The inspector and a longer status line take height from the foot of the
+      // list, after the choice that brought them. A selected row that was in view
+      // stays in view.
+      function trafficListResized() {
+        const container = elements.requestRows, before = state.trafficListHeight ?? 0, height = container.clientHeight;
+        // A hidden list has no height, and keeps the one it had.
+        if (height) state.trafficListHeight = height;
+        if (height && height < before) {
+          const row = trafficRowOf(state.selectedRequestId);
+          const foot = row ? row.getBoundingClientRect().bottom - container.getBoundingClientRect().top - container.clientTop : 0;
+          if (foot > height && foot <= before + 1) row.scrollIntoView({block: 'nearest'});
+        }
+        remountTrafficRows(container);
+      }
+
       function scrollTrafficTo(position) {
         const container = elements.requestRows, height = trafficRowHeight(container);
         container.scrollTop = Math.max(0, (position + 1) * height - (container.clientHeight || 0) / 2);

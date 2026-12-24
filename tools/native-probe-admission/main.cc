@@ -2752,6 +2752,7 @@ void NativeWasmExecutionOutcomes() {
 #include "debugger_observation_tests.h"
 #include "guest_sampler_tests.h"
 #include "held_record_tests.h"
+#include "held_word_tests.h"
 #include "js_dispatch_stress_tests.h"
 #include "js_dispatch_tests.h"
 #include "js_invocation_tests.h"
@@ -2762,6 +2763,7 @@ void NativeWasmExecutionOutcomes() {
 #include "request_stack_tests.h"
 #include "script_cookie_tests.h"
 #include "sequence_publish_tests.h"
+#include "service_worker_answer_tests.h"
 #include "source_recording_tests.h"
 #include "source_storage_tests.h"
 #include "stream_end_tests.h"
@@ -2906,6 +2908,7 @@ int main(int argc, char** argv) {
   Run<&NativeRequestStacks>();
   Run<&NativeStackScriptSourceBacklog>();
   Run<&NativeTaskChainsAndNavigations>();
+  Run<&NativeRequestStarters>();
   Run<&NativeAsyncSegmentNotAdmitted>();
   Run<&NativeAsyncSegmentArtifactRefused>();
   Run<&NativeRefusedStacksResend>();
@@ -2930,9 +2933,11 @@ int main(int argc, char** argv) {
   Run<&SequenceWordsFollowIssuedNumbers>();
   Run<&BrowserInternalExclusion>();
   Run<&RendererAnsweredRequests>();
+  Run<&RequestsBlockedBeforeTheNetwork>();
   Run<&RendererFetchOwners>();
   Run<&ServiceWorkerRequestEnds>();
   Run<&ServiceWorkerStartSequenceLock>();
+  Run<&ServiceWorkerAnswers>();
   Run<&RequestTargetRanges>();
   Run<&MemoryCacheReuses>();
   Run<&ScriptCookieAccess>();
@@ -2941,7 +2946,13 @@ int main(int argc, char** argv) {
   Run<&CookieRemaindersAreWrittenBeforeTheTimeLimit>();
   Run<&CookieRemaindersNeverWaitForThePage>();
   Run<&CookieRemaindersWaitForRoom>();
+  Run<&CookiesAreRecordedWhileAnythingIsHeld>();
   Run<&CookieRemaindersOfARunningPage>();
+  Run<&TheHeldWordFollowsWhatIsHeld>();
+  Run<&TheHeldWordIsOfItsOwnStream>();
+  Run<&TheHeldWordOfAnOvertakenThread>();
+  Run<&TheHeldWordOfManyThreads>();
+  Run<&TheHeldWordOfOneReasonOfManyThreads>();
   Run<&HeldReasonsOfAnEndedThreadAreWritten>();
   Run<&HeldReasonsFollowTheNextRecord>();
   Run<&HeldReasonsThatAreBeingWritten>();

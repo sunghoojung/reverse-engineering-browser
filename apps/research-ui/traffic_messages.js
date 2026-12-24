@@ -28,7 +28,7 @@ function trafficSocketState(socket, shields = null) {
     if (socket.closer === 'page_gone') return 'Never opened: its page went away first.';
     return socket.handshake_status ? `Refused by the server with HTTP ${socket.handshake_status}${error}.` : `Never opened${error}.`;
   }
-  const unclean = socket.clean === false && ['page', 'server'].includes(socket.closer) ? ', without a whole closing handshake' : '';
+  const unclean = socket.clean === false && ['page', 'server'].includes(socket.closer) ? ', and the page was told wasClean false' : '';
   return `${{page: 'Closed by the page', server: 'Closed by the server', network: 'Connection lost', page_gone: 'Ended when its page went away',
     browser: 'Ended by the browser'}[socket.closer] ?? 'Closed'}${code}${unclean}${socket.closer === 'network' ? error : ''}.`;
 }
@@ -40,7 +40,7 @@ const TRAFFIC_MESSAGE_REASONS = Object.freeze({
   artifact_unavailable: 'file storage was not available', transfer_refused: 'the transfer to file storage was full',
   disk_reserve: 'storing it would have left too little free disk', sensitive_capture_disabled: 'file storage was not started for page contents',
   file_damaged: 'the stored file is damaged', other_content: 'the stored file is not this log', log_malformed: 'this part of the log is not readable',
-  log_damaged: 'this part of the log is damaged'});
+  log_damaged: 'this part of the log is damaged', unfinished: 'the connection or the capture ended before the rest of it came'});
 function trafficMessageReason(reason) {
   return TRAFFIC_MESSAGE_REASONS[reason] ?? String(reason ?? 'no reason is recorded').replaceAll('_', ' ');
 }
@@ -277,9 +277,9 @@ function createTrafficMessages({fetcher = (input, init) => fetch(input, init), r
     const text = item.preview?.encoding === 'hex' ? (item.preview.text.match(/../g) ?? []).join(' ') : item.preview?.text;
     const preview = cell('traffic-message-preview');
     if (cut) preview.append(trafficNode('span', 'traffic-message-cut', 'Cut'));
-    preview.append(item.length === 0 ? trafficNode('span', 'is-missing', 'Empty message')
-      : text ? `${text}${item.preview.whole ? '' : '…'}` : trafficNode('span', 'is-missing', item.missing === 'not_kept' ? 'Content not recorded' : 'Content not stored'));
-    if (cut) preview.title = `${trafficByteCount(item.stored_length)} of ${trafficByteCount(item.length)} are stored: ${trafficMessageReason(item.missing)}.`;
+    preview.append(item.length === 0 ? trafficNode('span', 'is-missing', cut ? 'No byte of it came' : 'Empty message')
+      : text ? `${text}${item.preview.whole ? '' : '…'}` : trafficNode('span', 'is-missing', item.preview ? 'Content not stored' : 'Content not recorded'));
+    if (cut) preview.title = `${item.missing === 'unfinished' ? `${trafficByteCount(item.length)} of it came` : `${trafficByteCount(item.stored_length)} of ${trafficByteCount(item.length)} are stored`}: ${trafficMessageReason(item.missing)}.`;
     cell('traffic-message-type', item.opcode === 'text' ? 'Text' : 'Binary');
     cell('traffic-message-size', trafficBytesLabel(item.length), `${trafficByteCount(item.length)}\nOn the wire: ${trafficMessageBytes(item.wire_length)}`);
     const time = trafficMessageTime(item);
@@ -298,7 +298,7 @@ function createTrafficMessages({fetcher = (input, init) => fetch(input, init), r
 
   // One message ---------------------------------------------------------------
   function choose(item) {
-    if (chosen?.key === keyOf(item) && chosen.item.stored_length === item.stored_length && chosen.status !== 'cancelled') return;
+    if (chosen?.key === keyOf(item) && chosen.item.stored_length === item.stored_length && chosen.item.missing === item.missing && chosen.status !== 'cancelled') return;
     chosen?.controller?.abort();
     if (item.not_stored) { chosen = {key: keyOf(item), item, status: 'missing'}; bodyTicket += 1; drawMessage(); return; }
     chosen = {key: keyOf(item), item, status: 'loading', part: 0, received: 0, controller: new AbortController()};
@@ -317,7 +317,7 @@ function createTrafficMessages({fetcher = (input, init) => fetch(input, init), r
     Object.assign(entry, {status: 'loading', offset, received: 0});
     drawMessage();
     try {
-      if (item.missing === 'not_kept') { entry.status = 'not_kept'; return; }
+      if (item.length && !item.preview) { entry.status = 'not_kept'; return; }
       const response = await fetcher(api('/message/content', identity, {...named, offset: String(offset)}), {cache: 'no-store', signal: controller.signal});
       if (!response.ok) throw new Error((await response.json().catch(() => null))?.error ?? `the backend returned HTTP ${response.status}`);
       const bytes = await sourceFactsReadBytes(response, item.length - offset, controller.signal, received => {
@@ -387,6 +387,7 @@ function createTrafficMessages({fetcher = (input, init) => fetch(input, init), r
       button('close', '×', 'Close the message (Escape)', () => closeMessage()));
     pane.append(head);
     const note = text => pane.append(trafficNode('p', 'traffic-body-note', text));
+    if (item.missing === 'unfinished') note(`Cut after ${trafficByteCount(item.length)}: ${trafficMessageReason(item.missing)}.`);
     if (status === 'missing') {
       const {sent, received} = item.not_stored;
       const range = (name, {first, count: held}) => held ? `${name} ${held === 1 ? `message ${first.toLocaleString('en-US')}` : `messages ${first.toLocaleString('en-US')} to ${(first + held - 1).toLocaleString('en-US')}`}` : '';
@@ -405,7 +406,7 @@ function createTrafficMessages({fetcher = (input, init) => fetch(input, init), r
       if (offset) parts.append(button('part-first', 'First part', 'Show the message from its start', () => void readMessage(chosen, 0)));
       if (next !== null && next !== undefined) parts.append(button('part-next', 'Next part', `Show the message from byte ${next.toLocaleString('en-US')}`, () => void readMessage(chosen, next)));
       if (parts.childNodes.length) pane.append(parts);
-      if (item.length === 0) note('The message is empty.');
+      if (item.length === 0 && item.complete) note('The message is empty.');
       else if (bytes.length) {
         const json = item.opcode === 'text' && trafficMessageIsJson(chosen);
         pane.append(...body.nodes(pane, {kind: 'websocket_message', mime_type: json ? 'application/json' : 'text/plain', url: ''},

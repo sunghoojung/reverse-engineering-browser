@@ -38,7 +38,7 @@ pub(crate) fn connection(connection: &Connection, loss: &Loss) -> Value {
         let wire = match (closed, deflate) {
             (Some(closed), _) if closed.wire_complete => Some(closed.totals[d].wire_bytes),
             // Without compression the two sizes are the same.
-            (_, Some(false)) => Some(connection.bytes[d]),
+            (_, Some(false)) if !connection.sent_past_the_end(d) => Some(connection.bytes[d]),
             _ => None,
         };
         json!({"messages": connection.messages[d], "bytes": connection.bytes[d],

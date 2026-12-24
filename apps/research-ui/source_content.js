@@ -279,7 +279,9 @@
         const inspection = wasmInspection.state(source), summary = inspection?.summary;
         if (!summary) return '';
         const counts = `${summary.status === 'partial' ? 'Partial' : 'Decoded'} · ${countText(summary.sections, 'section')} · ${summary.imported_functions.toLocaleString()} imported · ${summary.defined_functions.toLocaleString()} defined · ${countText(summary.instructions, 'instruction')} · ${countText(inspection.totalRows, 'row')}`;
-        return [`Static inspection; the module is never executed. ${counts}.`, ...summary.omissions, inspection.pageError ? `A page failed to load: ${inspection.pageError}` : ''].filter(Boolean).join(' ');
+        // The caller says first that a module was cut short.
+        const omissions = summary.omissions.filter(text => text !== artifactCutText(source.completion));
+        return [`Static inspection; the module is never executed. ${counts}.`, ...omissions, inspection.pageError ? `A page failed to load: ${inspection.pageError}` : ''].filter(Boolean).join(' ');
       }
 
       // True while the editor shows text static cleanup changed. A cleanup that
@@ -309,16 +311,16 @@
         // view uses the whitespace layout instead of Oxc's (such as a parse failure).
         const fallback = view?.formatted && view.formatted.engine !== 'oxc' && view.formatNotice && !state.sourceDeobfuscated
           ? `Pretty-printed with the whitespace layout because ${view.formatNotice}.` : '';
-        const limit = [sourceLimitText(source, view), rewritten ? 'Rewritten by static cleanup, not the captured code. Original positions map back to the captured bytes.' : '', fallback].filter(Boolean).join(' ');
+        const limit = [artifactCutText(source?.completion), sourceLimitText(source, view), rewritten ? 'Rewritten by static cleanup, not the captured code. Original positions map back to the captured bytes.' : '', fallback].filter(Boolean).join(' ');
         if (elements.sourceLimitNotice) {
           elements.sourceLimitNotice.textContent = limit; elements.sourceLimitNotice.hidden = !limit;
           // The Inspect summary describes rows; Graph and Readable give its space to their own view.
-          elements.sourceLimitNotice.dataset.kind = view?.wasm ? 'inspection' : rewritten ? 'rewritten' : 'layout';
+          elements.sourceLimitNotice.dataset.kind = source?.completion ? 'cut' : view?.wasm ? 'inspection' : rewritten ? 'rewritten' : 'layout';
         }
         // The status bar names the evidence state; the full provenance is its tooltip.
-        const label = sourceViewLabel(source, view);
+        const label = sourceViewLabel(source, view), cutLabel = artifactCutLabel(source?.completion);
         elements.sourceViewKind.textContent = (state.sourceWasm && source?.kind === 'wasm') || !sourcePreviewLoaded(source) ? label
-          : `${rewritten ? 'Rewritten' : 'Original'}${source.contentLossy ? ' · lossy' : ''}${source.contentLoneSurrogates ? ' · lone surrogates as U+FFFD' : ''}`;
+          : `${rewritten ? 'Rewritten' : 'Original'}${cutLabel ? ` · ${cutLabel}` : ''}${source.contentLossy ? ' · lossy' : ''}${source.contentLoneSurrogates ? ' · lone surrogates as U+FFFD' : ''}`;
         elements.sourceViewKind.title = [label, sourceLoneSurrogateNote(source?.contentLoneSurrogates ?? 0)].filter(Boolean).join(' · ');
         syncSourceDigest(source, view);
         elements.sourceWasm.hidden = source?.kind !== 'wasm' || source?.source_type !== 'artifact';

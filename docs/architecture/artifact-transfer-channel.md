@@ -121,7 +121,7 @@ for a data frame:
 | 4 | 2 | `protocol_version` | `2` |
 | 6 | 2 | `frame_size` | `80` |
 | 8 | 2 | `op` | 1 data, 2 checkpoint, 3 end, 4 abort |
-| 10 | 2 | `reserved0` | zero |
+| 10 | 2 | `completion` | end of a script or module of a network response: 1 aborted, 2 cancelled, 3 unobserved; else zero |
 | 12 | 4 | `data_size` | 1 to 65,536 for data, else zero |
 | 16 | 8 | `session_id` | the authenticated session |
 | 24 | 8 | `artifact_id` | the open stream |
@@ -250,7 +250,10 @@ artifacts/
 Blob names are derived only from the receiver-computed digest. Original bytes
 are never overwritten. A manifest record contains protocol version,
 correlation IDs, kind, URL, MIME type, byte size, digest, sensitive flag, and a
-store-relative content path. New records also include execution context and
+store-relative content path. The record of a script or module that was
+[cut short](../../protocol/native-network-v3.md#scripts-and-modules-cut-short)
+ends with its `completion` (`aborted`, `cancelled` or `unobserved`); any other
+record has no such field, and one that has it is malformed. New records also include execution context and
 capture origin while the reader remains backward-compatible with older version
 1 records. The UI API removes `content_path` from catalog responses and
 resolves it beneath the configured store before reading.

@@ -86,6 +86,17 @@ export async function checkPackageContract() {
   assert(coordinator.includes('resourcesURL.appendingPathComponent("run-live-session.sh")'));
   // The launcher's parts ship beside it in Resources, where it sources them.
   assert(build.includes('cp "${repo_root}/scripts/live-session/"*.sh "${resources_path}/live-session/"'));
+  // The backend starts a replay only through its launcher, which it looks for in
+  // Resources; the app says beside which browser the replay program is.
+  assert(build.includes('cp "${repo_root}/tools/replay-recording.py" "${resources_path}/replay-recording.py"'));
+  const replays = await readFile(join(root, 'apps/origin-trace-backend/src/vm_replay/launch.rs'), 'utf8');
+  assert(replays.includes('["", "../Resources"]') && replays.includes('const LAUNCHER: &str = "replay-recording.py"'));
+  // A release has the program too, checked before the build and again once the app is
+  // signed. An app built from source has none, so nothing here takes one by itself.
+  assert(build.includes('replay_program="${REB_APP_REPLAY_PROGRAM:-}"') && build.includes('cp -R "${replay_program}" "${resources_path}/reb-replay"'));
+  assert.equal([...build.matchAll(/replay_package\.py" check "\$\{(?:replay_program|resources_path)\}/g)].length, 2);
+  assert(replays.includes('own.join("../Resources").join(PROGRAM)') && replays.includes('const PROGRAM: &str = "reb-replay/reb-replay"'));
+  assert(native.includes('arguments += ["--replay-browser", browser.path]'));
   // A complete recording session starts the recorder and verifies with the
   // bundle's own copies, from the start panel and from start_live_session.
   const kit = await readFile(join(root, 'apps/origin-trace-backend/src/session_launch/kit.rs'), 'utf8');
@@ -113,6 +124,41 @@ export async function checkPackageContract() {
   await checkStoredEvidenceContract(native, build);
   console.log(`PASS packaging contract: ${assets.length} canonical assets; ${publicAssets.length + 1} redundant copies removed (${removedBytes} bytes)`);
   return {assets, publicAssets, builtAssets};
+}
+
+// The backend of an app with a replay program has to find it and its dumps where the
+// app was moved to. What it finds with them needs a recording that a browser made:
+// tools/check-packaged-replay.py.
+async function checkReplayProgram(app, directory) {
+  const program = join(app, 'Contents/Resources/reb-replay');
+  if (!await access(program).then(() => true, () => false)) {
+    assert.notEqual(process.env.REB_EXPECT_REPLAY_PROGRAM, '1', 'This application has to carry a replay program');
+    console.log('This application carries no replay program');
+    return;
+  }
+  execFileSync('python3', [join(root, 'tools/replay_package.py'), 'check', program], {stdio: 'pipe'});
+  const stores = join(directory, 'replay-program'), endpoint = join(stores, 'endpoint');
+  await mkdir(stores);
+  const environment = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('REB_')));
+  const backend = spawn(join(app, 'Contents/MacOS/OriginTraceBackend'), ['--port', '0', '--endpoint-file', endpoint,
+    '--store', join(stores, 'events.jsonl'), '--trace-store', join(stores, 'traces.jsonl'), '--signal-store', join(stores, 'signals.jsonl'),
+    '--artifacts', join(stores, 'artifacts'), '--api-collection', join(stores, 'collection.json'), '--local-analyst', join(stores, 'analyst.json')],
+  {cwd: stores, env: environment, stdio: 'ignore'});
+  const ended = new Promise(done => backend.once('exit', done));
+  try {
+    let url = '';
+    for (let left = 300; !url; left -= 1) {
+      assert(left > 0 && backend.exitCode === null, 'The packaged backend did not start');
+      await new Promise(done => setTimeout(done, 100));
+      url = (await readFile(endpoint, 'utf8').catch(() => '')).trim();
+    }
+    const {tools} = await (await fetch(new URL('/api/recording/states', url))).json();
+    assert.deepEqual(tools, {ready: true, missing: null, browser_global: true, worker_global: true, other_build: null});
+    console.log('PASS the packaged backend finds the replay program and the dumps of the application');
+  } finally {
+    backend.kill();
+    await ended;
+  }
 }
 
 // Shared with the existing launcher check so the HTTP case uses its actual live
@@ -370,7 +416,10 @@ async function main() {
       ...launcherParts.map(part => [`live-session/${part}`, `scripts/live-session/${part}`])]) {
       assert.deepEqual(await readFile(join(resources, packaged)), await readFile(join(root, source)), packaged);
     }
+    await access(join(resources, 'replay-recording.py'), constants.X_OK);
+    assert.deepEqual(await readFile(join(resources, 'replay-recording.py')), await readFile(join(root, 'tools/replay-recording.py')));
     execFileSync('codesign', ['--verify', '--deep', '--strict', app], {cwd: temporary, stdio: 'pipe'});
+    await checkReplayProgram(app, temporary);
     // The recorder and verifier are this build's, sealed into the signature.
     for (const [, built, packaged] of PACKAGED_RECORDING_HELPERS) {
       const bundled = join(app, 'Contents/MacOS', packaged);

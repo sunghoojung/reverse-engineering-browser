@@ -1,11 +1,12 @@
-//! Two rules of the outside input records that the first reading of the
-//! contract left out and that V8's own streams showed:
+//! Three rules of the outside input records. The first two are ones that the first
+//! reading of the contract left out and that V8's own streams showed:
 //!
 //! - which functions of the V8 API have `undefined` as the holder in a
 //!   `host_get` of kind 5 (`Context::Global`, `Module::GetModuleNamespace`);
 //! - which extra words an entity record has when its flag bit 3, content not
 //!   recorded, is set (a `Date`, a regular expression and a boxed primitive
-//!   have none, a function, a view and a callback keep theirs).
+//!   have none, a function, a view and a callback keep theirs);
+//! - the message an error was made with, behind its name.
 //!
 //! Each rule has streams that must be read and streams that must be refused.
 use super::inputs::{
@@ -260,5 +261,34 @@ fn the_data_of_an_embedders_microtask_is_no_missing_input() {
         let v = whole_verdict(other_write(cells));
         assert_eq!(v.inputs.marked, 1, "{cells:x?}");
         assert!(!v.inputs.held, "{cells:x?}");
+    }
+}
+
+/// An error has the message it was made with behind its name. A stream of an
+/// older browser has no such cell, and an error of the page never has one.
+#[test]
+fn an_error_says_the_message_it_was_made_with() {
+    let read_error = |flags: u8, extra: &[u64]| {
+        let mut s = S::new();
+        s.entity(5, flags, short(b"Error"), extra);
+        read(s.words())
+    };
+    for (extra, lost) in [
+        (vec![], 0),
+        (vec![UNDEF], 0),
+        (vec![short(b"bad URL")], 0),
+        (vec![not_kept(1, 1)], 1),
+    ] {
+        let (v, report) = read_error(0, &extra);
+        assert!(report.error.is_none(), "{extra:x?}: {:?}", report.error);
+        assert_eq!((v.whole, v.inputs.marked), (true, lost), "{extra:x?}");
+    }
+    for (flags, extra) in [
+        (0, vec![int(1)]),
+        (0, vec![UNDEF, UNDEF]),
+        (NO_CONTENT, vec![UNDEF]),
+    ] {
+        let (_, report) = read_error(flags, &extra);
+        assert!(report.error.is_some(), "{flags} {extra:x?}");
     }
 }

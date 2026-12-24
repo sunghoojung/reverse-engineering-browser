@@ -119,6 +119,8 @@ pub(super) struct Contents {
     order: VecDeque<Key>,
     bytes: usize,
     analysis: u64,
+    /// Contents read and analyzed so far.
+    read: u64,
 }
 
 impl Contents {
@@ -145,6 +147,7 @@ impl Contents {
             return held.analyzed.clone();
         }
         self.forget(&key);
+        self.read += 1;
         let held = Held {
             // Taken first, so a file replaced while it is read is read again.
             stamp: stamp(),
@@ -161,6 +164,11 @@ impl Contents {
         self.order.push_back(key.clone());
         self.held.insert(key, held);
         analyzed
+    }
+
+    #[cfg(test)]
+    pub(super) fn read(&self) -> u64 {
+        self.read
     }
 
     fn forget_oldest(&mut self, of: impl Fn(&Analyzed) -> bool) -> bool {

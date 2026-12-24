@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>work in small parts: idle time, priorities, signals and marks</title>
+<script src="answer.js"></script>
+<script type="module">
+let fixed = seed, mixed = seed; const note = (value) => { fixed = step(fixed, value); };
+// The loop a framework runs its work in.
+const { port1, port2 } = new MessageChannel(); const heap = []; let running = false;
+port1.onmessage = () => { const until = performance.now() + 5; while (heap.length && performance.now() < until) { const { work, go } = heap.shift(); go(work()); } if (heap.length) port2.postMessage(null); else running = false; };
+const later = (work) => new Promise((go) => { heap.push({ work, go }); if (!running) { running = true; port2.postMessage(null); } });
+note((await Promise.all(Array.from({ length: 40 }, (_, i) => later(() => { let x = i; for (let k = 0; k < 500; k += 1) x = step(x, k); return x; })))).reduce((sum, one) => (sum + one) % 9973, 0));
+const idle = await new Promise((go) => requestIdleCallback((deadline) => go([deadline.didTimeout, deadline.timeRemaining() >= 0]), { timeout: 500 })); note(idle[1] ? 1 : 2);
+note(await scheduler.postTask(() => 7, { priority: "user-blocking" })); note(await scheduler.postTask(async () => { await scheduler.yield(); return 8; }, { priority: "background", delay: 3 }));
+const task = new TaskController({ priority: "user-visible" }); const stopped = scheduler.postTask(() => 9, { signal: task.signal, delay: 1000 }); task.setPriority("background"); task.abort(new RangeError("own reason"));
+try { await stopped; } catch (error) { note(error.message.length + (error instanceof RangeError ? 1 : 2)); }
+// A reason that is read long after it was made.
+const early = new AbortController(); (function giveUp() { early.abort(); })(); await new Promise((go) => setTimeout(go, 2)); note(early.signal.reason.name.length + early.signal.reason.stack.split("\n").length);
+const both = AbortSignal.any([early.signal, AbortSignal.timeout(5)]); note(both.aborted ? 3 : 4); try { both.throwIfAborted(); } catch (error) { note(error === early.signal.reason ? 1 : 2); }
+const short = AbortSignal.timeout(5); await new Promise((go) => { short.onabort = go; }); note(short.reason.name.length);
+const waited = new AbortController(), pending = fetch("data.json", { signal: waited.signal }); waited.abort(); await pending.catch((error) => { note(error.code); });
+const seen = new Promise((go) => { const entries = []; new PerformanceObserver((list, observer) => { entries.push(...list.getEntries()); if (entries.length > 2) { observer.disconnect(); go(entries); } }).observe({ entryTypes: ["mark", "measure"] }); });
+performance.mark("a", { detail: { own: [1, 2] } }); performance.mark("b"); const measured = performance.measure("ab", { start: "a", end: "b", detail: "text" }); mixed = step(mixed, Math.floor(measured.duration * 1000));
+for (const { name, entryType, detail } of (await seen).sort((a, b) => a.name.localeCompare(b.name))) note(name.length + entryType.length + JSON.stringify(detail).length);
+note(performance.getEntriesByType("navigation")[0].toJSON().type.length + performance.getEntriesByName("a").length); performance.clearMarks();
+let ticks = 0; await new Promise((go) => { const id = setInterval((by) => { ticks += by; if (ticks > 6) { clearInterval(id); go(); } }, 1, 2); }); note(ticks);
+queueMicrotask(() => { note(11); }); await null; await new Promise((go) => { requestAnimationFrame((now) => { mixed = step(mixed, Math.floor(now)); cancelAnimationFrame(requestAnimationFrame(() => {})); go(); }); });
+answer(fixed, step(mixed, fixed));
+</script>

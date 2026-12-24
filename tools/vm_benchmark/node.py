@@ -18,7 +18,8 @@ def run(code: str, name: str, inputs: list, seconds: float = 30) -> list[dict]:
     """
     try:
         done = subprocess.run(
-            [shutil.which("node") or "node", "--permission", f"--allow-fs-read={RUNNER}", "--max-old-space-size=256", str(RUNNER)],
+            [shutil.which("node") or "node", "--permission", f"--allow-fs-read={RUNNER}", "--max-old-space-size=256",
+             "--disallow-code-generation-from-strings", str(RUNNER)],
             input=json.dumps({"code": code, "name": name, "inputs": inputs}), capture_output=True, text=True,
             timeout=seconds, env={}, cwd=RUNNER.parent, check=True)
         results = json.loads(done.stdout)

@@ -4,6 +4,8 @@ from evidence_store_validation.network import valid_request_child
 
 WEBSOCKET_TYPES = {"websocket_recorder", "websocket_opened", "websocket_messages", "websocket_closed"}
 STILL_OPEN = 6
+# The most messages or bytes a record can count; a larger number is damage.
+MOST_COUNTED = 1 << 53
 
 
 def number(payload: bytes, offset: int, size: int) -> int:
@@ -46,9 +48,10 @@ def valid_opened(payload: bytes) -> bool:
 
 
 def valid_range(payload: bytes, offset: int) -> bool:
-    first, started, finished = (number(payload, offset, 8), number(payload, offset + 8, 4),
-                                number(payload, offset + 12, 4))
-    return abs(started - finished) <= 1 and (finished <= started or first != 0)
+    first, started, finished, size = (number(payload, offset, 8), number(payload, offset + 8, 4),
+                                      number(payload, offset + 12, 4), number(payload, offset + 16, 8))
+    return (abs(started - finished) <= 1 and (finished <= started or first != 0)
+            and first + started <= MOST_COUNTED and size <= MOST_COUNTED)
 
 
 def valid_messages(payload: bytes, has_artifact: bool) -> bool:
@@ -57,7 +60,9 @@ def valid_messages(payload: bytes, has_artifact: bool) -> bool:
     return (state in (1, 2, 10, 11, 13) and not payload[5] & ~1 and not any(payload[6:8])
             and not any(payload[80:96]) and has_artifact == stored and any(payload[96:]) == stored
             and entries != 0 and number(payload, 64, 8) >= 32 + 32 * entries
-            and number(payload, 72, 8) != 0 and valid_range(payload, 16) and valid_range(payload, 40))
+            and number(payload, 72, 8) != 0 and valid_range(payload, 16) and valid_range(payload, 40)
+            # Each message that starts and each that ends has an entry that says so.
+            and all(number(payload, 16 + at, 4) + number(payload, 40 + at, 4) <= entries for at in (8, 12)))
 
 
 def valid_closed(payload: bytes) -> bool:
@@ -70,7 +75,8 @@ def valid_closed(payload: bytes) -> bool:
             and valid_status(number(payload, 12, 2)) and error <= 0
             and (not still_open or (error == 0 and reason == 0)) and (reason != 0 or not flags & 8)
             and number(payload, 20, 4) <= number(payload, 16, 4) and sent[3] <= sent[0]
-            and received[3] <= received[0] and (opened or (sent[0] == 0 and received[0] == 0))
+            and received[3] <= received[0] and max(sent + received) <= MOST_COUNTED
+            and (opened or (sent[0] == 0 and received[0] == 0))
             and not any(payload[96:]))
 
 

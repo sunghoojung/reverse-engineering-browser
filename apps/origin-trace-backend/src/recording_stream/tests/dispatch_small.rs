@@ -47,7 +47,7 @@ pub fn read(
 
 /// Reads the best candidate's choices whole, in pages of two and with no time
 /// to walk, which must all agree, and returns the handlers' identifiers.
-fn choices(reader: &StreamReader, d: &Dispatcher) -> Vec<Option<String>> {
+pub fn choices(reader: &StreamReader, d: &Dispatcher) -> Vec<Option<String>> {
     let all = read(reader, d, From::Start, 1000, LONG);
     assert!(all.exhausted && all.index_complete);
     for (limit, budget) in [(2, LONG), (1000, Duration::ZERO)] {
@@ -313,6 +313,21 @@ pub fn three_times(body: Asm) -> Asm {
     let mut x = Asm::new().const_(3).lset(0).loop_();
     x.ops.extend(body.ops);
     x.lget(0).const_(1).sub().lset(0).lget(0).br_if(0).end()
+}
+
+/// A stream with `count` modules, each of which calls one of three handlers in a
+/// loop, which makes it a dispatcher.
+pub fn dispatchers_of_modules(count: u32) -> Vec<u64> {
+    let mut w = World::new();
+    for nth in 0..count {
+        let handler = || Asm::new().const_(nth as i32 + 1).drop_();
+        let run = three_times(Asm::new().lget(0).call_indirect());
+        let bodies = [handler(), handler(), handler(), handler(), run];
+        let m = w.module(0, &bodies, 0);
+        let inst = w.instance(m, Vec::new());
+        w.call_export(inst, bodies.len() as u32 - 1).unwrap();
+    }
+    w.finish().0
 }
 
 /// The dispatchers of a module whose last function is called once.

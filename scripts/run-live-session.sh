@@ -74,7 +74,7 @@ source "${live_session_parts}/configuration.sh"
 # Owned child processes and the cleanup that stops them.
 # shellcheck source=live-session/cleanup.sh
 source "${live_session_parts}/cleanup.sh"
-# The broker, artifact receiver, VM analyzer loop and evidence backend.
+# The broker, artifact receiver, VM analyzer and evidence backend.
 # shellcheck source=live-session/helpers.sh
 source "${live_session_parts}/helpers.sh"
 # Brave, the capture provenance and the Origin Trace window.

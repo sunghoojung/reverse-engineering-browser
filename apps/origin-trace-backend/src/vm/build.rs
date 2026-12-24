@@ -3,7 +3,7 @@
 //! analysis, opcode workspace and host links.
 use super::{
     Documents,
-    artifact::{Results, retain_handlerless_javascript_as_candidate},
+    artifact::{Results, cut_short, retain_handlerless_javascript_as_candidate},
     capture_mode,
     contents::Contents,
     current_producer, current_profile, digest, finding, finish_classification,
@@ -15,7 +15,7 @@ use super::{
 use crate::{
     count_text::plural,
     error::Result,
-    js_dispatch_quiet,
+    evidence, js_dispatch_quiet,
     vm_opcode::{self, SnapshotArtifacts},
 };
 use serde_json::{Value, json};
@@ -26,6 +26,14 @@ use std::{collections::BTreeSet, path::Path};
 pub(crate) struct Kept {
     store: Option<Store>,
     contents: Contents,
+}
+
+#[cfg(test)]
+impl Kept {
+    /// How many contents were read and analyzed for these stores.
+    pub(super) fn contents_read(&self) -> u64 {
+        self.contents.read()
+    }
 }
 
 pub(super) fn build_documents(
@@ -115,6 +123,9 @@ pub(super) fn build_documents(
                     .unwrap()
                     .extend(omissions.iter().cloned());
             }
+            if let Some(detail) = evidence::cut_short(&artifact) {
+                cut_short(&mut result, detail);
+            }
             let mut keep = artifact["kind"] == "wasm"
                 || ["candidate", "likely-vm"].contains(&result["tier"].as_str().unwrap_or(""));
             if let Some(shared) = &content.workspace {
@@ -147,6 +158,9 @@ pub(super) fn build_documents(
                     workspace["capture_mode"] =
                         json!(capture_provenance.mode(&artifact["session_id"]));
                     retain_handlerless_javascript_as_candidate(&mut result, &workspace);
+                    if let Some(detail) = evidence::cut_short(&artifact) {
+                        cut_short(&mut workspace, detail);
+                    }
                     opcode_workspaces.push(workspace);
                     keep = true;
                 }
@@ -232,5 +246,6 @@ pub(super) fn build_documents(
         analysis: document,
         opcode_workspace,
         host_links,
+        unwritten: None,
     })
 }

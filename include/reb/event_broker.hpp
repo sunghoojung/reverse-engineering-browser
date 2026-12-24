@@ -98,6 +98,9 @@ class EventBroker final {
   [[nodiscard]] IngestStatus IngestAt(const EventRecord& event,
                                       std::uint64_t monotonic_now_ns,
                                       EventRecord* refusal = nullptr);
+  // Moves the session's deadline: its time runs from the browser's connection,
+  // which the broker does not know when it is made.
+  void SetExpiry(std::uint64_t expires_at_monotonic_ns);
   [[nodiscard]] std::vector<EventRecord> Snapshot(std::size_t limit) const;
   [[nodiscard]] BrokerStats Stats() const;
   [[nodiscard]] std::size_t Size() const;
@@ -126,8 +129,8 @@ class EventBroker final {
   void Retain(const EventRecord& event);
 
   const std::size_t capacity_;
-  const SessionPolicy policy_;
   mutable std::mutex mutex_;
+  SessionPolicy policy_;
   // Slots grow into reserved storage, then overwrite the oldest retained event.
   std::vector<EventRecord> events_;
   std::size_t next_event_ = 0;

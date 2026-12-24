@@ -23,6 +23,7 @@
 #include "base/time/time.h"
 #include "brave/components/reverse_engineering_browser/common/native_capture_stream_end.h"
 #include "brave/components/reverse_engineering_browser/common/native_emit_admission.h"
+#include "brave/components/reverse_engineering_browser/common/native_ending_wait.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_invocation.h"
 #include "brave/components/reverse_engineering_browser/common/native_probe_event.h"
 #include "brave/components/reverse_engineering_browser/common/native_probe_transport.mojom.h"
@@ -67,8 +68,8 @@ class NativeProbeSession final : public content::RenderProcessHostObserver {
                                   bool capture_canvas_images,
                                   NativeProbeEmitter downstream,
                                   bool capture_request_content = false) noexcept;
-  // Before a capture is stopped by hand: every page process is asked for the
-  // counts and reasons it still holds, and this waits until each has queued
+  // Before a capture is stopped by hand: every page process that still holds
+  // counts or reasons is asked for them, and this waits until each has queued
   // them, at most `timeout`. It polls, because it runs where the browser's main
   // thread may not block; the queues fill without it
   // (protocol/native-stream-end-v1.md, The last counts).
@@ -196,6 +197,10 @@ class NativeProbeSession final : public content::RenderProcessHostObserver {
   ~NativeProbeSession() override;
 
   // content::RenderProcessHostObserver:
+  // Of a process that the browser is about to end: a closed tab, a page left for
+  // another site, a quit. The same for that one process, within
+  // NativeEndingWait.
+  void RenderProcessWillEnd(content::RenderProcessHost* process) override;
   void RenderProcessExited(content::RenderProcessHost* process,
                            const content::ChildProcessTerminationInfo& info) override;
   void RenderProcessHostDestroyed(content::RenderProcessHost* process) override;
@@ -249,6 +254,7 @@ class NativeProbeSession final : public content::RenderProcessHostObserver {
   // Each admitted renderer's host, from its process launch until that process
   // exits. A relaunch of the same process host gets a new one.
   std::map<int, std::unique_ptr<NativeProbeHost>> launched_hosts_;
+  NativeEndingWait ending_wait_;
   base::ScopedMultiSourceObservation<content::RenderProcessHost, content::RenderProcessHostObserver>
       observed_processes_{this};
 };

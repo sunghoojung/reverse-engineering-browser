@@ -10,7 +10,7 @@ artifact, a full disk, a clear. The verdict is one of:
 | Verdict | Meaning |
 | --- | --- |
 | `complete` | Every record that could prove completeness is present and agrees, and nothing was dropped, refused or left out. |
-| `complete_with_named_exclusions` | Everything that was captured is here, and the only omissions are ones the session's settings made on purpose, each named with its count. |
+| `complete_with_named_exclusions` | Everything that was captured is here, and the only omissions are ones the session's settings made on purpose or that lie past its end, each named with its count. |
 | `unproven` | Nothing is proven missing, but a record that would show completeness is missing, disagrees or was not read, so completeness cannot be claimed. |
 | `incomplete` | Something is proven missing: at least one cause is a `loss`. |
 
@@ -42,7 +42,7 @@ and the process, stream or evidence it touches:
 | --- | --- |
 | `loss` | Evidence is proven absent. |
 | `unproven` | A record needed to show completeness is missing, so nothing can be claimed either way. |
-| `exclusion` | Left out on purpose and named. |
+| `exclusion` | Left out on purpose, or past the end of the capture, and named. |
 
 The verdict is `incomplete` when any cause is a `loss`, `unproven` when there
 is no loss and any cause is `unproven`, `complete_with_named_exclusions` when
@@ -55,8 +55,9 @@ counts, identifiers and reasons only.
 A `count` is what the message says it is. Where that is not lost records the
 cause has a `unit`: a `named_gap` or `sample_policy_excluded` counts `records`,
 `sampling_windows` (the renderer names a Wasm sampling reason once per window,
-however many executions the window left out), `guest_adapter_configurations` or
-`evicted_answers`. For windows of `br_table` or `call_indirect` the cause also
+however many executions the window left out), `guest_adapter_configurations`,
+`evicted_answers` or `renderer_processes` (one that ended with
+[counts it still held](native-stream-end-v1.md#the-last-counts)). For windows of `br_table` or `call_indirect` the cause also
 has `stream_executions_left_out`: how many executions all windows of that stream
 refused, from its [overflow records](native-wasm-dispatch-v1.md#overflow-identities).
 Those name neither a reason nor, past a window's first 32, a site, so the number
@@ -199,7 +200,7 @@ The broker stores the record like any other valid one and applies neither the
 category mask nor the session deadline to it: it accounts for what the session
 recorded and is not an observation. A malformed one is refused with reason
 `typed_payload` like any other record, and a producer's `broker_refusal`
-remains refused. The event index (`reb-event-index-v1/22`) folds each record
+remains refused. The event index (`reb-event-index-v1/24`) folds each record
 into `capture_end_spans`, one row per record, and the verdict reads the rows,
 so a second record of a process never hides the first.
 
@@ -287,12 +288,16 @@ goes with it:
   running (`drain.kind` `capture_stop`): it reads until end of stream, 250 ms
   with nothing arriving, or 2 seconds.
 - **The session deadline** (`drain.kind` `deadline`) closes the broker while
-  the browser is still running and still sending. The browser ends its own
-  streams at its deadline, with `session_expired` end records, and the broker
-  waits for them: up to the 5 second allowance after the deadline
+  the browser is still running and still sending. The broker's time starts when
+  the browser has authenticated, and the browser's just before it connects, so
+  the two deadlines agree however long the browser took to start; before that,
+  the broker waits for a browser for as long as the session may take. The
+  browser ends its own streams at its deadline, with `session_expired` end
+  records, and the broker waits for them: unless one arrived before its own
+  deadline, up to the 5 second allowance after it
   (`SessionPolicy::kExpiryAllowanceNs`) for the first, then 250 ms with
-  nothing arriving, counting each in `drain.stream_ends`. It does not wait for
-  the browser to close, because the browser is not closing.
+  nothing arriving, counting each that it reads there in `drain.stream_ends`.
+  It does not wait for the browser to close, because the browser is not closing.
 
   Both leave the browser connected, because it can still send what the broker
   no longer reads, and `drain.completed` is false. That is what the session
@@ -437,9 +442,10 @@ waits, and uses `F_FULLFSYNC` once at the end where the platform has it
 The launcher stops the browser before it signals the broker on every path:
 `scripts/live-session/cleanup.sh` signals the browser, waits for it to exit
 for up to 20 seconds (`REB_BROWSER_STOP_GRACE_SECONDS` can only shorten it),
-kills it if it is still running, and only then stops the analyzer, the broker
-and the receiver. The broker's 30 second bound is longer
-than that grace, so a browser the launcher is still waiting for is still being
+kills it if it is still running, and only then stops the broker and the
+receiver. The analyzer comes after them, because it looks at the complete stores
+once more before it ends. The broker's 30 second bound is longer than that
+grace, so a browser the launcher is still waiting for is still being
 read. The receiver is signalled last and the launcher waits 5 seconds for it,
 which is shorter than the broker's bound on purpose: the browser is already gone
 by then, so what is left to read is what its connections already sent. On
@@ -597,6 +603,11 @@ open. The manifest settles it. An id it holds is stored and is no cause; an id
 it does not hold once the receiver has stopped is counted as
 `artifact_capture_failed` (loss) with that reason; and while the capture runs or
 the ids cannot be compared it is `artifact_answers_missing` (unproven).
+
+A script or module that was cut short is stored as it arrived and says so
+([how](native-network-v3.md#scripts-and-modules-cut-short)). What the network
+broke off is no loss of the capture, so it is no cause; a full ring that refused
+the end of a service worker's answer is one of its own.
 
 The reverse (a manifest entry no event names) is not a cause: an artifact the
 analyzers wrote, or one whose event was refused, is still stored.
@@ -944,6 +955,8 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `named_gap` | loss | A capture limit named a gap (one cause per category and reason). `unit` says what `count` counts. |
 | `sample_policy_excluded` | exclusion | The session's own sample policy left modules or functions out: a gap reason that ends in `_filtered` (one cause per category and reason). `unit` says what `count` counts. |
 | `network_headers_unattributed` | loss | Network header blocks (`header_blocks`) and cookie lists (`cookie_lists`) arrived for requests the capture no longer tracked, so they are on no request. |
+| `worker_answers_not_recorded` | loss, or unproven without request content | A service worker answered requests of a page and the answers have no record, so the headers and the body or script text the page received are not in the session. A browser before Chromium patch `0080` records none ([what a service worker answers](native-network-v3.md#what-a-service-worker-answers)). |
+| `worker_race_undecided` | unproven | Requests asked the network as well as a service worker, the network's answer is recorded, and nothing in the session says that its browser records the answers of workers, so the page may have heard the worker instead. |
 | `counters_saturated` | unproven | A drop or gap counter reached its limit, so totals are a floor. |
 | `browser_end_missing` | unproven | A stream the store holds has no end record. |
 | `no_streams` | unproven | The store holds no stream, so there is nothing to rest a claim on. |
@@ -972,6 +985,9 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `script_text_unchecked` | unproven | Script texts the records name were not looked up in the whole manifest. |
 | `artifact_blobs_unreadable` | unproven | A stored file looked right to the plain read and could not be read when the contents were asked for. |
 | `artifact_manifest_grown`, `artifact_manifest_damaged`, `artifact_manifest_unreadable`, `artifact_store_unchecked` | unproven | The manifest is longer than the record says, holds lines that are not records or repeat an artifact id, cannot be opened, or could not be read to its end in the time given. |
+| `requests_without_end` | exclusion | Requests the browser started that have no recorded end, once the capture is over: they were still running, or the network service that carried them was stopped. Everything that had arrived is stored, and whether that was the whole answer is not known; the row's `response_body` says so (`unobserved`, `partial`). WebSockets are not among them, since `connections` tells how each stood. |
+| `long_data_urls` | exclusion | URLs with no server, such as the `data:` URL of an image inside a page, longer than the 116 bytes a row keeps. The row has the length and the start ([request targets](native-network-v2.md#request_target-type-23)). The message says how many are the text of a canvas image the session keeps whole. |
+| `script_data_urls` | unproven | Such URLs that a script asked for, as with a `fetch()` of one. No document holds one a script made, so the rest of it is in the session only when the text of a stored script does, which is not checked. |
 | `artifact_capture_failed`, `request_content_not_retained` | loss | Artifact captures failed, or content a session keeps was not retained (the summary's checks, with their reasons). |
 | `artifact_answers_missing` | unproven | The receiver had not answered some transfers when the capture ended, and the manifest's ids cannot be compared yet, so whether those artifacts are stored is not known. |
 | `configuration_missing`, `configuration_unreadable` | unproven | No usable capture configuration, or one that lacks a key the launcher always writes or holds one of the wrong type, so exclusions cannot be told from loss. |

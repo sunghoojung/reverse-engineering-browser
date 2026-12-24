@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>a worker used like an object of the page</title>
+<script src="answer.js"></script>
+<script type="module">
+import { wrap, given } from "./remote.js";
+let fixed = seed;
+const note = (value) => { fixed = step(fixed, value); };
+const worker = new Worker("remote-worker.js", { type: "module" });
+const there = wrap(worker);
+note(await there.version); note(await there.add(seed, 2)); note((await there.nested.list).length); note(await there.nested.sum([1, 2, 3]));
+try { await there.fails("text"); } catch (error) { note(error.message.length + (error instanceof RangeError ? 1 : 2)); }
+const counter = await new there.Counter(5); await counter.more(); note(await counter.value); counter.value = 40; note(await counter.value); note(await counter.more());
+let turns = 0; note(await there.each([3, 4, 5], given((value) => { turns += value; return value * 2; }))); note(turns);
+const bytes = new Uint8Array([1, 2, 3, seed & 255]); note(await there.total(bytes, [bytes.buffer])); note(bytes.length);
+const map = await there.table(4); note(map.size + map.get(2).length + (map.get("when") instanceof Date ? 1 : 2));
+note((await Promise.all(Array.from({ length: 12 }, (_, i) => there.add(i, i)))).reduce((all, one) => all + one, 0));
+worker.terminate();
+answer(fixed, step(fixed, Math.floor(performance.now())));
+</script>

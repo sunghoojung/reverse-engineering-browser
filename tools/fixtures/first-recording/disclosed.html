@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>popovers, dialogs, details and view transitions</title>
+<style>
+.new { color: rgb(1, 2, 3) } #tip:popover-open { color: rgb(4, 5, 6) } ::highlight(found) { color: red }
+#box { view-transition-name: box; container-type: inline-size; width: 200px } @container (min-width: 100px) { #in { color: rgb(7, 8, 9) } }
+</style>
+<script src="answer.js"></script>
+<div id="box"><p id="in">some words to look for</p></div>
+<div id="tip" popover>tip</div><button id="open" popovertarget="tip">open</button>
+<dialog id="ask"><form method="dialog"><button value="yes" id="yes">yes</button></form></dialog>
+<details name="one" id="a" open><summary>a</summary>1</details><details name="one" id="b"><summary>b</summary>2</details>
+<script type="module">
+let fixed = seed;
+const note = (value) => { fixed = step(fixed, value); }, byId = (id) => document.getElementById(id);
+const when = (target, type) => new Promise((go) => target.addEventListener(type, go, { once: true }));
+const color = (id) => Number(getComputedStyle(byId(id)).color.match(/\d+/)[0]);
+const told = [];
+for (const type of ["beforetoggle", "toggle"]) byId("tip").addEventListener(type, (event) => { told.push(type + event.oldState + event.newState); });
+let toggled = when(byId("tip"), "toggle"); byId("open").click(); await toggled; note(color("tip")); note(byId("tip").matches(":popover-open") ? 1 : 2);
+toggled = when(byId("tip"), "toggle"); byId("tip").hidePopover(); await toggled; note(told.join().length);
+try { byId("in").showPopover(); } catch (error) { note(error.name.length); }
+const ask = byId("ask"); ask.showModal(); note(ask.matches(":modal") ? 1 : 2); const closed = when(ask, "close"); byId("yes").click(); await closed; note(ask.returnValue.length + (ask.open ? 10 : 20));
+ask.addEventListener("cancel", (event) => { event.preventDefault(); note(5); }, { once: true }); ask.showModal(); ask.requestClose?.("no"); note(ask.open ? 1 : 2); ask.close("done"); note(ask.returnValue.length);
+const opened = when(byId("b"), "toggle"); byId("b").open = true; await opened; note(byId("a").open ? 1 : 2);
+const steps = [];
+const change = document.startViewTransition(async () => { steps.push("change"); await null; byId("in").className = "new"; steps.push("changed"); });
+change.ready.then(() => steps.push("ready"), () => steps.push("ready")); await change.updateCallbackDone; note(color("in")); await change.finished; note(steps.join().length);
+const words = byId("in").firstChild, range = new Range(); range.setStart(words, 5); range.setEnd(words, 10);
+const found = new Highlight(range); found.priority = 2; CSS.highlights.set("found", found); note(CSS.highlights.size + [...CSS.highlights.keys()].join().length + [...found].length); found.forEach((one) => note(one.toString().length)); CSS.highlights.clear(); note(CSS.highlights.size);
+CSS.registerProperty({ name: "--of-page", syntax: "<length>", inherits: false, initialValue: "3px" }); byId("in").style.setProperty("--of-page", "1em"); note(parseFloat(getComputedStyle(byId("in")).getPropertyValue("--of-page"))); try { CSS.registerProperty({ name: "--of-page", syntax: "*", inherits: false }); } catch (error) { note(error.name.length); }
+const typed = byId("in").attributeStyleMap; typed.set("opacity", CSS.number(0.5)); note(typed.get("opacity").value * 10 + typed.size); note(CSS.px(3).add(CSS.px(4)).value); for (const [name, values] of typed) note(name.length + values.length);
+const wide = matchMedia("(min-width: 10px) and (prefers-reduced-motion: no-preference), print"); wide.onchange = () => {}; note(wide.matches ? 1 : 1); note(document.styleSheets[0].cssRules.length); note(document.styleSheets[0].cssRules[4]?.cssRules?.length ?? 9);
+const seen = []; navigation.addEventListener("navigate", (event) => { if (!event.canIntercept) return; event.intercept({ async handler() { seen.push(new URL(event.destination.url).hash || "none"); await null; } }); });
+await navigation.navigate("#second", { state: { n: 2 }, history: "push" }).finished; note(navigation.currentEntry.getState().n + seen.join().length); await navigation.back().finished; note(navigation.entries().length + (navigation.canGoForward ? 10 : 20)); note(seen.length);
+answer(fixed, step(fixed, Math.floor(performance.now())));
+</script>

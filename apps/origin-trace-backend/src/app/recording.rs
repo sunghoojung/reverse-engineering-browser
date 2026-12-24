@@ -23,11 +23,10 @@ use super::{App, Query};
 use crate::{
     artifact_lookup::{self, Content},
     error::{Code, Error, Result},
-    event_query,
     recording_stream::{
         dispatch::{Dispatcher, From, MAX_CHOICES, PageCursor, Sequence},
         error::{Reason, StreamError},
-        query::{MAX_PAGE, NOT_RUN},
+        query::{FnDesc, MAX_PAGE, NOT_RUN},
         reader::{Place, Progress, StreamReader},
         replays,
         script_text::SourceRange,
@@ -159,7 +158,7 @@ impl App {
     }
 
     /// The session folder the recording sits in: the event store's own.
-    fn session_folder(&self) -> Result<PathBuf> {
+    pub(super) fn session_folder(&self) -> Result<PathBuf> {
         self.options
             .store
             .parent()
@@ -204,6 +203,7 @@ impl App {
                 }
                 let reader = service.reader(&folder, stream).map_err(failure)?;
                 reader.recheck(&recording).map_err(failure)?;
+                service.ask(&reader);
                 reader.expect_steps().map_err(failure)?;
                 Ok(reader)
             })
@@ -215,7 +215,7 @@ impl App {
         q.only(&["wait_ms", "replay"], &[])?;
         let wait = wait_of(&q, 0)?;
         let began = Instant::now();
-        let _waiter = self.recording_waiter(wait)?;
+        let mut slot = None;
         let folder = self.recording_folder(&q).await?;
         let listed = loop {
             let (folder, service) = (folder.clone(), self.recordings.clone());
@@ -230,7 +230,7 @@ impl App {
             if !behind || wait.is_none_or(|w| began.elapsed() >= w) {
                 break listed;
             }
-            tokio::time::sleep(WAIT_POLL).await;
+            self.keep_waiting(&mut slot).await?;
         };
         let mut answer = match listed {
             None => json!({"schema": "recording-streams-v1", "recorded": false, "streams": []}),
@@ -254,18 +254,17 @@ impl App {
         Ok(answer)
     }
 
-    /// A slot for a request that waits, shared with the event waits.
-    fn recording_waiter(
+    /// One more pause of a read that waits for an index. The first takes the
+    /// slot it shares with the event waits: an index that is there needs none.
+    pub(super) async fn keep_waiting(
         &self,
-        wait: Option<Duration>,
-    ) -> Result<Option<tokio::sync::OwnedSemaphorePermit>> {
-        wait.map(|_| {
-            self.waiters
-                .clone()
-                .try_acquire_owned()
-                .map_err(|_| event_query::waiters_full())
-        })
-        .transpose()
+        slot: &mut Option<tokio::sync::OwnedSemaphorePermit>,
+    ) -> Result<()> {
+        if slot.is_none() {
+            *slot = Some(self.waiting_slot()?);
+        }
+        tokio::time::sleep(WAIT_POLL).await;
+        Ok(())
     }
 
     /// The reader a request names, after `wait_ms` was spent on its index: until
@@ -273,7 +272,7 @@ impl App {
     async fn waited_reader(&self, q: &Query) -> Result<Waited> {
         let wait = wait_of(q, 0)?;
         let began = Instant::now();
-        let slot = self.recording_waiter(wait)?;
+        let mut slot = None;
         let (stream, reader) = self.recording_reader(q).await?;
         while let Some(wait) = wait {
             let asked = reader.clone();
@@ -283,7 +282,8 @@ impl App {
             if progress.complete || began.elapsed() >= wait {
                 break;
             }
-            tokio::time::sleep(WAIT_POLL).await;
+            self.recordings.ask(&reader);
+            self.keep_waiting(&mut slot).await?;
         }
         Ok(Waited {
             stream,
@@ -595,6 +595,9 @@ impl App {
                     if let Some(error) = lookup {
                         answer["artifact_lookup_error"] = json!(error);
                     }
+                    if let Some(apart) = apart_note(&ranking.apart) {
+                        answer["incomplete"] = json!(apart);
+                    }
                     note_partial(&mut answer, &ranking.progress, None);
                     Ok(answer)
                 })
@@ -636,6 +639,9 @@ impl App {
                     "sequence": if compact { compact_sequence(&sequence) } else { json!(sequence) },
                     "index": sequence.progress,
                 });
+                if sequence.apart {
+                    answer["incomplete"] = json!(PART);
+                }
                 let not_yet = sequence.form.is_none();
                 if !sequence.exhausted && !not_yet {
                     answer["more"] = json!(rest_of_sequence(&sequence, compact, limit, budget));
@@ -820,6 +826,9 @@ fn dispatcher_row(stream: u64, replay: Option<u64>, dispatcher: &Dispatcher) -> 
         row["source_call"] = json!({"tool": "get_recording_function_source", "arguments": call});
     }
     row["sequence_call"] = json!({"tool": "get_recording_dispatchers", "arguments": call});
+    if dispatcher.apart {
+        row["incomplete"] = json!(PART);
+    }
     Ok(row)
 }
 
@@ -940,6 +949,32 @@ pub(super) fn note_partial(answer: &mut Value, progress: &Progress, not_yet: Opt
             "That {what} is not in the stream yet, and the recording is still being written. Ask again later."
         ),
     });
+}
+
+/// What a row and a sequence of one part of such a `switch` say.
+const PART: &str = "This is one part of a switch: the way from its other tests to these could not be read from the bytecode. It holds the steps that came to this part and no others. Read get_recording_dispatchers without offset for where the other parts stand.";
+
+/// Each `switch` whose tests are not one place of a ranking: function number
+/// and where its parts stand.
+fn apart_note(apart: &[(FnDesc, Vec<u32>)]) -> Option<String> {
+    const NAMED: usize = 5;
+    let named: Vec<String> = apart
+        .iter()
+        .take(NAMED)
+        .map(|(function, offsets)| {
+            let offsets: Vec<String> = offsets.iter().map(u32::to_string).collect();
+            format!("js:{} at offsets {}", function.id, offsets.join(", "))
+        })
+        .collect();
+    let more = match apart.len() {
+        0 => return None,
+        n if n > NAMED => format!(" and {} more", n - NAMED),
+        _ => String::new(),
+    };
+    Some(format!(
+        "The way from one test of a switch to the next could not be read from the bytecode in {}{more}. Each part counts the steps that came to it, and one that went fewer than 3 ways is not listed.",
+        named.join("; ")
+    ))
 }
 
 /// Adds to the answer's `index` what waiting for it came to.

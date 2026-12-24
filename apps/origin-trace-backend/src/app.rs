@@ -35,6 +35,7 @@ mod tests;
 mod vm_analysis;
 #[cfg(all(test, unix))]
 mod vm_analysis_tests;
+mod vm_states;
 mod wasm_modules;
 mod websockets;
 mod work;
@@ -53,7 +54,7 @@ use crate::{
     native_console::NativeConsole,
     native_debugger_pause::NativeDebuggerPause,
     owned_vm_debugger::OwnedVmDebugger,
-    request_index::{self, SharedIndex},
+    request_index::{self, RequestIndex, SharedIndex},
     source_facts, source_format, validation,
     workspace::{Kind, Store},
 };
@@ -75,7 +76,7 @@ use std::{
 };
 use tokio::sync::{Mutex, Semaphore};
 
-const UI_ASSETS: [&str; 187] = [
+const UI_ASSETS: [&str; 195] = [
     "index.html",
     "block_graph.css",
     "block_graph.js",
@@ -214,6 +215,14 @@ const UI_ASSETS: [&str; 187] = [
     "vm_analysis_packs.js",
     "vm_opcode_ledger.js",
     "vm_opcode_ledger_view.js",
+    "vm_states.css",
+    "vm_states_model.js",
+    "vm_states_draw.js",
+    "vm_states_values.js",
+    "vm_states_program.js",
+    "vm_states_time.js",
+    "vm_states_steps.js",
+    "vm_states.js",
     "vm_contextual.js",
     "vm_contextual_evidence.js",
     "vm_contextual_view.js",
@@ -319,7 +328,7 @@ pub struct App {
     /// Offline runs of captured Wasm functions; derived records only.
     wasm_runs: crate::wasm_run::Runs,
     /// The live capture lifecycle; `capture` serializes stop and clear.
-    lifecycle: Capture,
+    lifecycle: Arc<Capture>,
     capture: Mutex<()>,
     /// The reader slots, `READER_SLOTS` of them.
     io: Arc<Semaphore>,
@@ -327,7 +336,7 @@ pub struct App {
     package_io: Arc<Semaphore>,
     /// Streamed request exports, which run for as long as their client reads.
     exports: Arc<Semaphore>,
-    backend_maps: backend_maps::BackendMaps,
+    backend_maps: std::sync::Mutex<backend_maps::BackendMaps>,
     /// The one VM analysis of the stores, on a thread of its own.
     vm_analysis: crate::vm::service::Service,
     /// Cursors of the current cross-reference selection; one entry only.
@@ -339,6 +348,8 @@ pub struct App {
     /// The recording streams of the session, one reader each and one index
     /// worker; `capture clear` removes them with the evidence.
     recordings: Arc<crate::recording_stream::service::Service>,
+    /// The states of the session's guest VMs, and the replays that write them.
+    vm_replay: Arc<crate::vm_replay::VmReplay>,
     /// Researcher names and comments on Wasm functions, reread only when a
     /// file changes.
     annotations: Arc<crate::wasm_annotations::Store>,
@@ -359,6 +370,7 @@ pub struct App {
     /// Bounds concurrent reads that wait on the server, `/api/events/wait`
     /// and `/api/requests` with `wait_ms`; a full pool refuses.
     waiters: Arc<Semaphore>,
+    closing: Closing,
     live_browser: LiveBrowser,
     invocation_sites: Arc<js_invocation_sites::Store>,
     invocation_session: Arc<js_invocation_sites::Session>,
@@ -372,10 +384,38 @@ const EXPORT_PLACES: usize = 2;
 /// How often, and for how long at a time, the background indexer folds.
 const INDEX_INTERVAL: Duration = Duration::from_secs(1);
 
+/// Set once this backend ends.
+struct Closing(tokio::sync::watch::Sender<bool>);
+impl Default for Closing {
+    fn default() -> Self {
+        Self(tokio::sync::watch::Sender::new(false))
+    }
+}
+impl Closing {
+    /// How long a call that does work still has to answer.
+    const LAST_ANSWERS: Duration = Duration::from_millis(1500);
+
+    /// Returns when a call has to give up: at once for one that `waits`.
+    async fn over(&self, waits: bool) {
+        let mut closing = self.0.subscribe();
+        // The sender lives as long as this value, so this ends only when set.
+        let _ = closing.wait_for(|closing| *closing).await;
+        if !waits {
+            tokio::time::sleep(Self::LAST_ANSWERS).await;
+        }
+    }
+}
+
 impl App {
+    /// Ends what runs here. A read that waits is answered first, with the end
+    /// of its session: the listener stays until every call is answered, and a
+    /// wait of a minute kept it until the launcher killed this process.
     pub async fn stop(&self) {
+        self.closing.0.send_replace(true);
         self.analyst.stop();
         self.vm_analysis.close();
+        let replays = self.vm_replay.clone();
+        let _ = tokio::task::spawn_blocking(move || replays.shut()).await;
         self.native_console.stop().await;
         if self.owned_vm_debugger.stop().await.is_err() {
             eprintln!("Owned VM helper shutdown could not be confirmed");
@@ -397,6 +437,8 @@ impl App {
             &invocation_sites,
         ));
         let workspace = Arc::new(Store::new(options.local_analyst.clone(), Kind::Analyst));
+        let lifecycle = Arc::new(Capture::new(&options));
+        let recordings = Arc::new(crate::recording_stream::service::Service::new());
         let app = Arc::new(Self {
             port,
             ui_root: options.ui_root(),
@@ -445,9 +487,13 @@ impl App {
                 options.artifacts.clone(),
                 options.store.clone(),
             ),
-            live_browser: LiveBrowser::new(&options),
-            lifecycle: Capture::new(&options),
-            requests: Arc::new(SharedIndex::new(&options.store)),
+            live_browser: LiveBrowser::new(&options, lifecycle.clone()),
+            lifecycle,
+            requests: Arc::new(
+                RequestIndex::new(&options.store)
+                    .with_artifacts(&options.artifacts)
+                    .into(),
+            ),
             indexes: Arc::new(std::sync::Mutex::new(crate::event_index::Indexes::new(
                 &options.store,
                 &options.trace_store,
@@ -459,21 +505,26 @@ impl App {
             invocation_sites,
             invocation_session,
             text_digests: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
+            vm_replay: Arc::new(crate::vm_replay::VmReplay::new(
+                &options,
+                recordings.clone(),
+            )),
             options,
             capture: Mutex::new(()),
             io: Arc::new(Semaphore::new(READER_SLOTS)),
             api_calls: Arc::default(),
             package_io: Arc::new(Semaphore::new(2)),
             exports: Arc::new(Semaphore::new(EXPORT_PLACES)),
-            backend_maps: backend_maps::BackendMaps::default(),
+            backend_maps: Default::default(),
             xrefs: Arc::default(),
             gaps: Arc::default(),
             flow_graph: Arc::default(),
-            recordings: Arc::default(),
+            recordings,
             analyst_etag: Arc::default(),
             events: Arc::new(Mutex::new(event_window::EventWindowCache::default())),
             artifact_lookup: Arc::default(),
             waiters: Arc::new(Semaphore::new(event_query::MAX_WAITERS)),
+            closing: Closing::default(),
         });
         // Every read of an unreadable store fails; the one who started the
         // backend should not have to find that out from the first of them.
@@ -503,9 +554,11 @@ impl App {
                 };
                 let (root, indexes) = (app.options.artifacts.clone(), app.indexes.clone());
                 let (store, gaps) = (app.options.store.clone(), app.gaps.clone());
+                let follow_pages = app.live_browser.follower();
                 drop(app);
                 let _ = tokio::task::spawn_blocking(move || {
                     let deadline = std::time::Instant::now() + INDEX_INTERVAL;
+                    follow_pages(deadline);
                     let _ = crate::artifact_lookup::catch_up(&root, deadline);
                     let _ = indexes
                         .lock()
@@ -644,6 +697,7 @@ impl App {
             "/api/recording/source" => self.recording_source_route(q).await?,
             "/api/recording/values" => self.recording_values_route(q).await?,
             "/api/recording/locate" => self.recording_locate_route(q).await?,
+            _ if path.starts_with("/api/recording/states") => self.vm_states_route(path, q).await?,
             "/api/requests/har" => {
                 let credentials = q.credentials()?;
                 let query = request_index::RequestQuery::parse_export(
@@ -835,6 +889,7 @@ impl App {
     async fn post(&self, path: &str, value: &Value) -> Result<Value> {
         match path {
             "/api/live-wasm/actions" => self.live_wasm.action(value),
+            "/api/recording/states/actions" => self.vm_state_action(value).await,
             "/api/wasm/annotations/actions" => {
                 let (value, root) = (value.clone(), self.options.artifacts.clone());
                 // A carry compares two modules, as heavy as the module diff.
@@ -933,8 +988,11 @@ impl App {
             // fails can leave them behind. A clear that refused above removed
             // nothing, and both stay with the recording they describe.
             if let Some(folder) = self.options.store.parent().map(std::path::PathBuf::from) {
-                let recordings = self.recordings.clone();
+                let (recordings, states) = (self.recordings.clone(), self.vm_replay.clone());
                 self.blocking(move || {
+                    // A replay that still runs would write into what is cleared.
+                    states.stop();
+                    states.machines.forget();
                     recordings.clear_derived(&folder).map_err(|error| {
                         Error::storage(format!("Clear removed the recording but not what was made from it (its index and its replays): {error}. Clear again to finish."))
                     })
@@ -981,8 +1039,10 @@ impl App {
                     Ok(())
                 })
                 .await;
-            // What the analysis worker keeps of the records goes with them.
+            // What the analysis worker and the kept maps say of the records goes
+            // with them.
             self.vm_analysis.reset();
+            self.clear_backend_maps();
             cleared?;
         } else {
             return Err(Error::bad("Capture action is invalid"));

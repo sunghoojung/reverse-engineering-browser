@@ -100,18 +100,24 @@ impl Inner {
                 _ => return Ok(false),
             }
         }
-        let mut header = [0u8; 32];
-        header[0..4].copy_from_slice(&MAGIC.to_le_bytes());
-        header[4..6].copy_from_slice(&VERSION.to_le_bytes());
-        header[6..8].copy_from_slice(&5u16.to_le_bytes());
-        header[8..16].copy_from_slice(&request_id.to_le_bytes());
-        tokio::time::timeout(Duration::from_secs(5), async {
-            input.write_all(&header).await?;
-            input.flush().await
-        })
-        .await
-        .map_err(|_| Error::new(503, "Native console did not accept the Stop"))?
-        .map_err(|_| Error::new(503, "Native console disconnected before the Stop"))?;
+        write_stop(&mut input, request_id).await?;
         Ok(true)
     }
+}
+
+// The one record that may be sent while a request is in flight: a Stop that
+// names it. One that crosses the answer is ignored.
+pub(super) async fn write_stop(input: &mut ChildStdin, request_id: u64) -> Result<()> {
+    let mut header = [0u8; 32];
+    header[0..4].copy_from_slice(&MAGIC.to_le_bytes());
+    header[4..6].copy_from_slice(&VERSION.to_le_bytes());
+    header[6..8].copy_from_slice(&5u16.to_le_bytes());
+    header[8..16].copy_from_slice(&request_id.to_le_bytes());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        input.write_all(&header).await?;
+        input.flush().await
+    })
+    .await
+    .map_err(|_| Error::new(503, "Native console did not accept the Stop"))?
+    .map_err(|_| Error::new(503, "Native console disconnected before the Stop"))
 }

@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>objects that watch their own use, and the page they draw</title>
+<script src="answer.js"></script>
+<template><li class="row"><b data-name></b><input type="checkbox"></li></template><ul></ul><output></output>
+<script type="module">
+let fixed = seed; const note = (value) => { fixed = step(fixed, value); };
+let active = null; const users = new WeakMap(), kept = new WeakMap(), raw = new WeakMap();
+const track = (target, key) => { if (!active) return; const keys = users.get(target) ?? users.set(target, new Map()).get(target); (keys.get(key) ?? keys.set(key, new Set()).get(key)).add(active); };
+const trigger = (target, key) => { for (const run of [...(users.get(target)?.get(key) ?? [])]) queue(run); };
+const waiting = new Set(); let soon = null; const queue = (run) => { waiting.add(run); soon ??= Promise.resolve().then(() => { for (const one of waiting) one(); waiting.clear(); soon = null; }); };
+const reactive = (object) => { if (typeof object !== "object" || object === null || object instanceof Node) return object; if (kept.has(object)) return kept.get(object);
+  const made = new Proxy(object, { get(target, key, self) { track(target, key); return reactive(Reflect.get(target, key, self)); }, set(target, key, value, self) { const had = Object.hasOwn(target, key), before = target[key], ok = Reflect.set(target, key, raw.get(value) ?? value, self); if (!had) { trigger(target, "each"); trigger(target, "length"); } if (!Object.is(before, value)) trigger(target, key); return ok; }, has(target, key) { track(target, key); return key in target; }, ownKeys(target) { track(target, "each"); return Reflect.ownKeys(target); }, deleteProperty(target, key) { const ok = delete target[key]; trigger(target, "each"); return ok; } });
+  kept.set(object, made); raw.set(made, object); return made; };
+const effect = (work) => { const run = () => { active = run; try { work(); } finally { active = null; } }; run(); return run; };
+class Store { #count = 0; static #made = 0; items = []; constructor() { Store.#made += 1; } get left() { return this.items.filter(({ done }) => !done).length; } add(name) { this.items.push({ name, done: false, id: ++this.#count }); } static { note(Store.#made + 1); } }
+const store = reactive(new Store().items), state = reactive({ filter: "", options: { once: false, passive: true, capture: true }, style: { color: "red", marginTop: "3px" } });
+const list = document.querySelector("ul"), row = document.querySelector("template").content, out = document.querySelector("output"), nodes = new Map(); let drawn = 0;
+effect(() => { drawn += 1; const shown = store.filter(({ name }) => name.includes(state.filter)); for (const item of shown) { let node = nodes.get(item.id); if (!node) { node = row.cloneNode(true).firstElementChild; node.item = item; nodes.set(item.id, node); } node.querySelector("[data-name]").textContent = item.name; node.classList.toggle("done", item.done); node.querySelector("input").checked = item.done; list.append(node); } for (const [id, node] of nodes) if (!shown.some((one) => one.id === id)) { node.remove(); nodes.delete(id); } });
+effect(() => { out.value = store.filter(({ done }) => !done).length + " left"; }); effect(() => { Object.assign(out.style, state.style); });
+// The browser reads options from objects that watch.
+list.addEventListener("change", (event) => { const { item } = event.composedPath().find((node) => node.item); item.done = event.target.checked; }, state.options);
+for (let i = 0; i < 6; i += 1) store.push({ id: i, name: "thing " + (i * seed % 5), done: false }); await soon; note(list.children.length * 100 + drawn);
+list.querySelector("input").click(); await soon; note(out.value.length + list.querySelectorAll(".done").length); state.filter = "thing 1"; await soon; note(list.children.length); state.filter = ""; store.splice(1, 2); await soon; note(list.children.length); state.style.color = "blue"; await soon; note(out.style.cssText.length);
+note(JSON.stringify(store).length); for (const wrong of [() => structuredClone(store), () => history.replaceState(state, ""), () => new Proxy({}, null)]) { try { wrong(); note(1); } catch (error) { note(error.name.length); } } out.animate(reactive([{ opacity: 0 }, { opacity: 1 }]), reactive({ duration: 5 })); note(new Blob(reactive(["a", "bc"])).size); const event = new CustomEvent("own", reactive({ detail: store, bubbles: true })); note(event.detail === store ? 1 : 2);
+const parts = (texts, ...values) => texts.raw.reduce((all, text, i) => all + text + (values[i] ?? ""), ""); list.insertAdjacentHTML("afterbegin", parts`<li>${seed}</li>`); note(list.firstChild.textContent.length); function* ids() { let n = seed; while (true) n = (yield n) ?? n + 1; } const next = ids(); next.next(); note(next.next(5).value + next.next().value);
+answer(fixed, step(fixed, Math.floor(performance.now())));
+</script>

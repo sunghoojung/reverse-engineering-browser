@@ -22,8 +22,8 @@ enum class LoaderKind : std::uint8_t {
   kPrefetch = 8,
   kDevTools = 9,
   kEarlyHints = 10,
-  // protocol/native-websocket-v1.md. 11 is a CORS preflight
-  // (protocol/native-network-v3.md).
+  kCorsPreflight = 11,
+  // protocol/native-websocket-v1.md
   kWebSocket = 12,
   kDocument = 16,
   kDedicatedWorker = 17,
@@ -53,7 +53,7 @@ inline constexpr std::size_t kRequestExtensionLinkPayloadSize = 40;
 inline constexpr std::size_t kExtensionIdSize = 32;
 
 [[nodiscard]] constexpr bool IsBrowserLoaderKind(const std::uint8_t value) noexcept {
-  return (value >= 1 && value <= 10) || value == 12;
+  return value >= 1 && value <= 12;
 }
 
 [[nodiscard]] constexpr bool IsRendererLoaderKind(const std::uint8_t value) noexcept {
@@ -64,6 +64,14 @@ inline constexpr std::size_t kExtensionIdSize = 32;
   return value >= 17 && value <= 19;
 }
 
+// A CORS preflight names the request_started of the request it was sent for,
+// which came before it. No renderer asked for the preflight itself.
+[[nodiscard]] constexpr bool NamesAskingRequest(const EventHeader& header) noexcept {
+  return header.request_id != 0 && header.parent_event_id != 0 &&
+         header.parent_event_id < header.sequence_number && header.initiator_process_id == 0 &&
+         header.initiator_request_id == 0;
+}
+
 // Browser kinds only on request_started, renderer kinds only on request_initiated
 // and memory_cache_reuse.
 [[nodiscard]] constexpr bool IsValidLoaderKind(const EventHeader& header) noexcept {
@@ -71,6 +79,8 @@ inline constexpr std::size_t kExtensionIdSize = 32;
     return true;
   if (header.category != EventCategory::kNetwork)
     return false;
+  if (header.loader_kind == static_cast<std::uint8_t>(LoaderKind::kCorsPreflight))
+    return header.type == EventType::kRequestStarted && NamesAskingRequest(header);
   return header.type == EventType::kRequestStarted ? IsBrowserLoaderKind(header.loader_kind)
          : header.type == EventType::kRequestInitiated ||
                  header.type == EventType::kMemoryCacheReuse
@@ -219,10 +229,12 @@ struct RequestExtensionLinkPayload final {
   }
   return value.loader_kind == static_cast<std::uint8_t>(LoaderKind::kWorkerMainResource) ||
          value.loader_kind == static_cast<std::uint8_t>(LoaderKind::kServiceWorkerScript) ||
+         value.loader_kind == static_cast<std::uint8_t>(LoaderKind::kCorsPreflight) ||
          IsWorkerOwnerKind(value.loader_kind);
 }
 
-// A browser record is a worker script the browser fetched (loader kind 4 or 6).
+// A browser record is a worker script the browser fetched (loader kind 4 or 6) or
+// a CORS preflight sent for a worker's request (11).
 [[nodiscard]] inline bool IsValidRequestExtensionLinkEvent(const EventRecord& event) noexcept {
   const auto& h = event.header;
   RequestExtensionLinkPayload value;

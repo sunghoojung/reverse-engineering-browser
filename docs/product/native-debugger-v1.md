@@ -233,10 +233,11 @@ cannot get.
 - One document, and the thread it shares. An inspector session belongs to its
   local root's context group and a pause stops that renderer's main thread, so
   every same-process document on it stops with the selected one. What is
-  confined is what the debugger acts on and reads: a stop that arrives from
-  another document of the group is ended immediately, recorded as such, and
-  never read, so no frames, no values and no lease come from it. Confining the
-  stop itself is not possible from here; saying what it stops is.
+  confined is whose code causes a stop and what is read: V8 asks before it
+  stops, so script of another document of the group runs on and a pause waits
+  for the selected one. The two stops V8 makes without asking, memory running
+  out and one that was there before the selection, are ended at once, recorded
+  as such and never read.
 - A visible lease the browser holds. The renderer tells the browser a page
   stopped before the main thread blocks, so the deadline starts at the pause
   rather than when a client first asks. When it runs out the browser resumes
@@ -326,19 +327,16 @@ selected; a sibling's `debugger;` ended at once with no usable lease; an
 iframe detached from an evaluation and from a breakpoint condition without
 crashing the renderer; the experiment off; and the 200 ms evaluation timeout,
 which does fire inside a pause (an endless loop answered after 0.21 s).
-What remains:
+A development build of the v0.6.2 sources then passed all 44 `pausing` checks of
+`make live-acceptance-check` on 2026-12-23: what real pages had done to the
+pausing debugger (a page that left while it was stopped, text that is no
+Unicode, a large typed array, variables without a value) and the pause that
+never landed beside a busy iframe. Phase 1 passed there too, with the rules
+armed by an agent: the next fetch to `/api/x` with its stack, the next click
+handler with its position, the next CSP violation, and the rules kept for a new
+tab. What remains:
 
-- Phase 1 on a live fixture: wait for the next fetch to `/api/x` and read its
-  stack; the next click handler and its position; the next CSP violation; and
-  measure that disarmed probes cost one atomic load. The agent half of these
-  waits passes on the deterministic fixture records through `reb-api mcp`
-  (`an_agent_waits_on_observation_records_and_reads_their_positions` in
-  `apps/origin-trace-backend/tests/mcp_stdio/debugger_observations.rs`); a
-  Brave build from these inputs has to produce the records.
-- A `pause` aimed at a busy same-process iframe stops the next JavaScript the
-  renderer runs, which is usually another document's, so it rarely lands in
-  the selected one. The stop is ended at once. The v0.6.1 Brave labels it
-  reason 4 (pause), shown live on 2026-12-22, where v0.6.0 said reason 5 (the
-  page's own `debugger;`). Landing in the selected document is still missing.
+- Measure that disarmed probes cost one atomic load. The code has that one load
+  before anything else; no profile of a real page shows it yet.
 - Phase 3 in the packaged app: a rendered test of the paused sections against
   a peer, and its screenshots.

@@ -2,7 +2,10 @@
 //! renderer and browser identities, memory cache reuse and response body
 //! records.
 use super::{BodyRecord, Target, js_space, number, payload_text, query::token_char, text};
-use crate::chromium_names::{self, NAMES};
+use crate::{
+    chromium_names::{self, NAMES},
+    websocket::records::PAGE_REFUSALS,
+};
 use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
@@ -34,6 +37,9 @@ pub(super) fn rank(kind: &str) -> Option<u8> {
 pub(super) fn memory_cache_resource(kind: u8) -> &'static str {
     chromium_names::name(&NAMES.memory_cache_type_classes, i64::from(kind)).unwrap_or("other")
 }
+/// Stands for a scheme the capture did not record. No program opens it, so it
+/// is never taken for `http`.
+pub(crate) const UNKNOWN_SCHEME: &str = "unknown";
 /// Scheme class names of protocol/native-network-v3.md.
 pub(crate) fn scheme_name(class: u8) -> Option<&'static str> {
     Some(match class {
@@ -121,28 +127,41 @@ pub(super) fn memory_cache_target(event: &Value, host: &str) -> (Option<RowTarge
     };
     (Some((Some("GET".into()), value)), scheme_only)
 }
-/// Hostless URLs (`data:`, `blob:`) and browser schemes name their scheme;
-/// port of `scopedNetworkTarget`.
+/// What a payload says before the host of a URL whose scheme no other field of
+/// its record names: `ftp://` of `ftp://host`, or all of `myapp:`, which has no
+/// host (protocol/native-network-v3.md, "Scheme class").
+pub(crate) fn spelled_scheme(value: &str) -> Option<(&str, &str)> {
+    value
+        .split_once("://")
+        .or_else(|| Some((value.strip_suffix(':')?, "")))
+}
+/// Hostless URLs (`data:`, `blob:`) and schemes other than the web's name their
+/// scheme; port of `scopedNetworkTarget`.
 pub(super) fn scoped_target(
     target: Option<RowTarget>,
     payload: &str,
     event: &Value,
 ) -> (Option<RowTarget>, bool) {
     let class = event["scheme_class"].as_u64().unwrap_or(0) as u8;
+    // A redirect has no class. An earlier browser named neither the scheme nor
+    // the host of a target that has no host.
+    let redirect = event["type"] == "request_redirected";
+    let start = event["type"] == "request_initiated" || event["type"] == "request_started";
     let scheme = match scheme_name(class) {
-        Some(scheme)
-            if class > 4
-                && matches!(
-                    event["type"].as_str(),
-                    Some("request_initiated" | "request_started")
-                ) =>
-        {
-            scheme
-        }
+        _ if redirect => UNKNOWN_SCHEME,
+        Some(scheme) if class > 4 && start => scheme,
         _ => return (target, false),
     };
     match target {
-        Some((Some(method), value)) => (Some((Some(method), format!("{scheme}://{value}"))), false),
+        Some((Some(method), value)) => {
+            // `myapp:` is all there is, and `ftp://host` a host like any other.
+            let spelled = spelled_scheme(&value).map(|_| !value.contains("://"));
+            let value = match spelled {
+                None if !redirect => format!("{scheme}://{value}"),
+                _ => value,
+            };
+            (Some((Some(method), value)), spelled.unwrap_or(false))
+        }
         Some(target) => (Some(target), false),
         None => match METHOD_ONLY.captures(payload) {
             Some(found) => (
@@ -179,6 +198,32 @@ pub(super) fn mime_class(mime: &str) -> &'static str {
         _ => "other",
     }
 }
+/// Whether the browser keeps an answer of this type as a script or a module of
+/// its own, with no `response_body` record, whoever asked for it: the types of
+/// `Classify` in its `native_artifact_capture_sink.cc`, which
+/// `request-index-check` holds this list and Traffic's to.
+pub(super) fn source_mime(mime: &str) -> bool {
+    matches!(
+        mime,
+        "application/wasm"
+            | "application/ecmascript"
+            | "application/javascript"
+            | "application/x-ecmascript"
+            | "application/x-javascript"
+            | "text/ecmascript"
+            | "text/javascript"
+            | "text/javascript1.0"
+            | "text/javascript1.1"
+            | "text/javascript1.2"
+            | "text/javascript1.3"
+            | "text/javascript1.4"
+            | "text/javascript1.5"
+            | "text/jscript"
+            | "text/livescript"
+            | "text/x-ecmascript"
+            | "text/x-javascript"
+    )
+}
 /// What Shields did to a request: the proxy's refusal names them, as does the
 /// response they answer with in the server's place.
 pub(super) fn shields_outcome(
@@ -199,8 +244,42 @@ pub(super) fn shields_outcome(
         _ => None,
     }
 }
+/// Why Blink refused a request before any loader existed for it ("Requests
+/// blocked before the network" in protocol/native-network-v3.md). A reason
+/// this version does not know is `other`.
+pub(super) fn blocked_reason(kind: &str, version: u64, payload: &str) -> Option<&'static str> {
+    const REASONS: [&str; 13] = [
+        "csp",
+        "mixed_content",
+        "same_origin_mode",
+        "no_cors_redirect_mode",
+        "unsupported_scheme",
+        "integrity_policy",
+        "subresource_filter",
+        "inspector",
+        "url_credentials",
+        "svg_image",
+        "svg_use_data_url",
+        "too_many_sockets",
+        "other",
+    ];
+    if kind != "request_failed" || version < 3 {
+        return None;
+    }
+    // A WebSocket's refusal is the reason alone, with a name of its own for
+    // the policy (protocol/native-websocket-v1.md).
+    let reason = match payload {
+        "content_security_policy" => "csp",
+        socket if PAGE_REFUSALS.contains(&socket) => socket,
+        _ => payload.strip_prefix("blocked_before_network; ")?,
+    };
+    REASONS
+        .into_iter()
+        .find(|known| *known == reason)
+        .or(Some("other"))
+}
 /// `response_started` payload: `mime; protocol=alpn`, or `synthetic_shields; mime`.
-pub(super) fn response_metadata(payload: &str) -> (Option<String>, Option<String>) {
+pub(crate) fn response_metadata(payload: &str) -> (Option<String>, Option<String>) {
     let (text, synthetic) = match payload.strip_prefix("synthetic_shields; ") {
         Some(rest) => (rest, true),
         None => (payload, false),
@@ -328,6 +407,18 @@ pub(super) fn browser_key(event: &Value) -> Option<String> {
         None => legacy_key(event),
     }
 }
+/// Whether the record is the renderer's end of a request a service worker
+/// handled. The browser's record of the worker's answer names that request, so
+/// the two are one row even when the renderer's start was dropped.
+pub(super) fn worker_end(event: &Value) -> bool {
+    matches!(
+        event["type"].as_str(),
+        Some("request_completed" | "request_failed")
+    ) && number(&event["flags"]) & 4 != 0
+        && number(&event["initiator_process_id"]) == 0
+        && text(&event["request_id"]) != "0"
+        && context_token(event).is_none()
+}
 pub(super) fn renderer_identity(event: &Value) -> String {
     format!(
         "S{}:R{}:{}",
@@ -399,13 +490,14 @@ pub(super) fn decode_response_body(event: &Value) -> Option<BodyRecord> {
     let well_typed = !typed
         || matches!((halves.next(), halves.next()), (Some(kind), Some(sub)) if token(kind) && token(sub));
     // Version 2 adds bit 7, snapshots withheld by a byte bound. Version 3
-    // keeps every body whole and every media type.
+    // keeps every body whole and every media type. Version 4 adds state 14, a
+    // body Chromium's ORB kept from the page.
     let version = u16_at(0);
     let limited = version < 3;
-    if !(1..=3).contains(&version)
+    if !(1..=4).contains(&version)
         || u16_at(2) != 128
         || u16_at(30) != 0
-        || !(1..=13).contains(&state)
+        || !(1..=14).contains(&state)
         || flags & !(if version == 1 { 0x7f } else { 0xff }) != 0
         || type_length > 64
         || typed != (type_length != 0)
@@ -449,6 +541,7 @@ pub(super) fn decode_response_body(event: &Value) -> Option<BodyRecord> {
         9 => limited && body == 0,
         12 => limited && !retained,
         13 => !limited && !retained,
+        14 => version >= 4 && !retained,
         _ => !retained,
     };
     valid.then(|| BodyRecord {

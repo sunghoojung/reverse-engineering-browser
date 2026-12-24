@@ -82,10 +82,12 @@ function createAgentPanelTools(ctx) {
     const url = String(body.url ?? '').slice(0, 120);
     const ref = typeof body.ref === 'string' ? body.ref.slice(0, 12) : '';
     switch (body.action) {
-      case 'click':
-        if (ref) return `Click element ${ref} in the capture browser`;
-        if (body.name || body.role) return `Click the ${String(body.role ?? 'control').slice(0, 20)}${body.name ? ` named '${String(body.name).slice(0, 60)}'` : ''} in the capture browser`;
-        return `Click at ${Number(body.x) || 0}, ${Number(body.y) || 0} in the capture browser page`;
+      case 'click': case 'hover': {
+        const does = body.action === 'click' ? 'Click' : 'Point at';
+        if (ref) return `${does} element ${ref} in the capture browser`;
+        if (body.name || body.role) return `${does} the ${String(body.role ?? 'control').slice(0, 20)}${body.name ? ` named '${String(body.name).slice(0, 60)}'` : ''} in the capture browser`;
+        return `${does === 'Click' ? 'Click at' : 'Point at'} ${Number(body.x) || 0}, ${Number(body.y) || 0} in the capture browser page`;
+      }
       case 'type': {
         const count = [...String(body.text ?? '')].length;
         return `Type ${count} character${count === 1 ? '' : 's'}${ref ? ` into ${ref}` : ''}${body.clear === true ? ' after clearing it' : ''}${body.submit === true ? ', then press Enter' : ''}`;
@@ -106,7 +108,7 @@ function createAgentPanelTools(ctx) {
       case 'close_tab': return Number.isInteger(body.index) ? `Close tab ${body.index}` : 'Close the active tab';
       case 'answer_dialog': {
         const count = typeof body.text === 'string' ? [...body.text].length : -1;
-        return `${body.accept === true ? 'Accept' : 'Dismiss'} the dialog the page opened${count < 0 ? '' : ` with an answer of ${count} character${count === 1 ? '' : 's'}`}`;
+        return `${body.accept === true ? 'Accept' : 'Dismiss'} the open dialog${count < 0 ? '' : ` with an answer of ${count} character${count === 1 ? '' : 's'}`}`;
       }
       case 'wait': return body.until === 'load' ? 'Wait for the page to load and its network to go quiet' : 'Wait for the page\'s network to go quiet';
       case 'list_inputs': return 'List the controls on the capture browser page';

@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>frames of others that a script fills, talks to and takes away</title>
+<script src="answer.js"></script>
+<div id="place"></div>
+<script>
+(async () => {
+  let fixed = seed;
+  const note = (value) => { fixed = step(fixed, Number(value)); };
+  const place = document.getElementById("place"), heard = [], wait = (ms) => new Promise((go) => setTimeout(go, ms));
+  const frame = (more) => { const made = Object.assign(document.createElement("iframe"), { width: 300, height: 120, ...more }); made.setAttribute("scrolling", "no"); place.append(made); return made; };
+  addEventListener("message", ({ data, source, origin, ports }) => { if (data?.own) heard.push([data.own, source === null, origin.length, ports.length].join()); ports[0]?.postMessage("back"); });
+  // An empty frame that the script writes a page into, whose own scripts write more.
+  const slot = frame({ name: "slot_1" }), inside = slot.contentDocument; window.sizes = [[300, 120], [320, 50]];
+  inside.open(); inside.write("<!doctype html><body><script>var shown = 1; document.write('<b id=late>' + parent.sizes.length + '</b>'); parent.postMessage({ own: 'written' }, '*');<" + "/script>"); inside.write("<script>shown += document.getElementById('late').textContent.length; name += '!';<" + "/script>"); inside.close();
+  note(slot.contentWindow.shown); note(slot.contentWindow.name.length); note(frames["slot_1!"] === slot.contentWindow); note(inside.body.children.length); note(slot.contentWindow.frameElement === slot);
+  // Code of that window: with eval, with a function of its own, and with its constructors.
+  const other = slot.contentWindow; note(other.eval("shown * 5 + (typeof fixed === 'undefined' ? 1 : 0)")); note(new other.Function("a", "return a + shown")(4)); note(other.Array.from([1, 2]) instanceof Array); note(Array.isArray(new other.Array(3)));
+  other.setTimeout(function () { heard.push("timer " + (this === other)); }, 1); other.Promise.resolve(3).then((n) => heard.push("then " + n)); other.eval("setTimeout('parent.postMessage({ own: \"text\" }, \"*\")', 1)");
+  // One inside another, with addresses of three kinds.
+  const nested = frame({ srcdoc: "<script>onmessage = ({ data, ports }) => { ports[0].onmessage = ({ data }) => { parent.postMessage({ own: data }, '*'); }; ports[0].postMessage(data + 1); }; parent.postMessage({ own: location.href + document.referrer.length }, '*');<" + "/script><iframe srcdoc=\"<script>top.postMessage({ own: 'depth ' + (parent !== top) + frames.length }, '*');<" + "/script>\"></iframe>" });
+  await new Promise((go) => { nested.onload = go; }); const { port1, port2 } = new MessageChannel(), answered = new Promise((go) => { port1.onmessage = ({ data }) => go(data); });
+  nested.contentWindow.postMessage(7, "*", [port2]); note(await answered); port1.postMessage("port"); await wait(5);
+  const link = frame({ src: "javascript:'<p id=own>' + (1 + 1) + '</p>'" }); await new Promise((go) => { link.onload = go; }); await wait(1); note(link.contentDocument.getElementById("own")?.textContent ?? 9);
+  const blob = URL.createObjectURL(new Blob(["<script>parent.postMessage({ own: 'blob ' + location.protocol }, '*');<" + "/script>"], { type: "text/html" })), packed = frame({ src: blob }); await new Promise((go) => { packed.onload = go; }); URL.revokeObjectURL(blob);
+  // Answers that are scripts, the way older services give them.
+  const asked = (name) => new Promise((done) => { window[name] = (all) => { delete window[name]; done(all); }; const made = document.createElement("script"); made.src = "data:text/javascript," + encodeURIComponent(name + "({ n: 5, list: [1, 2] })"); made.onload = () => made.remove(); document.head.append(made); });
+  const all = await Promise.all([asked("callback_1"), asked("callback_2")]); note(all[0].n + all[1].list.length); note("callback_1" in window);
+  // What is left of a frame that was taken away while its code still waits.
+  const kept = { array: other.Array, make: other.eval("(n) => ({ n, shown })"), document: inside }; other.eval("setTimeout(() => parent.postMessage({ own: 'never' }, '*'), 1); addEventListener('pagehide', () => parent.postMessage({ own: 'hidden' }, '*'));");
+  slot.remove(); note(slot.contentWindow === null); note(other.closed); note(kept.make(2).shown); note(kept.make(2) instanceof Object); note(new kept.array(1, 2).length); note(kept.document.defaultView === null); note(other.parent === null); note((typeof other.setTimeout).length);
+  await wait(10); note(heard.filter((one) => one.includes("never")).length); note(heard.sort().join().length);
+  // Seen or not, and one that moves to another place, which starts it again.
+  const loads = []; nested.onload = () => loads.push("again"); const box = document.createElement("section"); place.append(box); box.append(nested); await wait(20); note(loads.length);
+  note(await new Promise((go) => new IntersectionObserver((entries, own) => { own.disconnect(); go(entries[0].isIntersecting); }, { threshold: [0, 0.5, 1] }).observe(packed)));
+  answer(fixed, step(fixed, Math.floor(performance.now())));
+})();
+</script>

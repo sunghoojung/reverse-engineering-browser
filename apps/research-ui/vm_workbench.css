@@ -573,5 +573,12 @@
 
 /* Keep native state labels intact; wide values use the existing local scroller. */
 #screen-vm .owned-vm-debugger-table-scroll table { min-width: 520px; }
+/* In a column narrower than the tables they always scroll sideways. Saying so
+   gives the scrollbar its height at once: WebKit adds an auto one after it has
+   sized the panel, which then ends 17px from its tables until the next layout. */
+#screen-vm .owned-vm-debugger-inspector { container: owned-vm-inspector / inline-size; }
+@container owned-vm-inspector (max-width: 519.98px) {
+  #screen-vm .owned-vm-debugger-table-scroll { overflow-x: scroll; }
+}
 #screen-vm .owned-vm-debugger-table-scroll th { white-space: nowrap; }
 #screen-vm .owned-vm-debugger-table-scroll :is(th, td) { overflow-wrap: normal; word-break: normal; }

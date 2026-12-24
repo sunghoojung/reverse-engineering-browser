@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>two versions of one library</title>
+<script type="importmap">
+{ "imports": { "library": "./library-2.js" },
+  "scopes": { "./scoped-old.js": { "library": "./library-1.js", "./library-2.js": "./library-1.js" } } }
+</script>
+<script src="answer.js"></script>
+<script>
+let fixed = seed;
+const note = (value) => { fixed = step(fixed, value); };
+</script>
+<script src="scoped-old.js"></script>
+<script type="module">
+// Both ask for the library by one name, and the page's map gives each its own.
+import * as current from "library";
+import { add } from "./moved.js";
+note(current.version); note(current.count(seed)); note(add(1, 2));
+const [old, same] = await Promise.all([oldVersion(), import("library")]);
+note(old.version); note(old.count(seed)); note(same === current ? 1 : 2);
+// The map changes what an address means for the old script too.
+note((await oldAddress()) === old ? 3 : 4);
+note((await import("./library-2.js")) === current ? 5 : 6);
+// The server sends an import on to another address.
+note((await import("./moved.js?again")).add(3, 4));
+note(document.documentElement.dataset.libraries.length);
+answer(fixed, step(fixed, Math.floor(performance.now())));
+</script>

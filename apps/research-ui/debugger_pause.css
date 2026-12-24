@@ -245,6 +245,12 @@
   align-items: center;
 }
 
+/* Code that has returned: read, never chosen. */
+.debugger-pause-list .debugger-pause-async {
+  padding-left: 9px;
+  color: var(--muted);
+}
+
 .debugger-pause-frame .debugger-pause-read {
   flex: 0 0 auto;
   white-space: nowrap;

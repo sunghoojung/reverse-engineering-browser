@@ -12,7 +12,7 @@ const trafficHeaderStateNotes = {
   not_captured_artifact_unavailable: 'Not retained: the artifact channel was unavailable.',
   not_captured_transfer_refused: 'Not retained: the bounded artifact queue refused it.',
   not_captured_session_budget: 'Not retained: it arrived after 64 MiB of header blocks were retained, a limit of the browser that recorded this session.',
-  not_captured_url: 'Not retained: not an HTTP(S) URL, or its hop was not tracked. Older captures also used this for URLs longer than 8 KiB.'
+  not_captured_url: 'Not retained: its hop was not tracked. Older captures also used this for a URL that is not HTTP(S) or is longer than 8 KiB.'
 };
 
 // `name: value` CRLF lines, split at the first colon after the first byte so
@@ -166,7 +166,7 @@ function trafficHeadersGeneral(request, hops, targetView) {
   const provisional = hops[0]?.request.find(block => block.source === 'browser');
   const rows = [['Request URL', trafficRequestUrl(request, targetView)],
     ['Request method', request.method],
-    ['Status code', status ? String(status) : request.failed ? trafficFailureText(request)
+    ['Status code', request.unfollowedRedirect ? `${request.status}; ${trafficRedirectText(request)}` : status ? String(status) : request.failed ? trafficFailureText(request)
       : String(request.status ?? 'Not captured')],
     ['Remote address', response?.remoteAddress ? `${response.remoteAddress}:${response.remotePort}` : 'Not captured'],
     ['Referrer policy', provisional?.referrerPolicy ?? 'Not captured']];

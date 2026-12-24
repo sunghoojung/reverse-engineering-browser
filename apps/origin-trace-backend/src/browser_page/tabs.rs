@@ -25,55 +25,6 @@ fn is_tab<N: Node>(node: &N) -> bool {
         && node.subrole().as_deref() == Some("AXTabButton")
 }
 
-/// What the tab in front shows. Each state has its own next step, so an
-/// agent is never told to open a page when it only has to wait for one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PageState {
-    Loaded,
-    /// An HTTP(S) page that has not finished, or nothing yet: the browser
-    /// has no document to read until enough of the page has arrived.
-    Loading,
-    /// The browser's own error page in place of the site.
-    NetworkError,
-    /// The page's process is gone.
-    Crashed,
-    /// New Tab, settings and the like.
-    BrowserPage,
-}
-impl PageState {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Loaded => "loaded",
-            Self::Loading => "loading",
-            Self::NetworkError => "network_error",
-            Self::Crashed => "crashed",
-            Self::BrowserPage => "browser_page",
-        }
-    }
-    /// Stays until the tab is reloaded or navigated.
-    pub fn failed(self) -> bool {
-        matches!(self, Self::NetworkError | Self::Crashed)
-    }
-    /// The state, and what to do about it.
-    pub fn explained(self) -> &'static str {
-        match self {
-            Self::Loaded => "The tab shows a loaded page.",
-            Self::Loading => {
-                "The tab is still loading and shows no page that can be read yet. Wait for it with browser_action wait until load, or start over with reload."
-            }
-            Self::NetworkError => {
-                "The tab shows a network error page: the browser could not open its address. Check the address and that its server is up, then use browser_action reload, or navigate to another one."
-            }
-            Self::Crashed => {
-                "The page in this tab crashed. browser_action reload loads it again, and navigate opens another one."
-            }
-            Self::BrowserPage => {
-                "The tab shows one of the browser's own pages, such as New Tab, and no website. Open one with browser_action navigate."
-            }
-        }
-    }
-}
-
 /// One browser window, read once: its tabs, and the page it shows.
 pub struct View<N> {
     pub tabs: Vec<(Tab, N)>,
@@ -82,13 +33,14 @@ pub struct View<N> {
     toolbar: bool,
     /// The largest HTTP(S) web area, or else the largest other one.
     page: Option<N>,
-    crashed: bool,
+    /// What the browser shows where a page would be.
+    instead: Option<PageState>,
+    address: Option<Address>,
+    /// What the browser marks in the address bar, in its own words: that it
+    /// blocked a popup, for one.
+    marks: Vec<String>,
     /// The whole window was read. A part of one never says what is gone.
     complete: bool,
-}
-
-fn is_web(url: &str) -> bool {
-    url.starts_with("http://") || url.starts_with("https://")
 }
 
 /// Reads a window outside every web page: the tab group with the most tabs
@@ -102,7 +54,9 @@ pub fn read_window<N: Node>(window: N, deadline: Option<std::time::Instant>) -> 
         tabs: Vec::new(),
         toolbar: false,
         page: None,
-        crashed: false,
+        instead: None,
+        address: None,
+        marks: Vec::new(),
         complete: true,
     };
     while let Some((node, depth)) = queue.pop_front() {
@@ -128,10 +82,13 @@ pub fn read_window<N: Node>(window: N, deadline: Option<std::time::Instant>) -> 
                 continue;
             }
             "AXToolbar" => view.toolbar = true,
-            // The browser draws "Aw, Snap!" as a dialog where the page was.
-            "AXGroup" if node.subrole().as_deref() == Some("AXApplicationDialog") => {
-                view.crashed = true;
-            }
+            "AXGroup" => match node.subrole().as_deref() {
+                Some("AXApplicationDialog") => view.instead = view.instead.or(instead(&node)),
+                Some("AXApplicationGroup") if view.address.is_none() => {
+                    (view.address, view.marks) = address_bar(&node);
+                }
+                _ => {}
+            },
             _ => {}
         }
         if depth < 30 {
@@ -140,6 +97,53 @@ pub fn read_window<N: Node>(window: N, deadline: Option<std::time::Instant>) -> 
     }
     view.page = page.map(|(_, node)| node);
     view
+}
+
+/// Nodes read of the box in place of a page.
+const INSTEAD_NODES: usize = 200;
+/// The view class of the marks the browser puts in the address bar.
+const MARK_CLASS: &str = "ContentSettingImageView";
+
+/// What a dialog the browser draws in the page's window stands for: "Aw,
+/// Snap!", which has only words, a picture and buttons, or a sign-in. Every
+/// other one is a dialog over a page (`read_dialog`).
+fn instead<N: Node>(dialog: &N) -> Option<PageState> {
+    let mut queue = std::collections::VecDeque::from(dialog.children());
+    for _ in 0..INSTEAD_NODES {
+        let Some(node) = queue.pop_front() else {
+            return Some(PageState::Crashed);
+        };
+        match node.role().as_deref() {
+            Some("AXTextField") if node.subrole().as_deref() == Some("AXSecureTextField") => {
+                return Some(PageState::SignIn);
+            }
+            Some("AXTextField") => {}
+            Some("AXWebArea" | "AXScrollArea" | "AXPopUpButton" | "AXCheckBox") => return None,
+            _ => {}
+        }
+        queue.extend(node.children());
+    }
+    None
+}
+
+/// The address field and the marks beside it, when `group` is the address bar.
+fn address_bar<N: Node>(group: &N) -> (Option<Address>, Vec<String>) {
+    let children = group.children();
+    let address = children
+        .iter()
+        .find(|child| child.role().as_deref() == Some("AXTextField"))
+        .map(|field| Address {
+            text: field.value_text().unwrap_or_default(),
+            focused: field.focused() == Some(true),
+        });
+    let marks = children
+        .iter()
+        .filter(|child| child.role().as_deref() == Some("AXButton"))
+        .filter(|child| child.classes().iter().any(|class| class == MARK_CLASS))
+        .map(|child| native_input::clean_name(&child.name()))
+        .filter(|name| !name.is_empty())
+        .collect();
+    (address, marks)
 }
 
 impl<N: Node> View<N> {
@@ -153,52 +157,49 @@ impl<N: Node> View<N> {
     pub fn is_complete(&self) -> bool {
         self.complete
     }
-    pub fn sight(&self) -> Sight {
+    /// `busy` is whether the tab this window shows loads something, read before
+    /// the window was: an old page that is still up then cannot pass for one
+    /// that nothing follows.
+    pub fn sight(&self, busy: Option<bool>) -> Sight {
         let url = self.page.as_ref().and_then(Node::url);
         let web = url.as_deref().is_some_and(is_web);
-        let state = match (&self.page, url.as_deref()) {
-            (Some(page), Some(url)) if is_web(url) => match page.loaded() {
-                Some(true) => PageState::Loaded,
-                _ => PageState::Loading,
-            },
-            _ if self.crashed => PageState::Crashed,
-            (Some(_), Some(url)) if url.starts_with("chrome-error:") => PageState::NetworkError,
+        let loaded = web
+            .then(|| self.page.as_ref().and_then(Node::loaded))
+            .flatten();
+        let state = match (url.as_deref(), self.instead) {
+            _ if web && loaded == Some(true) && busy.is_none() => PageState::Unknown,
+            _ if web && loaded == Some(true) && busy == Some(false) => PageState::Loaded,
+            _ if web => PageState::Loading,
+            (_, Some(instead)) => instead,
+            // An error page and New Tab stay up while the next page is awaited.
+            _ if busy == Some(true) => PageState::Loading,
+            (Some(url), _) if url.starts_with("chrome-error:") => PageState::NetworkError,
+            (Some(url), _) if !url.is_empty() && url != "about:blank" => PageState::BrowserPage,
+            _ if busy == Some(false) => PageState::Blank,
             // A new tab is blank until its page arrives.
-            (Some(_), Some(url)) if !url.is_empty() && url != "about:blank" => {
-                PageState::BrowserPage
-            }
-            _ => PageState::Loading,
+            _ => PageState::Unknown,
         };
         Sight {
             state,
-            loaded: web
-                .then(|| self.page.as_ref().and_then(Node::loaded))
-                .flatten(),
-            url: url.filter(|_| web),
+            loaded,
+            busy,
+            document: self.page.as_ref().and_then(Node::identity),
+            url: url
+                .filter(|_| web)
+                .map(|url| shown_url(&url, self.address.as_ref(), busy)),
         }
     }
 }
 
-/// What a window's selected tab shows.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Sight {
-    pub state: PageState,
-    /// The page's HTTP(S) address.
-    pub url: Option<String>,
-    /// Whether an HTTP(S) page says it finished loading.
-    pub loaded: Option<bool>,
-}
-
-impl Sight {
-    /// Whether the tab went somewhere between the two reads: it has another
-    /// address or one of the browser's own pages, or it had finished loading
-    /// and loads again.
-    pub fn moved(&self, now: &Self) -> bool {
-        let elsewhere = now.url != self.url
-            && (now.url.is_some()
-                || matches!(now.state, PageState::BrowserPage | PageState::NetworkError));
-        elsewhere || self.loaded == Some(true) && now.loaded == Some(false)
-    }
+/// What the tab that `window` shows is, or `None` when `deadline` came before
+/// the whole window was read: a page that was not reached is not a blank tab.
+pub fn look<N: Node>(
+    window: N,
+    busy: Option<bool>,
+    deadline: Option<std::time::Instant>,
+) -> Option<Sight> {
+    let view = read_window(window, deadline);
+    view.is_complete().then(|| view.sight(busy))
 }
 
 /// What followed a press of Back, Forward or Reload.
@@ -207,6 +208,8 @@ pub enum Followed {
     Navigation,
     /// The page asks before it is left.
     Asked,
+    /// Some tab requested a page, and nothing says that it was this one.
+    Requested,
     Nothing,
 }
 
@@ -221,14 +224,70 @@ pub fn note_followed(result: &mut Value, before: Option<&Sight>, followed: Follo
         Followed::Asked => {
             "The menu item was pressed, and the page asks before it is left. dialog names it: answer it with browser_action answer_dialog, where accept true goes on."
         }
+        Followed::Requested => {
+            "The menu item was pressed, and the browser requested a page since, but the tab in front shows no other page and does not load, so another tab can have asked for it. Look with get_browser_snapshot before you go on."
+        }
         Followed::Nothing if own && result["action"] == "reload" => {
             "The menu item was pressed. The tab shows one of the browser's own pages, whose loads are not recorded, so whether it loaded again is not known."
         }
         Followed::Nothing => {
-            "The menu item was pressed, and no navigation followed: the tab shows the same address, and no page was requested. If the result names a dialog, that can hold the browser. Look with get_browser_snapshot before you go on."
+            "The menu item was pressed, and no navigation followed: the tab still has the same page, and no page was requested. If the result names a dialog, that can hold the browser. Look with get_browser_snapshot before you go on."
         }
     };
     result["unconfirmed"] = json!(reason);
+}
+
+/// Follows a tab from the page it showed to the one it goes to. The old one
+/// stays in front until the new one answers.
+pub struct Arriving {
+    before: Option<Sight>,
+    /// The tab has shown something else since.
+    left: bool,
+}
+
+impl Arriving {
+    pub fn after(before: Option<Sight>) -> Self {
+        Self {
+            before,
+            left: false,
+        }
+    }
+    /// What the tab shows of the new page, once `now` says so. `answered` when
+    /// its server did a moment ago: a page that loads again can look the same.
+    pub fn see(&mut self, now: &Sight, answered: bool) -> Option<PageState> {
+        let known = |sight: &Sight| sight.state != PageState::Unknown;
+        let other = |before: &Sight| {
+            before.moved(now) || known(before) && known(now) && before.state != now.state
+        };
+        self.left |= self.before.as_ref().is_none_or(other);
+        let there = known(now) && now.state != PageState::Loading;
+        ((self.left || answered) && there).then_some(now.state)
+    }
+}
+
+/// Adds to a history command's result what the page it went to shows, and the
+/// `dialog` open since. A page that failed did not work, though the browser
+/// took the command. Chromium draws a crash as it draws a dialog over a page
+/// that shows nothing yet, so an open dialog is not taken for a crash.
+pub fn note_arrived(result: &mut Value, state: PageState, dialog: Option<Value>) {
+    let state = match state {
+        PageState::Crashed if dialog.is_some() => PageState::Loading,
+        state => state,
+    };
+    result["page_state"] = json!(state.name());
+    if state.failed() {
+        result["ok"] = json!(false);
+    }
+    if state.stays() {
+        result["note"] = json!(state.explained());
+    } else if dialog.is_some() {
+        result["note"] = json!(
+            "A dialog opened with the page, and one of the page's holds it until browser_action answer_dialog answers it. dialog says which it is."
+        );
+    }
+    if let Some(dialog) = dialog {
+        result["dialog"] = dialog;
+    }
 }
 
 /// One entry of the tab list: a tab, or a popup window.
@@ -243,6 +302,9 @@ pub struct Entry<N> {
     pub window: usize,
     /// The page's address, for a selected tab.
     pub url: Option<String>,
+    /// Whether it loads something, or `None` when nothing tells, as of a tab
+    /// behind another one.
+    pub loading: Option<bool>,
     /// The tab, or a popup's window.
     pub node: N,
     pub window_node: N,
@@ -253,17 +315,33 @@ pub struct Entry<N> {
 pub struct Open<N> {
     pub entries: Vec<Entry<N>>,
     pub sight: Sight,
+    /// What the browser marks in the address bar of the one in front.
+    pub marks: Vec<String>,
+}
+
+/// One window as it was read, and whether the tab it shows loads something.
+pub struct Window<N> {
+    pub node: N,
+    pub view: View<N>,
+    pub busy: Option<bool>,
 }
 
 /// Lists the windows in the order given. `front` is the one that has the
 /// focus.
-pub fn open<N: Node>(windows: Vec<(N, View<N>)>, front: usize, titles: &mut Titles) -> Open<N> {
+pub fn open<N: Node>(windows: Vec<Window<N>>, front: usize, titles: &mut Titles) -> Open<N> {
     let mut entries = Vec::new();
     let mut sight = None;
-    for (number, (window, view)) in windows.into_iter().enumerate() {
-        let shown = view.sight();
-        let named = view.page.as_ref().map(Node::name).unwrap_or_default();
+    let mut marks = Vec::new();
+    for (number, window) in windows.into_iter().enumerate() {
+        let Window {
+            node: window,
+            view,
+            busy,
+        } = window;
         let in_front = number == front;
+        let shown = view.sight(busy);
+        let loading = shown.loading();
+        let named = view.page.as_ref().map(Node::name).unwrap_or_default();
         if view.tabs.is_empty() {
             let title = match native_input::clean_name(&named) {
                 title if title.is_empty() => native_input::clean_name(window_title(&window.name())),
@@ -276,6 +354,7 @@ pub fn open<N: Node>(windows: Vec<(N, View<N>)>, front: usize, titles: &mut Titl
                 popup: true,
                 window: number,
                 url: shown.url.clone(),
+                loading,
                 node: window.clone_handle(),
                 window_node: window,
             });
@@ -291,6 +370,7 @@ pub fn open<N: Node>(windows: Vec<(N, View<N>)>, front: usize, titles: &mut Titl
                     popup: false,
                     window: number,
                     url: shown.url.clone().filter(|_| tab.selected),
+                    loading: loading.filter(|_| tab.selected),
                     node,
                     window_node: window.clone_handle(),
                 });
@@ -298,16 +378,14 @@ pub fn open<N: Node>(windows: Vec<(N, View<N>)>, front: usize, titles: &mut Titl
         }
         if in_front {
             sight = Some(shown);
+            marks = view.marks;
         }
     }
     entries.truncate(TABS);
     Open {
         entries,
-        sight: sight.unwrap_or(Sight {
-            state: PageState::Loading,
-            url: None,
-            loaded: None,
-        }),
+        sight: sight.unwrap_or(Sight::NONE),
+        marks,
     }
 }
 
@@ -355,6 +433,7 @@ impl<N> Open<N> {
                     "active": entry.active,
                     "popup": entry.popup,
                     "window": entry.window,
+                    "loading": entry.loading,
                 });
                 if let Some(url) = &entry.url {
                     item["url"] = json!(bounded_url(url));
@@ -363,29 +442,64 @@ impl<N> Open<N> {
             })
             .collect();
         document["url"] = json!(self.sight.url.as_deref().map(bounded_url));
-        document["loaded"] = json!(self.sight.loaded);
+        document["loaded"] = json!(self.sight.finished());
         document["page_state"] = json!(self.sight.state.name());
+        note_marks(&mut document, &self.marks);
         document
     }
 }
 
-/// Adds to an input's result that it changed the tabs, and which is in front.
-/// A page or a popup that opened or closed is what a click or a key did,
-/// whatever its control shows of it.
+/// Adds to an input's result that the tabs changed while it ran, and which is in
+/// front. A page or a popup that opened or closed is what a click or a key did,
+/// whatever its control shows of it, but only one that was sent whole and is not
+/// known to have failed. The tabs also change by a timer of a page.
 pub fn note_tabs(result: &mut Value, place: Value) {
-    let (Some(result), Value::Object(place)) = (result.as_object_mut(), place) else {
+    if !place.is_object() {
         return;
-    };
-    if matches!(
-        result.get("action").and_then(Value::as_str),
-        Some("click" | "press")
-    ) {
-        result.insert("ok".into(), json!(true));
-        result.insert("confirmed".into(), json!(true));
-        result.remove("unconfirmed");
     }
-    result.insert("tabs_changed".into(), json!(true));
-    result.extend(place);
+    if matches!(result["action"].as_str(), Some("click" | "press")) {
+        if result["ok"] == true {
+            result["confirmed"] = json!(true);
+            if let Some(result) = result.as_object_mut() {
+                result.remove("unconfirmed");
+            }
+        } else {
+            add_note(
+                result,
+                "A tab opened or closed meanwhile, or another one came to the front.",
+            );
+        }
+    }
+    result["tabs_changed"] = json!(true);
+    note_place(result, place);
+}
+
+/// Adds which tab is in front to an action's result.
+pub fn note_place(result: &mut Value, place: Value) {
+    if let Value::Object(place) = place {
+        for (key, value) in place {
+            match value.as_str() {
+                Some(text) if key == "note" => add_note(result, text),
+                _ => result[key.as_str()] = value,
+            }
+        }
+    }
+}
+
+/// Adds a sentence to what a result's note says already.
+pub fn add_note(result: &mut Value, text: &str) {
+    result["note"] = json!(match result["note"].as_str() {
+        Some(note) => format!("{note} {text}"),
+        None => text.to_owned(),
+    });
+}
+
+/// Adds what the browser marks in the address bar: the only sign of a popup it
+/// blocked, for one.
+pub fn note_marks(result: &mut Value, marks: &[String]) {
+    if !marks.is_empty() {
+        result["browser_marks"] = json!(marks);
+    }
 }
 
 /// Adds to a result what a page that was just opened shows. One that failed
@@ -423,10 +537,7 @@ pub fn note_opened(
 pub fn note_paused(result: &mut Value) {
     const PAUSED: &str = "A page is paused in the debugger and runs nothing until native_debugger_action resume, so what this action does there is still to come.";
     result["debugger_paused"] = json!(true);
-    result["note"] = json!(match result["note"].as_str() {
-        Some(note) => format!("{note} {PAUSED}"),
-        None => PAUSED.to_owned(),
-    });
+    add_note(result, PAUSED);
 }
 
 /// Tabs directly in a tab group or in its groups, such as a tab group's

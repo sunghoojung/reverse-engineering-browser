@@ -15,8 +15,8 @@ namespace reb {
 // Version 2 adds flag bit 7; version 1 records stay valid without it.
 // Version 3 keeps every body whole: no captured_truncated, no session budget,
 // no media left out by choice, and a partial or stopped body keeps every byte
-// that arrived.
-inline constexpr std::uint16_t kResponseBodyPayloadVersion = 3;
+// that arrived. Version 4 adds state blocked_by_orb.
+inline constexpr std::uint16_t kResponseBodyPayloadVersion = 4;
 // Versions 1 and 2 only: a body kept at most this prefix.
 inline constexpr std::uint64_t kResponseBodyCaptureBytes = 16ULL * 1024ULL * 1024ULL;
 
@@ -36,8 +36,12 @@ enum class ResponseBodyState : std::uint8_t {
   kNotCapturedTransferRefused = 11,
   // Versions 1 and 2 only: the per-session response body budget was used.
   kNotCapturedSessionBudget = 12,
-  // Version 3: the receiver's disk reserve refused the body while it arrived.
+  // From version 3: the receiver's disk reserve refused the body while it arrived.
   kNotCapturedDiskReserve = 13,
+  // From version 4: Chromium's Opaque Response Blocking kept the body from the
+  // page, which got an empty one. body_length is the Content-Length the server
+  // sent, 0 when it sent none or its headers never arrived.
+  kBlockedByOrb = 14,
 };
 
 inline constexpr std::uint8_t kResponseBodyShared = 1U << 0U;
@@ -123,7 +127,7 @@ static_assert(offsetof(ResponseBodyPayload, content_type) == 64);
   if (value.protocol_version == 0 || value.protocol_version > kResponseBodyPayloadVersion ||
       value.payload_size != 128 || value.reserved0 != 0 ||
       value.state < static_cast<std::uint8_t>(kCaptured) ||
-      value.state > static_cast<std::uint8_t>(kNotCapturedDiskReserve) ||
+      value.state > static_cast<std::uint8_t>(kBlockedByOrb) ||
       (value.flags & static_cast<std::uint8_t>(~known_flags)) != 0 ||
       value.content_type_length > kRequestContentTypeBytes ||
       type_present != (value.content_type_length != 0) ||
@@ -178,6 +182,8 @@ static_assert(offsetof(ResponseBodyPayload, content_type) == 64);
       return !retained;
     case kNotCapturedDiskReserve:
       return !limited && !retained;
+    case kBlockedByOrb:
+      return value.protocol_version >= 4 && !retained;
   }
   return false;
 }

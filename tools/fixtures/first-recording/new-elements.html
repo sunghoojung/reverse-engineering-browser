@@ -1,0 +1,30 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>elements made with new, and who sent an event</title>
+<script src="answer.js"></script>
+<button id="press">press</button><select id="list"></select>
+<script>
+let fixed = seed;
+const note = (event) => { fixed = step(fixed, event.type.length * 2 + (event.isTrusted ? 1 : 0)); };
+const button = document.getElementById("press"), list = document.getElementById("list");
+button.addEventListener("click", note);
+button.addEventListener("made", note);
+button.click();
+button.dispatchEvent(new Event("made"));
+fixed = step(fixed, new MouseEvent("click", { bubbles: true }).isTrusted ? 1 : 2);
+list.append(new Option("seven", "7"), new Option("nine", "9", true, true));
+fixed = step(fixed, Number(list.value) + list.options.length + list[0].text.length);
+const sound = new Audio();
+fixed = step(fixed, sound.canPlayType("audio/wav").length + (sound instanceof HTMLAudioElement ? 1 : 2));
+// A pixel of an analytics script is asked for in this way.
+const pixel = new Image(4, 3);
+fixed = step(fixed, pixel.width * pixel.height + pixel.tagName.length);
+pixel.onload = (event) => {
+  note(event);
+  fixed = step(fixed, pixel.naturalWidth);
+  const broken = new Image();
+  broken.onerror = (failed) => { note(failed); answer(fixed, step(fixed, Math.floor(failed.timeStamp))); };
+  broken.src = "missing.png?" + seed;
+};
+pixel.src = "data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==";
+</script>

@@ -306,6 +306,8 @@
           ['Parent', source.parent_artifact_id], ['MIME', source.mime_type], ['SHA-256', source.sha256],
           ['Sensitive', source.sensitive ? 'approved' : 'no']
         ];
+        const cut = artifactCutText(source.completion);
+        if (cut) facts.unshift(['End', cut]);
         const wasm = source.kind === 'wasm' ? wasmInspection.state(source) : null;
         if (wasm?.summary) facts.push(['Inspection', wasm.summary.notice], ['Coverage', wasm.summary.status === 'partial' ? wasm.summary.omissions.join(' ') : 'All sections and function bodies decoded.'],
           ['Rows', `${countText(wasm.totalRows, 'row')}, read a page at a time.`]);

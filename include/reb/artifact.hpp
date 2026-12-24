@@ -147,12 +147,27 @@ enum class ArtifactStreamAbortReason : std::uint64_t {
   kAlreadyStored = 2,
 };
 
+// How the response that a script or a WebAssembly module is ended, in an end
+// frame's completion. The manifest record names each one but kWhole, so that no
+// reader takes a part of a program for all of it.
+enum class ArtifactCompletion : std::uint16_t {
+  // The response ended as it should, or the artifact is no response.
+  kWhole = 0,
+  // The network failed before the last byte.
+  kAborted = 1,
+  // The page or the browser stopped the request before its end.
+  kCancelled = 2,
+  // The bytes ended and no end of the request was seen.
+  kUnobserved = 3,
+};
+
 struct ArtifactStreamFrame final {
   std::uint32_t magic = kArtifactStreamMagic;
   std::uint16_t protocol_version = kArtifactStreamProtocolVersion;
   std::uint16_t frame_size = static_cast<std::uint16_t>(kArtifactStreamFrameSize);
   ArtifactStreamOp op = ArtifactStreamOp::kData;
-  std::uint16_t reserved0 = 0;
+  // kEnd: how the response ended. kWhole in every other frame.
+  ArtifactCompletion completion = ArtifactCompletion::kWhole;
   std::uint32_t data_size = 0;
   std::uint64_t session_id = 0;
   std::uint64_t artifact_id = 0;
@@ -168,6 +183,7 @@ static_assert(sizeof(ArtifactStreamFrame) == kArtifactStreamFrameSize);
 static_assert(std::is_standard_layout_v<ArtifactStreamFrame>);
 static_assert(std::is_trivially_copyable_v<ArtifactStreamFrame>);
 static_assert(offsetof(ArtifactStreamFrame, op) == 8);
+static_assert(offsetof(ArtifactStreamFrame, completion) == 10);
 static_assert(offsetof(ArtifactStreamFrame, data_size) == 12);
 static_assert(offsetof(ArtifactStreamFrame, session_id) == 16);
 static_assert(offsetof(ArtifactStreamFrame, artifact_id) == 24);
@@ -318,7 +334,8 @@ class ArtifactReceiver final {
                                               const std::string& url,
                                               const std::string& mime_type,
                                               const std::string& temporary_name,
-                                              const std::array<std::uint8_t, 32>& digest);
+                                              const std::array<std::uint8_t, 32>& digest,
+                                              ArtifactCompletion completion);
   void DropStream(std::uint64_t artifact_id) noexcept;
   void AbortStream(std::uint64_t artifact_id, ArtifactStreamAbortReason reason);
   [[nodiscard]] ArtifactReceiveStatus Reject(ArtifactReceiveStatus status, std::string message);
@@ -354,6 +371,9 @@ class ArtifactReceiver final {
 [[nodiscard]] bool IsValidArtifactHeader(const ArtifactHeader& header) noexcept;
 [[nodiscard]] const char* ArtifactKindName(ArtifactKind kind) noexcept;
 [[nodiscard]] const char* ArtifactCaptureOriginName(ArtifactCaptureOrigin origin) noexcept;
+// The manifest's word for it; empty for kWhole, which the manifest leaves out,
+// and for an unknown value.
+[[nodiscard]] const char* ArtifactCompletionName(ArtifactCompletion completion) noexcept;
 
 }  // namespace reb
 

@@ -149,6 +149,22 @@ fn targets_resolve_to_points_inside_the_page_only() {
         nth: None,
     };
     assert_eq!(resolve(&listing, &clipped).unwrap_err().status, 409);
+    // A box shrunk to a point stands for the label that is drawn for it. A
+    // button that small is only hidden.
+    let mut drawn = window();
+    let area = (120.0, 500.0, 1.0, 1.0);
+    drawn.children[2].children = vec![
+        node("AXCheckBox", "News", area),
+        node("AXButton", "Skip", area),
+    ];
+    let (small, _) = collect(find_page(drawn, None).unwrap(), None).unwrap();
+    let by_name = |name: &str| Target::Element {
+        role: None,
+        name: Some(name.into()),
+        nth: None,
+    };
+    assert_eq!(resolve(&small, &by_name("News")).unwrap().1, Some(0));
+    assert!(resolve(&small, &by_name("Skip")).is_err());
     let any = Target::Element {
         role: None,
         name: Some("s".into()),
@@ -206,6 +222,7 @@ fn input_requests_are_validated_before_any_platform_call() {
         json!({"action":"click","role":"AXButton"}),
         json!({"action":"click","nth":1}),
         json!({"action":"click","x":-1,"y":2}),
+        json!({"action":"hover","x":1,"y":2}),
         json!({"action":"click","x":1,"y":2,"button":"right"}),
         json!({"action":"type","text":""}),
         json!({"action":"type","text":"a\nb"}),

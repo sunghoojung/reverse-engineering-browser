@@ -148,7 +148,7 @@ extension OriginTraceRenderedUITests {
     let focus = { try await ui.json("__rebUiProbe.focusState()") }
     let checked = "Object.fromEntries([...document.querySelectorAll('#session-panel input[id^=\"session-panel-option-\"]')].map(box => [box.id.replace('session-panel-option-', ''), box.checked]))"
     let advancedKeys = ["shields-lists", "request-stacks", "promise-stacks", "wasm-dispatch", "wasm-every-record", "ignore-debugger-statements", "native-debugger",
-                        "complete-recording", "document-start", "canvas-images", "browser-internal", "extension-traffic"]
+                        "light-recording", "complete-recording", "document-start", "canvas-images", "browser-internal", "extension-traffic"]
     let startFails = { (name: String) in
       try await ui.click("#session-panel-start")
       try await ui.waitUntil("document.querySelector('#session-panel')?.dataset.state === 'failed'", "\(name): Start did not report its failure")
@@ -199,7 +199,7 @@ extension OriginTraceRenderedUITests {
         XCTAssertEqual(defaults as? [String: Bool], ["fresh-profile": false, "shields-lists": false,
           "request-stacks": true, "promise-stacks": false, "wasm-dispatch": true,
           "wasm-every-record": false,
-          "ignore-debugger-statements": true, "native-debugger": false, "complete-recording": false, "document-start": true, "canvas-images": true,
+          "ignore-debugger-statements": true, "native-debugger": false, "light-recording": false, "complete-recording": false, "document-start": true, "canvas-images": true,
           "browser-internal": false, "extension-traffic": false],
           "\(name): app sessions start with the defaults: \(defaults)")
         let text = try await panelText(ui)
@@ -239,9 +239,21 @@ extension OriginTraceRenderedUITests {
       _ = try await ui.reveal("#session-panel-option-complete-recording", block: "center")
       try await assertStartPanelFits(ui, "start panel complete recording")
       try await ui.screenshot("start-panel-complete-recording")
-      try await ui.click("#session-panel-option-complete-recording")
+      // A light recording takes the place of the complete one, without samples.
+      try await ui.click("#session-panel-option-light-recording")
+      let light = try await ui.json(checked)
+      XCTAssertEqual(light["light-recording"] as? Bool, true, "light recording is chosen: \(light)")
+      for key in ["complete-recording", "wasm-dispatch", "wasm-every-record"] {
+        XCTAssertEqual(light[key] as? Bool, false, "light recording leaves \(key) off: \(light)")
+      }
+      let unsampled = try await panelText(ui)
+      XCTAssertTrue(unsampled.contains("A light recording takes no samples"), "sampling says why it is off: \(unsampled)")
+      _ = try await ui.reveal("#session-panel-option-light-recording", block: "center")
+      try await assertStartPanelFits(ui, "start panel light recording")
+      try await ui.screenshot("start-panel-light-recording")
+      try await ui.click("#session-panel-option-light-recording")
       let after = try await ui.json(checked)
-      XCTAssertEqual(after as? [String: Bool], before as? [String: Bool], "turning complete recording off brings the earlier choices back: \(after)")
+      XCTAssertEqual(after as? [String: Bool], before as? [String: Bool], "turning the recordings off brings the earlier choices back: \(after)")
       try await ui.click("#session-panel-option-request-stacks")
 
       // Choose: Promise stacks brings request stacks with it, and loses them
@@ -442,7 +454,8 @@ extension OriginTraceRenderedUITests {
     _ = try await ui.value("(document.querySelector('#session-start').focus({focusVisible: true}), true)")
     try await ui.screenshot("start-a-session-\(name)")
     try await lightScreenshot(ui, "start-a-session", name, scope: ".sidebar")
-    try await awaitStartPanel(ui) { try await ui.key(36, "\r") }
+    // The press replaces the document, so there is none to settle in.
+    try await awaitStartPanel(ui) { try await ui.key(36, "\r", settling: false) }
     let focused = try await ui.value("document.activeElement?.id") as? String ?? ""
     XCTAssertEqual(focused, "session-panel-start", "\(name): the choices have the keyboard")
     try await ui.click("#session-panel-offline")
@@ -677,7 +690,7 @@ extension OriginTraceRenderedUITests {
         let reopened = try await traffic.json("({expanded: \(expanded), text: getComputedStyle(\(line)).display})")
         XCTAssertEqual(reopened["expanded"] as? String, "false", "\(size.name): the sentence does not reappear unasked: \(reopened)")
         XCTAssertEqual(reopened["text"] as? String, "none", "\(size.name): \(reopened)")
-        // Beside the footer's missing header sets item: its breakdown opens in the
+        // Beside the footer's Headers lost item: its breakdown opens in the
         // footer and the not-kept sentence above it, never over each other,
         // and each Escape closes only its own.
         let gapsOpen = "document.querySelector('#request-header-gaps').getAttribute('aria-expanded')"

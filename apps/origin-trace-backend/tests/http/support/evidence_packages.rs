@@ -41,9 +41,19 @@ pub(crate) async fn validate_package_http(server: &Server, bytes: &[u8], status:
 #[cfg(unix)]
 pub(crate) const EXPORT_PACKAGE_ROUTE: &str = "/api/evidence/packages/export";
 
+/// The guard files a stopped store has, without which nothing is exported.
+#[cfg(unix)]
+pub(crate) fn guard_stores(server: &Server) {
+    use std::os::unix::fs::PermissionsExt;
+    for name in ["events.jsonl.reb-lock-v1", "artifacts/evidence.reb-lock-v1"] {
+        server.file(name, b"REB_EVIDENCE_GUARD_V1\n");
+        let path = server.root.path().join(name);
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
 #[cfg(unix)]
 pub(crate) fn prepare_export_fixture(server: &Server) -> Value {
-    use std::os::unix::fs::PermissionsExt;
     server.file(
         "events.jsonl",
         include_bytes!("../../../assets/evidence-packages/source-v1/events.jsonl"),
@@ -64,14 +74,7 @@ pub(crate) fn prepare_export_fixture(server: &Server) -> Value {
             blob,
         );
     }
-    for name in ["events.jsonl.reb-lock-v1", "artifacts/evidence.reb-lock-v1"] {
-        server.file(name, b"REB_EVIDENCE_GUARD_V1\n");
-        std::fs::set_permissions(
-            server.root.path().join(name),
-            std::fs::Permissions::from_mode(0o600),
-        )
-        .unwrap();
-    }
+    guard_stores(server);
     serde_json::from_slice(include_bytes!(
         "../../../assets/evidence-packages/source-v1/selection.json"
     ))

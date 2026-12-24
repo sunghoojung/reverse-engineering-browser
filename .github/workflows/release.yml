@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       release_tag:
-        description: "New release tag matching the application version (v0.6.1)"
+        description: "New release tag matching the application version (v0.6.2)"
         required: true
         type: string
   push:
@@ -22,6 +22,9 @@ on:
       - "tools/write-release-pair*.py"
       - "tools/publish-release-pair*.py"
       - "tools/write-brave-provenance*.py"
+      - "tools/replay_package.py"
+      - "tools/replay-package-test.py"
+      - "tools/package-replay-program.py"
       - "tools/check-companion-warning.mjs"
       - "tools/companion-warning-ui/**"
       - "apps/research-ui/macos/Info.plist"
@@ -91,7 +94,7 @@ jobs:
           REQUESTED_TAG: ${{ inputs.release_tag }}
         run: |
           [[ "$REQUESTED_SHA" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$REQUESTED_TAG" == v0.6.1 ]]
+          [[ "$REQUESTED_TAG" == v0.6.2 ]]
 
       - name: Check out repository
         uses: actions/checkout@v7
@@ -143,6 +146,7 @@ jobs:
           python3 tools/write-release-pair-test.py
           python3 tools/publish-release-pair-test.py
           python3 tools/write-brave-provenance-test.py
+          python3 tools/replay-package-test.py
 
       - name: Install the Rust test runner
         if: github.event_name != 'pull_request'
@@ -154,19 +158,29 @@ jobs:
         if: github.event_name != 'pull_request'
         run: ./tools/ci-run-make.sh check
 
+      # Before the application build, which puts the browser's replay program
+      # into the bundle when the pin names one.
+      - name: Prepare checksum-verified paired Brave archive
+        run: ./scripts/prepare-release-brave.sh
+
       - name: Build macOS application bundle
-        run: ./tools/ci-run-make.sh app-build
+        run: |
+          program="$PWD/build/release-pair/replay/reb-replay"
+          if [[ -d "$program" ]]; then
+            export REB_APP_REPLAY_PROGRAM="$program"
+          fi
+          ./tools/ci-run-make.sh app-build
 
       - name: Verify macOS application signature
         run: codesign --verify --deep --strict "build/Origin Trace.app"
-
-      - name: Prepare checksum-verified paired Brave archive
-        run: ./scripts/prepare-release-brave.sh
 
       - name: Exercise the exact packaged application pair
         run: |
           export ORIGIN_TRACE_TEST_BROWSER="$PWD/build/release-pair/extracted/Brave Browser Development.app/Contents/MacOS/Brave Browser Development"
           test -x "$ORIGIN_TRACE_TEST_BROWSER"
+          if [[ -d build/release-pair/replay ]]; then
+            export REB_EXPECT_REPLAY_PROGRAM=1
+          fi
           node tools/check-origin-trace-package.mjs
 
       - name: Exercise native Analyst close and Quit lifecycle

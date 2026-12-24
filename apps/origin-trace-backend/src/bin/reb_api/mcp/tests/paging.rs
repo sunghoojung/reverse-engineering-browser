@@ -1,6 +1,6 @@
 //! Smaller pages for results too large to inline, the page each continues, and
 //! the arguments of the one after it.
-use super::super::schema::{PART, defaults, input_schema, reads_parts};
+use super::super::schema::{PART, defaults, input_schema, reads_again};
 use super::*;
 use serde_json::{Map, Value};
 
@@ -10,6 +10,7 @@ fn full(base: &str) -> Connection<'_> {
         admission: Admission::flags(true, true, true),
         timeout: 5.0,
         expected_instance: None,
+        kept: &KEPT,
     }
 }
 
@@ -58,11 +59,11 @@ fn every_read_can_be_read_to_its_end() {
         }
         let input = input_schema(&spec, definition).unwrap();
         if read_only_eligible(&spec, definition) || definition.get("requestBody").is_none() {
-            assert!(reads_parts(&spec, definition), "{name}");
-            assert!(!input["properties"][PART].is_null(), "{name}");
+            assert!(reads_again(&spec, definition), "{name}");
         } else {
-            assert!(input["properties"][PART].is_null(), "{name}");
+            assert!(!reads_again(&spec, definition), "{name}");
         }
+        assert!(!input["properties"][PART].is_null(), "{name}");
         let declared = |parameter: &str| {
             definition["parameters"]
                 .as_array()

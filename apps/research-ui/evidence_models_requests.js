@@ -3,6 +3,13 @@
 // the child records and watch match joined to it. A part of the evidence
 // models; loads after evidence_models.js.
 
+      // The reasons Blink names for a request it refused; a later browser's is 'other'.
+      const BLOCKED_REASONS = Object.freeze(['csp', 'mixed_content', 'same_origin_mode', 'no_cors_redirect_mode', 'unsupported_scheme',
+        'integrity_policy', 'subresource_filter', 'inspector', 'url_credentials', 'svg_image', 'svg_use_data_url', 'too_many_sockets', 'other']);
+      // What a WebSocket's refusal says, which is the reason alone (protocol/native-websocket-v1.md).
+      const SOCKET_REFUSALS = Object.freeze({content_security_policy: 'csp', mixed_content: 'mixed_content',
+        subresource_filter: 'subresource_filter', too_many_sockets: 'too_many_sockets'});
+
       // A child record joins its exact parent lifecycle record, never by URL.
       function requestChildOf(details, parent, type) {
         return parent ? details.find(event => event.type === type && event.parent_event_id === parent.sequence_number &&
@@ -34,6 +41,8 @@
       // rule (tools/check-request-index.mjs).
       function requestSizes(row) {
         const {transferSize, resourceSize, responseBody: body} = row;
+        // The browser reports zeros for a body it blocked (net::ERR_BLOCKED_BY_ORB is -32), whatever the server sent.
+        if (body?.state === 'blocked_by_orb' || (row.failed && !row.responseStarted && row.errorCode === -32)) return {transferSize: null, resourceSize: null};
         if (!(row.failed || row.interrupted) || !row.responseStarted || row.shields || row.type === 'socket' || transferSize !== 0 || resourceSize !== 0) {
           return {transferSize, resourceSize};
         }
@@ -62,19 +71,62 @@
 
       // Whether a navigation put a page in its tab, as `main_frame` of the
       // request index's view.rs. An answer without a page (204, 205) and a
-      // navigation stopped (net::ERR_ABORTED) before any answer leave the tab on
-      // the page it was on, as a download does.
+      // navigation stopped (net::ERR_ABORTED) before any answer, or at a
+      // redirect, leave the tab on the page it was on, as a download does.
       function shownPage(row) {
         const code = row.workerAnswer?.code > 0 ? row.workerAnswer.code : row.code;
-        return code !== 204 && code !== 205 && (code !== 0 || row.errorCode !== -3) && !savedType(row.mimeType);
+        return code !== 204 && code !== 205 && ((code !== 0 && !row.unfollowedRedirect) || row.errorCode !== -3) && !savedType(row.mimeType);
+      }
+
+      // A chain of redirects that stopped at a hop: nothing asked for where its
+      // last answer redirected to, so the row is the request that got that
+      // answer (protocol/native-network-v3.md, "Redirects that are not
+      // followed"). The request index's redirects.rs is the same rule.
+      const REDIRECT_NOT_FOLLOWED = '; redirect_not_followed';
+      const hopOf = row => ({path: row?.path ?? 'Unidentified network event', method: row?.method ?? 'EVENT', targetKind: row?.targetKind ?? 'unknown',
+        hostOnly: row?.hostOnly ?? false, schemeOnly: row?.schemeOnly ?? false, targetEvent: row?.targetEvent ?? null});
+
+      function settleRedirect(row) {
+        row.unfollowedRedirect = null;
+        const answer = row.workerAnswer;
+        if (answer ? !answer.redirected : row.responseStarted) return;
+        let code = row.code, target = null;
+        // The end of a request a service worker redirected names no target.
+        if (answer) code = answer.code;
+        else if (row.refusedTarget) {
+          const hop = {...row.refusedTarget};
+          composeTarget(hop, row.details);
+          target = {path: hop.path, urlTruncated: Boolean(hop.urlTruncated)};
+        } else {
+          // One the network service refused itself is only an answer it reported.
+          const start = row.events.filter(event => event.type === 'request_started').at(-1);
+          const reported = row.headerBlocks.filter(block => block.kind === 'response' && block.source === 'network' &&
+            block.statusCode >= 300 && block.statusCode < 400 && block.statusCode !== 304 &&
+            (!start || BigInt(block.sequenceNumber) > BigInt(start.sequence_number))).at(-1);
+          if (!row.failed || !reported || reported.hop !== row.redirects) return;
+          code = reported.statusCode;
+        }
+        row.unfollowedRedirect = target ?? {path: null, urlTruncated: false};
+        // The browser ends one it does not follow with ERR_ABORTED, or a keepalive one with ERR_FAILED.
+        const left = row.errorCode === -3 || (row.errorCode === -2 && target !== null);
+        Object.assign(row, {status: code, failed: row.failed && !left, interrupted: false});
+      }
+
+      // What a service worker answered a page's request with, which is what the
+      // page received, whatever a network attempt that raced it also got
+      // (protocol/native-network-v3.md).
+      function fromWorker(event) {
+        return event.type === 'response_started' && event.protocol_version >= 2 && (event.flags & 4) !== 0 && !browserContextToken(event);
       }
 
       function attachRequestDetails(requests, events, browserRequestKeys) {
         const byId = new Map(requests.map(request => [request.id, request]));
         for (const event of events) {
           if (event.category !== 'network' || !networkRequestDetailTypes.has(event.type)) continue;
-          // A child whose lifecycle record left the retained window stays unattached.
-          byId.get(requestIdentity(event, browserRequestKeys))?.details.push(event);
+          // A child whose lifecycle record left the retained window stays
+          // unattached, and the record that made its row is there already.
+          const request = byId.get(requestIdentity(event, browserRequestKeys));
+          if (request && request.events[0] !== event) request.details.push(event);
         }
         for (const request of requests) {
           const start = request.events.find(event => event.type === 'request_started') ?? null;
@@ -82,7 +134,8 @@
           request.body = bodyEvent ? decodeRequestBodyRecord(bodyEvent) ?? {malformed: true} : null;
           // The final response's newest body record: a later end supersedes partial snapshots.
           const newest = (latest, event) => !latest || BigInt(event.sequence_number) > BigInt(latest.sequence_number) ? event : latest;
-          const response = request.events.filter(event => event.type === 'response_started').reduce(newest, null);
+          const responses = request.events.filter(event => event.type === 'response_started');
+          const response = responses.filter(fromWorker).reduce(newest, null) ?? responses.reduce(newest, null);
           request.responseStarted = response ? {sequenceNumber: response.sequence_number, sessionId: response.session_id,
             processId: response.process_id, monotonicTimeNs: response.monotonic_time_ns} : null;
           request.redirected = request.events.some(event => event.type === 'request_redirected');
@@ -114,33 +167,40 @@
             .filter(event => event.type === 'cookie_list' &&
               parents.has(`${event.session_id}:${event.process_id}:${event.parent_event_id}`))
             .map(event => decodeCookieListRecord(event) ?? {malformed: true, sequenceNumber: event.sequence_number});
-          const targetEvent = requestChildOf(request.details, request.targetEvent, 'request_target');
-          const target = targetEvent ? decodeRequestTargetRecord(targetEvent) : null;
-          request.targetMalformed = Boolean(targetEvent) && !target;
-          if (!target || request.targetKind !== 'host') continue;
-          if (request.schemeOnly) {
-            request.host = request.path;
-            request.target = target.target;
-            request.urlTruncated = target.truncated;
-            request.targetLength = target.targetLength;
-            request.path = `${request.path}${target.target}`;
-            request.targetKind = 'url';
-            request.hostOnly = false;
-            continue;
-          }
-          const host = request.path;
-          // Rows show these exact captured bytes; the composed URL is for copying.
-          request.host = target.port ? `${host}:${target.port}` : host;
+          composeTarget(request, request.details);
+          settleRedirect(request);
+        }
+      }
+
+      // Adds what the `request_target` child of a row's or a hop's lifecycle
+      // record names to the host that record names.
+      function composeTarget(request, details) {
+        const targetEvent = requestChildOf(details, request.targetEvent, 'request_target');
+        const target = targetEvent ? decodeRequestTargetRecord(targetEvent) : null;
+        request.targetMalformed = Boolean(targetEvent) && !target;
+        if (!target || request.targetKind !== 'host') return;
+        if (request.schemeOnly) {
+          request.host = request.path;
           request.target = target.target;
           request.urlTruncated = target.truncated;
           request.targetLength = target.targetLength;
-          request.fullTarget = target.truncated ? target : null;
-          request.path = target.scheme
-            ? `${target.scheme}://${host}${target.port ? `:${target.port}` : ''}${target.target}`
-            : `${host}${target.target}`;
-          request.targetKind = target.scheme ? 'url' : 'path';
+          request.path = `${request.path}${target.target}`;
+          request.targetKind = 'url';
           request.hostOnly = false;
+          return;
         }
+        const host = request.path;
+        // Rows show these exact captured bytes; the composed URL is for copying.
+        request.host = target.port ? `${host}:${target.port}` : host;
+        request.target = target.target;
+        request.urlTruncated = target.truncated;
+        request.targetLength = target.targetLength;
+        request.fullTarget = target.truncated ? target : null;
+        request.path = target.scheme
+          ? `${target.scheme}://${host}${target.port ? `:${target.port}` : ''}${target.target}`
+          : `${host}${target.target}`;
+        request.targetKind = target.scheme ? 'url' : 'path';
+        request.hostOnly = false;
       }
 
       function legacyBrowserRequestKey(event) {
@@ -190,6 +250,15 @@
         return keys;
       }
 
+      // The renderer's end of a request a service worker handled. The browser's
+      // record of the worker's answer names that request, so the two are one row
+      // even when the renderer's start was dropped.
+      function serviceWorkerEnd(event) {
+        return event.protocol_version >= 2 && ['request_completed', 'request_failed'].includes(event.type) &&
+          (event.flags & 4) !== 0 && event.initiator_process_id === 0 && !browserContextToken(event) &&
+          integerText(event, 'request_id') !== '0';
+      }
+
       function requestIdentity(event, browserRequestKeys) {
         const session = integerText(event, 'session_id');
         if (event.protocol_version === 1) {
@@ -197,7 +266,7 @@
         }
 
         const requestId = integerText(event, 'request_id');
-        if (['request_initiated', 'request_initiator_stack', 'memory_cache_reuse'].includes(event.type)) {
+        if (['request_initiated', 'request_initiator_stack', 'memory_cache_reuse'].includes(event.type) || serviceWorkerEnd(event)) {
           return rendererRequestIdentity(event);
         }
         const hasInitiator = event.initiator_process_id > 0;
@@ -227,9 +296,14 @@
 
       // A WebSocket (protocol/native-websocket-v1.md): the browser's start names
       // its loader kind, and one the page's own security refused has only the
-      // renderer's records, whose scheme says it. The request index's fold.rs
-      // is the same rule.
+      // renderer's records, whose scheme says it. One whose start was lost has
+      // those only a connection has. The request index's fold.rs is the same rule.
+      function connectionRecord(event) {
+        return ['websocket_opened', 'websocket_messages', 'websocket_closed'].includes(event.type) && decodeWebSocketRecord(event) !== null;
+      }
+
       function webSocketRow(event, previous) {
+        if (connectionRecord(event)) return true;
         if (event.type === 'request_started') return event.loader_kind === 12;
         return ['request_initiated', 'request_failed'].includes(event.type) && event.initiator_process_id === 0 &&
           [3, 4].includes(event.scheme_class) && !previous?.events.some(item => item.type === 'request_started');
@@ -282,12 +356,21 @@
         return host ? {method: null, value: host, kind: 'host'} : null;
       }
 
-      // Hostless URLs (data:, blob:) and browser schemes name their scheme, so
-      // a row never reads as a bare host of the web.
+      // Hostless URLs (data:, blob:) and schemes other than the web's name their
+      // scheme, so a row never reads as a bare host of the web. The payload says
+      // it itself where the record has no class for it: `myapp:`, `ftp://host`.
       function scopedNetworkTarget(target, payload, event) {
-        const scheme = requestSchemeClassNames.get(event.scheme_class);
-        if (!scheme || event.scheme_class <= 4 || !['request_initiated', 'request_started'].includes(event.type)) return target;
-        if (target?.kind === 'host' && target.method) return {...target, value: `${scheme}://${target.value}`};
+        // A redirect has no class. An earlier browser named neither the scheme
+        // nor the host of a target that has no host.
+        const redirect = event.type === 'request_redirected';
+        const start = event.scheme_class > 4 && ['request_initiated', 'request_started'].includes(event.type);
+        const scheme = redirect ? 'unknown' : start ? requestSchemeClassNames.get(event.scheme_class) : null;
+        if (!scheme) return target;
+        if (target?.kind === 'host' && target.method) {
+          const schemeOnly = target.value.endsWith(':') && !target.value.includes('://');
+          return schemeOnly ? {...target, schemeOnly}
+            : redirect || target.value.includes('://') ? target : {...target, value: `${scheme}://${target.value}`};
+        }
         const method = target ? null : payload.match(/^([A-Z][A-Z0-9!#$%&'*+.^_`|~-]{0,31}) $/)?.[1];
         return method ? {method, value: `${scheme}:`, kind: 'host', schemeOnly: true} : target;
       }
@@ -308,12 +391,19 @@
         const requests = new Map();
         const lifecycleEvents = events.filter(event => event.category === 'network' && networkLifecycleTypes.has(event.type));
         const browserRequestKeys = buildBrowserRequestKeys(lifecycleEvents);
-        lifecycleEvents.forEach(event => {
-          const payload = decodePayload(event);
+        // What a WebSocket says of itself makes its row when its start was lost.
+        const rowEvents = events.filter(event => event.category === 'network' && (networkLifecycleTypes.has(event.type) || connectionRecord(event)));
+        rowEvents.forEach(event => {
+          const id = requestIdentity(event, browserRequestKeys);
+          let previous = requests.get(id);
+          if (previous && !networkLifecycleTypes.has(event.type)) { previous.type = 'socket'; return; }
+          const ending = event.type === 'request_failed' ? decodePayload(event) : '';
+          const notFollowed = ending.endsWith(REDIRECT_NOT_FOLLOWED);
+          const payload = notFollowed ? ending.slice(0, -REDIRECT_NOT_FOLLOWED.length) : ending || decodePayload(event);
+          // A loader that starts after another handed over its redirect goes on with it.
+          if (previous && event.type === 'request_started') previous = {...previous, ...previous.refusedTarget, refusedTarget: null, redirectedFrom: null, redirects: 0};
           const target = event.type === 'memory_cache_reuse' ? memoryCacheTarget(event)
             : scopedNetworkTarget(networkTargetFromPayload(payload, event.type), payload, event);
-          const id = requestIdentity(event, browserRequestKeys);
-          const previous = requests.get(id);
           const timestamp = integerValue(event, 'monotonic_time_ns');
           const firstTimestamp = previous && previous.firstTimestamp < timestamp ? previous.firstTimestamp : timestamp;
           const lastTimestamp = previous && previous.lastTimestamp > timestamp ? previous.lastTimestamp : timestamp;
@@ -342,12 +432,17 @@
           const terminal = rank >= 5;
           const versioned = event.protocol_version >= 2;
           const response = versioned && event.type === 'response_started' ? responseMetadata(payload) : null;
+          const workerResponse = Boolean(previous?.workerResponse) || fromWorker(event);
+          const shownResponse = fromWorker(event) || !workerResponse ? response : null;
           const ended = versioned && incomingRank === 5;
           // A renderer completion carries the response's cache and service-worker
           // flags, and a service worker's end without a response its own.
           const answered = response !== null || (versioned && ['request_completed', 'request_failed'].includes(event.type));
           // A memory-cache reuse is the renderer's own row; no loader made it.
           const rendererRow = event.type === 'request_initiated' || event.type === 'memory_cache_reuse';
+          // A CORS preflight, which the network service sent before the request its parent started.
+          const preflightOf = versioned && event.type === 'request_started' && event.loader_kind === 11
+            ? `${event.session_id}:${event.process_id}:${event.parent_event_id}` : previous?.preflightOf ?? null;
           // Initiator inputs: 1 renderer record, 2 service-worker start, 4 versioned record.
           const initiatorBits = (previous?.initiatorBits ?? 0) |
             (rendererRow || (versioned && event.initiator_process_id > 0) ? 1 : 0) |
@@ -356,22 +451,27 @@
           // A renderer completion with from_service_worker is what the page
           // received; the browser's records on such a row are a race network
           // request (protocol/native-network-v3.md).
-          const workerAnswer = versioned && ['request_completed', 'request_failed'].includes(event.type) &&
-            (event.flags & 4) !== 0 && event.initiator_process_id === 0 && !browserContextToken(event)
-            ? {failed: event.type === 'request_failed', code: numericStatus, errorCode: event.error_code}
+          const workerAnswer = serviceWorkerEnd(event)
+            ? {failed: event.type === 'request_failed', code: numericStatus, errorCode: event.error_code, redirected: notFollowed}
             : previous?.workerAnswer ?? null;
           const shields = versioned && event.type === 'response_started' && payload.startsWith('synthetic_shields; ')
             ? 'replaced'
             : event.protocol_version >= 3 && event.type === 'request_failed' && event.error_code === -20 &&
               payload === 'blocked_by_shields' ? 'blocked' : previous?.shields ?? null;
+          // Why Blink refused it before any loader existed (protocol/native-network-v3.md).
+          const refused = event.protocol_version >= 3 && event.type === 'request_failed'
+            ? SOCKET_REFUSALS[payload] ?? /^blocked_before_network; (.*)$/s.exec(payload)?.[1] : undefined;
           requests.set(id, {
             id,
             shields,
+            blockedReason: refused === undefined ? previous?.blockedReason ?? null : BLOCKED_REASONS.includes(refused) ? refused : 'other',
             path: updatesTarget ? target.value : previous?.path ?? 'Unidentified network event',
             method: updatesTarget && target.method ? target.method : previous?.method ?? 'EVENT',
             status,
             time: terminal ? formatMilliseconds(lastTimestamp - firstTimestamp) : 'pending',
             type: resourceTypeFilter(event, previous, payload, response),
+            // Its loader was asked for a script (ResourceType 3), whatever the answer says it is.
+            scriptRequest: versioned && event.type === 'request_started' ? event.resource_type === 3 : Boolean(previous?.scriptRequest),
             origin: ['live', 'demo'].includes(origin) ? origin : 'live',
             targetKind: updatesTarget ? target.kind : previous?.targetKind ?? 'unknown',
             hostOnly: (updatesTarget ? target.kind : previous?.targetKind) === 'host',
@@ -385,6 +485,10 @@
             events: [...(previous?.events ?? []), event],
             details: [],
             targetEvent: updatesTarget ? event : previous?.targetEvent ?? null,
+            // The hop its loader is at, the request its newest redirect answered, and where that went once nothing asked for it.
+            redirects: (previous?.redirects ?? 0) + (event.type === 'request_redirected' ? 1 : 0),
+            redirectedFrom: event.type === 'request_redirected' ? hopOf(previous) : previous?.redirectedFrom ?? null,
+            refusedTarget: previous?.refusedTarget ?? null,
             failed,
             interrupted,
             rank,
@@ -408,17 +512,25 @@
             // The row of the request whose response a version 2 reuse names.
             memoryCacheSource: (event.type === 'memory_cache_reuse' ? decodeMemoryCacheReuse(event)?.source : null) ??
               previous?.memoryCacheSource ?? null,
-            mimeType: response ? response.mimeType : previous?.mimeType ?? null,
-            protocol: response ? response.protocol : previous?.protocol ?? null,
+            workerResponse,
+            mimeType: shownResponse ? shownResponse.mimeType : previous?.mimeType ?? null,
+            protocol: shownResponse ? shownResponse.protocol : previous?.protocol ?? null,
             responseTimestamp: previous?.responseTimestamp ?? (response ? timestamp : null),
             errorCode: versioned && event.error_code !== 0 ? event.error_code : previous?.errorCode ?? 0,
             loaderObserved,
             initiatorBits,
-            initiator: initiatorBits & 2 ? 'worker' : initiatorBits & 1 ? 'renderer' : initiatorBits & 4 && loaderObserved ? 'browser' : null,
+            preflightOf,
+            initiator: preflightOf ? 'preflight' : initiatorBits & 2 ? 'worker' : initiatorBits & 1 ? 'renderer' : initiatorBits & 4 && loaderObserved ? 'browser' : null,
             // Loader kind 2 is a download, which carries the main frame's type.
             mainFrame: Boolean(previous?.mainFrame) ||
-              (versioned && event.type === 'request_started' && event.resource_type === 0 && event.loader_kind !== 2)
+              (versioned && event.type === 'request_started' && event.resource_type === 0 && event.loader_kind !== 2 && !preflightOf)
           });
+          // A loader that hands its redirect over has not followed it. The
+          // worker's end is not of the browser's own chain.
+          const row = requests.get(id);
+          if (row.redirectedFrom && ((notFollowed && !serviceWorkerEnd(event)) || (interruption && payload === 'redirect_handoff'))) {
+            Object.assign(row, row.redirectedFrom, {refusedTarget: hopOf(row), redirectedFrom: null});
+          }
         });
         const rows = [...requests.values()];
         for (const row of rows) {
@@ -450,7 +562,24 @@
           Object.assign(row, requestSizes(row));
           row.mainFrame = row.mainFrame && shownPage(row);
         }
-        // A walked initiator stack tells script starts from parser starts (protocol/native-network-v3.md).
+        // A preflight and the request it was sent for name each other.
+        const summary = row => ({id: row.id, method: row.method, path: row.path, status: row.status});
+        const starts = new Map();
+        for (const row of rows) {
+          row.preflightFor = null;
+          row.preflights = [];
+          for (const start of row.events) {
+            if (start.type !== 'request_started' || start.request_id === '0') continue;
+            starts.set(`${start.session_id}:${start.process_id}:${start.sequence_number}`, row);
+          }
+        }
+        for (const row of rows) {
+          const asking = row.preflightOf ? starts.get(row.preflightOf) : null;
+          if (!asking) continue;
+          row.preflightFor = summary(asking);
+          asking.preflights.push(summary(row));
+        }
+        // A walked initiator stack tells script starts from the others (protocol/native-network-v3.md).
         for (const row of rows) {
           // A navigation script started names its renderer stack.
           if (row.details.some(event => event.type === 'navigation_initiator_link')) {
@@ -459,15 +588,18 @@
           }
           if (row.initiator !== 'renderer') continue;
           const stack = row.details.find(event => event.type === 'request_initiator_stack');
-          const stackState = typeof stack?.payload === 'string' ? Number.parseInt(stack.payload.slice(8, 10), 16) : 0;
+          const byte = at => typeof stack?.payload === 'string' ? Number.parseInt(stack.payload.slice(2 * at, 2 * at + 2), 16) : 0;
+          const [version, stackState] = [byte(0), byte(4)];
           // Version 3 names the thread whose isolate walked it: 2-4 are workers.
-          const thread = typeof stack?.payload === 'string' && stack.payload.startsWith('03')
-            ? Number.parseInt(stack.payload.slice(160, 162), 16) : 0;
-          if (thread >= 2 && thread <= 4 && stackState !== 3) {
+          const thread = version >= 3 ? byte(80) : 0;
+          // Version 4: script asked, and its stack was no longer held.
+          if (version >= 4 && stackState === 2 && byte(96) === 4) row.initiator = 'script_not_held';
+          else if (thread >= 2 && thread <= 4 && stackState !== 3) {
             row.initiator = stackState === 2 ? 'worker_loader' : stackState === 6 ? 'worker_unwalked' : 'worker_script';
           }
           else if ([1, 4, 5].includes(stackState)) row.initiator = 'script';
-          else if (stackState === 2) row.initiator = 'parser';
+          // No script ran. Only version 4 records say what asked.
+          else if (stackState === 2) row.initiator = [null, 'parser', 'style', 'module_import'][version >= 4 ? byte(96) : 0] ?? 'not_known';
         }
         return rows;
       }

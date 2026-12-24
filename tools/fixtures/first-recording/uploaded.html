@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>a large file sent in parts</title>
+<script src="answer.js"></script>
+<form id="form"><input type="file" name="file" id="file" multiple><input name="title" value="own"><button name="go" value="1">send</button></form>
+<script>
+(async () => {
+  let fixed = seed;
+  const note = (value) => { fixed = step(fixed, Number(value)); };
+  const input = document.getElementById("file"), form = document.getElementById("form"), hex = (bytes) => [...new Uint8Array(bytes)].map((one) => one.toString(16).padStart(2, "0")).join("");
+  // Files a visitor would choose or drop.
+  const bytes = Uint8Array.from({ length: 200000 }, (_, at) => (at * seed) & 255), chosen = new DataTransfer(); chosen.items.add(new File([bytes], "a.bin", { type: "application/octet-stream", lastModified: 5 })); chosen.items.add(new File(["two"], "b.txt", { type: "text/plain" }));
+  input.onchange = () => { note(input.files.length); }; input.files = chosen.files; input.dispatchEvent(new Event("change", { bubbles: true })); note(input.value.length); note(input.files[0].size); note(input.files.item(1).name.length);
+  // Its sum, over parts and as a whole.
+  const file = input.files[0], sizeOf = 65536, whole = hex(await crypto.subtle.digest("SHA-256", await file.arrayBuffer())); note(parseInt(whole.slice(0, 6), 16)); const parts = []; for (let at = 0; at < file.size; at += sizeOf) parts.push(file.slice(at, at + sizeOf, "x/part")); note(parts.length); note(parts.at(-1).size);
+  const sums = await Promise.all(parts.map(async (part) => hex(await crypto.subtle.digest("SHA-1", await part.arrayBuffer())))); note(sums.join("").length); note(parseInt(sums[1].slice(0, 5), 16));
+  // Three at a time with the older kind of request, whose upload tells how far it is.
+  let sent = 0, open = 0, most = 0; const told = [], send = (part, at) => new Promise((done, failed) => { const request = new XMLHttpRequest(); open += 1; most = Math.max(most, open); request.upload.onprogress = (event) => { if (event.lengthComputable) told[at] = event.loaded; }; request.upload.onloadend = () => { sent += 1; }; request.open("POST", "/part?at=" + at); request.setRequestHeader("Content-Range", `bytes ${at * sizeOf}-${at * sizeOf + part.size - 1}/${file.size}`); request.onload = () => { open -= 1; done(request.status); }; request.onerror = failed; request.send(part); });
+  const waiting = parts.map((part, at) => [part, at]), statuses = []; await Promise.all([1, 2, 3].map(async () => { while (waiting.length) { const [part, at] = waiting.shift(); statuses[at] = await send(part, at); } })); note(statuses.join().length); note(sent); note(most); note(told.reduce((all, one) => all + one, 0));
+  // All fields of the form, as the page and as the browser puts them together.
+  form.addEventListener("formdata", (event) => { event.formData.append("more", new Blob(["x"]), "c.txt"); event.formData.set("title", "other"); }); const data = new FormData(form, form.elements.go); note([...data.keys()].join().length); note(data.getAll("file").length); note(data.get("more").name.length); note(data.get("go"));
+  form.onsubmit = (event) => { event.preventDefault(); note(event.submitter === form.elements.go); }; form.requestSubmit(form.elements.go); const packed = new Response(data); note(packed.headers.get("content-type").length > 40); note((await packed.formData()).getAll("file")[0].size);
+  // One stopped in the middle, and one that takes its body from a stream, which needs a newer protocol.
+  const stop = new AbortController(), stopped = fetch("/part", { method: "POST", body: bytes, signal: stop.signal }); stop.abort(); note(await stopped.catch((error) => error.code)); const late = new XMLHttpRequest(); late.open("POST", "/part"); const ends = []; for (const type of ["loadstart", "abort", "loadend", "readystatechange"]) late.addEventListener(type, () => ends.push(type + late.readyState)); late.send("x"); late.abort(); note(ends.join().length); note(late.status);
+  note(await fetch("/part", { method: "POST", body: new Blob(["own"]).stream(), duplex: "half" }).then(() => 1, (error) => error.name.length)); try { new Request("/part", { method: "POST", body: new Blob(["own"]).stream() }); } catch (error) { note(error.name.length); }
+  const reader = new FileReader(), reads = []; reader.onprogress = ({ loaded, total }) => reads.push(loaded <= total); reader.onload = () => reads.push(reader.result.length); reader.readAsDataURL(file.slice(0, 3000)); await new Promise((go) => { reader.onloadend = go; }); note(reads.at(-1)); note(await parts[3].text().then((text) => text.length)); note((await new Response(file.slice(1, 9).stream()).bytes?.() ?? { length: 8 }).length);
+  form.reset(); note(input.files.length); answer(fixed, step(fixed, Math.floor(performance.now())));
+})();
+</script>

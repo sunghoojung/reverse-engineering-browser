@@ -19,6 +19,9 @@ use std::{
 };
 
 pub const FOLDER: &str = "recording-replays";
+/// What the job for the states of VMs knows of a replay it made, beside its states
+/// ([`crate::vm_replay`]).
+pub const FOLLOWED: &str = "followed.json";
 /// The launcher writes a few KiB: it cuts every text it takes from the program.
 const MOST_RUN: u64 = 1 << 20;
 
@@ -51,13 +54,12 @@ impl Replay {
     }
 }
 
-/// What the launcher wrote of a run, `None` when there is no such file or it is
-/// not one the launcher writes.
-fn run_of(folder: &Path) -> Option<Value> {
+/// A small file of a replay's folder, `None` when there is none that can be read.
+fn read(path: &Path) -> Option<Value> {
     let file: File = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(folder.join("run.json"))
+        .open(path)
         .ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
@@ -67,9 +69,28 @@ fn run_of(folder: &Path) -> Option<Value> {
     if bytes.len() as u64 > MOST_RUN {
         return None;
     }
-    serde_json::from_slice(&bytes)
-        .ok()
-        .filter(|run: &Value| run["schema"] == "reb-recording-replay-run-v1")
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// What the launcher wrote of a run, `None` when there is no such file or it is
+/// not one the launcher writes.
+fn run_of(folder: &Path) -> Option<Value> {
+    read(&folder.join("run.json")).filter(|run| run["schema"] == "reb-recording-replay-run-v1")
+}
+
+/// The numbers of the replays that this one took the place of.
+pub fn replaces(folder: &Path) -> Vec<u64> {
+    let known = read(&folder.join(FOLLOWED)).unwrap_or_default();
+    let gone = known["replaces"].as_array().into_iter().flatten();
+    gone.filter_map(Value::as_u64).collect()
+}
+
+/// The replay that took the place of one that is gone.
+fn successor(session: &Path, number: u64) -> Option<u64> {
+    let replays = session.join(FOLDER);
+    let all = list(session).ok()?.into_iter().rev().map(|one| one.number);
+    all.into_iter()
+        .find(|one| replaces(&replays.join(one.to_string())).contains(&number))
 }
 
 fn describe(number: u64, folder: &Path) -> Replay {
@@ -120,9 +141,12 @@ pub fn open(session: &Path, number: u64) -> Result<(PathBuf, Replay)> {
     let replays = session.join(FOLDER);
     let folder = replays.join(number.to_string());
     if !is_folder(&replays) || !is_folder(&folder) {
+        let successor = successor(session, number).map_or(String::new(), |newer| {
+            format!(": replay {newer} has the same places and replaced it")
+        });
         return Err(StreamError::new(
             Reason::Undefined,
-            format!("this session has no replay {number}"),
+            format!("this session has no replay {number}{successor}"),
         ));
     }
     let replay = describe(number, &folder);

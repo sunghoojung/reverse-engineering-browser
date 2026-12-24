@@ -61,6 +61,8 @@ pub(crate) struct Artifact {
     pub(crate) bytes: Vec<u8>,
     pub(crate) artifact_id: Value,
     pub(crate) sha256: Value,
+    /// Why the bytes may be only the start of the module.
+    pub(crate) cut_short: Option<&'static str>,
 }
 
 pub(crate) fn artifact(root: &Path, id: &str) -> Result<Artifact> {
@@ -75,6 +77,7 @@ pub(crate) fn artifact(root: &Path, id: &str) -> Result<Artifact> {
         bytes,
         artifact_id: record["artifact_id"].clone(),
         sha256: record["sha256"].clone(),
+        cut_short: evidence::cut_short(&record),
     })
 }
 

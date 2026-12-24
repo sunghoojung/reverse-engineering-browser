@@ -166,10 +166,8 @@ struct InvocationSiteSet: Equatable {
 
   // An explicit REB_JS_INVOCATION_SITE_STORE wins, as for the other app stores.
   static func storeURL(environment: [String: String], applicationSupport: URL) -> URL {
-    if let path = environment["REB_JS_INVOCATION_SITE_STORE"], !path.isEmpty {
-      return URL(fileURLWithPath: path).standardizedFileURL
-    }
-    return applicationSupport.appendingPathComponent(fileName)
+    RecordedSession.store(
+      fileName, setting: "REB_JS_INVOCATION_SITE_STORE", environment: environment, originTrace: applicationSupport)
   }
 
   static func labelsURL(_ url: URL) -> URL {
@@ -617,14 +615,11 @@ final class LiveSessionCoordinator {
       ).path
     environment["REB_ORIGIN_TRACE_BACKEND"] = macOSURL.appendingPathComponent("OriginTraceBackend").path
     environment["REB_VM_ANALYZER"] = macOSURL.appendingPathComponent("OriginTraceVMAnalyzer").path
+    let settings = ProcessInfo.processInfo.environment
     environment["REB_API_COLLECTION_STORE"] =
-      originTraceURL.appendingPathComponent(
-        "api-collection-v1.json"
-      ).path
+      RecordedSession.apiCollection(environment: settings, originTrace: originTraceURL).path
     environment["REB_LOCAL_ANALYST_STORE"] =
-      originTraceURL.appendingPathComponent(
-        "local-analyst-workspace-v1.json"
-      ).path
+      RecordedSession.localAnalyst(environment: settings, originTrace: originTraceURL).path
 
     return Configuration(
       scriptURL: scriptURL,

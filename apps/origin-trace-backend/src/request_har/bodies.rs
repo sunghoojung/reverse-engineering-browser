@@ -12,8 +12,9 @@ use crate::evidence;
 use crate::request_headers;
 
 /// One part of an entry the archive does not hold as it was on the wire:
-/// `url`, `request_headers`, `request_body`, `response_headers` or
-/// `response_body`, why, and the artifact with what was retained of it.
+/// `url`, `request_headers`, `request_body`, `response_headers`,
+/// `response_body` or `network_answer`, why, and the artifact with what was
+/// retained of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Gap {
     pub part: &'static str,
@@ -106,7 +107,9 @@ fn comment(gaps: &[Gap], written: bool) -> Option<String> {
     let reasons: Vec<&str> = gaps.iter().map(|gap| gap.reason.as_str()).collect();
     let artifact = gaps.iter().find_map(|gap| gap.artifact.as_deref());
     (!gaps.is_empty()).then(|| {
-        let mut text = if written {
+        let mut text = if written && reasons[0] == "unobserved" {
+            "The end of this body was not seen (unobserved): this is what arrived.".to_owned()
+        } else if written {
             format!("Body cut short ({}): this is what arrived.", reasons[0])
         } else {
             format!("Body not written: {}.", reasons.join(", "))
@@ -222,10 +225,12 @@ pub(super) struct ResponseBody {
 /// The final response's body by the row's body case (protocol/
 /// native-network-v3.md, "Bodies the proxy never sees"). `sources` says
 /// whether a script or Wasm response is read from its source artifact; without
-/// it such a body is left out with nothing said.
+/// it such a body is left out with nothing said. `headers` are the response's,
+/// as the entry has them.
 pub(super) fn response_body(
     row: &Value,
     method: &str,
+    headers: &Value,
     artifacts: &[Value],
     root: &Path,
     sources: bool,
@@ -244,11 +249,19 @@ pub(super) fn response_body(
         | "failed_before_response"
         | "cancelled_before_response" => None,
         "source_artifact" if !sources || bodiless => None,
-        "no_record" if bodiless => None,
+        "no_record" | "preflight" if bodiless => None,
+        // The network service drops a preflight's body unread; one the server
+        // announced as empty is none to miss.
+        "preflight" if announced_empty(headers) => None,
         "source_artifact" => {
             let mut created = artifacts.iter().filter(|artifact| is_source(row, artifact));
             match (created.next(), created.next()) {
-                (Some(artifact), None) => Some((Some(artifact), None, None)),
+                (Some(artifact), None) => {
+                    if let Some(reason) = source_stopped(row, artifact) {
+                        gap(reason);
+                    }
+                    Some((Some(artifact), None, None))
+                }
                 (None, _) => {
                     // A finished response of no bytes leaves nothing to retain.
                     if row["resource_size"] != 0 || row["failed"] == true {
@@ -262,8 +275,8 @@ pub(super) fn response_body(
                 }
             }
         }
-        "captured" | "partial" | "aborted" | "cancelled" => {
-            // The last three stopped before the response did.
+        "captured" | "unobserved" | "partial" | "aborted" | "cancelled" => {
+            // All but the first may be only the start of the response.
             if case != "captured" {
                 gap(case);
             }
@@ -305,6 +318,16 @@ pub(super) fn response_body(
     body
 }
 
+/// Whether the response says that its body has no bytes.
+fn announced_empty(headers: &Value) -> bool {
+    headers.as_array().into_iter().flatten().any(|header| {
+        header["name"]
+            .as_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case("content-length"))
+            && header["value"].as_str().map(str::trim) == Some("0")
+    })
+}
+
 /// Whether `artifact` is the script or module the row's final response
 /// created, as Traffic's `trafficResponseArtifact` decides it.
 fn is_source(row: &Value, artifact: &Value) -> bool {
@@ -314,6 +337,21 @@ fn is_source(row: &Value, artifact: &Value) -> bool {
         && artifact["capture_origin"] == "network_response"
         && artifact["session_id"] == response["session_id"]
         && artifact["creator_event_id"] == response["sequence_number"]
+}
+
+/// Why the script or module of a response may be only its start: what its record
+/// says or, for a browser that did not mark one, how the request ended.
+fn source_stopped(row: &Value, artifact: &Value) -> Option<&'static str> {
+    let marked = artifact["completion"].as_str();
+    evidence::ARTIFACT_COMPLETIONS
+        .into_iter()
+        .find(|completion| marked == Some(completion))
+        .or_else(|| match (&row["failed"], &row["error_code"]) {
+            (Value::Bool(true), code) if *code == -3 => Some("cancelled"),
+            (Value::Bool(true), _) => Some("aborted"),
+            _ if row["interrupted"] == true || row["duration_ns"].is_null() => Some("unobserved"),
+            _ => None,
+        })
 }
 
 /// Why the header block written for one side of a hop is not what was sent or

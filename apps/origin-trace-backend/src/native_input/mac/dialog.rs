@@ -1,38 +1,67 @@
 //! The dialog open in the capture browser: naming it, refusing work it would
 //! hold up, and pressing its own buttons.
+use super::desk::Mac;
 use super::*;
-use crate::browser_page::{Dialog, page_hosts, read_dialog};
+use crate::browser_page::{Dialog, Own, by_weight, lies_on, page_hosts, read_dialog};
+use crate::native_input::steps::Scene;
 
-/// The open dialog and the window it is in. One of the page's comes before
-/// one of the browser's own.
-pub(super) fn open_dialog(app: &Ax, window: &Ax) -> Option<(Dialog<Ax>, Ax)> {
-    let mut browsers = None;
+/// The open dialogs, each with the window it is in, the one that matters most
+/// first. One of the page's holds everything else up, so it is then the only
+/// one. The page is searched for its hosts only for a box that can be the
+/// page's: this is asked again and again while an input runs, and a permission
+/// request can stay open for long.
+pub(super) fn open_dialogs(app: &Ax, window: &Ax) -> Vec<(Dialog<Ax>, Ax)> {
+    let mut open = Vec::new();
     let mut hosts = None;
     for candidate in app.elements("AXWindows") {
         // Most calls end here: no other window is a dialog.
         let Some(mut dialog) = read_dialog(&candidate, &[]) else {
             continue;
         };
-        if !dialog.kind.is_from_page() {
+        if dialog.own == Some(Own::Unknown) {
             let hosts = hosts.get_or_insert_with(|| {
                 let deadline = Some(Instant::now() + Duration::from_secs(2));
                 find_page(window.retain(), deadline)
                     .map(|page| page_hosts(page, deadline))
                     .unwrap_or_default()
             });
-            dialog = read_dialog(&candidate, hosts)?;
+            match read_dialog(&candidate, hosts) {
+                Some(read) => dialog = read,
+                None => continue,
+            }
         }
         if dialog.kind.is_from_page() {
-            return Some((dialog, candidate));
+            return vec![(dialog, candidate)];
         }
-        browsers.get_or_insert((dialog, candidate));
+        open.push((dialog, candidate));
     }
-    browsers
+    by_weight(&mut open);
+    open
+}
+
+/// The one of them that matters most.
+pub(super) fn open_dialog(app: &Ax, window: &Ax) -> Option<(Dialog<Ax>, Ax)> {
+    open_dialogs(app, window).into_iter().next()
+}
+
+/// Whether the browser's dialog, found in `on`, lies on `window`. Asked of one
+/// that is known to hold the window it lies on.
+pub(super) fn covers(dialog: &Dialog<Ax>, on: &Ax, window: &Ax) -> bool {
+    on.same(window)
+        || lies_on(
+            window.retain(),
+            dialog,
+            Some(Instant::now() + Duration::from_secs(1)),
+        )
 }
 
 /// A failure while a dialog is open, with the dialog named: it is usually
 /// why.
 pub(super) fn name_dialog(error: Error, app: &Ax, window: &Ax) -> Error {
+    // One that a step found names it already.
+    if error.reason.code == Code::DialogOpen {
+        return error;
+    }
     let Some((dialog, _)) = open_dialog(app, window) else {
         return error;
     };
@@ -49,9 +78,15 @@ pub(super) fn name_dialog(error: Error, app: &Ax, window: &Ax) -> Error {
             ))
             .with_code(Code::DialogOpen);
     }
-    error.with_note(&format!(
-        " The browser itself has a dialog open ({kind}{title})."
-    ))
+    match dialog.own {
+        // An error of a tab that waits for a sign-in explains it already.
+        Some(own @ (Own::Sheet { .. } | Own::Alert | Own::Print)) => error
+            .with_note(&format!(" {}", own.explained()))
+            .with_code(Code::DialogOpen),
+        _ => error.with_note(&format!(
+            " The browser itself has a dialog open ({kind}{title})."
+        )),
+    }
 }
 
 pub fn dialog(pid: i32) -> Result<Option<Value>> {
@@ -75,9 +110,8 @@ pub fn refuse_under_dialog(pid: i32) -> Result<()> {
     }
 }
 
-/// Waits up to `limit` for a dialog to open, as a click or a key can make
-/// the page do.
-pub(super) fn await_dialog(app: &Ax, window: &Ax, limit: Duration) -> bool {
+/// Waits up to `limit` for a dialog to open.
+fn await_dialog(app: &Ax, window: &Ax, limit: Duration) -> bool {
     let deadline = Instant::now() + limit;
     loop {
         if open_dialog(app, window).is_some() {
@@ -97,15 +131,9 @@ pub fn answer_dialog(pid: i32, accept: bool, text: Option<&str>, until: Instant)
     let Some((dialog, shown)) = open_dialog(&app, &window) else {
         return Err(lost("No dialog is open. Nothing was pressed."));
     };
-    if !dialog.kind.is_from_page() {
-        return Err(lost(format!(
-            "The open dialog{} is the browser's own and not the page's, so it is not answered here. Nothing was pressed. press Escape closes some of them, such as a sign-in; otherwise ask the researcher to answer it.",
-            if dialog.title.is_empty() {
-                String::new()
-            } else {
-                format!(" ({})", dialog.title)
-            }
-        )));
+    if let Some(own) = dialog.own {
+        let desk = Mac { pid, app, window };
+        return answer_own(desk, &dialog, own, shown, accept, until);
     }
     let kind = dialog.kind.name();
     if let Some(text) = text {
@@ -168,4 +196,34 @@ pub fn answer_dialog(pid: i32, accept: bool, text: Option<&str>, until: Instant)
         result["unconfirmed"] = json!("The button was pressed, but the dialog is still open.");
     }
     Ok(result)
+}
+
+/// Cancels a dialog of the browser's own that keeps input from the page.
+fn answer_own(
+    desk: Mac,
+    dialog: &Dialog<Ax>,
+    own: Own,
+    shown: Ax,
+    accept: bool,
+    until: Instant,
+) -> Result<Value> {
+    let named = if dialog.title.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", dialog.title)
+    };
+    if accept || !own.cancels() {
+        return Err(lost(format!(
+            "The open dialog{named} is the browser's own and not the page's, so nothing was pressed. {}",
+            own.explained()
+        )));
+    }
+    let mut scene = Scene {
+        desk,
+        page: shown.retain(),
+        input: Input::Press("Escape", ESCAPE),
+        dialog: true,
+        hands: hands::Hands::new(Quartz),
+    };
+    scene.cancel(dialog, &shown, until)
 }

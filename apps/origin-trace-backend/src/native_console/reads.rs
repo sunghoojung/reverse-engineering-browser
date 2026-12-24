@@ -47,7 +47,7 @@ impl Inner {
                     listing["message"] = json!(LIVE_CAPTURE_MESSAGE);
                     return listing;
                 }
-                Err(error) if session.late.is_some() => {
+                Err(error) if session.waits() => {
                     return self.busy_state(session, "connected", error);
                 }
                 Err(_) => self.end(guard.take().unwrap(), LOST_EXCHANGE).await,
@@ -61,7 +61,7 @@ impl Inner {
             LiveBridge::Ready(session) => Some(match session.ended() {
                 Some(why) => Err(why),
                 None => match session.list_live().await {
-                    Err(error) if session.late.is_some() => {
+                    Err(error) if session.waits() => {
                         let mut state = self.busy_state(session, "ready", error);
                         state["state"] = json!("idle");
                         state["session_id"] = Value::Null;

@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>a picture filmed, played and cut</title>
+<script src="answer.js"></script>
+<canvas id="scene" width="32" height="32"></canvas><video id="screen" muted playsinline></video>
+<script>
+(async () => {
+  let fixed = seed;
+  const note = (value) => { fixed = step(fixed, Math.round(Number(value))); }, once = (target, type) => new Promise((go) => target.addEventListener(type, go, { once: true })), wait = (ms) => new Promise((go) => setTimeout(go, ms));
+  const scene = document.getElementById("scene"), pen = scene.getContext("2d"), screen = document.getElementById("screen"); let turn = 0, running = true;
+  const draw = () => { pen.fillStyle = turn & 1 ? "#f80" : "#08f"; pen.fillRect(0, 0, 32, 32); turn += 1; if (running) requestAnimationFrame(draw); }; draw();
+  const film = scene.captureStream(30), [track] = film.getVideoTracks(); note(film.active); note(track.kind.length); note(track.canvas === scene); note(track.getSettings().width ?? 32); track.contentHint = "detail"; note(track.contentHint.length);
+  screen.srcObject = film; const loaded = once(screen, "loadedmetadata"); screen.play().catch(() => 0); await loaded; note(screen.videoWidth); if (screen.requestVideoFrameCallback) await new Promise((go) => screen.requestVideoFrameCallback((now, frame) => { note(frame.width); note(now >= 0); go(); })); note(screen.paused);
+  // Drawn back from the video, frame by frame, and sent through a track of its own.
+  const copy = new OffscreenCanvas(32, 32).getContext("2d"); copy.drawImage(screen, 0, 0); note(copy.getImageData(4, 4, 1, 1).data[3]); note((await createImageBitmap(screen, { resizeWidth: 8, resizeHeight: 8 })).width);
+  if (window.MediaRecorder) { const kind = ["video/webm;codecs=vp8", "video/webm", "video/mp4"].find((one) => MediaRecorder.isTypeSupported(one)), recorder = new MediaRecorder(film, { mimeType: kind, videoBitsPerSecond: 100000 }), parts = [], states = []; recorder.ondataavailable = ({ data }) => parts.push(data); recorder.onstart = () => states.push(recorder.state); recorder.start(20); await once(recorder, "dataavailable"); recorder.pause(); states.push(recorder.state); recorder.resume(); const stopped = once(recorder, "stop"); recorder.stop(); await stopped; states.push(recorder.state); note(states.join().length); const whole = new Blob(parts, { type: kind }); note(whole.size > 50); note(whole.type.length > 5);
+    const player = document.createElement("video"); player.muted = true; player.src = URL.createObjectURL(whole); await once(player, "loadedmetadata"); note(player.videoHeight); URL.revokeObjectURL(player.src); player.removeAttribute("src"); player.load(); note(player.networkState); }
+  const twin = track.clone(); let ends = 0; twin.onended = () => { ends += 1; }; const both = new MediaStream([track, twin]); both.onremovetrack = () => { ends += 10; }; note(both.getTracks().length); both.removeTrack(twin); note(both.getTrackById(track.id) === track); twin.stop(); note(twin.readyState.length); note(ends); await track.applyConstraints({ frameRate: { max: 10 } }).catch(() => 0); note((typeof track.getCapabilities).length);
+  // A list of times to show words at.
+  const words = screen.addTextTrack("captions", "own", "en"); words.mode = "hidden"; const cue = new VTTCue(0, 5, "Hello"); words.addCue(cue); note(words.cues.length); note(cue.getCueAsHTML().textContent.length); note(screen.textTracks.length); words.removeCue(cue); if (navigator.mediaSession) { navigator.mediaSession.metadata = new MediaMetadata({ title: "own", artwork: [{ src: "a.png", sizes: "8x8" }] }); navigator.mediaSession.setActionHandler("play", () => screen.play()); note(navigator.mediaSession.metadata.artwork.length); navigator.mediaSession.setActionHandler("play", null); }
+  running = false; const paused = once(screen, "pause"); screen.pause(); await paused; note(screen.played.length >= 0); film.getTracks().forEach((one) => one.stop()); note(film.active); screen.srcObject = null; await wait(5); note(screen.readyState);
+  answer(fixed, step(fixed, Math.floor(performance.now())));
+})();
+</script>

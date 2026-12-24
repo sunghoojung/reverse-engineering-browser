@@ -9,7 +9,7 @@ import threading
 import time
 
 from native_console_check.harness import bridge, exchange, kill_browser_group, receive, send
-from native_console_check.wire import (LARGE, MAGIC, RECORD_LIMIT, REQUEST, RETAINED_BYTES, STOPPED, TARGET, VERSION,
+from native_console_check.wire import (LARGE, MAGIC, RECORD_LIMIT, REQUEST, RETAINED_BYTES, STOP_ANSWERED, STOPPED, TARGET, VERSION,
                                    read_targets)
 
 
@@ -135,7 +135,8 @@ def check(binary, browser):
                     awaited = runtime("await", handle=awaited["handle"])["value"]
                 assert awaited["type"] == "number" and awaited["text"] == "42", awaited
                 deferred = runtime("evaluate", source="await new Promise(resolve => setTimeout(() => resolve(43), 500))")["value"]
-                assert deferred["type"] == "promise", deferred
+                # The browser before #799 does not say that the command waits.
+                assert deferred["type"] == "promise" and deferred["top_level_await"] is True, deferred
                 assert runtime("await", handle=deferred["handle"])["status"] == "pending"
                 assert runtime("store", handle=deferred["handle"])["status"] == "error"
                 last_deferred = runtime("last")["value"]
@@ -148,7 +149,7 @@ def check(binary, browser):
                     time.sleep(.05)
                 assert settled["status"] == "ok" and settled["value"]["text"] == "43", settled
                 promise = runtime("evaluate", source="Promise.resolve(42)")["value"]
-                assert promise["type"] == "promise", promise
+                assert promise["type"] == "promise" and "top_level_await" not in promise, promise
                 assert runtime("await", handle=promise["handle"])["value"]["text"] == "42"
                 # An object that resembles the engine wrapper remains user
                 # evidence, including its property descriptor and getter.
@@ -267,7 +268,7 @@ def check(binary, browser):
         with bridge(binary, extra=["--reb-test-many-targets"]) as process:
             # A listing of any length, with metadata of any length, crosses whole.
             header, payload = exchange(process, 1)
-            assert header[2] == 0 and header[5] == 0 and header[6] == 300, header
+            assert header[2] == 0 and header[5] == STOP_ANSWERED and header[6] == 300, header
             listed = read_targets(payload, header[6])
             assert listed[0]["top"] and not any(entry["top"] for entry in listed[1:])
             assert len(listed[-1]["url"]) == len("http://127.0.0.1:29999/") + (1 << 20)

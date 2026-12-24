@@ -40,11 +40,14 @@ impl Text<'_> {
 }
 
 /// The texts of a segment. The parts of a message that stand between those of
-/// the other direction are joined; the parts in another segment are not here.
+/// the other direction are joined, unless one may be missing between them; the
+/// parts in another segment are not here.
 pub(crate) struct Texts<'a> {
     segment: &'a [u8],
     entries: Entries<'a>,
     open: [Option<Text<'a>>; 2],
+    /// Read, and given after the one before it.
+    ready: Option<Text<'a>>,
 }
 
 /// None when the bytes are not a segment this reader knows.
@@ -54,12 +57,16 @@ pub(crate) fn texts(segment: &[u8]) -> Option<Texts<'_>> {
         segment,
         entries: Entries::new(segment),
         open: [None, None],
+        ready: None,
     })
 }
 
 impl<'a> Iterator for Texts<'a> {
     type Item = Text<'a>;
     fn next(&mut self) -> Option<Text<'a>> {
+        if let Some(text) = self.ready.take() {
+            return Some(text);
+        }
         for entry in self.entries.by_ref() {
             let held = entry.bytes(self.segment);
             let name = match entry.kind {
@@ -84,6 +91,8 @@ impl<'a> Iterator for Texts<'a> {
                 return Some(text(None, true));
             }
             let open = &mut self.open[entry.direction];
+            // A part can be missing here, and what follows can be another message.
+            let before = open.take_if(|_| entry.broken);
             match open {
                 Some(joined) => {
                     let bytes = joined.bytes.to_mut();
@@ -94,8 +103,13 @@ impl<'a> Iterator for Texts<'a> {
                     *open = Some(text(Some((entry.direction, entry.message)), entry.first()));
                 }
             }
-            if entry.last() {
-                return open.take();
+            let done = open.take_if(|_| entry.last());
+            if before.is_some() {
+                self.ready = done;
+                return before;
+            }
+            if done.is_some() {
+                return done;
             }
         }
         // What goes on in the next segment, or was cut off.

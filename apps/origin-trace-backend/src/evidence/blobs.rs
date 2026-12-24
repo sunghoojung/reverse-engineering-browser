@@ -54,16 +54,8 @@ impl Blobs {
         Ok(Some(Self { root }))
     }
 
-    /// The content of the blob with this SHA-256 into `bytes`, when it is a
-    /// regular file of `byte_size` bytes, at most `maximum`, whose digest
-    /// matches.
-    pub fn read(
-        &self,
-        sha256: &[u8; 32],
-        byte_size: u64,
-        maximum: usize,
-        bytes: &mut Vec<u8>,
-    ) -> Result<()> {
+    /// The blob with this SHA-256, opened as the regular file it must be.
+    fn file(&self, sha256: &[u8; 32]) -> Result<File> {
         let name = format!("{}.bin", hex::encode(sha256));
         #[cfg(unix)]
         let file = {
@@ -89,11 +81,34 @@ impl Blobs {
         };
         #[cfg(not(unix))]
         let file = regular_file(&self.root.join("blobs").join(name))?;
-        let metadata = file.metadata()?;
-        if !metadata.is_file() {
+        if !file.metadata()?.is_file() {
             return Err(escapes());
         }
-        if metadata.len() != byte_size {
+        Ok(file)
+    }
+
+    /// The first `length` bytes of the blob with this SHA-256. They are not
+    /// checked against it, which takes the whole blob.
+    pub fn start(&self, sha256: &[u8; 32], length: usize) -> Result<Vec<u8>> {
+        let mut bytes = Vec::with_capacity(length);
+        self.file(sha256)?
+            .take(length as u64)
+            .read_to_end(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    /// The content of the blob with this SHA-256 into `bytes`, when it is a
+    /// regular file of `byte_size` bytes, at most `maximum`, whose digest
+    /// matches.
+    pub fn read(
+        &self,
+        sha256: &[u8; 32],
+        byte_size: u64,
+        maximum: usize,
+        bytes: &mut Vec<u8>,
+    ) -> Result<()> {
+        let file = self.file(sha256)?;
+        if file.metadata()?.len() != byte_size {
             return Err(Error::new(500, "Artifact content byte size is invalid")
                 .with_code(Code::ArtifactIntegrity));
         }

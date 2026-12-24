@@ -1,5 +1,5 @@
-//! Header blocks and cookie lists no row shows, and the content-session
-//! requests that ended without final headers.
+//! Header blocks and cookie lists no row shows, the content-session requests
+//! that ended without final headers, and the requests with no end.
 use super::{bump, check, clamp, write_newest};
 use crate::{
     error::Result,
@@ -11,6 +11,9 @@ use crate::{
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+
+/// The count of the requests that started and have no recorded end.
+pub(super) const OPEN: &str = "requests:open";
 
 /// One browser request's header blocks and how it ended.
 #[derive(Default)]
@@ -69,9 +72,9 @@ impl HeaderCoverage {
             }
             _ if event["category"] != "network" => {}
             Some("cookie_list") => {
-                if let Some((_, unattributed)) = request_cookies::list_facts(event) {
+                if let Some(list) = request_cookies::list_facts(event) {
                     let newest = self.unattributed_lists.entry(producer).or_default();
-                    *newest = (*newest).max(u64::from(unattributed));
+                    *newest = (*newest).max(u64::from(list.unattributed));
                 }
             }
             // Browser lifecycle records; a renderer row has no header block.
@@ -127,7 +130,7 @@ impl HeaderCoverage {
                     Ok((
                         row.get::<_, i64>(0)? as u64,
                         row.get::<_, i64>(1)? as u64,
-                        row.get::<_, i64>(2)?,
+                        row.get::<_, u8>(2)?,
                         row.get::<_, i64>(3)? as u64,
                         row.get::<_, i64>(4)? as u64,
                         row.get::<_, Option<String>>(5)?,
@@ -137,16 +140,21 @@ impl HeaderCoverage {
                 .sql()?;
             let (mut first, mut last) = facts.span.unwrap_or_default();
             let mut merged = facts;
-            let mut before = None;
+            let (mut before, mut was_open) = (None, false);
             if let Some((provisional, network, lifecycle, stored_first, stored_last, reason)) =
                 stored
             {
                 merged.provisional |= provisional;
                 merged.network |= network;
-                merged.lifecycle = lifecycle_of(lifecycle_bits(&merged.lifecycle) | lifecycle);
+                was_open = Lifecycle::from_bits(lifecycle).open();
+                merged.lifecycle = Lifecycle::from_bits(merged.lifecycle.bits() | lifecycle);
                 first = first.min(stored_first);
                 last = last.max(stored_last);
                 before = reason;
+            }
+            let open = i64::from(merged.lifecycle.open()) - i64::from(was_open);
+            if open != 0 {
+                bump(transaction, OPEN, open)?;
             }
             let reason = missing_reason(transaction, session, &merged, first, last)?;
             if before.as_deref() != reason {
@@ -170,7 +178,7 @@ impl HeaderCoverage {
                     index_db::key(request),
                     merged.provisional as i64,
                     merged.network as i64,
-                    lifecycle_bits(&merged.lifecycle),
+                    merged.lifecycle.bits(),
                     clamp(first),
                     clamp(last),
                     reason
@@ -242,32 +250,6 @@ fn missing_reason(
             ])
             .sql()?;
     Ok(Some(request_headers::qualified(reason, dropped)))
-}
-
-fn lifecycle_bits(lifecycle: &Lifecycle) -> i64 {
-    [
-        lifecycle.ended,
-        lifecycle.failed,
-        lifecycle.responded,
-        lifecycle.from_cache,
-        lifecycle.from_service_worker,
-        lifecycle.download,
-    ]
-    .iter()
-    .enumerate()
-    .fold(0, |bits, (bit, set)| bits | (i64::from(*set) << bit))
-}
-
-fn lifecycle_of(bits: i64) -> Lifecycle {
-    let set = |bit: u32| bits & (1 << bit) != 0;
-    Lifecycle {
-        ended: set(0),
-        failed: set(1),
-        responded: set(2),
-        from_cache: set(3),
-        from_service_worker: set(4),
-        download: set(5),
-    }
 }
 
 pub(super) fn missing_check(reason: &str, count: u64) -> Value {

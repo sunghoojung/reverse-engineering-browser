@@ -52,7 +52,7 @@ skills under `.agents/skills/`.
 - [Complete recording: the live check](development/complete-recording-live-check.md):
   what to run once on a new Brave build
 - [Origin Trace + Brave paired release](development/paired-release.md):
-  the v0.6.1 build runbook, browser build, provenance, pinned hosting,
+  the v0.6.2 build runbook, browser build, provenance, pinned hosting,
   pairing pin and publication
 - [Brave distribution builds](development/brave-distribution.md)
 - [Filter lists for one session](development/brave-filter-lists.md): Shields'
@@ -142,6 +142,7 @@ Virtual machines:
 - [Native VM recording roadmap v1](./product/native-vm-recorder-roadmap-v1.md)
 - [Reading values from a replay v1](./product/value-replay-v1.md)
 - [The replay tool v1](./product/replay-tool-v1.md)
+- [The states of a guest VM v1](./product/vm-states-v1.md)
 
 Workspaces and tools:
 

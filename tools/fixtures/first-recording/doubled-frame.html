@@ -1,0 +1,11 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>one of the frames</title>
+<script type="module">
+import { twice } from "./module-b.js";
+const params = new URLSearchParams(location.search);
+window.shared = twice;
+window.later = () => import("./module-b.js");
+const more = await import("./module-a.js");
+parent.postMessage({ value: twice(Number(params.get("seed")) + Number(params.get("of"))) + Object.keys(more).length }, "*");
+</script>

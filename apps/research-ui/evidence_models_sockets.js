@@ -9,6 +9,8 @@
       const webSocketSegmentStates = new Map([[1, 'captured'], [2, 'captured_cut'],
         [10, 'not_captured_artifact_unavailable'], [11, 'not_captured_transfer_refused'],
         [13, 'not_captured_disk_reserve']]);
+      // The most messages or bytes a record can count; a larger number is damage.
+      const webSocketMostCounted = 1n << 53n;
       const webSocketStatusValid = status => status === 0 || (status >= 100 && status <= 999);
 
       function decodeWebSocketRecord(event) {
@@ -63,8 +65,9 @@
       function decodeWebSocketMessages(bytes, view, event) {
         const range = offset => ({first: view.getBigUint64(offset, true), started: view.getUint32(offset + 8, true),
           finished: view.getUint32(offset + 12, true), bytes: view.getBigUint64(offset + 16, true)});
-        const rangeValid = ({first, started, finished}) => Math.abs(started - finished) <= 1 &&
-          (finished <= started || first !== 0n);
+        const rangeValid = ({first, started, finished, bytes: size}) => Math.abs(started - finished) <= 1 &&
+          (finished <= started || first !== 0n) && first + BigInt(started) <= webSocketMostCounted &&
+          size <= webSocketMostCounted;
         const state = webSocketSegmentStates.get(bytes[4]);
         const stored = bytes[4] === 1 || bytes[4] === 2;
         const [sent, received] = [range(16), range(40)];
@@ -74,7 +77,9 @@
         if (!state || (bytes[5] & ~1) !== 0 || bytes[6] || bytes[7] || bytes.slice(80, 96).some(byte => byte !== 0) ||
             (event.artifact_id !== '0') !== stored || digest.some(byte => byte !== 0) !== stored || entries === 0 ||
             logLength < 32n + 32n * BigInt(entries) || view.getBigUint64(72, true) === 0n ||
-            !rangeValid(sent) || !rangeValid(received)) return null;
+            !rangeValid(sent) || !rangeValid(received) ||
+            // Each message that starts and each that ends has an entry that says so.
+            sent.started + received.started > entries || sent.finished + received.finished > entries) return null;
         return {state, stored, content: (bytes[5] & 1) !== 0, index: view.getUint32(8, true), entries, sent, received,
           logLength, artifactId: event.artifact_id};
       }
@@ -93,6 +98,8 @@
             (clean && (!opened || stillOpen)) || !webSocketStatusValid(status) || errorCode > 0 ||
             (stillOpen && (errorCode !== 0 || reasonLength !== 0)) || (reasonLength === 0 && reasonInLog) ||
             lostSegments > segments || sent.lost > sent.messages || received.lost > received.messages ||
+            [sent, received].some(({messages, bytes: size, wireBytes}) =>
+              [messages, size, wireBytes].some(count => count > webSocketMostCounted)) ||
             (!opened && (sent.messages !== 0n || received.messages !== 0n)) ||
             bytes.slice(96).some(byte => byte !== 0)) return null;
         return {closer, opened, clean, code: hasCode ? code : null, reasonInLog, reasonLength, errorCode, status, segments,

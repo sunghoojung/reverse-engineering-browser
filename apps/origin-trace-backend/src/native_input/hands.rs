@@ -125,12 +125,16 @@ impl<S: Screen> Hands<S> {
         self.screen.pause(18);
     }
 
-    pub fn click(&mut self, point: (f64, f64), count: u8) {
-        for click in 1..=i64::from(count) {
-            let button = |down| What::Button { down, point, click };
-            self.hold(button(true), button(false), 70);
-            self.screen.pause(90);
-        }
+    /// Clicks once and holds the button for `held` milliseconds. `nth` says
+    /// which click of one gesture it is.
+    pub fn click(&mut self, point: (f64, f64), nth: u8, held: u64) {
+        let button = |down| What::Button {
+            down,
+            point,
+            click: i64::from(nth),
+        };
+        self.hold(button(true), button(false), held);
+        self.screen.pause(90);
     }
 
     /// Moves the pointer along a short eased path.
@@ -246,7 +250,9 @@ mod tests {
         }
         hands.key(0, &[116]);
         hands.move_to((0.0, 0.0), (50.0, 50.0));
-        hands.click((50.0, 50.0), 2);
+        for nth in 1..=2 {
+            hands.click((50.0, 50.0), nth, 70);
+        }
         hands.wheel(0, 200);
     }
 

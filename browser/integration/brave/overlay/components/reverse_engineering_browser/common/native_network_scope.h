@@ -49,6 +49,10 @@ inline constexpr std::uint8_t kNativeMemoryCacheReuseExclusion = 70;
 // Reuses in a page that is not ordinary (an SVG image's own document or a
 // page popup), which no tab owns.
 inline constexpr std::uint8_t kNativeNonOrdinaryPageReuseExclusion = 71;
+// CORS preflights that have no row: those sent for a request that has no
+// record, and, where the network service reports none (without content capture,
+// and for a shared worker), each request and redirect that needs one.
+inline constexpr std::uint8_t kNativeCorsPreflightExclusion = 72;
 // Connections the browser counts and does not record
 // (protocol/native-websocket-v1.md).
 inline constexpr std::uint8_t kNativeWebTransportExclusion = 73;
@@ -153,6 +157,37 @@ EncodeNativeMemoryCacheReusePayload(const std::uint8_t resource_type,
 [[nodiscard]] constexpr bool IsProxiedSchemeClass(const NativeSchemeClass value) noexcept {
   return value == NativeSchemeClass::kHttp || value == NativeSchemeClass::kHttps ||
          value == NativeSchemeClass::kWs || value == NativeSchemeClass::kWss;
+}
+
+// What a lifecycle payload holds between its method and its host: the scheme of
+// a URL whose record says it nowhere else, as `ftp://host`, or as `myapp:` for
+// a URL without a host. Both parts are empty when the host stands alone, and
+// for a URL that could not be parsed, which has no scheme.
+struct NativeSpelledScheme {
+  std::string_view scheme;
+  std::string_view separator;
+};
+
+[[nodiscard]] constexpr NativeSpelledScheme SpellNativeScheme(
+    const std::string_view scheme,
+    const std::string_view host) noexcept {
+  return {scheme, scheme.empty() ? "" : host.empty() ? ":" : "://"};
+}
+
+// A start names its scheme class, which says every scheme but the unlisted ones.
+[[nodiscard]] constexpr NativeSpelledScheme SpellNativeStartScheme(
+    const std::string_view scheme,
+    const std::string_view host) noexcept {
+  return ClassifyNativeScheme(scheme) == NativeSchemeClass::kOther ? SpellNativeScheme(scheme, host)
+                                                                   : NativeSpelledScheme{};
+}
+
+// A redirect names no class: any target but a web one is spelled out.
+[[nodiscard]] constexpr NativeSpelledScheme SpellNativeRedirectScheme(
+    const std::string_view scheme,
+    const std::string_view host) noexcept {
+  return IsProxiedSchemeClass(ClassifyNativeScheme(scheme)) ? NativeSpelledScheme{}
+                                                            : SpellNativeScheme(scheme, host);
 }
 
 [[nodiscard]] inline NativeProbeEvent MakeNativeCaptureExclusionEvent(

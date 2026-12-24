@@ -1,0 +1,37 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>programs kept as text</title>
+<script src="answer.js"></script>
+<div id="slot"></div>
+<script>
+var given = seed, fixed = seed, note = function (value) { fixed = step(fixed, value); };
+// The old packer: words in a list, their places in the text.
+eval(function(p,a,c,k,e,d){e=function(c){return(c<a?'':e(parseInt(c/a)))+((c=c%a)>35?String.fromCharCode(c+29):c.toString(36))};if(!''.replace(/^/,String)){while(c--){d[e(c)]=k[c]||e(c)}k=[function(e){return d[e]}];e=function(){return'\\w+'};c=1};while(c--){if(k[c]){p=p.replace(new RegExp('\\b'+e(c)+'\\b','g'),k[c])}}return p}('0 1=2(3){4 3*5+6};7(1(8));0 9={a:2(b){4 b.c(\'\').d().e(\'\')}};7(9.a(\'f\').g);',17,17,'var|packed|function|n|return|3|1|note|14|own|turn|text|split|reverse|join|stressed|length'.split('|'),0,{}));
+note([]["filter"]["constructor"]("return this")() === window ? 1 : 2); note([]["fl" + "at"]["constru" + "ctor"]("a", "b", "return a * b")(6, 7));
+note((+[![]] + [+(+!+[] + (!+[] + [])[!+[] + !+[] + !+[]] + [+!+[]] + [+[]] + [+[]] + [+[]])]).length); note((![] + [])[+[]].charCodeAt(0));
+(0, eval)("var from_text = 9; function made_by_text(n) { return n * from_text; }\n//# sourceURL=own-text.js"); note(made_by_text(3)); note(Object.getOwnPropertyDescriptor(window, "from_text").configurable ? 1 : 2);
+(function () { var here = 4; eval("here += 1; var inner = here * 2;"); note(inner + here); (function () { "use strict"; eval("var hidden = 1;"); note(typeof hidden === "undefined" ? 1 : 2); })(); })();
+with ({ here: 5, note: note, get twice() { return this.here * 2; } }) { note(twice); here = 6; note(twice); }
+with (document.getElementById("slot")) { innerHTML = "<b>one</b>"; note(childNodes.length + id.length); }
+// Text turned into code by an image's own numbers, by hexadecimal, and by a cipher.
+var key = 23, hidden = Array.from("note(hidden.length); window.told = 31;", function (letter) { return ("0" + (letter.charCodeAt(0) ^ key++ % 256).toString(16)).slice(-2); }).join(""); key = 23;
+new Function("hidden", hidden.match(/../g).map(function (pair) { return String.fromCharCode(parseInt(pair, 16) ^ key++ % 256); }).join(""))(hidden); note(told);
+var state = [], j = 0, spell = function (text, word) { for (var i = 0; i < 256; i++) state[i] = i; for (i = j = 0; i < 256; i++) { j = (j + state[i] + word.charCodeAt(i % word.length)) % 256; state[i] = [state[j], state[j] = state[i]][0]; } i = j = 0; return Array.from(text, function (letter) { i = (i + 1) % 256; j = (j + state[i]) % 256; state[i] = [state[j], state[j] = state[i]][0]; return String.fromCharCode(letter.charCodeAt(0) ^ state[(state[i] + state[j]) % 256]); }).join(""); };
+eval(unescape(escape(spell(spell("note(state.length + 1);", "own"), "own"))));
+setTimeout("note(5); after_text();", 1);
+function after_text() {
+  var script = document.createElement("script"); script.text = "note(document.currentScript.text.length); window.by_script = function () { return new Error('own').stack.split('\\n').length; };"; document.body.appendChild(script); note(by_script());
+  var blob = document.createElement("script"); blob.src = URL.createObjectURL(new Blob(["note(document.currentScript.src.slice(0, 5).length); after_blob();"], { type: "text/javascript" })); document.head.appendChild(blob);
+}
+function after_blob() {
+  var link = document.createElement("a"); link.href = "javascript:note(7), void after_link()"; link.textContent = "go"; document.body.appendChild(link); link.click();
+}
+function after_link() {
+  var frame = document.createElement("iframe"); frame.name = "told_frame"; frame.src = "javascript:'<p id=told>' + parent.given.toString().length + '</p><script>parent.after_frame(document.getElementById(\"told\").textContent.length)<\/script>'"; document.body.appendChild(frame);
+}
+function after_frame(length) {
+  note(length); note(frames.told_frame.eval("[1, 2, 3].map(function (n) { return n * 2; }).length")); note(frames.told_frame.Function("return typeof parent.given")().length); note(frames.told_frame.eval("[]") instanceof Array ? 1 : 2);
+  try { eval("not a program"); } catch (error) { note(error.name.length); } try { frames.told_frame.eval("throw new RangeError('own')"); } catch (error) { note(error.message.length + (error instanceof RangeError ? 1 : 2)); }
+  Promise.resolve().then(new Function("note(11); answer(fixed, step(fixed, Date.now() % 1000));"));
+}
+</script>

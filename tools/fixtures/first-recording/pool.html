@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>workers that do the work of a page</title>
+<script src="answer.js"></script>
+<script type="module">
+let fixed = seed; const note = (value) => { fixed = step(fixed, value); };
+// An object of the worker that the page uses as if it were here.
+const remote = (port) => { let last = 0; const waiting = new Map(); port.addEventListener("message", ({ data: { id, value, error } }) => { const { go, stop } = waiting.get(id); waiting.delete(id); error ? stop(Object.assign(new Error(error.message), error)) : go(value); }); port.start?.();
+  const ask = (path, given, moved = []) => new Promise((go, stop) => { last += 1; waiting.set(last, { go, stop }); port.postMessage({ id: last, path, given }, moved); });
+  const at = (path) => new Proxy(function () {}, { get: (_, name) => name === "then" ? (path.length ? (go, stop) => ask(path, null).then(go, stop) : undefined) : at([...path, name]), apply: (_, __, given) => ask(path, given, given.filter((one) => one instanceof ArrayBuffer || one instanceof MessagePort || one instanceof OffscreenCanvas)) }); return at([]); };
+const workers = [0, 1].map((n) => new Worker("pool.js", { type: "module", name: "own " + n })), [one, two] = workers.map(remote);
+note(await one.add(3, seed)); note((await two.about.name).length); note((await Promise.all([1, 2, 3, 4, 5].map((n) => [one, two][n % 2].slow(n)))).join().length); try { await one.fails("text"); } catch (error) { note(error.message.length + error.name.length); }
+const bytes = new Uint8Array(1000).fill(3).buffer, back = await one.fill(bytes); note(bytes.byteLength + back.byteLength + new Uint8Array(back)[999]); const { port1, port2 } = new MessageChannel(); await one.join(port1); await two.join(port2); note(await one.over(20));
+const canvas = Object.assign(document.createElement("canvas"), { width: 16, height: 16 }); note(await two.paint(canvas.transferControlToOffscreen())); note(await one.nested(6)); note((await two.asks("data.json?seed=" + seed)).length); const shared = await one.about.deep.list; note(shared.length + shared[1].size);
+const bad = new Worker(URL.createObjectURL(new Blob(["onmessage = ({ data }) => { postMessage(data.n * 2); throw new RangeError('in a worker'); }; close === undefined || postMessage(self.name.length)"])), { name: "bad" }); const heard = []; bad.onmessage = ({ data }) => heard.push(data); const failed = new Promise((go) => { bad.onerror = (event) => { event.preventDefault(); go(event); }; }); bad.postMessage({ n: 4 }); note((await failed).message.length); note(heard.join().length); bad.terminate();
+const missing = new Worker("no-such-worker.js"); note(await new Promise((go) => { missing.onerror = (event) => { event.preventDefault(); go(event.type.length); }; })); const wrong = await new Promise((go) => { workers[1].onmessageerror = go; workers[1].postMessage === undefined && go(); try { workers[1].postMessage({ id: 0, path: [() => 1] }); } catch (error) { go(error); } }); note(wrong.name.length);
+const line = new BroadcastChannel("own"), said = new Promise((go) => { line.onmessage = ({ data }) => go(data); }); await one.says("own", { n: [1, 2] }); note((await said).n.length); line.close(); for (const worker of workers) worker.terminate(); const locked = await navigator.locks.request("own", { mode: "exclusive" }, async (lock) => { const other = await navigator.locks.request("own", { ifAvailable: true }, (none) => none); return lock.name.length + (other === null ? 1 : 2); }); note(locked);
+answer(fixed, step(fixed, Math.floor(performance.now())));
+</script>

@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>frames that a page writes itself</title>
+<script src="answer.js"></script>
+<div id="top"></div><div id="side"></div>
+<script>
+var given = seed, fixed = seed, note = function (value) { fixed = step(fixed, value); }, told = [];
+// An older way to put foreign content in a page: a frame without an address, written from
+// outside, which talks to the page that wrote it through `parent` and by messages.
+function fill(slot, markup) {
+  var frame = document.createElement("iframe"); frame.width = 300; frame.height = 60; frame.setAttribute("scrolling", "no"); frame.src = "about:blank"; document.getElementById(slot).appendChild(frame);
+  var inside = frame.contentDocument || frame.contentWindow.document; inside.open("text/html", "replace"); inside.write("<!doctype html><html><head><script>var slot = '" + slot + "';<\/script>"); inside.write("</head><body onload=\"parent.heard(slot, 'loaded')\">" + markup); inside.close(); return frame;
+}
+function heard(slot, what) { told.push(slot + ":" + what); return told.length; }
+var top_frame = fill("top", "<a href='#'>one</a><script>var made = [parent.heard(slot, document.links.length)]; window.keep = function (list) { made = made.concat(list); return made; }; document.write('<i>' + parent.given + '</i>'); addEventListener('message', function (event) { event.source.postMessage({ answer: event.data.ask * 2, same: event.source === parent, from: event.origin }, '*'); });<\/script>");
+note(top_frame.contentWindow.keep([1, 2]).length); note(top_frame.contentWindow.keep([]) instanceof Array ? 1 : 2); note(top_frame.contentDocument.getElementsByTagName("i")[0].innerHTML.length); note(top_frame.contentWindow.slot.length); note(top_frame.contentDocument.URL.length > 20 ? 1 : 2);
+var side = fill("side", "<div id=box></div>"), work = side.contentWindow;
+work.eval("var timer = 0; function tick() { timer += 1; parent.heard('tick', timer); if (timer < 3) setTimeout(tick, 1); } tick();"); work.name = "kept name"; note(window.frames.length); note(work.document.getElementById("box").ownerDocument === work.document ? 1 : 2);
+work.document.body.addEventListener("click", function (event) { note(event.view === work ? 1 : 2); note(this.ownerDocument.defaultView === work ? 1 : 2); note(event instanceof MouseEvent ? 1 : 2); }); work.document.getElementById("box").click();
+var moved = work.document.createElement("p"); moved.textContent = "moved"; moved.own = { n: 3 }; document.body.appendChild(moved); note(moved.ownerDocument === document ? 1 : 2); note(moved.own.n + (moved instanceof HTMLElement ? 1 : 2) + (moved instanceof work.HTMLElement ? 1 : 2));
+try { work.document.body.appendChild(work.document); } catch (error) { note(error.name.length + (error instanceof DOMException ? 1 : 2)); }
+addEventListener("message", function hear(event) {
+  if (event.source !== top_frame.contentWindow) return; removeEventListener("message", hear); note(event.data.answer); note(event.data.same ? 1 : 2);
+  setTimeout(function () {
+    note(told.length); note(told.join().length); note(work.timer);
+    // Written again: the document is new, and the window is the same one.
+    var before = work.document, kept = work.tick; before.open(); note(work.document === before ? 1 : 2); before.write("<b id=again>again</b>"); before.close(); note(before.getElementById("again").textContent.length); note(typeof work.tick); note(typeof kept);
+    var late = work.setTimeout(function () { note(999); }, 1), observer = new work.MutationObserver(function (list) { note(list.length); side.remove(); after(late); }); observer.observe(before.body, { childList: true }); before.body.appendChild(before.createElement("u")); before.body.appendChild(document.createElement("s"));
+  }, 25);
+});
+top_frame.contentWindow.postMessage({ ask: 21 }, "*");
+function after() {
+  note(side.contentWindow === null ? 1 : 2); note(work.closed ? 1 : 2); note(typeof work.document); try { note(work.timer); } catch (error) { note(7); }
+  // One more, whose content a script of the page gives as an address.
+  var data = document.createElement("iframe"); data.srcdoc = "<body onload='parent.last(self, document.body.children.length)'><p>1<p>2"; document.body.appendChild(data);
+}
+function last(frame, count) { note(count); note(frame.frameElement.srcdoc.length); note(frame.location.href.length); frame.location.replace("inner.html"); frame.frameElement.onload = function () { note(this.contentDocument.title.length + this.contentDocument.scripts.length); answer(fixed, step(fixed, Date.now() % 1000)); }; }
+</script>

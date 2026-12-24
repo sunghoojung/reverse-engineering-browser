@@ -1,0 +1,42 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>documents of other kinds, and a picture made of elements</title>
+<script src="answer.js"></script>
+<svg id="chart" width="300" height="100" viewBox="0 0 300 100"><defs><linearGradient id="g"><stop offset="0" stop-color="red"/></linearGradient></defs></svg>
+<table id="table"><thead><tr><th>n</th></tr></thead><tbody></tbody></table>
+<script type="module">
+let fixed = seed;
+const note = (value) => { fixed = step(fixed, Math.round(value)); }, SVG = "http://www.w3.org/2000/svg";
+// Joins data with elements the way chart libraries do.
+class Chosen {
+  constructor(nodes, parents) { this.nodes = nodes; this.parents = parents; }
+  static all(root, name) { return new Chosen([...root.querySelectorAll(name)], [root]); }
+  data(values, key = (_, i) => i) {
+    const old = new Map(this.nodes.map((node) => [node.__key__, node])), parent = this.parents[0], enter = [], update = [];
+    values.forEach((value, i) => { const id = key(value, i), node = old.get(id); if (node) { node.__data__ = value; update.push(node); old.delete(id); } else enter.push({ value, id }); });
+    const chosen = new Chosen(update, this.parents);
+    chosen.enter = (name) => new Chosen(enter.map(({ value, id }) => Object.assign(parent.appendChild(document.createElementNS(SVG, name)), { __data__: value, __key__: id })), this.parents);
+    chosen.exit = () => new Chosen([...old.values()], this.parents);
+    return chosen;
+  }
+  attr(name, value) { this.nodes.forEach((node, i) => { const given = typeof value === "function" ? value.call(node, node.__data__, i) : value; if (given == null) node.removeAttribute(name); else node.setAttribute(name, given); }); return this; }
+  remove() { this.nodes.forEach((node) => node.remove()); return this; }
+}
+const chart = document.getElementById("chart"), values = Array.from({ length: 12 }, (_, i) => ({ id: "v" + i, n: (seed * (i + 3)) % 71 }));
+const bars = (list) => { const joined = Chosen.all(chart, "rect").data(list, (one) => one.id); joined.exit().remove(); joined.attr("height", (one) => one.n); joined.enter("rect").attr("x", (_, i) => i * 20).attr("width", 18).attr("height", (one) => one.n).attr("fill", "url(#g)"); return chart.querySelectorAll("rect").length; };
+note(bars(values)); note(bars(values.slice(3, 9).reverse())); note(bars(values.filter((one) => one.n % 2)));
+const line = document.createElementNS(SVG, "path"); line.setAttribute("d", "M0 0 L30 40 C 50 60 70 80 90 100 Z"); chart.append(line); note(line.getTotalLength()); note(line.getPointAtLength(50).y); note(line.getBBox().width); note(line.isPointInFill(Object.assign(chart.createSVGPoint(), { x: 20, y: 25 })) ? 1 : 2);
+const turn = chart.createSVGTransform(); turn.setRotate(90, 0, 0); line.transform.baseVal.appendItem(turn); note(line.transform.baseVal.numberOfItems + line.getCTM().b * 10); note(line.getAttribute("transform").length); note(chart.viewBox.baseVal.width + chart.width.baseVal.value); for (const one of line.transform.baseVal) note(one.angle);
+const moving = document.createElementNS(SVG, "animate"); for (const [name, value] of Object.entries({ attributeName: "opacity", from: "0", to: "1", dur: "0.02s", begin: "indefinite", fill: "freeze" })) moving.setAttribute(name, value); const ended = new Promise((go) => { moving.onend = go; }); line.append(moving); moving.beginElement(); await ended; note(getComputedStyle(line).opacity * 10);
+// Reads and turns XML, and looks for parts of it by path.
+const xml = new DOMParser().parseFromString("<shop><item price='3'>tea</item><item price='5'>milk</item><note><![CDATA[a < b]]></note></shop>", "application/xml");
+note(xml.evaluate("sum(//item/@price)", xml, null, XPathResult.NUMBER_TYPE, null).numberValue); const items = xml.evaluate("//item[@price > 2]", xml, (prefix) => "urn:" + prefix, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null); for (let i = 0; i < items.snapshotLength; i += 1) note(items.snapshotItem(i).textContent.length);
+try { xml.evaluate("//item[", xml, null, 0, null); } catch (error) { note(error.name.length); } note(new DOMParser().parseFromString("<a><b></a>", "text/xml").querySelector("parsererror") ? 1 : 2); note(new XMLSerializer().serializeToString(xml).length);
+const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT, { acceptNode: (node) => (node.localName === "rect" ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP) }); let walked = 0; while (walker.nextNode()) walked += 1; note(walked);
+const each = xml.createNodeIterator(xml, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_CDATA_SECTION, (node) => (node.data.length > 3 ? 1 : 3)); let text = ""; for (let node = each.nextNode(); node; node = each.nextNode()) text += node.data; note(text.length);
+// Tables, templates and fragments, sorted and put back.
+const table = document.getElementById("table"), body = table.tBodies[0]; for (const { id, n } of values) { const row = body.insertRow(); row.insertCell().textContent = n; row.dataset.id = id; } const rows = [...body.rows].sort((a, b) => a.cells[0].textContent - b.cells[0].textContent); body.replaceChildren(...rows); note(body.rows[0].cells[0].textContent.length + body.rows.length); note(rows.findIndex((row) => row.dataset.id === "v3")); note(table.rows[2].rowIndex + table.createCaption().tagName.length); body.moveBefore?.(body.lastElementChild, body.firstElementChild); note(body.rows.length);
+const page = document.implementation.createHTMLDocument("other"); page.body.innerHTML = "<p>one<b>two</b></p>"; const taken = document.adoptNode(page.body.firstChild); note(taken.ownerDocument === document ? 1 : 2); document.body.append(taken); taken.normalize(); note(document.importNode(taken, true).isEqualNode(taken) ? 1 : 2); note(taken.compareDocumentPosition(table)); note(taken.getRootNode() === document ? 1 : 2);
+const range = document.createRange(); range.selectNodeContents(taken); note(range.getClientRects().length); note(range.cloneContents().childNodes.length); note(document.elementsFromPoint(5, 5).length > 0 ? 1 : 2); const [first] = document.body.getElementsByTagName("p"); note(first.insertAdjacentHTML("beforeend", "<i>x</i>") === undefined ? first.children.length : 9); note(first.outerHTML.length);
+answer(fixed, step(fixed, Math.floor(performance.now())));
+</script>

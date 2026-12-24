@@ -39,7 +39,7 @@ call the level does not list is refused with the level that does.
 | Read only | 1 to 12, 23, 28 to 31, 36, 38, and reading names in 26 |
 | Ask for actions, or Auto-approve (the same tools) | 13, 18 to 20, 25, saving names in 26 |
 | Full access, or `--allow-effects --allow-session-start` | 14 to 17 and 32 to 35, which act on a session the agent started |
-| Full access, or `--allow-content` | 21 and 22, the text search in 23, the screenshot and page text in 33, the handler source in 36, and the text of messages and scripts in 38; 27 needs `--allow-effects` too |
+| Full access, or `--allow-content` | 21 and 22, the text search in 23, the screenshot and page text in 33, the handler source in 36, and the text of messages and scripts in 38; 27 and 39 need `--allow-effects` too |
 
 24 is about Full access itself, and 37 gives each agent its own level.
 
@@ -118,15 +118,22 @@ checks:
 - `final_headers_missing`: requests that ended with provisional headers only.
   Its `reason` says why; `from_cache`, `service_worker`, `download` and
   `failed` are expected, `not_reported` is a capture gap. `get_request_headers`
-  names the reason per hop as `network_block_missing`.
+  names the reason per hop as `network_block_missing`, and the
+  `get_requests` row lists the parts it lost as `headers_lost`.
 - `memory_cache_reuse_not_recorded`: a renderer from an earlier build passed
   its 4,096 memory-cache rows for the capture; later reuses were counted, not
   recorded. Current renderers record every reuse. Reuses in a
   page that is not ordinary (an SVG image's own document), which no tab owns,
   are the separate `non_ordinary_page_reuse` exclusion.
+- `cors_preflight_not_recorded`: `count` CORS preflights that have no row: all
+  of them in a session without request content, and a shared worker's. The
+  count is of requests that needed one, so it can be higher than what was sent.
+  Every other one is a `get_requests` row with `initiator`
+  `preflight`, and `preflight_for` names the request the browser sent it for.
 - `response_bodies_not_observed`: some responses never reached the browser
-  proxy (served by a service worker, reused from the memory cache, answered in
-  the renderer), so no body is retained under their own request.
+  proxy (served by a service worker whose answer has no record, reused from
+  the memory cache, answered in the renderer), so no body is retained under
+  their own request.
   `response_bodies.cases` counts every request's body case; each
   `get_requests` row names its own as `response_body.case`, and a reuse's
   `memory_cache_source` names the request whose retained body Blink reused.
@@ -412,12 +419,12 @@ Good: `session_id`, `endpoint`, `instance_id`, `url_opened: true` and
 recorded, for example because the Brave build is not a capture build: end the
 session and tell the researcher. This connection now reads that session, so
 continue with recipe 2. Starting again ends this connection's previous
-session first. Request content (request paths, queries, headers, cookies and
-bodies; read headers with `get_request_headers` and cookies with
-`get_request_cookies` and `get_cookie_provenance`), Canvas images and, with
-named sites, invocation value digests are kept by default, because the
-researcher's Full access is the consent for them; name `"request_content":
-false`, `"canvas_images": false` or `"js_invocation_digests": false` when the
+session, once the new options are accepted. Request content (request paths,
+queries, headers, cookies and bodies; read headers with `get_request_headers`
+and cookies with `get_request_cookies` and `get_cookie_provenance`), Canvas
+images and, with named sites, invocation value digests are kept by default,
+because the researcher's Full access is the consent for them; name
+`"request_content": false`, `"canvas_images": false` or `"js_invocation_digests": false` when the
 question does not need what they keep. Request content keeps every request and
 response body whole, element images, audio, video and fonts included, with no
 size or count limit; the artifact receiver refuses a body only to keep its
@@ -1034,16 +1041,20 @@ native_debugger_action {"body": {"action": "select_document", "target_id": "<id>
 ```
 
 `get_session_context` shows `capture_options.native_debugger: true`, and
-`get_native_debugger` reads `availability: available`. Without the
-experiment it reads `unsupported` with `browser_debugger_unsupported` and
-every action is `503`. After the selection every state and result carries
+`get_native_debugger` reads `availability: available`. `unknown` means that
+the browser gave no answer in time, so `paused` is null and says nothing: read
+again. Without the experiment it reads `unsupported` with
+`browser_debugger_unsupported` and every action is `503`. After the selection every state and result carries
 `active_indication: "Debugger active (detectable)"`. Turning the experiment
 on arms nothing; only `select_document` with `confirm_pause` lets that one
 document stop.
 
-Get a script id from a first stop, then set breakpoints:
+Set a breakpoint by the script's whole URL, or by its id, which a stop's
+frames name:
 
 ```text
+native_debugger_action {"body": {"action": "set_breakpoint", "target_id": "<id>", "url": "<the script's URL>",
+  "line": 12, "column": 0, "confirm_pause": true}}
 native_debugger_action {"body": {"action": "pause_on_exceptions", "target_id": "<id>", "mode": "uncaught", "confirm_pause": true}}
 native_debugger_action {"body": {"action": "pause", "target_id": "<id>", "confirm_pause": true}}
 get_native_debugger {}
@@ -1054,21 +1065,38 @@ native_debugger_action {"body": {"action": "set_breakpoint", "target_id": "<id>"
 `mode` is `none`, `uncaught` or `all`. `line` is one-based and `column`
 zero-based. Leave out `condition` for a line breakpoint, or send
 `log_message` instead for a logpoint, which never pauses and keeps 0 hits.
-The state's `breakpoints` gives each id, its bound position and `resolved`.
+The state's `breakpoints` gives each id, its bound position and `resolved`; a
+URL whose script has not loaded yet stays unresolved until it does. A
+condition that cannot parse is refused with V8's syntax error in `reason`. One
+that throws when it runs never stops the page, and the breakpoint's
+`condition_error` keeps its first error, so 0 hits without it mean the line was
+not reached.
 
 While `paused` is true, `pause.frames` lists the call stack, innermost
 first, each with `script_id`, `line`, `column` and its `scopes`, and
-`pause.lease_id` names the lease every pausing action repeats:
+`pause.lease_id` names the lease every pausing action repeats. An exception
+stop carries the thrown value in `pause.exception`, `pause.async_stack` lists
+what scheduled the running code, and `pause.note` says what could not be read:
 
 ```text
 native_debugger_action {"body": {"action": "get_properties", "target_id": "<id>", "lease_id": "<lease>",
-  "object_id": "<scope or value object_id>", "offset": 0}}
+  "object_id": "<scope or value object_id>", "offset": 0, "limit": 1024}}
 native_debugger_action {"body": {"action": "evaluate_on_frame", "target_id": "<id>", "lease_id": "<lease>",
   "call_frame_index": 0, "expression": "i * 100"}}
 native_debugger_action {"body": {"action": "step_over", "target_id": "<id>", "lease_id": "<lease>"}}
 get_native_debugger {}
 native_debugger_action {"body": {"action": "resume", "target_id": "<id>", "lease_id": "<the new lease>"}}
 ```
+
+Properties come in pages of `limit` rows, 64 without one: go on at
+`next_offset` until it is null. `total` is the object's real count, and a page
+of a 16 MiB heap view is as quick as one of a small object. `slot` tells an own
+property from a `private` field and from `internal` content, such as the
+`[[Entries]]` of a Map. `kind: unavailable` is a variable V8 kept no value for,
+which is not `undefined`. Reading runs nothing of the page: `kind: accessor` is a
+getter nobody called, and an Error says `[message not read]` where a getter or a
+Proxy holds the message or it is no string. Ask for either with `evaluate_on_frame`, which does run
+page code.
 
 A step returns no pause: read the state again for where it landed and the
 new lease. `step_into`, `step_out` and `release_lease` take the same fields.
@@ -1083,12 +1111,22 @@ lease, a resume, or a stop it ended), so read the state for the current one;
 `stale_document` or `last_clear: navigated` means the document navigated or
 was removed, so select a current id from `get_native_console`;
 `not_authorized` names a document other than the selected one; and
-`last_clear: idle` follows five minutes without a command. With a
-same-process iframe selected, `pause` stops the next JavaScript the renderer
-runs, which is usually the parent's or a sibling's; the browser ends that
-stop at once, so the selected iframe rarely pauses. Use a breakpoint or an
-exception pause there. With quiet mode on, as it is by default, the page's own
-`debugger;` never stops it; start with `"quiet": false` to let it.
+`last_clear: idle` follows five minutes without a command.
+`replaced_document` names the document whose selection yours ended.
+`renderer: not_answering` means the page is in a long native call or shows a
+dialog, and the rest of the state is what the browser was last told; answer the
+dialog with `browser_action`. A script that runs for long is no such page:
+commands interrupt it. A `pause` waits for the selected document, and so does a
+step that leaves it: the other documents of the same process run on, and
+`pause_pending` stays true until the selected one runs JavaScript and stops.
+Take a pause that does not come back with `resume` and no `lease_id`: the
+breakpoints stay.
+With quiet mode on, as it is by default, the page's own `debugger;` never stops
+it; start with `"quiet": false` to let it.
+
+Every stop, resume and breakpoint is also a record. `get_events
+{"type": "debugger_paused"}` gives each one decoded in `debugger_observation`,
+with the `stack_read` arguments of the `get_request_stack` read of its stack.
 
 ## 33. Use the capture browser like a browser-use agent
 
@@ -1108,17 +1146,38 @@ get_events {"category": "network", "after": "<events_after>", "limit": 50}
 `focused`, and where they apply `checked`, `mixed`, `selected`, `expanded` and
 `disabled`) and frame (`frame_depth`) with a `ref` and a viewport rectangle; at
 Full access they also carry headings (`level`), text and field `value`s, and a
-password field is only `masked`. `visible` false means outside the viewport or
-a frame: `click`, `type` and `scroll` with that `ref` bring it into view. A ref
-stays with its element across snapshots, so take a new snapshot after the page
-changes and keep the refs that still apply. `truncated` with `truncation`
+password field is only `masked`. A button that is only an icon has no `name`;
+`dom_id` and `dom_class`, and at Full access `image`, then say what the page
+calls it. `visible`
+false means outside the viewport or a frame: `click`, `type` and `scroll` with
+that `ref` bring it into view. A ref stays with its element across snapshots, so
+take a new snapshot after the page changes and keep the refs that still apply.
+One the page drew again in the same place still works when nothing else can be
+meant. A control that is called something else by now is refused with
+`state_conflict`, a name that only counts up ("Inbox 4") included, and so are
+rows that read alike, moved or changed; a new snapshot has their refs. On a page
+that redraws itself all the time, click by `role` and `name` instead. `truncated` with `truncation`
 says a page was too large for one snapshot; `next_offset` with the same
 `snapshot_id` reads more. The screenshot comes back as an image with the
 clickable refs drawn on it, each number beside its box.
 
 Read `ok`, `confirmed` and `unconfirmed` of every action as in recipe 17. `type`
 with `clear` empties the field and then types; `submit` presses Enter only
-when the field holds the text, and `submitted` says whether it did.
+when the field was read back and holds the text, and `submitted` says whether it
+did. A code with one box for each digit is typed whole into the first box; the
+answer is `ok` false, since that box holds one digit, so look at a new snapshot
+and press Enter then. A date or time field takes `2026-12-23`, `09:30`, `2026-12`
+or `2026-W52`, whatever order it shows its parts in, and only one the calendar
+has. When the page opens a date picker that
+takes the focus, nothing is typed: use the picker.
+
+The `wait` after a click on a link waits for the next page, even while a slow
+server keeps the old one on the screen: `navigation_pending` true says that it
+has not answered yet, and `url` names the page the answer is about. It is null,
+with `page_state` `unknown` and `settled` false, when nothing tells whether the
+tab loads the next page. That happens to a popup window behind another app while
+some tab waits for a page: wait again, or ask the researcher to bring the browser
+to the front.
 
 To choose from a select, click it, take a new snapshot and click the option:
 
@@ -1131,12 +1190,21 @@ browser_action {"body": {"action": "click", "ref": "<ref of the option>"}}
 The options are `menuitem` nodes with a `name`, and `selected` or `disabled`.
 Those of a list box are `option` nodes that are always there.
 
+A menu that opens under the pointer needs `hover`. It answers `appeared`, the
+links and controls that came, with refs to click. On a page too large for one
+snapshot `confirmed` is false, and a listed control can have been there before:
+
+```text
+browser_action {"body": {"action": "hover", "ref": "<ref of the menu title>"}}
+browser_action {"body": {"action": "click", "ref": "<ref of the link that appeared>"}}
+```
+
 When the page opens an alert, a confirm, a prompt or the question before
 leaving, the result that saw it has `dialog` with its `kind` and `title`, and
-everything that needs the page answers `dialog_open` until you answer it, the
-Console included: `get_native_console` says `busy` with the dialog's name, and
-the same connection goes on once it is answered. The
-snapshot has its `message` too:
+everything that needs the page answers `dialog_open` until you answer it. A
+Console command waits instead, and runs once it is answered: `get_native_console`
+names the `dialog` meanwhile, beside `command` or `busy`, and the connection goes
+on. The snapshot has its `message` too:
 
 ```text
 get_browser_snapshot {"limit": 1}
@@ -1147,22 +1215,29 @@ browser_action {"body": {"action": "answer_dialog", "accept": true, "text": "Ada
 `accept` true presses OK (or Leave, or Reload) and `text` answers a prompt.
 Read the message before you accept: a confirm may delete something. After a
 `navigate`, `close_tab` or `reload` that left the page where it was, look for
-`dialog` with kind `beforeunload`. Kind `browser` is the browser's own dialog, such as a
-permission request or a sign-in; ask the researcher to answer that one. A
-download asks where to save its file: that box has `holds_window`. Clicks, keys,
-`back`, `forward` and `reload` answer `dialog_open` while it is open, and `press`
-with `Escape` cancels it, and the download with it. What had arrived by then
-stays recorded.
+`dialog` with kind `beforeunload`.
+
+Kind `browser` is the browser's own dialog, and its `note` says what it is and
+what to do. `blocks_input` false, as for a permission request, means the page
+goes on under it: so do you, or ask the researcher to answer it. `blocks_input`
+true means clicks and keys answer `dialog_open` until it closes. `answer_dialog`
+with `accept` false cancels the question where to save a download, and the
+download with it, the print preview, and a sign-in, after which the page the
+server shows without one comes. What had arrived by then stays recorded. Nothing
+of the browser's own is ever accepted.
 An alert of macOS over the whole browser has `holds_browser`: every input and
 `back`, `forward` and `reload` answer `dialog_open` until it closes.
+
+A session with `fresh_profile` true does not ask where to save. Its downloads are
+in the `downloads` folder of `session_dir`, and nothing opens them.
 
 Every `browser_action` result has `events_after`, the store position before
 it. Pass it as `after` to `get_events` or `wait_for_events` to see the
 requests, scripts and Wasm samples stored since it started, and nothing
 earlier. Other tabs, timers, polling and late records of earlier actions can
 be among them, so read a record's frame, tab and request before tying it to
-the action. `wait` returns `settled` false when
-`timeout_ms` passed first; that is an answer, not an error.
+the action. `wait` returns `settled` false when `timeout_ms` passed first, or
+when waiting changes nothing, as `note` says; that is an answer, not an error.
 
 Tabs and navigation:
 
@@ -1179,12 +1254,20 @@ browser_action {"body": {"action": "close_tab", "index": "<index>"}}
 new page has no back history; `previous_tab_kept` names why the old tab
 stayed, if it did. Both ways to open a page say in `page_state` what its tab
 shows: `loaded`, `loading`, `network_error` (then `ok` is false: check the
-address and that its server is up), `crashed` or `browser_page`. Each action
+address and that its server is up), `crashed`, `sign_in` (the server asks for a
+user name and a password), `blank` (the server answered without a page),
+`browser_page` or `unknown` (see `wait` above). They hold while another app is in
+front too. `press` with `Escape` stops a tab that keeps loading. Each action
 says which tab is in front after it (`active_index`, `active_title`), so do not
 guess after `close_tab`: indexes after a closed tab move down by one. `back`,
-`forward` and `reload` press the browser's own menu items, and `confirmed` says
-whether a navigation followed. The last tab is never closed (`state_conflict`);
-end the session instead.
+`forward` and `reload` bring the browser to the front and press its own menu
+items, and `confirmed` says whether the tab in front went somewhere.
+The last tab is never closed (`state_conflict`); end the session instead.
+
+`get_browser_tabs` has `loading` for the tab each window shows. The browser says
+nothing of a tab behind another one, so it is null there; `pages_awaited` 0 says
+that no page is on its way to any tab, and otherwise `switch_tab` shows which
+one waits.
 
 A sign-in or a payment often opens a popup window. The click that opened it
 answers `tabs_changed` true with `active_popup` true, and every browser tool
@@ -1199,7 +1282,10 @@ browser_action {"body": {"action": "close_tab", "index": "<index of the popup>"}
 ```
 
 `switch_tab` goes back to the opener and leaves the popup open; `close_tab`
-closes it like a tab. `navigate` replaces what is in front, so a popup too.
+closes it like a tab. `navigate` replaces what is in front, so a popup too. When
+no popup came, look for `browser_marks` in the click's answer, or in
+`get_browser_tabs` with that page in front: it has the browser's own words for a
+popup it blocked.
 
 When someone closes the capture browser by hand, the session ends and its
 evidence stays. The next call says so with the session's folder, and
@@ -1207,7 +1293,9 @@ evidence stays. The next call says so with the session's folder, and
 
 `dependency_unavailable` names the app that needs Accessibility (and,
 for the screenshot, Screen Recording); `state_conflict` on a ref means its
-element left the page, so take a new snapshot. Only act on the authorized
+element left the page and nothing there is certain to be the same, so take a new
+snapshot. `target_unavailable` on a click says what is in the way: a window of
+another app, a box of the browser's own, or another element with its ref. Only act on the authorized
 target: these are real clicks and keys.
 
 ## 34. Record a page completely (experiment)
@@ -1248,7 +1336,8 @@ is there. `reasons` says what is not.
 It records only what came into the page from outside and leaves the compilers on,
 so the page runs much closer to its own speed. It holds no steps: a session gets
 one mode or the other, and the step reads answer 409. The steps come from a later
-replay, which the researcher starts:
+replay. Recipe 39 starts one that also keeps the states of a guest VM. For the steps
+alone the researcher starts
 [`tools/replay-recording.py`](../product/replay-tool-v1.md#beside-the-session) plays
 every thread offline and says for each whether it was the same run.
 `list_recording_streams` then lists it under `replays`, and `get_recording_steps`,
@@ -1339,14 +1428,18 @@ handlers. Read the first few, not only the first: a parser or a tokenizer ranks
 too, and so does the switch V8 puts at the start of a generator or async
 function to resume it. Trust the counts as the whole program's only when
 `complete` is true; `index.error` names the place where a damaged recording
-stops. The next gives what one place chose, in order, and `total_choices`; pass
+stops, and a row with `incomplete` is one part of a `switch` that could not be
+read as one place. The next gives what one place chose, in order, and `total_choices`; pass
 `next_cursor` back as `cursor` until `exhausted`. The last (Full access) is the
 text of every function it chose. Below that level each handler still has its
 `source_range` (artifact, bytes, name). A 409 means more of the recording is
 indexed and the place now chooses between other handlers: read it again from
 the start. Each `handler` is an identifier from the
 ranking: a function (join by module hash or source range) or `at:<offset>`, a
-place in the dispatcher's own function. A step joins with
+place in the dispatcher's own function. `source_position` says where the text of
+such a place stands: steps that no case took have the `default`'s, or what
+follows the switch. A place with `source_unavailable` is one the bytecode gives
+no position; do not match it to a case by the nearest text. A step joins with
 `get_recording_steps`, whose `branch` pages show the calls, returns and
 decisions around it in order.
 
@@ -1420,8 +1513,13 @@ log is missing and says why.
 
 `connections.recorded` false means the browser of this session did not look for
 WebSockets, so no row says nothing about the page. A connection that is still
-open is read while the page runs, a few seconds behind; call again with the last
-`next_offset`, or the same `offset`, for what came since.
+open is read while the page runs, a few seconds behind, and its newest messages
+can be there in part (`complete` false, `missing` null). For what came since, call
+again with the last `resume_offset` as `offset`: it stands before the first
+message that was not whole, so that one comes once more, now whole. Keep one
+answer for each `direction` and `number`. `resume_offset` is null when the
+connection has ended. A message whose end never came then says
+`missing: unfinished`.
 
 Sizes, times and directions read at every level. What a message held, its text
 search (`q`) and close reasons need Full access; `get_websocket_message` and
@@ -1429,6 +1527,82 @@ search (`q`) and close reasons need Full access; `get_websocket_message` and
 message, search the scripts for a field name you saw in one, then lay the script
 out with `get_source_format` around that line. The frame of `get_request_stack`
 is where the connection was opened, and the handler is usually set beside it.
+
+## 39. Read the registers, the stack and the memory of a guest VM
+
+For a VM in JavaScript or in WebAssembly, on a page the researcher owns or is
+authorized to test. Record it with `"light_recording": true` (recipe 34), do what
+makes the VM run, and end the session with `session_action`. The connection then
+reads what the session stored, so have the recording played again there. A call that
+comes while the recording is still being closed and checked says to send it again.
+The replay runs the captured code offline and in a sandbox, so say so to the
+researcher before the first time.
+
+```text
+vm_state_action {"body": {"action": "start", "confirm_offline_execution": true}}
+get_vm_states {"wait_ms": 60000}
+```
+
+Ask again while `job.running` is true. `job.outcome` `followed` means there are
+states, in `job.replay` and `job.site`. `no_machine` and `no_dispatcher` are answers
+too, and are only given when every thread was searched: `job.looked_at` has the reason
+for each place, and `vm_state_action` with `dispatcher` follows any of them all the same
+(`not_reached` when no state could be kept there, and `job.error` says why). Pass the
+`stream` with the `dispatcher`: the ID of a place belongs to one thread. `failed` says in
+`job.error` which threads could not be searched and why, so do not report "no VM" for
+them. After `failed` and `stopped`, a `job.replay` holds the first steps of a VM that was
+found: `most_steps` of the site says how many. A new search that finds a VM replaces the
+replays of the ones before: take the number from its answer.
+`tools.missing` says when this computer has no replay program.
+
+Then ask what the VM is made of, and read its program and its run:
+
+```text
+get_vm_machine {"replay": "<replays[0].replay.number>"}
+get_vm_program {"replay": "<replays[0].replay.number>", "limit": 100}
+get_vm_steps {"replay": "<replays[0].replay.number>", "step": 0, "limit": 50}
+get_vm_state {"replay": "<replays[0].replay.number>", "step": 20}
+```
+
+Pass `site` when the replay has more than one VM. Read `note`, `verdict`, `sure` and
+`why` of `get_vm_machine` before you rely on a name such as "registers": they are found
+by how values behave. When the position is the wrong value, pass the ID of the right one as
+`position` with every read. When `other_offset` is not null, compare the program read
+with it as `operation_offset`, and keep the one whose operations make sense. The state
+at a step is what the VM held before that instruction ran; what the instruction did
+shows at the next step.
+
+`codes` has more than one row when the interpreter ran several programs, such as one for
+each function. Read them one by one with `code`; a place (`at`) counts within its program
+only:
+
+```text
+get_vm_program {"replay": "<replays[0].replay.number>", "code": 1}
+get_vm_steps {"replay": "<replays[0].replay.number>", "code": 1, "at": 0}
+```
+
+To follow a value, take the cell a step wrote, or any ID from `get_vm_state`:
+
+```text
+get_vm_steps {"replay": "<replays[0].replay.number>", "writes": "<rows[0].wrote[0].cell>", "limit": 5}
+trace_vm_value {"replay": "<replays[0].replay.number>", "cell": "<rows[0].wrote[0].cell>", "step": 20}
+trace_vm_value {"replay": "<replays[0].replay.number>", "cell": "<rows[0].wrote[0].cell>", "step": 20, "direction": "forward"}
+get_vm_value {"replay": "<replays[0].replay.number>", "cell": "<rows[0].wrote[0].cell>", "step": 20}
+get_vm_pictures {"replay": "<replays[0].replay.number>", "cells": "<rows[0].wrote[0].cell>", "columns": 40}
+```
+
+A row whose `end` is `constant` is a number of the program, `start` was there before
+the first step, `call` came in with the guest's own call that the step is in (follow it
+at the step before `from` of `call` in `get_vm_state`), and `unknown` is an instruction
+whose rule was not worked out, so read the state before and after it. `steps_unread` and
+`first_unread` say where a long trace stopped looking.
+
+`understood` false says of a step that its rule is not certain: `maybe` in `does` fits
+all `checks` runs and could still be chance. Take such a rule as a guess to test, by
+reading more steps of the same `operation`, and never write it into a solver as a fact.
+`sure` false says the same of a row of a trace. Report the
+`verdict` of the `replay` in the answer with what you found: nothing in it was
+captured from the page, and below `matched` it is not proved that the page did it.
 
 ## Response shapes at a glance
 
@@ -1438,11 +1612,11 @@ is where the connection was opened, and the handler is usually set beside it.
 | `get_events` | `events`, `named_gaps`, `query` |
 | `get_requests` | `incomplete`, `index.complete`, `index.wait`, `matching`, `requests` |
 | `get_websocket` | `request.socket` (`state`, `closer`, `code`, `sent`, `received`), `connection.ending`, `connection.log.missing`, `recorder` |
-| `get_websocket_messages` | `messages` (`direction`, `number`, `opcode`, `length`, `preview`, `not_stored`), `total`, `matching`, `search.complete`, `next_offset` |
+| `get_websocket_messages` | `messages` (`direction`, `number`, `opcode`, `length`, `preview`, `not_stored`), `total`, `matching`, `search.complete`, `next_offset`, `resume_offset` |
 | `get_browser_snapshot` | `nodes` (`ref`, `role`, `name`, `visible`, `checked`), `dialog`, `next_offset`, `truncated`, `text_nodes_withheld` |
 | `browser_action` | `ok`, `confirmed`, `unconfirmed`, `dialog`, the action's own fields, `events_after` |
 | `get_artifacts` | `artifacts`, `query` |
-| `wait_for_events` | `wait.timed_out`, `events`, `query.next_after`; `debugger_observation` on types 40 to 45 |
+| `wait_for_events` | `wait.timed_out`, `events`, `query.next_after`; `debugger_observation` on types 40 to 45 and 66 to 69 |
 | `inspect_wasm` | `coverage`, then the requested section rows; `analyst_names` for researcher names |
 | `get_wasm_annotations` | `counts`, `total`, `rows` (`function`, `analyst_name`, `analyst_comment`, `instructions`), `next_after`; without an ID, `modules` |
 | `wasm_annotation_action` | `saved`, `conflicts`, `refused`, `not_saved`; for a carry, `copied`, `skipped`, `skipped_functions` |
@@ -1454,6 +1628,11 @@ is where the connection was opened, and the handler is usually set beside it.
 | `native_console_action` `evaluate` | `status`, `type`, `text`, `truncated` |
 | `get_recording_dispatchers` | `dispatchers` (`form`, `executions`, `handler_count`, `score`, `handlers`), or `sequence.choices`, `sequence.next_cursor`, `sequence.exhausted`; `complete`, `index.error` |
 | `get_recording_values` | `sites` (`names`, `offset`, `states`, `problem`), `rows` (`site`, `step`, `agreed`, `values`), `cut`, `next_cursor`, `replay.verdict` |
+| `get_vm_states` | `tools.missing`, `job` (`doing`, `outcome`, `replay`, `site`, `looked_at`, `error`), `replays` (`sites`, `most_steps`) |
+| `get_vm_machine` | `verdict`, `sure`, `note`, `codes`, `other_offset`, `roles` (`id`, `role`, `sure`, `why`), `operations.rows` (`op`, `does`), `sealed`, `left_out`, `passed_over` |
+| `get_vm_steps`, `get_vm_program` | `rows` (`code`, `at`, `op`, `does`; of steps `understood`, `checks`), then `next_step` or `next_at` |
+| `get_vm_state` | `instruction`, `call`, `rows` (`id`, `value`, `changed`, `was`, `set_by`, `items`, `items_left`) |
+| `trace_vm_value` | `rows` (`node`, `from`, `does`, `sure`, `end`), `unfinished`, `steps_unread` |
 | `get_native_console_document_start` | `document_start.scripts`, `pending_renderer_processes`, `output.records` |
 | `get_live_wasm` | `availability`, `reason`, `attachments`, `budget`, `observations` |
 | `live_wasm_action` | `status`, `entered`, `memory`, `results` |

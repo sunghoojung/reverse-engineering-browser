@@ -560,7 +560,13 @@ pub fn load(
     cancelled: &AtomicBool,
 ) -> Result<Value> {
     let artifact = wasm_graph::artifact(root, id)?;
-    let inspection = inspection(&artifact, sections, cancelled)?;
+    let inspection = inspection(&artifact, sections, cancelled).map_err(|mut error| {
+        // A module cut inside a section does not decode at all.
+        if let Some(detail) = artifact.cut_short {
+            error.message = format!("{}. {detail}", error.message);
+        }
+        error
+    })?;
     let offset = match start {
         Start::Row(row) if row > inspection.total_rows => {
             return Err(Error::bad("row_offset exceeds the row count"));
@@ -573,6 +579,13 @@ pub fn load(
     let mut document = inspection.summary.clone();
     document["artifact_id"] = artifact.artifact_id;
     document["sha256"] = artifact.sha256;
+    if let Some(detail) = artifact.cut_short {
+        document["status"] = json!("partial");
+        document["omissions"]
+            .as_array_mut()
+            .expect("inspection omissions")
+            .push(json!(detail));
+    }
     document["row_window"] = json!({
         "offset": offset,
         "rows": rows.len(),

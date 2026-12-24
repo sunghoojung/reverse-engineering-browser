@@ -107,6 +107,16 @@ async fn request_index_waiters_do_not_occupy_shared_reader_permits() {
             .is_none()
     );
     assert!(app.requests.now(|_| ()).is_none());
+    // One that has to wait takes one of the eight slots all waiting reads
+    // share, and is told how many there are when none is free.
+    let headers = HeaderMap::new();
+    let slots = event_query::MAX_WAITERS as u32;
+    let taken = app.waiters.clone().acquire_many_owned(slots).await.unwrap();
+    let refused = app.get("/api/requests", "wait_ms=5000", &headers).await;
+    let refused = refused.unwrap_err();
+    assert_eq!(refused.status, 503);
+    assert!(refused.message.starts_with("8 reads already wait"));
+    drop(taken);
     drop(release);
     holder.await.unwrap().unwrap();
     for reader in readers {
@@ -638,5 +648,128 @@ async fn waiting_for_the_vm_analysis_takes_no_reader_slot() {
     }
     drop(slots);
     assert_eq!(app.io.available_permits(), 4);
+    app.stop().await;
+}
+
+/// An app over a store of requests to one host, whose capture is over, and the
+/// folder that holds it.
+async fn app_with_requests(requests: u64) -> (tempfile::TempDir, Arc<App>) {
+    let root = tempfile::tempdir().unwrap();
+    let mut options = Options::parse_from(["origin-trace-backend"]);
+    options.store = root.path().join("events.jsonl");
+    options.trace_store = root.path().join("trace.jsonl");
+    options.signal_store = root.path().join("signals.jsonl");
+    options.artifacts = root.path().join("artifacts");
+    options.api_collection = root.path().join("collection.json");
+    options.local_analyst = root.path().join("analyst.json");
+    options.analyst_runner = Some(std::env::current_exe().unwrap());
+    options.socket = Some(root.path().join("absent.sock"));
+    options.broker_pid = Some(i32::MAX);
+    for store in ["events", "trace", "signals"] {
+        use std::os::unix::fs::OpenOptionsExt;
+        let guard = root.path().join(format!("{store}.jsonl.reb-lock-v1"));
+        let mut private = std::fs::OpenOptions::new();
+        let mut file = private
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(guard)
+            .unwrap();
+        std::io::Write::write_all(&mut file, b"REB_EVIDENCE_GUARD_V1\n").unwrap();
+    }
+    let mut lines = String::new();
+    for at in 1..=requests {
+        let payload = b"GET api.test";
+        let event = json!({"protocol_version":3,"session_id":"1","sequence_number":at.to_string(),
+            "monotonic_time_ns":(1000 * at).to_string(),"navigation_id":"0","frame_id":"9",
+            "artifact_id":"0","parent_event_id":"0","request_id":at.to_string(),"process_id":41,
+            "thread_id":1,"tab_id":0,"category":"network","type":"request_started","flags":0,
+            "status_code":0,"error_code":0,"encoded_data_length":"0","decoded_body_length":"0",
+            "resource_type":0,"initiator_process_id":0,"initiator_request_id":0,
+            "payload_encoding":"hex","payload":hex::encode(payload),"payload_size":payload.len(),
+            "payload_truncated":false});
+        lines += &format!("{event}\n");
+    }
+    std::fs::write(&options.store, lines).unwrap();
+    let app = App::new(options, 0).await;
+    (root, app)
+}
+
+/// Two exports or maps run at once. What ends soon waits for its turn; a whole
+/// archive runs for as long as its client reads, so another one is refused.
+#[tokio::test]
+async fn pages_and_bounded_maps_wait_for_an_export_place_and_archives_do_not() {
+    let (_root, app) = app_with_requests(3).await;
+    let read = |path: &'static str, query: &'static str| {
+        let app = app.clone();
+        tokio::spawn(async move { app.get(path, query, &HeaderMap::new()).await })
+    };
+    let answer = async |reading: tokio::task::JoinHandle<Result<Response>>| {
+        let answer = reading.await.unwrap().unwrap();
+        assert_eq!(answer.status(), 200);
+        let bytes = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+        serde_json::from_slice::<Value>(&bytes).unwrap()
+    };
+    let places = app.exports.clone();
+    let mut taken = places.acquire_many_owned(EXPORT_PLACES as u32).await;
+    // A map waits as long as it was asked to, and one without a bound not at all.
+    for (path, query) in [
+        ("/api/requests/har", ""),
+        ("/api/backend-map", ""),
+        ("/api/backend-map", "wait_ms=0"),
+        ("/api/backend-map", "wait_ms=50"),
+    ] {
+        let refused = read(path, query).await.unwrap().unwrap_err();
+        assert_eq!(refused.status, 429, "{path}?{query}");
+        assert_eq!(refused.reason.code, Code::ResourceLimit, "{path}?{query}");
+    }
+    let pages = ["offset=0&limit=1", "offset=1&limit=1", "offset=2&limit=1"]
+        .map(|page| read("/api/requests/har", page));
+    let left = read("/api/requests/har", "limit=1");
+    let maps = [(); 3].map(|()| read("/api/backend-map", "wait_ms=60000"));
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(pages.iter().chain(&maps).all(|read| !read.is_finished()));
+    // A caller that leaves gives up its turn.
+    left.abort();
+    assert!(left.await.unwrap_err().is_cancelled());
+    // One place is enough for all of them: they take it one after another, and
+    // the maps of one selection are one map.
+    drop(taken.as_mut().unwrap().split(1));
+    for page in pages {
+        assert_eq!(
+            answer(page).await["log"]["entries"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+    for map in maps {
+        assert_eq!(answer(map).await["coverage"]["rows"], 3);
+    }
+    drop(taken);
+    let free = async || {
+        while app.exports.available_permits() < EXPORT_PLACES {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(30), free())
+        .await
+        .unwrap();
+    app.stop().await;
+}
+
+/// Nothing a map said of cleared evidence stays in memory.
+#[tokio::test]
+async fn a_clear_forgets_the_maps_that_were_kept() {
+    let (_root, app) = app_with_requests(3).await;
+    let headers = HeaderMap::new();
+    for query in ["", "wait_ms=60000"] {
+        app.get("/api/backend-map", query, &headers).await.unwrap();
+    }
+    assert!(!app.backend_maps().is_empty());
+    let clear = json!({"action":"clear","confirm":true});
+    app.capture_action(&clear).await.unwrap();
+    assert!(app.backend_maps().is_empty());
     app.stop().await;
 }

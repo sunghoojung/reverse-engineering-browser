@@ -48,7 +48,7 @@ In the order the browser writes them. The parent of every child is the
 | `request_started` | the browser was asked to connect | `loader_kind` 12, scheme class 3 or 4, resource type 6 (`subresource`, since Chromium has none for a socket), tab, frame or worker, `initiator_request_id` and `initiator_process_id` of the record above |
 | `request_target`, `request_body`, `request_headers` | with it | the children every request has: the whole URL (content), an empty body, the headers the page gave |
 | `request_headers` (source `network`), `cookie_list` | the handshake was sent | the headers and cookies really sent |
-| `response_started` | the server answered | the status, 101 for an opened connection |
+| `response_started` | the server answered | the status: 101 for an opened connection, or 200 when it runs over HTTP/2 or HTTP/3 |
 | `response_headers`, `cookie_list` | with it | the headers and cookies really received, `Set-Cookie` included |
 | [`websocket_opened`](#websocket_opened-type-56) | the page may send | the selected sub-protocol and the extensions in use |
 | [`websocket_messages`](#websocket_messages-type-57) | once per stored segment of the log | which messages the segment holds, and where it is |
@@ -57,19 +57,28 @@ In the order the browser writes them. The parent of every child is the
 
 There is no `response_body` record: a handshake has no body.
 
+Over HTTP/2 and HTTP/3 a connection opens with an extended `CONNECT`
+([RFC 8441](https://www.rfc-editor.org/rfc/rfc8441),
+[RFC 9220](https://www.rfc-editor.org/rfc/rfc9220)), which a server answers with
+200. No upgrade takes place, so no 101 is sent, and every status in these records
+is the one that was: do not tell an opened connection by it but by its
+`websocket_opened`.
+
 How the row ends:
 
 | What happened | `closer` | Row |
 | --- | --- | --- |
-| Closed with a closing handshake, by the page or the server | 1 or 2 | `request_completed`, status 101 |
+| Closed with a closing handshake, by the page or the server | 1 or 2 | `request_completed`, status 101 or 200 |
 | The connection was lost, or ended without a whole closing handshake | 1, 2 or 3 | `request_failed`, `ERR_CONNECTION_CLOSED` (-100) |
 | The script closed it, or aborted its `WebSocketStream`, before it opened | 1 | `request_failed`, `ERR_ABORTED` (-3), and no `websocket_opened` |
 | The server refused the handshake, or the network failed | 3 | `request_failed` with the network error, and the server's status when it answered |
-| The document or worker went away | 4 | `request_failed`, `ERR_ABORTED` (-3) |
+| The server broke the protocol, for example with a text frame that is not UTF-8 | 3 | `request_failed`, `ERR_FAILED` (-2), and an entry `failed` with the message the console prints |
+| The document or worker went away, or into the back/forward cache | 4, or 1 or 2 when that side had closed before | `request_failed`, `ERR_ABORTED` (-3) |
+| The page's own part of the browser gave up on it: a message larger than it takes, or a `Blob` to send whose bytes it could not read | 5 | `request_failed`, `ERR_FAILED` (-2), and an entry `failed` with the message the console prints, open or not |
 | Shields refused it | 5 | `request_failed` payload `blocked_by_shields`, -20, as for a [request](native-network-v3.md#what-shields-did) |
-| Another part of the browser refused it: an extension, a policy, or the check of what the page's process may ask for | 5 | `request_failed`, -20, without a payload |
+| Another part of the browser refused it: an extension, a policy, or the check of what the page's process may ask for | 5 | `request_failed`, -20, with the ordinary payload `failed` |
 | Refused in the page before the browser was asked | none | the renderer's own `request_failed`, below |
-| Still open when the capture ended | 6 | no end record, as for a request in flight |
+| Still open when the capture ended | 6 | no end record, as for a request in flight. One that had ended just before has its own end instead |
 
 A connection the page's own security refused never reaches the browser. The
 renderer ends its row with a `request_failed` whose payload names the reason:
@@ -77,7 +86,9 @@ renderer ends its row with a `request_failed` whose payload names the reason:
 `subresource_filter` (`ERR_BLOCKED_BY_CLIENT`, -20) or `too_many_sockets`
 (`ERR_INSUFFICIENT_RESOURCES`, -12: Chromium's limit for a page, or Brave's for
 a site). Such a row has a start, a stack and this end, and none of the records
-above that the browser writes.
+above that the browser writes. Its `blocked_reason` says why, as that of any
+request the page refused does
+([requests blocked before the network](native-network-v3.md#requests-blocked-before-the-network)).
 
 The row keeps the URL the page asked for. When HTTP Strict Transport Security
 turns `ws` into `wss` on the way, the headers sent and the port are those of the
@@ -103,11 +114,11 @@ BrowserContext are those of the `request_started`.
 | 0 | 2 | version, `1` |
 | 2 | 2 | size, `128` |
 | 4 | 1 | flags: bit 0 a sub-protocol was selected, bit 1 `extensions` is cut, bit 2 `permessage-deflate` is in use, bit 3 the sizes on the wire are observed |
-| 6 | 2 | status of the handshake |
+| 6 | 2 | status of the handshake, 101 or 200 |
 | 8 | 2 | sub-protocols the page asked for |
 | 10 | 2 | length of the selected sub-protocol |
 | 12 | 2 | length of `extensions` |
-| 16 | 112 | `extensions`, ASCII, for example `permessage-deflate; client_max_window_bits=15` |
+| 16 | 112 | `extensions`, printable ASCII, for example `permessage-deflate; client_max_window_bits=15`. A tab, which a server may send between them, is written as a space |
 
 The selected sub-protocol and those asked for are values a page chose, so only
 their length and number are here. Their text is `Sec-WebSocket-Protocol` in the
@@ -156,8 +167,11 @@ gap, the messages between them are missing with their record; where they overlap
 a message counts once.
 
 The record names the artifact before the receiver has confirmed it. When the
-transfer fails after that, an `artifact_capture_failed` names the same artifact
-and the store has the last word.
+transfer fails after that, or has no answer yet when the capture ends, an
+`artifact_capture_failed` names the same artifact. It says what the browser knew,
+and the list of stored artifacts (`artifacts/manifest.jsonl`) has the last word: a
+segment it holds is stored, whatever that record says. The last segment of every
+connection that is open when a session ends usually has such a mark and is stored.
 
 ### `websocket_closed` (type 58)
 
@@ -177,16 +191,37 @@ and the store has the last word.
 | 56 | 32 | received: the same |
 | 88 | 8 | ping and pong frames that arrived |
 
-`closer` is the side whose close came first: `page` when the script closed it,
-`server` when the server's close frame arrived first, `network` when neither
-did and the connection ended anyway or was never made, `page_gone` when the
+`closer` is the side whose close came first on the wire: `page` when the script
+closed it, `server` when Chromium had answered the server's close by then,
+`network` when neither did and the connection ended anyway or was never made. So
+it is `server` too where the page had asked to close and its close still waited
+behind messages it had sent, and `page` where the server's close was still
+unread behind messages the page had no room for. It is `page_gone` when the
 document or worker went away with the connection open, `browser` when the
-browser refused it. `clean` is the page's `wasClean`.
+browser refused it or gave up on it. A network service that stops while it has a
+connection, or while it opens one, is `network`: only an attempt it was never
+asked for is the browser's. A page can leave while the server's close waits
+unread behind messages: Chromium still answers that close, and `closer` is then
+`server`.
+
+`clean` is the page's `wasClean`. It is not whether the closing handshake was
+whole, which is how the row ends: a page whose own data had not all left it by
+then is told `false` after a whole handshake too. The page itself says so to the
+browser. One that says nothing for 5 seconds, or not before the capture ends, has
+`clean` when the handshake was whole.
+
+A page can go on sending until it is told of the end. What the network service
+had of it by then and did not send, because it had answered the server's close or
+the connection was gone, is a message like any other, but on no wire: it is not
+in `wire_bytes`, and bit 4 is then clear. What the page gives to `send` after that
+stays in the page and is in no log. Without a session it is the same: such a
+message stays in `bufferedAmount`, and `wasClean` is `false`.
 
 `lost` counts messages of which no byte or not every byte is stored, each once.
 It is what the browser knew when it wrote the record: a segment the receiver
 refuses later is an `artifact_capture_failed`, and is counted in the recorder's
-totals.
+totals. A segment with an `artifact_capture_failed` before this record is in
+`lost`: take its messages off when the list of stored artifacts holds it.
 
 ### `websocket_recorder` (type 55)
 
@@ -259,13 +294,14 @@ A header of 32 bytes, then entries to the end.
 | 1 | message | Part of a message. A whole small message is one entry with bits 1 and 2. |
 | 2 | wire sizes | `length` / 8 sizes of 8 bytes: what the messages from `message` on took on the wire. Only with `permessage-deflate`. |
 | 3 | page close | The script asked to close: `code` (0 when it gave none, or when the connection was not open yet) and the reason. |
-| 4 | server close | The server's close frame arrived. |
-| 5 | dropped | The connection is closed: `code`, clean, and the reason the page got. |
+| 4 | server close | The server's close frame arrived and was answered. |
+| 5 | dropped | The connection is closed: `code`, clean (the page's `wasClean`), and the reason the page got. |
 | 6 | failed | It failed: `code` is the network error as a signed number, and the message the browser prints. |
 
-Entries stand in the order the browser passed them on, so sent and received
-messages, closes and the end interleave as they happened there. The time is
-when the browser saw that part.
+Entries stand in the order of the network service, where a message is taken from
+the page and put on the connection or the other way round. So sent and received
+messages, closes and the end interleave as they did there. The time is when the
+browser process heard of that part, also when it had to wait for room.
 
 The network service reports the wire sizes of a direction when 256 have piled up,
 or 500 ms after the first unreported one, and once more when the connection ends,
@@ -279,10 +315,25 @@ reading. A size that is not found is not known, which does not make it the lengt
 the exact sum of a direction is `wire_bytes` of `websocket_closed`, when bit 4 of
 its flags is set.
 
+A connection has at most one entry of kind 3, and no message the page sent comes
+after it. What is in it is what goes to the server, unless `closer` is `server`:
+Chromium had answered the server's close by then, with the server's own code, and
+the page's close did not go out. The entry of kind 4 says that this answer went
+out. The two can stand in either order: `closer` says whose close was first, not
+the log. Blink refuses a wrong code
+or a reason over 123 bytes before it asks, but a page's process that is not Blink
+can ask for anything, and the network service then sends 1011 without a reason,
+or no reason when it is not UTF-8.
+
 To read a message, take its entries of one direction and number in order, across
 segments, from the one marked first to the one marked last, and join their bytes.
-A message whose parts are missing or not marked last is cut: say so. Skip an
-entry of a kind you do not know: its bytes follow only when bit 0 is set.
+A message whose parts are missing or not marked last is cut: say so. One without
+an end can still go on while the connection is open. Once that is over nothing
+more comes, and it is `unfinished`, unless a segment behind its last part is not
+stored: then that is why. Skip an
+entry of a kind you do not know: its bytes follow only when bit 0 is set. Skip
+one that breaks a rule above in the same way while its length still fits in the
+segment, go on behind it, and say that the segment is not whole.
 
 A session without content capture has the same log with every entry's bit 0
 clear and no text: number, direction, kind, size and time of every message
@@ -296,8 +347,9 @@ A payload is what the script sent or what it was given: after the masking and
 the compression of the protocol are undone. Text is UTF-8. The compressed bytes
 are not kept, since they add nothing to the message and depend on every one
 before it, but their size is: an entry of kind 2, `wire_bytes` in the record.
-Without `permessage-deflate` the two are the same size. Sizes on the wire leave
-out the 2 to 14 bytes of the frame's own head.
+Without `permessage-deflate` the two are the same size, but for a message sent
+after [the connection was gone](#websocket_closed-type-58), which has none on the
+wire. Sizes on the wire leave out the 2 to 14 bytes of the frame's own head.
 
 ## Where it is watched
 
@@ -305,23 +357,53 @@ Three places, each for what is true there.
 
 | Place | What it is the truth about | What it cannot see |
 | --- | --- | --- |
-| Blink's `WebSocketChannelImpl` (patch 0078) | that a script opened it, which one, from which stack, and what the page's own security refused | the headers sent, the frames, whether a send left the process |
-| The browser process, at `WebSocketConnectorImpl` (overlay `browser/native_websocket_relay.cc`) | the messages in order in both directions, whole and as the page has them, and the end the page is told | the handshake's real headers and cookies, compression, ping and pong |
-| The network service, at the socket itself (patch 0077) | headers and cookies as sent and received, refused handshakes, sizes on the wire, number of ping and pong frames | the page |
+| Blink's `WebSocketChannelImpl` (patch 0078) | that a script opened it, which one, from which stack, what the page's own security refused, and whether all it sent had left it at the end | the headers sent, the frames, whether a send left the process |
+| The network service, at the connection itself (patch 0077) | headers and cookies as sent and received, refused handshakes, the messages in order in both directions, sizes on the wire, number of ping and pong frames, the end | what the script gave to `send` and has not left the page |
+| The browser process, at `WebSocketConnectorImpl` (overlay `browser/native_websocket_relay.cc` and `browser/native_websocket_connection.cc`) | that it was asked to connect and by whom, what a policy, an extension or Shields refused, and the page's `wasClean` | what is said on the connection |
 
-The messages are taken in the browser process and not in the page: a page
-process is not trusted to say what it sent, it can end at any time, and a store
-of its messages would have to leave it anyway. The browser reads each message
-from the pipe between the page and the network service and passes it on
-unchanged, in order and with the same back pressure. It sits on the page's side
-of Shields and of extensions, so what is recorded is what the page did and got.
+The messages are not taken in the page: a page process is not trusted to say what
+it sent, it can end at any time, and a store of its messages would have to leave
+it anyway. The network service copies each part of a message to the browser
+process as it hands it on, and the browser process records it. It sits on the
+page's side of compression and masking, and Shields and extensions only have a
+say in the handshake, so what is recorded is what the page did and got.
 
 A page sees no object, property or event of this, and a connection that is not
-recorded is not touched. Two things of a recorded one can differ in time, never
-in content or order: `bufferedAmount` can fall sooner, because the browser
-takes a message before the network service does, and the server hears of
-`close()` after the messages sent before it, as it always does, but one step
-later.
+recorded is not touched. A recorded one behaves the same to its page and to its
+server: the same messages, codes, order and `bufferedAmount`. Only its handshake
+passes through the browser process. From then on the page and the network service
+have each other and the two pipes they always have, and nothing stands between
+them.
+
+That is not a detail. Whether a message of the page's still goes out when both
+sides close at once is a race between the page and the server's close: the page
+puts at most 131,000 bytes into its pipe, waits until the network service took
+some, and goes on, and the network service sends nothing after it has answered
+the server's close. Another process in the way makes each such round longer, and
+the server then gets another number of messages than without a session, however
+exactly that process passes everything on.
+
+It stays a race, and one thing a session adds to it is left: the network service
+copies each part once more, for the browser process. So the server gets one of the
+numbers of messages it gets without a session, each about as often and not
+exactly as often.
+
+The network service waits for the browser process in one case only: when 1 MiB of
+a connection's messages is on its way there (each part counts 256 bytes more than
+it holds). It then takes nothing more from the page or the server until the
+browser process has recorded some of it.
+
+What a page that is behind with reading learns of the end, and when, is up to the
+network service, and the same with and without a session:
+
+| The connection ends and the page has not read everything | The page |
+| --- | --- |
+| The server closes it, or it is lost and a read finds that out | learns of it when its pipe took everything before. One that is paused in the debugger, or busy in a long task, reads on where it was and gets all of it before the end. A `WebSocketStream` whose script does not read is told of the end with up to 131,000 bytes unread, and throws them away |
+| The page asks to close before that | its close goes out, and it gets none of the rest |
+| It is lost, and a write finds that out | learns of it at once, and gets none of what its pipe had no room for |
+
+So the log can hold messages that the page never got: those that were on their
+way when it closed or went away, or when a write found the connection lost.
 
 What no place sees, and a reader should not claim:
 
@@ -329,19 +411,52 @@ What no place sees, and a reader should not claim:
   message. Only their number is kept.
 - A connection that was open before the capture began, and the browser's own
   sockets.
-- Whether the other side got what the page sent. A message is `sent` when it
-  left the page's process.
-- Messages the script gave to `send` that were still waiting in the page when it
-  went away. They never left the page.
+- Whether the other side got what the page sent. A message is `sent` when the
+  network service put it on the connection. One that is lost right then may not
+  have carried it.
+- Messages the script gave to `send` that had not left the page when it went away
+  or when the connection was over. They are in the page's `bufferedAmount`.
+- What the page sent after a message that did not leave it whole. The log ends
+  with the start of that one.
+- Messages the server sent that the network service had not read when the
+  connection ended, as those behind a page that asked to close.
+- What was on its way to the browser process when the capture ended. A connection
+  that ended in that moment can be `still_open`.
 
-### Off, bounded, never blocking
+### Off and never blocking
 
 Outside a capture nothing is allocated and connections go the way they always
 did. During one, a message part waits for room in the artifact memory every
-stream shares (32 MiB, of which streams use 24): the pipe is then not read, so
-the page or the server is slowed by the flow control the protocol already has.
-Nothing is dropped to keep up. When the capture ends, connections go on and only
-the recording stops.
+stream shares (32 MiB, of which streams use 24). When 1 MiB of a connection waits,
+the network service reads no more of it, so the page or the server is slowed by
+the flow control the protocol already has. Nothing is dropped to keep up.
+
+What waits does not grow with the length of a message:
+
+| Where | At most |
+| --- | --- |
+| Frames of 64 KiB on their way to the receiver, until it has acknowledged them | 24 MiB for the streams of all connections and bodies together |
+| Parts of messages between the network service and the recorder | 1 MiB for a connection, 256 bytes counted for each part, and what the page's pipe holds when it ends, 131,000 bytes |
+| What is collected for the next frame | 65,536 bytes and one part more |
+
+That is 24 MiB, and about 1 MiB more for each connection whose messages wait. The
+digest is taken from the frames and keeps none. The process grows by a little
+more than that, since its allocator keeps the freed frames for a while.
+
+Empty messages of the page are not bounded: they take no room in a pipe, so flow
+control does not hold them back, here or in Chromium.
+
+A page that puts a message into a typed array can have it stored once more, as a
+[runtime buffer](../docs/product/vm-dynamic-debug-v1.md). That recorder is not
+part of this one and has its own limit: the browser process maps the page's
+whole copy while it stores it, so that the same 100 MB made the process 127 MiB
+larger.
+
+Once the connection has ended a full memory holds back the log alone: the page
+and the server have heard of it. When the capture ends, connections go on and only
+the recording stops. What waited for room then is stored with the memory streams
+leave free, or counted as `lost` where that is full too, and a connection that had
+ended has its end.
 
 ## What a session says it left out
 
@@ -372,14 +487,18 @@ different purpose, and nothing here changes it.
 
 1. A row whose `request_started` has `loader_kind` 12 is a WebSocket (`socket`).
    Do not go by the scheme: a `request_initiated` alone, refused in the page,
-   has no loader kind 12 and is one when its scheme class is 3 or 4.
+   has no loader kind 12 and is one when its scheme class is 3 or 4. A start can
+   be lost: a request with a record 56, 57 or 58 is a WebSocket whatever else is
+   stored of it.
 2. The children 56, 57 and 58 name the row's `request_started` as parent and
    carry its request, tab and frame. They are not row states.
 3. Read the messages of a connection from its 57 records in `index` order. A
    missing index is a lost record; a record without an artifact names why its
-   segment is not there; an artifact that is missing or failed is counted the same
-   way. Never number messages by position: use the number in the entry.
-4. While a connection is open its last seconds are not stored yet. It has no 58.
+   segment is not there; one whose artifact is not in the list of stored ones is
+   counted the same way, and an `artifact_capture_failed` that names it says why.
+   Never number messages by position: use the number in the entry.
+4. While a connection is open its last seconds are not stored yet, and the newest
+   message of each direction can be there in part, so read it again. It has no 58.
    A session that ended has a 58 for each connection the recorder followed; one
    whose browser was killed does not, and the last segment may be missing.
 5. Payloads, reasons, failure messages and sub-protocols are captured content:
@@ -405,4 +524,5 @@ writes them again. The cases: text and binary with compression, closed by the
 page, closed by the server, one large message over two segments, many small ones,
 a dedicated worker, a service worker, refused by the server (403), refused by
 Shields, refused by the page's policy, lost, the page gone, a segment the disk had
-no room for, and one still open at the end.
+no room for, and one still open at the end. The last segment of that one is stored
+and has a mark all the same, since no answer had come when the capture ended.

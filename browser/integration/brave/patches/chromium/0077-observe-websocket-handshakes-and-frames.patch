@@ -84,6 +84,126 @@ index 2a87199..5cf108a 100644
  }
  
  }  // namespace content
+diff --git a/device/fido/cable/fido_tunnel_device.cc b/device/fido/cable/fido_tunnel_device.cc
+index 61d0475..5a88f50 100644
+--- a/device/fido/cable/fido_tunnel_device.cc
++++ b/device/fido/cable/fido_tunnel_device.cc
+@@ -170,7 +170,8 @@ FidoTunnelDevice::FidoTunnelDevice(
+       // It does not belong to any webpage, so we bypass connection allowlists.
+       /*network_restrictions_id=*/network::GetNoOpNetworkRestrictionsId(),
+       /*target_address_space=*/network::mojom::IPAddressSpace::kUnknown,
+-      /*target_network=*/std::nullopt);
++      /*target_network=*/std::nullopt,
++      /*observer=*/mojo::NullRemote());
+ }
+ 
+ FidoTunnelDevice::FidoTunnelDevice(
+@@ -233,7 +234,8 @@ FidoTunnelDevice::FidoTunnelDevice(
+       // It does not belong to any webpage, so we bypass connection allowlists.
+       /*network_restrictions_id=*/network::GetNoOpNetworkRestrictionsId(),
+       /*target_address_space=*/network::mojom::IPAddressSpace::kUnknown,
+-      /*target_network=*/std::nullopt);
++      /*target_network=*/std::nullopt,
++      /*observer=*/mojo::NullRemote());
+ }
+ 
+ FidoTunnelDevice::~FidoTunnelDevice() {
+diff --git a/device/fido/cable/v2_authenticator.cc b/device/fido/cable/v2_authenticator.cc
+index 7dddeb8..a618402 100644
+--- a/device/fido/cable/v2_authenticator.cc
++++ b/device/fido/cable/v2_authenticator.cc
+@@ -251,7 +251,8 @@ class TunnelTransport : public Transport {
+         // allowlists.
+         /*network_restrictions_id=*/network::GetNoOpNetworkRestrictionsId(),
+         /*target_address_space=*/network::mojom::IPAddressSpace::kUnknown,
+-        /*target_network=*/std::nullopt);
++        /*target_network=*/std::nullopt,
++        /*observer=*/mojo::NullRemote());
+     FIDO_LOG(DEBUG) << "Creating WebSocket to " << target_.spec();
+   }
+ 
+diff --git a/device/fido/cable/v2_discovery_unittest.cc b/device/fido/cable/v2_discovery_unittest.cc
+index 8ff7ef5..1638bb5 100644
+--- a/device/fido/cable/v2_discovery_unittest.cc
++++ b/device/fido/cable/v2_discovery_unittest.cc
+@@ -73,7 +73,9 @@ class MockTunnelServer : public network::TestNetworkContext {
+       const std::optional<base::UnguessableToken>& throttling_profile_id,
+       const base::UnguessableToken& network_restrictions_id,
+       network::mojom::IPAddressSpace target_address_space,
+-      std::optional<int64_t> target_network) override {
++      std::optional<int64_t> target_network,
++      mojo::PendingRemote<network::mojom::WebSocketObserver> observer)
++      override {
+     create_called_ = true;
+   }
+ 
+diff --git a/device/fido/cable/v2_test_util.cc b/device/fido/cable/v2_test_util.cc
+index dd40b75..faebbf5 100644
+--- a/device/fido/cable/v2_test_util.cc
++++ b/device/fido/cable/v2_test_util.cc
+@@ -84,7 +84,9 @@ class TestNetworkContext : public network::TestNetworkContext {
+       const std::optional<base::UnguessableToken>& throttling_profile_id,
+       const base::UnguessableToken& network_restrictions_id,
+       network::mojom::IPAddressSpace target_address_space,
+-      std::optional<int64_t> target_network) override {
++      std::optional<int64_t> target_network,
++      mojo::PendingRemote<network::mojom::WebSocketObserver> observer)
++      override {
+     CHECK(url.has_path());
+ 
+     std::string_view path = url.path();
+@@ -538,7 +540,8 @@ class LateLinkingDevice : public authenticator::Transaction {
+         // allowlists.
+         /*network_restrictions_id=*/network::GetNoOpNetworkRestrictionsId(),
+         /*target_address_space=*/network::mojom::IPAddressSpace::kUnknown,
+-        /*target_network=*/std::nullopt);
++        /*target_network=*/std::nullopt,
++        /*observer=*/mojo::NullRemote());
+   }
+ 
+  private:
+@@ -764,7 +767,8 @@ class HandshakeErrorDevice : public authenticator::Transaction {
+         // allowlists.
+         /*network_restrictions_id=*/network::GetNoOpNetworkRestrictionsId(),
+         /*target_address_space=*/network::mojom::IPAddressSpace::kUnknown,
+-        /*target_network=*/std::nullopt);
++        /*target_network=*/std::nullopt,
++        /*observer=*/mojo::NullRemote());
+   }
+ 
+  private:
+diff --git a/device/fido/enclave/enclave_websocket_client.cc b/device/fido/enclave/enclave_websocket_client.cc
+index b1c0251..34eca46 100644
+--- a/device/fido/enclave/enclave_websocket_client.cc
++++ b/device/fido/enclave/enclave_websocket_client.cc
+@@ -158,7 +158,8 @@ void EnclaveWebSocketClient::Connect() {
+       // It does not belong to any webpage, so we bypass connection allowlists.
+       network::GetNoOpNetworkRestrictionsId(),
+       /*target_address_space=*/network::mojom::IPAddressSpace::kUnknown,
+-      /*target_network=*/std::nullopt);
++      /*target_network=*/std::nullopt,
++      /*observer=*/mojo::NullRemote());
+ }
+ 
+ void EnclaveWebSocketClient::InternalWrite(base::span<const uint8_t> data) {
+diff --git a/net/http/http_cache_transaction.cc b/net/http/http_cache_transaction.cc
+index c3c242a..2ee017b 100644
+--- a/net/http/http_cache_transaction.cc
++++ b/net/http/http_cache_transaction.cc
+@@ -2071,6 +2071,13 @@ int HttpCache::Transaction::DoSendRequestComplete(int result) {
+     response_.cert_request_info = response->cert_request_info;
+   } else if (result == ERR_INCONSISTENT_IP_ADDRESS_SPACE) {
+     DoomInconsistentEntry();
++  } else if (websocket_handshake_stream_base_create_helper_ &&
++             result == ERR_INVALID_RESPONSE) {
++    // REB: a server refused a WebSocket. The answer it gave is only here;
++    // see WebSocket::OnHandshakeAnswered.
++    response_.headers = response->headers;
++    response_.connection_info = response->connection_info;
++    response_.remote_endpoint = response->remote_endpoint;
+   } else if (entry_ && partial_ && truncated_) {
+     // Doom explicitly: `DoneWithEntry(false)` does not doom a partial
+     // transaction past the headers phase (see `DoomInconsistentEntry`).
 diff --git a/net/websockets/websocket_channel.cc b/net/websockets/websocket_channel.cc
 index 0b5ed0e..82f9d7c 100644
 --- a/net/websockets/websocket_channel.cc
@@ -202,7 +322,7 @@ index 646770d..7077a0b 100644
    // used to track the close state.
    State state_ = FRESHLY_CONSTRUCTED;
 diff --git a/net/websockets/websocket_channel_test.cc b/net/websockets/websocket_channel_test.cc
-index e915a25..3145491 100644
+index e915a25..40878b4 100644
 --- a/net/websockets/websocket_channel_test.cc
 +++ b/net/websockets/websocket_channel_test.cc
 @@ -192,6 +192,8 @@ class MockWebSocketEventInterface : public WebSocketEventInterface {
@@ -214,12 +334,12 @@ index e915a25..3145491 100644
  
    // We can't use GMock with std::unique_ptr.
    void OnStartOpeningHandshake(
-@@ -1205,6 +1207,51 @@ TEST_F(WebSocketChannelEventInterfaceTest, NormalAsyncRead) {
+@@ -1205,6 +1207,50 @@ TEST_F(WebSocketChannelEventInterfaceTest, NormalAsyncRead) {
    checkpoint.Call(2);
  }
  
-+// What the frames were on the wire is told once per message, and only when asked
-+// for: the mock is strict in every other test.
++// What the frames were on the wire is told once per message, and only when
++// asked for: the mock is strict in every other test.
 +TEST_F(WebSocketChannelEventInterfaceTest, ReportFramesOnWire) {
 +  auto stream = std::make_unique<ReadableFakeWebSocketStream>();
 +  static const InitFrame frames[] = {
@@ -258,9 +378,8 @@ index e915a25..3145491 100644
 +  channel_->ReportFramesOnWire();
 +  std::ignore = channel_->SendFrame(false, WebSocketFrameHeader::kOpCodeText,
 +                                    AsIOBuffer("hello "), 6U);
-+  std::ignore =
-+      channel_->SendFrame(true, WebSocketFrameHeader::kOpCodeContinuation,
-+                          AsIOBuffer("world"), 5U);
++  std::ignore = channel_->SendFrame(
++      true, WebSocketFrameHeader::kOpCodeContinuation, AsIOBuffer("world"), 5U);
 +}
 +
  // Extra data can arrive while a read is being processed, resulting in the next
@@ -348,21 +467,22 @@ index 7b176f1..3e55772 100644
    WebSocketDeflater deflater(WebSocketDeflater::TAKE_OVER_CONTEXT);
    deflater.Initialize(WebSocketDeflateStream::kWindowBits);
 diff --git a/net/websockets/websocket_event_interface.h b/net/websockets/websocket_event_interface.h
-index fb2da15..a7843e0 100644
+index fb2da15..46edc3b 100644
 --- a/net/websockets/websocket_event_interface.h
 +++ b/net/websockets/websocket_event_interface.h
-@@ -162,6 +162,20 @@ class NET_EXPORT WebSocketEventInterface {
+@@ -162,6 +162,21 @@ class NET_EXPORT WebSocketEventInterface {
        base::OnceCallback<void(const AuthCredentials*)> callback,
        std::optional<AuthCredentials>* credentials) = 0;
  
 +  // The two calls below are made only after
-+  // WebSocketChannel::ReportFramesOnWire(). They tell an observer what the calls
-+  // above do not carry. An implementation must not delete the channel in them.
++  // WebSocketChannel::ReportFramesOnWire(). They tell an observer what the
++  // calls above do not carry. An implementation must not delete the channel in
++  // them.
 +
 +  // Called once for each message, in the order of the messages of its
-+  // direction: after the last OnDataFrame() of a received message, and after the
-+  // write that finished a sent one. |payload_bytes| is what the frames of the
-+  // message carried on the wire, without their headers: the size after
++  // direction: after the last OnDataFrame() of a received message, and after
++  // the write that finished a sent one. |payload_bytes| is what the frames of
++  // the message carried on the wire, without their headers: the size after
 +  // compression where an extension compressed it.
 +  virtual void OnMessageWireSize(bool sent, uint64_t payload_bytes) {}
 +
@@ -373,7 +493,7 @@ index fb2da15..a7843e0 100644
    WebSocketEventInterface() = default;
  };
 diff --git a/net/websockets/websocket_frame.h b/net/websockets/websocket_frame.h
-index dd0677b..bbeaf67 100644
+index dd0677b..b844532 100644
 --- a/net/websockets/websocket_frame.h
 +++ b/net/websockets/websocket_frame.h
 @@ -10,6 +10,7 @@
@@ -384,13 +504,14 @@ index dd0677b..bbeaf67 100644
  #include <vector>
  
  #include "base/containers/span.h"
-@@ -133,6 +134,10 @@ struct NET_EXPORT_PRIVATE WebSocketFrame {
+@@ -133,6 +134,11 @@ struct NET_EXPORT_PRIVATE WebSocketFrame {
    // TODO(crbug.com/40646382): Find a better way to clarify the life cycle.
    // TODO(crbug.com/377222393): Remove `DanglingUntriaged`.
    base::raw_span<const uint8_t, DanglingUntriaged> payload;
 +
 +  // Set on the last frame of a received message by a stream that decodes an
-+  // extension: how many payload bytes the frames of the message had on the wire.
++  // extension: how many payload bytes the frames of the message had on the
++  // wire.
 +  std::optional<uint64_t> message_wire_length;
  };
  
@@ -526,10 +647,10 @@ index ba22365..d1b3f9a 100644
    // client indication - see
 diff --git a/services/network/public/mojom/websocket_observer.mojom b/services/network/public/mojom/websocket_observer.mojom
 new file mode 100644
-index 0000000..8edccb8
+index 0000000..d894876
 --- /dev/null
 +++ b/services/network/public/mojom/websocket_observer.mojom
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,113 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -537,14 +658,49 @@ index 0000000..8edccb8
 +
 +module network.mojom;
 +
++import "mojo/public/mojom/base/big_buffer.mojom";
 +import "services/network/public/mojom/cookie_manager.mojom";
 +import "services/network/public/mojom/http_raw_headers.mojom";
 +import "services/network/public/mojom/ip_endpoint.mojom";
++import "services/network/public/mojom/websocket.mojom";
 +
-+// What the network service sees of one WebSocket and does not tell the client
-+// that uses it. The implementation is trusted: it gets cookies and credentials.
-+// The pipe is closed when the connection is, after everything below was sent.
++// Where a part of a message went.
++enum WebSocketObservedPart {
++  // From the client to the server.
++  kSent,
++  // From the client and no further than this service: a close of the server was
++  // answered before, or the connection is gone.
++  kUnsent,
++  // From the server to the client.
++  kReceived,
++};
++
++// What is left of the client's side when an open connection ends, so that nothing
++// is lost that had left the client by then.
++struct WebSocketObservedClient {
++  // The client closes this one, and can give a reason with that. Null when this
++  // service closed it.
++  pending_remote<WebSocketClient>? client;
++  // What the client called and this service had not come to.
++  pending_receiver<WebSocket> calls;
++  // The bytes of the messages in |calls|, as far as they came. The client's data
++  // pipe is closed.
++  mojo_base.mojom.BigBuffer bytes;
++};
++
++// What the network service sees of one WebSocket. The implementation is
++// trusted: it gets cookies, credentials and every message. The pipe is closed
++// when the connection is, after everything below was sent.
++//
++// The client and this service have their own pipes between them, as without an
++// observer: what is said here is a copy of what passes, and nothing waits for
++// it but for WaitForParts().
 +interface WebSocketObserver {
++  // The browser process itself says this, just before it hands the pipe to the
++  // network service: from here on it is the network that ends the connection,
++  // also when the network service stops.
++  OnRequested();
++
 +  // The opening handshake went out with these headers and cookies. Called again
 +  // when it is repeated with credentials.
 +  OnHandshakeRequest(
@@ -562,8 +718,43 @@ index 0000000..8edccb8
 +
 +  // The connection failed: before it was open, or after it for a violation of
 +  // the protocol. |net_error| is net::OK when no network error caused it.
-+  // |response_code| is -1 when there was no response.
-+  OnFailure(string message, int32 net_error, int32 response_code);
++  // |response_code| is -1 when there was no response. Without |client| it was
++  // never open.
++  OnFailed(string message,
++           int32 net_error,
++           int32 response_code,
++           WebSocketObservedClient? client);
++
++  // The next bytes of a message, |fin| with its last. Its first part has its
++  // type, and the others are a CONTINUATION. Parts, closes and the end come in
++  // the order they have at the connection itself.
++  OnMessagePart(WebSocketObservedPart part,
++                WebSocketMessageType type,
++                bool fin,
++                mojo_base.mojom.BigBuffer bytes);
++
++  // Answered when the observer is done with every part before this. While it is
++  // far behind, this service takes nothing more from the client or the network.
++  WaitForParts() => ();
++
++  // The client closes, behind the messages it sent before.
++  OnClientClose(uint16 code, string reason);
++
++  // The server's close was answered. Nothing the client says goes out after
++  // that, nor does a close it asked for just before.
++  OnServerClose();
++
++  // The connection ended and the client is told so.
++  OnDropped(bool was_clean,
++            uint16 code,
++            string reason,
++            WebSocketObservedClient client);
++
++  // The client closed its side of the open connection, for |reason| and
++  // |description| if it gave any so far. It may still do so in |client|.
++  OnClientGone(uint32 reason,
++               string description,
++               WebSocketObservedClient client);
 +
 +  // The payload bytes the next messages of one direction took on the wire, one
 +  // number for each message in order. Sent only when an extension is in use:
@@ -588,10 +779,17 @@ index cb0bb82..cfb80b5 100644
        const GURL& url,
        const url::Origin& origin,
 diff --git a/services/network/websocket.cc b/services/network/websocket.cc
-index 09a816c..8fb50e3 100644
+index 09a816c..ecd7230 100644
 --- a/services/network/websocket.cc
 +++ b/services/network/websocket.cc
-@@ -32,14 +32,17 @@
+@@ -26,20 +26,24 @@
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "build/build_config.h"
++#include "mojo/public/cpp/base/big_buffer.h"
+ #include "net/base/auth.h"
+ #include "net/base/io_buffer.h"
+ #include "net/base/ip_endpoint.h"
  #include "net/base/net_errors.h"
  #include "net/base/network_handle.h"
  #include "net/cookies/static_cookie_policy.h"
@@ -609,7 +807,7 @@ index 09a816c..8fb50e3 100644
  #include "net/url_request/url_request_context.h"
  #include "net/websockets/websocket_basic_stream.h"
  #include "net/websockets/websocket_channel.h"
-@@ -51,6 +54,7 @@
+@@ -51,6 +55,7 @@
  #include "services/network/public/cpp/features.h"
  #include "services/network/public/cpp/ip_address_space_util.h"
  #include "services/network/public/cpp/local_network_access_check_result.h"
@@ -617,18 +815,28 @@ index 09a816c..8fb50e3 100644
  #include "services/network/public/mojom/url_loader_network_service_observer.mojom.h"
  #include "services/network/throttling/throttling_controller.h"
  #include "services/network/throttling/throttling_network_interceptor.h"
-@@ -70,6 +74,10 @@ constexpr uint64_t kSmallMessageThreshold = 1 << 16;
+@@ -70,6 +75,20 @@ constexpr uint64_t kSmallMessageThreshold = 1 << 16;
  constexpr uint32_t kReceiveDataPipeCapacity =
      BUILDFLAG(IS_ANDROID) ? 1 << 16 : 131000;
  
-+// What the observer is told of frames goes out when it is this much or this old.
++// What the observer is told of frames goes out when it is this much or this
++// old.
 +constexpr size_t kObservedWireSizes = 256;
 +constexpr base::TimeDelta kObservedFramesDelay = base::Milliseconds(500);
++// How many bytes of messages may be on their way to the observer before the
++// connection waits for it. Several times what either pipe of the client holds,
++// so that only an observer that is held up itself is waited for.
++constexpr uint64_t kObservedBytesWaiting = 1024 * 1024;
++// What a part takes there besides its bytes, so that a million small messages
++// are bounded too.
++constexpr uint64_t kObservedPartBytes = 256;
++// One byte more than a close can carry is as wrong as all of a longer one.
++constexpr size_t kObservedCloseReason = 124;
 +
  // Convert a mojom::WebSocketMessageType to a
  // net::WebSocketFrameHeader::OpCode
  net::WebSocketFrameHeader::OpCode MessageTypeToOpCode(
-@@ -182,6 +190,8 @@ class WebSocket::WebSocketEventHandler final
+@@ -182,6 +201,8 @@ class WebSocket::WebSocketEventHandler final
        const net::IPEndPoint& remote_endpoint,
        base::OnceCallback<void(const net::AuthCredentials*)> callback,
        std::optional<net::AuthCredentials>* credentials) override;
@@ -637,7 +845,7 @@ index 09a816c..8fb50e3 100644
  
   private:
    const raw_ptr<WebSocket> impl_;
-@@ -208,6 +218,16 @@ void WebSocket::WebSocketEventHandler::OnCreateURLRequest(
+@@ -208,6 +229,16 @@ void WebSocket::WebSocketEventHandler::OnCreateURLRequest(
          url_request->net_log().source().id, url_request->url(),
          impl_->throttling_profile_id_);
    }
@@ -654,7 +862,7 @@ index 09a816c..8fb50e3 100644
  
    // If the request is to a URL that we can determine is an LNA request from
    // just the URL, then trigger the LNA prompt. We only trigger this for request
-@@ -356,6 +376,7 @@ void WebSocket::WebSocketEventHandler::OnAddChannelResponse(
+@@ -356,6 +387,7 @@ void WebSocket::WebSocketEventHandler::OnAddChannelResponse(
             << " extensions=\"" << extensions << "\"";
  
    impl_->handshake_succeeded_ = true;
@@ -662,18 +870,71 @@ index 09a816c..8fb50e3 100644
    if (impl_->pending_connection_tracker_) {
      impl_->pending_connection_tracker_->OnCompleteHandshake();
    }
-@@ -459,6 +480,10 @@ void WebSocket::WebSocketEventHandler::OnFailChannel(
-            << " error=" << net_error
-            << " response_code=" << response_code.value_or(-1);
+@@ -404,8 +436,8 @@ void WebSocket::WebSocketEventHandler::OnAddChannelResponse(
+   impl_->handshake_client_.reset();
+   impl_->auth_handler_.reset();
+   impl_->header_client_.reset();
+-  impl_->client_.set_disconnect_handler(base::BindOnce(
+-      &WebSocket::OnConnectionError, base::Unretained(impl_), FROM_HERE));
++  impl_->client_.set_disconnect_with_reason_handler(
++      base::BindOnce(&WebSocket::OnClientDisconnect, base::Unretained(impl_)));
+ }
  
+ void WebSocket::WebSocketEventHandler::OnDataFrame(
+@@ -420,6 +452,9 @@ void WebSocket::WebSocketEventHandler::OnDataFrame(
+     impl_->pending_data_frames_.push(payload);
+   }
+   impl_->SendPendingDataFrames(InterruptionReason::kNone);
++  impl_->ReportObservedPart(mojom::WebSocketObservedPart::kReceived,
++                            OpCodeToMessageType(type), fin,
++                            base::as_bytes(payload));
+ }
+ 
+ void WebSocket::WebSocketEventHandler::OnSendDataFrameDone() {
+@@ -428,7 +463,8 @@ void WebSocket::WebSocketEventHandler::OnSendDataFrameDone() {
+ }
+ 
+ bool WebSocket::WebSocketEventHandler::HasPendingDataFrames() {
+-  return !impl_->pending_data_frames_.empty();
++  return !impl_->pending_data_frames_.empty() ||
++         impl_->ReceivingWaitsForObserver();
+ }
+ 
+ void WebSocket::WebSocketEventHandler::OnClosingHandshake() {
+@@ -436,6 +472,10 @@ void WebSocket::WebSocketEventHandler::OnClosingHandshake() {
+            << reinterpret_cast<void*>(this);
+ 
+   impl_->client_->OnClosingHandshake();
++  impl_->observed_server_close_ = true;
 +  if (impl_->observer_) {
-+    impl_->ReportObservedFrames();
-+    impl_->observer_->OnFailure(message, net_error, response_code.value_or(-1));
++    impl_->observer_->OnServerClose();
 +  }
-   // OnAddChannelResponse may have already reset |impl_->handshake_client_| if
-   // the failure happened after a successful connection.
-   if (impl_->handshake_client_.is_bound()) {
-@@ -477,6 +502,18 @@ void WebSocket::WebSocketEventHandler::OnStartOpeningHandshake(
+ }
+ 
+ void WebSocket::WebSocketEventHandler::OnDropChannel(
+@@ -447,6 +487,9 @@ void WebSocket::WebSocketEventHandler::OnDropChannel(
+            << " code=" << code << " reason=\"" << reason << "\"";
+ 
+   impl_->client_->OnDropChannel(was_clean, code, reason);
++  if (auto client = impl_->TakeObservedClient()) {
++    impl_->observer_->OnDropped(was_clean, code, reason, std::move(client));
++  }
+   impl_->Reset();
+ }
+ 
+@@ -468,6 +511,11 @@ void WebSocket::WebSocketEventHandler::OnFailChannel(
+     impl_->handshake_client_.reset();
+   }
+   impl_->client_.ResetWithReason(0, message);
++  if (impl_->observer_) {
++    auto client = impl_->TakeObservedClient();
++    impl_->observer_->OnFailed(message, net_error, response_code.value_or(-1),
++                               std::move(client));
++  }
+   impl_->Reset();
+ }
+ 
+@@ -477,6 +525,18 @@ void WebSocket::WebSocketEventHandler::OnStartOpeningHandshake(
             << reinterpret_cast<void*>(this)
             << " can_read_raw_cookies =" << impl_->has_raw_headers_access_;
  
@@ -692,7 +953,7 @@ index 09a816c..8fb50e3 100644
    mojom::WebSocketHandshakeRequestPtr request_to_pass(
        mojom::WebSocketHandshakeRequest::New());
    request_to_pass->url.Swap(&request->url);
-@@ -549,6 +586,16 @@ int WebSocket::WebSocketEventHandler::OnAuthRequired(
+@@ -549,6 +609,16 @@ int WebSocket::WebSocketEventHandler::OnAuthRequired(
    return net::ERR_IO_PENDING;
  }
  
@@ -709,7 +970,7 @@ index 09a816c..8fb50e3 100644
  struct WebSocket::CloseInfo {
    CloseInfo(uint16_t code, const std::string& reason)
        : code(code), reason(reason) {}
-@@ -579,13 +626,15 @@ WebSocket::WebSocket(
+@@ -579,13 +649,15 @@ WebSocket::WebSocket(
      base::TimeDelta delay,
      const std::optional<base::UnguessableToken>& throttling_profile_id,
      mojom::IPAddressSpace required_ip_address_space,
@@ -726,15 +987,35 @@ index 09a816c..8fb50e3 100644
        url_(url),
        delay_(delay),
        options_(options),
-@@ -639,6 +688,7 @@ WebSocket::~WebSocket() {
-     StartClosingHandshake(static_cast<uint16_t>(net::kWebSocketErrorGoingAway),
-                           "");
-   }
-+  ReportObservedFrames();
+@@ -621,6 +693,11 @@ WebSocket::WebSocket(
+   handshake_client_.set_disconnect_handler(base::BindOnce(
+       &WebSocket::OnConnectionError, base::Unretained(this), FROM_HERE));
+ 
++  if (observer_) {
++    observer_.set_disconnect_handler(
++        base::BindOnce(&WebSocket::OnObserverGone, base::Unretained(this)));
++  }
++
+   if (delay_.is_positive()) {
+     base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+         FROM_HERE,
+@@ -635,6 +712,7 @@ WebSocket::WebSocket(
  }
  
- // static
-@@ -709,8 +759,12 @@ bool WebSocket::AllowCookies(const GURL& url) const {
+ WebSocket::~WebSocket() {
++  ReportObservedRest();
+   if (channel_ && handshake_succeeded_) {
+     StartClosingHandshake(static_cast<uint16_t>(net::kWebSocketErrorGoingAway),
+                           "");
+@@ -691,6 +769,7 @@ void WebSocket::StartClosingHandshake(uint16_t code,
+         std::make_unique<CloseInfo>(code, reason);
+     return;
+   }
++  ReportObservedClientClose(code, reason);
+   std::ignore = channel_->StartClosingHandshake(code, reason);
+ }
+ 
+@@ -709,8 +788,15 @@ bool WebSocket::AllowCookies(const GURL& url) const {
  }
  
  int WebSocket::OnBeforeStartTransaction(
@@ -743,11 +1024,14 @@ index 09a816c..8fb50e3 100644
      net::NetworkDelegate::OnBeforeStartTransactionCallback callback) {
 +  if (observer_) {
 +    observed_request_cookies_ = request.maybe_sent_cookies();
++    // Also when the request is repeated with credentials: the headers of the
++    // answer that asked for them are not those of the next one.
++    observed_response_headers_ = nullptr;
 +  }
    if (header_client_) {
      header_client_->OnBeforeSendHeaders(
          url_, headers,
-@@ -739,6 +793,34 @@ int WebSocket::OnHeadersReceived(
+@@ -739,6 +825,33 @@ int WebSocket::OnHeadersReceived(
    return net::OK;
  }
  
@@ -771,18 +1055,17 @@ index 09a816c..8fb50e3 100644
 +  while (response->EnumerateHeaderLines(&iterator, &name, &value)) {
 +    headers.push_back(mojom::HttpRawHeaderPair::New(name, value));
 +  }
-+  observer_->OnHandshakeResponse(
-+      request.maybe_stored_cookies(), std::move(headers),
-+      response->response_code(),
-+      std::string(net::HttpConnectionInfoToString(
-+          request.response_info().connection_info)),
-+      request.GetResponseRemoteEndpoint());
++  observer_->OnHandshakeResponse(request.maybe_stored_cookies(),
++                                 std::move(headers), response->response_code(),
++                                 std::string(net::HttpConnectionInfoToString(
++                                     request.response_info().connection_info)),
++                                 request.GetResponseRemoteEndpoint());
 +}
 +
  // static
  WebSocket* WebSocket::ForRequest(const net::URLRequest& request) {
    auto* pointer =
-@@ -748,6 +830,50 @@ WebSocket* WebSocket::ForRequest(const net::URLRequest& request) {
+@@ -748,10 +861,230 @@ WebSocket* WebSocket::ForRequest(const net::URLRequest& request) {
    return pointer->get();
  }
  
@@ -830,10 +1113,190 @@ index 09a816c..8fb50e3 100644
 +  }
 +}
 +
++void WebSocket::ReportObservedPart(mojom::WebSocketObservedPart part,
++                                   mojom::WebSocketMessageType type,
++                                   bool fin,
++                                   base::span<const uint8_t> bytes) {
++  if (!observer_) {
++    return;
++  }
++  observer_->OnMessagePart(part, type, fin, mojo_base::BigBuffer(bytes));
++  observed_bytes_ += bytes.size() + kObservedPartBytes;
++  AskObserver();
++}
++
++bool WebSocket::SendFrameToChannel(const DataFrame& data_frame,
++                                   bool fin,
++                                   scoped_refptr<net::IOBuffer> data,
++                                   size_t size,
++                                   size_t taken) {
++  if (observer_) {
++    ReportObservedPart(observed_server_close_
++                           ? mojom::WebSocketObservedPart::kUnsent
++                           : mojom::WebSocketObservedPart::kSent,
++                       data_frame.type, fin, data->first(size));
++    observed_part_ = {.taken = taken, .fin = fin};
++  }
++  if (channel_->SendFrame(fin, MessageTypeToOpCode(data_frame.type),
++                          std::move(data),
++                          size) == net::WebSocketChannel::CHANNEL_DELETED) {
++    return false;
++  }
++  observed_part_.reset();
++  return true;
++}
++
++void WebSocket::ReportObservedClientClose(uint16_t code,
++                                          const std::string& reason) {
++  if (observer_ && !observed_rest_) {
++    observer_->OnClientClose(code, reason.substr(0, kObservedCloseReason));
++  }
++}
++
++void WebSocket::ReportObservedRest() {
++  ReportObservedFrames();
++  if (!observer_ || std::exchange(observed_rest_, true)) {
++    return;
++  }
++  // A copy: without an observer they stay where they are, and the destructor
++  // sends no close behind them.
++  base::queue<DataFrame> data_frames = pending_send_data_frames_;
++  if (observed_part_) {
++    if (observed_part_->taken != 0) {
++      readable_->EndReadData(observed_part_->taken);
++    }
++    data_frames.front().type = mojom::WebSocketMessageType::CONTINUATION;
++    data_frames.front().data_length -= observed_part_->taken;
++    if (observed_part_->fin) {
++      data_frames.pop();
++    }
++  }
++  const auto report = [this](DataFrame& data_frame,
++                             base::span<const uint8_t> bytes) {
++    data_frame.data_length -= bytes.size();
++    ReportObservedPart(mojom::WebSocketObservedPart::kUnsent, data_frame.type,
++                       data_frame.data_length == 0, bytes);
++    data_frame.type = mojom::WebSocketMessageType::CONTINUATION;
++  };
++  // Until the client has not written the rest of a message.
++  for (bool whole = true; whole && !data_frames.empty(); data_frames.pop()) {
++    DataFrame& data_frame = data_frames.front();
++    if (data_frame.data_length == 0) {
++      report(data_frame, {});
++    }
++    if (message_under_reassembly_) {
++      report(data_frame, message_under_reassembly_->first(bytes_reassembled_));
++      message_under_reassembly_ = nullptr;
++    }
++    while (data_frame.data_length != 0) {
++      base::span<const uint8_t> buffer;
++      if (readable_->BeginReadData(MOJO_READ_DATA_FLAG_NONE, buffer) !=
++          MOJO_RESULT_OK) {
++        // Says that nothing follows, also when no byte of it came.
++        report(data_frame, {});
++        whole = false;
++        break;
++      }
++      const size_t size = std::min(
++          buffer.size(), base::saturated_cast<size_t>(data_frame.data_length));
++      report(data_frame, buffer.first(size));
++      readable_->EndReadData(size);
++    }
++  }
++  if (pending_start_closing_handshake_) {
++    observer_->OnClientClose(pending_start_closing_handshake_->code,
++                             pending_start_closing_handshake_->reason.substr(
++                                 0, kObservedCloseReason));
++  }
++}
++
++mojom::WebSocketObservedClientPtr WebSocket::TakeObservedClient() {
++  ReportObservedRest();
++  if (!observer_ || !receiver_.is_bound()) {
++    return nullptr;
++  }
++  std::vector<uint8_t> bytes;
++  base::span<const uint8_t> buffer;
++  while (readable_->BeginReadData(MOJO_READ_DATA_FLAG_NONE, buffer) ==
++         MOJO_RESULT_OK) {
++    bytes.insert(bytes.end(), buffer.begin(), buffer.end());
++    readable_->EndReadData(buffer.size());
++  }
++  auto client = mojom::WebSocketObservedClient::New(
++      client_ ? client_.Unbind() : mojo::NullRemote(), receiver_.Unbind(),
++      mojo_base::BigBuffer(bytes));
++  // The channel may still close and say so. That goes nowhere, as with a client
++  // that closed its end.
++  std::ignore = client_.BindNewPipeAndPassReceiver();
++  return client;
++}
++
++void WebSocket::AskObserver() {
++  if (!observer_ || asked_observer_ ||
++      observed_bytes_ - observed_bytes_done_ < kObservedBytesWaiting / 2) {
++    return;
++  }
++  asked_observer_ = true;
++  observer_->WaitForParts(base::BindOnce(&WebSocket::OnObserverReady,
++                                         weak_ptr_factory_.GetWeakPtr(),
++                                         observed_bytes_));
++}
++
++void WebSocket::OnObserverReady(uint64_t bytes) {
++  asked_observer_ = false;
++  observed_bytes_done_ = bytes;
++  AskObserver();
++  if (ObserverIsBehind()) {
++    return;
++  }
++  if (std::exchange(sending_waits_for_observer_, false) &&
++      !blocked_on_websocket_channel_) {
++    readable_watcher_.ArmOrNotify();
++  }
++  if (std::exchange(receiving_waits_for_observer_, false)) {
++    ReadOn();
++  }
++}
++
++bool WebSocket::ObserverIsBehind() const {
++  return observer_ &&
++         observed_bytes_ - observed_bytes_done_ >= kObservedBytesWaiting;
++}
++
++bool WebSocket::ReceivingWaitsForObserver() {
++  receiving_waits_for_observer_ = ObserverIsBehind();
++  return receiving_waits_for_observer_;
++}
++
++void WebSocket::OnObserverGone() {
++  observer_.reset();
++  observe_wire_sizes_ = false;
++  OnObserverReady(observed_bytes_);
++}
++
++void WebSocket::OnClientDisconnect(uint32_t reason,
++                                   const std::string& description) {
++  ReportObservedClientGone(reason, description);
++  OnConnectionError(FROM_HERE);
++}
++
++void WebSocket::ReportObservedClientGone(uint32_t reason,
++                                         const std::string& description) {
++  if (auto client = TakeObservedClient()) {
++    observer_->OnClientGone(reason, description, std::move(client));
++  }
++}
++
  void WebSocket::OnConnectionError(const base::Location& set_from) {
    DVLOG(3) << "WebSocket::OnConnectionError @" << reinterpret_cast<void*>(this)
             << ", set_from=" << set_from.ToString();
-@@ -774,6 +900,9 @@ void WebSocket::AddChannel(
+ 
++  // Once the connection is open only the client's own pipes end here.
++  ReportObservedClientGone(0, std::string());
+   factory_->Remove(this);
+ }
+ 
+@@ -774,6 +1107,9 @@ void WebSocket::AddChannel(
        new WebSocketEventHandler(this));
    channel_ = std::make_unique<net::WebSocketChannel>(
        std::move(event_interface), factory_->GetURLRequestContext());
@@ -843,8 +1306,81 @@ index 09a816c..8fb50e3 100644
  
    net::HttpRequestHeaders headers_to_pass;
    for (const auto& header : additional_headers) {
+@@ -851,6 +1187,12 @@ void WebSocket::SendPendingDataFrames(InterruptionReason resume_reason) {
+     pending_data_frames_.pop();
+   }
+   if (resuming_after_interruption) {
++    ReadOn();
++  }
++}
++
++void WebSocket::ReadOn() {
++  if (pending_data_frames_.empty() && !ReceivingWaitsForObserver()) {
+     std::ignore = channel_->ReadFrames();
+   }
+ }
+@@ -931,6 +1273,7 @@ void WebSocket::ReadAndSendFromDataPipe(InterruptionReason resume_reason) {
+   if (pending_start_closing_handshake_) {
+     std::unique_ptr<CloseInfo> close_info =
+         std::move(pending_start_closing_handshake_);
++    ReportObservedClientClose(close_info->code, close_info->reason);
+     std::ignore =
+         channel_->StartClosingHandshake(close_info->code, close_info->reason);
+   }
+@@ -940,15 +1283,21 @@ bool WebSocket::ReadAndSendFrameFromDataPipe(DataFrame* data_frame) {
+   while (true) {
+     if (data_frame->data_length == 0) {
+       auto data_to_pass = base::MakeRefCounted<net::IOBufferWithSize>();
+-      if (channel_->SendFrame(true, MessageTypeToOpCode(data_frame->type),
+-                              std::move(data_to_pass),
+-                              0) == net::WebSocketChannel::CHANNEL_DELETED) {
++      if (!SendFrameToChannel(*data_frame, /*fin=*/true,
++                              std::move(data_to_pass), 0, /*taken=*/0)) {
+         // |this| has been deleted.
+         return false;
+       }
+       return true;
+     }
+ 
++    if (ObserverIsBehind()) {
++      CHECK_EQ(outgoing_frames_interrupted_, InterruptionReason::kNone);
++      outgoing_frames_interrupted_ = InterruptionReason::kMojoPipe;
++      sending_waits_for_observer_ = true;
++      return false;
++    }
++
+     base::span<const uint8_t> buffer;
+     const MojoResult begin_result =
+         readable_->BeginReadData(MOJO_READ_DATA_FLAG_NONE, buffer);
+@@ -991,11 +1340,9 @@ bool WebSocket::ReadAndSendFrameFromDataPipe(DataFrame* data_frame) {
+       if (bytes_reassembled_ == data_frame->data_length) {
+         bytes_reassembled_ = 0;
+         blocked_on_websocket_channel_ = true;
+-        if (channel_->SendFrame(
+-                /*fin=*/true, MessageTypeToOpCode(data_frame->type),
+-                std::move(message_under_reassembly_),
+-                data_frame->data_length) ==
+-            net::WebSocketChannel::CHANNEL_DELETED) {
++        if (!SendFrameToChannel(*data_frame, /*fin=*/true,
++                                std::move(message_under_reassembly_),
++                                data_frame->data_length, /*taken=*/0)) {
+           // |this| has been deleted.
+           return false;
+         }
+@@ -1013,9 +1360,8 @@ bool WebSocket::ReadAndSendFrameFromDataPipe(DataFrame* data_frame) {
+ 
+     const bool is_final = (size_to_send == data_frame->data_length);
+     blocked_on_websocket_channel_ = true;
+-    if (channel_->SendFrame(is_final, MessageTypeToOpCode(data_frame->type),
+-                            std::move(data_to_pass), size_to_send) ==
+-        net::WebSocketChannel::CHANNEL_DELETED) {
++    if (!SendFrameToChannel(*data_frame, is_final, std::move(data_to_pass),
++                            size_to_send, /*taken=*/size_to_send)) {
+       // |this| has been deleted.
+       return false;
+     }
 diff --git a/services/network/websocket.h b/services/network/websocket.h
-index 9f43433..9c2bd62 100644
+index 9f43433..b73b084 100644
 --- a/services/network/websocket.h
 +++ b/services/network/websocket.h
 @@ -7,6 +7,7 @@
@@ -907,15 +1443,15 @@ index 9f43433..9c2bd62 100644
        std::optional<GURL>* preserve_fragment_on_redirect_url,
        const std::optional<net::SSLInfo>& ssl_info);
  
-+  // Called by the network delegate when the answer to the handshake is there, and
-+  // when the request ends without one the handshake accepts. Tells the
++  // Called by the network delegate when the answer to the handshake is there,
++  // and when the request ends without one the handshake accepts. Tells the
 +  // |observer_| about the answer once.
 +  void OnHandshakeAnswered(const net::URLRequest& request);
 +
    // Gets the WebSocket associated with this request.
    static WebSocket* ForRequest(const net::URLRequest& request);
  
-@@ -188,6 +200,12 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) WebSocket : public mojom::WebSocket {
+@@ -188,6 +200,42 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) WebSocket : public mojom::WebSocket {
        const std::optional<std::string>& headers,
        const std::optional<GURL>& preserve_fragment_on_redirect_url);
  
@@ -925,10 +1461,49 @@ index 9f43433..9c2bd62 100644
 +  void ScheduleObservedFrames();
 +  void ReportObservedFrames();
 +
++  void ReportObservedPart(mojom::WebSocketObservedPart part,
++                          mojom::WebSocketMessageType type,
++                          bool fin,
++                          base::span<const uint8_t> bytes);
++  // Gives the channel a part of the client's message in front, of which |taken|
++  // bytes are still being read from |readable_|, and the |observer_| a copy.
++  // False when that deleted |this|.
++  [[nodiscard]] bool SendFrameToChannel(const DataFrame& data_frame,
++                                        bool fin,
++                                        scoped_refptr<net::IOBuffer> data,
++                                        size_t size,
++                                        size_t taken);
++  void ReportObservedClientClose(uint16_t code, const std::string& reason);
++  // The connection is over: the messages the client had announced and the
++  // channel did not get. Nothing the client says is reported after it.
++  void ReportObservedRest();
++  // The same, and what the client had said beyond them. Null without an
++  // observer, when the connection was never open, and a second time.
++  mojom::WebSocketObservedClientPtr TakeObservedClient();
++  void AskObserver();
++  void OnObserverReady(uint64_t bytes);
++  // Too much is not recorded yet to take more.
++  bool ObserverIsBehind() const;
++  // The same for reading from the network, which then goes on by itself.
++  bool ReceivingWaitsForObserver();
++  void OnObserverGone();
++  void OnClientDisconnect(uint32_t reason, const std::string& description);
++  void ReportObservedClientGone(uint32_t reason,
++                                const std::string& description);
++
    // Disconnect the WebSocket and mojo pipes and tell WebSocketFactory to delete
    // `this`. Will not work correctly if called during construction.
    void Reset();
-@@ -231,6 +249,21 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) WebSocket : public mojom::WebSocket {
+@@ -206,6 +254,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) WebSocket : public mojom::WebSocket {
+   void OnWritable(MojoResult result, const mojo::HandleSignalsState& state);
+   void SendPendingDataFrames(InterruptionReason resume_reason);
+   void SendDataFrame(base::span<const char>* data_span);
++  // Goes on with the network if the client has room for what it says.
++  void ReadOn();
+ 
+   // Datapipe functions to send.
+   void OnReadable(MojoResult result, const mojo::HandleSignalsState& state);
+@@ -231,6 +281,38 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) WebSocket : public mojom::WebSocket {
    std::optional<WebSocketThrottler::PendingConnection>
        pending_connection_tracker_;
  
@@ -946,12 +1521,29 @@ index 9f43433..9c2bd62 100644
 +  // False while no extension can change how large a message is on the wire.
 +  bool observe_wire_sizes_ = false;
 +  base::OneShotTimer observed_frames_timer_;
++  // What the |observer_| was told, in bytes, and how much of it it is done
++  // with.
++  uint64_t observed_bytes_ = 0;
++  uint64_t observed_bytes_done_ = 0;
++  bool asked_observer_ = false;
++  bool sending_waits_for_observer_ = false;
++  bool receiving_waits_for_observer_ = false;
++  // What the client still says goes nowhere.
++  bool observed_server_close_ = false;
++  bool observed_rest_ = false;
++  // The channel has just been given this part of the client's message in front,
++  // and may end the connection for it.
++  struct ObservedPart final {
++    size_t taken;
++    bool fin;
++  };
++  std::optional<ObservedPart> observed_part_;
 +
    // The channel we use to send events to the network.
    std::unique_ptr<net::WebSocketChannel> channel_;
  
 diff --git a/services/network/websocket_factory.cc b/services/network/websocket_factory.cc
-index 87bfb10..2af2f59 100644
+index 87bfb10..e0707da 100644
 --- a/services/network/websocket_factory.cc
 +++ b/services/network/websocket_factory.cc
 @@ -24,6 +24,20 @@
@@ -966,7 +1558,7 @@ index 87bfb10..2af2f59 100644
 +                   int net_error) {
 +  if (observer) {
 +    mojo::Remote<mojom::WebSocketObserver>(std::move(observer))
-+        ->OnFailure(message, net_error, -1);
++        ->OnFailed(message, net_error, -1, nullptr);
 +  }
 +}
 +
@@ -1027,10 +1619,30 @@ index 406cef1..cc9b9ef 100644
    // Returns a URLRequestContext associated with this factory.
    net::URLRequestContext* GetURLRequestContext();
 diff --git a/services/network/websocket_factory_unittest.cc b/services/network/websocket_factory_unittest.cc
-index c53ec6c..2e89bef 100644
+index c53ec6c..633df55 100644
 --- a/services/network/websocket_factory_unittest.cc
 +++ b/services/network/websocket_factory_unittest.cc
-@@ -17,7 +17,9 @@
+@@ -6,30 +6,45 @@
+ 
+ #include <algorithm>
+ #include <memory>
++#include <optional>
+ #include <string>
++#include <string_view>
++#include <utility>
+ #include <vector>
+ 
++#include "base/containers/span.h"
++#include "base/functional/bind.h"
+ #include "base/functional/callback.h"
+ #include "base/strings/string_util.h"
++#include "base/strings/string_view_util.h"
++#include "base/strings/stringprintf.h"
++#include "base/test/run_until.h"
+ #include "base/test/task_environment.h"
+ #include "base/test/test_future.h"
++#include "mojo/public/cpp/base/big_buffer.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
  #include "mojo/public/cpp/bindings/receiver.h"
  #include "mojo/public/cpp/system/functions.h"
  #include "net/base/auth.h"
@@ -1040,7 +1652,23 @@ index c53ec6c..2e89bef 100644
  #include "net/base/network_handle.h"
  #include "net/http/http_auth.h"
  #include "net/http/http_auth_cache.h"
-@@ -37,8 +39,10 @@
+ #include "net/http/http_network_session.h"
+ #include "net/http/http_request_headers.h"
++#include "net/http/http_status_code.h"
+ #include "net/http/http_transaction_factory.h"
+ #include "net/log/net_log.h"
+ #include "net/log/net_log_entry.h"
+ #include "net/log/net_log_event_type.h"
+ #include "net/test/embedded_test_server/create_websocket_handler.h"
+ #include "net/test/embedded_test_server/embedded_test_server.h"
++#include "net/test/embedded_test_server/http_request.h"
++#include "net/test/embedded_test_server/http_response.h"
+ #include "net/test/embedded_test_server/install_default_websocket_handlers.h"
++#include "net/test/embedded_test_server/websocket_check_origin_handler.h"
+ #include "net/test/embedded_test_server/websocket_echo_handler.h"
+ #include "net/traffic_annotation/network_traffic_annotation_test_helper.h"
+ #include "net/url_request/url_request_context.h"
+@@ -37,8 +52,10 @@
  #include "services/network/network_service.h"
  #include "services/network/public/cpp/constants.h"
  #include "services/network/public/cpp/originating_process_id.h"
@@ -1051,17 +1679,43 @@ index c53ec6c..2e89bef 100644
  #include "services/network/test/fake_test_cert_verifier_params_factory.h"
  #include "services/network/test/test_network_context_client.h"
  #include "services/network/test/test_utils.h"
-@@ -141,7 +145,8 @@ class WebSocketFactoryTest : public testing::Test {
+@@ -120,16 +137,15 @@ class WebSocketFactoryTest : public testing::Test {
+     factory_ = std::make_unique<WebSocketFactory>(network_context_.get());
+   }
+ 
+-  StubWebSocketHandshakeClient* CreateWebSocket(
+-      const GURL& url,
+-      const std::vector<std::string>& requested_protocols,
+-      const OriginatingProcessId& process_id =
+-          OriginatingProcessId::browser()) {
++  template <typename Client = StubWebSocketHandshakeClient>
++  Client* CreateWebSocket(const GURL& url,
++                          const std::vector<std::string>& requested_protocols,
++                          const OriginatingProcessId& process_id =
++                              OriginatingProcessId::browser()) {
+     mojo::PendingRemote<mojom::WebSocketHandshakeClient> handshake_client;
+     // Keep all handshake clients alive to prevent WebSocket cleanup
+-    stub_handshake_clients_.push_back(
+-        std::make_unique<StubWebSocketHandshakeClient>(
+-            handshake_client.InitWithNewPipeAndPassReceiver()));
++    stub_handshake_clients_.push_back(std::make_unique<Client>(
++        handshake_client.InitWithNewPipeAndPassReceiver()));
+ 
+     // WebSocket objects are owned by the factory and will be deleted
+     // asynchronously.
+@@ -141,8 +157,9 @@ class WebSocketFactoryTest : public testing::Test {
          mojo::NullRemote(), mojo::NullRemote(), mojo::NullRemote(),
          /*throttling_profile_id=*/std::nullopt,
          network::GetTestNetworkRestrictionsId(),
 -        mojom::IPAddressSpace::kUnknown, net::handles::kInvalidNetworkHandle);
+-    return stub_handshake_clients_.back().get();
 +        mojom::IPAddressSpace::kUnknown, net::handles::kInvalidNetworkHandle,
 +        std::move(observer_));
-     return stub_handshake_clients_.back().get();
++    return static_cast<Client*>(stub_handshake_clients_.back().get());
    }
  
-@@ -153,6 +158,8 @@ class WebSocketFactoryTest : public testing::Test {
+  protected:
+@@ -153,6 +170,8 @@ class WebSocketFactoryTest : public testing::Test {
    std::unique_ptr<WebSocketFactory> factory_;
    std::vector<std::unique_ptr<StubWebSocketHandshakeClient>>
        stub_handshake_clients_;
@@ -1070,7 +1724,55 @@ index c53ec6c..2e89bef 100644
  };
  
  class WebSocketFactoryBadMessageTest : public WebSocketFactoryTest {
-@@ -269,6 +276,91 @@ TEST_F(WebSocketFactoryHandshakeTest,
+@@ -230,15 +249,37 @@ bool ContainsHeader(const mojom::WebSocketHandshakeRequestPtr& request,
+   });
+ }
+ 
++std::unique_ptr<net::test_server::HttpResponse> AskToSignInThenRefuse(
++    const net::test_server::HttpRequest& request) {
++  if (request.relative_url != "/members") {
++    return nullptr;
++  }
++  auto response = std::make_unique<net::test_server::BasicHttpResponse>();
++  if (request.headers.contains(net::HttpRequestHeaders::kAuthorization)) {
++    response->set_code(net::HTTP_FORBIDDEN);
++    response->AddCustomHeader("X-Refused", "1");
++  } else {
++    response->set_code(net::HTTP_UNAUTHORIZED);
++    response->AddCustomHeader("WWW-Authenticate", "Basic realm=TestRealm");
++  }
++  return response;
++}
++
+ class WebSocketFactoryHandshakeTest : public WebSocketFactoryTest {
+  public:
+   WebSocketFactoryHandshakeTest() {
+     net::test_server::RegisterWebSocketHandler<
+         net::test_server::WebSocketEchoHandler>(&test_server_, "/echo");
++    net::test_server::RegisterWebSocketHandler<
++        net::test_server::WebSocketCheckOriginHandler>(&test_server_,
++                                                       "/say-and-close");
++    test_server_.RegisterRequestHandler(
++        base::BindRepeating(&AskToSignInThenRefuse));
+     EXPECT_TRUE(test_server_.Start());
+   }
+ 
+-  void AddBasicAuthCacheEntry() {
++  // Credentials are sent at once below |path|, and elsewhere when asked for.
++  void AddBasicAuthCacheEntry(const std::string& path = "/") {
+     net::HttpAuthCache* cache = network_context_->url_request_context()
+                                     ->http_transaction_factory()
+                                     ->GetSession()
+@@ -247,7 +288,7 @@ class WebSocketFactoryHandshakeTest : public WebSocketFactoryTest {
+                net::HttpAuth::AUTH_SERVER, "TestRealm",
+                net::HttpAuth::AUTH_SCHEME_BASIC, net::NetworkAnonymizationKey(),
+                "Basic realm=TestRealm",
+-               net::AuthCredentials(u"user", u"password"), "/");
++               net::AuthCredentials(u"user", u"password"), path);
+   }
+ 
+  protected:
+@@ -269,6 +310,258 @@ TEST_F(WebSocketFactoryHandshakeTest,
    EXPECT_TRUE(ContainsHeader(request, net::HttpRequestHeaders::kAuthorization));
  }
  
@@ -1088,6 +1790,7 @@ index c53ec6c..2e89bef 100644
 +    return receiver_.BindNewPipeAndPassRemote();
 +  }
 +
++  void OnRequested() override {}
 +  void OnHandshakeRequest(
 +      const net::CookieAccessResultList& cookies,
 +      std::vector<mojom::HttpRawHeaderPairPtr> headers) override {
@@ -1104,14 +1807,55 @@ index c53ec6c..2e89bef 100644
 +    handshake_.remote_endpoint = remote_endpoint;
 +    handshake_future_.SetValue(std::move(handshake_));
 +  }
-+  void OnFailure(const std::string&, int32_t net_error, int32_t) override {
++  void OnFailed(const std::string&,
++                int32_t net_error,
++                int32_t,
++                mojom::WebSocketObservedClientPtr) override {
 +    failure_future_.SetValue(net_error);
++  }
++  void OnMessagePart(mojom::WebSocketObservedPart part,
++                     mojom::WebSocketMessageType,
++                     bool fin,
++                     mojo_base::BigBuffer bytes) override {
++    switch (part) {
++      case mojom::WebSocketObservedPart::kSent:
++        log_ += "sent ";
++        break;
++      case mojom::WebSocketObservedPart::kUnsent:
++        log_ += "unsent ";
++        break;
++      case mojom::WebSocketObservedPart::kReceived:
++        log_ += "received ";
++        break;
++    }
++    log_ += std::string(base::as_string_view(base::span(bytes))) +
++            (fin ? "\n" : "...\n");
++  }
++  void WaitForParts(WaitForPartsCallback done) override {
++    std::move(done).Run();
++  }
++  void OnClientClose(uint16_t code, const std::string& reason) override {
++    log_ += base::StringPrintf("client closes %d %s\n", code, reason.c_str());
++  }
++  void OnServerClose() override { log_ += "server closes\n"; }
++  void OnDropped(bool was_clean,
++                 uint16_t code,
++                 const std::string&,
++                 mojom::WebSocketObservedClientPtr) override {
++    log_ += base::StringPrintf("dropped %d %d\n", was_clean, code);
++  }
++  void OnClientGone(uint32_t reason,
++                    const std::string&,
++                    mojom::WebSocketObservedClientPtr) override {
++    log_ += "client gone\n";
 +  }
 +  void OnMessageWireSizes(bool, const std::vector<uint64_t>&) override {}
 +  void OnPingOrPong(uint64_t) override {}
 +
 +  Handshake WaitForHandshake() { return handshake_future_.Take(); }
 +  int32_t WaitForFailure() { return failure_future_.Take(); }
++  // What came of the open connection, one line for each call.
++  const std::string& log() const { return log_; }
 +
 +  static bool Has(const std::vector<mojom::HttpRawHeaderPairPtr>& headers,
 +                  std::string_view name) {
@@ -1125,6 +1869,59 @@ index c53ec6c..2e89bef 100644
 +  Handshake handshake_;
 +  base::test::TestFuture<Handshake> handshake_future_;
 +  base::test::TestFuture<int32_t> failure_future_;
++  std::string log_;
++};
++
++// A client that keeps its connection.
++class ReceivingClient : public StubWebSocketHandshakeClient,
++                        public mojom::WebSocketClient {
++ public:
++  using StubWebSocketHandshakeClient::StubWebSocketHandshakeClient;
++
++  void OnConnectionEstablished(
++      mojo::PendingRemote<mojom::WebSocket> socket,
++      mojo::PendingReceiver<mojom::WebSocketClient> client,
++      mojom::WebSocketHandshakeResponsePtr,
++      mojo::ScopedDataPipeConsumerHandle readable,
++      mojo::ScopedDataPipeProducerHandle writable) override {
++    socket_.Bind(std::move(socket));
++    client_.Bind(std::move(client));
++    readable_ = std::move(readable);
++    writable_ = std::move(writable);
++    socket_->StartReceiving();
++    connected_future_.SetValue();
++  }
++  void OnDataFrame(bool, mojom::WebSocketMessageType, uint64_t) override {}
++  void OnDropChannel(bool, uint16_t, const std::string&) override {}
++  void OnClosingHandshake() override { closing_future_.SetValue(); }
++
++  void Send(std::string_view text) {
++    ASSERT_TRUE(connected_future_.Wait());
++    socket_->SendMessage(mojom::WebSocketMessageType::TEXT, text.size());
++    ASSERT_EQ(MOJO_RESULT_OK,
++              writable_->WriteAllData(base::as_byte_span(text)));
++  }
++  void Close(uint16_t code) {
++    ASSERT_TRUE(connected_future_.Wait());
++    socket_->StartClosingHandshake(code, "over");
++  }
++  // As a page that goes away.
++  void Leave() {
++    ASSERT_TRUE(connected_future_.Wait());
++    socket_.reset();
++    client_.reset();
++    readable_.reset();
++    writable_.reset();
++  }
++  bool WaitForClosing() { return closing_future_.Wait(); }
++
++ private:
++  mojo::Remote<mojom::WebSocket> socket_;
++  mojo::Receiver<mojom::WebSocketClient> client_{this};
++  mojo::ScopedDataPipeConsumerHandle readable_;
++  mojo::ScopedDataPipeProducerHandle writable_;
++  base::test::TestFuture<void> connected_future_;
++  base::test::TestFuture<void> closing_future_;
 +};
 +
 +// The observer gets the headers as they were, also those a client without raw
@@ -1156,7 +1953,79 @@ index c53ec6c..2e89bef 100644
 +                  OriginatingProcessId::renderer(RendererProcessId(1)));
 +
 +  EXPECT_EQ(404, observer.WaitForHandshake().status);
-+  EXPECT_EQ(net::ERR_INVALID_RESPONSE, observer.WaitForFailure());
++  EXPECT_EQ(net::ERR_FAILED, observer.WaitForFailure());
++}
++
++// The answer is the last one, not the one that asked for credentials.
++TEST_F(WebSocketFactoryHandshakeTest, ObserverSeesRefusalAfterSignIn) {
++  AddBasicAuthCacheEntry("/elsewhere/");
++  RecordingObserver observer;
++  observer_ = observer.Bind();
++  CreateWebSocket(net::test_server::GetWebSocketURL(test_server_, "/members"),
++                  {}, OriginatingProcessId::renderer(RendererProcessId(1)));
++
++  const RecordingObserver::Handshake handshake = observer.WaitForHandshake();
++  EXPECT_EQ(403, handshake.status);
++  EXPECT_TRUE(RecordingObserver::Has(handshake.response_headers, "X-Refused"));
++  EXPECT_FALSE(
++      RecordingObserver::Has(handshake.response_headers, "WWW-Authenticate"));
++  EXPECT_EQ(net::ERR_FAILED, observer.WaitForFailure());
++}
++
++// What the client says and gets, in the order it has at the connection.
++TEST_F(WebSocketFactoryHandshakeTest, ObserverGetsMessagesAndClose) {
++  RecordingObserver observer;
++  observer_ = observer.Bind();
++  ReceivingClient* client = CreateWebSocket<ReceivingClient>(
++      net::test_server::GetWebSocketURL(test_server_, "/echo"), {});
++
++  client->Send("hello");
++  ASSERT_TRUE(base::test::RunUntil(
++      [&] { return observer.log() == "sent hello\nreceived hello\n"; }));
++  client->Close(4001);
++  EXPECT_TRUE(base::test::RunUntil(
++      [&] { return observer.log().contains("dropped 1 "); }));
++  EXPECT_TRUE(observer.log().contains("client closes 4001 over\n"));
++}
++
++// What the client says after the server's close was answered goes nowhere.
++TEST_F(WebSocketFactoryHandshakeTest, ObserverIsToldWhatWasNotSent) {
++  const GURL url =
++      net::test_server::GetWebSocketURL(test_server_, "/say-and-close");
++  RecordingObserver observer;
++  observer_ = observer.Bind();
++  ReceivingClient* client = CreateWebSocket<ReceivingClient>(url, {});
++
++  ASSERT_TRUE(client->WaitForClosing());
++  client->Send("late");
++  task_environment_.RunUntilIdle();
++  EXPECT_TRUE(observer.log().starts_with("received " +
++                                         url::Origin::Create(url).Serialize() +
++                                         "\nserver closes\n"));
++  EXPECT_FALSE(observer.log().contains("\nsent"));
++}
++
++TEST_F(WebSocketFactoryHandshakeTest, ObserverIsToldThatClientIsGone) {
++  RecordingObserver observer;
++  observer_ = observer.Bind();
++  ReceivingClient* client = CreateWebSocket<ReceivingClient>(
++      net::test_server::GetWebSocketURL(test_server_, "/echo"), {});
++
++  client->Leave();
++  EXPECT_TRUE(
++      base::test::RunUntil([&] { return observer.log() == "client gone\n"; }));
++}
++
++// An observer that is gone holds nothing up.
++TEST_F(WebSocketFactoryHandshakeTest, ServerCloseAfterObserverIsGone) {
++  std::optional<RecordingObserver> observer(std::in_place);
++  observer_ = observer->Bind();
++  ReceivingClient* client = CreateWebSocket<ReceivingClient>(
++      net::test_server::GetWebSocketURL(test_server_, "/say-and-close"), {});
++
++  observer->WaitForHandshake();
++  observer.reset();
++  EXPECT_TRUE(client->WaitForClosing());
 +}
 +
  // Verifies that the handshake request reported to a client without raw

@@ -203,11 +203,28 @@
           capture.calls.every(isCanvasRenderCall);
       }
 
+      // How the answer that carried a script or module ended when not with its
+      // last byte. A record of whole content has no completion.
+      const artifactCompletions = new Map([
+        ['aborted', 'Cut short: the answer broke off, so this may be only the start of the file.'],
+        ['cancelled', 'Cut short: the load was stopped, so this may be only the start of the file.'],
+        ['unobserved', 'May be cut short: the end of the answer was not seen.']
+      ]);
+      function artifactCutText(completion) {
+        return artifactCompletions.get(completion) ?? '';
+      }
+      // The words before the reason, for a badge or a title.
+      function artifactCutLabel(completion) {
+        return artifactCutText(completion).split(':', 1)[0].toLowerCase();
+      }
+
       function isArtifact(artifact) {
         if (!isPlainObject(artifact) ||
           (Object.hasOwn(artifact, 'execution_context_id') !== Object.hasOwn(artifact, 'capture_origin'))) {
           return false;
         }
+        if (Object.hasOwn(artifact, 'completion') && !(artifactCompletions.has(artifact.completion) &&
+          ['javascript', 'wasm'].includes(artifact.kind) && artifact.capture_origin === 'network_response')) return false;
         if (artifact.kind === 'wasm_guest_adapter' && artifact.capture_origin !== 'native_wasm_guest') return false;
         // Request content and header blocks are created by one browser network record.
         if (networkRequestArtifactKinds.has(artifact.kind) !== (artifact.capture_origin === 'network_request') ||

@@ -23,7 +23,7 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/time/time.h"
-#include "brave/components/reverse_engineering_browser/browser/native_artifact_body_tee.h"
+#include "brave/components/reverse_engineering_browser/common/native_artifact_body_tee.h"
 #include "content/public/browser/child_process_security_policy.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"

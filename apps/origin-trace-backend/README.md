@@ -52,6 +52,19 @@ is skipped, counted and named by its line in `input_coverage.omissions`. The
 waits and the answer before a run ends are in
 [`protocol/http-api.md`](../../protocol/http-api.md#vm-analysis-runs).
 
+During a live session the launcher keeps the stored documents current with one
+`origin-trace-vm --follow` ([`src/vm/follow.rs`](src/vm/follow.rs)). It analyzes
+again each time the manifest or the capture provenance changed, and goes on in
+the same way, so a content is read and analyzed once however often the manifest
+grows. Events alone start no analysis, so the stored documents can lack the last
+samples while the session runs. The cleanup stops it with `SIGTERM` after the
+browser, the broker and the receiver, and it then analyzes what came since its
+last look: 0.05 s for a small session, and with an unoptimized build 0.2 s
+beside 100,000 events it had read before and 3.6 s for 100,000 new ones. After 5
+seconds it is killed, the launcher's log says `forcing owned child`, and the
+documents can stay as they were. A later analysis of the ended session, such as
+`get_vm_opcode_workspace`, reads the store itself and has everything.
+
 ## Locks and reader slots
 
 Reads of the stores and artifacts run on blocking threads, four at a time: each
@@ -181,7 +194,11 @@ one piece of memory), the index
 (`index`, `build`: SQLite checkpoints of the frame stack beside the stream in
 `recording-index/`), the verifier (`verify`) and the queries (`query`,
 `service`). `src/app/recording.rs` serves them; see
-[Recording streams](../../protocol/http-api.md). The stream stays the only
+[Recording streams](../../protocol/http-api.md). One worker (`follow`) indexes
+the open streams. It works on a stream that was just opened, that a request asks
+for or that the recorder's manifest says something new of, and looks at no other,
+so an idle backend costs one look at the manifest however many stream folders
+there are. The stream stays the only
 authority: an index that is missing, damaged, from another version or built from
 other words (its source's name, first words, words before the last checkpoint,
 every closed chunk's digest, length) is rebuilt, and a stream is never changed.
@@ -216,6 +233,8 @@ after the cctests with nothing but the folder and a cargo build:
 # Both kinds, as the Native V8 workflow's `read-v8-recordings` jobs run it on
 # what V8 wrote for x64 and for arm64: <folder>/javascript and <folder>/wasm.
 tools/read-v8-recordings.sh /path/to/folder
+# The same for a V8 that runs its code in a simulator, as the arm64 one does there.
+tools/read-v8-recordings.sh --simulated /path/to/folder
 # JavaScript only.
 REB_JS_STREAM_DIR=/path/to/dump cargo test --locked --lib \
   --manifest-path apps/origin-trace-backend/Cargo.toml \
@@ -227,6 +246,33 @@ set to a folder with no case it fails. A script V8 had already dropped has no
 file and is counted, not compared. V8's files are UTF-8 with each lone
 surrogate replaced, which a script marked as holding one is allowed; every other
 byte must match.
+
+## Guest VM states
+
+`src/vm_state/` reads the `states.bin` of a replay
+([contract](../../protocol/vm-states-v1.md)) and answers about it
+([design](../../docs/product/vm-states-v1.md)):
+
+- `machine` makes an index in one pass over the file: the changes of each cell, in
+  order, so that what a cell held at a step is one search. `column` keeps a long run
+  in a file without a name that is mapped, so a run does not have to fit into memory.
+- `finder` (JavaScript) and `finder_wasm` say which value has which role, `meaning`
+  which rule gives what an instruction stored, and `silent` which instructions wrote
+  a value that was there already. `model` puts them together.
+- `view`, `listing`, `trace` and `picture` make the answers.
+
+`src/vm_replay/` runs the job: it reads the dispatchers of a recording, writes a
+recipe, starts `tools/replay-recording.py` in a process group of its own, and keeps
+the four machines read last. Only `POST /api/recording/states/actions` starts it.
+
+Which runs of an instruction are looked at is drawn at uneven distances
+(`spread.rs`). Every n-th is wrong here: a guest VM runs in loops, and every n-th run
+can be the same place of the loop.
+
+`tests/support/vm_states.rs` has guests that run in the test and write what they
+hold, so each answer is checked against what the guest itself says. For timing,
+`cargo test --release --lib vm_state::tests::a_long_run -- --ignored --nocapture`
+reads a run of `STEPS` steps.
 
 ## Native Wasm observations
 
@@ -268,7 +314,8 @@ upstream semantic ancestor walks and block-hoisting expansion before they run.
 Every classification caller re-executes itself through a shared hidden worker
 entry, including the CLI, backend, API executable and Cargo harnesses. Packaged
 names do not change worker selection; no sibling analyzer is discovered.
-The standalone `OriginTraceVMAnalyzer` remains the live-session batch CLI.
+The standalone `OriginTraceVMAnalyzer` is the batch CLI and the one that follows
+a live session.
 Artifacts of any size are analyzed in full within a separate temporary heap
 ceiling: the machine's physical memory less a reserve. The worker allocator
 checks every allocation before calling the system allocator, including arena,

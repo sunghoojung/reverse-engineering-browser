@@ -394,15 +394,27 @@ struct VmAttribution {
     byte_size: u64,
 }
 
-pub(super) fn vm_kinds(root: &Path, artifact: &Value, byte_length: u64, cell_count: u64) -> Kinds {
+/// What a VM analysis says about a bytecode image: the `workspace` given, or
+/// the one published in the store.
+pub(super) fn vm_kinds(
+    root: &Path,
+    workspace: Option<&Value>,
+    artifact: &Value,
+    byte_length: u64,
+    cell_count: u64,
+) -> Kinds {
     let unavailable = |reason: &str| unclassified(byte_length, cell_count, reason);
-    let path = root.join(VM_WORKSPACE_DOCUMENT);
-    let Ok(file) = evidence::regular_file(&path) else {
-        return unavailable("VM analysis has not been published for this store.");
-    };
     // Typed fields keep only the attribution rows; other workspace fields are
     // skipped by the reader instead of being materialized.
-    let Ok(document) = serde_json::from_reader::<_, VmDocument>(BufReader::new(file)) else {
+    let document = if let Some(workspace) = workspace {
+        VmDocument::deserialize(workspace)
+    } else {
+        let Ok(file) = evidence::regular_file(&root.join(VM_WORKSPACE_DOCUMENT)) else {
+            return unavailable("VM analysis has not been published for this store.");
+        };
+        serde_json::from_reader(BufReader::new(file))
+    };
+    let Ok(document) = document else {
         return unavailable("The published VM analysis could not be read.");
     };
     let id = artifact["artifact_id"].as_str().unwrap_or("");

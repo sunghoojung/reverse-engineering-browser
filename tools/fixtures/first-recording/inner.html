@@ -1,0 +1,11 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>inner</title>
+<body><p>one</p><p>three</p>
+<script>
+const n = Number(new URLSearchParams(location.search).get("n"));
+var held = { list: [n, n * 2], owner: null };
+function twice(value) { return parent.heard(value * 2) + n; }
+function total() { let sum = 0; for (const value of held.list) sum += value; return sum; }
+parent.heard(n);
+</script>

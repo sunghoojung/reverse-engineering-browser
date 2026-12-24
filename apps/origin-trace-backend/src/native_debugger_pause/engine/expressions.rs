@@ -99,6 +99,31 @@ fn plain(value: &Val) -> String {
     }
 }
 
+/// Whether the text can be an expression at all, which V8 asks of a condition
+/// before it sets it. What the names in it mean is found when it runs.
+pub(super) fn compiles(source: &str) -> std::result::Result<(), String> {
+    let mut value = true;
+    let tokens = tokenize(source)?;
+    let mut at = 0;
+    while at < tokens.len() {
+        match (&tokens[at], value) {
+            (Token::Op(_), true) => return Err(format!("unexpected token {at}")),
+            (Token::Op("." | "["), false) => at += 1,
+            (Token::Op(_), false) => value = true,
+            (_, true) => value = false,
+            (_, false) => return Err("expected an operator".into()),
+        }
+        at += 1;
+        if tokens.get(at) == Some(&Token::Op("]")) {
+            at += 1;
+        }
+    }
+    if value {
+        return Err("unexpected end of input".into());
+    }
+    Ok(())
+}
+
 impl Engine {
     /// `index` counts from the innermost frame, as the contract numbers them.
     pub(super) fn evaluate_in_frame(

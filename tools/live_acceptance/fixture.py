@@ -124,6 +124,7 @@ class Fixture:
 
     def __init__(self) -> None:
         self._routes: dict[str, Handler] = {}
+        self._preflights: dict[str, Handler] = {}
         # Routes whose receipts keep only lengths and digests, so a volume case
         # does not hold every body it moved in this process.
         self._digests_only: set[str] = set()
@@ -144,6 +145,10 @@ class Fixture:
         self._routes[path] = handler
         if not keep_bodies:
             self._digests_only.add(path)
+
+    def preflight(self, path: str, handler: Handler) -> None:
+        """Answer this path's OPTIONS requests with `handler` instead of allowing them."""
+        self._preflights[path] = handler
 
     def route_prefix(self, prefix: str, handler: Handler) -> None:
         self._prefixes.append((prefix, handler))
@@ -170,7 +175,7 @@ class Fixture:
         if handler is None:
             handler = next((h for prefix, h in self._prefixes if request.path.startswith(prefix)), None)
         if request.method == "OPTIONS" and handler is not None:
-            return preflight(request)
+            return self._preflights.get(request.path, preflight)(request)
         if handler is None:
             return text_response(f"no fixture route {request.path}\n", "text/plain", status=404)
         return handler(request)
@@ -347,7 +352,7 @@ def _handler_class(fixture: Fixture) -> type[http.server.BaseHTTPRequestHandler]
                 play(offer, self.rfile, self.wfile, said)
             receipt.completed = True
 
-        do_GET = do_POST = do_PUT = do_OPTIONS = do_DELETE = _serve
+        do_GET = do_HEAD = do_POST = do_PUT = do_OPTIONS = do_DELETE = _serve
 
         def _read_body(self) -> tuple[bytes, bool]:
             if "chunked" in (self.headers.get("Transfer-Encoding") or "").lower():

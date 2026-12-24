@@ -104,7 +104,9 @@ ArtifactReceiveStatus ArtifactReceiver::ReceiveStreamFrame(std::istream& stream,
   const bool control = frame.op == ArtifactStreamOp::kCheckpoint ||
                        frame.op == ArtifactStreamOp::kEnd || frame.op == ArtifactStreamOp::kAbort;
   if (frame.protocol_version != kArtifactStreamProtocolVersion ||
-      frame.frame_size != kArtifactStreamFrameSize || frame.reserved0 != 0 ||
+      frame.frame_size != kArtifactStreamFrameSize ||
+      (frame.completion != ArtifactCompletion::kWhole &&
+       (frame.op != ArtifactStreamOp::kEnd || *ArtifactCompletionName(frame.completion) == '\0')) ||
       frame.session_id == 0 || frame.artifact_id == 0 || (!data && !control) ||
       (data ? frame.data_size == 0 || frame.data_size > kMaxArtifactStreamChunkBytes
             : frame.data_size != 0) ||
@@ -223,7 +225,8 @@ ArtifactReceiveStatus ArtifactReceiver::Checkpoint(Stream& open, const ArtifactS
   ArtifactHeader header = open.header;
   header.artifact_id = snapshot_id;
   header.content_size = open.size;
-  return Publish(header, open.url, open.mime_type, snapshot_name, digest);
+  return Publish(header, open.url, open.mime_type, snapshot_name, digest,
+                 ArtifactCompletion::kWhole);
 }
 
 ArtifactReceiveStatus ArtifactReceiver::End(const std::uint64_t artifact_id,
@@ -236,8 +239,15 @@ ArtifactReceiveStatus ArtifactReceiver::End(const std::uint64_t artifact_id,
     header.creator_event_id = frame.value;
   }
   const bool creator_valid = open.creator_pending ? frame.value != 0 : frame.value == 0;
+  // Only a script or a module the network sent has an end of its own to name: a
+  // body's is in its response_body record.
+  const bool completion_valid =
+      frame.completion == ArtifactCompletion::kWhole ||
+      (header.capture_origin == ArtifactCaptureOrigin::kNetworkResponse &&
+       (header.kind == ArtifactKind::kJavaScript || header.kind == ArtifactKind::kWasm));
   const std::array<std::uint8_t, 32> digest = open.sha256.Final();
-  if (!creator_valid || frame.content_size != open.size || !IsValidArtifactHeader(header) ||
+  if (!creator_valid || !completion_valid || frame.content_size != open.size ||
+      !IsValidArtifactHeader(header) ||
       (!IsZeroDigest(frame.expected_sha256) && digest != frame.expected_sha256)) {
     DropStream(artifact_id);
     return Reject(ArtifactReceiveStatus::kInvalid, "Invalid artifact stream end");
@@ -254,8 +264,8 @@ ArtifactReceiveStatus ArtifactReceiver::End(const std::uint64_t artifact_id,
   }
   const std::unique_ptr<Stream> ended = std::move(found->second);
   streams_.erase(found);
-  const ArtifactReceiveStatus published =
-      Publish(header, ended->url, ended->mime_type, ended->temporary_name, digest);
+  const ArtifactReceiveStatus published = Publish(header, ended->url, ended->mime_type,
+                                                  ended->temporary_name, digest, frame.completion);
   if (published == ArtifactReceiveStatus::kAccepted) {
     SaturatingAdd(stats_.streams_finished, 1);
   }

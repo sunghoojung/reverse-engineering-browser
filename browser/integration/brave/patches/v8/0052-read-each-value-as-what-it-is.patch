@@ -352,7 +352,7 @@ new file mode 100644
 index 00000000..0bb35cbf
 --- /dev/null
 +++ b/src/reb-replay/follower-variables.cc
-@@ -0,0 +1,410 @@
+@@ -0,0 +1,413 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -396,6 +396,9 @@ index 00000000..0bb35cbf
 +
 +// The scopes around the dispatcher in the frame's own function.
 +struct Scopes {
++  V8_STACK_ALLOCATED();
++
++ public:
 +  std::optional<DebugScriptScope> innermost;
 +  int closure = -1;  // the function itself, by its number
 +};

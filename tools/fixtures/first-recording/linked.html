@@ -1,0 +1,39 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>WebAssembly modules that share memory, functions and numbers</title>
+<script src="answer.js"></script>
+<script>
+(async () => {
+  let fixed = seed;
+  const note = (value) => { fixed = step(fixed, Number(value)); };
+  // The bytes of a module, from its parts.
+  const text = (name) => { const all = [...new TextEncoder().encode(name)]; return [all.length, ...all]; }, part = (id, ...lists) => { const all = [lists.length, ...lists.flat()]; return [id, ...size(all.length), ...all]; };
+  const size = (n) => n < 128 ? [n] : [n & 127 | 128, ...size(n >> 7)], body = (code, locals = []) => { const all = [...locals.length ? [1, ...locals] : [0], ...code, 11]; return [...size(all.length), ...all]; }, whole = (...parts) => new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, ...parts.flat()]);
+  const own = (name, ...bytes) => { const all = [...text(name), ...bytes]; return [0, ...size(all.length), ...all]; };
+  const I = 127, F = 124;
+  // The first has the memory, the table and a number that changes, and calls what it does not know.
+  const main = whole(part(1, [96, 1, I, 1, I], [96, 0, 0], [96, 2, I, F, 1, F]), part(2, [...text("env"), ...text("log"), 0, 0]), part(3, [0], [0], [2]), part(4, [112, 1, 2, 8]), part(5, [1, 1, 4]), part(6, [I, 1, 65, 5, 11]),
+    part(7, [...text("memory"), 2, 0], [...text("table"), 1, 0], [...text("top"), 3, 0], [...text("call"), 0, 1], [...text("grow"), 0, 2], [...text("mix"), 0, 3]),
+    part(10, body([32, 0, 65, 1, 106, 32, 0, 17, 0, 0]), body([32, 0, 64, 0]), body([32, 0, 183, 32, 1, 160, 159])), part(11, [0, 65, 8, 11, 4, 1, 2, 3, 4]), own("made by", 111, 119, 110));
+  // The second is linked to it: it adds itself to the table, and moves the number.
+  const side = whole(part(1, [96, 1, I, 1, I]), part(2, [...text("env"), ...text("memory"), 2, 0, 1], [...text("env"), ...text("table"), 1, 112, 0, 2], [...text("env"), ...text("top"), 3, I, 1], [...text("GOT"), ...text("at"), 3, I, 0]), part(3, [0], [0]), part(7, [...text("twice"), 0, 0], [...text("read"), 0, 1]), part(9, [0, 35, 1, 11, 2, 0, 1]),
+    part(10, body([35, 0, 65, 1, 106, 36, 0, 32, 0, 65, 2, 108]), body([32, 0, 40, 2, 0])));
+  const heard = [], imports = { env: { get log() { heard.push("asked"); return (n) => { heard.push(n); if (n === 13) throw new RangeError("own"); return n + 100; }; } } };
+  const first = await WebAssembly.instantiate(main, imports), { memory, table, top, call, grow, mix } = first.instance.exports;
+  note(WebAssembly.Module.imports(first.module).length * 10 + WebAssembly.Module.exports(first.module).length); note(WebAssembly.Module.customSections(first.module, "made by")[0].byteLength); note(mix(7, 9.5)); note(new Uint8Array(memory.buffer)[10]);
+  try { call(0); } catch (error) { note(error instanceof WebAssembly.RuntimeError); note(error.message.length); }
+  // Functions of the page in the table: only those of a module go there.
+  try { table.set(0, () => 1); } catch (error) { note(error.name.length); }
+  const wrapped = await WebAssembly.instantiate(whole(part(1, [96, 1, I, 1, I]), part(2, [...text("e"), ...text("f"), 0, 0]), part(7, [...text("f"), 0, 0])), { e: { f: (n) => { heard.push("page " + n); return n * 3; } } }); table.set(0, wrapped.instance.exports.f); note(call(0)); note(table.get(0) === wrapped.instance.exports.f);
+  const base = table.length; note(table.grow(2, null)); const at = new WebAssembly.Global({ value: "i32" }, 2), linked = new WebAssembly.Instance(new WebAssembly.Module(side), { env: { memory, table, top }, GOT: { at } });
+  note(base); note(top.value); note(call(2)); note(table.get(2) === linked.exports.twice); note(top.value); top.value = 40; note(call(2)); note(top.value); try { at.value = 1; } catch (error) { note(error.name.length); }
+  // Memory that grows from both sides, and what the page still had of it.
+  const old = memory.buffer, view = new DataView(old); view.setInt32(16, 77, true); note(linked.exports.read(16)); note(grow(1)); note(old.byteLength); note(old === memory.buffer); try { view.getInt32(16, true); } catch (error) { note(error.name.length); } note(new DataView(memory.buffer).getInt32(16, true)); note(memory.grow(1)); note(memory.buffer.byteLength / 65536); note(grow(9)); try { memory.grow(9); } catch (error) { note(error.name.length); }
+  try { linked.exports.read(-1); } catch (error) { note(error.message.length); } new Uint32Array(memory.buffer, 1000, 4).set([1, 2, 3, 4]); note(linked.exports.read(1008));
+  // Errors that go through a module, and code that does not link or is none.
+  const thrown = (work) => { try { return work(); } catch (error) { return error.name.length; } }; const logging = await WebAssembly.instantiate(whole(part(1, [96, 1, I, 1, I]), part(2, [...text("env"), ...text("log"), 0, 0]), part(3, [0]), part(7, [...text("run"), 0, 1]), part(10, body([32, 0, 16, 0, 65, 1, 106]))), imports);
+  note(logging.instance.exports.run("5")); note(thrown(() => logging.instance.exports.run(13))); note(logging.instance.exports.run({ valueOf: () => 3 })); note(thrown(() => new WebAssembly.Instance(first.module, {}))); note(thrown(() => new WebAssembly.Instance(first.module, { env: { log: 1 } }))); note(thrown(() => new WebAssembly.Module(new Uint8Array(4)))); note(WebAssembly.validate(main.slice(0, 40)));
+  note(await WebAssembly.compile(main.slice(0, 60)).catch((error) => error.name.length)); note(heard.join().length); structuredClone(first.module); const again = await WebAssembly.instantiate(first.module, imports); note(again.exports.memory === memory); note(Object.isFrozen(again.exports)); note(WebAssembly.Module.exports(first.module).map((one) => one.kind).join().length);
+  answer(fixed, step(fixed, Math.floor(performance.now())));
+})();
+</script>

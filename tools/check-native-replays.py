@@ -34,8 +34,9 @@ BROWSER_GLOBAL = WALKER.with_name("dumps") / "brave-1.99.57-window.json.gz"
 EMPTY_BITS = 1
 RECORD_BIT, ENTRY_BIT = 1 << 63, 1 << 62
 STREAM_BEGIN, STREAM_END, TASK_BEGIN, BLOB_BEGIN, BLOB_DATA = 1, 8, 9, 4, 5
-JS_FUNCTION, JS_SCRIPT = 0x10, 0x17
+JS_FUNCTION, JS_REALM, JS_SCRIPT = 0x10, 0x15, 0x17
 HOST_ENTITY, HOST_CALL, HOST_RETURN, HOST_READ, HOST_PLACE = 0x30, 0x32, 0x33, 0x39, 0x3E
+HOST_ENTER, HOST_EXIT = 0x34, 0x35
 FUNCTION_ENTITY = 2
 WASM_CALL_WENT_ON = 12  # a kind of HOST_READ
 INT_TAG, NOT_KEPT_TAG = 0x04, 0x0D
@@ -67,20 +68,26 @@ REFUSED = {
     "host-inputs-Light-WasmBytesOfAnotherThread": "missed calls between the page and the browser",
 }
 
+# Recordings in which the likeliest answer, where the stream does not say, is the
+# wrong one. The replay has to notice, and to say what it chose.
+LEFT = {
+    "host-inputs-WrongGuess": "which of several proxies",
+}
+
 # Recordings that end matched_incomplete: the page was given something the stream
 # says it does not hold. The replay goes on without it, and has to name it.
 LACKS = {
     # A stack the embedder made up, which looks like one of V8's.
     "host-inputs-Light-Errors": "the text the browser gave as the stack of an error",
+    # A browser that did not say which message such an error was made with.
+    **dict.fromkeys(("host-inputs-Light-PageOlderFirstLine", "host-inputs-Twin-PageOlderFirstLine"),
+                    "the text of the stack of an error the browser made"),
 }
 
-# Where the recorded stack ran out depends on how the recording process was laid
-# out: in some layouts the frame that did not fit was one being entered, and V8
-# has checks before that one. Such a recording is refused for that, and in the
-# other layouts it matches.
-MAY_BE_REFUSED = dict.fromkeys(
-    ("recursion-to-a-stack-overflow", "stack-overflow-in-a-getter-and-a-callback"),
-    "ran out of stack while entering a function")
+# In V8's simulator of another processor the code of the page has a stack of its
+# own, and no limit gives one of V8's functions the room it had. A replay there
+# says that it is not sure of the call that ran out.
+UNSURE_IN_A_SIMULATOR = "which call of the page ran out of stack"
 
 # What a test program ran V8 with beside --reb-recording.
 FLAGS = {"host-inputs-LongStringsTheValve": "--reb-recording-max-value-bytes=1000"}
@@ -95,11 +102,14 @@ def flags_of(name):
 
 # A light recording, and the complete recording of the same scripts and inputs.
 LIGHT, TWIN = "host-inputs-Light-", "host-inputs-Twin-"
+# Here the browser did the same things in another order in the two.
+OTHER_ORDER = {"host-inputs-Light-PageCompilesSeveral"}
 
 
 def words_of(folder):
     words = []
     chunks = sorted((folder / "streams/1").glob("*.rebr"), key=lambda path: int(path.stem))
+    assert chunks, f"{folder.name} has no words: its test left no recording"
     for number, chunk in enumerate(chunks):
         data = chunk.read_bytes()
         assert data[:8] == b"REBCHNK1" and int(chunk.stem) == number, chunk
@@ -126,15 +136,16 @@ def records(words):
 
 
 def may_differ(words):
-    """The recorder's clock, the hash of V8's flags and two machine addresses."""
+    """The recorder's clock, the hash of V8's flags, and at a full stack how much of
+    it there was and what the compiler kept of the variables."""
     own = set()
-    for at, kind, payload, _ in records(words):
+    for at, kind, payload, count in records(words):
         if kind == STREAM_BEGIN:
             own |= {at + 1, at + 3}
         elif kind == TASK_BEGIN:
             own.add(at + 1)
         elif kind == HOST_READ and payload & 0xFF == 4:
-            own |= {at + 1, at + 2}
+            own |= {at + 1, at + 2, *range(at + 9, at + 1 + count)}
     return own
 
 
@@ -146,18 +157,23 @@ def first_difference(recorded, replayed):
     return None if len(recorded) == len(replayed) else min(len(recorded), len(replayed))
 
 
-def by_script_order(words):
-    """The words with each script ID replaced by the order of its script.
+def by_order(words):
+    """The words with each script ID and each realm's name replaced by its order.
 
     V8 numbers a text it compiles again as a new script where every step is
-    recorded, and the replay's numbers are its own."""
+    recorded, and the replay's numbers are its own. A realm the inspector looks at
+    has its ID for a name, which a light stream does not hold, so the replay of
+    one numbers every realm."""
     low, changed = (1 << 32) - 1, list(words)
-    numbers = {0: 0}
+    numbers, realms = {0: 0}, {}
     # A function that crosses can stand before the script it is of.
     for _, kind, payload, _ in records(words):
         if kind == JS_SCRIPT:
             numbers.setdefault(payload & low, len(numbers))
-    for at, kind, _, count in records(words):
+    for at, kind, payload, count in records(words):
+        if kind == JS_REALM:
+            changed[at] = words[at] - payload + realms.setdefault(payload, len(realms) + 1)
+            continue
         if kind == JS_SCRIPT:
             where = at
         elif kind == JS_FUNCTION:
@@ -198,9 +214,18 @@ def write_recording(folder, words):
     write_manifest(folder)
 
 
+# What a replay that left or was refused says of a program the browser was not built with.
+OTHER_BUILD = "this program was not built from the sources of the browser that made the recording"
+
+
 class Replays:
-    def __init__(self, program, scratch, failures=None):
+    def __init__(self, program, scratch, failures=None, simulated=False):
         self.program, self.scratch, self.failures, self.count = program, scratch, failures, 0
+        self.simulated = simulated
+
+    def is_unsure(self, answer):
+        return (self.simulated and answer["verdict"] == "matched_incomplete"
+                and UNSURE_IN_A_SIMULATOR in answer["why"])
 
     def run(self, recording, name, *extra, global_file=None, env=None):
         self.count += 1
@@ -241,6 +266,7 @@ def check_recording(replays, folder):
     recorded = words_of(folder)
     refused = REFUSED.get(name)
     lacks = LACKS.get(name)
+    chose = LEFT.get(name)
     wrong = None
     if answer["verdict"] == ("matched_incomplete" if lacks else matched_as(recorded)):
         replayed = words_of(answer["out"] / "recording")
@@ -253,10 +279,18 @@ def check_recording(replays, folder):
             wrong = "matched, and it is one that is refused"
         if not wrong and lacks and lacks not in answer["why"]:
             wrong = f"does not name what the recording lacks: {answer['why']}"
-    elif answer["verdict"] == "refused" and name in MAY_BE_REFUSED and MAY_BE_REFUSED[name] in answer["why"]:
+        if not wrong and chose:
+            wrong = "matched, and its guess is wrong"
+    elif answer["verdict"] == "left" and chose:
+        if not any(chose in guess["what"] for guess in answer["guesses"]):
+            wrong = f"does not name its guess: {answer['guesses']}"
+    elif replays.is_unsure(answer):
         pass
     elif answer["verdict"] != "refused" or not refused or refused not in answer["why"]:
         wrong = f"{answer['verdict']} at word {answer.get('word')}: {answer['why']} ({answer.get('place')})"
+    # The tests and the program are of one build.
+    if not wrong and not (answer["sources"]["recorded"] == answer["sources"]["program"] == f"{recorded[3] >> 32:08x}"):
+        wrong = f"names other sources than those both were built from: {answer['sources']}"
     if wrong and replays.failures:
         shutil.copytree(folder, replays.failures / name / "recorded", dirs_exist_ok=True)
         if answer["out"].is_dir():
@@ -273,9 +307,9 @@ def what_a_light_replay_wrote(replays, folder, answer, replayed):
             kind == HOST_CALL for _, kind, _, _ in records(words_of(folder))):
         return "no call place was compared"
     twin = folder.with_name(folder.name.replace(LIGHT, TWIN))
-    answer["twin"] = twin.is_dir()
+    answer["twin"] = twin.is_dir() and folder.name not in OTHER_ORDER
     if answer["twin"]:
-        differs = first_difference(by_script_order(words_of(twin)), by_script_order(replayed))
+        differs = first_difference(by_order(words_of(twin)), by_order(replayed))
         if differs is not None:
             return f"called {answer['verdict']}, and word {differs} of the replay is not that of {twin.name}"
     # V8 settles the promises of the page's asynchronous WebAssembly calls itself.
@@ -286,7 +320,9 @@ def what_a_light_replay_wrote(replays, folder, answer, replayed):
         return None
     again = replays.run(answer["out"] / "recording", folder.name, global_file=folder / "global.json")
     wrong = None
-    if again["verdict"] != matched_as(replayed):
+    # What the replay of a recording that lacks something writes can lack the same.
+    lacks_it_too = folder.name in LACKS and again["verdict"] == "matched_incomplete" and LACKS[folder.name] in again["why"]
+    if again["verdict"] != matched_as(replayed) and not lacks_it_too and not replays.is_unsure(again):
         wrong = f"its replay is {again['verdict']} when replayed: {again['why']} ({again.get('place')})"
     else:
         differs = first_difference(replayed, words_of(again["out"] / "recording"))
@@ -348,23 +384,54 @@ def drop_script(words):
     return at
 
 
+def other_sources(change):
+    """|change| in a recording of a browser that was built from other sources."""
+    def alter(words):
+        words[3] ^= 1 << 32
+        return change(words)
+    return alter
+
+
 def other_version(words):
     words[2] += 1
     return 2
 
 
-def module_bytes(words):
-    """The bytes of the stream's first blob that is a WebAssembly module."""
-    data = b""
+def a_full_stack_of_a_development_build(words):
+    """Each says how much room there was, and not from where: the high half of its limit is zero."""
+    full = [at for at, kind, payload, count in records(words)
+            if kind == HOST_READ and payload & 0xFF == 4 and count >= 12]
+    for at in full:
+        assert words[at + 2] >> 32 == 1, words[at + 2]
+        words[at + 2] &= (1 << 32) - 1
+    # The first one in a call of V8's, where the room says which call it was.
+    first = next((at for at in full if words[at + 7] >> 32), None)
+    assert first is not None, f"none of its {len(full)} full stacks is in a call of V8's"
+    return first
+
+
+def check_older_full_stack(replays, folder):
+    if replays.simulated:  # its pages run on two stacks, and the test records none that is full
+        return []
+    return [check_altered(replays, folder, f"{folder.name}, of a development build",
+                          a_full_stack_of_a_development_build, "refused",
+                          lambda answer, at: "in another form than this version reads" in answer["why"]
+                          and answer["word"] == at)]
+
+
+def blob_with(words, start=b"", inside=b""):
+    """The bytes of the stream's first blob that begins with |start| and has |inside|."""
+    blobs = []
     for at, kind, payload, count in records(words):
         if kind == BLOB_BEGIN:
-            if data[:4] == b"\0asm":
-                break
-            data = b""
+            blobs.append([])
         elif kind == BLOB_DATA:
-            data += struct.pack(f"<{count}Q", *words[at + 1:at + 1 + count])[:payload]
-    assert data[:4] == b"\0asm"
-    return data
+            blobs[-1].append(struct.pack(f"<{count}Q", *words[at + 1:at + 1 + count])[:payload])
+    return next(data for data in map(b"".join, blobs) if data.startswith(start) and inside in data)
+
+
+def module_bytes(words):
+    return blob_with(words, start=b"\0asm")
 
 
 def without_a_call(replays, folder):
@@ -419,6 +486,19 @@ def check_broken(replays, folders, scratch):
                                  lambda answer, _: "no text for script" in answer["why"]))
     checked.append(check_altered(replays, stack, "another V8", other_version, "refused",
                                  lambda answer, _: "was made by V8" in answer["why"]))
+    # A program that was left from an earlier build says so, unless it played it all.
+    def names_the_build(answer, _):
+        sources = answer["sources"]
+        return OTHER_BUILD in answer["why"] and sources["recorded"] != sources["program"]
+
+    assert not any(OTHER_BUILD in one for one in checked), checked
+    checked.append(check_altered(replays, stack, "another input, of another build",
+                                 other_sources(add_to_last_return(1)), "left", names_the_build))
+    checked.append(check_altered(replays, stack, "no text for a script, of another build",
+                                 other_sources(drop_script), "refused", names_the_build))
+    checked.append(check_altered(replays, stack, "the same, of another build", other_sources(lambda words: 0), "matched",
+                                 lambda answer, _: answer["why"] == ""))
+    checked += check_older_full_stack(replays, folders / "host-inputs-LimitGrowing")
     page = folders / "host-inputs-Replay-globals"
     for change, verdict, expect in (
             (not_enumerable, "left", after), (other_order, "left", after),
@@ -496,6 +576,7 @@ def check_light_broken(replays, folders):
                 ("another V8", other_version, "refused",
                  lambda answer, _: "was made by V8" in answer["why"])):
             checked.append(check_altered(replays, folder, f"{folder.name}, {name}", change, verdict, expect))
+    checked += check_older_full_stack(replays, folders / f"{LIGHT}LimitGrowing")
     # The recorder that wrote version 2 did not say which arrays were frozen, and
     # no step is compared that would show it.
     folder = next(iter(sorted(folders.glob(f"{LIGHT}objects-*"))))
@@ -643,6 +724,83 @@ def check_not_whole(replays, folders, scratch):
     return checked
 
 
+def check_cut_in_page_code(replays, folders):
+    """A page that runs when its process ends leaves a stream cut in the middle of its code."""
+    checked = []
+
+    def cut(source, words):
+        folder = replays.scratch / f"cut-{replays.count}"
+        write_recording(folder, words)
+        manifest = json.loads((folder / "manifest.json").read_text())
+        manifest["streams"][0]["state"] = "producer_gone"
+        (folder / "manifest.json").write_text(json.dumps(manifest))
+        if (source / "global.json").is_file():
+            shutil.copy(source / "global.json", folder)
+        return folder
+
+    # Every step up to the last word matches, and so does every state up to there.
+    # The replay's own recording has all those words and then an end, as its readers need.
+    stack = folders / "host-inputs-Replay-values-stack-machine"
+    ran, truth = words_of(stack), named_replay_checks.truth_of(stack)
+    recipe = named_replay_checks.javascript_recipe(
+        stack, [("switch (op)", ["pc", "op", "sp", "count", "limit", "stack"])])
+    # The page's decisions stand between the records.
+    steps = set(range(len(ran))) - {word for at, _, _, count in records(ran) for word in range(at, at + 1 + count)}
+    before = 0
+    for part in (3, 6, 9):
+        words = ran[:sorted(steps)[len(steps) * part // 10] + 1]
+        answer, _, read = named_replay_checks.lines_of(replays, cut(stack, words), recipe, stack.name)
+        told = f"a complete recording of {len(words)} words: {answer['verdict']}, {len(read)} states: {answer['why']}"
+        assert answer["verdict"] == "matched" and answer["ended_by"] == "process_exit", told
+        replayed = words_of(answer["out"] / "recording")
+        assert first_difference(words, replayed[:len(words)]) is None, told
+        assert whole(replayed) and replayed[-1] == len(replayed) - 2, (told, replayed[-1], len(replayed))
+        assert before <= len(read) <= len(truth), told
+        assert [named_replay_checks.plain(state["values"]) for state in read] == truth[:len(read)], told
+        before = len(read)
+        checked.append(told)
+    assert before > 100, before
+    # A dialog that is open when the process ends leaves the page in a call. The
+    # word after a whole record is the one V8 had in progress.
+    call = [at + 1 + count for at, kind, _, count in records(ran) if kind == HOST_CALL][-1]
+    answer = replays.run(cut(stack, ran[:call] + [0]), stack.name)
+    assert answer["verdict"] == "matched" and answer["word"] == call, answer
+
+    # A light recording has no step after its last input, so where the page's code
+    # still ran the replay names that input. Where it did not, nothing is missing.
+    page = folders / f"{LIGHT}PageOptions"
+    ran = words_of(page)
+    found = list(records(ran))
+    inside = next(at + 1 + count for at, kind, _, count in found[len(found) // 2:] if kind == HOST_RETURN)
+    outside = next(at + 1 + count for at, kind, _, count in found if kind == HOST_EXIT)
+    for end, verdict in ((inside, "matched_incomplete"), (outside, "matched")):
+        answer = replays.run(cut(page, ran[:end] + [0]), page.name)
+        told = f"a light recording of {end} words: {answer['verdict']}: {answer['why']}"
+        assert answer["verdict"] == verdict and answer["ended_by"] == "process_exit", told
+        assert ("the steps after the last input, at word" in answer["why"]) == (verdict != "matched"), told
+        checked.append(told)
+    for line in checked:
+        print("  " + line, flush=True)
+    return checked
+
+
+def check_what_is_not_said(replays, folders):
+    """States after the page read what the recording does not say are not called agreed."""
+    checked = []
+    for name in ("host-inputs-Twin-PageOlderFirstLine", "host-inputs-Light-PageOlderFirstLine"):
+        source = blob_with(words_of(folders / name), inside=b"switch (at)").decode("ascii")
+        recipe = {"schema": "reb-replay-values-v1", "javascript": [{"names": ["at"], "site": {
+            "source_sha256": hashlib.sha256(source.encode("utf-16-le")).hexdigest(),
+            "anchor_offset": source.index("switch (at)")}}]}
+        answer, _, read = named_replay_checks.lines_of(replays, folders / name, recipe)
+        told = f"{name}: {answer['verdict']}, {[(state['values'], state['agreed']) for state in read]}"
+        assert answer["verdict"] == "matched_incomplete", told
+        assert [(state["values"], state["agreed"]) for state in read] == [([0], True), ([1], True), ([2], False)], told
+        checked.append(told)
+        print("  " + told, flush=True)
+    return checked
+
+
 def check_host_zone(replays, folders):
     """The time zone is the recording's: another one on the host changes nothing."""
     # A zone no recording is made in, 45 minutes off any whole hour.
@@ -702,6 +860,7 @@ def main():
     parser.add_argument("--recordings", type=Path, required=True)
     parser.add_argument("--report", type=Path)
     parser.add_argument("--jobs", type=int, default=os.cpu_count())
+    parser.add_argument("--simulated", action="store_true", help="V8 runs its code in a simulator of another processor")
     args = parser.parse_args()
     folders = args.recordings.resolve() / "javascript"
     names = sorted(path for path in folders.iterdir() if (path / "streams/1").is_dir())
@@ -713,7 +872,8 @@ def main():
     failures, told, tally = [], {}, collections.Counter()
     with tempfile.TemporaryDirectory() as directory:
         scratch = Path(directory).resolve()
-        replays = Replays(args.program.resolve(), scratch, args.report and args.report.resolve().parent / "failed-replays")
+        replays = Replays(args.program.resolve(), scratch, args.report and args.report.resolve().parent / "failed-replays",
+                          args.simulated)
         with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
             for name, answer, wrong in pool.map(lambda path: check_recording(replays, path), names):
                 tally[answer["verdict"]] += 1
@@ -733,12 +893,14 @@ def main():
             ("light broken", lambda: check_light_broken(replays, folders)),
             ("crafted", lambda: check_crafted(replays, folders, scratch)),
             ("not whole", lambda: check_not_whole(replays, folders, scratch)),
+            ("cut in page code", lambda: check_cut_in_page_code(replays, folders)),
             ("named", lambda: named_replay_checks.check_all(
                 replays, folders, lambda folder: module_bytes(words_of(folder)),
                 lambda folder: matched_as(words_of(folder)), lambda folder: without_a_call(replays, folder))),
             ("followed", lambda: followed_replay_checks.check_all(
                 replays, folders, lambda folder: module_bytes(words_of(folder)),
                 lambda folder: matched_as(words_of(folder)))),
+            ("what is not said", lambda: check_what_is_not_said(replays, folders)),
             ("host zone", lambda: check_host_zone(replays, folders)),
             ("browser global", lambda: check_browser_global(replays, args.program.resolve(), folders, scratch)),
         ):

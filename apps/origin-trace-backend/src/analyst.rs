@@ -85,7 +85,7 @@ const NOT_SOURCES: [&str; 8] = [
 ];
 /// The manifest fields a script sees for the selected artifact. Its bytes
 /// follow the runner's JSON header instead of being copied into it.
-const SELECTED_FIELDS: [&str; 16] = [
+const SELECTED_FIELDS: [&str; 17] = [
     "protocol_version",
     "artifact_id",
     "session_id",
@@ -102,6 +102,7 @@ const SELECTED_FIELDS: [&str; 16] = [
     "byte_size",
     "sha256",
     "sensitive",
+    "completion",
 ];
 /// The evidence lists of a run, which reach the runner apart from its header.
 const EVIDENCE_LISTS: [&str; 4] = ["events", "artifacts", "trace_edges", "signal_profiles"];

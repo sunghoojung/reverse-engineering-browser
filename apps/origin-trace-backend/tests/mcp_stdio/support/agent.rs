@@ -48,8 +48,12 @@ impl AgentFixture {
             format!(
                 r#"#!/bin/bash
 set -euo pipefail
+if [[ -e "$HOME/browser-is-missing" ]]; then
+  echo 'REB_LIVE_SESSION_FAILURE: no browser is here'
+  exit 1
+fi
 mkdir -p "$REB_LIVE_SESSION_ROOT"
-dir="$REB_LIVE_SESSION_ROOT/$((4242 + $(ls "$REB_LIVE_SESSION_ROOT" | wc -l)))"
+dir="$REB_LIVE_SESSION_ROOT/$((4242 + $(ls "$REB_LIVE_SESSION_ROOT" | grep -c '^[0-9]*$' || true)))"
 mkdir -p "$dir/profile" "$dir/artifacts"
 printf '%s\n' "$REB_NATIVE_WASM_DISPATCH $REB_CAPTURE_CATEGORY_MASK $REB_USE_SYSTEM_KEYCHAIN $REB_CONSOLE_DOCUMENT_START $REB_CAPTURE_REQUEST_CONTENT ${{REB_NATIVE_JS_INVOCATION_SITES-unset}} ${{REB_NATIVE_JS_INVOCATION_DIGESTS-unset}}" > "$dir/options"
 printf '%s\n' "${{REB_NATIVE_JS_INVOCATION_IF_SUPPORTED-unset}} ${{REB_JS_INVOCATION_SITE_STORE-unset}}" > "$dir/site-store"
@@ -106,7 +110,7 @@ for _ in $(seq 1 400); do [[ -e "$dir/broker.ready" ]] && break; sleep 0.05; don
 backend=$!
 echo "$backend" > "$dir/backend.pid"
 # The real launcher's words when it found no browser left to close.
-trap '[[ -e "$dir/browser-closed" ]] && echo "Live session cleanup started: browser=none broker=$broker"; kill "$broker" 2>/dev/null || true; wait "$broker" 2>/dev/null || true; kill "$backend" 2>/dev/null; wait "$backend" 2>/dev/null; echo ended > "$dir/ended"; exit 0' TERM
+trap '[[ -e "$dir/browser-closed" ]] && echo "Live session cleanup started: browser=none broker=$broker"; kill "$broker" 2>/dev/null || true; wait "$broker" 2>/dev/null || true; kill "$backend" 2>/dev/null; wait "$backend" 2>/dev/null; echo ended > "$dir/ended"; while [[ -e "$HOME/storing-is-slow" ]]; do sleep 0.1; done; exit 0' TERM
 for _ in $(seq 1 400); do [[ -s "$dir/research-ui.endpoint" ]] && break; sleep 0.05; done
 echo "Origin Trace live session $(basename "$dir")"
 # A test that fails before it ends this session removes the root without
@@ -156,6 +160,10 @@ wait "$backend"
             )
             .env("REB_LIVE_SESSION_ROOT", &self.sessions)
             .env("REB_BRAVE_BINARY", self.root.path().join("brave.sh"))
+            .env(
+                "REB_ORIGIN_TRACE_BACKEND",
+                env!("CARGO_BIN_EXE_origin-trace-backend"),
+            )
             .env("REB_CONSOLE_DOCUMENT_START", "1")
             .env("REB_CAPTURE_REQUEST_CONTENT", "1")
             .env(
@@ -201,8 +209,10 @@ wait "$backend"
         &self.home
     }
 
+    /// The folder agent sessions share, inside the session root this fixture
+    /// names.
     pub(crate) fn agent_sessions(&self) -> std::path::PathBuf {
-        self.home.join(".config/origin-trace/agent-sessions")
+        self.sessions.join("agent-sessions")
     }
 
     /// The capture browser is closed by hand: its launcher finds it gone and

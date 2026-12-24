@@ -39,6 +39,10 @@ token and expects the verdict to be gone.
 `node tools/check-count-text.mjs` tests the count words and refuses a count in
 any UI script that is written with a fixed plural.
 
+`python3 tools/reload-button-texts.py --source <src>` takes the texts of the
+browser's reload and stop button from Chromium in every language, by which
+Origin Trace tells whether a tab loads.
+
 `python3 tools/update-chromium-names.py --write --source <src>` takes the names
 of the Chromium enum values the browser records by number (cookie exclusion and
 warning reasons, net errors, resource types, referrer policies, CSP directives)
@@ -102,18 +106,19 @@ holds:
 | --- | --- | --- |
 | `content` | The runbook's content flags, with `--promise-stacks` | baseline, #425 tabs, #427 headers, #428 bodies, #429 stacks, #430 cookies, #434 phase 1 debugger, #436 limits, Wasm sampling windows and reset |
 | `records` | The content flags | Records that builds through v0.6.0 lost or left unnamed: 15 POSTs that leave no hole in the session's numbers (#622); Wasm memory that grows in its first task, a transferred buffer, repeated contents and a `sourceURL` label (#622, #626); an endless Wasm task whose records arrive while it runs and outlive its process (#626); a module backlog named once a window (#572); invalid Wasm bytes, `WebAssembly.validate` and a module loaded twice (#633) |
+| `exchanges` | The content flags | Exchanges the capture left out or told wrongly, beside what the server saw: CORS preflights; what a service worker answered; who asked for each load the browser starts later; `data:` URLs, answers Opaque Response Blocking kept from the page, and requests the page's policy or the browser refused; and a shared worker's lost headers |
 | `volume` | The content flags | #428 and #436: over 256 MiB of request and 512 MiB of response bodies, each over 64 MiB, a 24 MiB script and 5,000 POSTs kept whole, while the browser process's footprint is measured against the same page in the same Brave without a session |
 | `wasm-every` | The content flags, with `--wasm-every-record` | The Wasm sampling loop with every record kept: one full `br_table` and `call_indirect` record per call, one unbroken ordinal, no sampling gap or overflow identity, and a `NOTE` with the page's calls per second, the store's records per second, the drain after the loop and the browser's footprint |
 | `tables` | The content flags, with `--js-invocation-sites` naming 300 functions of one served script and `--guest-adapter` naming the QuickJS fixture recipe with a sample limit of 65536 (needs `npm ci --ignore-scripts --prefix tools/quickjs-native-fixture`) | The limits of 64 and 256 that refused or dropped: every call of all 300 tracked functions in its own u32 slot with ordinals 0 to 2 and no invocation gap; 600 Console resource completions read in `more` pages with none dropped; 300 child documents whose first, 41st and last keep their document ID when they report again; over 256 QuickJS guest samples and 300 host records, each parented by a retained dispatch, with no sampling or host-parent gap |
 | `reserve` | The content flags, with `REB_ARTIFACT_DISK_RESERVE_MIB` 1 TiB above the free space | #436: every body is refused for the disk reserve and named so in its record, row and the session summary |
 | `metadata` | Without `--request-content`, `--confirm-sensitive-capture` and `--canvas-images` | No header, cookie or body value is recorded; an `eval` frame reports `source_not_retained` |
 | `no-stacks` | `--request-stacks=false` in place of `--request-stacks` | No stack walk runs |
-| `ends` | Four short content sessions, each ended another way | #629: Brave quit, Brave stopped by SIGTERM, a time limit that passes while Brave stays open, and a killed page process. Every stream's end record with the reason that fits and nothing dropped, the browser's queue delivered, and a session verdict without an unproven end |
+| `ends` | Seven short content sessions, each ended another way | #629, #694: Brave quit, Ctrl-C in the launcher's terminal, Brave stopped by SIGTERM, a time limit that passes while Brave stays open, a closed tab (needs Accessibility), a page left for another site, and a killed page process. Every stream's end record with the reason that fits and nothing dropped, the browser's queue delivered, all nine cookie reads of the page counted or, for the killed one, a gap that names the lost count, and a session verdict without an unproven end |
 | `workers` | Two sessions, the second with `--js-dispatch-sites` for the interpreters the first one stored | #674: dedicated workers from every kind of source, two workers of one script, a terminated one, a shared and a service worker and two worklets each write their own dispatch records |
 | `accounts` | Wasm sampling with a time limit the session reaches | #672: kept, identity and omitted counts add up to the steps the page made; #660: the broker's stop record counts named gaps apart from queue drops |
 | `recorded` | `--complete-recording`, ended by quitting Brave | Two tabs with a worker, a Wasm module and a request each: every stream whole, the functions that ran and the step of the request read back |
-| `sockets` | Two sessions: a content one that reaches its time limit, and one without content | [WebSockets](../protocol/native-websocket-v1.md) on a server of our own, from a page, a dedicated, a shared and a service worker, and as a `WebSocketStream`: text, binary, an empty message, 3 MiB, 2,000 small ones, with and without compression; refused, never answered, closed by either side, dropped, gone with its frame, refused by the page's policy, and still open at the limit. Every message in order with its size on the wire, who ended each and how, and the handshake's headers |
-| `pausing` | `--native-debugger` | #434: a conditional breakpoint with its scopes, step and resume, and a requested pause beside a busy iframe named as requested |
+| `sockets` | Two sessions: a content one that reaches its time limit, and one without content | [WebSockets](../protocol/native-websocket-v1.md) on a server of our own, from a page, a dedicated, a shared and a service worker, and as a `WebSocketStream`: text, binary, an empty message, 3 MiB, 2,000 small ones, with and without compression; refused, never answered, closed by either side, dropped, gone with its frame, refused by the page's policy, closed by the page too late and with messages unread, and still open at the limit. Every message in order with its size on the wire where the browser saw it, who ended each and how, and the handshake's headers |
+| `pausing` | `--native-debugger` | #434: a conditional breakpoint with its scopes, step and resume, and a requested pause with either a page or its busy iframe selected, named as requested. Then a page for each fault an older browser had: six ways to leave a stopped page, text that is no Unicode, large objects, values that are not available, private fields and entries, conditions that cannot work, a page that cannot answer, and the Console during navigations and with commands that wait for a busy page |
 
 It drives each page with `session_action` `open_url` (a trusted click opens the
 #425 popup), compares the stored evidence with the requests the fixture server
@@ -172,7 +177,8 @@ larger work, and compares two builds of the browser. See
 ## The first real recording
 
 `first-real-recording.py` records owned pages completely and, given a
-`reb-replay`, replays them, then prints what held for each. See the
+`reb-replay`, replays them, then prints what held for each. `--keep` keeps the session
+folders of the cases that passed too. See the
 [live check](../docs/development/complete-recording-live-check.md#start-with-one-command).
 
 ## Values of a replay
@@ -182,12 +188,24 @@ larger work, and compares two builds of the browser. See
 for a replay that is there already, from its `states.bin`. See
 [the replay tool](../docs/product/replay-tool-v1.md#values).
 
+## The replay program of a release
+
+`package-replay-program.py` packs `reb-replay` of a browser build, V8's data, the dumps of
+that browser's globals and the license notices into `reb-replay-vX.Y.Z-macos-arm64.zip`,
+after the packed program matched a recording of that browser. `replay_package.py` holds
+what such a ZIP and its folder have to be: `check` and `unpack`. The scripts of a release
+use it too, and `replay-package-test.py` tests all of it with synthetic files. See
+[the replay program](../docs/development/paired-release.md#the-replay-program).
+
 ## Shape of a page's global
 
 `tools/global-shape/collect.mjs` opens an owned loopback page in a browser with a new
 profile and writes what `walk.js` finds there: the names, kinds and order of
 everything on the page's global, with digests in place of values. `compare.mjs` names
-each difference between two dumps. The result and its use are in
+each difference between two dumps. With `--page full` it also leaves one dump for each
+kind of worker: dedicated, shared, service, and an audio worklet. The last two need a
+secure page, so not with `--insecure`. `browser.json` has the CDHash of the browser's app,
+so that dumps are not taken for those of another build. The result and its use are in
 [reading values from a replay](../docs/product/value-replay-v1.md#the-pages-global).
 
 ## Integrated browser inputs

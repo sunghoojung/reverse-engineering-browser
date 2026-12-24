@@ -9,7 +9,7 @@
 // anything on its own, output is labeled page JavaScript rather than
 // evidence, and every captured value is inserted as text.
 function createNativeConsoleDocumentStart(ctx) {
-  const {root, element, controls, recordLimit, recordBytes, numberId, transcript, boundary, button, enqueue} = ctx;
+  const {root, element, controls, recordLimit, recordBytes, numberId, transcript, boundary, button, loneNote, enqueue} = ctx;
   const ds = name => element(`ds-${name}`);
   const sequence = value => typeof value === 'string' && /^(0|[1-9][0-9]{0,19})$/.test(value);
   // Output sequences only grow within a browser session, whatever the set
@@ -136,7 +136,7 @@ function createNativeConsoleDocumentStart(ctx) {
     // snippet produced, never native capture evidence.
     label.textContent = provenance;
     row.append(label);
-    const output = document.createElement('pre'); output.textContent = record.text; row.append(output);
+    const output = document.createElement('pre'); output.textContent = record.text; loneNote(output, record.lone_surrogates); row.append(output);
     return row;
   }
   function apply(value, epoch = ctx.outputGeneration) {

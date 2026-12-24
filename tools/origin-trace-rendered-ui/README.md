@@ -443,9 +443,9 @@ must still draw the graph, not only its background.
 `test35MissingFinalHeaders` opens a content-session request the HTTP cache
 answered, which has only a provisional request block that an older browser's
 header budget refused ([missing final blocks](../../protocol/native-network-v3.md#missing-final-blocks)).
-At both sizes the Traffic footer must show one **2 header sets missing** item that
+At both sizes the Traffic footer must show one **Headers lost in 1 request** item that
 adds no footer line and leaves nothing cut off; Space must open its breakdown with
-the refused block and the request without the headers that were sent, each with its reason,
+the refused block and its reason, without the headers the cached answer never sent,
 and Escape must close it and return focus. The Headers tab must say the HTTP
 cache answered without sending a request and that the block was not retained;
 and the Cookies tab must list the hop with the same reason in place of a bare
@@ -471,7 +471,7 @@ size with the request open the footer must show a one-line button instead of
 the line, fully visible, which Return or Space opens to the whole sentence and
 Escape closes with focus kept; focus leaving it, a press elsewhere and closing
 the request close it too, and a request opened again starts with it closed.
-Beside `test35`'s **header sets missing** item, the two must not overlap when both are
+Beside `test35`'s **Headers lost** item, the two must not overlap when both are
 open, and each Escape must close only its own and not the request. Both themes,
 nothing clipped.
 
@@ -759,11 +759,18 @@ these tests:
 - `widths`: every box after the dock changed a screen's width stands where a
   fresh layout at that width puts it. WebKit can keep the old height of a grid
   row whose content wraps again;
+- `console`: every screen beside the tallest Console, which leaves it 246 px;
+- `messages`: the WebSocket message chosen by key is in view, also in a lower
+  window, and nothing around it is covered or cut off;
+- `traffic-end`: a row chosen at the end of the Traffic list is whole after the
+  inspector and the status line took their height;
+- `vm-live`: the state panel of the VM tab's Live fixture is as high as its
+  tables and their scrollbars after every width change;
 - `vm-fold`: one, two and all strong VM findings at many heights: the list ends
   on whole rows, and the selected row is in view after every selection and
   after the weak findings are opened and folded.
 
-`screens` and `vm-fold` run twice, with scrollbars that take width, as in CI,
+All but `widths` run twice, with scrollbars that take width, as in CI,
 and with overlay ones. The first faults are printed and all of them are in
 `build/webkit-layout/<case>-<scrollbars>.txt`. To look at one, let the case
 write a PNG there with `await layoutHost.postMessage({shot: 'name'})`. After one

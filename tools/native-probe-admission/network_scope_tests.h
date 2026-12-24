@@ -4,6 +4,8 @@
 
 #include <chrono>
 #include <memory>
+#include <set>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -76,6 +78,23 @@ void BrowserInternalExclusion() {
     assert(request.recorded() && static_cast<std::uint8_t>(request.scheme_class) == expected);
     const auto event = One(queue);
     assert(event.header.scheme_class == expected && Core(event).header.scheme_class == expected);
+  }
+
+  // The payload spells out the one scheme the class does not say.
+  const std::string long_host(200, 'h');
+  for (const auto& [scheme, host, payload] : std::array<std::array<std::string_view, 3>, 6>{
+           {{"myapp", "", "GET myapp:"},
+            {"ftp", "files.test", "GET ftp://files.test"},
+            {"https", "a.test", "GET a.test"},
+            {"blob", "", "GET "},
+            {"", "", "GET "},
+            {"https", long_host, ""}}}) {
+    static_cast<void>(sink.RecordRequestInitiated(4, "GET", scheme, host));
+    const auto event = One(queue);
+    const bool cut = host.size() == long_host.size();
+    assert((event.header.flags & 1) == (cut ? 1 : 0));
+    assert(cut ? PayloadText(event) == "GET " + long_host.substr(0, 124)
+               : PayloadText(event) == payload);
   }
 
   auto opted_ring = std::make_unique<NativeProbeQueue>();
@@ -209,6 +228,86 @@ void RendererAnsweredRequests() {
                "add nothing\n";
 }
 
+// A request Blink refused itself is a start and an end that says why, though
+// its scheme is one the browser proxy finishes.
+void RequestsBlockedBeforeTheNetwork() {
+  using enum reb::NativeBlockedReason;
+  NativeProbeQueue queue;
+  ConfigureScope(queue, true, false, 63);
+  const auto refused = sink.RecordRequestInitiated(20, "POST", "https", "cdn.example.test");
+  const auto start = One(queue);
+  sink.RecordRequestBlocked(refused, kCsp, "/beacon?id=7", 12, "cdn.example.test", 8443);
+  const auto target_event = Pop(queue);
+  const auto target = TargetOf(target_event);
+  const auto end_event = One(queue);
+  const auto end = Core(end_event);
+  assert(target_event.header.parent_event_id == start.header.sequence_number &&
+         target.target_length == 12 && target.port == 8443);
+  assert(end.header.type == reb::EventType::kRequestFailed && end.header.request_id == 20 &&
+         end.header.frame_id == start.header.frame_id && end.header.error_code == -30 &&
+         end.header.status_code == 0 && end.header.flags == 0 && end.header.scheme_class == 2 &&
+         PayloadText(end_event) == "blocked_before_network; csp");
+
+  // A target past the inline prefix is kept whole, as one that was sent is.
+  const std::string long_path = "/beacon?data=" + std::string(300, 'x');
+  const auto sent_before = reb::mojom::NativeProbeHost::targets.load();
+  const auto long_start = sink.RecordRequestInitiated(21, "GET", "http", "example.test");
+  One(queue);
+  sink.RecordRequestBlocked(long_start, kMixedContent, long_path, long_path.size(), "example.test",
+                            -1);
+  const auto long_end = One(queue);
+  assert(reb::mojom::NativeProbeHost::targets == sent_before + 1 &&
+         reb::mojom::NativeProbeHost::target_origin == "http://example.test" &&
+         reb::mojom::NativeProbeHost::target_text == long_path &&
+         Core(long_end).header.error_code == -20 &&
+         PayloadText(long_end) == "blocked_before_network; mixed_content");
+
+  // Every reason has a name of its own, and none is cut by the payload.
+  std::set<std::string> names;
+  for (const auto reason : {kOther, kCsp, kMixedContent, kSameOriginMode, kNoCorsRedirectMode,
+                            kUnsupportedScheme, kIntegrityPolicy, kSubresourceFilter, kInspector,
+                            kUrlCredentials, kSvgImage, kSvgUseDataUrl}) {
+    const auto each = sink.RecordRequestInitiated(22, "GET", "https", "example.test");
+    One(queue);
+    sink.RecordRequestBlocked(each, reason, "/", 1, "example.test", -1);
+    Pop(queue);
+    const auto record = One(queue);
+    Core(record);
+    assert(PayloadText(record) == reb::NativeBlockedPayload(reason) &&
+           (record.header.flags & static_cast<std::uint16_t>(reb::EventFlag::kPayloadTruncated)) ==
+               0);
+    names.emplace(PayloadText(record));
+  }
+  assert(names.size() == 12);
+  // Blink's one reason "origin" is four refusals: only a request whose mode was
+  // same-origin says so.
+  static_assert(reb::NativeOriginBlockedReason(true, false, false) == kSameOriginMode &&
+                reb::NativeOriginBlockedReason(true, false, true) == kSameOriginMode &&
+                reb::NativeOriginBlockedReason(false, false, true) == kUrlCredentials &&
+                reb::NativeOriginBlockedReason(false, false, false) == kSvgImage &&
+                reb::NativeOriginBlockedReason(false, true, false) == kSvgUseDataUrl &&
+                reb::NativeOriginBlockedReason(true, true, false) == kSvgUseDataUrl);
+
+  // The start's configuration is the only one that ends it, and a start that
+  // was not recorded has no end.
+  const auto stale = sink.RecordRequestInitiated(23, "GET", "https", "example.test");
+  One(queue);
+  ConfigureScope(queue, true, false, 64);
+  sink.RecordRequestBlocked(stale, kCsp, "/", 1, "example.test", -1);
+  transport.Disable();
+  const auto before = allocations.load();
+  const auto inactive = sink.RecordRequestInitiated(24, "GET", "https", "example.test");
+  sink.RecordRequestBlocked(inactive, kCsp, "/", 1, "example.test", -1);
+  assert(!inactive.recorded() && allocations == before && Drain(queue) == 0);
+
+  static_assert(
+      reb::NativeStarterOfInitiator(true, true) == reb::NativeRequestStarter::kModuleImport &&
+      reb::NativeStarterOfInitiator(false, true) == reb::NativeRequestStarter::kStyle &&
+      reb::NativeStarterOfInitiator(false, false) == reb::NativeRequestStarter::kNotKnown);
+  std::cout << "PASS requests Blink refuses before the network end with their reason and whole "
+               "target; stale and inactive starts add nothing\n";
+}
+
 // protocol/native-network-v3.md "Request owners and tabs": the loader's fetch
 // owner, not the running script, names a request's document or worker.
 void RendererFetchOwners() {
@@ -304,9 +403,22 @@ void ServiceWorkerRequestEnds() {
   static_cast<void>(sink.RecordRequestInitiated(5001, "POST", "http", "example.test"));
   const auto plain = Core(One(metadata));
   sink.RecordServiceWorkerRequestEnd(5001, "/upload", 7, -1, -3);
-  const auto aborted = Core(One(metadata));
+  const auto held = One(metadata);
+  const auto aborted = Core(held);
   assert(aborted.header.error_code == -3 && aborted.header.frame_id == plain.header.frame_id &&
-         aborted.header.scheme_class == 1);
+         aborted.header.scheme_class == 1 && aborted.header.status_code == 0 &&
+         PayloadText(held) == "failed");
+
+  // The worker answered with a redirect and nothing asked for its target.
+  static_cast<void>(sink.RecordRequestInitiated(5007, "GET", "https", "example.test"));
+  One(metadata);
+  sink.RecordServiceWorkerRequestEnd(5007, "/manual", 7, -1, -3, /*redirect_status=*/302);
+  const auto redirected = One(metadata);
+  const auto left = Core(redirected);
+  assert(left.header.type == reb::EventType::kRequestFailed && left.header.error_code == -3 &&
+         left.header.status_code == 302 &&
+         PayloadText(redirected) == "failed; redirect_not_followed" &&
+         left.header.flags == static_cast<std::uint16_t>(reb::EventFlag::kFromServiceWorker));
 
   // Only http(s) starts are kept; another scheme's ID finds an older start or nothing.
   static_cast<void>(sink.RecordRequestInitiated(5002 + 1024, "GET", "data", ""));

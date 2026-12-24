@@ -126,6 +126,12 @@ async fn a_saved_document_that_cannot_be_used_names_its_file() {
     }
 }
 
+async fn read_json(server: &Server, path: &str) -> Value {
+    let response = server.get(path).await;
+    assert_eq!(response.status(), 200, "{path}");
+    response.json().await.unwrap()
+}
+
 #[tokio::test]
 async fn a_folder_that_takes_no_file_is_named_and_the_evidence_stays() {
     let server = Server::start().await;
@@ -143,13 +149,29 @@ async fn a_folder_that_takes_no_file_is_named_and_the_evidence_stays() {
         assert!(!error.contains("(os error"), "{error}");
         error.to_owned()
     };
+    // The VM analysis of a session nobody can write is kept in memory.
     mode(&artifacts, 0o500);
-    let response = server.get("/api/analysis/vm").await;
-    assert_eq!(response.status(), 500);
-    let answer: Value = response.json().await.unwrap();
-    assert_eq!(answer["code"], "storage_failed", "{answer}");
+    let analysis: Value = read_json(&server, "/api/analysis/vm").await;
+    assert_eq!(analysis["summary"]["analyzed_artifacts"], 1);
+    let workspace: Value = read_json(&server, "/api/analysis/vm/opcodes").await;
+    assert_eq!(workspace["analysis_digest"], analysis["document_digest"]);
+    let links: Value = read_json(&server, "/api/analysis/vm/host-links").await;
+    assert_eq!(
+        links["workspace_document_digest"],
+        workspace["document_digest"]
+    );
+    assert!(!artifacts.join("analysis").exists());
     mode(&artifacts, 0o700);
+    server.file("events.jsonl", &jsonl(&[metadata_event(2)]));
     assert_eq!(server.get("/api/analysis/vm").await.status(), 200);
+    assert!(artifacts.join("analysis/vm-host-links-v1.json").is_file());
+    // Its folder alone can be read-only too, over documents that are not.
+    mode(&artifacts.join("analysis"), 0o500);
+    server.file("events.jsonl", b"");
+    let analysis: Value = read_json(&server, "/api/analysis/vm").await;
+    let workspace: Value = read_json(&server, "/api/analysis/vm/opcodes").await;
+    assert_eq!(workspace["analysis_digest"], analysis["document_digest"]);
+    mode(&artifacts.join("analysis"), 0o700);
     // A derived document no file can replace does not take the analysis along.
     let derived = artifacts.join("analysis/vm-opcode-workspace-v2.json");
     std::fs::remove_file(&derived).unwrap();

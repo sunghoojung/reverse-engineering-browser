@@ -226,6 +226,7 @@ fn an_identity_outside_the_scan_is_not_reported_as_missing() {
 
     // Before the index reaches the end, a miss is not reported as a fact.
     let behind = SharedIndex::new(&store);
+    behind.with(|index| index.read_fold = std::time::Duration::ZERO);
     let (found, known) = stored_identities(&store, &behind, &stack, 43).unwrap();
     assert!(found.is_empty());
     assert!(!known);

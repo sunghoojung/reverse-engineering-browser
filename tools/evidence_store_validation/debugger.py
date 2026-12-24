@@ -92,8 +92,9 @@ def valid_debugger_pause(event: dict, payload: bytes) -> bool:
                 and (t[1] == 0 and long(4) == 0 if attach else 1 <= t[1] <= 5))
     if kind == "debugger_paused":
         # 1 breakpoint, 2 exception, 3 step, 4 pause, 5 the page's own
-        # debugger statement; 6 to 9 are reserved for a later phase.
-        return (1 <= t[0] <= 5 and t[1] & ~1 == 0 and word(2) <= 1024 and word(4) <= 32
+        # debugger statement, 6 a stop with no word of its own; 7 to 9 are
+        # reserved for a later phase.
+        return (1 <= t[0] <= 6 and t[1] & ~1 == 0 and word(2) <= 1024 and word(4) <= 32
                 and not any(t[6:8]) and wide(8) != 0 and not any(t[20:])
                 and (long(16) == 0 or t[0] == 1))
     if kind == "debugger_resumed":

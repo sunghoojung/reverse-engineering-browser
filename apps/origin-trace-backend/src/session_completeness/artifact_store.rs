@@ -28,7 +28,7 @@ use crate::evidence::validate_artifact;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     fs::{File, OpenOptions},
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -59,6 +59,7 @@ struct Entry {
     byte_size: u64,
     sha256: String,
     content_path: String,
+    canvas_image: bool,
 }
 
 /// The artifact ids a read listed, in manifest order. Shared, so an answer
@@ -121,6 +122,9 @@ pub struct Pass {
     /// The id of every entry counted, so the events that name artifacts can be
     /// compared with what the receiver stored. Only the cheap read lists them.
     pub ids: Ids,
+    /// The size and digest of every canvas image among them, so a long URL can
+    /// be recognized as one a script read out.
+    pub canvas_images: Arc<BTreeSet<(u64, [u8; 32])>>,
 }
 
 impl Pass {
@@ -520,6 +524,7 @@ fn entry(line: &[u8]) -> Result<(Entry, u64), &'static str> {
         byte_size: value["byte_size"].as_u64().ok_or("it has no size")?,
         sha256: field("sha256"),
         content_path: field("content_path"),
+        canvas_image: value["kind"] == "canvas_data_url",
     };
     if !hex_digest(&entry.sha256) {
         return Err("its digest is not a SHA-256");
@@ -562,6 +567,13 @@ fn check_blob(
     pass.entries += 1;
     if !hashing {
         pass.ids.push(id);
+        let digest = hex::decode(&entry.sha256).ok();
+        if let Some(digest) = digest
+            .filter(|_| entry.canvas_image)
+            .and_then(|digest| digest.try_into().ok())
+        {
+            Arc::make_mut(&mut pass.canvas_images).insert((entry.byte_size, digest));
+        }
     }
     let metadata = match metadata {
         Ok(metadata) if metadata.is_file() && metadata.len() == entry.byte_size => metadata,

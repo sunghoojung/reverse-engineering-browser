@@ -305,6 +305,20 @@ const char* ArtifactCaptureOriginName(const ArtifactCaptureOrigin origin) noexce
   return "unknown";
 }
 
+const char* ArtifactCompletionName(const ArtifactCompletion completion) noexcept {
+  switch (completion) {
+    case ArtifactCompletion::kAborted:
+      return "aborted";
+    case ArtifactCompletion::kCancelled:
+      return "cancelled";
+    case ArtifactCompletion::kUnobserved:
+      return "unobserved";
+    case ArtifactCompletion::kWhole:
+      break;
+  }
+  return "";
+}
+
 ArtifactReceiveStatus ArtifactReceiver::ReceiveOne(std::istream& stream) {
   last_error_.clear();
   last_artifact_id_ = 0;
@@ -472,7 +486,7 @@ ArtifactReceiveStatus ArtifactReceiver::ReceiveWhole(std::istream& stream,
     remove_temporary();
     return Reject(ArtifactReceiveStatus::kInvalid, "Artifact SHA-256 mismatch");
   }
-  return Publish(header, url, mime_type, temporary_name, digest);
+  return Publish(header, url, mime_type, temporary_name, digest, ArtifactCompletion::kWhole);
 }
 
 ArtifactReceiverStats ArtifactReceiver::Stats() const noexcept {

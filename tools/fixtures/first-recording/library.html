@@ -1,0 +1,84 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>an old library and its plugin</title>
+<script src="answer.js"></script>
+<ul id="menu"><li class="item first">one</li><li class="item">two <b>bold</b></li><li>three</li></ul>
+<script>
+// In the shape of the libraries that most older pages have: one function that
+// wraps nodes, looks at what the browser can do, and is extended by others.
+(function (global, factory) {
+  if (typeof module === "object" && typeof module.exports === "object") module.exports = factory(global, true);
+  else if (typeof define === "function" && define.amd) define([], () => factory(global));
+  else global.$$ = factory(global);
+})(typeof window !== "undefined" ? window : this, function (window) {
+  const list = [], { slice, push } = list, types = {}, has = types.hasOwnProperty, data = new WeakMap();
+  "Boolean Number String Function Array Date RegExp Object Error Symbol".split(" ").forEach((name) => { types["[object " + name + "]"] = name.toLowerCase(); });
+  const type = (value) => value == null ? value + "" : typeof value === "object" || typeof value === "function" ? types[types.toString.call(value)] || "object" : typeof value;
+  const $$ = function (selector, context) { return new $$.fn.init(selector, context); };
+  $$.fn = $$.prototype = {
+    constructor: $$, length: 0,
+    get(at) { return at == null ? slice.call(this) : at < 0 ? this[at + this.length] : this[at]; },
+    each(callback) { return $$.each(this, callback); },
+    on(name, selector, handler) {
+      return this.each(function () {
+        const known = data.get(this) || data.set(this, {}).get(this);
+        if (!known[name]) { known[name] = []; this.addEventListener(name.split(".")[0], (event) => $$.dispatch(this, name, event)); }
+        known[name].push(handler ? { selector, handler } : { handler: selector });
+      });
+    },
+    trigger(name, detail) { return this.each(function () { this.dispatchEvent(new CustomEvent(name, { bubbles: true, detail })); }); },
+    addClass(names) { return this.each(function () { const now = " " + (this.getAttribute("class") || "") + " "; this.setAttribute("class", (now + names).trim()); }); },
+    css(name) { return this[0].ownerDocument.defaultView.getComputedStyle(this[0])[name]; },
+    text(value) { return value === undefined ? Array.from(this, (node) => node.textContent).join("") : this.each(function () { this.textContent = value; }); },
+    offset() { const box = this[0].getBoundingClientRect(), view = this[0].ownerDocument.defaultView; return { top: box.top + view.pageYOffset, left: box.left + view.pageXOffset }; },
+  };
+  $$.fn.init = function (selector, context) {
+    if (!selector) return this;
+    if (typeof selector === "function") { if (document.readyState !== "loading") setTimeout(selector); else document.addEventListener("DOMContentLoaded", () => selector($$)); return this; }
+    const found = selector.nodeType || selector === selector.window ? [selector] : /^\s*</.test(selector) ? $$.parse(selector) : (context || document).querySelectorAll(selector);
+    push.apply(this, found); return this;
+  };
+  $$.fn.init.prototype = $$.fn;
+  $$.extend = $$.fn.extend = function (target, ...rest) {
+    if (!rest.length) { rest = [target]; target = this; }
+    for (const from of rest) for (const name in from) if (from[name] !== target) target[name] = type(from[name]) === "object" ? $$.extend({}, from[name]) : from[name];
+    return target;
+  };
+  $$.each = (object, callback) => { const n = object.length; for (let i = 0; i < n; i += 1) if (callback.call(object[i], i, object[i]) === false) break; return object; };
+  $$.parse = (markup) => { const holder = document.implementation.createHTMLDocument("").body; holder.innerHTML = markup; return slice.call(holder.childNodes); };
+  $$.dispatch = (node, name, event) => {
+    for (const { selector, handler } of data.get(node)[name]) {
+      if (!selector) { handler.call(node, event, event.detail); continue; }
+      for (let at = event.target; at && at !== node; at = at.parentNode) if (at.nodeType === 1 && at.matches(selector)) { handler.call(at, event, event.detail); break; }
+    }
+  };
+  $$.type = type;
+  $$.supports = (() => { const div = document.createElement("div"), field = document.createElement("input"); div.innerHTML = "<textarea>x</textarea>"; field.type = "radio"; field.value = "t";
+    return { clone: !!div.cloneNode(true).lastChild.defaultValue, radio: field.value === "t", cors: "withCredentials" in new XMLHttpRequest(), touch: "ontouchstart" in window, own: has.call(window, "$$") }; })();
+  $$.ajax = (options) => new Promise((resolve, reject) => {
+    const request = new window.XMLHttpRequest(); request.open(options.type || "GET", options.url, true);
+    for (const name in options.headers) request.setRequestHeader(name, options.headers[name]);
+    request.onload = () => request.status < 300 ? resolve(options.dataType === "json" ? JSON.parse(request.responseText) : request.responseText) : reject(request);
+    request.onerror = () => reject(request); request.send(options.data || null);
+  });
+  return $$;
+});
+let fixed = seed;
+$$.fn.extend({ count() { fixed = step(fixed, this.length); return this; } });
+$$(function () {
+  $$("#menu").on("click", "li", function (event) { fixed = step(fixed, $$(this).text().length + event.type.length); })
+    .on("renamed.own", (event) => { fixed = step(fixed, 99); }).on("renamed", (_event, detail) => { fixed = step(fixed, detail.n); });
+  $$(".item").count().addClass("seen").trigger("click");
+  $$("b", document.getElementById("menu")).get(0).click();
+  $$("li").trigger("renamed", { n: 4 });
+  const made = $$("<li>four</li><li>five</li>"); made.each(function () { document.getElementById("menu").appendChild(document.adoptNode(this)); });
+  $$("#menu li").count();
+  for (const value of [null, [], /x/, new Date(0), () => {}, Symbol.iterator, 5n]) fixed = step(fixed, $$.type(value).length);
+  fixed = step(fixed, Object.values($$.supports).filter(Boolean).length + $$("#menu").css("display").length);
+  const { top, left } = $$("#menu").offset();
+  $$.ajax({ url: "data.json?seed=" + seed, dataType: "json", headers: { "X-Requested-With": "XMLHttpRequest" } })
+    .then(({ values }) => { $$.each(values, (_at, value) => { fixed = step(fixed, value); }); return $$.ajax({ url: "missing.json" }); })
+    .catch((request) => { fixed = step(fixed, request.status); })
+    .then(() => answer(fixed, step(fixed, Math.floor(top + left))));
+});
+</script>

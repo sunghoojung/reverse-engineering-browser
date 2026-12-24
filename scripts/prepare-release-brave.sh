@@ -9,16 +9,23 @@ cd "${repository_root}"
 # --check-pin stops after the pin and browser-input checks, before any
 # platform, network or filesystem work, so a release workflow can refuse a
 # stale pin before it spends a build on it.
+#
+# --replay-program fetches only the replay program of the pinned browser, into
+# build/reb-replay, where a backend of this checkout finds it. It is for a
+# source checkout used with the released browser (make replay-program), so it
+# asks nothing of this source's browser inputs.
 check_pin_only=false
+replay_program_only=false
 case "${1:-}" in
   "") ;;
   --check-pin) check_pin_only=true ;;
+  --replay-program) replay_program_only=true ;;
   *)
-    echo "usage: prepare-release-brave.sh [--check-pin]" >&2
+    echo "usage: prepare-release-brave.sh [--check-pin | --replay-program]" >&2
     exit 2
     ;;
 esac
-readonly check_pin_only
+readonly check_pin_only replay_program_only
 
 # BEGIN reviewed paired browser pin
 # One reviewed unit: the browser ZIP paired with this release, its provenance,
@@ -26,12 +33,15 @@ readonly check_pin_only
 # may come from an earlier release when the browser inputs have not changed
 # since its build commit; its name keeps the release it was built for. Replace
 # every PLACEHOLDER before release. tools/write-release-pair.py reads this block
-# too.
-readonly brave_name=Brave-Browser-Development-v0.6.1-macos-arm64
-readonly source_url=https://github.com/sunghoojung/reverse-engineering-browser/releases/download/brave-0.6.1-bd3cd7e
-readonly brave_sha256=8a0ef7bff89519e94ec2ad1e4f52daae82427507c44090a08c46f50d03bd2adf
-readonly provenance_sha256=8c546a94240d665147f7c1aec8c96ed73c82c291cbf4a733a660c01954be503b
-readonly build_source=bd3cd7ea0ade312cd32b87a09cd9d34c6d689446
+# too. replay_sha256 is of the browser's replay program,
+# reb-replay-vX.Y.Z-macos-arm64.zip on the same prerelease, or none for a
+# browser published without one, as v0.6.1 and every one before it.
+readonly brave_name=Brave-Browser-Development-v0.6.2-macos-arm64
+readonly source_url=PLACEHOLDER
+readonly brave_sha256=PLACEHOLDER
+readonly provenance_sha256=PLACEHOLDER
+readonly replay_sha256=PLACEHOLDER
+readonly build_source=PLACEHOLDER
 # END reviewed paired browser pin
 
 readonly plist=apps/research-ui/macos/Info.plist
@@ -58,11 +68,56 @@ fi
   unfinished+=(source_url)
 [[ "${brave_sha256}" =~ ^[0-9a-f]{64}$ ]] || unfinished+=(brave_sha256)
 [[ "${provenance_sha256}" =~ ^[0-9a-f]{64}$ ]] || unfinished+=(provenance_sha256)
+[[ "${replay_sha256}" =~ ^([0-9a-f]{64}|none)$ ]] || unfinished+=("replay_sha256 (a SHA-256, or none)")
 [[ "${build_source}" =~ ^[0-9a-f]{40}$ ]] || unfinished+=(build_source)
 if ((${#unfinished[@]})); then
   echo "The paired browser pin is unfinished. Fill these reviewed values:" >&2
   printf '  %s\n' "${unfinished[@]}" >&2
   exit 1
+fi
+
+readonly replay_name="reb-replay-v${brave_version}-macos-arm64"
+require_apple_silicon() {
+  if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
+    echo "The paired Brave artifact requires an arm64 macOS runner." >&2
+    exit 1
+  fi
+}
+# Downloads one asset of the prerelease and checks it against its pin.
+fetch() {
+  local name="$1"
+  local sha256="$2"
+  local folder="$3"
+  curl --fail --location --silent --show-error --retry 3 "${source_url}/${name}" -o "${folder}/${name}"
+  (cd "${folder}" && printf '%s  %s\n' "${sha256}" "${name}" | shasum -a 256 --check)
+}
+
+if [[ "${replay_program_only}" == true ]]; then
+  require_apple_silicon
+  if [[ "${replay_sha256}" == none ]]; then
+    echo "The v${brave_version} browser was published without a replay program." >&2
+    echo "docs/product/vm-states-v1.md, Setting it up, says how to use one you built." >&2
+    exit 1
+  fi
+  readonly installed=build/reb-replay
+  # Only an intact earlier download is replaced. Anything else there is yours.
+  if [[ -e "${installed}" || -L "${installed}" ]] &&
+     ! python3 tools/replay_package.py check "${installed}" >/dev/null 2>&1; then
+    echo "Refusing to replace ${installed}: it is not a replay program this command put there. Move it away first." >&2
+    exit 1
+  fi
+  mkdir -p build
+  staging="$(mktemp -d build/reb-replay.partial.XXXXXX)"
+  readonly staging
+  trap 'rm -rf "${staging}"' EXIT
+  fetch "${brave_name}.provenance.json" "${provenance_sha256}" "${staging}"
+  fetch "${replay_name}.zip" "${replay_sha256}" "${staging}"
+  python3 tools/replay_package.py unpack "${staging}/${replay_name}.zip" \
+    --into "${staging}/unpacked" --browser "${staging}/${brave_name}.provenance.json"
+  rm -rf "${installed}"
+  mv "${staging}/unpacked/reb-replay" "${installed}"
+  echo "Installed ${installed}. Start the backend again so that it looks there."
+  exit 0
 fi
 
 # Reuse the published browser bytes only while every input the Brave build
@@ -98,17 +153,14 @@ if [[ "${check_pin_only}" == true ]]; then
   exit 0
 fi
 
-if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
-  echo "The paired Brave artifact requires an arm64 macOS runner." >&2
-  exit 1
-fi
+require_apple_silicon
 
 readonly release_root=build/release-pair
 # The pin this directory was prepared from. A rerun reuses only a directory
 # prepared from the same pin, after verifying it again.
 readonly prepared_record="${release_root}/prepared-brave-pin.txt"
 prepared_pin="$(printf '%s\n' "${brave_name}" "${source_url}" "${brave_sha256}" \
-  "${provenance_sha256}" "${build_source}")"
+  "${provenance_sha256}" "${replay_sha256}" "${build_source}")"
 readonly prepared_pin
 
 verify_prepared_brave() {
@@ -135,6 +187,11 @@ print(json.load(open(sys.argv[1]))["app_cdhash"])' \
     exit 1
   fi
   "${app}/Contents/MacOS/Brave Browser Development" --version
+  if [[ "${replay_sha256}" != none ]]; then
+    (cd "${root}/source" && printf '%s  %s\n' "${replay_sha256}" "${replay_name}.zip" | shasum -a 256 --check)
+    python3 tools/replay_package.py check "${root}/replay/reb-replay" \
+      --browser "${root}/source/${brave_name}.provenance.json"
+  fi
 }
 
 if [[ -e "${release_root}" ]]; then
@@ -155,18 +212,15 @@ staging="$(mktemp -d build/release-pair.partial.XXXXXX)"
 readonly staging
 trap 'rm -rf "${staging}"' EXIT
 mkdir -p "${staging}/source"
-curl --fail --location --silent --show-error --retry 3 \
-  "${source_url}/${brave_name}.zip" -o "${staging}/source/${brave_name}.zip"
-curl --fail --location --silent --show-error --retry 3 \
-  "${source_url}/${brave_name}.provenance.json" -o "${staging}/source/${brave_name}.provenance.json"
-(
-  cd "${staging}/source"
-  printf '%s  %s\n' \
-    "${brave_sha256}" "${brave_name}.zip" \
-    "${provenance_sha256}" "${brave_name}.provenance.json" |
-    shasum -a 256 --check
-)
+fetch "${brave_name}.zip" "${brave_sha256}" "${staging}/source"
+fetch "${brave_name}.provenance.json" "${provenance_sha256}" "${staging}/source"
 ditto -x -k "${staging}/source/${brave_name}.zip" "${staging}/extracted"
+# The application build puts this folder into the bundle (REB_APP_REPLAY_PROGRAM).
+if [[ "${replay_sha256}" != none ]]; then
+  fetch "${replay_name}.zip" "${replay_sha256}" "${staging}/source"
+  python3 tools/replay_package.py unpack "${staging}/source/${replay_name}.zip" \
+    --into "${staging}/replay" --browser "${staging}/source/${brave_name}.provenance.json"
+fi
 verify_prepared_brave "${staging}"
 printf '%s\n' "${prepared_pin}" >"${staging}/prepared-brave-pin.txt"
 mv "${staging}" "${release_root}"

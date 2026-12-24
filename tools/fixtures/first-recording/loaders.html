@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>the ways a page gets more code</title>
+<script type="importmap">{ "imports": { "own/": "./", "plain": "./module-b.js" } }</script>
+<script src="answer.js"></script>
+<script>
+var fixed = seed, note = (value) => { fixed = step(fixed, value); }, parts = {};
+document.write("<script>note(3); parts.written = 1;<\/script><p id=late>late</p>"); note(document.getElementById("late") ? 1 : 2);
+note(new Function("a", "b", "return a * b + this.seedless")(3, 4) !== 0 ? 1 : 2); note((0, eval)("var made = 5; made + 1")); note(eval("let inner = seed; inner + 1")); note(Function("return typeof made")().length);
+const Generated = Object.getPrototypeOf(async function* () {}).constructor; (async () => { let sum = 0; for await (const one of new Generated("n", "for (let i = 0; i < n; i += 1) yield i;")(4)) sum += one; parts.generated = sum; })();
+setTimeout("parts.text = 'of a timer'", 1);
+(0, eval)("function named() { return new Error('x').stack.includes('own-source.js') ? 1 : 2; }\n//# sourceURL=own-source.js"); note(named());
+try { eval("let let = 1"); } catch (error) { note(error.name.length); } try { new Function("a b", ""); } catch (error) { note(error.message.length > 3 ? 1 : 2); }
+</script>
+<script type="module">
+import * as plain from "plain"; import data from "./data.json?seed=5" with { type: "json" };
+const add = (make) => new Promise((go, stop) => { const script = document.createElement("script"); script.onload = () => go(script); script.onerror = (event) => { event.preventDefault(); go(null); }; make(script); document.head.append(script); });
+note(Object.keys(plain).length); note(data.values.length); note((await import("own/module-b.js")) === plain ? 1 : 2); note(import.meta.resolve("own/x.js").split("/").length + Object.keys(import.meta).length);
+window.gotIt = (value) => { note(value.length); }; const code = (text) => URL.createObjectURL(new Blob([text], { type: "text/javascript" }));
+await add((script) => { script.src = code("gotIt([1, 2, document.currentScript.dataset.of.length]);"); script.dataset.of = "blob"; }); note((await add((script) => { script.src = "no-such-script.js"; })) === null ? 1 : 2);
+const inline = document.createElement("script"); inline.text = "note(document.currentScript.text.length); parts.inline = 1;"; document.body.append(inline); const copy = document.createElement("div"); copy.innerHTML = "<script>note(1000)<\/script><img src=x onerror='parts.image = 1; this.remove();'>"; document.body.append(copy);
+const deep = await import(code(`import { add } from ${JSON.stringify(new URL("module-b.js", location).href)}; export default await Promise.resolve(add(1, 2)); export const kind = import.meta.url.slice(0, 4);`)); note(deep.default + deep.kind.length); note(await import("data:text/javascript,export default 21").then((m) => m.default));
+try { await import(code("export default ;")); } catch (error) { note(error.name.length); } try { await import(code("throw new RangeError('at the top')")); } catch (error) { note(error.message.length); } try { await import("bare"); } catch (error) { note(error.name.length); }
+await new Promise((go) => { const module = document.createElement("script"); module.type = "module"; module.textContent = "import { add } from 'plain'; parts.module = add(2, 2); dispatchEvent(new Event('own-module'));"; addEventListener("own-module", go, { once: true }); document.body.append(module); });
+const old = await add((script) => { script.src = code("(function (root, make) { typeof define === 'function' && define.amd ? define([], make) : typeof exports === 'object' ? module.exports = make() : (root.OldPart = make()); })(this, function () { 'use strict'; return { size: 7, strict: this === undefined }; });"); script.async = false; }); note(OldPart.size + OldPart.strict); old.remove();
+const text = await (await fetch("module-b.js")).text(), wrapped = new Function("exports", text.replace(/export (function|const) (\w+)/g, "$1 $2").replace(/export (\{[^}]*\}|default[^;]*);?/g, "") + "\nreturn 1;"); try { note(wrapped({})); } catch (error) { note(error.name.length); }
+const sheet = new CSSStyleSheet(); await sheet.replace(".own { color: red }"); document.adoptedStyleSheets.push(sheet); note(document.adoptedStyleSheets.length + sheet.cssRules.length); while (!parts.image || !parts.text) await new Promise((go) => setTimeout(go, 1)); note(Object.entries(parts).sort().join().length);
+answer(fixed, step(fixed, Math.floor(performance.now())));
+</script>

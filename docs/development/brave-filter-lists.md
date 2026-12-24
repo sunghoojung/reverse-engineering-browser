@@ -156,6 +156,17 @@ synthetic lists under Brave's own catalog and an owned loopback page:
 | Shields' blocking off for every site, or the default list turned off | refused with that cause; before, `loaded` and nothing blocked by the default list |
 | Folder without one of the lists that are on | refused by name; before, `loaded` or `not_confirmed` with part of the lists |
 
+On 2026-12-24 a development build of the v0.6.2 sources opened an owned page, once
+with lists that inject a script, refuse one script and answer another with a
+stand-in, and once without lists:
+
+| | With lists | Without |
+| --- | --- | --- |
+| Scripts Shields ran | 5 stored as `shields_injected`, two of them holding the injected script | 5, all Brave's own wrappers, marked the same |
+| The page's inline scripts, `eval`, `new Function` and event handlers | stored as the page's | the same |
+| The refused script | `request_failed` with `blocked_by_shields` | loaded |
+| The answered script | reads Replaced | the real one |
+
 Starts on one profile at one moment were run in 500 rounds each of two, three and
 four, and 100 of eight: never two holders. `REB_CLAIM_ROUNDS=500 node
 tools/check-shields-lists.mjs` repeats the first three. Of 80 launches stopped

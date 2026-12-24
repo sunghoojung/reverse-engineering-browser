@@ -1,0 +1,23 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>things that a page holds weakly</title>
+<script src="answer.js"></script>
+<script>
+(async () => {
+  let fixed = seed;
+  const note = (value) => { fixed = step(fixed, Number(value)); }, wait = (ms) => new Promise((go) => setTimeout(go, ms));
+  // A cache that keeps what is used, and forgets the rest when the browser cleans up. What it forgot, and when, is the browser's choice.
+  let forgotten = 0; const gone = new FinalizationRegistry((key) => { forgotten += 1; if (!cache.get(key)?.deref()) cache.delete(key); }), cache = new Map(), load = (key) => { let value = cache.get(key)?.deref(); if (!value) { value = { key, data: new Array(2000).fill(key) }; cache.set(key, new WeakRef(value)); gone.register(value, key, value); } return value; };
+  const kept = load("kept"); for (let i = 0; i < 400; i += 1) load("item " + i % 80).data[0] = i; note(load("kept") === kept); note(gone.unregister(kept)); note(gone.unregister({}));
+  // Much that is made and dropped, in turns, so that old things go.
+  const fill = () => { let last; for (let i = 0; i < 300; i += 1) last = new Array(20000).fill(i); return last.length; }; let turns = 0; for (; turns < 40 && !forgotten; turns += 1) { fill(); await wait(1); } window.seen = [forgotten, cache.size, turns]; note(cache.get("kept").deref() === kept); note(load("item 3").key.length); note(turns <= 40);
+  const alive = new WeakRef(document.createElement("div")); note(alive.deref() instanceof HTMLElement); const sizes = []; for (let i = 0; i < 5; i += 1) { fill(); await wait(1); sizes.push(alive.deref() ? 1 : 0); } note(sizes.length); note(sizes.every((one, at) => at === 0 || one <= sizes[at - 1]));
+  // Notes about elements and functions that live as long as these.
+  const notes = new WeakMap(), marks = new WeakSet(); for (let i = 0; i < 200; i += 1) { const node = document.createElement("i"); notes.set(node, { at: i, node }); if (i % 50 === 0) { document.body.append(node); marks.add(node); } } fill(); note([...document.querySelectorAll("i")].map((node) => notes.get(node).at + (marks.has(node) ? 1 : 0)).reduce((all, one) => all + one, 0)); note(notes.has({})); const key = Symbol("own"); notes.set(key, 5); note(notes.get(key)); try { notes.set(Symbol.for("shared"), 1); } catch (error) { note(error.name.length); }
+  // Calls that wait in a worker and end when nobody has the object of this side any more, as such libraries do it.
+  const worker = new Worker(URL.createObjectURL(new Blob([`const held = new Map(); let next = 0; onmessage = ({ data: { id, make, get, drop } }) => { if (make) { held.set(next += 1, make); postMessage({ id, value: next }); } else if (get) postMessage({ id, value: held.get(get)?.length ?? -1 }); else { held.delete(drop); postMessage({ id, value: held.size }); } };`]))), calls = new Map(); let id = 0; worker.onmessage = ({ data }) => { calls.get(data.id)(data.value); calls.delete(data.id); }; const call = (message) => new Promise((go) => { calls.set(id += 1, go); worker.postMessage({ id, ...message }); }), dropped = new FinalizationRegistry((drop) => call({ drop })), remote = async (make) => { const number = await call({ make }), proxy = new Proxy(function () {}, { get: (_, name) => name === "then" ? undefined : call({ get: number }) }); dropped.register(proxy, number); return proxy; };
+  const one = await remote("own text"); note(await one.length); for (let i = 0; i < 30; i += 1) await remote("text " + i); for (let i = 0; i < 6; i += 1) { fill(); await wait(1); } note(await one.size); note(await call({ drop: 0 }) > 0); worker.terminate();
+  performance.measureUserAgentSpecificMemory; const list = new Set(); class Listed { constructor() { list.add(new WeakRef(this)); } static live() { return [...list].map((one) => one.deref()).filter(Boolean).length; } } const strong = [new Listed(), new Listed()]; note(Listed.live()); fill(); await wait(1); note(Listed.live() === strong.length);
+  answer(fixed, step(fixed, Math.floor(performance.now()) + forgotten));
+})();
+</script>

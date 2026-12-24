@@ -148,6 +148,8 @@ pub struct JsScript {
 pub struct Begin {
     pub time: u64,
     pub v8_version: u64,
+    /// The hash of V8's flags and, in the high half, the digest of the recorder's
+    /// sources, 0 before V8 patch 0056. Only the replay program compares it.
     pub flag_hash: u64,
     /// What cannot run unrecorded: bit 0 JavaScript, bit 1 Wasm, bit 2
     /// outside inputs.

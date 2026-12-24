@@ -157,7 +157,7 @@ impl Inner {
         let task = tokio::spawn(async move {
             let mut listed = session.list_live().await;
             // A page that opens with a dialog holds up the first answer too.
-            while listed.is_err() && session.late.is_some() && session.ended().is_none() {
+            while listed.is_err() && session.waits() && session.ended().is_none() {
                 listed = session.list_live().await;
             }
             let mut live = inner.live.lock().await;

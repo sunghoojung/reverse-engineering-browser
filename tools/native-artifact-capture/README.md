@@ -64,7 +64,11 @@ the C++ drivers, `services.py` drives the receiver and broker executables, and
   vector of `protocol/capture-stream-end-v1.vectors.json`, and the ten refused
   ones are refused in the overlay's envelope (`probe_host_stream_end_test.h`,
   `stream_end_vectors_test.h`, `protocol/native-stream-end-v1.md`). A stream
-  whose renderer never began writes none. `probe_host_hostile_test.h` writes the
+  whose renderer never began writes none. `probe_host_last_counts_test.h` ends a
+  renderer that holds counts in every way there is: it is asked once, only when
+  it holds something, its queue stays drained until everything is there, and what
+  it still held when its queue closed is one named gap of each kind before the
+  end record. `probe_host_hostile_test.h` writes the
   words of a hostile page (positions of 2^62, words moved between two reads, a
   queue it keeps full, records that name the browser or another renderer, a
   number of 2^64-1, a counter lowered after a drain pass) through the queue's
@@ -117,6 +121,12 @@ metadata, never substituted into production evidence. `in-process-artifacts`
 also contains independent lifecycle-test artifacts that are deliberately excluded
 from the corpus sent to the optional production services.
 
+Scripts and modules cut short (protocol/native-network-v3.md): scripts and Wasm
+answers are ended through the proxy's calls in every order (an error before or
+after the last byte, a stop, a closed page pipe, no end, a capture that ends) and
+sent to the production receiver, whose manifest must keep every byte and say how
+each ended.
+
 Request content (protocol/native-network-v2.md): the unchanged network sink in a
 content session emits `request_target` and `request_body` children of
 `request_started` and hands an 816-byte JSON body, a 5 MiB body and an 8 KB
@@ -158,6 +168,10 @@ past the old limit of 15 with the age spacing and allowance held, the paced
 allowance under a 1 MiB budget, the session's snapshot share and its refund,
 and the 16 MiB seal that publishes a stream without a copy and names it from
 every later record (truncated, exactly 16 MiB, cancelled and at capture end).
+A `data:` document is kept under a name with its media type alone.
+`response_body_blocks_test.h` drives bodies ORB kept from the page: with, without and
+with a broken `Content-Length`, a raw response that comes after the loader's
+end, an error status, and an answer that is empty because the server's was.
 
 Each content request's provisional header block (protocol/native-network-v3.md)
 takes the same sink path as a sensitive `request_headers` artifact;
@@ -177,6 +191,29 @@ production receiver and broker, reads back with a reader of its own
 (`websocket_fixture.py`), compares with what each side of every connection did,
 and compares byte for byte with the committed copy. `--write-websocket-fixture`
 writes that copy again.
+
+`websocket_connection_test.h` runs the unchanged `native_websocket_relay.cc` and
+`native_websocket_connection.cc` between a page and a network service of its own
+(`websocket_harness.h`), which reports what patch `0077` has it report.
+`websocket_mojo_stubs.h` is Mojo in memory for them: remotes, receivers, close
+reasons, data pipes with their real capacity, which are rings as in Mojo, watchers
+and timers, all on one thread. The tests cover an end behind data the page has not
+read, what was left to send at the end, `clean` as the page is told, every reason
+a page gives for its end, a page's process that breaks the protocol, a network
+service that stops, a recorder without room, and the end of the capture. There
+tasks run in the order of the calls.
+`websocket_equal_test.h` is what holds a recorded page to the behaviour of one
+that is not. It plays about 1,500 connections twice, without a session and with
+one, and compares what the script could see and what the server got at every step:
+unread bytes just under and over what the pipe holds, closes and losses from every
+side, slow readers and slow servers, and 500 connections made of random acts. Then
+it compares the log with what passed. The network service is a model there
+(`websocket_network_model.h`), written after `services/network/websocket.cc` and
+`net/websockets/websocket_channel.cc` with patch `0077` in it. A refresh of
+Chromium that changes either has to change it too.
+`websocket_random_test.h` runs thousands of connections in which the pipes have no
+order between them, as in Mojo: bytes and closings arrive late or in parts. Every
+one is checked against what each side sent, and a failure names its seed.
 
 ## Socket transport stages
 

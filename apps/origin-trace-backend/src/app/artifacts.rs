@@ -27,8 +27,15 @@ impl App {
         // Dropped when the client abandons the request, so a stale map
         // stops reading instead of holding a shared reader permit.
         let _stale = CancelOnDrop(cancelled.clone());
-        self.blocking(move || artifact_map::build(&root, &artifact, &cancelled))
-            .await
+        // Of a store that is read-only the analysis is in memory.
+        let analysis = self.vm_analysis.latest().filter(|held| held.unwritten);
+        self.blocking(move || {
+            let workspace = analysis
+                .as_ref()
+                .and_then(|held| held.opcode_workspace.as_ref().ok());
+            artifact_map::build(&root, &artifact, workspace, &cancelled)
+        })
+        .await
     }
     pub(super) async fn artifacts_route(
         &self,

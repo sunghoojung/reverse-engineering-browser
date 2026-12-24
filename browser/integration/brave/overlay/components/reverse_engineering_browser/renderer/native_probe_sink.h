@@ -84,6 +84,15 @@ using NativeRendererTargetEmitter = bool (*)(const NativeProbeEvent& child,
                                              std::string_view target,
                                              std::uint64_t config_generation) noexcept;
 
+struct NativeServiceWorkerAnswer;
+
+// Hands a service worker's answer to the request `request_id` of this process,
+// whose start was recorded in `frame_id`, to the browser. Takes the body.
+using NativeServiceWorkerAnswerEmitter = void (*)(std::uint64_t session_id,
+                                                  std::uint32_t request_id,
+                                                  std::uint64_t frame_id,
+                                                  NativeServiceWorkerAnswer& answer) noexcept;
+
 // Network gates of one configuration, published by SetEmitters.
 struct NativeNetworkScope final {
   // --reb-capture-request-content: renderer request targets follow it.
@@ -92,6 +101,7 @@ struct NativeNetworkScope final {
   bool capture_browser_internal = false;
   NativeProbeExclusionCounter exclusion_counter = nullptr;
   NativeRendererTargetEmitter target_emitter = nullptr;
+  NativeServiceWorkerAnswerEmitter answer_emitter = nullptr;
   // --reb-complete-recording, only beside request content.
   bool complete_recording = false;
 };
@@ -417,7 +427,7 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   };
   // Each must call its function on another thread after `delay_ns`, however
   // busy this one is: EndNativeWasmSkips(budget_epoch) once, and for
-  // `sampling_end` FinishNativeWasmSampling(generation) once and then
+  // `sampling_end` FinishNativeWasmSampling(generation) and
   // WriteHeldCounts(generation) again and again until the queue closes.
   using NativeWasmTimer = void (*)(std::uint64_t argument, std::uint64_t delay_ns) noexcept;
   // Once, before the first session. Without it no instruction is skipped.
@@ -445,10 +455,13 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   void FinishNativeWasmSampling(std::uint64_t generation) noexcept;
   // Ends the sampling that has a count of `generation` now, for a capture that
   // is stopped before its limit: no later execution of a paced Wasm session and
-  // no later dispatch sample is kept or counted. Any thread. The caller runs
-  // the two functions of `sampling_end` kNativeWasmFinalCountSettleNs later,
-  // when no thread still adds to the last counts.
+  // no later dispatch sample is kept or counted. Any thread. If steps are
+  // counted (HoldsStepCounts), the caller runs the two functions of
+  // `sampling_end` kNativeWasmFinalCountSettleNs later, when no thread still
+  // adds to the last counts.
   void EndCountedSampling(std::uint64_t generation) noexcept;
+  // Whether executions or samples were counted that no record counts yet.
+  [[nodiscard]] bool HoldsStepCounts() const noexcept;
   // What is held for `generation` and waits for a later record of the page: the
   // dispatch samples PublishVmDispatchBudgetGap counts, the invocation gaps a
   // full ring refused, and the other records it refused that are held. A page
@@ -461,6 +474,9 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
     kEnded,    // The configuration is over and admits nothing.
   };
   [[nodiscard]] HeldCounts WriteHeldCounts(std::uint64_t generation) noexcept;
+  // When to write them again: the settle time from now, or 2 ms before the time
+  // limit when that is sooner. What is held after the last time is lost.
+  [[nodiscard]] std::uint64_t NextHeldCountsDelayNs() const noexcept;
   // Published by the next SetEmitters. Empty lists and zero caps pace only
   // by the window budgets. Invalid policies are ignored.
   void SetNativeWasmSampleBudgetPolicy(const NativeWasmSampleBudgetPolicy& policy) noexcept;
@@ -686,8 +702,12 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
                                      const std::int64_t encoded_data_length,
                                      const std::int64_t decoded_body_length) noexcept {
     if (request.AnsweredInRenderer()) [[unlikely]] {
-      RecordRendererRequestCompleteSlow(request, target, target_length, port, error_code,
-                                        encoded_data_length, decoded_body_length, {});
+      RecordRendererRequestCompleteSlow(request, {.target = target,
+                                                  .target_length = target_length,
+                                                  .port = port,
+                                                  .error_code = error_code,
+                                                  .encoded_data_length = encoded_data_length,
+                                                  .decoded_body_length = decoded_body_length});
     }
   }
   // Ends a recorded request the page's own security refused before the browser
@@ -700,25 +720,45 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
                                     const std::int32_t error_code,
                                     const std::string_view disposition) noexcept {
     if (request.recorded()) [[unlikely]] {
-      RecordRendererRequestCompleteSlow(request, target, target_length, port, error_code, 0, 0,
-                                        disposition);
+      RecordRendererRequestCompleteSlow(request, {.target = target,
+                                                  .target_length = target_length,
+                                                  .port = port,
+                                                  .error_code = error_code,
+                                                  .failure = disposition});
     }
   }
+  // The end of a start Blink refused before a loader existed for it: the same
+  // records, with the reason in request_failed. target is the whole path and
+  // query of an http(s) URL. Callers check IsCaptureArmed first.
+  void RecordRequestBlocked(const NativeRendererRequest& request,
+                            NativeBlockedReason reason,
+                            std::string_view target,
+                            std::size_t target_length,
+                            std::string_view host,
+                            int port) noexcept;
   // A request content::ServiceWorkerSubresourceLoader ended itself
   // (NativeServiceWorkerEndsRequest): the renderer completion, with
   // from_service_worker, of the http(s) start this process recorded under
   // request_id; or a service_worker_end_lost gap naming that request when
-  // another start of the same configuration took its slot. One atomic load
-  // while inactive.
+  // another start of the same configuration took its slot. A redirect_status
+  // is the one the worker answered with when nothing asked for its target. One
+  // atomic load while inactive.
   void RecordServiceWorkerRequestEnd(const std::int32_t request_id,
                                      const std::string_view target,
                                      const std::size_t target_length,
                                      const int port,
-                                     const std::int32_t error_code) noexcept {
+                                     const std::int32_t error_code,
+                                     const std::int32_t redirect_status = 0) noexcept {
     if (IsCaptureArmed()) [[unlikely]] {
-      RecordServiceWorkerRequestEndSlow(request_id, target, target_length, port, error_code);
+      RecordServiceWorkerRequestEndSlow(request_id, target, target_length, port, error_code,
+                                        redirect_status);
     }
   }
+  // What a service worker answered the recorded start `request_id` with, from
+  // renderer/native_service_worker_answer.h. A start that another one of the
+  // same configuration has replaced since leaves the answer without a frame.
+  void RecordServiceWorkerAnswer(std::int32_t request_id,
+                                 NativeServiceWorkerAnswer& answer) noexcept;
   // Admits one memory-cache reuse into the configuration after the Network
   // category, expiry and page checks, so the caller converts nothing for a
   // reuse it will not record. A reuse in a page that is not ordinary is
@@ -810,18 +850,13 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
                                                                  std::string_view scheme,
                                                                  std::string_view host) noexcept;
   void RecordRendererRequestCompleteSlow(const NativeRendererRequest& request,
-                                         std::string_view target,
-                                         std::size_t target_length,
-                                         int port,
-                                         std::int32_t error_code,
-                                         std::int64_t encoded_data_length,
-                                         std::int64_t decoded_body_length,
-                                         std::string_view disposition) noexcept;
+                                         const NativeRendererEnd& end) noexcept;
   void RecordServiceWorkerRequestEndSlow(std::int32_t request_id,
                                          std::string_view target,
                                          std::size_t target_length,
                                          int port,
-                                         std::int32_t error_code) noexcept;
+                                         std::int32_t error_code,
+                                         std::int32_t redirect_status) noexcept;
 
   // A record the ring takes is followed by the ones it refused before and that
   // are held (NativeHeldRecords).
@@ -989,6 +1024,14 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   // Writes the held records of `generation` and forgets those of earlier ones.
   // One load while nothing is held.
   NativeWasmGapClaim PublishHeldRecords(std::uint64_t generation) noexcept;
+  // Whether a record or an invocation gap that a full ring refused is held.
+  [[nodiscard]] bool HoldsReasons() const noexcept;
+  // Keep the queue's word of what is held (NativeProbeQueue::SayHeld): each
+  // runs after its counts or reasons were added to, written or forgotten.
+  void SayStepsHeld() const noexcept;
+  void SayReasonsHeld() const noexcept;
+  // Before the time limit of the configuration.
+  [[nodiscard]] bool IsStillRecording() const noexcept;
   NativeWasmGapClaim NoteNativeWasmDispatchOmission(const VmAdmission& admission,
                                                     NativeWasmOmission reason,
                                                     std::uint64_t budget_epoch) noexcept;
@@ -1301,6 +1344,7 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   std::atomic<bool> complete_recording_{false};
   std::atomic<NativeProbeExclusionCounter> exclusion_counter_{nullptr};
   std::atomic<NativeRendererTargetEmitter> target_emitter_{nullptr};
+  std::atomic<NativeServiceWorkerAnswerEmitter> answer_emitter_{nullptr};
   // Bytes sent to the browser and not yet released, across every thread and
   // configuration: a buffer of a replaced configuration still pins memory.
   std::atomic<std::uint64_t> artifact_credit_used_{0};

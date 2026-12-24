@@ -98,6 +98,7 @@ pub(crate) fn run(seeds: std::ops::Range<u64>, verbose: bool) -> (usize, Vec<Str
             bytes: bytes.clone(),
             artifact_id: Value::from("1"),
             sha256: Value::from(hex::encode(sha2::Sha256::digest(&bytes))),
+            cut_short: None,
         };
         let ask = |query: String| -> Result<Value, (u16, String)> {
             let request =

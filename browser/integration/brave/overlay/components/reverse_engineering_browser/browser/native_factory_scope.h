@@ -70,6 +70,8 @@ struct NativeFactoryPolicy final {
     } else if (browser_fetched) {
       // A renderer-issued request is linked through its renderer record.
       scope.owner.extension = id;
+    } else {
+      scope.owner.renderer_extension = id;
     }
     return scope;
   }

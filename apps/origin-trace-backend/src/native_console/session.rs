@@ -6,15 +6,16 @@ use super::{
     live::{LOST_EXCHANGE, LOST_EXITED},
     process::OwnedProcess,
     refusals::{BROWSER_LOST, stale_message},
-    running::{Running, RunningSlot},
+    running::{Running, RunningSlot, write_stop},
     wire::{
-        LATE_WAIT, MAGIC, ResponseHeader, VERSION, answer_deadline, no_answer, read_head,
-        read_moving, stalled, still_waiting, write_moving,
+        BUSY_LIMIT, BUSY_PAUSE, LATE_LIMIT, LATE_WAIT, MAGIC, ResponseHeader, STOP_WAIT, VERSION,
+        answer_deadline, gave_up, never_began, no_answer, read_head, read_moving, stalled,
+        still_waiting, taken_back, too_busy, write_moving,
     },
 };
 use crate::error::{Cause, Code, Error, Reason, Result};
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::BTreeSet, sync::Arc, time::Instant};
 use tempfile::TempDir;
 use tokio::{
     io::AsyncWriteExt,
@@ -29,14 +30,14 @@ pub(super) enum ConsoleDir {
     Live(TempDir),
 }
 
-// A request sent whole whose answer had not begun when its deadline passed.
-// The browser answers a listing only once every page described itself, and a
-// page does not while a dialog is open or while one of its scripts keeps
-// running. The answer still comes, whole and in turn, so the pipe is not
-// ambiguous: it is read and dropped before the next request.
+// A request sent whole whose answer had not begun when its deadline passed. A
+// page does not answer a command while a dialog is open or while one of its
+// scripts keeps running. The answer still comes, whole and in turn, so the pipe
+// is not ambiguous: it is read and dropped before the next request.
 pub(super) struct Late {
     request: u64,
     operation: u16,
+    pub(super) since: Instant,
 }
 
 pub(super) struct Session {
@@ -54,6 +55,9 @@ pub(super) struct Session {
     pub(super) next_request: u64,
     pub(super) poisoned: bool,
     pub(super) late: Option<Late>,
+    // Nothing came of the last request, because the browser or the page was too
+    // busy for it, and nothing is owed for it either.
+    pub(super) busy: bool,
     pub(super) live: bool,
     pub(super) live_target: Option<u64>,
     // The selected document that a listing or the browser reported gone. It
@@ -66,6 +70,10 @@ pub(super) struct Session {
     // older browser leaves it clear, so operation 4 is never sent to a browser
     // that would reject it and retire this working session.
     pub(super) document_start: bool,
+    // The browser says on its target listing that it answers a Stop itself for
+    // a page that does not. One from before 2026-12-23 ends the connection
+    // instead, for the rest of the capture, so it gets no Stop of ours.
+    pub(super) stop_answered: bool,
     // The browser may hold an armed set. Raised before an arm is sent, because
     // an ambiguous failure can still have armed it, and lowered only by a
     // browser reply that lists no script. A live binding outlives each Console
@@ -73,6 +81,9 @@ pub(super) struct Session {
     pub(super) document_start_armed: bool,
     // The document and rules the renderer last confirmed armed through `watch`.
     pub(super) watch: Option<(u64, Value)>,
+    // The document of a `watch` or `unwatch` that began and that nobody knows
+    // the outcome of. Rules may be armed on it, so Stop disarms it as well.
+    pub(super) watch_unknown: Option<u64>,
     // The scope the browser confirmed it keeps for later documents, and the
     // document it was armed from. It outlives that document's navigation, so
     // Stop clears it through an `unwatch` even when the document is gone
@@ -109,6 +120,11 @@ impl Session {
             None
         }
     }
+    // Whether the last request only came too early: the connection is sound, and
+    // the request can be made again. Anything else that fails ends it.
+    pub(super) fn waits(&self) -> bool {
+        self.late.is_some() || self.busy
+    }
     pub(super) async fn list_live(&mut self) -> Result<Value> {
         // The authenticated capture browser is the only document authority.
         // URLs, titles and debugger target IDs are never execution identities.
@@ -127,6 +143,9 @@ impl Session {
         {
             self.watch = None;
         }
+        self.watch_unknown = self
+            .watch_unknown
+            .filter(|target| self.native_targets.contains(target));
         if let Some(target) = self
             .live_target
             .filter(|target| !self.native_targets.contains(target))
@@ -166,7 +185,7 @@ impl Session {
         // page held up is sent again.
         let armed = self.watch.as_ref().map(|(target, _)| *target);
         let kept = self.kept.as_ref().map(|(target, _)| *target);
-        if let Some(target) = armed.or(kept) {
+        if let Some(target) = armed.or(self.watch_unknown).or(kept) {
             let result = self
                 .exchange(3, target, r#"{"operation":"unwatch"}"#)
                 .await?;
@@ -176,6 +195,7 @@ impl Session {
                 ));
             }
             self.watch = None;
+            self.watch_unknown = None;
             self.kept = None;
         }
         // Clear only documents used by this console connection. Stale native
@@ -203,7 +223,7 @@ impl Session {
                 Ok(())
             }
             Ok(_) => Err(Error::conflict(DOCUMENT_START_UNCONFIRMED)),
-            Err(error) if self.late.is_some() => Err(error),
+            Err(error) if self.waits() => Err(error),
             Err(error) => {
                 Err(Error::conflict(DOCUMENT_START_UNCONFIRMED).with_reason(error.reason))
             }
@@ -215,16 +235,35 @@ impl Session {
         target: u64,
         source: &str,
     ) -> Result<Value> {
-        self.exchange_running(operation, target, source, None).await
+        // A timeout here is only ever the browser saying that it did not begin
+        // with the request, so it can be made again.
+        let until = Instant::now() + BUSY_LIMIT;
+        loop {
+            let result = self
+                .exchange_running(operation, target, source, None)
+                .await?;
+            if result["status"] != "timeout" {
+                return Ok(result);
+            }
+            if Instant::now() >= until {
+                self.busy = true;
+                return Err(too_busy());
+            }
+            tokio::time::sleep(BUSY_PAUSE).await;
+        }
     }
     // Reads and drops the answer still owed for an earlier request. Until it
     // came nothing else is sent, since the browser takes one request at a time.
+    // A browser that owes an answer for LATE_LIMIT is not waited for any more.
     async fn settle_late(&mut self) -> Result<()> {
         let Some(late) = self.late.take() else {
             return Ok(());
         };
         self.poisoned = true;
         let Some(head) = read_head(&mut self.output, LATE_WAIT).await? else {
+            if late.since.elapsed() >= LATE_LIMIT {
+                return Err(gave_up());
+            }
             self.late = Some(late);
             self.poisoned = false;
             return Err(still_waiting());
@@ -232,14 +271,15 @@ impl Session {
         let parsed = ResponseHeader::parse(&head, late.request, late.operation)?;
         let payload = read_moving(&mut self.output, parsed.bytes).await?;
         let value = parsed.value(&payload, &self.id)?;
-        self.learn(late.operation, &value);
+        self.learn(late.operation, &parsed, &value);
         self.poisoned = false;
         Ok(())
     }
     // What any answer of the browser says about this connection.
-    fn learn(&mut self, operation: u16, answer: &Value) {
-        if operation == 1 {
-            self.document_start = answer["document_start_supported"] == json!(true);
+    fn learn(&mut self, operation: u16, header: &ResponseHeader, answer: &Value) {
+        if operation == 1 && !header.is_too_busy() {
+            self.document_start = header.document_start;
+            self.stop_answered = header.stop_answered;
         }
         // Every document-start reply, including a refusal, lists what is armed.
         if operation == 4
@@ -248,12 +288,14 @@ impl Session {
             self.document_start_armed = !scripts.is_empty();
         }
     }
-    // Commands (operations 2 and 3) run in the page until they return or are
-    // stopped, so their answer is awaited for as long, and `running` registers
-    // them for `interrupt`. Listings and document-start operations are browser
-    // work, so their answer must start within a short deadline, past which it
-    // is `late` and the connection stays. Either way a record of any size
-    // moves for as long as it keeps moving.
+    // Commands (operations 2 and 3) wait for their page and run in it until they
+    // return or are stopped, so their answer is awaited for as long, and
+    // `running` registers them for `interrupt`. Everything else must start to be
+    // answered within a short deadline, past which it is `late` and the
+    // connection stays. Of that, only a page's command can be held up by its
+    // page, and the browser answers its Stop whatever the page does (flag 4 of
+    // the listing), so it is taken back and nothing is owed. Either way a record
+    // of any size moves for as long as it keeps moving.
     pub(super) async fn exchange_running(
         &mut self,
         operation: u16,
@@ -261,6 +303,7 @@ impl Session {
         source: &str,
         running: Option<(&RunningSlot, Value)>,
     ) -> Result<Value> {
+        self.busy = false;
         self.settle_late().await?;
         // If the HTTP future is cancelled mid-exchange, the session stays
         // poisoned. Never retry an expression or reuse an ambiguous pipe.
@@ -279,6 +322,8 @@ impl Session {
         let answer = running
             .is_none()
             .then(|| answer_deadline(id == 1, source.len()));
+        let takes_back = running.is_none() && operation == 3 && self.stop_answered;
+        let mut stopped = false;
         let (session_id, shared) = (self.id.clone(), self.input.clone());
         let result = async {
             let mut input = shared.lock().await;
@@ -296,7 +341,13 @@ impl Session {
             write_moving(&mut input, source.as_bytes()).await?;
             stalled(input.flush()).await??;
             drop(input);
-            let Some(response) = read_head(&mut self.output, answer).await? else {
+            let mut response = read_head(&mut self.output, answer).await?;
+            if response.is_none() && takes_back {
+                write_stop(&mut *shared.lock().await, id).await?;
+                stopped = true;
+                response = read_head(&mut self.output, STOP_WAIT).await?;
+            }
+            let Some(response) = response else {
                 return Ok(None);
             };
             let parsed = ResponseHeader::parse(&response, id, operation)?;
@@ -305,7 +356,7 @@ impl Session {
             if parsed.kind == 11 {
                 value["request_id"] = json!(id.to_string());
             }
-            Ok(Some(value))
+            Ok(Some((parsed, value)))
         }
         .await
         .map_err(|mut e: Error| {
@@ -323,14 +374,25 @@ impl Session {
             e
         })?;
         self.poisoned = false;
-        let Some(result) = result else {
+        let Some((header, result)) = result else {
             self.late = Some(Late {
                 request: id,
                 operation,
+                since: Instant::now(),
             });
             return Err(no_answer(operation));
         };
-        self.learn(operation, &result);
+        self.learn(operation, &header, &result);
+        // A command that answered its Stop with a result of its own had just
+        // finished. The other two answers confirm nothing.
+        if stopped && matches!(result["status"].as_str(), Some("stopped" | "timeout")) {
+            self.busy = true;
+            return Err(if never_began(&result) {
+                taken_back()
+            } else {
+                no_answer(operation)
+            });
+        }
         Ok(result)
     }
 }

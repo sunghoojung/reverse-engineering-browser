@@ -8,8 +8,12 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import replay_package_fixture  # noqa: E402
 
 
 HELPER = Path(__file__).with_name("write-brave-provenance.py")
@@ -73,9 +77,9 @@ class BraveProvenance(unittest.TestCase):
         self.args.write_text(ARGS)
         self.output = Path(temporary.name) / "release"
         self.output.mkdir()
-        self.zip = self.output / "Brave-Browser-Development-v0.6.1-macos-arm64.zip"
+        self.zip = self.output / "Brave-Browser-Development-v0.6.2-macos-arm64.zip"
         self.zip.write_bytes(b"synthetic browser archive")
-        self.record = self.output / "Brave-Browser-Development-v0.6.1-macos-arm64.provenance.json"
+        self.record = self.output / "Brave-Browser-Development-v0.6.2-macos-arm64.provenance.json"
         self.receipt()
 
     def argv(self, **overrides):
@@ -132,6 +136,29 @@ class BraveProvenance(unittest.TestCase):
                 self.write()
         self.assertFalse(self.record.exists())
 
+    def test_the_replay_program_of_this_build_is_recorded_and_another_refused(self):
+        pins = {name.replace("-", "_"): value for name, value in PINS.items()}
+        self.write()
+        without = json.loads(self.record.read_text())
+        self.record.unlink()
+        for nth, (about, refused) in enumerate({
+                "": None, "it has another build_source_commit": {"build_source_commit": "e" * 40},
+                "it has another browser_cdhash": {"browser_cdhash": "e" * 40},
+                "it has another pins": {"pins": {**pins, "v8": "e" * 40}}}.items()):
+            folder = self.output / str(nth)
+            record = replay_package_fixture.write_folder(
+                folder / "reb-replay", **{"build_source_commit": self.commit, "pins": pins, **(refused or {})})
+            archive = replay_package_fixture.write_archive(folder / "reb-replay", folder)
+            with self.subTest(about):
+                if refused:
+                    with self.assertRaisesRegex(ValueError, about):
+                        self.write(replay=str(archive), output=str(folder / "record.json"))
+                    self.assertFalse((folder / "record.json").exists())
+                else:
+                    self.write(replay=str(archive))
+                    self.assertEqual(json.loads(self.record.read_text()), {
+                        **without, "replay_program": replay_package_fixture.provenance_entry(archive, record)})
+
     def test_record_is_deterministic_and_complete(self):
         self.write()
         first = self.record.read_bytes()
@@ -139,7 +166,7 @@ class BraveProvenance(unittest.TestCase):
         self.assertEqual(first, (self.output / "again.json").read_bytes())
         record = json.loads(first)
         self.assertEqual(record["schema"], "reb-brave-distribution-provenance-v1")
-        self.assertEqual(record["release"], "v0.6.1")
+        self.assertEqual(record["release"], "v0.6.2")
         self.assertEqual(record["artifact"], self.zip.name)
         self.assertEqual(record["sha256"], self.helper.digest(self.zip))
         self.assertEqual(record["size_bytes"], self.zip.stat().st_size)
@@ -201,7 +228,7 @@ class BraveProvenance(unittest.TestCase):
         for name, overrides in cases.items():
             with self.subTest(name=name), self.assertRaises(ValueError):
                 self.write(**overrides)
-        renamed = self.output / "Brave-Browser-Development-0.6.1-macos-arm64.zip"
+        renamed = self.output / "Brave-Browser-Development-0.6.2-macos-arm64.zip"
         renamed.write_bytes(self.zip.read_bytes())
         with self.assertRaises(ValueError):
             self.write(zip=str(renamed))

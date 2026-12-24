@@ -252,7 +252,7 @@ await checkPackagedRecording({ app, browser, environment });
 console.log(JSON.stringify({ temporary }));
 
 async function checkLiveSessionCleanup() {
-  // Exercise the exact coordinator teardown and analyzer loop without sockets,
+  // Exercise the exact coordinator teardown and analyzer start without sockets,
   // a browser, or a native bundle. Packaged acceptance above remains separate.
   // The entry with its parts inlined, as bash runs them.
   const source = await readLiveSessionLauncher();
@@ -308,6 +308,7 @@ setInterval(() => {}, 1000);
   // before any scenario is timed. The launcher always passes some.
   await writeFile(worker, `#!/bin/sh
 [ "$#" -gt 0 ] || exit 0
+printf '%s\\n' "$*" >> "$REB_CLEANUP_TEST_ROOT/analyzer.starts"
 exec ${quote(process.execPath)} ${quote(helper)} analyzer
 `, {mode: 0o700});
   // Stands in for the recorder and the verifier of a complete recording. The
@@ -338,7 +339,9 @@ printf 'Recording %s\\n  manifest: closed, session 1, 2 streams, 10 words\\n  2 
     {name: "browser-flushed-at-quit", stubborn: [], signal: "browser", code: 0,
       log: "REB_TRANSPORT_FLUSH session=7 sent=5000 spill_dropped=0 after_close=0\n",
       note: " The browser delivered its queue to the broker at quit: session=7 sent=5000 spill_dropped=0 after_close=0."},
-    {name: "shared-grace-and-analyzer-worker", stubborn: ["broker", "ui", "analyzer"], signal: "browser", code: 0},
+    // The broker and the receiver share one grace, and the analyzer and the
+    // backend, which are stopped after them, another one.
+    {name: "shared-grace", stubborn: ["broker", "ui", "analyzer"], signal: "browser", code: 0, longest: 13000},
     // The browser quits slowly after SIGTERM. The broker and the receiver must
     // not hear of the stop until it has gone: they read its last records and
     // final counts while it shuts down.
@@ -416,7 +419,6 @@ ${analyzer}
 ${launch("ui")} & ui_pid=$!
 ${scenario.recording ? `${launch("recorder")} & recorder_pid=$!; recording_started=1` : ""}
 ${launch("browser")} & brave_pid=$!
-printf '%s\\n' "\${analyzer_pid}" > ${quote(join(directory, "analyzer-shell.pid"))}
 touch "\${session_handshake}"
 ${monitor}`);
     const child = spawn("bash", [script], {
@@ -441,7 +443,7 @@ ${monitor}`);
       while (true) {
         try {
           await access(handshake);
-          for (const role of ["broker", "receiver", "ui", "browser", "analyzer", "analyzer-shell", ...(scenario.recording ? ["recorder"] : [])]) {
+          for (const role of ["broker", "receiver", "ui", "browser", "analyzer", ...(scenario.recording ? ["recorder"] : [])]) {
             const pid = Number((await readFile(join(directory, `${role}.pid`), "utf8")).trim());
             assert(Number.isSafeInteger(pid) && pid > 0);
             pids[role] = pid;
@@ -452,6 +454,10 @@ ${monitor}`);
           await pause(20);
         }
       }
+      // One analyzer follows the artifacts for the whole session. The launcher
+      // starts none for a manifest that has grown.
+      assert.deepEqual((await readFile(join(directory, "analyzer.starts"), "utf8")).trim().split("\n"),
+        [`--artifacts ${directory} --events ${join(directory, "events")} --follow ${child.pid}`]);
       if (scenario.crash) {
         // The recorder crashes, and the launcher's poll starts another: its pid
         // file names a different process.
@@ -547,10 +553,18 @@ ${monitor}`);
       }
       if (scenario.stubborn.length) {
         for (const role of scenario.stubborn) assert.match(output, new RegExp(`forcing owned child ${pids[role]} to stop`));
-        // The shared grace is wall-clock time, so stubborn helpers get all of it.
-        assert(elapsed >= 5000, `${scenario.name} forced helpers after ${elapsed}ms, before the 5-second grace`);
-        const times = await Promise.all(["broker", "receiver", "ui", "analyzer"].map(async role => Number(await readFile(join(directory, `${role}.term`), "utf8"))));
-        assert(Math.max(...times) - Math.min(...times) < 1500, `Helpers were not signaled together: ${times}`);
+        // Each shared grace is wall-clock time, so stubborn helpers get all of it.
+        assert(elapsed >= 10000, `${scenario.name} forced helpers after ${elapsed}ms, before two 5-second graces`);
+        for (const together of [["broker", "receiver"], ["ui", "analyzer"]]) {
+          const times = await Promise.all(together.map(async role => Number(await readFile(join(directory, `${role}.term`), "utf8"))));
+          assert(Math.abs(times[0] - times[1]) < 1500, `${together.join(" and ")} were not signaled together: ${times}`);
+        }
+      } else if (scenario.signal !== "deadline" && embedded) {
+        // The analyzer looks a last time when it is stopped, so whatever writes
+        // the stores has to be gone by then.
+        const at = async name => Number(await readFile(join(directory, name), "utf8"));
+        const written = Math.max(await at("broker.exit"), await at("receiver.exit"));
+        assert(await at("analyzer.term") >= written, `${scenario.name} stopped the analyzer before the stores were complete`);
       }
       console.log(`PASS live cleanup ${scenario.name}: ${elapsed}ms, all owned children reaped`);
     } finally {

@@ -120,10 +120,12 @@ counting a ring rejection twice.
 The renderer queue is closed when its stream ends (version 5 of the queue
 adds the closed bit, the sequence words and the counts of takes a closed queue
 refused, in the former header padding, so the size is unchanged; version 6 adds
-the page's word that it wrote its
-[last counts](../../../../../../protocol/native-stream-end-v1.md#the-last-counts),
-which the browser waits for before it closes the queues of a capture stopped by
-hand). A record that a full ring refused and whose loss the drop count does not
+the page's word of what it holds back for a later record, its
+[last counts](../../../../../../protocol/native-stream-end-v1.md#the-last-counts)).
+`common/native_held_counts.h` names the three kinds and the gap that each leaves
+when it is lost. While the word is not 0 the browser asks the page process for
+them before it closes the queue of a capture stopped by hand or ends that
+process, for as long as `common/native_ending_wait.h` allows. A record that a full ring refused and whose loss the drop count does not
 explain, such as a reason that is given once, is kept in
 `renderer/native_held_records.h` until the ring has room or the last counts are
 written. The browser then
@@ -223,6 +225,11 @@ rings, `browser/native_probe_host.cc` sends them, and
 over it. The path, with the limits that keep a page from hanging, is in the
 [Brave integration guide](../../../README.md#native-recording-stream-opt-in-in-progress).
 
+A CORS preflight, which the network service sends itself, is a request of its
+own that names the one it was sent for
+(`browser/native_network_capture_preflights.cc`, Chromium patch `0079`,
+[contract](../../../../../../protocol/native-network-v3.md#cors-preflights)).
+
 Request records carry a scheme class (`common/native_network_scope.h`).
 Renderers count `chrome:`, `devtools:` and other internal-scheme requests in
 the shared queue instead of recording them, and the session does not admit
@@ -241,6 +248,12 @@ pool thread that sends it. Chromium patch `0039-finish-service-worker-ends` has
 response, race network requests included, through
 `renderer/native_service_worker_starts.h`: 1,024 sequence-locked slots of
 recorded http(s) starts indexed by the request ID's low 10 bits. Chromium patch
+`0080-record-worker-answers-late-callers-and-refusals` has the same class hand each answer
+it sends to the page to `renderer/native_service_worker_answer.h`, which sends
+its headers and a copy of its body to the browser over
+`NativeProbeHost.CaptureServiceWorkerAnswer`;
+`browser/native_network_capture_answers.cc` records them as a response of the
+page's request. Chromium patch
 `0040-record-memory-cache-reuse` records each
 `ResourceFetcher::DidLoadResourceFromMemoryCache` in an ordinary page as a
 `memory_cache_reuse` record once the sink admits it, every one, with those of
@@ -306,6 +319,13 @@ Chromium patch `0058-observe-early-hints-preload-headers` asks the hook's
 `NativeNetworkHeadersObserved` (a current content session with the Network
 category, before its expiry) before giving the early-hints preload factory an
 agentless observer, so that factory is built unchanged outside such a session.
+A redirect past the limit or to an invalid URL ends its request without the raw
+answer a followed one has; Chromium patch `0083-record-answers-the-network-stack-refuses`
+has the network service report it for a `reb-` request, so a DevTools session
+sees what it always saw. Whether a redirect's target was ever asked for only the
+proxy knows: Brave patch `0032-say-when-a-redirect-is-not-followed` keeps that and
+adds `; redirect_not_followed` to the end of a request that stopped at one
+([redirects that are not followed](../../../../../../protocol/native-network-v3.md#redirects-that-are-not-followed)).
 Header blocks and cookie lists take shares of the same in-flight pool. In the
 renderer, `renderer/native_script_cookie_sink.h` records `document.cookie` and
 Cookie Store API calls from Chromium patch `0028-record-script-cookie-access`,
@@ -346,14 +366,18 @@ content capture: `browser/native_response_body_capture.cc` takes them from the
 same tee, joins each to its loader completion, retains it as a sensitive
 `response_body` artifact deduplicated by SHA-256, and writes a
 `response_body` record (type 33) for every outcome, from
-`common/native_network_response_body.h`. See
+`common/native_network_response_body.h`. A body that Chromium's Opaque Response
+Blocking kept from the page is told from an empty one in
+`browser/native_network_capture_blocked.cc`, with the size the server
+announced. See
 [Native network v3](../../../../../../protocol/native-network-v3.md) and
 [`SAFETY.md`](../../../../../../SAFETY.md).
 
-The messages of a WebSocket pass through `browser/native_websocket_relay.cc` on
-their way between the page and the network service, only while a session records
-them. `browser/native_websocket_capture.cc` writes them to a log per connection,
-stored in segments as `websocket_messages` artifacts. See the
+While a session records a WebSocket (`browser/native_websocket_relay.cc`), the
+network service reports its messages and its end to
+`browser/native_websocket_connection.cc`, and
+`browser/native_websocket_capture.cc` writes them to a log per connection, stored
+in segments as `websocket_messages` artifacts. See the
 [integration guide](../../../README.md#websockets) and
 [Native WebSocket records](../../../../../../protocol/native-websocket-v1.md).
 

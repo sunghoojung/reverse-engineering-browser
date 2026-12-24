@@ -15,7 +15,9 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -122,8 +124,9 @@ int main(int argc, char** argv) {
   for (int at = 1; at + 1 < argc; ++at)
     if (!strcmp(argv[at], "--recording-lacks"))
       snprintf(lacks + strlen(lacks), sizeof lacks - strlen(lacks), "[%s]", argv[at + 1]);
-  fprintf(report, "{\"why\": \"another word\", \"word\": 12, \"place\": \"a.js:1\", \"stream\": \"%s\", \"lacks\": \"%s\", \"ended_by\": \"process_exit\", \"verdict\": \"%s\", \"network\": %s, \"outside\": %s, \"secret\": %s, \"signalled\": %s, \"read\": %s, \"values\": %s, \"global\": \"%s\"}\n",
-          option(argc, argv, "--stream"), lacks, line, called == 0 ? "true" : "false", outside >= 0 ? "true" : "false",
+  /* A program that knows the digest of its sources says so. */
+  fprintf(report, "{%s\"why\": \"another word\", \"word\": 12, \"place\": \"a.js:1\", \"stream\": \"%s\", \"lacks\": \"%s\", \"ended_by\": \"process_exit\", \"verdict\": \"%s\", \"network\": %s, \"outside\": %s, \"secret\": %s, \"signalled\": %s, \"read\": %s, \"values\": %s, \"global\": \"%s\"}\n",
+          given(argc, argv, "sources") ? "\"sources\": {}, " : "", option(argc, argv, "--stream"), lacks, line, called == 0 ? "true" : "false", outside >= 0 ? "true" : "false",
           getenv("REB_TEST_SECRET") ? "true" : "false", signalled ? "true" : "false",
           read_it ? "true" : "false", values, strrchr(option(argc, argv, "--global"), '/') ?
           strrchr(option(argc, argv, "--global"), '/') + 1 : "");
@@ -171,7 +174,6 @@ def refused(done, session, why):
 def check(scratch):
     compiler = shutil.which("cc") or shutil.which("clang")
     assert compiler, "no C compiler"
-    # The program may read what lies beside it, so it lies alone.
     (scratch / "bin").mkdir()
     program = scratch / "bin/stand in"
     subprocess.run([compiler, "-x", "c", "-", "-o", str(program)], input=STAND_IN, text=True, check=True)
@@ -187,7 +189,8 @@ def check(scratch):
                    capture_output=True)
     assert json.loads((loose / "replay.json").read_text())["network"] is True
 
-    private = scratch / "a file of the user's"
+    # It stands beside the program, as one among a user's downloads does.
+    private = scratch / "bin/a file of the user's"
     private.write_text("x")
     refused(run(session, program, confirm=False), session, "--confirm-offline-execution")
     done = run(session, program, "--seconds", "20")
@@ -195,10 +198,12 @@ def check(scratch):
         refused(done, session, "without a network")
         server.close()
         return False
+    assert done.returncode == 0, (done.stdout, done.stderr)
     shutil.rmtree(session / "recording-replays")
     before = snapshot(session)
     dump = scratch / "dump.json.gz"
-    dump.write_bytes(gzip.compress(b'{"schema": "x"}'))
+    described = b'{"schema": "x", "exposure": {"global": "Window"}}'
+    dump.write_bytes(gzip.compress(described))
     done = run(session, program, "--global", str(dump))
     assert done.returncode == 0, (done.stdout, done.stderr)
     first = session / "recording-replays/1"
@@ -206,7 +211,7 @@ def check(scratch):
     assert told["network"] is False and told["secret"] is False, told
     if sys.platform == "darwin":
         assert told["outside"] is False, told
-    assert (first / told["global"]).read_bytes() == b'{"schema": "x"}'
+    assert (first / told["global"]).read_bytes() == described
     record = json.loads((first / "run.json").read_text())
     assert record["derived"] is True and record["verdict"] == "matched" and record["exit_code"] == 0, record
     assert told["lacks"] == "" and record["ended_by"] == "process_exit", (told, record)
@@ -229,6 +234,12 @@ def check(scratch):
         assert "no network ONLY" in done.stdout, done.stdout
     victim.kill()
     victim.wait()
+    # V8's own data, which the program reads beside itself.
+    data = scratch / "bin/snapshot_blob.bin"
+    data.write_text("x")
+    other = make_session(scratch, "with data", f"matched 0 {port} {victim.pid} {data}")
+    assert run(other, program).returncode == 0
+    assert json.loads((other / "recording-replays/1/replay.json").read_text())["read"] is True
 
     # A second run is beside the first, and each verdict keeps its exit code.
     for verdict, code in (("left", 3), ("refused", 4), ("matched_incomplete", 5)):
@@ -253,6 +264,33 @@ def check(scratch):
         told = json.loads((other / "recording-replays/1/replay.json").read_text())
         assert said in told["lacks"], (name, told)
 
+    # A recording that names the sources of its browser, and a program from before that.
+    other = make_session(scratch, "sources", f"left 3 {port}")
+    begin = [0x81 << 56 | 4 << 48 | 1, 1, 157 << 48, 0x0badcafe << 32 | 0x75a9acff, 7]
+    (other / "recording/streams/1/0.rebr").write_bytes(bytes(64) + struct.pack("<5Q", *begin))
+    (other / "recording-verification.json").write_text(verification(words=5))
+    older = "this program is older than the browser that made the recording"
+
+    def says(verdict, code):
+        """How often the answer, and run.json, say that the program is older."""
+        (other / "recording/script").write_text(f"{verdict} {code} {port}")
+        done = run(other, program)
+        assert done.returncode == code, done
+        last = max((other / "recording-replays").iterdir(), key=lambda path: int(path.name))
+        return done.stdout.count(older), str(json.loads((last / "run.json").read_text())["why"]).count(older)
+
+    assert says("left", 3) == says("refused", 4) == (1, 1)
+    assert says("matched", 0) == says("matched_incomplete", 5) == (0, 0)
+    # A program that knows the digest has compared the two itself.
+    (other / "recording/sources").write_text("")
+    assert says("left", 3) == (0, 0)
+    (other / "recording/sources").unlink()
+    # A browser that named no sources, a stream that was cut before it did, and one
+    # that does not begin as a stream does.
+    for words in ([*begin[:3], 0x75a9acff, 7], begin[:3], [0x82 << 56 | 1 << 48, *begin[1:]]):
+        (other / "recording/streams/1/0.rebr").write_bytes(bytes(64) + struct.pack(f"<{len(words)}Q", *words))
+        assert says("left", 3) == (0, 0), words
+
     # A report that says another thing than the exit code is no verdict.
     (session / "recording/script").write_text(f"left 0 {port}")
     assert run(session, program).returncode == 1
@@ -260,6 +298,8 @@ def check(scratch):
     (session / "recording/script").write_text(f"sleep 0 {port}")
     done = run(session, program, "--seconds", "1")
     assert done.returncode == 1 and "stopped after 1 seconds" in done.stdout, done
+
+    check_stopped(session, program, port)
 
     # What the program leaves is not followed: a link to a file of the user's in
     # place of its report or its log, and a FIFO that would never be written.
@@ -301,6 +341,12 @@ def check(scratch):
     return True
 
 
+def dump_of(path, name):
+    """A stand-in for a dump of tools/global-shape, which says which global it is of."""
+    path.write_text(json.dumps({"schema": "reb-global-shape-v1", "exposure": {"global": name}}))
+    return path
+
+
 def check_every_stream(scratch, program, port):
     """Without --stream each stream is replayed, whatever became of the one before."""
     session = make_session(scratch, "several", f"matched 0 {port}")
@@ -312,25 +358,24 @@ def check_every_stream(scratch, program, port):
         {"stream": 1, "thread_kind": 1}, {"stream": 2, "thread_kind": 2}, {"stream": 17, "thread_kind": 1}]}))
     (recording / "script-2").write_text(f"left 3 {port}")
     (recording / "script-17").write_text(f"refused 4 {port}")
-    dumps = {}
-    for name in ("page", "worker"):
-        dumps[name] = scratch / f"{name}.json"
-        dumps[name].write_text(name)
-    done = run(session, program, "--global", str(dumps["page"]), "--worker-global", str(dumps["worker"]))
+    dumps = {name: dump_of(scratch / f"{name}.json", name) for name in (
+        "Window", "DedicatedWorkerGlobalScope", "SharedWorkerGlobalScope", "AudioWorkletGlobalScope")}
+    page, worker, shared, audio = map(str, dumps.values())
+    done = run(session, program, "--global", page, "--worker-global", worker)
     assert done.returncode == 3, done
     lines = done.stdout.splitlines()
     assert lines[-1] == "4 streams: 2 matched, 1 left, 1 refused", lines
     replays = session / "recording-replays"
     for at, (stream, thread, verdict, described) in enumerate([
-            (1, "main thread", "matched", "page"), (2, "dedicated worker", "left", "worker"),
-            (17, "main thread", "refused", "page"), (40, "thread of unknown kind", "matched", "page")]):
+            (1, "main thread", "matched", "Window"), (2, "dedicated worker", "left", "DedicatedWorkerGlobalScope"),
+            (17, "main thread", "refused", "Window"), (40, "thread of unknown kind", "matched", "Window")]):
         assert lines[2 * at].startswith(f"stream {stream} ({thread}): reb-replay: {verdict}"), lines
         assert lines[2 * at + 1] == f"  {replays / str(at + 1)}", lines
         record = json.loads((replays / str(at + 1) / "run.json").read_text())
         assert (record["stream"], record["verdict"]) == (stream, verdict), record
         assert (record["word"], record["why"], record["place"]) == (12, "another word", "a.js:1"), record
         assert json.loads((replays / str(at + 1) / "replay.json").read_text())["stream"] == str(stream)
-        assert (replays / str(at + 1) / "input-global.json").read_text() == described
+        assert (replays / str(at + 1) / "input-global.json").read_text() == dumps[described].read_text()
     assert "\033" not in done.stdout and "\007" not in done.stdout, done.stdout
     # One stream by its number, and one there is not.
     done = run(session, program, "--stream", "17")
@@ -341,6 +386,38 @@ def check_every_stream(scratch, program, port):
     (recording / "script-1").write_text(f"left 0 {port}")
     done = run(session, program)
     assert done.returncode == 1 and done.stdout.splitlines()[-1] == "4 streams: 1 matched, 1 left, 1 refused, 1 failed", done
+    # Every kind of thread gets its own global, and none is played with another's.
+    for stream in (3, 4, 5, 6):
+        (recording / f"streams/{stream}").mkdir()
+        (recording / f"streams/{stream}/0.rebr").write_bytes(b"x" * 100)
+    manifest = json.loads((recording / "manifest.json").read_text())
+    manifest["streams"] += [{"stream": kind, "thread_kind": kind} for kind in (3, 4, 5, 6)]
+    (recording / "manifest.json").write_text(json.dumps(manifest))
+    made = len(list(replays.iterdir()))
+    for given, stream, answer in [
+            (("--worker-global", worker, "--worker-global", shared, "--worker-global", audio), 3, shared),
+            (("--worker-global", worker, "--worker-global", shared, "--worker-global", audio), 6, audio),
+            (("--global", worker), 2, worker),
+            (("--global", page), 2, "none of the dumps given is of DedicatedWorkerGlobalScope"),
+            (("--global", page, "--worker-global", worker), 3, "leaves one as shared-worker.json; pass it with --worker-global"),
+            (("--global", page, "--worker-global", worker), 4, "none of the dumps given is of ServiceWorkerGlobalScope"),
+            (("--global", page), 5, "no dump can be made of its global"),
+            (("--worker-global", worker), 1, "leaves one as full.json; pass it with --global"),
+            (("--global", page, "--worker-global", page), 1, "two dumps of Window")]:
+        done = run(session, program, "--stream", str(stream), *given)
+        if answer in map(str, dumps.values()):
+            made += 1
+            assert (replays / str(made) / "input-global.json").read_text() == Path(answer).read_text(), (given, done)
+        else:
+            assert done.returncode == 2 and "Nothing was replayed" in done.stderr and answer in done.stderr, (given, done)
+        assert len(list(replays.iterdir())) == made, (given, done)
+    # Without any dump a worker runs as a page does, with what V8 itself has.
+    done = run(session, program, "--stream", "2")
+    assert done.returncode == 3 and not (replays / str(made + 1) / "input-global.json").exists(), done
+    # Of a whole session the threads without a dump are named, and the rest is played.
+    done = run(session, program, "--global", page, "--worker-global", worker)
+    assert "stream 4 (service worker): Nothing was replayed: it is the thread of a service worker" in done.stdout, done
+    assert done.stdout.splitlines()[-1].endswith("4 not run"), done
 
 
 SITE = {"site": {"source_sha256": "ab" * 32, "anchor_offset": 9}, "names": ["x"]}
@@ -422,6 +499,19 @@ def check_values(scratch, program, port, private):
         assert line in said, said
     assert "\033" not in said, said
 
+    # Nor is a state right behind which the page read what no record holds. Another program than
+    # that of today may not say where that was.
+    kept = (recording / "values.json").read_text()
+    for told, right in ((2, 2), (None, 3)):
+        (recording / "script").write_text(f"matched_incomplete 5 {port}")
+        (recording / "values.json").write_text(kept.replace('"states_agreed": 2', f'"states_agreed": {json.dumps(told)}'))
+        said, made_of, (head, *lines) = replayed(code=5)
+        assert head["verdict"] == "matched_incomplete" and made_of == {"states": 3, "cut": None}, (head, made_of)
+        assert [one["agreed"] for one in lines] == [step < right for step in range(3)], lines
+        assert ("1 of the 3 states come after the page read what the recording does not say" in said) == (right == 2), said
+    (recording / "values.json").write_text(kept)
+    (recording / "script").write_text(f"left 3 {port}")
+
     # A program that was stopped leaves its states without their end, and maybe half a one.
     for data, states, why in ((whole[:-1], 3, "the replay was stopped"), (whole[:-3], 2, "the replay was stopped"),
                               (b"", 0, "not a file of states"), (whole + b"\0", 3, "states.bin: ")):
@@ -482,6 +572,56 @@ def loaded_tool():
     tool = importlib.util.module_from_spec(found)
     found.loader.exec_module(tool)
     return tool
+
+
+def check_stopped(session, program, port):
+    """A program that asks for a replay and keeps none that nothing can be read from:
+    nothing is left of one that failed, was refused or stopped, or lost that program."""
+    replays = session / "recording-replays"
+    before = {path.name for path in replays.iterdir()}
+    done = run(session, program, "--seconds", "1", "--discard-failed")
+    assert done.returncode == 1 and "stopped after 1 seconds" in done.stdout, done
+    assert str(replays) not in done.stdout, done.stdout
+
+    command = [sys.executable, "-I", str(TOOL), "--session", str(session), "--program", str(program),
+               "--confirm-offline-execution", "--discard-failed"]
+
+    def new():
+        return {path.name for path in replays.iterdir()} - before
+
+    def until(is_so, what):
+        end = time.monotonic() + 30
+        while not is_so():
+            assert time.monotonic() < end, what
+            time.sleep(0.05)
+
+    asked = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    until(new, "it started")
+    asked.send_signal(signal.SIGINT)
+    assert asked.wait(30) != 0 and not new(), new()
+
+    # Its parent is killed, which can end nothing itself.
+    parent = subprocess.Popen(
+        [sys.executable, "-I", "-c", "import os, subprocess, sys\n"
+         "subprocess.run(sys.argv[1:] + ['--owner-pid', str(os.getpid())])", *command],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    until(new, "it started")
+    parent.kill()
+    parent.wait()
+    until(lambda: not new(), "the replay ends with the program that asked for it")
+
+    # A refusal is an answer, but holds nothing of the page's run.
+    (session / "recording/script").write_text(f"refused 4 {port}")
+    done = run(session, program, "--discard-failed")
+    assert done.returncode == 4 and "refused" in done.stdout and not new(), (done, new())
+
+    # One with another verdict stays. Whoever asked for it knows its folder first.
+    (session / "recording/script").write_text(f"left 3 {port}")
+    done = run(session, program, "--stream", "1", "--discard-failed", "--owner-pid", str(os.getpid()))
+    assert done.returncode == 3 and len(new()) == 1, done
+    folder = f"{replays}/{''.join(new())}"
+    lines = done.stdout.splitlines()
+    assert lines[0] == folder and lines[-1] == folder, lines
 
 
 def check_no_isolation(scratch):

@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>WebAssembly that waits for promises and keeps objects</title>
+<script src="answer.js"></script>
+<script type="module">
+let fixed = seed; const note = (value) => { fixed = step(fixed, Number(value)); };
+// Written by hand, as newer compilers write it: calls that wait for a promise of
+// the page, errors that pass both ways, strings and objects the engine itself keeps.
+const leb = (n) => { const out = []; do { const low = n & 127; n >>>= 7; out.push(n ? low | 128 : low); } while (n); return out; };
+const text = (name) => [...leb(name.length), ...new TextEncoder().encode(name)], list = (items) => [...leb(items.length), ...items.flat()], part = (id, body) => [id, ...leb(body.length), ...body], code = (body, locals = [0]) => [...leb(body.length + locals.length + 1), ...locals, ...body, 0x0b];
+const I = 0x7f, X = 0x6f, ANY = 0x6e, head = [0, 97, 115, 109, 1, 0, 0, 0], from = (module, name, kind) => [...text(module), ...text(name), ...kind], out = (name, kind, at) => [...text(name), kind, at];
+const module = await WebAssembly.compile(new Uint8Array([...head,
+  // types: 0 (i32) -> i32, 1 (externref) -> (), 2 () -> externref, 3 a struct of a changing i32, 4 (i32) -> any, 5 (any) -> i32, 6 () -> ()
+  ...part(1, list([[0x60, 1, I, 1, I], [0x60, 1, X, 0], [0x60, 0, 1, X], [0x5f, 1, I, 1], [0x60, 1, I, 1, ANY], [0x60, 1, ANY, 1, I], [0x60, 0, 0]])),
+  ...part(2, list([from("page", "wait", [0, 0]), from("page", "fails", [0, 6]), from("page", "error", [4, 0, 1]), from("page", "memory", [2, 1, 1, 4]), from("page", "count", [3, I, 1])])),
+  ...part(3, list([[0], [2], [4], [5], [0], [0]])),
+  ...part(7, list([out("twice", 0, 2), out("guard", 0, 3), out("make", 0, 4), out("read", 0, 5), out("fill", 0, 6), out("raise", 0, 7)])),
+  ...part(10, list([
+    code([0x20, 0, 0x10, 0, 0x20, 0, 0x41, 1, 0x6a, 0x10, 0, 0x6a]),
+    code([0x02, X, 0x1f, 0x40, 1, 0, 0, 0, 0x10, 1, 0x0b, 0xd0, X, 0x0f, 0x0b]),
+    code([0x20, 0, 0xfb, 0, 3]),
+    code([0x20, 0, 0xfb, 0x16, 3, 0xfb, 2, 3, 0]),
+    code([0x20, 0, 0x41, 7, 0x36, 2, 0, 0x23, 0, 0x41, 1, 0x6a, 0x24, 0, 0x20, 0, 0x28, 2, 0]),
+    code([0xd0, X, 0x08, 0, 0x00]),
+  ]))]));
+note(WebAssembly.Module.imports(module).map((one) => one.kind.length).join("")); note(WebAssembly.Module.exports(module).length);
+const memory = new WebAssembly.Memory({ initial: 1, maximum: 4 }), count = new WebAssembly.Global({ value: "i32", mutable: true }, 5), seen = [];
+const page = { memory, count, error: WebAssembly.JSTag, fails: () => { throw new RangeError("own"); }, wait: new WebAssembly.Suspending(async (n) => { seen.push(n); await new Promise((go) => setTimeout(go, 2)); return (await (await fetch("data.json?seed=" + seed)).json()).values[n]; }) };
+const { exports: wasm } = await WebAssembly.instantiate(module, { page }), twice = WebAssembly.promising(wasm.twice);
+// Two calls wait at the same time, each on a stack of its own.
+const waiting = [twice(1), twice(3)]; note(waiting[0] instanceof Promise); note(seen.length); const got = await Promise.all(waiting); note(got[0]); note(got[1]); note(seen.join("").length);
+await WebAssembly.promising(wasm.guard)().then((error) => note(error.message.length)); note(wasm.guard() instanceof RangeError); try { wasm.twice(1); } catch (error) { note(error.name.length); }
+try { wasm.raise(1); } catch (error) { note(error === null); } const caught = wasm.guard(); note(caught.stack.length > 0);
+const kept = new Map(), one = wasm.make(41), two = wasm.make(41); kept.set(one, "one").set(two, "two"); note(kept.size); note(one === two); note(Object.getPrototypeOf(one) === null); note(Reflect.ownKeys(one).length); note(typeof one); note(wasm.read(one)); note(kept.get(two).length); try { one.more = 1; } catch (error) { note(error.name.length); } try { wasm.read({}); } catch (error) { note(error.name.length); } note(Object.prototype.toString.call(one).length);
+note(wasm.fill(8)); note(new Uint32Array(memory.buffer)[2] + count.value); memory.grow(1); note(memory.buffer.byteLength / 65536); note(wasm.fill(65540)); count.value = 1; wasm.fill(0); note(count.value);
+// Strings of the engine, and constants by the names of what is imported.
+const words = await WebAssembly.compile(new Uint8Array([...head, ...part(1, list([[0x60, 1, X, 1, I], [0x60, 2, X, X, 1, 0x64, X], [0x60, 1, X, 1, X]])), ...part(2, list([from("wasm:js-string", "length", [0, 0]), from("wasm:js-string", "concat", [0, 1]), from("'", "hello ", [3, 0x64, X, 0])])), ...part(3, list([[2], [0]])), ...part(7, list([out("greet", 0, 2), out("size", 0, 3)])), ...part(10, list([code([0x23, 0, 0x20, 0, 0x10, 1]), code([0x23, 0, 0x20, 0, 0x10, 1, 0x10, 0])]))]), { builtins: ["js-string"], importedStringConstants: "'" });
+const greeter = (await WebAssembly.instantiate(words, {})).exports; note(greeter.greet("page " + seed).length); note(greeter.size("x")); try { greeter.greet(5); } catch (error) { note(error.name.length); }
+const table = new WebAssembly.Table({ element: "anyfunc", initial: 2 }); table.set(0, wasm.read); note(table.get(0) === wasm.read); note(table.grow(2)); note(table.length); note(table.get(1) === null); const tag = new WebAssembly.Tag({ parameters: ["i32", "externref"] }), fault = new WebAssembly.Exception(tag, [4, page]); note(fault.is(tag)); note(fault.getArg(tag, 0)); note(fault.getArg(tag, 1) === page);
+answer(fixed, step(fixed, Math.floor(performance.now())));
+</script>

@@ -35,6 +35,7 @@ fn browser_internal_exclusions_are_named_counts_not_gaps() {
         exclusion(15, 41, 68, 2),
         exclusion(16, 0, 68, 1),
         exclusion(17, 0, 69, 4),
+        exclusion(18, 0, 72, 6),
     ]
     .map(|event| event.to_string())
     .to_vec();
@@ -80,6 +81,7 @@ fn browser_internal_exclusions_are_named_counts_not_gaps() {
             {"class": "browser_prefetch", "unit": "requests", "count": "4"},
             {"class": "memory_cache_reuse", "unit": "reuses", "count": "9"},
             {"class": "non_ordinary_page_reuse", "unit": "reuses", "count": "2"},
+            {"class": "cors_preflight", "unit": "requests", "count": "6"},
         ])
     );
     let reuses = summary["checks"]
@@ -92,6 +94,17 @@ fn browser_internal_exclusions_are_named_counts_not_gaps() {
     // Reuses in pages no tab owns are not the budget's overflow.
     assert_eq!(reuses["count"], "9");
     let checks = summary["checks"].as_array().unwrap();
+    let preflights = checks
+        .iter()
+        .find(|check| check["code"] == "cors_preflight_not_recorded")
+        .unwrap();
+    assert_eq!(
+        (
+            preflights["severity"].as_str(),
+            preflights["count"].as_str()
+        ),
+        (Some("info"), Some("6"))
+    );
     assert_eq!(checks[0]["code"], "network_tab_unresolved");
     assert_eq!(checks[0]["severity"], "error");
     assert_eq!(

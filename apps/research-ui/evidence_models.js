@@ -67,11 +67,14 @@
         [18, 'brave'], [19, 'devtools'], [20, 'chrome-search']]);
       const schemeClassTypes = new Set(['request_initiated', 'request_started', 'request_completed', 'request_failed',
         'memory_cache_reuse']);
-      // Loader kinds: browser 1..10 and 12 on request_started, renderer 16..21 on
-      // request_initiated and memory_cache_reuse.
+      // Loader kinds: browser 1..12 on request_started, renderer 16..22 on
+      // request_initiated and memory_cache_reuse. 11 is a CORS preflight, which
+      // names the request_started of the request it was sent for.
       const loaderKindValid = event => event.protocol_version === 3 && event.category === 'network' &&
         Number.isInteger(event.loader_kind) && (event.type === 'request_started'
-          ? (event.loader_kind >= 1 && event.loader_kind <= 10) || event.loader_kind === 12
+          ? event.loader_kind >= 1 && event.loader_kind <= 12 && (event.loader_kind !== 11 ||
+            (event.request_id !== '0' && event.initiator_process_id === 0 && event.initiator_request_id === 0 &&
+              BigInt(event.parent_event_id) > 0n && BigInt(event.parent_event_id) < BigInt(event.sequence_number)))
           : ['request_initiated', 'memory_cache_reuse'].includes(event.type) && event.loader_kind >= 16 &&
             event.loader_kind <= 22);
       const uint64Fields = [
@@ -306,7 +309,8 @@
       const gapSubjects = [['native_wasm_dispatch_', 'Wasm br_table steps'], ['native_wasm_indirect_', 'Wasm call_indirect steps'],
         ['native_wasm_execution_', 'Wasm run results'], ['native_wasm_', 'Wasm records'], ['native_guest_', 'Wasm guest steps'],
         ['native_js_dispatch_', 'JavaScript dispatch steps'], ['native_js_invocation_request_', 'Requests of tracked calls'],
-        ['native_js_invocation_', 'Tracked calls'], ['native_script_cookie_reads_', 'Cookie reads']];
+        ['native_js_invocation_', 'Tracked calls'], ['native_script_cookie_reads_', 'Cookie reads'],
+        ['native_vm_step_counts_', 'Left out VM steps'], ['native_gap_reasons_', 'Reasons for gaps']];
       const keptAfterLimit = reason => reason.startsWith('native_wasm_execution_') ? 'After it, nothing is kept of them. The next second samples again.'
         : 'After it, only where they ran is kept, up to a limit, then how many. The next second samples again.';
       // One named gap in plain words: `label` says what happened to what,
@@ -325,7 +329,10 @@
             : words(`not recorded: site ${slot[1]} not trackable`, `Call site ${slot[1]} is a generator, a constructor or an initializer, which is not tracked.`);
         }
         if (reason === 'service_worker_end_lost') return words('', 'A service worker request\'s end record was lost, so its row reads End lost instead of Pending.');
-        if (reason === 'native_script_cookie_reads_unwritten') return words('not counted: page still reading', 'A page was inside a cookie read when the capture ended, so its last reads are missing from the counts. Each count is one renderer process.', 'loss', true);
+        // A page process ended with these in hand. One gap is one process.
+        if (reason === 'native_script_cookie_reads_unwritten') return words('not counted: page ended first', 'A page\'s process ended before it wrote its last counts, or was still inside a cookie read, so its last reads are missing from the counts. Each count is one renderer process.', 'loss', true);
+        if (reason === 'native_vm_step_counts_unwritten') return words('not counted: page ended first', 'A page\'s process ended before it wrote its last counts, so the number of steps left out is too low. Each count is one renderer process.', 'loss', true);
+        if (reason === 'native_gap_reasons_unwritten') return words('not written: page ended first', 'A page\'s process ended while a full queue kept it from giving a reason, so something of that page can be missing without one. Each count is one renderer process.', 'loss', true);
         if (reason === 'native_js_invocation_ids_exhausted') return words('not recorded: no numbers left', 'This renderer process used every call number V8 has, so its later calls were not recorded.');
         if (reason === 'native_js_dispatch_ids_exhausted') return words('not recorded: no numbers left', 'One V8 isolate, the documents\' or one worker\'s, used every number it has for these, so its later ones were not recorded.');
         if (reason.endsWith('_module_backlog')) {
@@ -666,6 +673,8 @@
         refusals_unrecorded: 'Records refused without a marker', broker_refusals: 'Records refused',
         queue_drops: 'Records dropped', broker_queue_drops: 'Records dropped', named_gap: 'Records not kept',
         sample_policy_excluded: 'Steps filtered out', network_headers_unattributed: 'Headers that belong to no request',
+        worker_answers_not_recorded: 'Answers of service workers not recorded',
+        worker_race_undecided: 'Not known whether a service worker or the server answered',
         counters_saturated: 'A counter reached its maximum', browser_end_missing: 'A process sent no final counts',
         no_streams: 'No records to judge', stream_records_missing: 'Records missing',
         stream_starts_late: 'A process starts late', stream_ledger_overclaims: 'A process counted more than it sent',
@@ -699,6 +708,9 @@
         no_event_store: 'No session file', captures_disabled: 'Captures that were switched off',
         captures_unsupported: 'Captures this browser does not have', capture_support_unconfirmed: 'Captures that may not have run',
         capture_limits: 'Limits set for this session', capture_exclusion: 'The browser\'s own activity',
+        requests_without_end: 'Requests still open when the capture ended',
+        long_data_urls: 'Long data: URLs, kept by their first 116 bytes',
+        script_data_urls: 'Long data: URLs a script asked for, not kept whole',
         buffers_left_out: 'Buffers with no sign of a VM', category_mask: 'Kinds of record that were switched off',
         sensitive_artifacts_withheld: 'Files that hold credentials', artifact_streams_not_needed: 'Empty or repeated files'
       };

@@ -10,15 +10,14 @@
 #include <cmath>
 #include <limits>
 #include <memory>
-#include <optional>
 #include <string>
 
 #include "base/command_line.h"
 #include "base/functional/bind.h"
+#include "base/memory/shared_memory_mapping.h"
 #include "base/strings/string_util.h"
-#include "base/strings/utf_string_conversions.h"
-#include "base/time/time.h"
 #include "brave/components/reverse_engineering_browser/common/native_console_protocol.h"
+#include "brave/components/reverse_engineering_browser/common/native_console_turn.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_console_document_start.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_console_execution.h"
 #include "content/public/renderer/render_frame.h"
@@ -100,6 +99,22 @@ NativeConsoleType Preview(v8::Isolate* isolate,
   return NativeConsoleType::kObject;
 }
 
+constexpr char kNoTurn[] = "The page could not be handed the command; nothing ran";
+
+// Names the execution, then takes the command's turn. In this order no Stop is
+// lost: the browser either still withdraws the command, and nothing runs, or
+// finds that it began, and its Stop finds the execution here. The other way
+// round a Stop between the two would find no execution, and end nothing. Every
+// true is paired with one Finish.
+bool BeginExecution(v8::Isolate* isolate, std::uint64_t request_id, NativeConsoleTurnWord& turn) {
+  auto& execution = NativeConsoleExecution::Get();
+  execution.Begin(isolate, request_id);
+  if (BeginNativeConsoleTurn(turn))
+    return true;
+  static_cast<void>(execution.Finish());
+  return false;
+}
+
 }  // namespace
 
 void NativeConsoleAgent::CreateIfEnabled(content::RenderFrame* frame) {
@@ -125,12 +140,6 @@ void NativeConsoleAgent::Bind(mojo::PendingAssociatedReceiver<mojom::NativeConso
 void NativeConsoleAgent::BindControl(mojo::PendingReceiver<mojom::NativeConsoleControl> control) {
   BindNativeConsoleControl(std::move(control));
 }
-void NativeConsoleAgent::Describe(DescribeCallback callback) {
-  const auto* frame = render_frame() ? render_frame()->GetWebFrame() : nullptr;
-  std::move(callback).Run(frame && !frame->IsProvisional()
-                              ? std::optional(frame->GetDocument().Token().value())
-                              : std::nullopt);
-}
 
 // Blink creates the main-world context before any script can run in it, so a
 // matching snippet observes this document before its own scripts. Nothing runs
@@ -138,12 +147,16 @@ void NativeConsoleAgent::Describe(DescribeCallback callback) {
 void NativeConsoleAgent::DidCreateScriptContext(v8::Local<v8::Context> context, int world_id) {
   if (world_id != 0)
     return;
+  const base::WeakPtr<NativeConsoleAgent> self = weak_factory_.GetWeakPtr();
   InjectNativeConsoleDocumentStart(render_frame(), context, document_start_);
+  // A snippet can take its own frame away.
+  if (!self)
+    return;
   // After any document-start snippet, so a kept watch scope observes the
   // page's own scripts rather than the researcher's.
   auto* frame = render_frame() ? render_frame()->GetWebFrame() : nullptr;
   if (frame && !frame->IsProvisional())
-    runtime_.DocumentStarted(frame->GetAgentGroupScheduler()->Isolate(), frame);
+    runtime_->DocumentStarted(frame->GetAgentGroupScheduler()->Isolate(), frame);
 }
 
 // A same-origin commit from the initial empty document keeps that window and
@@ -152,16 +165,19 @@ void NativeConsoleAgent::DidCreateScriptContext(v8::Local<v8::Context> context, 
 // the new document. Blink still clears the window object for every commit
 // before its parser runs, which is where that document is matched instead.
 void NativeConsoleAgent::DidClearWindowObject() {
+  const base::WeakPtr<NativeConsoleAgent> self = weak_factory_.GetWeakPtr();
   InjectNativeConsoleDocumentStartIntoReusedWindow(render_frame(), document_start_);
+  if (!self)
+    return;
   auto* frame = render_frame() ? render_frame()->GetWebFrame() : nullptr;
   if (document_start_.context && frame && !frame->IsProvisional())
-    runtime_.WindowCleared(frame->GetAgentGroupScheduler()->Isolate(), frame);
+    runtime_->WindowCleared(frame->GetAgentGroupScheduler()->Isolate(), frame);
 }
 
 void NativeConsoleAgent::WillReleaseScriptContext(v8::Local<v8::Context> context, int world_id) {
   if (world_id == 0) {
-    runtime_.Reset();
-    runtime_.DocumentEnded();
+    runtime_->Reset();
+    runtime_->DocumentEnded();
     document_start_.context = false;
   }
 }
@@ -170,12 +186,11 @@ void NativeConsoleAgent::DetailedConsoleMessageAdded(const std::u16string& messa
                                                      const std::u16string& stack,
                                                      uint32_t line,
                                                      blink::mojom::ConsoleMessageLevel level) {
-  runtime_.Message(base::UTF16ToUTF8(message), base::UTF16ToUTF8(source), base::UTF16ToUTF8(stack),
-                   line, static_cast<int>(level));
+  runtime_->Message(message, source, stack, line, static_cast<int>(level));
 }
 void NativeConsoleAgent::Runtime(const base::UnguessableToken& document,
                                  std::uint64_t request_id,
-                                 std::uint64_t expires_at_monotonic_us,
+                                 base::UnsafeSharedMemoryRegion turn,
                                  const std::string& command,
                                  RuntimeCallback callback) {
   auto reply = [&callback](NativeConsoleStatus status, const char* text) {
@@ -188,9 +203,10 @@ void NativeConsoleAgent::Runtime(const base::UnguessableToken& document,
     reply(NativeConsoleStatus::kStaleTarget, "Selected document changed");
     return;
   }
-  if (expires_at_monotonic_us <=
-      static_cast<uint64_t>(base::TimeTicks::Now().since_origin().InMicroseconds())) {
-    reply(NativeConsoleStatus::kTimeout, "Request expired before dispatch");
+  auto mapping = turn.Map();
+  auto* const word = mapping.GetMemoryAs<NativeConsoleTurnWord>();
+  if (!word) {
+    reply(NativeConsoleStatus::kForbidden, kNoTurn);
     return;
   }
   auto* isolate = frame->GetAgentGroupScheduler()->Isolate();
@@ -201,21 +217,30 @@ void NativeConsoleAgent::Runtime(const base::UnguessableToken& document,
     return;
   }
   v8::Context::Scope entered(context);
-  auto& execution = NativeConsoleExecution::Get();
-  execution.Begin(isolate, request_id);
+  if (!BeginExecution(isolate, request_id, *word)) {
+    reply(NativeConsoleStatus::kStopped, kNativeConsoleNeverBegan);
+    return;
+  }
   v8::TryCatch terminated(isolate);
   std::string result;
+  bool took_messages = false;
   {
     // Explicit commands can schedule promise continuations. Run their checkpoint
     // inside the command, so Stop also ends them.
     v8::MicrotasksScope microtasks(isolate, context->GetMicrotaskQueue(),
                                    v8::MicrotasksScope::kRunMicrotasks);
-    result = runtime_.Run(isolate, context, frame, command);
+    // Nothing of this agent is touched once the script has run.
+    const std::shared_ptr<NativeConsoleRuntime> runtime = runtime_;
+    result = runtime->Run(isolate, context, frame, command, took_messages);
   }
-  if (execution.Finish() != NativeConsoleExecution::End::kReturned) {
+  if (NativeConsoleExecution::Get().Finish() != NativeConsoleExecution::End::kReturned) {
     terminated.Reset();
-    reply(NativeConsoleStatus::kStopped, "Stopped; changes are not rolled back");
-    return;
+    // A poll was over before the Stop came. The messages it took are held by
+    // nobody else, so they are answered.
+    if (!took_messages) {
+      reply(NativeConsoleStatus::kStopped, "Stopped; changes are not rolled back");
+      return;
+    }
   }
   std::move(callback).Run(static_cast<uint16_t>(NativeConsoleStatus::kOk),
                           static_cast<uint16_t>(NativeConsoleType::kRuntime), result);
@@ -223,7 +248,7 @@ void NativeConsoleAgent::Runtime(const base::UnguessableToken& document,
 
 void NativeConsoleAgent::Evaluate(const base::UnguessableToken& document,
                                   std::uint64_t request_id,
-                                  std::uint64_t expires_at_monotonic_us,
+                                  base::UnsafeSharedMemoryRegion turn,
                                   const std::string& source,
                                   EvaluateCallback callback) {
   auto reply = [&callback](NativeConsoleStatus status, const char* text) {
@@ -236,9 +261,10 @@ void NativeConsoleAgent::Evaluate(const base::UnguessableToken& document,
     reply(NativeConsoleStatus::kStaleTarget, "Selected document changed before execution");
     return;
   }
-  if (expires_at_monotonic_us <=
-      static_cast<std::uint64_t>(base::TimeTicks::Now().since_origin().InMicroseconds())) {
-    reply(NativeConsoleStatus::kTimeout, "Command expired while waiting for the renderer");
+  auto mapping = turn.Map();
+  auto* const word = mapping.GetMemoryAs<NativeConsoleTurnWord>();
+  if (!word) {
+    reply(NativeConsoleStatus::kForbidden, kNoTurn);
     return;
   }
   if (source.empty() || !base::IsStringUTF8(source) || source.find('\0') != std::string::npos) {
@@ -261,8 +287,10 @@ void NativeConsoleAgent::Evaluate(const base::UnguessableToken& document,
   v8::MicrotasksScope microtasks(isolate, context->GetMicrotaskQueue(),
                                  v8::MicrotasksScope::kDoNotRunMicrotasks);
   v8::TryCatch exception(isolate);
-  auto& execution = NativeConsoleExecution::Get();
-  execution.Begin(isolate, request_id);
+  if (!BeginExecution(isolate, request_id, *word)) {
+    reply(NativeConsoleStatus::kStopped, kNativeConsoleNeverBegan);
+    return;
+  }
   v8::Local<v8::String> code;
   v8::Local<v8::Script> script;
   v8::Local<v8::Value> value;
@@ -275,7 +303,7 @@ void NativeConsoleAgent::Evaluate(const base::UnguessableToken& document,
   NativeConsoleType type = NativeConsoleType::kUndefined;
   if (success)
     type = Preview(isolate, context, value, text);
-  if (execution.Finish() != NativeConsoleExecution::End::kReturned) {
+  if (NativeConsoleExecution::Get().Finish() != NativeConsoleExecution::End::kReturned) {
     exception.Reset();
     reply(NativeConsoleStatus::kStopped, "Stopped; changes are not rolled back");
     return;

@@ -43,16 +43,69 @@ pub(super) fn answer_deadline(first: bool, command_bytes: usize) -> Duration {
 // earlier one waited its whole deadline already.
 pub(super) const LATE_WAIT: Option<Duration> = Some(Duration::from_secs(1));
 
+// How long the browser may take to answer a Stop: past the 5 seconds after which
+// it answers for a page that does not (kNativeConsoleStopMillis).
+pub(super) const STOP_WAIT: Option<Duration> = Some(Duration::from_secs(7));
+
+// How long an answer may be owed at all. The capture browser connects its
+// Console once, so giving up ends it for the session: this is far past any
+// answer a browser that still works gives.
+pub(super) const LATE_LIMIT: Duration = Duration::from_secs(300);
+
+// How long a request is made again while the browser is too busy to begin with
+// it, and how long after each refusal.
+pub(super) const BUSY_LIMIT: Duration = Duration::from_secs(6);
+pub(super) const BUSY_PAUSE: Duration = Duration::from_millis(200);
+
+// The whole answer to a command that a Stop reached before its page began with
+// it (kNativeConsoleNeverBegan). A command stopped later has other words, and
+// may have changed the page.
+pub(super) const NEVER_BEGAN: &str = "Stopped before it began; nothing ran";
+pub(super) fn never_began(answer: &Value) -> bool {
+    answer["status"] == "stopped" && answer["text"] == NEVER_BEGAN
+}
+
 // What keeps the browser from answering while the connection is sound.
-const HELD: &str = "The browser answers the Console once every open page has answered it, and a page does not while a dialog is open or while one of its scripts keeps running. The Console connection is kept";
+const HELD: &str = "A page does not answer while a dialog is open or while one of its scripts keeps running. The Console connection is kept";
 
 // Refused before anything was sent.
 pub(super) fn still_waiting() -> Error {
     Error::new(
-        408,
-        format!("The capture browser is not answering the Console yet. {HELD}, and nothing was sent: try again once the page goes on."),
+        504,
+        format!("The capture browser still owes the Console an earlier answer. {HELD}, and nothing was sent: try again in a few seconds."),
     )
     .with_code(Code::Timeout)
+}
+
+// The browser refused to begin for all of BUSY_LIMIT.
+pub(super) fn too_busy() -> Error {
+    Error::new(
+        504,
+        "The capture browser was too busy for the Console, as while a page opens many frames at once. Nothing was done and the Console connection is kept: try again in a few seconds.",
+    )
+    .with_code(Code::Timeout)
+}
+
+// A page's command that nobody waits for any more was taken back from a page
+// that had not begun with it.
+pub(super) fn taken_back() -> Error {
+    Error::new(
+        504,
+        "The page did not take this up, so nothing was done. A page does not answer while a dialog is open or while one of its scripts keeps running: try again once it goes on.",
+    )
+    .with_code(Code::Timeout)
+}
+
+// The end of the wait for an answer that never came.
+pub(super) fn gave_up() -> Error {
+    Error::new(
+        504,
+        format!(
+            "The capture browser has not answered the Console for {} minutes, so this Console connection ended. Start another session to use it again",
+            LATE_LIMIT.as_secs() / 60
+        ),
+    )
+    .with_reason(Reason::uncertain(Cause::Timeout))
 }
 
 // A request that was sent and is still unanswered.
@@ -61,7 +114,7 @@ pub(super) fn no_answer(operation: u16) -> Error {
         return still_waiting();
     }
     Error::new(
-        408,
+        504,
         format!("The capture browser has not confirmed this yet, so it may still happen. {HELD}: read the state again once the page goes on."),
     )
     .with_reason(Reason::uncertain(Cause::Timeout))
@@ -69,7 +122,7 @@ pub(super) fn no_answer(operation: u16) -> Error {
 
 pub(super) fn timed_out() -> Error {
     Error::new(
-        408,
+        504,
         "Native console timed out; execution may have occurred. Restart the session",
     )
     .with_reason(Reason::uncertain(Cause::Timeout))
@@ -139,6 +192,7 @@ pub(super) struct ResponseHeader {
     pub(super) kind: u16,
     pub(super) truncated: bool,
     pub(super) document_start: bool,
+    pub(super) stop_answered: bool,
     pub(super) count: usize,
     pub(super) bytes: usize,
 }
@@ -152,6 +206,7 @@ impl ResponseHeader {
             kind: u16_at(16),
             truncated: flags & 1 != 0,
             document_start: flags & 2 != 0,
+            stop_answered: flags & 4 != 0,
             count: u32_at(20) as usize,
             bytes: u32_at(24) as usize,
         };
@@ -165,8 +220,8 @@ impl ResponseHeader {
             || (parsed.kind == 12 && operation != 4)
             || (operation == 3 && parsed.status == 0 && parsed.kind != 11)
             || (operation == 4 && parsed.status == 0 && parsed.kind != 12)
-            || flags > 3
-            // Both flags describe a listing, so a command reply can never
+            || flags > 7
+            // The flags describe a listing, so a command reply can never
             // smuggle in a claim that this browser supports the experiment,
             // and nothing else is ever cut to fit a record.
             || (flags != 0 && parsed.kind != 10)
@@ -182,7 +237,7 @@ impl ResponseHeader {
                 "Native console returned a malformed record",
             ));
         }
-        if operation == 1 && parsed.kind != 10 {
+        if operation == 1 && parsed.kind != 10 && !parsed.is_too_busy() {
             return Err(Error::conflict(
                 "Native document listing failed; restart the session",
             ));
@@ -202,6 +257,13 @@ impl ResponseHeader {
             })));
         }
         Ok(parsed)
+    }
+    // The browser did not begin with a listing or a document-start request,
+    // because its own thread was busy for the half second it gives one
+    // (kNativeConsoleDispatchMillis). A page's command waits instead, and is
+    // answered this way only when it had begun and did not answer its Stop.
+    pub(super) fn is_too_busy(&self) -> bool {
+        self.status == 5 && self.bytes > 0
     }
     pub(super) fn value(&self, payload: &[u8], session: &str) -> Result<Value> {
         if self.kind == 10 {

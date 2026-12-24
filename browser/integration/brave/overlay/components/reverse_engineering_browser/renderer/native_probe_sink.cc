@@ -1513,7 +1513,10 @@ RegionScore ScoreRegion(const RegionScan& scan) noexcept {
 
 void SetPayload(NativeProbeEvent& event,
                 const std::string_view first,
-                const std::string_view second = {}) noexcept {
+                const std::string_view second = {},
+                const std::string_view third = {},
+                const std::string_view fourth = {},
+                const std::string_view fifth = {}) noexcept {
   std::size_t written = 0;
   const auto append = [&event, &written](const std::string_view value) {
     const std::size_t available = event.inline_payload.size() - written;
@@ -1527,7 +1530,8 @@ void SetPayload(NativeProbeEvent& event,
     return size == value.size();
   };
 
-  const bool complete = append(first) && append(second);
+  const bool complete =
+      append(first) && append(second) && append(third) && append(fourth) && append(fifth);
   event.header.payload_size = static_cast<std::uint32_t>(written);
   if (!complete) {
     event.header.flags |= static_cast<std::uint16_t>(NativeProbeFlag::kPayloadTruncated);
@@ -1725,6 +1729,7 @@ void NativeProbeSink::SetEmitters(const NativeRendererProbeEmitter emitter,
   exclusion_counter_.store(active ? network_scope.exclusion_counter : nullptr,
                            std::memory_order_relaxed);
   target_emitter_.store(active ? network_scope.target_emitter : nullptr, std::memory_order_relaxed);
+  answer_emitter_.store(active ? network_scope.answer_emitter : nullptr, std::memory_order_relaxed);
   emitter_.store(emitter, std::memory_order_relaxed);
   artifact_emitter_.store(artifact_emitter, std::memory_order_relaxed);
   // A replacement configuration starts both Wasm sample indexes at 0 and
@@ -2624,10 +2629,12 @@ NativeProbeSink::NativeWasmGapClaim NativeProbeSink::PublishHeldRecords(
     const std::uint64_t generation) noexcept {
   if (!g_held_records.Any())
     return NativeWasmGapClaim::kRecorded;
-  switch (g_held_records.Write(generation, [&](NativeProbeEvent event) {
+  const auto left = g_held_records.Write(generation, [&](NativeProbeEvent event) {
     event.header.sequence_number = next_sequence_.fetch_add(1, std::memory_order_relaxed);
     return EmitOne(event, generation) == NativeProbeEmitStatus::kAdmitted;
-  })) {
+  });
+  SayReasonsHeld();
+  switch (left) {
     case NativeHeldRecords::Left::kNone:
       return NativeWasmGapClaim::kRecorded;
     case NativeHeldRecords::Left::kRefused:
@@ -2874,21 +2881,8 @@ NativeRendererRequest NativeProbeSink::RecordRequestInitiatedSlow(
   NameRequestOwner(event.header, NativeFetchOwnerScope::Current());
   event.header.request_id = static_cast<std::uint64_t>(static_cast<std::uint32_t>(request_id));
   event.header.scheme_class = static_cast<std::uint8_t>(scheme_class);
-  SetPayload(event, method, " ");
-  const std::size_t method_size = event.header.payload_size;
-  if ((event.header.flags & static_cast<std::uint16_t>(NativeProbeFlag::kPayloadTruncated)) == 0) {
-    const std::size_t available = event.inline_payload.size() - method_size;
-    const std::size_t host_size = std::min(host.size(), available);
-    std::transform(host.begin(), host.begin() + static_cast<std::ptrdiff_t>(host_size),
-                   event.inline_payload.begin() + static_cast<std::ptrdiff_t>(method_size),
-                   [](const char character) {
-                     return static_cast<std::byte>(static_cast<unsigned char>(character));
-                   });
-    event.header.payload_size += static_cast<std::uint32_t>(host_size);
-    if (host_size != host.size()) {
-      event.header.flags |= static_cast<std::uint16_t>(NativeProbeFlag::kPayloadTruncated);
-    }
-  }
+  const NativeSpelledScheme spelled = SpellNativeStartScheme(scheme, host);
+  SetPayload(event, method, " ", spelled.scheme, spelled.separator, host);
   // A start the ring refused has no record for its completion to join; the
   // queue's drop count already reports it.
   if (EmitStatus(event, config_generation) != NativeProbeEmitStatus::kAdmitted) {
@@ -3007,15 +3001,25 @@ void NativeProbeSink::EmitRendererTarget(const NativeRendererRequest& start,
   static_cast<void>(EmitStatus(child, config_generation));
 }
 
-void NativeProbeSink::RecordRendererRequestCompleteSlow(
-    const NativeRendererRequest& request,
-    const std::string_view target_prefix,
-    const std::size_t target_length,
-    const int port,
-    const std::int32_t error_code,
-    const std::int64_t encoded_data_length,
-    const std::int64_t decoded_body_length,
-    const std::string_view disposition) noexcept {
+void NativeProbeSink::RecordRequestBlocked(const NativeRendererRequest& request,
+                                           const NativeBlockedReason reason,
+                                           const std::string_view target,
+                                           const std::size_t target_length,
+                                           const std::string_view host,
+                                           const int port) noexcept {
+  if (!request.recorded()) {
+    return;
+  }
+  RecordRendererRequestCompleteSlow(request, {.target = target,
+                                              .target_length = target_length,
+                                              .port = port,
+                                              .host = host,
+                                              .error_code = NativeBlockedError(reason),
+                                              .failure = NativeBlockedPayload(reason)});
+}
+
+void NativeProbeSink::RecordRendererRequestCompleteSlow(const NativeRendererRequest& request,
+                                                        const NativeRendererEnd& end) noexcept {
   if (!emitter_.load(std::memory_order_acquire)) {
     return;
   }
@@ -3037,12 +3041,13 @@ void NativeProbeSink::RecordRendererRequestCompleteSlow(
     return;
   }
   if (capture_request_content) {
-    EmitRendererTarget(request, target_prefix, target_length, port, config_generation);
+    EmitRendererTarget(request, end.target, end.target_length, end.port, config_generation,
+                       end.host);
   }
   NativeProbeEvent event;
   event.header.category = NativeProbeCategory::kNetwork;
   event.header.type =
-      error_code == 0 ? NativeProbeType::kRequestCompleted : NativeProbeType::kRequestFailed;
+      end.error_code == 0 ? NativeProbeType::kRequestCompleted : NativeProbeType::kRequestFailed;
   event.header.sequence_number = next_sequence_.fetch_add(1, std::memory_order_relaxed);
   event.header.monotonic_time_ns = monotonic_time_ns;
   event.header.session_id = request.session_id;
@@ -3052,24 +3057,22 @@ void NativeProbeSink::RecordRendererRequestCompleteSlow(
   event.header.frame_id = request.frame_id;
   event.header.request_id = request.request_id;
   event.header.status_code = request.status_code;
-  event.header.error_code = error_code;
-  event.header.encoded_data_length = encoded_data_length;
-  event.header.decoded_body_length = decoded_body_length;
+  event.header.error_code = end.error_code;
+  event.header.encoded_data_length = end.encoded_data_length;
+  event.header.decoded_body_length = end.decoded_body_length;
   event.header.flags = request.flags;
   event.header.scheme_class = static_cast<std::uint8_t>(request.scheme_class);
-  if (disposition.empty()) {
-    SetPayload(event, error_code == 0 ? "completed" : "failed");
-  } else {
-    SetPayload(event, disposition);
-  }
+  SetPayload(event, end.error_code == 0 ? "completed" : end.failure);
   static_cast<void>(EmitStatus(event, config_generation));
 }
 
-void NativeProbeSink::RecordServiceWorkerRequestEndSlow(const std::int32_t request_id,
-                                                        const std::string_view target,
-                                                        const std::size_t target_length,
-                                                        const int port,
-                                                        const std::int32_t error_code) noexcept {
+void NativeProbeSink::RecordServiceWorkerRequestEndSlow(
+    const std::int32_t request_id,
+    const std::string_view target,
+    const std::size_t target_length,
+    const int port,
+    const std::int32_t error_code,
+    const std::int32_t redirect_status) noexcept {
   const std::uint64_t config_generation = config_generation_.load(std::memory_order_acquire);
   if ((config_generation & 1U) != 0) {
     return;
@@ -3086,8 +3089,14 @@ void NativeProbeSink::RecordServiceWorkerRequestEndSlow(const std::int32_t reque
   if (read && start.request_id == id) {
     start.session_id = session_id_.load(std::memory_order_relaxed);
     start.flags = static_cast<std::uint16_t>(NativeProbeFlag::kFromServiceWorker);
-    // RecordRendererRequestComplete drops it if the configuration changed.
-    RecordRendererRequestComplete(start, target, target_length, port, error_code, 0, 0);
+    start.status_code = redirect_status;
+    // Drops it if the configuration changed.
+    RecordRendererRequestCompleteSlow(
+        start, {.target = target,
+                .target_length = target_length,
+                .port = port,
+                .error_code = error_code,
+                .failure = redirect_status == 0 ? "failed" : "failed; redirect_not_followed"});
     return;
   }
   // Another start of this configuration took the slot, so this end has no
@@ -3105,6 +3114,31 @@ void NativeProbeSink::RecordServiceWorkerRequestEndSlow(const std::int32_t reque
   gap.header.initiator_request_id = id;
   SetPayload(gap, "service_worker_end_lost");
   static_cast<void>(EmitStatus(gap, config_generation));
+}
+
+void NativeProbeSink::RecordServiceWorkerAnswer(const std::int32_t request_id,
+                                                NativeServiceWorkerAnswer& answer) noexcept {
+  const std::uint64_t config_generation = config_generation_.load(std::memory_order_acquire);
+  if ((config_generation & 1U) != 0) {
+    return;
+  }
+  const auto id = static_cast<std::uint32_t>(request_id);
+  NativeRendererRequest start;
+  const bool read =
+      g_service_worker_starts.Read(id, start) || g_service_worker_starts.Read(id, start);
+  if (read && start.generation != config_generation) {
+    return;
+  }
+  const bool named = read && start.request_id == id;
+  const NativeServiceWorkerAnswerEmitter emitter = answer_emitter_.load(std::memory_order_relaxed);
+  const std::uint64_t session_id = session_id_.load(std::memory_order_relaxed);
+  const std::uint64_t category_mask = category_mask_.load(std::memory_order_relaxed);
+  std::atomic_thread_fence(std::memory_order_acquire);
+  if (config_generation_.load(std::memory_order_acquire) != config_generation || !emitter ||
+      (category_mask & NativeProbeCategoryMask(NativeProbeCategory::kNetwork)) == 0) {
+    return;
+  }
+  emitter(session_id, id, named ? start.frame_id : 0, answer);
 }
 
 NativeMemoryCacheAdmission NativeProbeSink::AdmitMemoryCacheReuse(
@@ -3235,6 +3269,7 @@ void NativeProbeSink::NoteVmDispatchLoss(const std::uint64_t generation,
          !dispatch_loss_dropped_.compare_exchange_weak(dropped, dropped + 1,
                                                        std::memory_order_relaxed)) {
   }
+  SayStepsHeld();
 }
 
 NativeProbeEmitStatus NativeProbeSink::EmitStatus(const NativeProbeEvent& event,
@@ -3252,7 +3287,10 @@ NativeProbeSink::RecordFate NativeProbeSink::EmitOrHold(const NativeProbeEvent& 
     case NativeProbeEmitStatus::kAdmitted:
       return RecordFate::kStored;
     case NativeProbeEmitStatus::kQueueFull:
-      return g_held_records.Hold(event, generation) ? RecordFate::kHeld : RecordFate::kLost;
+      if (!g_held_records.Hold(event, generation))
+        return RecordFate::kLost;
+      SayReasonsHeld();
+      return RecordFate::kHeld;
     case NativeProbeEmitStatus::kRejected:
       break;
   }
@@ -3289,6 +3327,7 @@ void NativeProbeSink::PublishVmDispatchBudgetGap() noexcept {
   struct ClearPublish {
     ~ClearPublish() { publishing = false; }
   } clear;
+  const NativeSayHeldAfter say([this] { SayStepsHeld(); });
 
   for (int attempt = 0; attempt < 4; ++attempt) {
     const std::uint64_t generation = dispatch_loss_generation_.load(std::memory_order_relaxed);
@@ -3792,6 +3831,8 @@ bool NativeProbeSink::NoteNativeWasmOverflowOmitted(NativeWasmOverflowAccount& a
     const auto next = WasmOverflowOmittedWord(budget_epoch, count + 1);
     if (!account.omitted.compare_exchange_weak(word, next, std::memory_order_acq_rel))
       continue;
+    if (count == 0)
+      SayStepsHeld();
     // Saturation stops the hook so the count cannot wrap to zero. The stored
     // value is the budget epoch, so a later reset re-enables the stream.
     if (count + 1 == std::numeric_limits<std::uint32_t>::max()) {
@@ -3983,19 +4024,56 @@ NativeProbeSink::HeldCounts NativeProbeSink::WriteHeldCounts(
     return HeldCounts::kEnded;
   PublishVmDispatchBudgetGap();
   PublishNativeJsInvocationGaps(generation);
-  const bool records_held = PublishHeldRecords(generation) != NativeWasmGapClaim::kRecorded;
+  static_cast<void>(PublishHeldRecords(generation));
+  return HoldsStepCounts() || HoldsReasons() ? HeldCounts::kHeld : HeldCounts::kWritten;
+}
+
+std::uint64_t NativeProbeSink::NextHeldCountsDelayNs() const noexcept {
+  constexpr std::uint64_t kLastBeforeLimitNs = 2'000'000;
+  const auto now = MonotonicTimeNs();
+  const auto expires = expires_at_monotonic_ns_.load(std::memory_order_relaxed);
+  const auto left = expires > now ? expires - now : 0;
+  return left > kLastBeforeLimitNs
+             ? std::min(kNativeWasmFinalCountSettleNs, left - kLastBeforeLimitNs)
+             : kNativeWasmFinalCountSettleNs;
+}
+
+bool NativeProbeSink::HoldsStepCounts() const noexcept {
+  const auto generation = config_generation_.load(std::memory_order_acquire);
+  const auto omitted = [&](const NativeWasmOverflowAccount& account) {
+    return account.generation.load(std::memory_order_relaxed) == generation &&
+           static_cast<std::uint32_t>(account.omitted.load(std::memory_order_acquire)) != 0;
+  };
   // A dispatch count that a full ring refused is in the ring's own drop count
   // and is not held any more.
-  const bool samples_held =
-      dispatch_loss_generation_.load(std::memory_order_relaxed) == generation &&
-      dispatch_loss_dropped_.load(std::memory_order_relaxed) >
-          dispatch_loss_reported_.load(std::memory_order_relaxed);
+  return omitted(native_wasm_overflow_) || omitted(native_wasm_indirect_overflow_) ||
+         (dispatch_loss_generation_.load(std::memory_order_relaxed) == generation &&
+          dispatch_loss_dropped_.load(std::memory_order_relaxed) >
+              dispatch_loss_reported_.load(std::memory_order_relaxed));
+}
+
+bool NativeProbeSink::HoldsReasons() const noexcept {
   // Another thread that writes the gaps has taken the whole stack, and puts back
   // what the ring refused before it is done, so the stack is read again after.
-  const bool gaps_held = native_invocation_held_.load(std::memory_order_acquire) != 0 ||
-                         native_invocation_held_writers_.load(std::memory_order_acquire) != 0 ||
-                         native_invocation_held_.load(std::memory_order_acquire) != 0;
-  return samples_held || gaps_held || records_held ? HeldCounts::kHeld : HeldCounts::kWritten;
+  return g_held_records.Any() || native_invocation_held_.load(std::memory_order_acquire) != 0 ||
+         native_invocation_held_writers_.load(std::memory_order_acquire) != 0 ||
+         native_invocation_held_.load(std::memory_order_acquire) != 0;
+}
+
+void NativeProbeSink::SayStepsHeld() const noexcept {
+  next_sequence_.SayHeld(
+      NativeHeld::kSteps, [this] { return HoldsStepCounts(); },
+      [this] { return IsStillRecording(); });
+}
+
+void NativeProbeSink::SayReasonsHeld() const noexcept {
+  next_sequence_.SayHeld(
+      NativeHeld::kReasons, [this] { return HoldsReasons(); },
+      [this] { return IsStillRecording(); });
+}
+
+bool NativeProbeSink::IsStillRecording() const noexcept {
+  return MonotonicTimeNs() < expires_at_monotonic_ns_.load(std::memory_order_relaxed);
 }
 
 void NativeProbeSink::FinishNativeWasmSampling(const std::uint64_t generation) noexcept {
@@ -4028,6 +4106,8 @@ std::uint64_t NativeProbeSink::TakeNativeWasmSkipped(NativeWasmSkips& skips,
 void NativeProbeSink::PublishNativeWasmOverflow(NativeWasmOverflowAccount& account,
                                                 NativeWasmSkips& skips,
                                                 const NativeProbeType type) noexcept {
+  // After the record of the count is in the ring, held as one, or refused.
+  const NativeSayHeldAfter say([this] { SayStepsHeld(); });
   // One cumulative snapshot of one admission. A record the queue cannot take is
   // held. A late increment after the exchange can be missed. An unstable
   // snapshot stays in place; the next scope installation clears it rather than
@@ -5446,6 +5526,11 @@ bool NativeProbeSink::NoteNativeJsInvocationOmission(const std::uint64_t generat
       // ring has room.
       if (!retained)
         HoldNativeJsInvocationGap(gap, generation);
+      // Another thread's record of it was refused before this one was taken, and
+      // that thread may hold it only now. Pairs with the fence there.
+      std::atomic_thread_fence(std::memory_order_seq_cst);
+      if (retained && InvocationGap(gap).wanted.load(std::memory_order_relaxed) != 0)
+        PublishNativeJsInvocationGaps(generation);
       return retained;
     }
   }
@@ -5468,6 +5553,12 @@ void NativeProbeSink::HoldNativeJsInvocationGap(const std::size_t gap,
       } while (!native_invocation_held_.compare_exchange_weak(
           top, gap + 1, std::memory_order_release, std::memory_order_relaxed));
     }
+    // The ring may have taken another thread's record of it since it refused
+    // this one. Then nothing of it is held, and it must not be said to be.
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (state.retained.load(std::memory_order_relaxed) == generation)
+      PublishNativeJsInvocationGaps(generation);
+    SayReasonsHeld();
     return;
   }
 }
@@ -5496,6 +5587,7 @@ void NativeProbeSink::PublishNativeJsInvocationGaps(const std::uint64_t generati
     }
   }
   native_invocation_held_writers_.fetch_sub(1, std::memory_order_release);
+  SayReasonsHeld();
 }
 
 bool NativeProbeSink::RecordNativeJsInvocationStart(

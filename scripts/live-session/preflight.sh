@@ -11,6 +11,21 @@
 
 mkdir -p "${session_directory}" "${artifact_store_path}" "${profile_path}" "${native_console_directory}"
 chmod 700 "${session_directory}" "${artifact_store_path}" "${profile_path}" "${native_console_directory}"
+# Brave asks where to save every download, in a sheet of macOS that holds the
+# window until someone answers it. The profile this session makes for itself
+# has a folder in the session and no question. No other profile is touched: how
+# downloads are saved there is a setting of its owner. Chromium never finishes a
+# download into a folder whose path holds "..", so the path is written without.
+if [[ "${profile_kind}" == fresh && ! -e "${profile_path}/Default/Preferences" ]]; then
+  downloads_directory="$(cd "${session_directory}" && pwd)/downloads"
+  readonly downloads_directory
+  mkdir -p "${downloads_directory}" "${profile_path}/Default"
+  chmod 700 "${downloads_directory}" "${profile_path}/Default"
+  downloads_json="${downloads_directory//\\/\\\\}"
+  printf '{"download":{"default_directory":"%s","prompt_for_download":false},"download_bubble":{"partial_view_enabled":false}}\n' \
+    "${downloads_json//\"/\\\"}" > "${profile_path}/Default/Preferences"
+  chmod 600 "${profile_path}/Default/Preferences"
+fi
 readonly wasm_budget_reset_file="${session_directory}/wasm-sample-budget-reset"
 printf '0\n' > "${wasm_budget_reset_file}"
 chmod 600 "${wasm_budget_reset_file}"
@@ -190,12 +205,13 @@ wait_for_start_job() {
 # SingletonLock names the holder as host-PID. A holder whose command line still
 # names this profile is a running browser; a lock left by a crash is not.
 profile_holder() {
-  local target pid
+  local target pid command
   target="$(readlink "${profile_path}/SingletonLock" 2>/dev/null)" || return 1
   pid="${target##*-}"
   [[ "${pid}" =~ ^[0123456789]+$ ]] || return 1
-  /bin/ps -ww -o command= -p "${pid}" 2>/dev/null |
-    grep -q -F -e "--user-data-dir=${profile_path}" || return 1
+  command="$(/bin/ps -ww -o command= -p "${pid}" 2>/dev/null)" || return 1
+  # Up to the space or the end after it: profile-1 is not profile-10.
+  [[ "${command} " == *"--user-data-dir=${profile_path} "* ]] || return 1
   printf '%s\n' "${pid}"
 }
 # An ending session gives its Brave the 5-second cleanup grace before forcing

@@ -312,6 +312,9 @@ enum AgentToolGate {
   static let fullOnly: Set<String> = [
     "get_artifact_text", "search_artifact_text", "search_wasm_inspection", "get_websocket_message", "export_requests_har",
     "get_recording_function_source", "get_recording_values",
+    // The values a guest VM held, and the replay of captured code that finds them.
+    "get_vm_states", "get_vm_machine", "get_vm_program", "get_vm_steps", "get_vm_state", "get_vm_value", "trace_vm_value",
+    "get_vm_pictures", "vm_state_action",
     "run_wasm_function", "get_wasm_runs", "get_wasm_run_memory", "start_live_session", "session_action",
     // The browser tools act only on a session the agent started, and the
     // screenshot and page text are captured content.

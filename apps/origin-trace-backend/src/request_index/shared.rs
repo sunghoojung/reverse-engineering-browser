@@ -9,14 +9,22 @@
 //! bring the other order back, a `blocking_lock` on any other async lock.
 use super::RequestIndex;
 use crate::error::{Error, Result};
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 use tokio::{sync::Mutex, time::Instant};
 
 pub struct SharedIndex(Arc<Mutex<RequestIndex>>);
 
+impl From<RequestIndex> for SharedIndex {
+    fn from(index: RequestIndex) -> Self {
+        Self(Arc::new(Mutex::new(index)))
+    }
+}
+
 impl SharedIndex {
-    pub fn new(store: &Path) -> Self {
-        Self(Arc::new(Mutex::new(RequestIndex::new(store))))
+    /// Of a store without a folder of artifacts.
+    #[cfg(test)]
+    pub fn new(store: &std::path::Path) -> Self {
+        RequestIndex::new(store).into()
     }
 
     /// Runs `work` on the index from a blocking thread, which may hold a

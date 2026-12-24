@@ -47,6 +47,11 @@ A count or an order is called whole only when the recording, or the sampler's ow
 numbering, proves that nothing was lost. `never chosen` is said only then;
 otherwise it is `not sampled` or `not seen so far`.
 
+A step may be there without saying which `case` it ran: V8 keeps no source
+position for some code, or a sample says that the value was a string and not
+which. Such a step is counted for no case. The kit says how many there are and
+why, and calls every case it has no step of `not known to be chosen`.
+
 ## How to read `program`
 
 ```text
@@ -90,6 +95,10 @@ Everything that follows comes from the fit: how long instructions are, what a
 jump adds or XORs to its operand, and which numbers select which handler where
 the source hides them.
 
+- `a jump goes to` stands only where the walk shows a jump: an instruction from
+  which the program went on at a place that no length explains, or one whose
+  operand names the next place and that passed whole instructions on the way. One
+  that always goes on a few numbers later is an instruction of that length.
 - Steps before the program are another program that ran first, such as the setup
   of a library. They are named, and their order is above.
 - `never chosen` instructions are decoded from the lengths seen elsewhere. Other
@@ -105,6 +114,11 @@ the source hides them.
   script's text says which number selects each and which others exist. Without a
   recording it reads `js_dispatch_observation` records of sites that were armed
   before the session ([contract](../../protocol/native-js-dispatch-v1.md)).
+  A value that no `case` takes runs the `default`, or goes on after the `switch`:
+  that is a row of its own, `no case`. A `case` that does nothing goes on at the
+  same place, so its row reads "`case 3` or no case". A label that is worked out
+  when the `switch` runs, as `case name('0x1'):`, is shown as the source has it:
+  the recording says which `case` ran, not what the label came to.
 - **Wasm.** Functions in a table behind a `call_indirect`, or the arms of a
   `br_table` with the code of each, shared code included. When the number comes
   out of a byte, some bits of a word, or a table in the module's data, the
@@ -127,6 +141,7 @@ replay, the one with the best verdict, and says which it was. Only one that
 | `there is nothing to judge by` | Record the page completely, or arm the JavaScript sites that `scan` names |
 | `the index is still being built` | Run it again. It waits `--wait` seconds, 900 unless you say otherwise |
 | `sampling left records out`, `N records lost` | Record completely. Samples cannot prove an order whole |
+| `This is one part of a switch` | The bytecode did not say how its tests follow each other. Read the other parts too: the message of the stream names where they stand |
 | `no captured numbers were there to try` | The numbers are made at run time, or were not saved. For Wasm see `recipe`; for JavaScript read in `handlers` where the program variable is filled |
 | `the order takes only N different steps` | The program is too short to prove which numbers it came from. The candidates are listed: compare them by eye |
 | `its handlers choose the next one themselves` | The machine has no one dispatcher. Read each place it names |
@@ -146,8 +161,8 @@ python3 tools/vmre.py rerun --endpoint-file "$FILE" --permission full --confirm-
 bytes each, and `--bytes` one byte each or a saved buffer; `program` prints the
 lists there are. `--write` is one 4-byte number and `--text` a text. `--call` and
 `--arg i32:5` name the function and its arguments, and `--import env.now=5` what
-an import returns. It compares the run with the recorded order, so it can say
-whether these inputs are the page's. With another input it shows branches the
+an import returns. It compares the run with the recorded order, or with samples
+none of which is missing, so it can say whether these inputs are the page's. With another input it shows branches the
 page never took. It knows one shape: a counter and a last-read word at fixed
 places in memory. For another shape name the places yourself with `observe`
 ([contract](../../protocol/wasm-run-v1.md#observed-instructions)).

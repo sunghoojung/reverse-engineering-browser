@@ -76,6 +76,12 @@ fn identical_older_segments_resolve_in_each_stack_own_process() {
         "worker and worklet stacks (stacks are walked on the document main thread only)"
     );
     assert_eq!(g["not_shown"][1], "MessagePort and worker messages");
+    let late = g["not_shown"].as_array().unwrap().last().unwrap();
+    assert!(
+        late.as_str()
+            .unwrap()
+            .contains("a load the browser started")
+    );
 }
 
 #[test]

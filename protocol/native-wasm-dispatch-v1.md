@@ -804,10 +804,12 @@ every record has no such count and samples to its limit.
 
 Through v0.6.1 a capture that was stopped by hand lost the omitted count of the
 window that was open: the browser closed the queue before the renderer heard of
-the stop. Now the browser says so first, while the queues are open, and waits up
-to 250 ms: a paced renderer ends its sampling at once and publishes the omitted
-counts 10 ms later, also while the page never leaves its loop. The exchange and
-the other counts it carries are in
+the stop, and so did a closed tab and a page left for another site. Now the
+browser says so first, while the queue is open, and waits a bounded time: a paced
+renderer ends its sampling at once and publishes the omitted counts 10 ms later,
+also while the page never leaves its loop. A renderer that ends without it, such
+as one that crashed, has the gap `native_vm_step_counts_unwritten`. The exchange
+and the other counts it carries are in
 [the last counts](native-stream-end-v1.md#the-last-counts).
 
 An execution after the renderer heard of the stop is neither recorded nor

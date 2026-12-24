@@ -138,7 +138,7 @@ pub(in crate::flow_graph) fn decode(
     };
     let asyncs = frames.split_off(recorded as usize);
     let mut segments_missing = 0;
-    let segments = segments
+    let mut segments: Vec<_> = segments
         .into_iter()
         .map(|segment| {
             // States 7 and 8 end the chain; 4 and 5 cut it; 6 is a frameless
@@ -161,6 +161,14 @@ pub(in crate::flow_graph) fn decode(
             (segment, frames)
         })
         .collect();
+    let mut bounded = walk.bounded;
+    // No script ran when the request started: the script that had asked for
+    // it, the nearest segment, is what the request hangs from.
+    if frames.is_empty() && !segments.is_empty() {
+        let (asked, stack) = segments.remove(0);
+        bounded = asked.flags & 1 != 0 || stack.is_none();
+        frames = stack.map_or_else(|| vec![walk.innermost], |(frames, _)| frames.to_vec());
+    }
     Decoded {
         sync: frames,
         omitted,
@@ -169,7 +177,7 @@ pub(in crate::flow_graph) fn decode(
         asyncs_truncated: flags & 0x04 != 0,
         chain_cut: flags & 0x08 != 0,
         chain_truncated: flags & 0x10 != 0,
-        bounded: walk.bounded,
+        bounded,
         retained: true,
         reason: None,
         segments_missing,

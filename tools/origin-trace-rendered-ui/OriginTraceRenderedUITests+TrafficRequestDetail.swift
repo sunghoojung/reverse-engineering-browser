@@ -408,19 +408,19 @@ extension OriginTraceRenderedUITests {
 
   // "Missing final blocks" in protocol/native-network-v3.md: a content-session
   // request the HTTP cache answered has only provisional headers. The Headers
-  // and Cookies tabs say why, and the Traffic footer counts it with the
-  // header block an older browser's header budget refused.
+  // and Cookies tabs say why, and the Traffic footer counts it for the header
+  // block an older browser's header budget refused, not for what was never sent.
   @MainActor
   func test35MissingFinalHeaders() async throws {
     let expected = try Expectations.load()
     for size in windowSizes {
       let ui = try await prepare(size)
       try await show(ui, "traffic")
-      // The header and cookie gaps are one footer item: the footer is as
+      // The rows that lost headers or cookies are one footer item: the footer is as
       // tall as without it and nothing in it is cut off, and its breakdown
       // opens with Space and closes with Escape.
       try await ui.waitUntil("document.querySelector('#request-header-gaps')?.hidden === false",
-        "\(size.name): the footer did not count its missing header sets")
+        "\(size.name): the footer did not count the row that lost headers")
       let footer = try await ui.json("""
         (() => { const bar = document.querySelector('#screen-traffic .request-window');
           const pane = bar.closest('.request-pane');
@@ -433,32 +433,31 @@ extension OriginTraceRenderedUITests {
           return {label: gaps.textContent, status: document.querySelector('#request-window-status').textContent,
             grows: height - without, cut: box.bottom > view.bottom + 1 || box.top < view.top - 1}; })()
         """)
-      XCTAssertEqual(footer["label"] as? String, "3 header sets missing", "\(size.name): \(footer)")
+      XCTAssertEqual(footer["label"] as? String, "Headers lost in 1 request", "\(size.name): \(footer)")
       XCTAssertEqual((footer["grows"] as? NSNumber)?.doubleValue ?? -1, 0,
         "\(size.name): the gaps item adds no footer line: \(footer)")
       XCTAssertEqual(footer["cut"] as? Bool, false, "\(size.name): the footer is not cut off: \(footer)")
       XCTAssertFalse((footer["status"] as? String ?? "").contains("not kept:"),
         "\(size.name): the reasons are in the breakdown, not the status: \(footer)")
-      try await assertLayout(ui, "#screen-traffic .request-window", "\(size.name) missing header sets item")
+      try await assertLayout(ui, "#screen-traffic .request-window", "\(size.name) lost headers item")
       _ = try await ui.value("document.querySelector('#request-header-gaps').focus()")
       try await ui.key(49, " ")
       try await ui.waitUntil("document.querySelector('#request-header-gaps-detail')?.hidden === false",
-        "\(size.name): Space did not open the missing header sets")
+        "\(size.name): Space did not open the lost headers")
       let breakdown = try await ui.json("""
         ({expanded: document.querySelector('#request-header-gaps').getAttribute('aria-expanded'),
           items: [...document.querySelectorAll('#request-header-gaps-detail li')].map(item => item.textContent)})
         """)
       XCTAssertEqual(breakdown["expanded"] as? String, "true", "\(size.name): \(breakdown)")
       XCTAssertEqual(breakdown["items"] as? [String] ?? [],
-        ["1 header set not kept: past the limit of an older browser",
-          "2 requests without the headers that were sent: 1 failed first, 1 answered by the HTTP cache"],
-        "\(size.name): the breakdown names each gap and why: \(breakdown)")
+        ["Request headers of 1 request: past the limit of an older browser"],
+        "\(size.name): the breakdown names what was lost and why: \(breakdown)")
       try await ui.screenshot("traffic-header-gaps-\(size.name)")
       try await ui.key(53, "\u{1b}")
       try await ui.waitUntil("""
         document.querySelector('#request-header-gaps-detail')?.hidden === true &&
           document.activeElement === document.querySelector('#request-header-gaps')
-        """, "\(size.name): Escape did not close the missing header sets and return focus")
+        """, "\(size.name): Escape did not close the lost headers and return focus")
       try await ui.click("#screen-traffic .request-row", containing: expected.cachedHeadersHost)
       try await ui.waitUntil("!document.querySelector('#screen-traffic .detail-pane').hidden", "request detail did not open")
       try await ui.click("#inspector-tab-headers")

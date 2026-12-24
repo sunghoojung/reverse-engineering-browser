@@ -7,7 +7,9 @@
 #define BRAVE_COMPONENTS_REVERSE_ENGINEERING_BROWSER_RENDERER_NATIVE_DEBUGGER_PAUSE_AGENT_H_
 
 #include <cstdint>
+#include <memory>
 #include <string>
+#include <vector>
 
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
@@ -42,6 +44,7 @@ class NativeDebuggerPauseAgent final : public content::RenderFrameObserver,
 
  private:
   class IoAgent;
+  class FrameWatch;
 
   explicit NativeDebuggerPauseAgent(content::RenderFrame* frame);
 
@@ -55,7 +58,8 @@ class NativeDebuggerPauseAgent final : public content::RenderFrameObserver,
   // mojom::NativeDebuggerPauseBroker:
   void Attach(mojo::PendingReceiver<mojom::NativeDebuggerPauseAgent> agent,
               mojo::PendingRemote<mojom::NativeDebuggerPauseObserver> observer,
-              std::uint64_t target_id) override;
+              std::uint64_t target_id,
+              std::uint64_t replaced_target_id) override;
 
   // Runs on the main thread, including inside the nested pause loop.
   void RunCommand(const base::UnguessableToken& document,
@@ -67,8 +71,10 @@ class NativeDebuggerPauseAgent final : public content::RenderFrameObserver,
   // The browser side went away mid-pause: resume and disarm rather than
   // leaving a page stopped with nothing able to reach it. `generation` is the
   // attachment it belongs to, so a loss reported by a replaced IO agent
-  // cannot tear down the one that replaced it.
-  void OnIoAgentLost(std::uint64_t generation);
+  // cannot tear down the one that replaced it. `reason` is the clear reason the
+  // browser gave before the end of the pipe, 0 if it gave none.
+  void OnIoAgentLost(std::uint64_t generation, std::uint8_t reason);
+  // The one way a session ends, whatever ended it.
   void DiscardSession(std::uint8_t reason);
   // What the session tells the browser, through this agent's own weak
   // pointer: a report that arrives after this agent is gone does nothing
@@ -81,6 +87,7 @@ class NativeDebuggerPauseAgent final : public content::RenderFrameObserver,
                     bool truncated);
   void ReportResumed(std::uint64_t lease, std::uint8_t end, std::uint32_t paused_ms);
   void ReportCleared(std::uint8_t reason, std::uint32_t dropped);
+  void ReportState(const std::string& state);
   // Posts a task to this frame's main thread that runs while it is paused.
   void PostToPausedThread(base::OnceClosure task);
 
@@ -88,12 +95,20 @@ class NativeDebuggerPauseAgent final : public content::RenderFrameObserver,
   // script the session is evaluating: the object then outlives this agent
   // until that command has returned.
   scoped_refptr<NativeDebuggerPauseSession> session_;
+  // Ends the session while the selected frame still has its scheduler. The
+  // observer calls above come too late for that: a frame swap takes the
+  // scheduler first, and letting a page go without one crashes the renderer.
+  std::unique_ptr<FrameWatch> frame_watch_;
   // Counts attachments, so a lost IO agent only disarms its own.
   std::uint64_t generation_ = 0;
   mojo::Remote<mojom::NativeDebuggerPauseObserver> observer_;
   // Owned by the IO thread; deleted there when this observer goes away or a
   // second Attach replaces it.
   base::raw_ptr<IoAgent> io_agent_ = nullptr;
+  // While a command runs: where an IO agent goes that this command ends, which
+  // the page can do from inside an evaluation. Deleted after the command's
+  // answer has left, so that the answer still has a pipe to leave through.
+  base::raw_ptr<std::vector<IoAgent*>> ended_agents_ = nullptr;
   mojo::AssociatedReceiver<mojom::NativeDebuggerPauseBroker> receiver_{this};
   base::WeakPtrFactory<NativeDebuggerPauseAgent> weak_factory_{this};
 };

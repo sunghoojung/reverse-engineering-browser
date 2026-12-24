@@ -1,0 +1,59 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>a chart that drawing libraries make</title>
+<script src="answer.js"></script>
+<style>.bar { transition: none; fill: teal } text { font: 12px monospace }</style>
+<div id="chart" style="width: 480px"></div>
+<script>
+(async () => {
+  let fixed = seed;
+  const note = (value) => { fixed = step(fixed, value); }, space = "http://www.w3.org/2000/svg";
+  // The part of such a library that joins values with elements.
+  class Selection {
+    constructor(groups) { this.groups = groups; }
+    each(work) { for (const group of this.groups) group.forEach((node, i) => node && work.call(node, node.own, i, group)); return this; }
+    attr(name, value) { return this.each(function (...args) { const now = typeof value === "function" ? value.apply(this, args) : value; now == null ? this.removeAttribute(name) : this.setAttribute(name, now); }); }
+    append(name) { return new Selection(this.groups.map((group) => group.map((node) => { const made = node.appendChild(document.createElementNS(space, name)); made.own = node.own; return made; }))); }
+    on(type, work) { return this.each(function (own) { this.addEventListener(type, (event) => work.call(this, event, own)); }); }
+    join(name, values, key) {
+      const parent = this.groups[0][0], old = new Map([...parent.querySelectorAll(`:scope > ${name}`)].map((node) => [key(node.own), node]));
+      const nodes = values.map((value) => { const node = old.get(key(value)) ?? parent.appendChild(document.createElementNS(space, name)); old.delete(key(value)); node.own = value; return node; });
+      for (const node of old.values()) node.remove();
+      return new Selection([nodes]);
+    }
+  }
+  const { values } = await (await fetch("data.json?seed=" + seed)).json(), size = { width: 480, height: 200 };
+  const root = document.createElementNS(space, "svg");
+  root.setAttribute("viewBox", `0 0 ${size.width} ${size.height}`); root.setAttribute("xmlns:xlink", "http://www.w3.org/1999/xlink");
+  document.getElementById("chart").appendChild(root);
+  const scale = (from, to, low, high) => (value) => low + (value - from) / (to - from) * (high - low), y = scale(0, 1000, size.height - 20, 10);
+  const plot = new Selection([[root]]).append("g").attr("transform", "translate(20, 0) rotate(0)"), seen = [];
+  const draw = (rows) => plot.join("rect", rows, (row) => row.id).attr("class", "bar").attr("x", (row, i) => i * 14).attr("width", 12).attr("y", (row) => y(row.value)).attr("height", (row) => size.height - 20 - y(row.value));
+  const rows = values.slice(0, 30).map((value, id) => ({ id, value }));
+  draw(rows).on("pointerenter", (event, row) => { const at = new DOMPoint(event.clientX, event.clientY).matrixTransform(event.target.getScreenCTM().inverse()); seen.push(row.id, Math.round(at.x)); });
+  draw(rows.filter((row) => row.value > 200).sort((a, b) => b.value - a.value));
+  const first = root.querySelector("rect"), box = first.getBoundingClientRect();
+  first.dispatchEvent(new PointerEvent("pointerenter", { clientX: box.x + 5, clientY: box.y + 5, pointerId: 1, pointerType: "mouse" }));
+  seen.forEach(note); note(root.querySelectorAll("rect").length);
+  const line = document.createElementNS(space, "path"), group = root.firstChild;
+  line.setAttribute("d", rows.map((row, i) => `${i ? "L" : "M"}${i * 14},${y(row.value).toFixed(1)}`).join("") + "C 1 2 3 4 5 6");
+  line.setAttribute("fill", "none"); group.append(line);
+  note(Math.round(line.getTotalLength())); note(Math.round(line.getPointAtLength(50).x)); note(line.isPointInStroke(new DOMPoint(0, y(rows[0].value))) ? 1 : 2);
+  const { x, width } = line.getBBox(); note(Math.round(x + width));
+  note(root.viewBox.baseVal.width + group.transform.baseVal.numberOfItems + group.transform.baseVal.getItem(0).matrix.e);
+  const moved = root.createSVGTransform(); moved.setTranslate(5, 6); group.transform.baseVal.appendItem(moved); note(group.transform.baseVal.consolidate().matrix.f);
+  group.classList.add("own"); note(group.className.baseVal.length + group.className.animVal.length);
+  const words = document.createElementNS(space, "text"); words.textContent = "Values of a day"; group.append(words);
+  note(words.getNumberOfChars() + (words.getComputedTextLength() > 20 ? 1 : 2) + (words.getExtentOfChar(1).width > 1 ? 1 : 2));
+  root.addEventListener("click", (event) => note(event.composedPath().length)); first.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  // Saved as a picture: the text of the drawing goes through an image into a canvas.
+  const address = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(root)], { type: "image/svg+xml" })), picture = new Image(480, 200);
+  await new Promise((resolve, reject) => { picture.onload = resolve; picture.onerror = () => reject(new Error("no picture")); picture.src = address; });
+  const canvas = document.createElement("canvas"); canvas.width = 480; canvas.height = 200;
+  canvas.getContext("2d").drawImage(picture, 0, 0); URL.revokeObjectURL(address);
+  note(canvas.toDataURL("image/png").length > 500 ? 1 : 2); note(picture.naturalWidth);
+  const tick = (left) => new Promise((resolve) => requestAnimationFrame(function run(now) { first.style.setProperty("--at", String(now)); left -= 1; left ? requestAnimationFrame(run) : resolve(first.style.length); }));
+  note(await tick(5));
+  answer(fixed, step(fixed, Math.floor(performance.now())));
+})().catch((error) => send({ error: String(error && error.stack) }));
+</script>

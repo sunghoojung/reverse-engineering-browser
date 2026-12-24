@@ -609,6 +609,7 @@ const sourceTreeView = createSourceTree({
   scope: () => globalThis.RebDebuggerSidebar?.sourceScope() ?? null,
   hideInternal: () => state.hideBrowserInternal, internalToggle: internal => sourceInternalToggle(internal),
   kindLabel: source => sourceKindLabel(source.kind),
+  cutLabel: source => artifactCutLabel(source.completion),
   researcherName(source) {
     const names = globalThis.RebEvidenceNames?.controller?.() ?? null;
     return names?.has('captured-artifact') ? names.nameFor('artifact', source) : null;
@@ -678,7 +679,8 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
       }});
       const requestStackPanel = createRequestStackPanel({
         refresh: () => { if (state.inspectorTab === 'initiator') renderInspector(); },
-        open: frame => openResolvedFrame(frame.resolution)
+        open: frame => openResolvedFrame(frame.resolution),
+        openRequest: async id => { await selectTrafficRow(id); revealTrafficRow(id); }
       });
 
       const float32Panel = mountFloat32Inspector(document.querySelector('#tools-panel-float32'), {getArtifacts: () => state.artifacts});

@@ -98,16 +98,20 @@ fn options_reject_unsafe_or_incomplete_combinations() {
         assert!(error.contains(message), "{value}: {error}");
     }
     let effective = StartOptions::from_json(&json!({"quiet":true})).effective();
-    assert!(effective["shields_lists"].is_null(), "off unless named");
     assert_eq!(effective["wasm_dispatch"], true);
-    assert!(effective["wasm_samples_per_function"].is_null());
-    assert!(effective["wasm_samples_per_indirect_site"].is_null());
-    assert_eq!(effective["wasm_function_allow"], json!([]));
-    assert_eq!(effective["wasm_function_deny"], json!([]));
-    assert_eq!(effective["wasm_module_allowlist"], json!([]));
     assert_eq!(effective["category_mask"], 4095);
     assert_eq!(effective["timeout_seconds"], 180);
-    assert!(effective.get("url").is_none());
+    for unnamed in [
+        "url",
+        "shields_lists",
+        "wasm_samples_per_function",
+        "wasm_samples_per_indirect_site",
+        "wasm_function_allow",
+        "wasm_function_deny",
+        "wasm_module_allowlist",
+    ] {
+        assert!(effective.get(unnamed).is_none(), "{unnamed}");
+    }
     // A content session has no budget or media choice to show.
     let bodies = StartOptions::from_json(&json!({
         "request_content":true,"confirm_sensitive_capture":true

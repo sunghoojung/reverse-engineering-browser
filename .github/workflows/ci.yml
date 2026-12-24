@@ -156,12 +156,12 @@ jobs:
             node tools/check-python-client-project.mjs --providers
 
   # Job timeouts only stop a hung job, so each sits well above its slowest
-  # good run. A Rust-scoped ubuntu-check with a cold release compile takes
-  # about 25 minutes.
+  # good run. A full ubuntu-check takes 29 to 45 minutes, by how much of the
+  # compiler cache it finds.
   ubuntu-check:
     name: ubuntu-check
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 70
 
     steps:
       - name: Check out repository
@@ -222,7 +222,7 @@ jobs:
   ubuntu-sanitize:
     name: ubuntu-sanitize
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
 
     steps:
       - name: Check out repository

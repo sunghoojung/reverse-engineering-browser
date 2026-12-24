@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en-GB"><meta charset="utf-8">
+<title>a shop, with everything that shops load</title>
+<style>.wait { opacity: 0 } .row { display: flex; width: 300px; overflow-x: scroll; scroll-snap-type: x mandatory } .row > * { flex: 0 0 300px; height: 40px; scroll-snap-align: start } @media (min-width: 10px) { main { container-type: inline-size } } @container (min-width: 200px) { .buy { color: rgb(1, 2, 3) } }</style>
+<script src="answer.js"></script>
+<script type="application/ld+json">{"@context": "https://schema.org", "@type": "Product", "offers": [{"price": "12.50", "priceCurrency": "EUR"}, {"price": 7, "priceCurrency": "EUR"}]}</script>
+<script>
+var fixed = seed; const note = (value) => { fixed = step(fixed, Number(value)); };
+// A test of two versions, which hides the page until it is ready, and a queue that a tag manager takes over.
+(function (d, c, limit) { d.documentElement.className += " " + c; window.shown = new Promise(function (go) { var timer = setTimeout(go, limit, "late"); window.show = function () { clearTimeout(timer); d.documentElement.className = d.documentElement.className.replace(c, "").trim(); go("soon"); }; }); })(document, "wait", 4000);
+window.dataLayer = window.dataLayer || []; function gtag() { dataLayer.push(arguments); } gtag("js", new Date(0)); gtag("config", "own-" + seed, { send: false }); dataLayer.push({ event: "view", items: [{ id: 1 }] });
+</script>
+<main><h1>shop</h1><p class="price" data-price="12.5" data-currency="EUR">12.50</p><button class="buy" data-id="1">buy</button><button class="buy" data-id="2">buy</button><output id="cart">0</output>
+<div class="row"><a href="#a">a</a><a href="#b">b</a><a href="#c">c</a></div><img id="late" loading="lazy" width="10" height="10" alt="" data-src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='8' height='6'/>"><picture><source media="(min-width: 1px)" srcset="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='4'%20height='2'/%3E 1x"><img id="set" alt="" src="data:,"></picture></main>
+<script>
+(async () => {
+  // The tag manager: what is in the queue, and what comes to it.
+  const rules = { view: (one) => note(one.items.length), add: (one) => note(one.id), consent: (one) => note(Object.keys(one.state).length) }, model = {}, merge = (into, from) => { for (const [name, value] of Object.entries(from)) if (value && value.constructor === Object) merge(into[name] ??= {}, value); else into[name] = value; return into; };
+  const take = (one) => { if (Object.prototype.toString.call(one) === "[object Arguments]") { note(one.length); if (typeof one[1] === "object" && !(one[1] instanceof Date)) merge(model, one[1]); return; } merge(model, one); rules[one.event]?.(one); };
+  dataLayer.splice(0).forEach(take); dataLayer.push = new Proxy(dataLayer.push, { apply(work, self, given) { given.forEach(take); return Reflect.apply(work, self, given); } });
+  const variant = [..."user" + seed].reduce((all, one) => (all * 31 + one.charCodeAt(0)) >>> 0, 7) % 2; document.querySelector("h1").textContent += variant ? " B" : " A"; show(); note((await shown).length); note(getComputedStyle(document.documentElement).opacity);
+  // Prices, as the product's own data and the language of the page say.
+  const product = JSON.parse(document.querySelector('script[type="application/ld+json"]').textContent), money = new Intl.NumberFormat(document.documentElement.lang, { style: "currency", currency: "EUR" }); note(product.offers.reduce((all, { price }) => all + Number(price), 0)); note(money.format(1234.5).length); note(money.formatToParts(3).find(({ type }) => type === "currency").value.length); document.querySelectorAll("[data-price]").forEach((one) => { one.textContent = money.format(one.dataset.price * 2); note(one.textContent.length); });
+  // The cart: kept, told to other tabs, sent when the page is left.
+  const tabs = new BroadcastChannel("cart"), other = new BroadcastChannel("cart"), heard = []; other.onmessage = ({ data }) => heard.push(data); const cart = new Proxy(JSON.parse(localStorage.getItem("cart") ?? "{}"), { set(all, id, count) { all[id] = count; localStorage.setItem("cart", JSON.stringify(all)); tabs.postMessage(all); queueMicrotask(draw); return true; } }); let draws = 0; const draw = () => { draws += 1; document.getElementById("cart").value = Object.values(cart).reduce((all, one) => all + one, 0); };
+  document.addEventListener("click", (event) => { const button = event.target.closest?.(".buy"); if (!button) return; cart[button.dataset.id] = (cart[button.dataset.id] ?? 0) + 1; dataLayer.push({ event: "add", id: button.dataset.id }); button.animate([{ transform: "scale(1)" }, { transform: "scale(1.1)" }], { duration: 20 }).finished.then(() => { button.dataset.done = 1; }); }, { passive: true });
+  for (const button of document.querySelectorAll(".buy")) { button.click(); button.click(); } note(draws); await null; note(draws); note(document.getElementById("cart").value); note(getComputedStyle(document.querySelector(".buy")).color.length); for (let at = 0; heard.length < 4 && at < 200; at += 1) await new Promise((go) => setTimeout(go, 5)); note(heard.length); note(heard[3][2]); localStorage.removeItem("cart"); tabs.close(); other.close();
+  // Pictures that come when they are near, and a row that is turned by its buttons.
+  const late = document.getElementById("late"); await new Promise((go) => { new IntersectionObserver((seen, watch) => { for (const one of seen) if (one.isIntersecting) { watch.unobserve(one.target); late.onload = go; late.src = late.dataset.src; } }, { rootMargin: "200px" }).observe(late); }); note(late.naturalWidth); const set = document.getElementById("set"); await set.decode().catch(() => {}); note(set.naturalWidth); note(set.currentSrc.length > 20);
+  const row = document.querySelector(".row"), moved = new Promise((go) => { row.addEventListener("scrollend", go, { once: true }); }); row.scrollTo({ left: 300, behavior: "instant" }); await moved; note(row.scrollLeft); note(document.elementsFromPoint(row.getBoundingClientRect().left + 5, row.getBoundingClientRect().top + 5)[0].textContent.length); note(Math.round(row.scrollLeft / row.clientWidth));
+  // What it asks before it offers a way to pay, and what it sends at the end.
+  note(typeof window.ApplePaySession === "undefined"); const pay = await Promise.resolve().then(() => new PaymentRequest([{ supportedMethods: "http://127.0.0.1/none" }], { total: { label: "all", amount: { currency: "EUR", value: "1" } } })).then((one) => one.id.length > 3, (error) => error.name.length > 3); note(pay); document.addEventListener("visibilitychange", () => note(document.visibilityState.length)); note(navigator.sendBeacon("gone", new Blob([JSON.stringify(model)], { type: "text/plain" }))); note(Object.keys(model).length);
+  await Promise.all(document.getAnimations().map((one) => one.finished)); await null; note(document.querySelectorAll("[data-done]").length);
+  answer(fixed, step(fixed, Math.floor(performance.now())));
+})();
+</script></html>

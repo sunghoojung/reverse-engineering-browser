@@ -26,13 +26,15 @@
 #include "base/task/thread_pool.h"
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
-#include "brave/components/reverse_engineering_browser/browser/native_artifact_body_tee.h"
 #include "brave/components/reverse_engineering_browser/browser/native_network_capture_sink.h"
 #include "brave/components/reverse_engineering_browser/browser/native_probe_session.h"
 #include "brave/components/reverse_engineering_browser/browser/native_response_body_capture.h"
 #include "brave/components/reverse_engineering_browser/browser/native_websocket_capture.h"
+#include "brave/components/reverse_engineering_browser/common/native_artifact_body_tee.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_invocation.h"
+#include "brave/components/reverse_engineering_browser/common/native_request_namespace.h"
 #include "crypto/hash.h"
+#include "net/base/net_errors.h"
 #include "services/network/public/cpp/data_element.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/resource_request_body.h"
@@ -100,6 +102,22 @@ std::string StatusName(const NativeArtifactReceiveStatus status) {
       return "disk_reserve";
   }
   return "unknown";
+}
+
+// What the artifact_captured of a script or a module that nothing showed to be
+// whole says in place of `accepted`.
+const char* CompletionName(const NativeArtifactBodyCompletion completion) {
+  switch (completion) {
+    case NativeArtifactBodyCompletion::kAborted:
+      return "aborted";
+    case NativeArtifactBodyCompletion::kCancelled:
+      return "cancelled";
+    case NativeArtifactBodyCompletion::kUnobserved:
+      return "completion_unobserved";
+    case NativeArtifactBodyCompletion::kWhole:
+      break;
+  }
+  return "accepted";
 }
 
 // Why a stream did not open: no room for its metadata, or no writer.
@@ -210,6 +228,12 @@ void NativeArtifactCaptureSink::SetEmitter(
   }
 }
 
+bool NativeArtifactCaptureSink::KeepsAsSource(
+    const network::ResourceRequest& request,
+    const network::mojom::URLResponseHead& response_head) {
+  return Classify(request, response_head) != NativeArtifactKind::kUnknown;
+}
+
 mojo::ScopedDataPipeConsumerHandle NativeArtifactCaptureSink::MaybeCaptureResponse(
     const std::uint64_t request_id,
     const std::uint64_t frame_id,
@@ -301,20 +325,90 @@ void NativeArtifactCaptureSink::OnBodyComplete(const std::uint64_t artifact_id,
     // Already failed, or retired by a new configuration.
     return;
   }
-  if (end != NativeArtifactBodyEnd::kSourceClosed) {
-    FailResponseStream(artifact_id, "body_incomplete");
+  found->second.end = end;
+  if (end != NativeArtifactBodyEnd::kSourceClosed || found->second.error_code ||
+      !base::SequencedTaskRunner::HasCurrentDefault()) {
+    FinishResponseStream(artifact_id);
+    return;
+  }
+  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE,
+      base::BindOnce([](std::uint64_t id) { Get().FinishResponseStream(id); }, artifact_id),
+      base::Nanoseconds(kNativeCompletionWaitNs));
+}
+
+void NativeArtifactCaptureSink::FinishResponseStream(const std::uint64_t artifact_id,
+                                                     const bool capture_ends) {
+  const auto found = response_streams_.find(artifact_id);
+  if (found == response_streams_.end() || (!found->second.end && !capture_ends)) {
     return;
   }
   if (!IsEnabled()) {
     FailResponseStream(artifact_id, "session_inactive");
     return;
   }
-  if (!found->second.stream.End()) {
+  ResponseStream& response = found->second;
+  // As NativeResponseBodyCapture::Finish reads the end of a body.
+  NativeArtifactBodyCompletion completion = NativeArtifactBodyCompletion::kWhole;
+  if (response.end == NativeArtifactBodyEnd::kTargetClosed ||
+      response.error_code == net::ERR_ABORTED) {
+    completion = NativeArtifactBodyCompletion::kCancelled;
+  } else if (response.end == NativeArtifactBodyEnd::kSourceFailed ||
+             response.error_code.value_or(net::OK) != net::OK) {
+    completion = NativeArtifactBodyCompletion::kAborted;
+  } else if (!response.error_code || !response.end) {
+    // Bytes may still have been on their way when the capture ended, whatever
+    // the end of the request said.
+    completion = NativeArtifactBodyCompletion::kUnobserved;
+  }
+  if (!response.stream.End(0, completion)) {
     FailResponseStream(artifact_id, "transfer_disconnected");
     return;
   }
+  if (const auto context = pending_.find(artifact_id); context != pending_.end()) {
+    context->second.completion = completion;
+  }
   // The end ACK reports it through pending_.
+  CloseResponseStream(found);
+}
+
+NativeArtifactCaptureSink::ResponseStream NativeArtifactCaptureSink::CloseResponseStream(
+    const std::map<std::uint64_t, ResponseStream>::iterator found) {
+  ResponseStream closed = std::move(found->second);
   response_streams_.erase(found);
+  if (IsNativeWorkerAnswerRequest(closed.request_id)) {
+    NativeNetworkCaptureSink::Get().WorkerAnswerClosed(closed.request_id);
+  }
+  return closed;
+}
+
+bool NativeArtifactCaptureSink::HoldsWorkerAnswer(const std::uint64_t request_id,
+                                                  const std::uint64_t frame_id) const noexcept {
+  return NativeResponseBodyCapture::Get().IsOpen(request_id, frame_id) ||
+         std::ranges::any_of(response_streams_, [&](const auto& response) {
+           return response.second.request_id == request_id;
+         });
+}
+
+void NativeArtifactCaptureSink::EndResponse(const std::uint64_t request_id,
+                                            const std::int32_t error_code) noexcept {
+  for (auto next = response_streams_.begin(); next != response_streams_.end();) {
+    const auto response = next++;
+    if (response->second.request_id == request_id) {
+      response->second.error_code = error_code;
+      // Bytes that are still on their way are waited for: they arrived.
+      FinishResponseStream(response->first);
+    }
+  }
+}
+
+void NativeArtifactCaptureSink::RecordSourceNotKept(const std::uint64_t request_id,
+                                                    const std::uint64_t frame_id,
+                                                    const char* const reason) noexcept {
+  if (IsEnabled()) {
+    EmitResult(NativeProbeType::kArtifactCaptureFailed, NextArtifactId(), request_id, frame_id,
+               reason);
+  }
 }
 
 void NativeArtifactCaptureSink::FailResponseStream(const std::uint64_t artifact_id,
@@ -323,8 +417,7 @@ void NativeArtifactCaptureSink::FailResponseStream(const std::uint64_t artifact_
   if (found == response_streams_.end()) {
     return;
   }
-  const ResponseStream failed = std::move(found->second);
-  response_streams_.erase(found);
+  const ResponseStream failed = CloseResponseStream(found);
   pending_.erase(artifact_id);
   EmitResult(NativeProbeType::kArtifactCaptureFailed, artifact_id, failed.request_id,
              failed.frame_id, reason);
@@ -1057,6 +1150,9 @@ void NativeArtifactCaptureSink::FlushBeforeExpiry(const std::uint64_t generation
 
 void NativeArtifactCaptureSink::FlushPendingWork(const std::string_view guest_reason,
                                                  const std::string_view wasm_reason) {
+  for (auto next = response_streams_.begin(); next != response_streams_.end();) {
+    FinishResponseStream((next++)->first, /*capture_ends=*/true);
+  }
   NativeResponseBodyCapture::Get().Flush();
   NativeWebSocketCapture::Get().Flush();
   for (const auto& key : guest_unsettled_dispatches_) {
@@ -1723,7 +1819,9 @@ void NativeArtifactCaptureSink::OnTransferCompleted(
     const std::uint64_t artifact_id,
     const NativeArtifactReceiveStatus status) noexcept {
   // A refusal while a tee or a pump still runs ends that stream here.
-  response_streams_.erase(artifact_id);
+  if (const auto open = response_streams_.find(artifact_id); open != response_streams_.end()) {
+    CloseResponseStream(open);
+  }
   generated_streams_.erase(artifact_id);
   if (status != NativeArtifactReceiveStatus::kAccepted &&
       (NativeResponseBodyCapture::Get().OnStreamRefused(artifact_id, status) ||
@@ -1745,8 +1843,11 @@ void NativeArtifactCaptureSink::OnTransferCompleted(
   if (!IsCurrentCapture(context.session_id, context.generation)) {
     return;
   }
-  SettleTransfer(artifact_id, context, status == NativeArtifactReceiveStatus::kAccepted,
-                 StatusName(status));
+  const bool accepted = status == NativeArtifactReceiveStatus::kAccepted;
+  SettleTransfer(artifact_id, context, accepted,
+                 accepted && context.completion != NativeArtifactBodyCompletion::kWhole
+                     ? CompletionName(context.completion)
+                     : StatusName(status));
 }
 
 void NativeArtifactCaptureSink::SettleTransfer(const std::uint64_t artifact_id,

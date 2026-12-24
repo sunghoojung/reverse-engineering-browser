@@ -131,8 +131,10 @@ impl futures_core::Stream for FileBody {
 /// The body of an answer that `write` makes while its client reads it, which
 /// may run while it has one of `places`. When the client takes nothing for
 /// `UNREAD` the place is given up, and taken again before `write` goes on, so
-/// clients that stop reading cannot keep later calls out. `shown` lists the
-/// answer in `/api/health` for as long as it has a place.
+/// clients that stop reading cannot keep later calls out. `path` is listed in
+/// `/api/health` for as long as the answer has a place. The status is long sent
+/// when `write` panics, so the transfer is then broken off: a client must not
+/// take the part it has for the whole answer.
 pub(super) fn placed(
     places: Arc<Semaphore>,
     first: OwnedSemaphorePermit,
@@ -168,8 +170,14 @@ pub(super) fn placed(
         // A client that has gone stops the writer at its next piece. Its place
         // is free once it has stopped.
         drop(written);
-        let _ = writer.await;
+        let ended = writer.await;
         drop(held);
+        if ended.is_err_and(|error| error.is_panic()) {
+            eprintln!("GET {path} was broken off: the backend failed while it wrote the answer");
+            let _ = client
+                .send(Err(std::io::Error::other("the writer failed")))
+                .await;
+        }
     });
     Body::from_stream(Chunks(body))
 }
@@ -242,6 +250,39 @@ mod tests {
             places.available_permits() == 1
         })
         .await;
+    }
+
+    /// A client over HTTP sees that an answer whose writer failed is not whole.
+    #[tokio::test]
+    async fn an_answer_whose_writer_panics_is_broken_off() {
+        let places = Arc::new(Semaphore::new(1));
+        let calls = Arc::new(ApiCalls::default());
+        let answer = move |fails: bool| {
+            let (places, calls) = (places.clone(), calls.clone());
+            async move {
+                let place = places.clone().acquire_owned().await.unwrap();
+                placed(places, place, &calls, "/api/requests/har", move |sink| {
+                    assert!(sink.write(b"{\"log\":") && sink.flush());
+                    assert!(!fails, "a writer that fails, as this test asks for");
+                    assert!(sink.write(b"{}}") && sink.flush());
+                })
+            }
+        };
+        let (whole, failing) = (answer.clone(), answer);
+        let router = axum::Router::new()
+            .route("/whole", axum::routing::get(move || whole(false)))
+            .route("/failing", axum::routing::get(move || failing(true)));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        for _ in 0..2 {
+            let broken = reqwest::get(format!("{url}/failing")).await.unwrap();
+            assert_eq!(broken.status(), 200);
+            assert!(broken.bytes().await.is_err(), "a part read as the whole");
+            // Its place is free again.
+            let whole = reqwest::get(format!("{url}/whole")).await.unwrap();
+            assert_eq!(whole.bytes().await.unwrap(), "{\"log\":{}}");
+        }
     }
 
     #[tokio::test]

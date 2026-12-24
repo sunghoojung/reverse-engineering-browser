@@ -4,6 +4,7 @@
 //! support.rs.
 mod agent_sessions;
 mod annotations_at_scale;
+mod calls_in_flight;
 mod content_boundary;
 mod cookbook;
 mod debugger_observations;
@@ -14,6 +15,7 @@ mod openapi_projection;
 mod permissions;
 mod real_launcher;
 mod session_options;
+mod session_stores;
 mod startup;
 mod support;
 mod wasm_runs;

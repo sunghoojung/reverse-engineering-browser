@@ -1,0 +1,33 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>what a page keeps: a database, caches, cookies and locks</title>
+<script src="answer.js"></script>
+<script type="module">
+let fixed = seed; const note = (value) => { fixed = step(fixed, value); };
+const done = (request) => new Promise((go, no) => { request.onsuccess = () => go(request.result); request.onerror = () => no(request.error); });
+const opened = indexedDB.open("own-" + seed, 2);
+opened.onupgradeneeded = ({ oldVersion, newVersion, target }) => {
+  note(oldVersion * 10 + newVersion);
+  const rows = target.result.createObjectStore("rows", { keyPath: "id", autoIncrement: true }); rows.createIndex("by name", "name", { unique: false }); rows.createIndex("by size", ["size", "name"]);
+};
+const base = await done(opened);
+const write = base.transaction("rows", "readwrite", { durability: "relaxed" }), rows = write.objectStore("rows");
+for (let i = 0; i < 6; i += 1) rows.put({ name: "row " + i % 3, size: i * seed % 7, when: new Date(1000 * i), parts: new Uint8Array([i, 2]), nested: { list: [i, null, undefined, 1n] } });
+await new Promise((go) => { write.oncomplete = go; });
+const read = base.transaction("rows").objectStore("rows");
+note((await done(read.count())) + (await done(read.getAll(IDBKeyRange.bound(2, 4)))).length);
+await new Promise((go) => { read.index("by size").openCursor(null, "prev").onsuccess = ({ target: { result: at } }) => { if (!at) return go(); note(at.key[0] + at.value.when.getTime() / 1000 + at.value.parts[0] + at.value.nested.list.length); at.continue(); }; });
+try { base.transaction("none"); } catch (error) { note(error.name.length); }
+const twice = base.transaction("rows", "readwrite"); twice.objectStore("rows").add({ id: 1, name: "again" }).onerror = (event) => { note(event.target.error.name.length); event.preventDefault(); };
+await new Promise((go) => { twice.oncomplete = go; twice.onabort = go; }); base.close(); await done(indexedDB.deleteDatabase("own-" + seed));
+const kept = await caches.open("own"); await kept.put("/own-kept", new Response("kept " + seed, { headers: { "X-Own": "1" } }));
+note((await (await caches.match("/own-kept")).text()).length + (await kept.keys()).length); note((await caches.delete("own")) ? 1 : 2);
+cookieStore.addEventListener("change", ({ changed, deleted }) => { note(changed.length * 3 + deleted.length); });
+await cookieStore.set("own", "v" + seed); note((await cookieStore.get("own")).value.length); await cookieStore.delete("own"); note(await cookieStore.get("own") === null ? 1 : 2);
+note(await navigator.locks.request("own", { mode: "exclusive" }, async (lock) => { const { held } = await navigator.locks.query(); return lock.name.length + held.length; }));
+note(await navigator.locks.request("own", { ifAvailable: true }, (lock) => lock ? 5 : 6));
+const { quota, usage } = await navigator.storage.estimate(); note(quota > usage ? 1 : 2);
+const other = new Promise((go) => { addEventListener("storage", go, { once: true }); }); const frame = document.createElement("iframe"); frame.srcdoc = "<script>localStorage.setItem('own', 'x')<\/script>"; document.body.append(frame);
+const { key, newValue } = await other; note(key.length + newValue.length); localStorage.removeItem("own");
+answer(fixed, step(fixed, Math.floor(performance.now())));
+</script>

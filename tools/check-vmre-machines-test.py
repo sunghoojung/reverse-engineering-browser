@@ -64,7 +64,8 @@ class Page:
     """A session with one recorded JavaScript machine, answered as the backend answers.
 
     `steps` holds where the chosen code of each step stands in the script: the start of a function for a call, or a
-    place inside an arm for a branch. `calls` says which functions a handler calls each time it runs: how often each, or
+    place inside an arm for a branch. A branch may also give a name: `at:N` for code without a place, `js:N` for the function
+    that ran. `calls` says which functions a handler calls each time it runs: how often each, or
     in order. `functions` maps the starts of all functions the recording names to their numbers."""
 
     def __init__(self, script: str, steps: list[int] = (), form: str = "call", other: list[tuple] = (), events: list = (),
@@ -112,8 +113,15 @@ class Page:
     def _function(self, start: int) -> dict:
         return {"kind": "js", "id": self.numbers[start], "script_id": 1, "source_start": start, "source_end": self.ends[start]}
 
-    def _handler(self, at: int) -> str:
-        return f"js:{self.numbers[at]}" if self.form == "call" else f"at:{at}"
+    def _handler(self, at: int | str) -> str:
+        return at if isinstance(at, str) else f"js:{self.numbers[at]}" if self.form == "call" else f"at:{at}"
+
+    def _row(self, at: int | str) -> dict:
+        if self.form == "call" or str(at).startswith("js:"):
+            return {"function": self._function(at if self.form == "call" else next(
+                start for start, number in self.numbers.items() if at == f"js:{number}"))}
+        return {"source_position": None, "source_unavailable": "V8 keeps no source position for the code at this place"} \
+            if isinstance(at, str) else {"source_position": at}
 
     @property
     def runner(self) -> int:
@@ -127,8 +135,7 @@ class Page:
                 "function": {**self._function(self.runner), "text_location": {"sha256": hashlib.sha256(self.script.encode()).hexdigest()}},
                 "offset": 9, "source_position": self.script.index("m.next()", self.runner), "executions": len(self.steps),
                 "handler_count": len(counts), "form": self.form, "score": 1, "handlers_truncated": False, "handlers": [
-                    {"handler": self._handler(at), "count": count, **({"function": self._function(at)} if self.form == "call" else
-                                                                     {"source_position": at})} for at, count in counts.items()]}]}
+                    {"handler": self._handler(at), "count": count, **self._row(at)} for at, count in counts.items()]}]}
         first, last = int(cursor), int(cursor) + int(limit)
         return {"index": index, "sequence": {
             "choices": [{"handler": self._handler(at), "depth": 1, "step": step} for step, at in enumerate(self.steps[first:last], first)],
@@ -408,6 +415,114 @@ class Recorded(unittest.TestCase):
         self.assertEqual(scripts._chained(found[0], found + inside), inside)
 
 
+class Untaken(unittest.TestCase):
+    """Steps that no `case` takes, and steps whose case the recording does not say. Neither may count for another case."""
+
+    def page(self, body: str, places: list[str]) -> Page:
+        """A machine whose loop holds `body`, and which goes on at each of `places` in turn: a name, or a text of the loop."""
+        text = RUNNER % body
+        return Page(text, [at if re.fullmatch(r"(at|js):\d+", at) else text.index(at) for at in places], "branch")
+
+    def trace(self, page: Page) -> tuple[list[str], str, list[str]]:
+        session, said, written = run(page, verbs.trace)
+        return [line.split("\t")[0] for line in written.splitlines() if line[0] != "#"], said, session.missing
+
+    def test_a_default_first_in_the_middle_and_last(self) -> None:
+        for arms in ("default: rest(); break; case 1: one(); break; case 2: two();", "case 1: one(); break; default: rest(); break; case 2: two();",
+                     "case 1: one(); break; case 2: two(); break; default: rest();"):
+            page = self.page(f"switch (m.next()) {{ {arms} }}", ["one()", "rest()", "two()", "rest()"])
+            order, said, missing = self.trace(page)
+            self.assertEqual((order, missing), (["1", "-", "2", "-"], []))
+            self.assertIn("the whole recorded order", said)
+            _, _, written = run(page, verbs.handlers)
+            self.assertRegex(written, r"`default`, line 1 column \d+ \| 2x\n")
+
+    def test_labels_that_are_worked_out_when_the_switch_runs(self) -> None:
+        # The choice begins where the first label is worked out, which is no statement of its own.
+        page = self.page("switch (op) { case m.next(): one(); break; case name(2): two(); break; case ALL.three: three(); break; default: rest(); }",
+                         ["two()", "rest()", "one()", "two()"])
+        order, said, missing = self.trace(page)
+        self.assertEqual((order, missing), (["-"] * 4, []))
+        self.assertIn("the whole recorded order", said)
+        session, said, written = run(page, verbs.handlers)
+        self.assertEqual(session.missing, [])
+        self.assertIn("4 arms, 3 chosen, 1 never chosen", said)
+        self.assertIn("it chooses with `switch (op)`\n", said)
+        for label, times in (("case m.next()", "1x"), ("case name(2)", "2x"), ("default", "1x"), ("case ALL.three", "never chosen")):
+            self.assertRegex(written, re.escape(f"`{label}`") + rf", line 1 column \d+ \| {times}\n")
+
+    def test_a_ladder_whose_values_are_worked_out_when_it_runs(self) -> None:
+        body = ("const op = m.next(); if (op === name(1)) { one(); } else if (name(2) === op) { two(); } else if (op === ALL.three) { three(); } "
+                "after(); if (m.on && op === name(4)) { four(); }")
+        page = self.page(body, ["two()", "after()", "one()", "two()"])
+        order, said, missing = self.trace(page)
+        self.assertEqual((order, missing), (["-"] * 4, []))
+        self.assertIn("the whole recorded order", said)
+        _, said, written = run(page, verbs.handlers)
+        self.assertIn("4 arms, 3 chosen, 1 never chosen", said)
+        for test, times in (("`name(2) === op`", "2x"), ("`op === name(1)`", "1x"), ("no branch", "1x"), ("`op === ALL.three`", "never chosen")):
+            self.assertRegex(written, re.escape(test) + rf", line 1 column \d+ \| {times}\n")
+        self.assertNotIn("opcode", written)
+
+    def test_a_switch_that_was_not_read_as_one_place_is_not_whole(self) -> None:
+        body = "switch (m.next()) { case 1: one(); break; case 2: two(); break; case 3: three(); }"
+        for own in (False, True):
+            page = self.page(body, ["one()", "two()", "one()"])
+            read = page.get_recording_dispatchers
+
+            def split(read=read, own=own, **arguments):
+                found = read(**arguments)
+                for row in found.get("dispatchers", []):
+                    found |= {"complete": False, "incomplete": "js:9 is in parts"}
+                    row |= {"incomplete": "this is one part"} if own else {}
+                return found
+            page.get_recording_dispatchers = split
+            _, said, missing = self.trace(page)
+            # Another function in parts takes nothing from the counts of this one.
+            self.assertIn("NOT the whole order: this is one part" if own else "the whole recorded order", said)
+            self.assertEqual(missing, ["part of stream 1: js:9 is in parts"] + ["some of the order: this is one part"] * own)
+            _, _, written = run(page, verbs.handlers)
+            self.assertEqual("| never chosen\n" in written, not own, written)
+
+    def test_a_step_no_case_takes_goes_on_after_the_switch(self) -> None:
+        # The outer switch holds the inner one, so its `case 0` is no way that the inner one can go.
+        inner = "switch (m.next()) { case 1: one(); break; case 2: two(); }"
+        page = self.page(f"switch (m.phase) {{ case 0: {inner} after(); break; case 1: other(); }}", ["one()", "after()", "two()"])
+        order, _, missing = self.trace(page)
+        self.assertEqual((order, missing), (["1", "-", "2"], []))
+        _, said, written = run(page, verbs.handlers)
+        self.assertIn("3 arms, 3 chosen", said)
+        self.assertRegex(written, r"no case, line 1 column \d+ \| 1x\n")
+        self.assertIn("the code goes on here when no case takes the value", written)
+        self.assertNotIn("other()", written)
+
+    def test_an_empty_case_and_no_case_are_not_told_apart(self) -> None:
+        page = self.page("switch (m.next()) { case 1: one(); break; case 2: two(); break; case 3: } after();", ["one()", "after()", "two()"])
+        order, _, _ = self.trace(page)
+        self.assertEqual(order, ["1", "3/other", "2"])
+        _, _, written = run(page, verbs.handlers)
+        self.assertRegex(written, r"opcode 3 \| `case 3` or no case, line 1 column \d+ \| 1x\n")
+        self.assertIn("the recording does not tell them apart", written)
+        self.assertNotIn("| never chosen", written)
+        # With a `default` only the empty case comes here.
+        page = self.page("switch (m.next()) { case 1: one(); break; default: rest(); break; case 3: } after();", ["one()", "after()", "rest()"])
+        self.assertEqual(self.trace(page)[0], ["1", "3", "-"])
+
+    def test_a_step_without_a_place_is_given_to_no_case(self) -> None:
+        body = "switch (m.next()) { case 1: one(); break; case 2: two(); break; case 3: three(); }"
+        for lost, why in (("at:7", "V8 keeps no source position for the code at this place"),
+                          ("js:2", "the recording names the function that ran, not the case that called it")):
+            page = self.page(body, ["one()", lost, "two()", lost])
+            _, said, missing = self.trace(page)
+            self.assertEqual(missing, [f"what some choices ran: 2 choices could not be given to a case: {why}"])
+            self.assertIn(f"every choice is here, but 2 choices could not be given to a case: {why}", said)
+            self.assertNotIn("the whole recorded order", said)
+            session, said, written = run(page, verbs.handlers)
+            self.assertEqual(session.missing, missing)
+            self.assertRegex(written, r"`case 3`, line 1 column \d+ \| not known to be chosen\n")
+            self.assertNotIn("never chosen", said + written)
+
+
 class Armed(unittest.TestCase):
     """The same machine at an armed site, with no recording."""
 
@@ -436,6 +551,20 @@ class Armed(unittest.TestCase):
         session, said, _ = run(Page(text, events=self.events(text, text.index("switch"), 1)), verbs.handlers)
         self.assertEqual(session.missing, [])
         self.assertIn(f"{len(BODIES)} arms, {len(BODIES) - 1} chosen, 1 never chosen", said)
+
+    def test_a_sampled_value_that_no_case_names(self) -> None:
+        rest = "".join(f"case {code}: {body} break; " for code, body in BODIES.items() if code not in (5, 20))
+        for five, missing in (("case 5", []), ("case ADD", ["what some choices ran: "
+                                                           f"{RAN[5] + 1} choices could not be given to a case: the source does not say what "
+                                                           "`case ADD` stands for"])):
+            text = LISTED + RUNNER % f"switch (m.next()) {{ {rest}{five}: {BODIES[5]} break; default: {BODIES[20]} }}"
+            page = Page(text, events=self.events(text, text.index("switch"), 1))
+            session, said, written = run(page, verbs.handlers)
+            self.assertEqual(session.missing, missing)
+            self.assertRegex(written, r"`case 21`, line 2 column \d+ \| " + ("not known to be chosen" if missing else "never chosen") + r"\n")
+            self.assertRegex(written, r"`default`, line 2 column \d+ \| " + ("not known to be chosen" if missing else "1x") + r"\n")
+            _, said, _ = run(page, verbs.trace)
+            self.assertEqual("the whole order: no sample was lost" in said, not missing)
 
     def test_a_lost_record_is_said(self) -> None:
         text, at = table()
@@ -475,6 +604,35 @@ class Placed(unittest.TestCase):
             program[at] ^= 0x94D
         fits = self.fit(program, order())
         self.assertEqual(str(fits[0].jumps), "the operand XOR 2381")
+
+    def straight(self, instructions: list[tuple], skipped: range = range(0)) -> tuple[place.Fit, list[int]]:
+        """The fit of a program whose instructions all run once, in order, but for the skipped ones; and where each stands."""
+        program = [unit for one in instructions for unit in one]
+        starts = [sum(map(len, instructions[:at])) for at in range(len(instructions))]
+        ran = [at for at in range(len(instructions)) if at not in skipped]
+        known = {one[0]: one[0] for one in instructions}
+        fits = place.fit([instructions[at][0] for at in ran], [1] * len(ran), [place.Buffer("it", program, False)], known)
+        self.assertEqual([one.positions for one in fits], [[starts[at] for at in ran]])
+        return fits[0], starts
+
+    def test_a_machine_without_jumps_gets_none(self) -> None:
+        numbers = [(value,) for value in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 55, 1, 77, 3, 55)]
+        # 40 and 41 run once, and what follows them happens to be how long they are.
+        operands = [*numbers[:9], (40, 3, 90), *numbers[4:12], (41, 3, 91), *numbers[:12]]
+        for instructions in (numbers, operands):
+            with self.subTest(instructions):
+                fit, starts = self.straight(instructions)
+                self.assertIsNone(fit.jumps)
+                self.assertEqual([(line.position, line.size, line.sure) for line in place.listing(fit)],
+                                 [(start, len(one), True) for start, one in zip(starts, instructions)])
+
+    def test_a_lone_jump_over_code_is_one(self) -> None:
+        numbers = [(value,) for value in range(1, 13)]
+        instructions = [*numbers, *numbers[4:8], (40, 23), *numbers[1:6], *numbers[6:]]
+        fit, starts = self.straight(instructions, range(17, 22))
+        self.assertEqual(str(fit.jumps), "the operand itself")
+        self.assertEqual([(line.position, line.size, line.count) for line in place.listing(fit)],
+                         [(start, len(one), int(not 17 <= at < 22)) for at, (start, one) in enumerate(zip(starts, instructions))])
 
 
 class RunAgain(unittest.TestCase):

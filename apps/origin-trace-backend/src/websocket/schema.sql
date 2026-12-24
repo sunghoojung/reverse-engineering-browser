@@ -3,8 +3,9 @@
 -- 2^63. `refused` names what the page's own security refused, on the
 -- renderer's request; every other row is the browser's. `records` counts the
 -- segment records of the connection, `expected` how many there must be, and
--- `unstored` those whose bytes the store does not have, so a connection that
--- lost nothing is known without reading its segments.
+-- `unstored` those without an artifact or with a failure mark, so a connection
+-- that lost nothing is known without reading its segments. Whether a marked one
+-- is lost is for the list of stored artifacts to say.
 CREATE TABLE IF NOT EXISTS sockets(
     session INTEGER NOT NULL,
     process INTEGER NOT NULL,
@@ -33,7 +34,7 @@ CREATE TABLE IF NOT EXISTS socket_segments(
     payload BLOB NOT NULL,
     PRIMARY KEY (session, process, request, segment)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS socket_segments_artifact ON socket_segments(artifact) WHERE artifact != 0;
--- The segments an artifact_capture_failed says were not stored after all.
+-- The segments an artifact_capture_failed names, for the reason it gives.
 CREATE TABLE IF NOT EXISTS socket_failures(
     artifact INTEGER PRIMARY KEY,
     sequence INTEGER NOT NULL,

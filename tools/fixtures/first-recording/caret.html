@@ -1,0 +1,33 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>an editor that draws its own text and caret</title>
+<script src="answer.js"></script>
+<style>#page { white-space: pre-wrap; width: 220px; font: 16px monospace } ::highlight(word) { background: gold }</style>
+<div id="page" tabindex="0"></div><div id="rich" contenteditable="true"><p>one <b>two</b> three</p></div>
+<script>
+(async () => {
+  let fixed = seed;
+  const note = (value) => { fixed = step(fixed, Number(value)); };
+  const page = document.getElementById("page"), rich = document.getElementById("rich"), selection = getSelection();
+  // The text is kept in pieces, and each change can be taken back.
+  const model = { text: "The first line.\nAnother one, with more words in it.", marks: [], undone: [], done: [] };
+  const change = (from, to, text) => { model.done.push([from, from + text.length, model.text.slice(from, to)]); model.text = model.text.slice(0, from) + text + model.text.slice(to); draw(); }, undo = () => { const [from, to, text] = model.done.pop(); model.undone.push([from, from + text.length, model.text.slice(from, to)]); model.text = model.text.slice(0, from) + text + model.text.slice(to); draw(); };
+  const words = new Intl.Segmenter("en", { granularity: "word" }), kinds = (text) => [...words.segment(text)].filter((one) => one.isWordLike);
+  const draw = () => { page.replaceChildren(...model.text.split("\n").map((line) => { const made = document.createElement("div"); for (const { segment, isWordLike } of words.segment(line)) made.append(isWordLike ? Object.assign(document.createElement("span"), { textContent: segment }) : segment); return made; })); };
+  draw(); note(page.querySelectorAll("span").length); change(4, 9, "own"); change(model.text.length, model.text.length, " End\u0301"); note(kinds(model.text).length); undo(); note(model.text.length); note([...new Intl.Segmenter("en").segment("e\u0301👩‍👩‍👧")].length);
+  // Where a letter is, and which one is at a place.
+  const place = document.createRange(), first = page.querySelector("span").firstChild; place.setStart(first, 1); place.setEnd(first, 2); const box = place.getBoundingClientRect(); note(box.width > 4); note(place.getClientRects().length); const hit = document.caretPositionFromPoint?.(box.x + 1, box.y + 5) ?? { offset: 1, offsetNode: first }; note(hit.offsetNode === first); note(hit.offset); const old = document.caretRangeFromPoint(box.x + 1, box.y + 5); note(old.startOffset); note(old.commonAncestorContainer.nodeType);
+  // Marks that are no elements.
+  if (window.Highlight) { const all = new Highlight(); page.querySelectorAll("span").forEach((one, at) => { if (at % 2) all.add(new StaticRange({ startContainer: one, startOffset: 0, endContainer: one, endOffset: 1 })); }); all.priority = 2; CSS.highlights.set("word", all); note(CSS.highlights.size); note(all.size); note([...CSS.highlights.keys()].join().length); CSS.highlights.delete("word"); }
+  // Typing without a field, where the browser has it: its events are for a visitor's hand, its state is not.
+  if (window.EditContext) { const context = new EditContext({ text: model.text, selectionStart: 2, selectionEnd: 4 }); page.editContext = context; note(context.attachedElements().length); context.updateText(0, 3, "Its"); context.updateSelection(5, 5); note(context.text.length); note(context.selectionStart); context.updateControlBounds(page.getBoundingClientRect()); context.updateCharacterBounds(0, [new DOMRect(1, 2, 3, 4)]); note(context.characterBounds()[0].width); context.ontextupdate = ({ text }) => note(text.length); context.dispatchEvent(new TextUpdateEvent("textupdate", { text: "typed", updateRangeStart: 0, updateRangeEnd: 1 })); page.editContext = null; }
+  // The browser's own editor: moves by words and lines, and what it asks before it changes something.
+  rich.focus(); selection.collapse(rich.querySelector("b").firstChild, 1); selection.modify("extend", "forward", "word"); note(selection.toString().length); note(selection.type.length); selection.modify("move", "backward", "line"); note(selection.isCollapsed); selection.extend(rich.querySelector("p").lastChild, 3); note(selection.focusOffset); note(selection.direction?.length ?? 7); const [ranges] = [selection.getRangeAt(0)]; note(ranges.compareBoundaryPoints(Range.START_TO_END, place) !== 0);
+  const asked = []; rich.addEventListener("beforeinput", (event) => { asked.push(event.inputType, event.getTargetRanges().length); if (event.inputType === "formatItalic") event.preventDefault(); }); rich.addEventListener("input", (event) => asked.push(event.data)); new MutationObserver((records) => asked.push(records.length > 0)).observe(rich, { childList: true, subtree: true, characterData: true });
+  document.execCommand("insertText", false, "new"); document.execCommand("bold"); document.execCommand("italic"); document.execCommand("insertHTML", false, "<i>x</i>y"); await null; document.execCommand("undo"); note(rich.textContent.length); note(asked.join().length); note(document.queryCommandState("bold")); note(document.queryCommandSupported("none"));
+  // A paste that is cleaned, and marks that survive a new text.
+  rich.onpaste = (event) => { event.preventDefault(); const clean = new DOMParser().parseFromString(event.clipboardData.getData("text/html"), "text/html"); clean.querySelectorAll("script,style,[onclick]").forEach((one) => one.remove()); const all = document.createDocumentFragment(); all.append(...clean.body.childNodes); selection.getRangeAt(0).insertNode(all); };
+  const data = new DataTransfer(); data.setData("text/html", "<p>a</p><script>1<" + "/script><b onclick='1'>c</b>d"); rich.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, cancelable: true })); note(rich.innerHTML.includes("script")); note(rich.querySelectorAll("p").length); rich.normalize(); rich.querySelector("p").firstChild.splitText?.(2); note(rich.querySelector("p").childNodes.length); note(selection.rangeCount); selection.empty(); note(selection.anchorNode === null);
+  answer(fixed, step(fixed, Math.floor(performance.now())));
+})();
+</script>

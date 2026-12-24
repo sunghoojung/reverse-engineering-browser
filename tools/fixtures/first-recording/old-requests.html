@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>requests and documents the way older libraries make them</title>
+<script src="answer.js"></script>
+<div id="slot"></div>
+<script>
+var fixed = seed, note = function (value) { fixed = step(fixed, value); };
+// The chain of callbacks such a library gives for one request.
+var later = function () { var state = 0, given, lists = [[], []], self = { done: function (work) { return add(0, work); }, fail: function (work) { return add(1, work); }, settle: function (how, args) { if (state) return self; state = how + 1; given = args; for (var i = 0; i < lists[how].length; i += 1) lists[how][i].apply(self, given); return self; } }, add = function (how, work) { if (state === how + 1) work.apply(self, given); else lists[how].push(work); return self; }; return self; };
+var ajax = function (options) { var made = later(), xhr = new XMLHttpRequest(), seen = []; xhr.open(options.type || "GET", options.url, true); if (options.kind) xhr.responseType = options.kind; for (var name in options.headers) xhr.setRequestHeader(name, options.headers[name]); if (options.time) xhr.timeout = options.time;
+  xhr.onreadystatechange = function () { seen.push(xhr.readyState); if (xhr.readyState !== 4) return; if (xhr.status >= 200 && xhr.status < 300) made.settle(0, [options.kind ? xhr.response : xhr.responseText, xhr, seen]); else made.settle(1, [xhr.status, xhr, seen]); };
+  xhr.onprogress = function (event) { note(event.type.length); xhr.onprogress = null; }; xhr.onabort = function () { note(77); }; xhr.send(options.data || null); if (options.stop) xhr.abort(); return made; };
+var address = "data.json?seed=" + seed, steps = [
+  function (next) { ajax({ url: address, headers: { "X-Requested-With": "XMLHttpRequest" } }).done(function (text, xhr, seen) { note(JSON.parse(text).values[3]); note(seen.join("").length > 2 ? 1 : 2); note(xhr.getAllResponseHeaders().split("\r\n").length > 2 ? 1 : 2); note(xhr.getResponseHeader("content-type").length); next(); }); },
+  function (next) { ajax({ url: address, kind: "json" }).done(function (value) { note(value.values[4]); next(); }); },
+  function (next) { ajax({ url: address, kind: "arraybuffer" }).done(function (value) { note(new Uint8Array(value)[1]); next(); }); },
+  function (next) { ajax({ url: address, kind: "blob" }).done(function (value) { note(value.type.length); next(); }); },
+  function (next) { ajax({ url: "inner.html", kind: "document" }).done(function (value) { note(value.documentElement.nodeName.length + value.querySelectorAll("script").length); next(); }); },
+  function (next) { ajax({ url: "no-such.json" }).done(function () { note(1); }).fail(function (status) { note(status); next(); }); },
+  function (next) { ajax({ url: address, stop: true }).fail(function (status) { note(status); }); next(); },
+  function (next) { var xhr = new XMLHttpRequest(); xhr.open("GET", address, false); xhr.send(); note(xhr.responseText.length > 9 ? 1 : 2); next(); },
+  function (next) { var form = new FormData(); form.append("a", new Blob(["b"]), "c.txt"); var xhr = new XMLHttpRequest(); xhr.upload.onload = function (event) { note(event.loaded > 9 ? 1 : 2); }; xhr.onloadend = function () { note(xhr.status); next(); }; xhr.open("POST", "no-such"); xhr.send(form); },
+  function (next) { window.own_callback = function (data) { note(data.n); delete window.own_callback; next(); }; var script = document.createElement("script"); script.src = "data:text/javascript,own_callback(%7Bn:17%7D)"; document.getElementsByTagName("head")[0].appendChild(script); },
+  function (next) { var parsed = new DOMParser().parseFromString("<a><b n='1'>x</b><b n='2'>y</b></a>", "text/xml"), found = parsed.evaluate("//b[@n>1]", parsed, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null); note(found.snapshotLength * 10 + found.snapshotItem(0).textContent.length); note(new XMLSerializer().serializeToString(parsed).length); note(new DOMParser().parseFromString("<a>", "text/xml").getElementsByTagName("parsererror").length); next(); },
+  function (next) { var other = document.implementation.createHTMLDocument("own"); other.body.innerHTML = "<table><tr><td>1<td>2</table><form><input name=a value=1><select name=b multiple><option selected>x<option selected>y</select></form>"; var cells = [].slice.call(other.getElementsByTagName("td")); note(cells.length); var slot = document.getElementById("slot"); while (other.body.firstChild) slot.appendChild(document.importNode(other.body.removeChild(other.body.firstChild), true)); var parts = []; for (var i = 0, fields = document.forms[0].elements; i < fields.length; i += 1) for (var k = 0; k < (fields[i].options || [1]).length; k += 1) parts.push(encodeURIComponent(fields[i].name) + "=" + encodeURIComponent(fields[i].options ? fields[i].options[k].text : fields[i].value)); note(parts.join("&").length); note(slot.getElementsByTagName("table")[0].rows[0].cells[1].innerHTML * 1); next(); },
+  function (next) { var event = document.createEvent("HTMLEvents"); event.initEvent("own", true, true); document.attachEvent || document.addEventListener("own", function (event) { event = event || window.event; note(window.event === event ? 1 : 2); event.returnValue = false; }, false); note(document.dispatchEvent(event) ? 1 : 2); var mouse = document.createEvent("MouseEvents"); mouse.initMouseEvent("click", true, true, window, 1, 2, 3, 4, 5, false, false, true, false, 0, null); note(mouse.clientX + (typeof mouse.screenY).length + (mouse.shiftKey ? 1 : 2)); next(); }];
+(function next() { var one = steps.shift(); if (one) one(function () { setTimeout(next, 0); }); else answer(fixed, step(fixed, new Date().getTime() % 1000)); })();
+</script>

@@ -2,12 +2,13 @@
 //! records say about how it ended ("Missing final blocks" in
 //! protocol/native-network-v3.md), and the session's queue drops, which make a
 //! reason inferred from an absence unsure.
-use std::collections::BTreeSet;
-
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::decode;
+use super::block_facts;
 use crate::event_window;
+use crate::request_cookies::list_facts;
+use crate::websocket::records::LOADER_KIND;
 
 /// Why a hop of a content session's request has no `network` request block,
 /// from the request's own browser lifecycle records ("Missing final blocks"
@@ -52,15 +53,23 @@ pub(super) const MISSING_REASONS: [(&str, &str); 9] = [
     ),
 ];
 
+/// What the browser adds to the payload of a `request_failed` when nothing
+/// asked for the target of the redirect before it.
+pub(crate) const REDIRECT_NOT_FOLLOWED: &str = "; redirect_not_followed";
+
 /// What one request's browser records say about how it ended.
 #[derive(Default)]
 pub(crate) struct Lifecycle {
     pub(crate) ended: bool,
     pub(crate) failed: bool,
+    /// Its last hop was answered, by a response or a redirect not followed.
     pub(crate) responded: bool,
     pub(crate) from_cache: bool,
     pub(crate) from_service_worker: bool,
     pub(crate) download: bool,
+    /// Its start is recorded, and it is no WebSocket: one of those has an end
+    /// of its own, which its connection tells.
+    pub(crate) loading: bool,
 }
 
 impl Lifecycle {
@@ -68,7 +77,10 @@ impl Lifecycle {
     pub(crate) fn record(&mut self, event: &Value) {
         let flags = event["flags"].as_u64().unwrap_or(0);
         match event["type"].as_str() {
-            Some("request_started") => self.download |= event["loader_kind"] == 2,
+            Some("request_started") => {
+                self.download |= event["loader_kind"] == 2;
+                self.loading |= event["loader_kind"].as_i64() != Some(LOADER_KIND);
+            }
             Some("response_started") => {
                 self.responded = true;
                 self.from_cache |= flags & 2 != 0;
@@ -78,8 +90,45 @@ impl Lifecycle {
             Some("request_failed") => {
                 self.ended = true;
                 self.failed = true;
+                let payload = event["payload"].as_str().unwrap_or("");
+                self.responded |= payload == hex::encode("redirect_handoff")
+                    || payload.ends_with(&hex::encode(REDIRECT_NOT_FOLLOWED));
             }
             _ => {}
+        }
+    }
+
+    /// Whether it started and nothing says that it ended.
+    pub(crate) fn open(&self) -> bool {
+        self.loading && !self.ended
+    }
+
+    /// The facts as bits, for a stored row.
+    pub(crate) fn bits(&self) -> u8 {
+        [
+            self.ended,
+            self.failed,
+            self.responded,
+            self.from_cache,
+            self.from_service_worker,
+            self.download,
+            self.loading,
+        ]
+        .iter()
+        .enumerate()
+        .fold(0, |bits, (bit, set)| bits | (u8::from(*set) << bit))
+    }
+
+    pub(crate) fn from_bits(bits: u8) -> Self {
+        let set = |bit: u32| bits & (1 << bit) != 0;
+        Self {
+            ended: set(0),
+            failed: set(1),
+            responded: set(2),
+            from_cache: set(3),
+            from_service_worker: set(4),
+            download: set(5),
+            loading: set(6),
         }
     }
 
@@ -120,27 +169,129 @@ impl Lifecycle {
     }
 }
 
-/// The hops of `request` with a provisional (`browser`) request block, which
-/// a content session records for every hop, and its browser process.
-pub(crate) fn provisional_hops(
+/// The records of a hop that the network service's reports make.
+#[derive(Clone, Copy)]
+pub(crate) enum Part {
+    /// The request block the browser asked with, which a content session
+    /// records for every hop.
+    Provisional,
+    /// The request block that was sent.
+    Network,
+    SentCookies,
+    ReceivedCookies,
+}
+
+/// Which hops of one request have each record. Chromium follows at most 20
+/// redirects, so a bit per hop holds them; a later one shares the last bit.
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct HopRecords([u64; 4]);
+
+/// Why each record of one hop is missing, None for one that is there or that
+/// nothing says the hop had.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Missing {
+    pub(crate) network: Option<&'static str>,
+    pub(crate) sent: Option<&'static str>,
+    /// Decided only beside a sent list: without one the hop's `sent` says why.
+    pub(crate) received: Option<&'static str>,
+}
+
+impl Part {
+    /// The part a header block or cookie list record is, and its hop.
+    fn of(event: &Value) -> Option<(Self, u32)> {
+        match event["type"].as_str()? {
+            "request_headers" => block_facts(event).map(|block| {
+                let sent = block.source != 1;
+                let part = if sent {
+                    Self::Network
+                } else {
+                    Self::Provisional
+                };
+                (part, block.hop)
+            }),
+            "cookie_list" => list_facts(event).map(|list| {
+                let part = if list.sent {
+                    Self::SentCookies
+                } else {
+                    Self::ReceivedCookies
+                };
+                (part, list.hop)
+            }),
+            _ => None,
+        }
+    }
+}
+
+impl HopRecords {
+    /// Notes the record a header block or cookie list event is, if it is one.
+    pub(crate) fn record(&mut self, event: &Value) -> Option<Part> {
+        let (part, hop) = Part::of(event)?;
+        self.0[part as usize] |= 1 << hop.min(63);
+        Some(part)
+    }
+
+    pub(crate) fn has(&self, part: Part, hop: u32) -> bool {
+        self.0[part as usize] & 1 << hop.min(63) != 0
+    }
+
+    /// The hops the browser asked with, first to last.
+    pub(crate) fn asked(&self) -> impl DoubleEndedIterator<Item = u32> + use<> {
+        let asked = self.0[Part::Provisional as usize];
+        (0..64).filter(move |hop| asked & 1 << hop != 0)
+    }
+
+    /// Why the records of `hop` are missing, by how the request ended: the one
+    /// rule of `get_request_headers`, `get_request_cookies`, a row's
+    /// `headers_lost` and a cookie's `list_coverage`.
+    pub(crate) fn missing(&self, hop: u32, lifecycle: &Lifecycle) -> Missing {
+        if !self.has(Part::Provisional, hop) {
+            return Missing::default();
+        }
+        let last = self.asked().next_back() == Some(hop);
+        // The network service reports the block and the sent list together:
+        // one alone says that the hop was sent. A later hop's say that the
+        // factory observed and tracked this request.
+        let reported = self.0[Part::Network as usize] | self.0[Part::SentCookies as usize];
+        let sent = self.has(Part::Network, hop) || self.has(Part::SentCookies, hop);
+        let later = reported >> hop.min(63) > 1;
+        let unsent = |part: Part| {
+            (!self.has(part, hop)).then(|| match lifecycle.missing_reason(last, later) {
+                reason @ "in_progress" => reason,
+                _ if sent => "not_reported",
+                reason => reason,
+            })
+        };
+        Missing {
+            network: unsent(Part::Network),
+            sent: unsent(Part::SentCookies),
+            received: (self.has(Part::SentCookies, hop) && !self.has(Part::ReceivedCookies, hop))
+                .then(|| lifecycle.missing_received_reason(last)),
+        }
+    }
+}
+
+/// The records of `request` by hop, from those `attached` says belong to it,
+/// and its browser process.
+pub(crate) fn arrived(
     events: &[Value],
     session: &str,
     request: &str,
-) -> (BTreeSet<u32>, Option<u64>) {
-    let mut hops = BTreeSet::new();
+    attached: impl Fn(&Value) -> bool,
+) -> (HopRecords, Option<u64>) {
+    let mut records = HopRecords::default();
     let mut process = None;
     for event in events.iter().filter(|event| {
         event["session_id"] == session
             && event["request_id"] == request
             && event["category"] == "network"
-            && event["type"] == "request_headers"
+            && attached(event)
     }) {
-        if let Some(block) = decode(event).filter(|block| block.source == 1) {
-            hops.insert(block.hop);
+        if matches!(records.record(event), Some(Part::Provisional)) {
             process.get_or_insert(event["process_id"].as_u64().unwrap_or(0));
         }
     }
-    (hops, process)
+    (records, process)
 }
 
 /// How long after a request's last record a drop of one of its records can

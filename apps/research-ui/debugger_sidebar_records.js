@@ -93,7 +93,7 @@ function debuggerDocumentProblem(answer) {
   if (!['unsupported', 'available'].includes(answer.availability)) return 'an unknown availability';
   const threads = answer.threads;
   if (!threads || !Array.isArray(threads.frames) || !Array.isArray(threads.workers) || !Array.isArray(threads.observed)) return 'the thread listing is missing';
-  if (!answer.watch || !['none', 'armed', 'busy'].includes(answer.watch.state)) return 'the watch state is missing';
+  if (!answer.watch || !['none', 'armed', 'unknown', 'busy'].includes(answer.watch.state)) return 'the watch state is missing';
   if (!Array.isArray(answer.observations) || !Number.isSafeInteger(answer.observations_malformed)) return 'the observations are missing';
   if (!answer.observations_query || !Array.isArray(answer.observation_budget_gaps)) return 'the observation read is missing';
   return null;
@@ -108,6 +108,10 @@ function debuggerUnique(records) {
     seen.add(key);
     return true;
   });
+}
+
+function debuggerSentence(text) {
+  return /[.!?]$/.test(text) ? text : `${text}.`;
 }
 
 function debuggerBytes(value) {

@@ -162,6 +162,11 @@ void EventBroker::TrackSequence(const StreamKey& stream, const std::uint64_t seq
     EvictSequenceTracker();
 }
 
+void EventBroker::SetExpiry(const std::uint64_t expires_at_monotonic_ns) {
+  std::scoped_lock lock(mutex_);
+  policy_.expires_at_monotonic_ns = expires_at_monotonic_ns;
+}
+
 IngestStatus EventBroker::Ingest(const EventRecord& event, EventRecord* const refusal) {
   return IngestAt(event, MonotonicTimeNs(), refusal);
 }

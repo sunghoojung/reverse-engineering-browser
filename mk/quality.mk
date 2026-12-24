@@ -39,7 +39,7 @@ else
 $(error REB_RUST_TEST_RUNNER must be cargo or nextest, not $(REB_RUST_TEST_RUNNER))
 endif
 
-check: native-wasm-golden-check wasm-readable-values-check wasm-flow-check native-js-golden-check network-request-wire-check request-index-check request-stack-wire-check debugger-observation-wire-check network-scope-wire-check tab-link-wire-check websocket-wire-check dispatch-shape-check all native-artifact-capture-check native-request-identity-check wire-decoder-check magic-decoder-check native-vm-recorder-check owned-vm-helper-check native-probe-compile native-probe-admission-check native-recorder-check native-transport-loss-check native-network-capture-check native-tab-registry-check native-debugger-pause-compile native-proxy-policy-check native-build-test native-tests workspace-check deob-benchmark vm-lab-check native-only-check compiled-script-validators-check agent-swarm-check overlay-unsafe-buffer-check vm-benchmark-check
+check: native-wasm-golden-check wasm-readable-values-check wasm-flow-check native-js-golden-check network-request-wire-check request-index-check request-stack-wire-check debugger-observation-wire-check network-scope-wire-check tab-link-wire-check websocket-wire-check dispatch-shape-check all native-artifact-capture-check native-request-identity-check wire-decoder-check magic-decoder-check native-vm-recorder-check owned-vm-helper-check native-probe-compile native-probe-admission-check native-recorder-check native-transport-loss-check native-network-capture-check native-tab-registry-check native-debugger-pause-compile native-console-session-check native-proxy-policy-check native-build-test native-tests workspace-check deob-benchmark vm-lab-check native-only-check compiled-script-validators-check agent-swarm-check overlay-unsafe-buffer-check vm-benchmark-check
 	$(RUST_SUITE) apps/origin-trace-backend/Cargo.toml
 	$(if $(RUST_DOCTESTS),$(RUST_DOCTESTS) apps/origin-trace-backend/Cargo.toml)
 	$(RUST_SUITE) apps/deobfuscator-worker/Cargo.toml
@@ -276,12 +276,25 @@ native-network-capture-check:
 native-tab-registry-check:
 	CXX="$(CXX)" ./tools/check-native-tab-registry.sh
 
-# The pausing debugger overlay compiled against stand-in declarations of the
-# pinned types. Compile-only: no machine here can build Brave, so this is
-# where the browser half's name lookup and conversions get checked.
+# The pausing debugger's browser and renderer files, compiled against working
+# stand-ins of the pinned types and run over the debugger's real socket: no
+# machine here can build Brave, so this is where they are checked.
 .PHONY: native-debugger-pause-compile
 native-debugger-pause-compile:
 	CXX="$(CXX)" ./tools/check-native-debugger-pause.sh
+
+# Who lets a waiting command begin and who takes it back. `native-tests` runs
+# it too; `sanitize` runs it once more under the thread sanitizer, the only one
+# that notices a memory order that is too weak.
+.PHONY: native-console-turn-check
+native-console-turn-check: $(NATIVE_CONSOLE_TURN_TEST)
+	$(NATIVE_CONSOLE_TURN_TEST)
+
+# The Console's browser half in the same way: pages that answer, keep still and
+# go away.
+.PHONY: native-console-session-check
+native-console-session-check:
+	CXX="$(CXX)" ./tools/check-native-console-session.sh
 
 # C++ request_body/request_target verdicts against the Python validator and the
 # shipped Traffic decoders and row model.
@@ -356,6 +369,9 @@ sanitize:
 	REB_PROBE_TEST_SANITIZERS=thread CXX="$(CXX)" ./tools/check-native-transport-loss.sh
 	REB_PROBE_TEST_SANITIZERS="$(SANITIZERS)" REB_RECORDER_BINARY="$(abspath $(SANITIZE_BUILD_DIR))/reb-recorder" CXX="$(CXX)" ./tools/check-native-probe-admission.sh
 	REB_PROBE_TEST_SANITIZERS=thread REB_RECORDER_BINARY="$(abspath $(SANITIZE_BUILD_DIR))/reb-recorder" CXX="$(CXX)" ./tools/check-native-probe-admission.sh --js-dispatch-threads
+	REB_PROBE_TEST_SANITIZERS=thread CXX="$(CXX)" ./tools/check-native-debugger-pause.sh
+	REB_PROBE_TEST_SANITIZERS=thread CXX="$(CXX)" ./tools/check-native-console-session.sh
+	$(MAKE) BUILD_DIR=$(SANITIZE_BUILD_DIR)/thread OPT_CXXFLAGS="-O1 -g" EXTRA_CXXFLAGS="-fsanitize=thread" EXTRA_LDFLAGS="-fsanitize=thread" native-console-turn-check
 	REB_PROBE_TEST_SANITIZERS="$(SANITIZERS)" CXX="$(CXX)" ./tools/check-native-network-capture.sh
 	REB_PROBE_TEST_SANITIZERS="$(SANITIZERS)" CXX="$(CXX)" ./tools/check-native-tab-registry.sh
 	REB_PROBE_TEST_SANITIZERS="$(SANITIZERS)" CXX="$(CXX)" python3 tools/check-native-artifact-capture.py --receiver $(SANITIZE_BUILD_DIR)/reb-artifact-receiver --broker $(SANITIZE_BUILD_DIR)/reb-event-broker
@@ -389,6 +405,8 @@ python-check: vm-lab-check
 	python3 tools/write-release-pair-test.py
 	python3 tools/publish-release-pair-test.py
 	python3 tools/write-brave-provenance-test.py
+	python3 tools/replay-package-test.py
+	python3 tools/check-probe-objects.py
 	python3 tools/check-integrated-brave-state-test.py
 	python3 tools/check-cookie-import-terminal.py
 	python3 tools/check-header-observer-patch.py
@@ -466,6 +484,7 @@ javascript-check: capture-completeness-check $(UI_STARTUP_DEPS)
 	node tools/check-vm-agent.mjs
 	node tools/check-vm-opcode-ledger.mjs
 	node tools/check-vm-opcode-ledger-ui.mjs
+	node tools/check-vm-states-ui.mjs
 	node tools/check-vm-workspace-contract.mjs
 	node tools/check-vm-opcode-workspace-ui.mjs
 	node tools/check-vm-full-shell-ui.mjs

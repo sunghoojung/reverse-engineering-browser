@@ -236,6 +236,11 @@ impl StreamReader {
         Ok(reader)
     }
 
+    /// The folder that holds the recording.
+    pub fn session(&self) -> &Path {
+        &self.session
+    }
+
     /// The index, for the use that follows. One that an error since the last
     /// use shows to be damaged was built again by then, and one that can hold
     /// no more moved elsewhere; what was remembered of the one before is gone.
@@ -567,15 +572,18 @@ impl StreamReader {
     /// Takes the digests that were never taken, for at most `budget`, and says
     /// whether some are left.
     pub fn take_digests(&self, budget: Duration) -> Result<bool> {
-        let table = self.files.table();
-        let hashed = self.hashed.lock().unwrap().clone();
-        if hashed.is_some_and(|hashed| Arc::ptr_eq(&hashed, &table)) {
+        if self.digests_taken() {
             return Ok(false);
         }
         Ok(self
             .compare_files(Some(Instant::now() + budget), true)?
             .left
             > 0)
+    }
+
+    fn digests_taken(&self) -> bool {
+        let hashed = self.hashed.lock().unwrap().clone();
+        hashed.is_some_and(|hashed| Arc::ptr_eq(&hashed, &self.files.table()))
     }
 
     /// Remembers which files an index was read from, up to word `indexed`.
@@ -658,6 +666,12 @@ impl StreamReader {
     /// Walks the stream and indexes it, for at most `budget`. Safe to call
     /// again and again: it goes on from the last checkpoint.
     pub fn build(&self, budget: Option<Duration>) -> Result<BuildReport> {
+        Ok(self.build_on(budget)?.0)
+    }
+
+    /// The same, with how many changed chunk files are still to be compared with
+    /// their digests before the index can be built on.
+    fn build_on(&self, budget: Option<Duration>) -> Result<(BuildReport, u64)> {
         self.refresh_manifest()?;
         self.files.refresh()?;
         let look = self.compare_files(budget.map(|budget| Instant::now() + budget), false)?;
@@ -665,7 +679,7 @@ impl StreamReader {
         let mut index = self.held()?;
         if look.left > 0 {
             // Whether the index can be built on is not known yet.
-            return build::report(&index);
+            return Ok((build::report(&index)?, look.left));
         }
         let interval = self.interval.load(Ordering::Relaxed);
         let report = index.writing(|index| {
@@ -675,7 +689,25 @@ impl StreamReader {
             Ok(report)
         })?;
         *self.registry.lock().unwrap() = None;
-        Ok(report)
+        Ok((report, 0))
+    }
+
+    /// One slice of what is to be done for the stream as its files are now: its
+    /// index first, then the digests nobody took. Returns whether more is left.
+    pub fn index_more(&self, slice: Duration) -> Result<bool> {
+        if !(self.progress()?.complete && self.is_final()) {
+            let (report, left) = self.build_on(Some(slice))?;
+            if left > 0 || (!report.reached_end && report.error.is_none()) {
+                return Ok(true);
+            }
+        }
+        // A stream still written has no digest for its last chunk.
+        Ok(self.is_final() && self.take_digests(slice)?)
+    }
+
+    /// Whether `index_more` has something to do, given `progress` of now.
+    pub fn is_behind(&self, progress: &Progress) -> bool {
+        !progress.complete || (self.is_final() && !self.digests_taken())
     }
 
     /// The registry as the index holds it, loaded again when the index grew.

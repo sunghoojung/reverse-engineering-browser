@@ -35,8 +35,8 @@ use live::{
 };
 use process::OwnedProcess;
 use refusals::{
-    BROWSER_MISSING, HELPER_MISSING, SESSION_CHANGED, already_open, not_selected, stale_document,
-    stale_message,
+    BROWSER_MISSING, HELPER_MISSING, SESSION_CHANGED, already_open, not_selected, stale_answer,
+    stale_document,
 };
 use running::RunningSlot;
 use serde_json::{Value, json};
@@ -48,9 +48,10 @@ use std::{
     path::PathBuf,
     process::Stdio,
     sync::{Arc, atomic::AtomicBool},
+    time::Duration,
 };
 use tokio::{process::Command, sync::Mutex};
-use wire::{RECORD_LIMIT, timed_out};
+use wire::{RECORD_LIMIT, never_began, timed_out};
 
 // Chromium refuses a URL longer than this (url::kMaxURLChars), so a Console
 // URL can be any URL the browser can open.
@@ -80,13 +81,36 @@ impl NativeConsole {
                 json!({"contract_version":2,"available":false,"state":"idle","session_id":null,"message":error.message})
             })
     }
+    /// The state, or after `limit` the last one read with `busy` set, for a
+    /// reader that has more to say than what the Console waits for. The read it
+    /// gave up on goes on, and only one goes on at a time.
+    pub async fn state_within(&self, limit: Duration) -> Value {
+        let read = async {
+            let reading = self.inner.reading.clone().lock_owned().await;
+            let inner = self.inner.clone();
+            detach(async move {
+                let state = inner.state().await;
+                *inner.last_state.lock().unwrap() = state.clone();
+                drop(reading);
+                state
+            })
+            .await
+        };
+        if let Ok(Ok(state)) = tokio::time::timeout(limit, read).await {
+            return state;
+        }
+        let mut state = self.inner.last_state.lock().unwrap().clone();
+        state["busy"] = json!(true);
+        state
+    }
     /// The confirmed watch rules as `armed` and the scope the browser keeps
-    /// as `kept`, each null when there is none, or `None` while an action
-    /// holds the session. Never exchanges with the browser.
+    /// as `kept`, each null when there is none, and as `unknown` whether rules
+    /// may be armed that nobody confirmed. `None` while an action holds the
+    /// session. Never exchanges with the browser.
     pub fn watch(&self) -> Option<Value> {
         let guard = self.inner.session.try_lock().ok()?;
         let Some(session) = guard.as_ref() else {
-            return Some(json!({"armed": null, "kept": null}));
+            return Some(json!({"armed": null, "kept": null, "unknown": false}));
         };
         let armed = session.watch.as_ref().map(|(target, rules)| {
             json!({"session_id": session.id, "target_id": target.to_string(), "rules": rules})
@@ -97,7 +121,7 @@ impl NativeConsole {
             kept["target_id"] = json!(target.to_string());
             kept
         });
-        Some(json!({"armed": armed, "kept": kept}))
+        Some(json!({"armed": armed, "kept": kept, "unknown": session.watch_unknown.is_some()}))
     }
     pub async fn document_start(&self, after: u64) -> Result<Value> {
         let inner = self.inner.clone();
@@ -141,6 +165,9 @@ struct Inner {
     // different next step from a capture started without the permission.
     live_document_start_permitted: bool,
     running: RunningSlot,
+    // Held by the one read of `state_within` that goes on, and what it read.
+    reading: Arc<Mutex<()>>,
+    last_state: std::sync::Mutex<Value>,
 }
 impl Inner {
     fn new(options: &Options) -> Self {
@@ -159,6 +186,8 @@ impl Inner {
             document_start_unconfirmed: AtomicBool::new(false),
             live_document_start_permitted: options.session_document_start,
             running: RunningSlot::default(),
+            reading: Arc::default(),
+            last_state: std::sync::Mutex::new(json!({"state": "idle"})),
         }
     }
     fn unavailable_message(&self, session: &Session) -> &'static str {
@@ -269,7 +298,7 @@ impl Inner {
                 return result;
             }
             // Its browser is stopped with it, so no late answer is waited for.
-            let late = session.late.is_some();
+            let late = session.waits();
             self.retire(session).await;
             return if late { Err(timed_out()) } else { result };
         }
@@ -309,7 +338,7 @@ impl Inner {
                 let ended = session.ended();
                 if session.live && ended.is_none() {
                     if let Err(error) = session.release_live_values().await {
-                        if session.late.is_some() {
+                        if session.waits() {
                             *guard = Some(session);
                             return Err(error.with_note(STOP_AGAIN));
                         }
@@ -322,7 +351,7 @@ impl Inner {
                     if session.document_start_armed
                         && let Err(error) = session.clear_document_start().await
                     {
-                        if session.late.is_some() {
+                        if session.waits() {
                             *guard = Some(session);
                             return Err(error.with_note(STOP_AGAIN));
                         }
@@ -383,7 +412,7 @@ impl Inner {
         }
         if action == "targets" && session.live {
             let result = session.list_live().await;
-            if result.is_err() && session.late.is_none() {
+            if result.is_err() && !session.waits() {
                 self.end(guard.take().unwrap(), LOST_EXCHANGE).await;
             }
             return result;
@@ -470,7 +499,7 @@ impl Inner {
                 return Ok(stale_document(&session.id, target));
             }
             if let Err(error) = session.list_live().await {
-                if session.late.is_none() {
+                if !session.waits() {
                     self.end(guard.take().unwrap(), LOST_EXCHANGE).await;
                 }
                 return Err(error);
@@ -496,29 +525,47 @@ impl Inner {
         {
             session.live_target = None;
             session.stale_target = Some(target);
-            value["text"] = json!(stale_message(target));
+            let said = value["text"].as_str().unwrap_or_default();
+            value["text"] = json!(stale_answer(target, said));
         }
         let watch = request["command"]["operation"].as_str();
-        if operation == 3 && matches!(watch, Some("watch" | "unwatch")) {
+        let nothing_done = match &result {
+            Ok(answer) => never_began(answer),
+            // It was not sent: the browser still owes an earlier answer.
+            Err(_) => session.waits(),
+        };
+        if nothing_done {
+            // Neither the page nor the browser did anything, so what was armed
+            // and kept still is, and a Console Stop still has to disarm it.
+        } else if operation == 3 && matches!(watch, Some("watch" | "unwatch")) {
             // A refused watch leaves nothing armed (renderer/native_console_runtime.cc).
             let confirmed = result
                 .as_ref()
                 .ok()
                 .filter(|value| watch == Some("watch") && value["runtime"]["status"] == "ok");
             session.watch = confirmed.map(|_| (target, request["command"]["rules"].clone()));
+            // Without the page's own answer it may have armed the rules, or
+            // left the earlier ones armed.
+            session.watch_unknown = result
+                .as_ref()
+                .is_ok_and(|value| {
+                    !value["runtime"].is_object() && value["status"] != "stale_target"
+                })
+                .then_some(target);
             // The browser replaces or clears its kept scope on every confirmed
-            // watch and forgets it on any unwatch it receives; a refused watch
-            // leaves it as it was.
+            // watch and forgets it with any other answer to an unwatch; a
+            // refused watch leaves it as it was.
             if watch == Some("unwatch") && result.is_ok() {
                 session.kept = None;
             } else if let Some(value) = confirmed {
                 session.kept = kept_scope(&value["runtime"]["kept"], &request["command"]["rules"])
                     .map(|kept| (target, kept));
             }
-        } else if session.watch.as_ref().map(|(armed, _)| *armed) == session.stale_target {
-            session.watch = None;
+        } else if let Some(gone) = session.stale_target {
+            session.watch = session.watch.take().filter(|(armed, _)| *armed != gone);
+            session.watch_unknown = session.watch_unknown.filter(|target| *target != gone);
         }
-        if result.is_err() && session.late.is_none() {
+        if result.is_err() && !session.waits() {
             self.end(guard.take().unwrap(), LOST_EXCHANGE).await;
         }
         result
@@ -546,7 +593,7 @@ impl Inner {
         }
         match session.list_live().await {
             Ok(_) => {}
-            Err(error) if session.late.is_some() => return Err(error),
+            Err(error) if session.waits() => return Err(error),
             Err(error) => {
                 self.lose(&mut live, None, LOST_EXCHANGE).await;
                 return Err(error);

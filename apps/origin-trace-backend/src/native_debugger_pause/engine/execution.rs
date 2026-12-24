@@ -95,12 +95,17 @@ impl Engine {
             .collect();
         for index in candidates {
             let condition = self.breakpoints[index].condition.clone();
-            // A condition that throws does not pause, as in DevTools.
-            let hit = match condition {
+            // A condition that throws does not pause, as in DevTools. The row
+            // says that it threw.
+            let hit = match condition.map(|source| self.evaluate_in_frame(0, &source, false)) {
                 None => true,
-                Some(source) => self
-                    .evaluate_in_frame(0, &source, false)
-                    .is_ok_and(|value| value.truthy()),
+                Some(Ok(value)) => value.truthy(),
+                Some(Err(error)) => {
+                    self.breakpoints[index]
+                        .condition_error
+                        .get_or_insert_with(|| format!("ReferenceError: {error}"));
+                    false
+                }
             };
             if hit {
                 return Some(index);

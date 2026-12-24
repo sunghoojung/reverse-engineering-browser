@@ -1,0 +1,8 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>markup from the server that code takes over</title>
+<script src="answer.js"></script>
+<div id="root"><main data-page="list"><h1>Items</h1><!--$--><ul><li><button type="button">one</button></li><li><button type="button">two</button></li></ul><!--/$-->
+<form><input name="q" value="first"><p>Count: <!-- -->2</p></form></main></div>
+<script id="__DATA__" type="application/json">{"items":["one","two"],"q":"first"}</script>
+<script src="hydration.js"></script>

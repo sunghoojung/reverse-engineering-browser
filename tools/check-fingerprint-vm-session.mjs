@@ -409,6 +409,10 @@ showFindings([candidate(60, 'e', 70)], {vmWeakShown: true, selectedVmFindingId: 
 vmRows()[0].click();
 assert.equal($('.vm-finding-why').textContent, 'Weak: it shows 1 kind of evidence, and a likely VM needs 3. No runtime samples.');
 assert.equal(weakToggle().textContent, '1 weak findingToo little evidence for a likely VM, no runtime samples');
+// An analysis of a script that was cut short says so where its finding is read.
+const cutDetail = 'Cut short: the answer broke off, so this may be only the start of the file.';
+showFindings([{...finding(40, 'c', 99), status: 'partial', coverage: {complete: false, omissions: [{reason: 'artifact-cut-short', detail: cutDetail}]}}]);
+assert.equal($('.vm-finding-why').textContent, cutDetail);
 console.log('PASS weak VM findings are counted, folded behind the reason and one press away');
 
 // A panel with nothing for the finding is not offered, and the first one that

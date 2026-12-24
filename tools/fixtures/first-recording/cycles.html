@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>modules that ask for each other, wait, and fail</title>
+<script src="answer.js"></script>
+<link rel="modulepreload" href="cycle-late.js">
+<script type="module">
+import { name, other, count } from "./cycle-a.js";
+import * as late from "./cycle-late.js";
+let fixed = seed;
+const note = (value) => { fixed = step(fixed, Number(value)); };
+// Two that import each other, one of which waits at its top.
+note(name.length + other().length); note(count.times); note(Object.keys(late).join().length); note(late.value);
+try { late.value = 1; } catch (error) { note(error.name.length); }
+note(late[Symbol.toStringTag].length); note(Object.getOwnPropertyDescriptor(late, "value").writable); note(Reflect.has(late, "none"));
+// All the ways a module does not come: no file, no JavaScript, an error in it or in one it needs.
+const missed = async (address) => { try { await import(address); return 1; } catch (error) { return (error.name ?? "none").length * 10 + (error.own ?? 0); } };
+note(await missed("./no-module.js")); note(await missed("./cycle-broken.js")); note(await missed("./cycle-throws.js")); note(await missed("./cycle-throws.js"));
+note(await missed("./cycle-needs.js")); note(await missed("no address")); note(await missed("data:text/javascript,export default 1;throw{own:7}")); note(await missed("https://127.0.0.1:9/no.js"));
+// The same one asked for three times at once, and with another address.
+const all = await Promise.all([import("./cycle-late.js"), import("./cycle-late.js"), import("./cycle-late.js?again")]);
+note(all[0] === all[1]); note(all[0] === all[2]); note(all[2].value); note(count.times);
+// One from a text, that imports one of the page.
+const text = `import { value } from ${JSON.stringify(new URL("cycle-late.js", location).href)}; export default (n) => value + n; export { value as "a name" };`;
+const made = URL.createObjectURL(new Blob([text], { type: "text/javascript" })), own = await import(made); URL.revokeObjectURL(made);
+note(own.default(2)); note(own["a name"]); note(await missed(made + "x"));
+// Script elements that are modules: in the order of the page, one that fails, and one that is late.
+const order = []; window.order = order;
+const script = (address, text) => new Promise((done) => { const made = document.createElement("script"); made.type = "module"; made.onload = () => { order.push("load"); done(); }; made.onerror = () => { order.push("error"); done(); }; if (text) made.textContent = text; else made.src = address; window.ran = done; document.head.append(made); });
+await script("cycle-ordered.js"); await script("no-module.js"); await script("", "import { count } from './cycle-a.js'; await null; order.push(count.times); ran(); export {};");
+await new Promise((go) => setTimeout(go, 5)); note(order.join().length);
+// A worker that is a module and imports the same files anew.
+const worker = new Worker("cycle-worker.js", { type: "module", name: "cycles" });
+const answers = await new Promise((done) => { const got = []; worker.onmessage = ({ data }) => { if (got.push(data) === 1) worker.postMessage("late"); if (got.length === 3) done(got); }; }); worker.terminate();
+note(answers.flat().join().length); note(answers[0][0]);
+answer(fixed, step(fixed, Math.floor(performance.now())));
+</script>

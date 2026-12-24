@@ -7,7 +7,8 @@ use super::{
 use crate::{error::Result, evidence};
 use serde_json::Value;
 use std::{
-    io::{Read, Seek, SeekFrom},
+    fs::File,
+    io::{ErrorKind, Read, Seek, SeekFrom},
     path::Path,
 };
 
@@ -115,24 +116,42 @@ pub fn visit_records_at(
     if ranges.is_empty() {
         return Ok(0);
     }
-    let mut file = evidence::regular_file(store)?;
+    let mut malformed = 0;
+    visit_lines_at(&mut evidence::regular_file(store)?, ranges, |line| {
+        match line.and_then(stored_event) {
+            Some(event) => each(event),
+            None => malformed += 1,
+        }
+        Ok(())
+    })?;
+    Ok(malformed)
+}
+
+/// The line at each of these byte ranges, without its newline, or None where
+/// the store holds none that long.
+pub(super) fn visit_lines_at(
+    file: &mut File,
+    ranges: &[RecordRange],
+    mut each: impl FnMut(Option<&[u8]>) -> Result<()>,
+) -> Result<()> {
     let length = file.metadata()?.len();
-    let (mut malformed, mut line) = (0, Vec::new());
+    let mut line = Vec::new();
     for range in ranges {
         let size = range.end.saturating_sub(range.first);
         if size == 0 || size > EVENT_RECORD_BYTES as u64 + 1 || range.end > length {
-            malformed += 1;
+            each(None)?;
             continue;
         }
         line.resize(size as usize, 0);
         file.seek(SeekFrom::Start(range.first))?;
-        file.read_exact(&mut line)?;
-        match stored_event(line.strip_suffix(b"\n").unwrap_or(&line)) {
-            Some(event) => each(event),
-            None => malformed += 1,
+        match file.read_exact(&mut line) {
+            Ok(()) => each(Some(line.strip_suffix(b"\n").unwrap_or(&line)))?,
+            // Cut since its length was read.
+            Err(error) if error.kind() == ErrorKind::UnexpectedEof => each(None)?,
+            Err(error) => return Err(error.into()),
         }
     }
-    Ok(malformed)
+    Ok(())
 }
 
 /// The newest matching record, from the request's range when the index names

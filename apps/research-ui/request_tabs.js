@@ -5,7 +5,7 @@
   const LINK_KINDS = Object.freeze({1: 'Dedicated worker', 2: 'Shared worker', 3: 'Service worker', 4: 'Service worker',
     5: 'Service worker'});
   const OWNER_KINDS = new Set([17, 18, 19]);
-  const BROWSER_FETCHED_KINDS = new Set([4, 6]);
+  const BROWSER_FETCHED_KINDS = new Set([4, 6, 11]);
   const PART_TABS = 26;
   const EXTENSION_SCOPE = 'extension:';
 

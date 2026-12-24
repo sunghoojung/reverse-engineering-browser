@@ -449,7 +449,9 @@ for (const [reason, label] of [['native_wasm_dispatch_module_unbound', 'Wasm br_
   ['native_guest_parent_unresolved', 'Wasm guest steps recorded without a link'],
   ['native_guest_host_parent_lost', 'Wasm guest steps recorded without a link'],
   ['native_guest_host_parent_budget', 'Wasm guest steps recorded without a link'],
-  ['native_script_cookie_reads_unwritten', 'Cookie reads not counted: page still reading'],
+  ['native_script_cookie_reads_unwritten', 'Cookie reads not counted: page ended first'],
+  ['native_vm_step_counts_unwritten', 'Left out VM steps not counted: page ended first'],
+  ['native_gap_reasons_unwritten', 'Reasons for gaps not written: page ended first'],
   ['native_js_dispatch_new_reason', 'JavaScript dispatch steps not kept']]) {
   const words = api.namedGapReason({reason, count: 1n});
   assert.deepEqual([words.token, words.label], [reason, label]);

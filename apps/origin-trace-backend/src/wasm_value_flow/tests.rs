@@ -20,6 +20,7 @@ pub(crate) fn artifact_of(bytes: &[u8]) -> Artifact {
         bytes: bytes.to_vec(),
         artifact_id: Value::from("7"),
         sha256: Value::from(hex::encode(Sha256::digest(bytes))),
+        cut_short: None,
     }
 }
 

@@ -10,6 +10,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 
 #if __has_include("brave/components/reverse_engineering_browser/common/native_network_request.h")
@@ -27,8 +28,8 @@ namespace reb {
 // Version 2 adds flag bit 7, kNativeResponseBodySnapshotsWithheld. Version 3
 // keeps every body whole and every media type: it never emits
 // captured_truncated, not_captured_type or not_captured_session_budget, and
-// snapshots have their own bound below.
-inline constexpr std::uint16_t kNativeResponseBodyPayloadVersion = 3;
+// snapshots have their own bound below. Version 4 adds blocked_by_orb.
+inline constexpr std::uint16_t kNativeResponseBodyPayloadVersion = 4;
 inline constexpr std::size_t kNativeResponseBodyCodingSlots = 4;
 // Partial snapshots of an open body ("Partial bodies" in native-network-v3.md).
 // Each copies every byte kept so far, so they are spaced by the body's age:
@@ -58,6 +59,9 @@ enum class NativeResponseBodyState : std::uint8_t {
   kNotCapturedTransferRefused = 11,
   // The receiver's disk reserve refused the body while it arrived.
   kNotCapturedDiskReserve = 13,
+  // Chromium's Opaque Response Blocking gave the page an empty body instead.
+  // body_length is the Content-Length the server sent, 0 when not known.
+  kBlockedByOrb = 14,
 };
 
 enum class NativeResponseCoding : std::uint8_t {
@@ -128,6 +132,23 @@ constexpr NativeResponseCoding CodingOf(const std::string_view token) noexcept {
                                                             : NativeResponseCoding::kOther;
 }
 }  // namespace native_response_detail
+
+// The body length a Content-Length header line announces, if the line is one.
+constexpr std::optional<std::uint64_t> NativeAnnouncedBodyLength(
+    const std::string_view name,
+    const std::string_view value) noexcept {
+  if (!native_response_detail::Is(name, "content-length") || value.empty() || value.size() > 18) {
+    return std::nullopt;
+  }
+  std::uint64_t length = 0;
+  for (const char digit : value) {
+    if (digit < '0' || digit > '9') {
+      return std::nullopt;
+    }
+    length = length * 10 + static_cast<std::uint64_t>(digit - '0');
+  }
+  return length;
+}
 
 // Content-Encoding codings in the order the server applied them. "identity"
 // and empty list members are not codings.

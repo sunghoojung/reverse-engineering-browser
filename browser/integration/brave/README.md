@@ -198,7 +198,15 @@ The V8 tests in CI run with debug checks on, and the release browser is built
 without them. The `standalone-runtime-arm64` job therefore also compiles the
 object of every `.cc` and `.tq` file the V8 patches touch with debug checks off
 and ICU and Temporal on, without linking or running anything
-(`tools/check-native-v8-runtime.py`). It takes the list from the patches and
+(`tools/check-native-v8-runtime.py`). It does that with the Clang that V8's
+`DEPS` pins, which is the browser's, and with its plugins on: they refuse code
+that every other Clang takes, such as a field of a stack-allocated class. The
+tests themselves are built with an official LLVM release that has no plugins.
+The plugins hold V8 to fewer rules than Chromium's own code, and know its files
+by a folder called `v8` in the path the compiler is given. The output folder of
+this pass is therefore beside the `v8` checkout and not in it, and the pass
+refuses a command that names a V8 file without that folder.
+The pass takes the list from the patches and
 fails on a file that no object is compiled from. It leaves out `test/` and
 `src/wasm/interpreter/`, which the browser does not compile. Temporal is
 compiled against the C++ headers of its Rust library, which itself is not
@@ -359,17 +367,27 @@ cause. A clean quit writes `REB_TRANSPORT_FLUSH` with what it sent. Patch
 `ChromeBrowserMainParts::PreShutdown()`, which runs on the main thread after the
 run loop stops and before the browser's threads are shut down. SIGTERM, which
 is how a live session ends its browser, never gets there: Chromium answers it
-with `chrome::SessionEnding()`, which ends the process inside that function.
-`0028-flush-native-capture-at-session-end` therefore calls the same flush after
-`EndSession()` in `BraveBrowserProcessImpl`. The flush first asks each page
-process of the session for the counts and reasons it still holds and waits up to
-250 ms for them
+with `chrome::SessionEnding()`, which first ends every page process it can and
+then the browser process inside that function.
+`0031-end-the-capture-before-the-page-processes` therefore calls the same flush
+before it, in Brave's own copy of that function (`0028` called it after
+`EndSession()`, when the page processes were gone). The flush first asks each page
+process of the session that still holds counts or reasons for them and waits up
+to 250 ms
 ([the last counts](../../../protocol/native-stream-end-v1.md#the-last-counts)),
 then stops the session, which closes and drains every page process's queue and
 writes each stream's end record, then sends the ring and the spill, writes the
 browser stream's end record and closes the connection. It waits at most three
 seconds in all, by polling, because the main thread must not block on a lock or
-an event there; no page thread ever waits for it. A session that reaches its
+an event there; no page thread ever waits for it. A closed tab, a page left for
+another site, a quit from the menu and Ctrl-C end page processes one by one
+before any flush: Chromium patch
+`0082-say-when-a-page-process-is-about-to-end` adds
+`RenderProcessHostObserver::RenderProcessWillEnd`, which `RenderProcessHostImpl`
+calls right before it terminates or lets go of a live process, and
+`NativeProbeSession` asks that one process there. It waits at most 100 ms for a
+process and 250 ms in one second for all, and not at all for one that holds
+nothing. A session that reaches its
 deadline while the browser keeps running ends the same way: `NativeProbeSession::StartSession` arms
 a delayed task on the browser sequence (`common/native_session_expiry.h`) that
 stops the session with reason `session_expired`, so every stream's end record is
@@ -643,27 +661,37 @@ places work together:
 
 - Chromium `0077` gives `NetworkContext::CreateWebSocket` an optional
   `WebSocketObserver`. The network service tells it the handshake's real headers
-  and answer, the size of each message on the wire and the number of ping and
-  pong frames. Every caller but the connector passes none, and then nothing is
-  counted.
+  and answer, a copy of every part of a message with where it went, both closes
+  and the end in the order they have at the connection, the size of each message
+  on the wire and the number of ping and pong frames. The connector tells it that
+  the network service was asked at all. Every caller but the connector passes
+  none, and then nothing is copied or counted and nothing waits.
 - Chromium `0078` records in Blink that a script opened the connection, with its
   stack, or that the page's own rules refused it, and passes that record's
   number to `WebSocketConnectorImpl`. There
   `common/native_websocket_hook.h` offers the attempt to the session. It also
   tells the browser which service worker a connection belongs to, lets a script's
-  own close be told from a page that went away, and counts WebTransport sessions
-  and WebRTC peer connections.
+  own close, Blink's own failures and an end the page is told was not clean be
+  told from the browser's side, and counts WebTransport sessions and WebRTC peer
+  connections.
 - Brave `0030` names Shields as the reason when its lists refuse a connection.
 
-An attempt the session takes goes through `browser/native_websocket_relay.cc`,
-which stands between the page and the network service with a pipe on each side.
-`browser/native_websocket_pump.cc` moves one direction: it records each part
-before it passes it on, in order, and reads no further while the other side or
-the recorder has no room. `browser/native_websocket_capture.cc` writes the records and the
+`browser/native_websocket_relay.cc` decides which attempts the session takes and
+gives them their row. `browser/native_websocket_connection.cc` follows each one
+it takes. The handshake passes through it, since only there a refusal in front of
+the network service is seen. From then on the page and the network service have
+each other, with the pipes they have without a session, and it hears the
+network service's report. A recorder without room is waited for by the network
+service alone, once 1 MiB is on the way
+([why](../../../protocol/native-websocket-v1.md#where-it-is-watched)).
+When the capture stops, each connection first hands over what it still holds.
+`browser/native_websocket_capture.cc` writes the records and the
 message log. With no capture the hook is one atomic load, and connections never
-pass through any of this. The pump and the capture run in
-`make native-artifact-capture-check` against the real receiver; the relay itself
-needs a browser.
+pass through any of this. All three run in `make native-artifact-capture-check`,
+over Mojo in memory between a page and a network service of the test's own.
+`websocket_equal_test.h` plays each connection once without a session and once
+with one, and compares the log with what passed. What Blink, the connector and
+the network service themselves do needs a browser.
 
 ## Debugger observations
 
@@ -706,13 +734,14 @@ These sources merged by maintainer decision without `make brave-probe-check`.
 The v0.6.0 Brave was the first build to compile them, and the whole path ran
 live against it on 2026-12-13 (the contract's
 [Live verification](../../../protocol/native-debugger-pause-v1.md#live-verification)).
-On this repository the only check they get is
-`make native-debugger-pause-compile`, a syntax-only compile of the overlay
-against stand-in declarations of the pinned types, which nothing links or
-runs. The `BUILD.gn` entries are unconditional, so a compile error in them
-fails every Brave build from these inputs whether or not the experiment is
-on. A later change to them is uncompiled until the next Brave build; what is
-still owed is listed under Acceptance still required in
+In this repository `make native-debugger-pause-compile` compiles the overlay
+against working stand-ins of the pinned types and runs the real host, agent and
+session over the debugger's socket, with pages that stop, reload, close and end.
+`make native-console-session-check` does the same for the browser half of the
+Console. Neither has V8 or a real navigation. The `BUILD.gn` entries are
+unconditional, so a compile error in them fails every Brave build from these
+inputs whether or not the experiment is on. What is still owed is listed under
+Acceptance still required in
 [native debugger v1](../../../docs/product/native-debugger-v1.md#acceptance-still-required).
 
 `--reb-native-debugger=<socket path>` makes the browser open one private
@@ -765,6 +794,17 @@ the local root's unpausable task runner. The XHR, event listener, DOM and CSP
 breakpoints are not here: an inspector session does not dispatch Blink's
 DOMDebugger domain, and phase 1 records all four without pausing. See
 [native debugger pause v1](../../../protocol/native-debugger-pause-v1.md).
+
+A stopped page runs none of its listeners, so it has to be let go before it is
+replaced or closed. Brave patch `0033-let-a-stopped-page-go-before-a-commit` adds
+`browser/native_debugger_leave.cc` to every navigation that is about to commit: a
+commit deferring condition for one with a response and a navigation throttle for
+one without. Chromium patch `0084-let-a-stopped-page-say-its-goodbyes` tells the
+debugger's host when a tab asks its page to close, and has Blink tell the
+renderer's session before a document unloads, for a stop that the browser could
+not end in time. Without `--reb-native-debugger` no condition or throttle is made,
+and the other two find nobody to tell. The order this gives is in
+[What a stopped page still does](../../../protocol/native-debugger-pause-v1.md#what-a-stopped-page-still-does).
 
 ## Native Wasm dispatch (opt-in)
 
@@ -1128,6 +1168,83 @@ checks in `src/debug/debug.cc` and `src/wasm/wasm-debug.cc` ask whether it was c
 The program writes
 `states.bin` for both kinds of site, and `tools/replay_values.py` makes `values.jsonl`
 of it. The patch needs no Chromium change and applies on top of `0051`.
+
+V8 patch `0053` lets `reb-replay` play what
+[ordinary pages](../../../docs/product/replay-tool-v1.md#pages-of-real-sites) do and it
+could not: an error nobody catches, options with getters, `isTrusted` of an event,
+`new Image()`, records such as the headers of a `fetch`, a stream piped through
+another, a second window, the documents that follow in a process after a navigation,
+errors and dates the browser made before the page got them, lists the browser watches,
+modules of JSON, and what the console reads of the page's objects. Where the recording
+[leaves a choice](../../../docs/product/replay-tool-v1.md#where-the-recording-leaves-a-choice),
+`replay.json` says what was chosen. A recording that ends in the middle of
+page code is played to its end, and a match says what of the page's run the recording
+does not hold.
+
+The patch also changes the recorder in seven places, and the browser with it:
+
+- A plain object that has a getter among its functions, such as `window.CSS`, is written
+  whole. Before, the getter was marked as not kept, and no replay could go on.
+- Memory that the page itself lets go of, as a WebAssembly memory does when it grows, is no
+  longer marked as unreadable, unless the browser still holds it.
+- A buffer of which the page hands over a part, as `socket.send(bytes.subarray(0, n))`
+  does, is no longer marked as not watched when only the browser's own object for that buffer
+  has the memory. When anything else in the browser gets it, the mark stands, also when that
+  happens in a call that was not given the buffer.
+- What a module of JSON, text or a style sheet exports is recorded, as the contract always
+  said.
+- A buffer that the browser gives a detach key before the page has it, as WebGPU does with
+  the memory it maps, is written with its bytes. Before, it stood there as one the page had
+  made, without them.
+- An error that the browser made is written with the message V8 made it with, when that is not
+  the one the page sees. V8 makes the first line of `stack` from it, and
+  [no older recording says it](../../../docs/product/replay-tool-v1.md#the-first-line-of-a-stack).
+- The `stack` of an error is made one piece before its first line is compared. Before, a build
+  with V8's debug checks could crash there.
+
+The message is one more cell of the error's record in
+[the recording](../../../protocol/native-recording-stream-v1.md), and the other places do
+not change the format. Older recordings play as before, but for one with a mapped buffer of
+WebGPU, which leaves there, and one whose page read a stack with an unknown first line, which
+is `matched_incomplete`.
+`test-reb-replay-pages`, `test-reb-replay-page-objects`, `test-reb-replay-page-modules`,
+`test-reb-replay-page-memory` and `test-reb-replay-page-refusals` record such pages complete
+and light, and replay them. The last has calls that fail, and frames of other sites. Four
+more places of V8 ask whether a replay runs, and do in a browser what they did before: the
+result of an asynchronous WebAssembly call, which a replay gives in the order of the
+recording, the timer and the wake-up task of `Atomics.waitAsync`, and the text of a stack as
+it is made. The patch needs no Chromium change and applies on top of `0052`.
+
+V8 patch `0054` lets a recording say where the page asked for more than the machine had,
+because a page can tell and a replay cannot guess it:
+
+- **A full stack.** The record says which functions stood where, counts those of
+  WebAssembly too, and has a digest of the variables of the innermost one and the room below
+  it. So a replay stops one of V8's own functions, such as `Math.max(...list)`, at the same
+  call of many and as far in it. `src/execution/reb-page-variables.cc` reads the variables
+  the same way in each compiler's code. A regular expression V8 had no stack to read, and a
+  stack's text that the page's own formatter did not make because of a full stack, have the
+  record too.
+- **Memory the machine has not.** The page's requests for the memory of a buffer or a
+  WebAssembly memory are counted, and the record of a refused one has its number. Before, a
+  WebAssembly memory that could not be made was in no recording.
+
+The [contract](../../../protocol/native-recording-stream-v1.md#where-the-stack-ran-out) has
+the words. A page that never asks for more pays for the count of its requests and nothing
+else. `reb-replay` refuses what the recording says was refused, gives everything else, and
+says so when its own machine has no memory for it. A recording of an older browser plays as
+far as before and is `matched_incomplete` where it does not say which call it was.
+`test-reb-full-stack` records such pages complete and light, and replays them. The patch
+needs no Chromium change and applies on top of `0053`.
+
+V8 patch `0056` names the sources a build was made of. The build runs
+`tools/reb-sources-digest.py` of the patch over V8's sources, the recorder writes the
+digest in the
+[first record of a stream](../../../protocol/native-recording-stream-v1.md#the-digest-of-the-sources),
+and `reb-replay` compares it with its own: a replay that left or was refused then says when
+the program was not built with the browser. Nothing is lost by a difference alone, and a
+replay that matched says nothing of it. The patch needs no Chromium change and applies on
+top of `0055`.
 
 V8 patch `0039` moves the replaying code of those tests into a library,
 `src/reb-replay/`, and adds the program `reb-replay`, which replays a recording

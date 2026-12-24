@@ -53,6 +53,9 @@ body.resizing-panes-y, body.resizing-panes-y * { cursor: row-resize !important; 
 .native-console-properties { margin: 4px 0 2px 12px; padding-left: 8px; border-left: 1px solid var(--line); }
 .native-console-property { font: 12px/18px var(--mono); overflow-wrap: anywhere; }
 .native-console-property-name { color: var(--cyan); }
+.native-console-property[data-internal] > .native-console-property-name, .native-console-note, .native-console-entry-arrow { color: var(--faint); }
+.native-console-note { font: 10px/16px var(--sans); }
+.native-console-entry { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 6px; }
 .native-console-property .native-console-object { margin-left: 8px; }
 .native-console-actions { display: flex; flex-wrap: wrap; gap: 3px; padding: 4px 0; }
 .native-console-actions button { border: 0; border-radius: 4px; background: transparent; color: var(--faint); padding: 1px 4px; font: 10px/16px var(--sans); }

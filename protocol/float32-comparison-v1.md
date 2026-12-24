@@ -125,7 +125,7 @@ is allowed. A start beyond total is rejected.
   disk-backed manifest index (`manifest.jsonl.lookup-v1`), however long the
   manifest is, with records up to the manifest's bound, which fits a 2 MiB
   URL. A lookup waits at most five seconds for the index to reach the end of
-  the manifest and returns `408` past that, keeping its progress for the next
+  the manifest and returns `504` past that, keeping its progress for the next
   read.
 - A comparison waits for one of the four blocking-I/O readers with no deadline
   and then reads every sample. A caller that goes away sets the flag the
@@ -136,9 +136,9 @@ is allowed. A start beyond total is rejected.
   unsupported versions, malformed hex/base64, nonfinite/negative tolerances and
   impossible dimensions. Input strings and unknown member names are not echoed.
 - HTTP 400 invalid request, 403 origin rejected, 404 missing selected identity,
-  408 body or manifest lookup deadline, 409 stale expected identity, 422 failed
-  artifact integrity, 499 the request went away, 500 malformed store/internal
-  failure, 503 the reader pool is unavailable. No unsuccessful read yields
+  408 body deadline, 409 stale expected identity, 422 failed artifact
+  integrity, 499 the request went away, 500 malformed store/internal failure,
+  503 the reader pool is unavailable, 504 manifest lookup deadline. No unsuccessful read yields
   partial equality.
 
 Tools preserves the last successful result and labels it stale on edits, failure

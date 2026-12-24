@@ -207,7 +207,8 @@ fn a_place_and_a_depth_belong_to_light_streams_only() {
     let (v, _) = read(as_full(s.words()));
     assert_eq!(v.verdict, "not_whole");
     assert_eq!(v.unknown_records, 1);
-    // An overflow has two words in version 1 and three in version 2.
+    // Before V8 patch 0054 an overflow had two words in version 1 and three in
+    // version 2.
     let overflow = |words: &[u64]| {
         let mut s = light();
         s.rec(0x39, 4, &[words]);
@@ -217,6 +218,46 @@ fn a_place_and_a_depth_belong_to_light_streams_only() {
     error_of_case(overflow(&[0, 0]), "a light overflow with no depth");
     assert!(read(as_full(overflow(&[0, 0]))).1.error.is_none());
     error_of_case(as_full(overflow(&[0, 0, 9])), "a full overflow with one");
+}
+
+#[test]
+fn a_full_stack_says_where_it_is_in_both_streams() {
+    let stack = |functions: u64, place: [u64; 3], known: &[u64]| {
+        let mut s = light();
+        let room = (-64i64) as u64;
+        let words = [
+            &[900_000, 984_000, functions, 2, 0xd1],
+            &place[..],
+            &[room, 128, 0xd2],
+            known,
+        ];
+        s.rec(0x39, 4, &words);
+        s.words()
+    };
+    let refused = |name: &str, reason: Reason, words: Vec<u64>| {
+        assert_eq!(error_of_case(words, name).0, reason, "{name}");
+    };
+    for known in [&[0x7f][..], &[u64::MAX, 3]] {
+        let words = stack(4, js_place(7, 1, 30, 64), known);
+        assert!(read(words.clone()).1.error.is_none());
+        assert!(read(as_full(words)).1.error.is_none());
+    }
+    assert!(read(stack(4, [9 | 2 << 32, 12, 0], &[0])).1.error.is_none());
+    refused(
+        "a function of a script the stream lacks",
+        Reason::Undefined,
+        stack(4, js_place(8, 1, 30, 64), &[0x7f]),
+    );
+    refused(
+        "functions without a place",
+        Reason::BadWord,
+        stack(4, [0; 3], &[0]),
+    );
+    refused(
+        "a full stack without its variables",
+        Reason::BadWord,
+        stack(4, js_place(7, 1, 30, 64), &[]),
+    );
 }
 
 /// The place in force and the number defined come back from a checkpoint.

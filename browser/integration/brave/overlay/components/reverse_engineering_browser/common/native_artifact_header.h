@@ -216,13 +216,22 @@ enum class NativeArtifactStreamAbortReason : std::uint64_t {
   kAlreadyStored = 2,
 };
 
+// Mirrors reb::ArtifactCompletion: how the response that a script or a module is
+// ended, in the end frame, which the receiver writes beside the artifact.
+enum class NativeArtifactBodyCompletion : std::uint16_t {
+  kWhole = 0,
+  kAborted = 1,
+  kCancelled = 2,
+  kUnobserved = 3,
+};
+
 // Mirrors reb::ArtifactStreamFrame.
 struct NativeArtifactStreamFrame final {
   std::uint32_t magic = kNativeArtifactStreamMagic;
   std::uint16_t protocol_version = kNativeArtifactStreamProtocolVersion;
   std::uint16_t frame_size = static_cast<std::uint16_t>(kNativeArtifactStreamFrameSize);
   NativeArtifactStreamOp op = NativeArtifactStreamOp::kData;
-  std::uint16_t reserved0 = 0;
+  NativeArtifactBodyCompletion completion = NativeArtifactBodyCompletion::kWhole;
   std::uint32_t data_size = 0;
   std::uint64_t session_id = 0;
   std::uint64_t artifact_id = 0;
@@ -236,6 +245,7 @@ static_assert(std::is_standard_layout_v<NativeArtifactStreamFrame>);
 static_assert(std::is_trivially_copyable_v<NativeArtifactStreamFrame>);
 static_assert(std::has_unique_object_representations_v<NativeArtifactStreamFrame>);
 static_assert(offsetof(NativeArtifactStreamFrame, op) == 8);
+static_assert(offsetof(NativeArtifactStreamFrame, completion) == 10);
 static_assert(offsetof(NativeArtifactStreamFrame, data_size) == 12);
 static_assert(offsetof(NativeArtifactStreamFrame, session_id) == 16);
 static_assert(offsetof(NativeArtifactStreamFrame, artifact_id) == 24);

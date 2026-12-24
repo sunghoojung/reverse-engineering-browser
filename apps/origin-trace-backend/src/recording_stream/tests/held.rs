@@ -45,9 +45,10 @@ fn dumped(stream: &Path) -> Vec<u64> {
         .collect()
 }
 
-/// The words with the clock readings of `stream_begin`, `time` and
-/// `task_begin` set to 0.
-fn without_clocks(mut words: Vec<u64>) -> Vec<u64> {
+/// The words with what differs between two runs or two builds set to 0: the
+/// clock readings of `stream_begin`, `time` and `task_begin`, and the digest of
+/// the recorder's sources, which changes with every patch of the recorder.
+fn without_clocks_and_digest(mut words: Vec<u64>) -> Vec<u64> {
     let mut at = 0;
     while at < words.len() {
         let Word::Header(header) = classify(words[at]) else {
@@ -60,6 +61,9 @@ fn without_clocks(mut words: Vec<u64>) -> Vec<u64> {
         ) && at + 1 < words.len()
         {
             words[at + 1] = 0;
+        }
+        if header.kind == kind::STREAM_BEGIN && at + 3 < words.len() {
+            words[at + 3] &= 0xffff_ffff;
         }
         at += 1 + usize::from(header.count);
     }
@@ -174,7 +178,7 @@ fn the_fixed_sample_of_a_version_1_stream_is_whole() {
     assert_eq!(SAMPLE.len() % 8, 0);
     let sample = words(SAMPLE);
     assert_eq!(sample[0] & 0xffff_ffff_ffff, 1, "version 1");
-    assert_eq!(without_clocks(sample.clone()), sample);
+    assert_eq!(without_clocks_and_digest(sample.clone()), sample);
     let disk = Disk::new();
     disk.write(&[StreamSpec::new(1, sample, "ended")], true);
     let reader = open(&disk, 1);
@@ -184,8 +188,9 @@ fn the_fixed_sample_of_a_version_1_stream_is_whole() {
     assert!(verdict.whole && verdict.inputs.held, "{verdict:#?}");
 }
 
-/// Byte for byte: what this V8 writes under `--reb-recording` for the owned
-/// program is what it wrote when the sample was taken. A change of the V8 pin
+/// Byte for byte, but for the clocks and the digest of the sources: what this
+/// V8 writes under `--reb-recording` for the owned program is what it wrote
+/// when the sample was taken. A change of the V8 pin
 /// or of what a version 1 stream holds changes it. When the change is meant,
 /// `REB_V8_SAMPLE_OUT` names a file to write the new sample to.
 #[test]
@@ -194,7 +199,8 @@ fn v8_still_writes_the_fixed_sample_byte_for_byte() {
         eprintln!("REB_JS_STREAM_DIR is not set: no stream of V8's to compare");
         return;
     };
-    let written = without_clocks(dumped(&Path::new(&dir).join(SAMPLE_CASE).join("streams/1")));
+    let written =
+        without_clocks_and_digest(dumped(&Path::new(&dir).join(SAMPLE_CASE).join("streams/1")));
     let sample = words(SAMPLE);
     let first = written.iter().zip(&sample).position(|(a, b)| a != b);
     let bytes: Vec<u8> = written.iter().flat_map(|w| w.to_le_bytes()).collect();

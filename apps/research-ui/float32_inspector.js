@@ -75,7 +75,7 @@ function createFloat32Controller({changed=()=>{},fetcher=fetch,now=()=>Date.now(
         if(controller.signal.aborted)throw new Error('Cancelled.');
         const response=await fetcher('/api/float32/compare',{method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',body,signal:controller.signal});
         const bytes=await evidencePackageReadBytes(response,Infinity,controller.signal);
-        if(!response.ok)throw new Error(({400:'Invalid layout, representation or request.',404:'Selected artifact is unavailable.',408:'The request body or the artifact lookup timed out. Run again to continue.',409:'Artifact identity changed. Review the selection.',422:'Artifact bytes failed complete integrity verification.'})[response.status]||`Local diagnostics returned HTTP ${response.status}.`);
+        if(!response.ok)throw new Error(({400:'Invalid layout, representation or request.',404:'Selected artifact is unavailable.',408:'The request did not reach the local service in time. Nothing ran.',409:'Artifact identity changed. Review the selection.',422:'Artifact bytes failed complete integrity verification.',504:'The artifact lookup timed out. Run again to continue.'})[response.status]||`Local diagnostics returned HTTP ${response.status}.`);
         let value;try{value=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}catch{throw new Error('Malformed float32 response.');}
         if(!isFloat32Report(value,request,identities))throw new Error('Float32 response does not match the exact selected inputs and contract.');
         return value;

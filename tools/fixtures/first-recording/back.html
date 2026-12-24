@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>there and back</title>
+<script src="answer.js"></script>
+<script>
+// Goes to another document of the site and back again. Whether the browser kept
+// this document or makes it anew is its choice, and the page asks which it was.
+let fixed = seed, shown = 0;
+const away = params.has("away"), stops = [];
+addEventListener("pageshow", (event) => {
+  shown += 1; stops.push(event.persisted);
+  if (away) return setTimeout(() => history.back(), 20);
+  if (!sessionStorage.getItem("been")) { sessionStorage.setItem("been", "1"); setTimeout(() => { location.href = location.href + "&away=1"; }, 20); return; }
+  for (let i = 0; i < 1000; i += 1) fixed = step(fixed, i);
+  answer(step(fixed, history.length > 1 ? 1 : 2), step(fixed, stops.filter(Boolean).length + shown * 2 + Math.floor(performance.now())));
+});
+addEventListener("pagehide", (event) => { stops.push(event.persisted); });
+document.addEventListener("visibilitychange", () => stops.push(document.visibilityState === "x"));
+</script>

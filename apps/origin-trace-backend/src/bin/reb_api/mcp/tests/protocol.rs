@@ -173,8 +173,15 @@ async fn a_tool_says_that_the_clients_own_timeout_ended_its_call() {
     let connection = Connection {
         base: &base,
         timeout: 0.5,
-        ..test_connection(false)
+        ..test_connection(true)
     };
+    let command = json!({"name": "native_console_action", "arguments": {"body": {
+        "action": "evaluate", "session_id": "7", "target_id": "9", "source": "wait()"
+    }}});
+    let result = call_tool(&spec, &ops, connection, &command).await;
+    let text = result["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("interrupt stops it"), "{text}");
+    assert!(text.contains("native_debugger_action resume"), "{text}");
     let result = call_tool(&spec, &ops, connection, &json!({"name": "get_requests"})).await;
     let text = result["content"][0]["text"].as_str().unwrap();
     assert_eq!(result["isError"], true, "{text}");
@@ -183,4 +190,5 @@ async fn a_tool_says_that_the_clients_own_timeout_ended_its_call() {
         "{text}"
     );
     assert!(text.contains("larger --timeout SECONDS"), "{text}");
+    assert!(!text.contains("interrupt"), "{text}");
 }

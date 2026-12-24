@@ -216,7 +216,7 @@ impl App {
         while self.lifecycle.state().broker_running() {
             if tokio::time::Instant::now() >= deadline {
                 return Err(Error::new(
-                    408,
+                    504,
                     "Native capture did not stop in time. The stop request was delivered; stop again to retry.",
                 )
                 .with_code(Code::Timeout));

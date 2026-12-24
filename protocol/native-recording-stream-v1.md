@@ -84,7 +84,7 @@ branch word at index `word`. Other evidence names a place by stream and word.
 
 | Kind | Name | Payload | Words |
 | --- | --- | --- | --- |
-| `0x01` | `stream_begin` | version: 1, or 2 or 3 for a [light stream](#the-light-stream) | `t`; V8 version (`major<<48 \| minor<<32 \| build<<16 \| patch`); V8 flag hash; coverage |
+| `0x01` | `stream_begin` | version: 1, or 2 or 3 for a [light stream](#the-light-stream) | `t`; V8 version (`major<<48 \| minor<<32 \| build<<16 \| patch`); V8 flag hash in bits 31 to 0 and the [digest of the recorder's sources](#the-digest-of-the-sources) in bits 63 to 32; coverage |
 | `0x02` | `time` | 0 | `t` |
 | `0x03` | `event` | 0 | the 40 words of one 320-byte native event record |
 | `0x04` | `blob_begin` | blob kind | blob number, byte length |
@@ -127,6 +127,18 @@ computes a blob's SHA-256; the stream carries no digest of its own.
 | 8 | finalization registry cleanup |
 | 9 | console or inspector evaluation |
 | 10 | interrupt callback |
+
+### The digest of the sources
+
+What a recorder writes and what a replay does change together, without a new version
+of this format. A program that replays recordings is built from the sources of the
+browser that made them, and one that was left from an earlier build takes what is new
+in a recording for an error of the page. So both carry a digest of those sources, and
+the program compares the two. It is the first 32 bits of a SHA-256 over every file of
+V8's `src/` and `include/` that names the recorder
+(`tools/reb-sources-digest.py` of V8 patch `0056`, which the build runs), and never 0.
+A reader compares it with another one and reads nothing else in it. It is 0 in
+recordings of a browser without that patch.
 
 ## JavaScript
 
@@ -290,8 +302,10 @@ frame after it. A reader must refuse a 1 there.
 
 The route and the caller's offset must agree with the bytecode the caller is
 parked at, and a reader checks it: a direct entry (0) comes from a call
-bytecode (a name that starts with `Call` and is not `CallRuntime`,
-`CallJSRuntime` or `CallIntrinsic`). An entry from Wasm (3) names no caller
+bytecode (a name that starts with `Call` and is not `CallRuntime` or
+`CallRuntimeForPair`). `CallJSRuntime` is one: V8 calls `Reflect.apply` with it
+for a call with more than one spread, `f(...a, ...b)`, and `Reflect.apply` hands
+its frame to the function. An entry from Wasm (3) names no caller
 offset: the stream names where the JavaScript frame below the Wasm frames is
 parked in the `wasm_enter` that began them, which a stream that covers Wasm
 (coverage bit 1) holds. A reader of JavaScript records alone knows only that the
@@ -741,15 +755,20 @@ number the stream has no record for), and other cells in a
 [light stream](#webassembly-in-a-light-stream); for
 a regular expression (kind 15), three cells: its source as `source` gives it,
 its flags as `flags` gives them (a string cell) and `lastIndex`; for a boxed
-primitive (kind 16), one cell, the primitive it holds; none for anything else.
+primitive (kind 16), one cell, the primitive it holds; for an error (kind 5), from V8
+patch `0053` on, one cell, the message it was made with where that is another one than
+`message` now is, and else `undefined`; none for anything else.
 **Which extra words stand depends on flag bit 3, content not recorded.** The
 extra words of a function, a view and a callback are not content, they say what
 the entity is, and stand whatever the flags are (bit 3 is always set for them).
-The time value of a `Date`, the three cells of a regular expression and the cell
-of a boxed primitive are content: they stand when bit 3 is clear, and when bit 3
+The time value of a `Date`, the three cells of a regular expression, the cell
+of a boxed primitive and the cell of an error are content: they stand when bit 3 is
+clear, and when bit 3
 is set (the entity first crossed from the page, which made it and replays it)
 the record ends after the name cell and has none of them. A reader demands the
-cells when bit 3 is clear and refuses a record that has them when it is set. An
+cells when bit 3 is clear and refuses a record that has them when it is set. Only the
+cell of an error can be missing: a stream of before `0053` does not say which message
+the error was made with. An
 object of kind 10 that is neither a `Date` nor a Wasm module or instance carries
 nothing after the name, and has
 bit 6 set when its content would have been recorded: a reader reads a time value
@@ -768,15 +787,25 @@ cell each, in the order they were added; for any other object the properties
 as pairs of a key cell and a value cell, with an `attributes` cell before the
 key when any attribute is set, the index counting the pairs. A key is a string,
 an `int` for an index, or a symbol as an `object` cell. Only own data
-properties are read; an accessor is a pair whose value is `not kept` for
-reason 4, but for the one V8 itself gives every error: `stack`. Reading that one
+properties are read. From V8 patch `0053` on, the slots of an object end before its
+first property with a getter or a setter function, and the size counts only those in
+the slots. That property and every one behind it are
+[`host_write`](#crossings) records after the group, kind 15 for one with such a
+function and kind 3 for a value, so the order of all stays. `window.CSS`, a plain
+object with the getter `highlights` among its functions, is written this way. Before
+that patch, and for a property that V8 or the embedder answers itself as it is read, an
+accessor is a pair whose value is `not kept` for reason 4. The one V8 itself gives every
+error is always read: `stack`. Reading that one
 can run the page's `Error.prepareStackTrace`, so its value is a string cell with
 what V8 captured, and no code runs:
 
 - the lines of the stack frames as V8 writes them, each starting with a newline
   and `    at `, and none for an error made outside every function. The first line
-  is left out, because V8 makes it from the error's name and message when the
-  page asks;
+  is left out, because V8 makes it when the page asks, from the error's name and the
+  message it was made with. That is not always the `message` the page sees: Blink makes
+  the error of `new URL('::')` with `Invalid URL` and then puts
+  `Failed to construct 'URL': ` before it. The cell behind the name of the error says
+  the first one. A stream without that cell does not say what the page read;
 - or the whole text where the error came with one, as an error another agent
   posted does. A whole text that is empty or starts like the lines of frames
   would read as those, so it stays `not kept`.
@@ -787,7 +816,10 @@ page's code, whatever the page did to their prototypes. **Content is recorded
 the first time an entity crosses towards the page** (a result, a settled value,
 an argument of an entry). An entity that crosses first from the page (an
 argument of a call) has flag bit 3 and no content: the page made it and the page
-replays it. Flag bit 3 is also set whatever way they cross for a host object
+replays it. An object of the page can also cross towards it first: the embedder found it
+inside a value it was given and asks a getter of it, as `structuredClone()` and
+`postMessage()` do. It is the receiver of that entry and has its content like any other,
+and nothing in the stream says whose it is. Flag bit 3 is also set whatever way they cross for a host object
 (the embedder made it and replays it), a function (it is its script or its
 callback), a view (it is its buffer and a range), a symbol (it is its
 description), a promise and a proxy (the page made them).
@@ -796,7 +828,10 @@ A buffer's bytes are `host_buffer` records. A buffer is an `ArrayBuffer`, a
 `SharedArrayBuffer` or the memory of a Wasm instance; a view stands for its
 buffer. A buffer that first crosses towards the page is written whole. For a
 buffer that first crosses from the page nothing is written at the start,
-because the page made its content.
+because the page made its content. A buffer that gets a detach key before it crossed
+crosses towards the page there: the embedder made it, as WebGPU does for
+`GPUBuffer.getMappedRange()`. Before V8 patch `0053` such a buffer has flag bit 3 and
+no bytes, as if the page had made it, and nothing says that the page read other ones.
 
 *The stream compares what the embedder was given, and nothing else.* A call
 gives the embedder the buffer or the memory it names as its receiver, as an
@@ -823,11 +858,21 @@ It compares those of shared memory, which another agent can write as the page
 runs, when a call begins as well. It writes each block that changed since the
 last look, so the record stands where the stream saw the change, not where it was
 made. The block holds what the embedder wrote and also what the page wrote itself,
-which the page's code writes again in a replay. The embedder can write the rest of
-that memory with no call that was given it, and no crossing says when: where the
-stream starts to watch such a buffer it writes one `host_buffer` record of flag 2,
-reason 10, offset 0 and the length of the buffer, and the rest is not watched. A
+which the page's code writes again in a replay. A
 range given later is added to the ones watched, and joins them when they touch.
+
+Whoever has such a reference can write the rest of that memory with no call that was
+given it, and no crossing says when. So the first time the stream finds one and does
+not watch the whole buffer, it writes one `host_buffer` record of flag 2, reason 10,
+offset 0 and the length of the buffer: with the end of a call that was given the
+buffer, or where it compares when the reference came about elsewhere. The object the
+embedder keeps for the buffer itself (`v8::Object::Wrap`; Blink makes a
+`DOMArrayBuffer` when a page hands over a buffer or a view) is no such holder. It has
+a reference for as long as the buffer lives, but the embedder reaches the memory
+through it by the views the page gives, and their ranges are watched. A page that
+sends `buffer.subarray(0, n)` therefore has no such record. Before V8 patch `0053` it
+stood for every buffer of which a part was given first, also when only that object had
+the memory, and for no reference that came about later.
 
 Before V8 patch `0050` the stream looked where a call begins and where the embedder
 enters, and not where a call ends. In such a stream a `host_buffer` record with no
@@ -838,9 +883,13 @@ holds what the embedder wrote in the call before, which the page may have read b
 then. The stream does not say which of the two it was.
 
 A buffer detached through the API is a
-`host_write` of kind 18 and needs nothing more; a buffer whose memory went by
-any other way, while a range of it is watched, is a `host_buffer` record of flag
-2 and reason 9 for each range, with the offset of the range and length 0.
+`host_write` of kind 18 and needs nothing more. A buffer can also lose its memory by
+what the page does: a transfer, or a Wasm memory that grows. A replay does that again.
+When the embedder still holds that memory it can go on writing to it, and nothing
+compares it any more: there is one `host_buffer` record of flag 2 and reason 9 for each
+range that was watched, with the offset of the range and length 0. Before V8 patch
+`0053` that record stands whenever the page let go of memory with a watched range,
+also when nobody else had it.
 
 ### Crossings
 
@@ -961,8 +1010,8 @@ callback only listens.
 | 1 | the clock: `Date.now()`, `new Date()` | one raw word, the milliseconds as the 64 bits of a double; none when flag bit 0 says it is the value of the last clock read |
 | 2 | the seed of one realm's `Math.random` | one raw word, the 64-bit seed V8 drew |
 | 3 | `Atomics.wait` returned | none; flags bits 15..8 are 0 `"ok"`, 1 `"not-equal"`, 2 `"timed-out"` |
-| 4 | stack overflow thrown | two raw words: the bytes of stack used, the stack limit in bytes; in a light stream a third, how many functions of the page were on the stack |
-| 5 | a memory limit refused page code | two raw words: what was refused (1 array buffer allocation failed, 2 invalid array length, 3 invalid string length, 4 the heap reached its limit (the process then ends), 5 a Wasm memory refused to grow), then the size asked for, 0 when V8 does not know it |
+| 4 | the stack ran out: V8 threw a `RangeError`, or gave the page another answer because it was full | 12 raw words or more, see [Where the stack ran out](#where-the-stack-ran-out) |
+| 5 | a limit of memory refused page code | raw words: what was refused (1 the machine had no memory for a buffer, 2 invalid array length, 3 invalid string length, 4 the heap reached its limit (the process then ends), 5 the machine had no memory for a WebAssembly memory, to make one or to grow it), then the size asked for, 0 when V8 does not know it. For 1 and 5 a third: the number of the request. The page's requests for memory of these two kinds are counted together from 1, those that were granted too. Before V8 patch `0054` there was no number, and no record of a WebAssembly memory that could not be made |
 | 6 | configuration, before the first other record of kinds `0x30` to `0x3d` and again when the embedder tells V8 it changed (a stream with no outside input has none) | flags bit 8 set for a change. Five cells, one word each: locale name, time zone name, ICU version, time zone data version as string cells (`undefined` when V8 has none, always in a build without ICU), then an `int` cell that is 1 while V8 keeps the targets of weak references and finalization registries alive for the whole stream |
 | 7 | a `SharedArrayBuffer` or shared Wasm memory became visible to a second agent: the embedder serialized it for another thread | the buffer as an `object` cell, then an `int` cell, the id the embedder gave it. From here the page can read bytes another agent wrote with no crossing between: the claim that the stream holds every input ends for this memory (see Coverage) |
 | 8 | `Temporal.Now` | one raw word, the nanoseconds since the epoch, as a signed 64-bit integer |
@@ -974,6 +1023,45 @@ callback only listens.
 V8 keeps those targets alive so that `WeakRef.prototype.deref` always answers the
 target and no finalization callback ever runs. Both are allowed outcomes, and
 they stay the same in a replay, so there is nothing to record per call.
+
+#### Where the stack ran out
+
+How deep a page comes is no property of the page: the frames of optimized code are
+smaller, and the browser has frames of its own below them. The page can tell,
+because it counts its calls. So `host_read` kind 4 says where it was, in words that
+mean the same whichever compiler made the running code:
+
+| Word | Meaning |
+| --- | --- |
+| 0, 1 | The bytes of stack used, and in the low 32 bits of word 1 the limit in bytes. They are the machine's. The high 32 bits of word 1 are 1: words 8 and 9 count from the end of the frame, as said there |
+| 2, 3 | How many functions of the page were on the stack: of JavaScript, then of WebAssembly. Inlined ones count. V8's own do not, nor does the function of V8's through which JavaScript calls WebAssembly: it has a frame only until V8 has made code for the call |
+| 4 | A digest of where each of them stood. The number of a script is not in it |
+| 5, 6, 7 | The place in the innermost one, in the words of [`host_place`](#the-light-stream): the entry of the function (offset 0) when that found no room for its own frame. All 0 when no code of the page is on the stack |
+| 8 | The bytes that were left below the frame of that function, signed. The frame ends before what the function pushed for the call it was in, so the arguments of the call are among these bytes. Less than 0 when the function found no room itself |
+| 9 | The bytes from the same place to where V8 found no more room |
+| 10 | A digest of the variables of the innermost function of JavaScript: its `this`, its contexts, its parameters and its registers, one level deep, by the values that the page can read |
+| 11 and on | Which of them are in the digest: bit n % 64 of word 11 + n / 64 for the variable n, in that order. Optimized code keeps only those that the function still reads |
+
+The last words are for the functions of V8's own that need room, such as
+`Math.max(...list)`, `String.fromCharCode.apply(null, bytes)` and `JSON.stringify` of
+something deep. The page may have made the same call from the same place many
+times, with as many functions below, and only the values tell the one that had no
+room. How far V8 came in it follows from word 8. The page sees that when V8 called it on
+the way, or when it makes the same call with one argument more each time until V8 has no
+room for them.
+
+A `SyntaxError` of a regular expression that V8 had no stack to read, and a text of
+an error that the page's own `Error.prepareStackTrace` did not make because the
+stack was full, have this record too.
+
+Before V8 patch `0054` the record had the words 0 and 1, and in a light stream word 2.
+It was then not told which call of V8's own ran out, functions of WebAssembly were in no
+count, and V8's own through which JavaScript calls them counted where they had a frame.
+
+Development builds, never a released one, had words 8 and 9 from below what the function
+had pushed. The high 32 bits of their word 1 are 0, and how much was pushed is not in the
+recording. `reb-replay` refuses such a recording at the first full stack in one of V8's own
+functions, and says that a development build made it.
 
 **`host_write`.** The embedder changed an entity through the V8 API, after the
 entity crossed. Write kinds and their words, every cell after the target a
@@ -1031,6 +1119,9 @@ From V8 patch `0051` on, they also say:
   `Exception::CaptureStackTrace` with the target and then one cell, the text as the
   `stack` of an [error](#entities) has it.
 
+From V8 patch `0053` on, they also say what an ordinary object has from its first
+getter or setter function on, kind 15 and 3 as [above](#entities).
+
 For one object the order is properties, prototype, seal or freeze.
 
 A stream of v0.6.1 has none of these: the page read something there that the stream
@@ -1045,7 +1136,8 @@ Kind 14 names, with the cells after the target: `Exception::CaptureStackTrace`
 `Function::SetName` (the name),
 `Promise::Then` and `Promise::Catch` (the reaction functions), `Proxy::Revoke`,
 `Module::SetSyntheticModuleExport` (the target is the module's name as a string
-cell; the export name; the value), `ArrayBuffer::SetDetachKey` (the key), and
+cell; the export name; the value; from V8 patch `0053` on, and before it only the
+`host_callback` of kind 15 says that such a module ran), `ArrayBuffer::SetDetachKey` (the key), and
 the writes of a context to its global: `Context::SetSecurityToken` (the token),
 `UseDefaultSecurityToken`, `DetachGlobal`, `DeepFreeze`,
 `AllowCodeGenerationFromStrings` (the flag), `SetErrorMessageForCodeGenerationFromStrings`
@@ -1208,8 +1300,9 @@ can still be told without a record of its own is limited to the following.
    crosses towards the page: a `WeakMap`, `WeakSet`, `WeakRef`, a module
    namespace, a Wasm object other than a memory, a module or an instance, a
    generator and
-   the like (flag bit 6, with V8's instance type), an accessor property other
-   than the `stack` of an error (reason 4) and a proxy (reason 5). A `Map`, a `Set`, a regular expression
+   the like (flag bit 6, with V8's instance type), a property that V8 or the
+   embedder answers itself, other than the `stack` of an error (reason 4; before V8 patch
+   `0053` also one with a getter or a setter function), and a proxy (reason 5). A `Map`, a `Set`, a regular expression
    and a boxed primitive are described. A later version can describe more kinds.
 3. **The own data properties of a host object or of a function the embedder
    made, at its first crossing.** Flag bit 3 says no content was recorded. The
@@ -1298,7 +1391,8 @@ thread in which nothing ran. `--reb-recording` together with
 `--reb-recording-inputs` writes a stream of version 1, unchanged.
 A fixed sample of a version 1 stream of an owned test program
 (`apps/origin-trace-backend/src/recording_stream/tests/vectors/v8-version1-stream.words`)
-is compared byte for byte with what V8 writes in CI, its clock readings set to 0.
+is compared byte for byte with what V8 writes in CI, its clock readings and the
+digest of the recorder's sources set to 0.
 
 **What it holds.** The common records except `task_begin` and `task_end`, the
 records of [Outside inputs](#outside-inputs), `js_script`, and `host_place`. It
@@ -1353,10 +1447,9 @@ the values of any later call. A replay that agrees on every call and every place
 has shown that and nothing more.
 
 **Stack overflow.** Optimized code has smaller frames, so the same page
-overflows at another depth in each compiler, and in the replay. The third word
-of `host_read` kind 4 is how many functions of the page were on the stack,
-inlined ones included and V8's own builtins not, which is what a replay can count
-and throw at.
+overflows at another depth in each compiler, and in the replay. A replay has more
+room and throws where the record says that the
+[stack ran out](#where-the-stack-ran-out).
 
 **How a replay asks.** A `v8::NativeInputSource` whose `ChecksCallPlaces()` is
 true is told each place through `ObserveCallPlace(const NativeCallPlace&)`, right
@@ -1375,8 +1468,14 @@ are those of [Coverage and what is not recorded](#coverage-and-what-is-not-recor
 **What a light stream does not cover.** None of these leaves a mark, because V8
 cannot see them happen in optimized code:
 
-- the bits of a NaN that Wasm computes, and the results of relaxed SIMD: the
-  specification lets each compiler choose;
+- the bits of a NaN that Wasm or JavaScript computes, and the results of relaxed
+  SIMD: the specification lets each compiler choose. In JavaScript these are the
+  sign and the payload that a typed array or a `DataView` shows of `-x`, of
+  `+undefined`, or of a signalling NaN that was read from one and written to
+  another. `Number.isNaN`, comparisons and texts are the same for all of them;
+- what `f.arguments` and `f.caller.arguments` say of a function that is running and
+  has written to a parameter since it was called: V8's compilers show the value
+  that was passed, or the one that the parameter has now;
 - the instruction at which an interrupt of the embedder ran or execution was
   terminated;
 - racing accesses to memory shared with another thread. The stream marks the

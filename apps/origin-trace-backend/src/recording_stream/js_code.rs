@@ -93,8 +93,10 @@ struct OpInfo {
     class: JClass,
     /// The constant form of a jump takes its distance from the pool.
     through_pool: bool,
-    /// A call bytecode: `Call*` that is not `CallRuntime`, `CallJSRuntime` or
-    /// `CallIntrinsic`. The one kind a direct entry (route 0) can come from.
+    /// A call bytecode: `Call*` that is not `CallRuntime` or
+    /// `CallRuntimeForPair`. The one kind a direct entry (route 0) can come
+    /// from. `CallJSRuntime` is one: it calls `Reflect.apply` for a call with
+    /// more than one spread, which hands its frame to the function.
     call: bool,
 }
 
@@ -130,7 +132,7 @@ pub struct BytecodeTable {
 fn classify(name: &str, flags: &[String]) -> (JClass, bool, bool) {
     let has = |flag: &str| flags.iter().any(|f| f == flag);
     let pool = has("constant_jump");
-    let call = name.starts_with("Call") && !name.contains("Runtime") && name != "CallIntrinsic";
+    let call = name.starts_with("Call") && !name.starts_with("CallRuntime");
     let class = match name {
         "Wide" => JClass::WidePrefix,
         "ExtraWide" => JClass::ExtraWidePrefix,

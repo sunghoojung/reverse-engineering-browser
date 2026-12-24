@@ -110,8 +110,8 @@ mode `0700`, and the socket itself must be mode `0600`, the same user, and
 not a symlink. The peer checks the connected process is the same user.
 
 A connect failure before a command is sent is 503 and is a no-op. After the
-request bytes are written, a dropped or mismatched reply is 408 or 422
-`command_outcome_unknown`. That is not a confirmed no-op.
+request bytes are written, a late reply (504) and a dropped or mismatched one
+(422) are `command_outcome_unknown`. That is not a confirmed no-op.
 
 The framing is little-endian. Magic is `0x31574C52`, version 1. The request
 header is 56 bytes: magic, version, opcode, request id, instance, document

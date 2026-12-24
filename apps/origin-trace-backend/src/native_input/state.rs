@@ -13,6 +13,9 @@ pub(crate) enum Within {
     /// A closed select still reports its chosen option, which is its value
     /// and not something to act on.
     ClosedSelect,
+    /// A date or time field, whose parts are its value and not fields of their
+    /// own.
+    DateField,
 }
 
 impl Within {
@@ -23,6 +26,7 @@ impl Within {
             "AXList" if subrole.is_none() => Self::ListBox,
             "AXPopUpButton" if node.expanded() == Some(true) => Self::OpenSelect,
             "AXPopUpButton" => Self::ClosedSelect,
+            "AXDateField" | "AXTimeField" => Self::DateField,
             // The list of a select and the groups of options in a list.
             "AXMenu" | "AXGroup" => self,
             _ => Self::Page,
@@ -33,7 +37,7 @@ impl Within {
     pub fn control(self, role: &str, subrole: Option<&str>) -> Option<&'static str> {
         match (self, role) {
             (Self::ListBox, "AXStaticText") => Some(OPTION),
-            (Self::ClosedSelect, "AXMenuItem") => None,
+            (Self::ClosedSelect, "AXMenuItem") | (Self::DateField, "AXIncrementor") => None,
             _ => short_role(role, subrole),
         }
     }
@@ -42,14 +46,15 @@ impl Within {
 /// A control's name. An option's is its text, which the browser reports as
 /// its value.
 pub(crate) fn control_name<N: Node>(node: &N, role: &str) -> String {
+    clean_name(&whole_name(node, role))
+}
+/// The same as the page has it, uncut.
+pub(crate) fn whole_name<N: Node>(node: &N, role: &str) -> String {
     let name = node.name();
-    if name.trim().is_empty()
-        && matches!(role, OPTION | "menuitem")
-        && let Some(text) = node.value_text()
-    {
-        return clean_name(&text);
+    if name.trim().is_empty() && matches!(role, OPTION | "menuitem") {
+        return node.value_text().unwrap_or(name);
     }
-    clean_name(&name)
+    name
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -13,9 +13,11 @@
 #include <limits>
 
 #if __has_include("brave/components/reverse_engineering_browser/common/native_probe_event.h")
+#include "brave/components/reverse_engineering_browser/common/native_held_counts.h"
 #include "brave/components/reverse_engineering_browser/common/native_network_scope.h"
 #include "brave/components/reverse_engineering_browser/common/native_probe_event.h"
 #else
+#include "native_held_counts.h"
 #include "native_network_scope.h"
 #include "native_probe_event.h"
 #endif
@@ -27,9 +29,8 @@ inline constexpr std::uint32_t kNativeProbeQueueMagic = 0x52454251;
 // gives the enqueue position a closed bit: the browser ends a stream by setting
 // it, and no producer claims a slot afterwards, and puts the stream's sequence
 // numbers, their counts and the records a closed queue refused a number in the
-// header's spare words. Version 6 puts the producer's word that it wrote its
-// last counts in the last spare word of the header's first line. The size is
-// unchanged.
+// header's spare words. Version 6 puts what the producer holds back for a later
+// record in the last of the header's first line. The size is unchanged.
 inline constexpr std::uint16_t kNativeProbeQueueVersion = 6;
 // More headroom for bursts that overflowed 1,024 slots; not a no-loss guarantee.
 // A producer that stays ahead of the consumer can still drop.
@@ -425,15 +426,39 @@ class alignas(64) NativeProbeQueue final {
     return closed_takes_.load(std::memory_order_relaxed);
   }
 
-  // The producer was told that the stream is about to end and has pushed the
-  // counts it still held. A push it made before this is published to whoever
-  // reads it. The browser closes the queue once it sees this or has waited its
-  // bound, so a page that lies here can only end its own counts early.
-  void NoteLastCountsWritten() noexcept {
-    last_counts_written_.store(1, std::memory_order_release);
+  // Says whether the producer holds something of `kind` for a later record
+  // (NativeHeld), so the browser asks for it before it ends the process, and
+  // knows after a process is gone that it went too. Any thread calls this after
+  // it held or wrote something, and `holds` answers from the holder's own state.
+  // It is asked again after each change of the word, so the last change leaves
+  // what is true however many threads do this. The word is about this stream:
+  // once numbering has ended, or `still_recorded` says that the time is over, it
+  // stays as it is. Nothing starts to be held then, and a count that the ended
+  // stream refused is what the browser names as lost.
+  template <class Holds, class StillRecorded>
+  void SayHeld(const NativeHeld kind,
+               const Holds& holds,
+               const StillRecorded& still_recorded) noexcept {
+    const std::uint64_t bit = NativeHeldBit(kind);
+    for (;;) {
+      // Pairs with the fence of a thread that changes the holder's state or the
+      // word at the same time: one of the two sees what the other did. And who
+      // was refused by the closed queue sees below that numbering has ended.
+      std::atomic_thread_fence(std::memory_order_seq_cst);
+      const bool held = holds();
+      if (held == ((held_.load(std::memory_order_relaxed) & bit) != 0) || SequencesRetired() ||
+          !still_recorded()) {
+        return;
+      }
+      // Release: whoever reads a cleared bit also finds the records.
+      static_cast<void>(held ? held_.fetch_or(bit, std::memory_order_acq_rel)
+                             : held_.fetch_and(~bit, std::memory_order_acq_rel));
+    }
   }
-  [[nodiscard]] bool LastCountsWritten() const noexcept {
-    return last_counts_written_.load(std::memory_order_acquire) != 0;
+  // The NativeHeldBit of everything held. A page process writes the word, so
+  // it is a claim: it can cost the browser one bounded wait and a gap.
+  [[nodiscard]] std::uint64_t Held() const noexcept {
+    return held_.load(std::memory_order_acquire);
   }
 
   // The number the browser says the stream after this one starts at: written
@@ -566,8 +591,9 @@ class alignas(64) NativeProbeQueue final {
   std::atomic<std::uint64_t> dropped_numbers_{0};
   std::atomic<std::uint64_t> refused_numbers_{0};
   std::atomic<std::uint64_t> mojo_numbers_{0};
-  // Written once, when the stream ends.
-  std::atomic<std::uint64_t> last_counts_written_{0};
+  // Beside them because it is written when the producer begins or stops to hold
+  // something, which is far rarer than a number is taken.
+  std::atomic<std::uint64_t> held_{0};
 
   alignas(64) std::atomic<std::uint64_t> enqueue_position_{0};
   [[maybe_unused]] std::array<std::byte, 56> enqueue_padding_{};

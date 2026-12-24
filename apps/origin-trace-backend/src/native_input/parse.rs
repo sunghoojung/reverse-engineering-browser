@@ -16,12 +16,34 @@ pub enum Target {
     Ref(u64),
 }
 
+impl Target {
+    /// Whether a control with this role and name is one that is asked for.
+    pub(super) fn names(&self, role: &str, name: &str) -> bool {
+        let Self::Element {
+            role: asked,
+            name: part,
+            ..
+        } = self
+        else {
+            return false;
+        };
+        asked.as_deref().is_none_or(|asked| asked == role)
+            && part
+                .as_ref()
+                .is_none_or(|part| name.to_lowercase().contains(&part.to_lowercase()))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Input {
     List,
     Click {
         target: Target,
         count: u8,
+    },
+    /// Rests the pointer on `target` without a click.
+    Hover {
+        target: Target,
     },
     /// `target` clicks that element first; `clear` selects the field's text
     /// and deletes it before typing; `submit` presses Enter after.
@@ -101,6 +123,61 @@ fn coordinate(value: &Value, label: &str) -> Result<f64> {
         .ok_or_else(|| Error::bad(format!("{label} must be a viewport coordinate")))
 }
 
+/// What a click or a hover is for: exactly one of a ref, a point and a role or
+/// name.
+fn parse_target(request: &Value, browser: bool) -> Result<Target> {
+    let point = request.get("x").is_some() || request.get("y").is_some();
+    let element = ["role", "name", "nth"]
+        .iter()
+        .any(|key| request.get(*key).is_some());
+    let by_ref = request.get("ref").is_some();
+    match (point, element, by_ref) {
+        (false, false, true) => parse_ref(&request["ref"]).map(Target::Ref),
+        (true, false, false) => Ok(Target::Point(
+            coordinate(&request["x"], "x")?,
+            coordinate(&request["y"], "y")?,
+        )),
+        (false, true, false) => {
+            let role = request["role"].as_str().map(str::to_owned);
+            if request.get("role").is_some()
+                && !role.as_deref().is_some_and(|role| {
+                    role == OPTION || ROLES.iter().any(|(_, _, short)| *short == role)
+                })
+            {
+                return Err(Error::bad("role must be a control role from list_inputs"));
+            }
+            let name = request["name"].as_str().map(str::to_owned);
+            if request.get("name").is_some()
+                && !name
+                    .as_deref()
+                    .is_some_and(|name| (1..=200).contains(&name.chars().count()))
+            {
+                return Err(Error::bad("name must be 1 to 200 characters"));
+            }
+            if role.is_none() && name.is_none() {
+                return Err(Error::bad("nth needs a role or name"));
+            }
+            let nth = match request.get("nth") {
+                None => None,
+                Some(value) => Some(
+                    value
+                        .as_u64()
+                        .filter(|n| *n < MAX_ELEMENTS as u64)
+                        .ok_or_else(|| Error::bad("nth must be below 200"))?
+                        as usize,
+                ),
+            };
+            Ok(Target::Element { role, name, nth })
+        }
+        _ if browser => Err(Error::bad(
+            "It needs exactly one of: ref from get_browser_snapshot, x and y, or a role or name",
+        )),
+        _ => Err(Error::bad(
+            "Click needs either x and y, or a role or name from list_inputs",
+        )),
+    }
+}
+
 /// Validates a `session_action` input action before anything platform
 /// specific runs.
 pub fn parse(request: &Value) -> Result<Input> {
@@ -121,60 +198,7 @@ pub fn parse_on(request: &Value, surface: Surface) -> Result<Input> {
                 allowed.push("ref");
             }
             keys(request, &allowed)?;
-            let point = request.get("x").is_some() || request.get("y").is_some();
-            let element = ["role", "name", "nth"]
-                .iter()
-                .any(|key| request.get(*key).is_some());
-            let by_ref = request.get("ref").is_some();
-            let target = match (point, element, by_ref) {
-                (false, false, true) => Target::Ref(parse_ref(&request["ref"])?),
-                (true, false, false) => Target::Point(
-                    coordinate(&request["x"], "x")?,
-                    coordinate(&request["y"], "y")?,
-                ),
-                (false, true, false) => {
-                    let role = request["role"].as_str().map(str::to_owned);
-                    if request.get("role").is_some()
-                        && !role.as_deref().is_some_and(|role| {
-                            role == OPTION || ROLES.iter().any(|(_, _, short)| *short == role)
-                        })
-                    {
-                        return Err(Error::bad("role must be a control role from list_inputs"));
-                    }
-                    let name = request["name"].as_str().map(str::to_owned);
-                    if request.get("name").is_some()
-                        && !name
-                            .as_deref()
-                            .is_some_and(|name| (1..=200).contains(&name.chars().count()))
-                    {
-                        return Err(Error::bad("name must be 1 to 200 characters"));
-                    }
-                    if role.is_none() && name.is_none() {
-                        return Err(Error::bad("nth needs a role or name"));
-                    }
-                    let nth = match request.get("nth") {
-                        None => None,
-                        Some(value) => Some(
-                            value
-                                .as_u64()
-                                .filter(|n| *n < MAX_ELEMENTS as u64)
-                                .ok_or_else(|| Error::bad("nth must be below 200"))?
-                                as usize,
-                        ),
-                    };
-                    Target::Element { role, name, nth }
-                }
-                _ if browser => {
-                    return Err(Error::bad(
-                        "Click needs exactly one of: ref from get_browser_snapshot, x and y, or a role or name",
-                    ));
-                }
-                _ => {
-                    return Err(Error::bad(
-                        "Click needs either x and y, or a role or name from list_inputs",
-                    ));
-                }
-            };
+            let target = parse_target(request, browser)?;
             let count = match request.get("count") {
                 None => 1,
                 Some(value) => match value.as_u64() {
@@ -184,6 +208,10 @@ pub fn parse_on(request: &Value, surface: Surface) -> Result<Input> {
                 },
             };
             Ok(Input::Click { target, count })
+        }
+        Some("hover") if browser => {
+            keys(request, &["action", "ref", "x", "y", "role", "name", "nth"])?;
+            parse_target(request, browser).map(|target| Input::Hover { target })
         }
         Some("type") => {
             if browser {
@@ -275,19 +303,13 @@ pub fn resolve(listing: &Listing, target: &Target) -> Result<((f64, f64), Option
             }
             Ok((point, None))
         }
-        Target::Element { role, name, nth } => {
-            let wanted = name.as_ref().map(|name| name.to_lowercase());
+        Target::Element { nth, .. } => {
             let matches = listing
                 .elements
                 .iter()
                 .enumerate()
-                .filter(|(_, element)| listing.visible(element))
-                .filter(|(_, element)| role.as_deref().is_none_or(|role| element.role == role))
-                .filter(|(_, element)| {
-                    wanted
-                        .as_ref()
-                        .is_none_or(|wanted| element.name.to_lowercase().contains(wanted))
-                })
+                .filter(|(_, element)| listing.visible(element) || element.is_hidden_box())
+                .filter(|(_, element)| target.names(element.role, &element.name))
                 .collect::<Vec<_>>();
             let (index, element) = match (nth, matches.len()) {
                 (_, 0) => {

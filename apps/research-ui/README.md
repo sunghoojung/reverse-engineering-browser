@@ -74,7 +74,7 @@ that takes the VM analysis waits for such an answer too.
 The compact Analysis, Navigation, Search and Window menus invoke the existing
 workspaces and handler navigation. An open menu, here and in Sources, takes the
 arrow keys, Home and End, and Down on its closed trigger opens it. Escape closes
-it and returns focus to the trigger. The toolbar keeps all seven workspace modes
+it and returns focus to the trigger. The toolbar keeps all eight workspace modes
 directly accessible.
 
 The Findings view uses compact docks: **Findings** holds what the analysis
@@ -123,6 +123,59 @@ Selecting a retained dispatch site or an entry of Handlers opens compact analysi
 and reveals its handler at the evidence pane, without a clipped list fragment.
 These docks expose existing evidence, not a native-code decompiler or editable
 Ghidra project. The deterministic fixture remains explicitly opt-in.
+
+### States
+
+**States** shows what the guest VMs of a recorded page held at every step of
+their runs, JavaScript and WebAssembly ones alike, and which value is the
+position, the program, the registers, the stack and so on. How that is found,
+and where it stops, is in
+[the states of a guest VM](../../docs/product/vm-states-v1.md); the screen reads
+`/api/recording/states` and works nothing out by itself.
+
+It needs an ended session with a [light or complete
+recording](../../docs/product/replay-tool-v1.md#a-light-recording), and the `reb-replay`
+of the browser that recorded it. A release carries that one, and an app built from source
+has none ([setting it up](../../docs/product/vm-states-v1.md#setting-it-up)). Without it,
+without the dump of the browser's global beside it, and when the recording is of another
+browser build, the screen says so before a start. **Find the
+VMs** plays the recording again, offline, which runs the page's recorded code:
+nothing starts before that click, and the words beside it say so. The screen then
+shows how far the job is, with **Stop**. When there is nothing to show it names
+the reason: no recording, a session still running, a missing `reb-replay`, a job
+that failed, or a page without a VM. In the last case, which it only says when every
+thread was searched, it lists every place that was looked at and why it is none, and any
+of them can be followed anyway. When a VM is already there, **Find again** leaves it on the screen: a line above it says how a
+search without a new VM ended, and a new VM opens by itself, also when the search ended
+while another screen was open.
+
+The bar picks the VM and says whether the replay matched the recording. A replay
+that left it has a warning above everything else, and so has a VM of which only the
+first steps were kept, with **Keep every step**. Three views share that VM:
+
+- **Values** lists what the VM holds by role, with a picture of the whole run,
+  how sure the role is, and why it was given. **This is the position** and
+  **This is the program** overrule it; everything else is then worked out from
+  that choice, until **Undo**. When the operation can be read at another place as
+  well, **Read it the other way** does that. An example step shows an instruction
+  and the value before and after it.
+- **Program** lists the instructions by their place in the program, how often
+  each ran, what it does, and the jumps between them. An interpreter that ran
+  several programs has a choice of them. Choosing an instruction lists each
+  time it ran, with the values it read and wrote, and how many runs its rule was
+  checked on.
+- **Steps** shows one step: what the VM held before the instruction there, with
+  what is new marked against the step before, the last time at this place, or a
+  pinned step. The chosen value can be followed back to where it came from and
+  forward to where it goes. The arrow keys ← and → move a step, ⇧← and ⇧→ go to
+  the last and next change of the chosen value, Home and End to the ends. **Copy
+  state** puts the whole state on the clipboard as JSON.
+
+An instruction whose rule was not worked out says so, or says only what the value
+became (`gets`), and one whose rule may fit by chance says `maybe`. Lists hold runs of any length: only the rows in view are in the
+page, and only the pages of steps around them are read.
+`node tools/check-vm-states-ui.mjs` checks the screen over a small guest it runs
+itself.
 
 ## Traffic identity and resource filters
 
@@ -534,8 +587,9 @@ text. Each section is a collapsible pane:
   Console holds another document by the time the form is submitted, nothing
   is sent, the section says so, and the form is drawn again for the new
   document. Arming replaces the set and keeps the DOM rules the Console armed
-  on the same document. A refused set leaves nothing armed, and nothing is
-  retried. The form says what a rule cannot observe, because a wait for it
+  on the same document. A set the page refuses leaves nothing armed; one that
+  was not confirmed, as while another window runs a Console command, says why,
+  and the armed set above it is read again. Nothing is retried. The form says what a rule cannot observe, because a wait for it
   would then find nothing with nothing missing: only the main thread of armed
   documents records, never their workers or other documents, and this
   document's navigation clears its rules. **Keep for every later** *origin
@@ -629,8 +683,9 @@ dimmed when a read fails. Other sessions never show it.
   quiet mode does to the page's own `debugger;`, the three exception modes
   (**None**, **Uncaught**, **All**), **Pause**, **Release document**, the
   lease countdown while paused, and **Resume**, **Step over**, **Step into**
-  and **Step out**. A Pause aimed at an iframe says it stops the next
-  JavaScript the renderer runs, which is often another document's.
+  and **Step out**. While a Pause waits for its document, the state says that
+  the page stops at this document's next JavaScript, and **Cancel pause** takes
+  the Pause back and keeps the breakpoints.
 - **Breakpoints** lists the armed breakpoints with their hits and adds one
   from a form: script id, line, column, and **Line**, **Conditional** or
   **Logpoint** with its text (at most 1,024 UTF-8 bytes). A logpoint never
@@ -1289,8 +1344,9 @@ The native app keeps what the page must not hold:
   API. Below
   Full access its environment is only `LANG` and `LC_ALL`; at Full access it
   also gets `HOME`, `USER`, `LOGNAME`, `TMPDIR`, a fixed `PATH`, and the app's
-  `REB_BRAVE_BINARY`, `REB_LIVE_SESSION_ROOT` and `REB_OPEN_COMMAND` when set,
-  which starting a live session needs. It runs only while the agent is on. It stops when the switch turns off, when the session or document
+  `REB_BRAVE_BINARY`, `REB_LIVE_SESSION_ROOT`, `REB_LOCAL_ANALYST_STORE`,
+  `REB_API_COLLECTION_STORE` and `REB_OPEN_COMMAND` when set, which starting a
+  live session needs. It runs only while the agent is on. It stops when the switch turns off, when the session or document
   changes, when the dock closes with no turn running, or after five idle minutes
   with the dock open; the next tool call starts it again. At Ask for actions
   native refuses any action call that did not come with Allow once.
@@ -1414,7 +1470,13 @@ Until the capture browser answers its first listing, the document list says it
 is waiting. A lost binding names why and needs a capture restart. A connected
 panel notices when another window, an agent or a lost binding ended its session
 instead of staying Connected, and a Disconnect clicked while a background read
-runs is always sent.
+runs is always sent. A refusal is an answer: while the back end still holds the
+session, as when another window runs a command, a page holds a Disconnect up or
+a rule is not valid, the panel stays **Connected**, keeps the document, the
+draft and its polling, and shows the refusal's own words. A session that went
+with the refusal reads as ended. **Connection lost** is left for a request that
+nothing answered, an answer that is malformed, and a refusal beside which the
+Console's state cannot be read.
 
 ### Document-start scripts
 
@@ -1465,13 +1527,17 @@ opening only; the rest is shown as plain text.
 Console keeps a persistent command composer below its independently scrolling
 transcript. Its header identifies the selected document and connection state;
 Find, Clear and Session settings remain available without leaving the dock.
-Each submitted command has a numbered running/completed/error state. A transport
+Each submitted command has a numbered running/completed/error state. One the
+back end refused is marked refused, with the reason as its result. A transport
 failure marks its outcome unavailable, preserves the next draft and delivered
 output, and never automatically retries the command. Use Session settings to
 refresh documents explicitly, or disconnect and start a fresh disposable session.
 The Run button and Enter both submit; the composer also shows its UTF-8 size.
-A command runs until it returns: while it runs, Run becomes **Stop**, which ends
-it in the page and marks it Stopped, keeping the changes it already made. Input
+A command waits for a page that is busy, then runs until it returns. Meanwhile
+Run is **Stop**, which ends it in the page and marks it Stopped, keeping the
+changes it already made; one that still waited never runs, and its result says
+so. The panel's own reads wait for a busy page too, but give way to a command,
+Refresh and Disconnect; the read behind **Await** is then made again. Input
 of any size up to the 4 GiB a Console record names is sent whole, the
 transcript shows it whole, and history keeps every command; inputs over 64 KiB
 are shown uncolored so typing stays fast.
@@ -1535,8 +1601,13 @@ runtime describes `window` and `document` as a plain `Object`, so a plain
 `Object` result offers it too, and the page refuses any other object with its
 own reason. **Monitor events** stays for elements only.
 
-Top-level await and promise controls show resolved/rejected values. Stopping a
-wait releases its handle; it does not cancel previously scheduled page work.
+A command that waits in a top-level `await` reads **Waiting**, and its result
+takes the place of the promise by itself: at once, late, or as a rejection, also
+when the row is out of view or the panel is closed. Clearing the output,
+refreshing the documents, selecting another one or a session that ends stops it,
+and the command reads **Stopped waiting**. A promise that a command returned, such as `fetch(url)`,
+settles in the row once **Await** is pressed. **Stop waiting** releases its
+handle; it does not cancel previously scheduled page work.
 Page messages appear separately from evaluation results. For example,
 `console.log("hello")` shows a `hello` message and an `undefined` return value.
 Command/Ctrl+F opens console filtering. Levels, timestamps and session-only
@@ -1698,9 +1769,9 @@ environment variables. Each starts from its default, or from a saved choice.
 An environment variable set to `0` or `1` holds it for that app run: the panel
 shows it held (still reachable by Tab, with a note that names no variable),
 Start keeps the held value, it is never saved, and Settings names the
-variable. The pausing debugger and complete recording have no such variable:
-an inherited `REB_NATIVE_DEBUGGER` or `REB_COMPLETE_RECORDING` never turns
-either on in the app, only in `make live`.
+variable. The pausing debugger and the two recordings have no such variable:
+an inherited `REB_NATIVE_DEBUGGER`, `REB_LIGHT_RECORDING` or
+`REB_COMPLETE_RECORDING` never turns one on in the app, only in `make live`.
 
 | Option | Default | Environment variable |
 | --- | --- | --- |
@@ -1717,6 +1788,7 @@ either on in the app, only in `make live`.
 | **Browser-internal traffic** | Off | `REB_CAPTURE_BROWSER_INTERNAL` |
 | **Extension traffic** | Off | `REB_CAPTURE_EXTENSION_TRAFFIC` |
 | **Pausing debugger (experiment)** | Off | None (never read from the app's environment) |
+| **Light recording (experiment)** (Content only; arms no Wasm sampling, never beside a complete recording) | Off | None (never read from the app's environment) |
 | **Complete recording (experiment)** (Content only; turns on request stacks, and arms no Wasm sampling) | Off | None (never read from the app's environment) |
 
 A switch whose capture categories the session's mask lacks stays off, as the
@@ -1753,9 +1825,17 @@ refuses the start and the failed panel says a newer build is needed. While the
 session runs the title bar shows **Complete recording**, read from
 `/api/session/context` (`capture_options.complete_recording`, asked again up
 to four times at 2 second intervals if the read fails, and nothing shown
-before or when the session does not have it). A light recording has no row here:
-only `make live` and `reb-api` start one, an inherited `REB_LIGHT_RECORDING` never
-reaches an app session, and its title bar shows **Light recording**.
+before or when the session does not have it).
+
+**Light recording (experiment)** keeps request content and what comes into the
+page's code from outside, and none of the steps the code takes, so the page stays
+close to its own speed. A [replay](../../docs/product/replay-tool-v1.md) adds the
+steps later, and [States](#states) in the VM workspace starts one. The same rules
+hold as for complete recording: only a page the researcher owns or may test, for
+one session, Content capture only, never saved. Choosing one of the two turns the
+other off. Samples would slow the page, so **Wasm dispatch sampling** and **Every
+Wasm record** read off beside it and say why; turning it off brings their choices
+back. The title bar shows **Light recording** while the session runs.
 
 By default every app session also enables quiet mode and native Wasm
 `br_table` and `call_indirect` dispatch capture; Wasm dispatch forces
@@ -2101,8 +2181,10 @@ or a script navigation, innermost first with `await` separators, an
 omitted-frames marker, and each async task it came from (`setTimeout`,
 `MessagePort.postMessage`, `Promise.then`, `Microtask` and so on) with the
 stack that scheduled it, naming the thread or process a message came from; a
-frame opens Sources at its position, a request started with no script on the
-stack reads "Parser" ("Worker loader" in a worker), a chain that reaches a task
+frame opens Sources at its position, a load that script asked for and the
+browser started later shows the calls that asked, a request that no script
+asked for reads "Parser", "CSS", "Module import" or "Not known" ("Worker
+loader" in a worker), a chain that reaches a task
 scheduled with no script, or a message whose task origin was rejected, says
 so, a microtask without its registration says whether promise stacks were off
 or on with nothing remembered, a budget note names the thread's own budget,
@@ -2128,8 +2210,9 @@ had arrived, when, and, in a session an older browser recorded, whether it was
 sealed at that browser's 16 MiB limit, and a body whose snapshot a byte bound
 withheld says so. Text that is
 not valid UTF-8 shows with replacement characters and a notice, and a cut,
-partial, aborted or cancelled body may end inside a character without reading
-as binary. Preview shows the
+partial, aborted or cancelled body, or half a script, may end inside a character
+without reading as binary. A body whose end the browser did not see says that it
+is not known to be whole. Preview shows the
 same JSON tree as Payload, opening 100 children or ranges at a time, a raster image whose signature matches its bytes, or text;
 HTML and SVG stay source and are never rendered. Script and Wasm responses show
 their Sources artifact in any session. A request with no body record names its
@@ -2144,8 +2227,9 @@ that request's retained bytes, labelled as the reused request's, with
 16 MiB by an older browser, a snapshot and when it was recorded, stopped, or
 not retained); a
 named row on another host or started after the reuse is not its source, and
-one not recorded says so. A service worker's answer lists the worker's own
-requests for the same URL made while it was open, from the request index, each
+one not recorded says so. A service worker's answer shows its own body, as any
+response does. In a session of a browser that did not record those answers, it
+lists the worker's own requests for the same URL made while it was open, from the request index, each
 with **Open the worker's request** and its body case; the records do not say
 whether the worker answered with those bytes, so they are never shown as the
 page's, and no match says what was searched. A refused end shows the newest
@@ -2229,7 +2313,9 @@ so every request is reachable. Each row names its place in the whole list
 through rows that are not mounted yet, and a focused row scrolled away leaves
 focus on the list until it returns. A request selected on another screen, by a
 citation, a link or Flow, is scrolled to once when Traffic shows, unless the
-filter hides it. Counts, the
+filter hides it. A selected row at the foot of the list stays in view when the
+inspector opens or the status line wraps and the list loses height
+(`make webkit-layout-check`, case `traffic-end`). Counts, the
 footer, tab chips, domain options, filters and search cover the
 whole session. Newest requests come first; rows that arrive above a scrolled
 viewport do not move it or the selection. Selecting a row whose records are not
@@ -2454,11 +2540,15 @@ order, newest first, which the footer's **Capture order** also restores.
   a row: the newest window, a row selected whole from it, a row read from the
   store and each later poll. The rule comes from the backend's decode beside
   the record in a row's store read, and from the index row otherwise: the
-  polling window carries no decode.
+  polling window carries no decode. A request whose headers or cookies the
+  capture did not keep carries **Headers lost** or **Cookies lost**, whose
+  tooltip and General name the parts and why (the index row's `headers_lost`).
 - **Status** colors 3xx, 4xx and 5xx apart. Failed says why in its tooltip and
   on General and Headers, in words with the net error's name and code: `Failed:
   the connection was reset · net::ERR_CONNECTION_RESET (-101)`. The names are
-  those of the Chromium version `browser/config` pins. Pending has no
+  those of the Chromium version `browser/config` pins. Blocked means the
+  request never reached the network: Shields refused it, or the page's own
+  policy or mode did, which the tooltip names (`blocked_reason`). Pending has no
   response yet, and No loader means only the renderer recorded
   the request. End lost means the request's service worker ended it but the
   renderer had reused the slot holding its start, so its outcome is unknown
@@ -2481,8 +2571,8 @@ order, newest first, which the footer's **Capture order** also restores.
   resource type says only "other". Its tooltip has the MIME type.
 - **Initiator** names a script start's innermost frame as `file:line` when the
   request index resolves it through retained source (tooltip: URL, column and
-  function), else Script, Parser, Worker script, Worker loader or Worker, not
-  walked from the initiator stack, Renderer without one, Service worker or
+  function), else Script, Parser, CSS, Module import, Not known, Worker script,
+  Worker loader or Worker, not walked from the initiator stack, Renderer without one, Service worker or
   Browser.
 - **Size** is the terminal record's `encoded_data_length` (transferred) and
   `decoded_body_length` (resource), or (disk cache) and (service worker) from
@@ -2620,6 +2710,10 @@ capture, fetch anything or change a row.
 | `origin_trace_view.js` | The selected request's origin trace, the lookups the Flow workspace asks for and the Backtrace list |
 | `source_catalog.js`, `source_window.js`, `source_content.js`, `source_deobfuscation.js`, `source_loading.js` | Sources' application side: the catalog and selection, the paged editor window and Find, drawing the code, static cleanup, and loading a source |
 | `vm_lab_sections.js`, `vm_lab_workspace.js`, `vm_lab.js` | The VM screen: its reads and finding sections, the opcode workspace, and the top level with `renderVmLab` |
+| `vm_states.js`, `vm_states.css` | The VM screen's [States](#states) workspace: the job, the choice of the VM and the views; its parts load before it in the order below |
+| `vm_states_model.js` | The reads of `/api/recording/states`, the pages and states kept of one guest VM, and the words for its roles, without DOM |
+| `vm_states_draw.js` | Small nodes, pictures of a run on a canvas, and the list that mounts only the rows in view, at any length |
+| `vm_states_values.js`, `vm_states_program.js`, `vm_states_time.js`, `vm_states_steps.js` | The Values and Program views, the timeline of the values that change nearby, and the Steps view |
 | `api_collection.js` | The API Collection screen and its local document |
 | `local_analyst.js`, `local_analyst_view.js`, `local_analyst_actions.js` | The Analyst: its workspace model, the screen, and its folder, file and run actions |
 | `decoder_tools.js` | The Tools screen: the native Decoder, JWT inspection and creation, and the Float32 tab |
@@ -2645,7 +2739,7 @@ capture, fetch anything or change a row.
 | `pane_layout.js` | Shared pointer and keyboard pane resizing, responsive constraints, and local size preferences |
 | `traffic_view.js` | Native request ledger cells (name, type, size, status, initiator, waterfall), request body record wording and artifact reads, the General coverage view, the stacked split, and the saved-capture export document |
 | `traffic_view_rows.js` | Row ordering, the read block and its mounted rows, request index rows in the row shape, selection, and URL/method/status/name search |
-| `traffic_view_coverage.js` | Header coverage of the loaded rows: missing final blocks and cookie lists by reason, possibly dropped records, and the footer's count of missing header sets |
+| `traffic_view_coverage.js` | Header coverage of the rows: missing final blocks and cookie lists by reason, possibly dropped records, what a row lost, and the footer's count of the rows that lost something |
 | `network_scope.js` | Counted browser-internal exclusions and the reversible browser-internal view filter |
 | `request_tabs.js` | Each Traffic row's tabs from tab sets and request tab links, tab page names and rows without a tab |
 | `traffic_body_view.js` | The code view of retained bytes that Response and a WebSocket message share: pretty print, wrap, hex windows, copy and find |
@@ -2731,16 +2825,18 @@ covers `chrome:`, `devtools:` and other internal schemes
 ([native network v3](../../protocol/native-network-v3.md)), and the footer
 reports what capture excluded, including memory-cache reuses past a renderer's
 budget ("N memory-cache reuses not recorded") and, apart, those in SVG images
-or popups that no tab owns. Header and cookie gaps of the loaded rows are one
-footer button, **N header sets missing**, so the footer keeps its size: it opens a
-breakdown below it (Space or Return; Escape closes it and returns focus) of
-header blocks and cookie lists that were not kept (with each reason: too large,
-past the limit of an older browser, a full queue, no file storage or no HTTP
-address), those that arrived too late to belong to a request, and requests that
-ended with only provisional headers, by reason (answered by the HTTP cache or a
-service worker, became a download, failed first, not reported). Each line's
-tooltip has the recorded reason names; `get_session_summary` has the same counts
-over the whole session. Sources reads retained artifact bytes only. A failed
+or popups that no tab owns. The rows marked **Headers lost** or **Cookies lost**
+are one footer button, such as **Headers lost in 31 requests**, so the footer keeps
+its size: it counts every such row that matches the filters (`headers_lost` of the
+[request index](../../protocol/request-index-v2.md)), and opens a breakdown below
+it (Space or Return; Escape closes it and returns focus) of how many requests lost
+which part and why (no record of it arrived, a download, too large, past the limit
+of an older browser, a full queue, no file storage or no HTTP address). Header
+blocks and cookie lists that arrived too late to belong to a request are on no
+row, so they have a line of their own and are not in the count; with no row
+marked the button names them. Each line's tooltip has the recorded names;
+`get_session_summary` also counts the requests that sent no headers by design.
+Sources reads retained artifact bytes only. A failed
 refresh preserves the last valid catalog, and a detached pending load is
 cancelled and cannot restore obsolete source text. Artifact loads, including
 Canvas previews, have no deadline: they show bytes read so far and can be

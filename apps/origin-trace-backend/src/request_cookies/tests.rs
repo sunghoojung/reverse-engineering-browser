@@ -4,6 +4,7 @@
 use super::provenance::IndexedIdentities;
 use super::*;
 use crate::request_stack;
+use std::collections::BTreeSet;
 
 mod scripts;
 
@@ -63,7 +64,7 @@ fn provenance(
                 .collect(),
         )
     };
-    fold.finish(drops, &identities, &select)
+    fold.finish(drops, RequestsWithoutLists::default(), &identities, &select)
 }
 
 fn record(kind: &str, sequence: u64, parent: u64, payload: &[u8], artifact: &str) -> Value {
@@ -431,4 +432,69 @@ fn lists_and_scripts_reject_what_the_core_rejects() {
     let mut parented = record("script_cookie", 3, 0, &write, "0");
     parented["parent_event_id"] = json!("2");
     assert!(decode_script(&parented).is_none());
+}
+
+/// Lists that were refused, came too late, are not in the manifest or were
+/// dropped may all have named the cookie, so the answer says it is not whole.
+#[test]
+fn provenance_says_when_lists_were_lost() {
+    let bytes = list(true, &[(0, 1, [b"sid", b"v", b"", b"", b"", b""])]);
+    let kept = list_payload(true, 1, &bytes, 1, 0, 0);
+    let mut late = kept.clone();
+    late[24] = 2;
+    let refused = list_payload(false, 6, &bytes, 1, 0, 0);
+    let answer = |events: &[Value], drops: Drops, without: RequestsWithoutLists| {
+        let lookup = |_: &[&str]| Ok(HashMap::new());
+        let root = Path::new(".");
+        let mut fold = Provenance::new(root, "7", "sid", Credentials::Withheld, &lookup);
+        for event in events {
+            fold.record(event);
+        }
+        let document = fold.finish(&drops, without, &no_index, &|_| Some(Vec::new()));
+        document["list_coverage"].clone()
+    };
+    // One count is not zero, and the lists are not complete.
+    let coverage = |lost: &str, count: u64| {
+        let mut coverage = json!({"complete": lost.is_empty(), "requests_without_lists": 0,
+            "requests_in_progress": 0, "lists_not_captured": 0, "lists_without_request": 0,
+            "lists_malformed": 0, "lists_unreadable": 0});
+        if count != 0 {
+            coverage[lost] = json!(count);
+        }
+        coverage
+    };
+    let none = Drops::default;
+    let all = RequestsWithoutLists::default;
+    assert_eq!(answer(&[], none(), all()), coverage("", 0));
+    let lost = RequestsWithoutLists { lost: 3, open: 0 };
+    assert_eq!(
+        answer(&[], none(), lost),
+        coverage("requests_without_lists", 3)
+    );
+    // A list of a request that has not ended may still come.
+    let open = RequestsWithoutLists { lost: 0, open: 2 };
+    assert_eq!(
+        answer(&[], none(), open),
+        coverage("requests_in_progress", 2)
+    );
+    let dropped = Drops::new(vec![(5, 1)]);
+    assert_eq!(answer(&[], dropped, all()), coverage("a drop", 0));
+    let mut broken = record("cookie_list", 4, 3, &refused, "0");
+    let refused = record("cookie_list", 4, 3, &refused, "0");
+    assert_eq!(
+        answer(&[refused], none(), all()),
+        coverage("lists_not_captured", 1)
+    );
+    // A record that is no valid list may have held one that named the cookie.
+    broken["artifact_id"] = json!("9");
+    assert_eq!(
+        answer(&[broken], none(), all()),
+        coverage("lists_malformed", 1)
+    );
+    // The count so far of one process, not a sum over its records, and a
+    // list whose artifact the manifest does not have.
+    let late = [4, 5].map(|at| record("cookie_list", at, 3, &late, "9"));
+    let mut expected = coverage("lists_without_request", 2);
+    expected["lists_unreadable"] = json!(1);
+    assert_eq!(answer(&late, none(), all()), expected);
 }

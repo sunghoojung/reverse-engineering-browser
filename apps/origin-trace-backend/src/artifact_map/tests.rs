@@ -12,7 +12,7 @@ fn artifact(root: &Path, id: &str, kind: &str, bytes: &[u8]) -> Value {
 }
 
 fn run(root: &Path, artifact: &Value) -> Result<Value> {
-    build(root, artifact, &AtomicBool::new(false))
+    build(root, artifact, None, &AtomicBool::new(false))
 }
 
 fn decode(value: &Value) -> Vec<u8> {
@@ -147,7 +147,9 @@ fn cancelled_read_stops_without_a_document() {
     let record = artifact(root.path(), "1", "other", &noise(4096));
     let cancelled = AtomicBool::new(true);
     assert_eq!(
-        build(root.path(), &record, &cancelled).unwrap_err().status,
+        build(root.path(), &record, None, &cancelled)
+            .unwrap_err()
+            .status,
         499
     );
 }
@@ -283,17 +285,25 @@ fn vm_coverage_uses_published_attributions_and_names_the_tail() {
     let record = artifact(root.path(), "9", "bytecode_buffer", &bytes);
     let missing = run(root.path(), &record).unwrap();
     assert_eq!(missing["facts"]["source"], "none");
+    let document = json!({"workspaces":[{"snapshots":[{"artifact_id":"9","byte_count":4096}],
+        "coverage":{"attributions":[{"artifact_id":"9","byte_offset":0,"byte_size":2048,"opcode":1,"kind":"opcode","evidence_class":"observed"},
+            {"artifact_id":"8","byte_offset":0,"byte_size":512,"opcode":1,"kind":"opcode","evidence_class":"observed"}]}}]});
+    // Of a store that is read-only the workspace is in memory only.
+    let held = build(
+        root.path(),
+        &record,
+        Some(&document),
+        &AtomicBool::new(false),
+    )
+    .unwrap();
     std::fs::create_dir_all(root.path().join("analysis")).unwrap();
-    let mut document = std::fs::File::create(root.path().join(VM_WORKSPACE_DOCUMENT)).unwrap();
-    write!(
-        document,
-        "{}",
-        json!({"workspaces":[{"snapshots":[{"artifact_id":"9","byte_count":4096}],
-            "coverage":{"attributions":[{"artifact_id":"9","byte_offset":0,"byte_size":2048,"opcode":1,"kind":"opcode","evidence_class":"observed"},
-                {"artifact_id":"8","byte_offset":0,"byte_size":512,"opcode":1,"kind":"opcode","evidence_class":"observed"}]}}]})
+    std::fs::write(
+        root.path().join(VM_WORKSPACE_DOCUMENT),
+        document.to_string(),
     )
     .unwrap();
     let report = run(root.path(), &record).unwrap();
+    assert_eq!(held, report);
     assert_eq!(report["facts"]["source"], "vm_byte_coverage");
     assert_eq!(report["facts"]["analyzed_bytes"], 4096);
     assert_eq!(report["facts"]["characterized_bytes"], 2048);

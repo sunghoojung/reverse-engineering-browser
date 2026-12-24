@@ -143,19 +143,21 @@ fn mark_absent(root: &Path, parts: &mut [store::Part]) -> Result<()> {
 impl App {
     async fn socket(&self, q: &Query) -> Result<Socket> {
         let wanted = wanted(q)?;
-        self.requests
+        // As the list of stored artifacts was before it was asked for the log's
+        // segments: one that comes meanwhile gives the next answer another tag.
+        let listed = evidence::resource_etag(&self.options.artifacts.join("manifest.jsonl"), "");
+        let mut socket = self
+            .requests
             .run(move |index| index.websocket(&wanted))
-            .await
+            .await?;
+        socket.marker = format!("{listed}:{}", socket.marker);
+        Ok(socket)
     }
 
     fn socket_etag(&self, socket: &Socket, raw_query: &str) -> String {
         evidence::resource_etag(
             &self.options.store,
-            &format!(
-                "websocket:{}:{}:{raw_query}",
-                evidence::resource_etag(&self.options.artifacts.join("manifest.jsonl"), ""),
-                socket.marker
-            ),
+            &format!("websocket:{}:{raw_query}", socket.marker),
         )
     }
 
@@ -244,6 +246,7 @@ impl App {
                     return Ok((answer, true));
                 };
                 let mut log = Log::new(&root, connection, socket.parts, cancelled);
+                let goes_on = !log.is_over();
                 let total = log.total();
                 let page_of = if filter.active() {
                     let deadline = Instant::now() + SEARCH;
@@ -258,6 +261,7 @@ impl App {
                         total,
                         matching: found.matches.len(),
                         next: more.then_some(end),
+                        resume: goes_on.then_some(found.settled),
                         search: json!({
                             "complete": found.complete,
                             "searched": found.searched,
@@ -274,6 +278,7 @@ impl App {
                         total,
                         matching: total,
                         next: (end < total).then_some(end),
+                        resume: goes_on.then(|| log.settled()).transpose()?,
                         search: Value::Null,
                         settled: true,
                     }
@@ -342,7 +347,8 @@ impl App {
             answer["offset"] = json!(from);
             answer["length"] = json!(read.used);
             answer["next_offset"] = json!(next);
-            answer["complete"] = json!(from == 0 && read.used as u64 == message.length);
+            answer["complete"] =
+                json!(message.finished && from == 0 && read.used as u64 == message.length);
             answer["replacements"] = json!(read.replacements);
             answer["holes"] = json!(document::holes(&holes));
             answer["page_limit_bytes"] = json!(encoding.page_bytes());
@@ -385,11 +391,13 @@ impl App {
             headers.insert("x-message-bytes", HeaderValue::from(message.length));
             headers.insert(
                 "x-message-whole",
-                HeaderValue::from_static(if offset == 0 && written == message.length {
-                    "true"
-                } else {
-                    "false"
-                }),
+                HeaderValue::from_static(
+                    if message.finished && offset == 0 && written == message.length {
+                        "true"
+                    } else {
+                        "false"
+                    },
+                ),
             );
             Ok(response)
         })
@@ -439,6 +447,8 @@ struct Page {
     total: u64,
     matching: u64,
     next: Option<u64>,
+    /// Where to read on later, while the connection goes on.
+    resume: Option<u64>,
     search: Value,
     settled: bool,
 }
@@ -451,5 +461,6 @@ fn page(answer: &mut Value, offset: u64, limit: usize, page: &Page) {
     answer["limit"] = json!(limit);
     answer["returned"] = json!(page.items.len());
     answer["next_offset"] = json!(page.next);
+    answer["resume_offset"] = json!(page.resume);
     answer["messages"] = page.items.iter().map(document::item).collect();
 }

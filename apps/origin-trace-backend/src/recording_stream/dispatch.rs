@@ -28,6 +28,7 @@ use super::{
     dispatch_tree,
     error::{Reason, Result, StreamError},
     js_code::{JClass, JsCode},
+    js_place,
     query::{FnDesc, Scan, Stop, describe, describe_with_text},
     reader::{Indexed, Progress, StreamReader},
     registry::Registry,
@@ -38,6 +39,7 @@ use super::{
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{
+    cell::OnceCell,
     collections::{BTreeMap, BTreeSet, HashMap},
     fmt,
     time::{Duration, Instant},
@@ -72,12 +74,14 @@ pub struct Handler {
     /// Module or bytecode offset the code goes on at, when it is a place.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offset: Option<u32>,
+    /// Where the text of the code it goes on with stands, when it is a place in
+    /// JavaScript and the bytecode says so.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_position: Option<u32>,
     /// A JavaScript function: where its text stands in its script.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_range: Option<SourceRange>,
-    /// Why there is no range.
+    /// Why there is no range, or no position.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_unavailable: Option<&'static str>,
     /// The recorded key that led here, when the choice is one `br_table` or
@@ -117,6 +121,9 @@ pub struct Dispatcher {
     pub handlers_truncated: bool,
     /// What is known of the key that selected each handler, and how.
     pub handler_keys: &'static str,
+    /// The place is a part of a `switch` whose other tests are elsewhere.
+    #[serde(skip)]
+    pub apart: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_range: Option<SourceRange>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -135,6 +142,8 @@ pub struct Ranking {
     pub budget_exhausted: bool,
     /// Every candidate was looked at and the counts are the whole stream's.
     pub complete: bool,
+    /// Where the parts stand of each `switch` that ran and is no one place here.
+    pub apart: Vec<(FnDesc, Vec<u32>)>,
     /// The index the counts were read from.
     pub progress: Progress,
 }
@@ -208,6 +217,9 @@ pub struct Sequence {
     /// reads no more than its time budget.
     #[serde(skip)]
     pub budget_exhausted: bool,
+    /// The place is a part of a `switch` whose other tests are elsewhere.
+    #[serde(skip)]
+    pub apart: bool,
     pub index_complete: bool,
     #[serde(skip)]
     pub progress: Progress,
@@ -230,6 +242,8 @@ struct Plan {
     leaves: HashMap<(u32, u32), Target>,
     /// Call instructions whose callees are handlers.
     calls: Vec<u32>,
+    /// Other tests of the same `switch` are not part of it.
+    apart: bool,
 }
 
 impl Plan {
@@ -263,6 +277,8 @@ struct Places {
     /// The instructions whose outcome is a key: what it is, the value of
     /// outcome 0, and the outcome of the default.
     keyed: HashMap<u32, (&'static str, i64, u32)>,
+    /// Which ordinals of a JavaScript function other code comes to, once asked.
+    joins: OnceCell<Vec<bool>>,
 }
 
 impl Places {
@@ -284,14 +300,25 @@ impl Places {
         counts
     }
 
+    /// The one table of a plan, and where it goes for a key it does not hold.
+    fn default_of(&self, plan: &Plan) -> Option<(u32, Target)> {
+        let mut tables = plan.leaves.keys().map(|(at, _)| at);
+        let table = tables.find(|at| self.keyed.contains_key(at))?;
+        if tables.any(|at| at != table && self.keyed.contains_key(at)) {
+            return None;
+        }
+        let default = self.keyed[table].2;
+        Some((*table, *plan.leaves.get(&(*table, default))?))
+    }
+
     fn handler_keys(&self, plan: &Plan) -> &'static str {
+        // V8 tests a value before it looks in its table. What fails there is a
+        // key the table does not hold, when it goes where such keys go.
+        let default = self.default_of(plan).map(|(_, target)| target);
+        let recorded = |at: &u32, to: &Target| self.keyed.contains_key(at) || Some(*to) == default;
         if !plan.calls.is_empty() {
             KEYS_CALL
-        } else if plan
-            .leaves
-            .keys()
-            .all(|(at, _)| self.keyed.contains_key(at))
-        {
+        } else if plan.leaves.iter().all(|((at, _), to)| recorded(at, to)) {
             KEYS_RECORDED
         } else {
             KEYS_TESTS
@@ -308,7 +335,14 @@ impl Places {
             .map(|(decision, _)| *decision)
             .collect();
         taken.sort_unstable();
-        let at = taken.first()?.0;
+        let tested = taken.iter().any(|(at, _)| !self.keyed.contains_key(at));
+        let at = if tested {
+            let (table, default) = self.default_of(plan)?;
+            taken.retain(|(at, _)| self.keyed.contains_key(at));
+            (default == target).then_some(table)?
+        } else {
+            taken.first()?.0
+        };
         if taken.iter().any(|(other, _)| *other != at) {
             return None;
         }
@@ -320,7 +354,7 @@ impl Places {
                 .filter(|(_, outcome)| *outcome != default)
                 .map(|(_, outcome)| base + i64::from(*outcome))
                 .collect(),
-            default: taken.iter().any(|(_, outcome)| *outcome == default),
+            default: tested || taken.iter().any(|(_, outcome)| *outcome == default),
         })
     }
 }
@@ -404,6 +438,7 @@ impl StreamReader {
                             .map(|(i, to)| ((at as u32, i as u32), Target::Place(*to)))
                             .collect(),
                         calls: Vec::new(),
+                        apart: false,
                     });
                 }
             }
@@ -468,6 +503,7 @@ impl StreamReader {
                     root: tree.root,
                     leaves,
                     calls,
+                    apart: tree.apart,
                 });
             }
         }
@@ -476,6 +512,7 @@ impl StreamReader {
                 root: *at,
                 leaves: HashMap::new(),
                 calls: vec![*at],
+                apart: false,
             });
         }
         Ok(Places {
@@ -485,32 +522,8 @@ impl StreamReader {
             outcomes,
             callees,
             keyed,
+            joins: OnceCell::new(),
         })
-    }
-
-    fn position(
-        &self,
-        reg: &Registry,
-        key: FuncKey,
-        ordinal: u32,
-        exact_place: bool,
-    ) -> Result<Option<u32>> {
-        if key.wasm {
-            return Ok(None);
-        }
-        let code = self.codes.js(&self.files, reg, key.id)?;
-        let Some(insn) = code.insns.get(ordinal as usize) else {
-            return Ok(None);
-        };
-        // A place control jumps to is the start of a statement, whose position
-        // stands at one of its first bytecodes and not before it.
-        let found = if exact_place {
-            let at = code.positions.partition_point(|p| p.offset < insn.offset);
-            code.positions.get(at).copied()
-        } else {
-            code.position_at(insn.offset)
-        };
-        Ok(found.map(|p| p.position))
     }
 
     fn name(target: Target, offsets: &[u32]) -> String {
@@ -548,6 +561,12 @@ impl StreamReader {
         order.sort_by_key(|(target, count)| (std::cmp::Reverse(*count), *target));
         let handler_count = order.len();
         order.truncate(MAX_HANDLERS);
+        let script = if places.key.wasm {
+            None
+        } else {
+            let code = self.codes.js(&self.files, reg, places.key.id)?;
+            Some((code, self.codes.table(&self.files, reg)?))
+        };
         let mut handlers = Vec::with_capacity(order.len());
         for (target, count) in order {
             let mut handler = Handler {
@@ -564,7 +583,13 @@ impl StreamReader {
                 Target::Function(key) => handler.function = Some(describe(reg, key)),
                 Target::Place(at) | Target::Through(at) => {
                     handler.offset = places.offsets.get(at as usize).copied();
-                    handler.source_position = self.position(reg, places.key, at, true)?;
+                    if let Some((code, table)) = &script {
+                        let joins = places.joins.get_or_init(|| js_place::joins(code));
+                        handler.source_position = js_place::source_position(code, table, joins, at);
+                        if handler.source_position.is_none() {
+                            handler.source_unavailable = Some(js_place::NO_POSITION);
+                        }
+                    }
                     handler.selected_by = places.selected_by(plan, target);
                 }
             }
@@ -573,7 +598,9 @@ impl StreamReader {
         Ok(Some(Dispatcher {
             function: describe_with_text(reg, places.key),
             offset: places.offsets[plan.root as usize],
-            source_position: self.position(reg, places.key, plan.root, false)?,
+            source_position: script
+                .and_then(|(code, _)| code.position_at(places.offsets[plan.root as usize]))
+                .map(|p| p.position),
             form: plan.form(),
             executions,
             handler_count,
@@ -582,6 +609,7 @@ impl StreamReader {
             handlers_truncated: handler_count > handlers.len(),
             handlers,
             handler_keys: places.handler_keys(plan),
+            apart: plan.apart,
             source_range: None,
             source_unavailable: None,
         }))
@@ -676,6 +704,7 @@ impl StreamReader {
         let indexed = self.indexed()?;
         let functions = indexed.index.varied_functions(MIN_HANDLERS)?;
         let mut found = Vec::new();
+        let mut apart = Vec::new();
         let mut examined = 0;
         let mut late = false;
         for key in functions.iter().copied().take(MAX_FUNCTIONS) {
@@ -685,6 +714,15 @@ impl StreamReader {
             }
             examined += 1;
             let places = self.places(&indexed, key)?;
+            let parts: Vec<u32> = places
+                .plans
+                .iter()
+                .filter(|plan| plan.apart && !places.counts(plan).is_empty())
+                .map(|plan| places.offsets[plan.root as usize])
+                .collect();
+            if !parts.is_empty() {
+                apart.push((describe(&indexed.reg, key), parts));
+            }
             let mut part_of = Vec::new();
             let mut own = Vec::new();
             for plan in &places.plans {
@@ -710,7 +748,11 @@ impl StreamReader {
             candidate_functions: functions.len(),
             examined_functions: examined,
             budget_exhausted: late,
-            complete: progress.complete && progress.error.is_none() && examined == functions.len(),
+            complete: progress.complete
+                && progress.error.is_none()
+                && examined == functions.len()
+                && apart.is_empty(),
+            apart,
             progress,
         })
     }
@@ -736,6 +778,7 @@ impl StreamReader {
                 next_cursor: None,
                 exhausted: false,
                 budget_exhausted: false,
+                apart: false,
                 index_complete: indexed.progress.complete,
                 progress: indexed.progress,
             });
@@ -797,6 +840,7 @@ impl StreamReader {
                 .collect(),
             exhausted: next.is_none(),
             budget_exhausted: next.is_some() && !full,
+            apart: plan.apart,
             next_cursor: next.map(|step| {
                 let reading = plan.reading();
                 PageCursor { step, reading }.to_string()

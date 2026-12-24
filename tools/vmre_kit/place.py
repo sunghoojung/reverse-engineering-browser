@@ -10,6 +10,7 @@ Nothing here knows any machine, and nothing runs."""
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from heapq import nlargest
@@ -484,18 +485,26 @@ def _operand(values: list, at: int, width: int, order: str, signed: bool) -> int
 
 def jumps(found: Fit, keys: frozenset = frozenset()) -> Jumps | None:
     """One rule that gives every jump's target from the units after its opcode, or None. `keys` are numbers that
-    stand in the handlers' own code, so a rule with one of them is likelier than one that only fits."""
+    stand in the handlers' own code, so a rule with one of them is likelier than one that only fits.
+
+    A step that went a few units on may be a jump or an instruction of that length. A rule needs a jump that is none:
+    its handler went elsewhere too, or its operand names the target and whole instructions stand between them."""
     values = found.buffer.values
     if found.view.mask is not None:
         return None
-    taken = []
+    taken, ways, starts = [], defaultdict(set), sorted(found.edges.keys() | set(found.positions))
     for position, targets in found.edges.items():
         handler = found.opcodes[found.view.opcode(values[position])]
         length = found.lengths.get(handler)
         beyond = _after(values, position, length) if length else None
-        # An operand lies inside its instruction, where the length of that is known.
-        room = length[1] if length and length[0] == "fixed" else 7
-        taken += [(handler, position, target, min(room, 7)) for target in targets if target != beyond]
+        # An operand lies inside its instruction, which ends before the next one that ran.
+        following = bisect_right(starts, position)
+        room = min(7, length[1] if length and length[0] == "fixed" else 7,
+                   starts[following] - position if following < len(starts) else 7)
+        ways[handler] |= {target - position for target in targets}
+        taken += [(handler, position, target, room) for target in targets if target != beyond]
+    jumped = {handler for handler, *_ in taken if handler in found.lengths or len(ways[handler]) > 1
+              or not 0 < min(ways[handler]) <= LONGEST * found.view.stride}
     where: dict[tuple, dict] = defaultdict(lambda: defaultdict(Counter))
     for handler, position, target, room in taken:
         for width, order in WIDTHS if found.buffer.is_bytes else ((1, "big"),):
@@ -513,7 +522,10 @@ def jumps(found: Fit, keys: frozenset = frozenset()) -> Jumps | None:
                    for offset, count in tried.most_common(1) if count == each[handler]}
         seen = sum(each[handler] for handler in offsets)
         # One jump alone fits some key of every kind. Only a plain target is believable then, or a key from the code.
-        if seen >= 2 or seen and (not key or key in keys):
+        believable = seen >= 2 or not key or key in keys
+        if believable and (jumped & offsets.keys() or not key and any(
+                _between(found, position + offsets[handler] + width, target)
+                for handler, position, target, _ in taken if handler in offsets)):
             rules.append(((seen, not key or abs(key) in keys, -abs(key), width, kind == "xor"),
                           Jumps(kind, key, seen, offsets, width, order)))
     if not rules:
@@ -523,6 +535,15 @@ def jumps(found: Fit, keys: frozenset = frozenset()) -> Jumps | None:
     if best.key and abs(best.key) not in keys and len(rules) > 1 and rules[1][0][0] == best.seen:
         best.rival = rules[1][1]
     return best
+
+
+def _between(found: Fit, position: int, target: int) -> bool:
+    """Whether instructions of known length fill the units from a position up to a target."""
+    at: int | None = position
+    while at is not None and at < target:
+        length = found.lengths.get(found.opcodes.get(found.view.opcode(found.buffer.values[at])))
+        at = _after(found.buffer.values, at, length) if length else None
+    return position < target == at
 
 
 def _resume(found: Fit, order: list, depths: list[int], end: int) -> None:

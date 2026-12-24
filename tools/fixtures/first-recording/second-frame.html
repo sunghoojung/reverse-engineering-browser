@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>a second frame of the same site, used directly</title>
+<script src="answer.js"></script>
+<script>
+let fixed = seed;
+function heard(value) { fixed = step(fixed, value); return value + 1; }
+const open = (n) => new Promise((resolve) => {
+  const frame = document.createElement("iframe");
+  frame.src = "inner.html?n=" + n;
+  frame.onload = () => resolve(frame);
+  document.documentElement.append(frame);
+});
+(async () => {
+  const first = await open(1);
+  fixed = step(fixed, first.contentWindow.twice(seed));
+  const second = await open(2);
+  const inner = second.contentWindow;
+  fixed = step(fixed, inner.twice(7) + inner.document.title.length + inner.held.list[1]);
+  // Each window has its own Array.
+  fixed = step(fixed, inner.held.list instanceof Array ? 1 : inner.held.list instanceof inner.Array ? 2 : 3);
+  inner.held.list.push(...Array.from(inner.document.querySelectorAll("p"), (line) => line.textContent.length));
+  fixed = step(fixed, inner.total());
+  inner.document.body.append(document.createElement("hr"));
+  fixed = step(fixed, inner.document.body.children.length + frames.length);
+  first.remove();
+  fixed = step(fixed, frames.length + (first.contentWindow === null ? 1 : 2));
+  const third = await open(3);
+  third.contentWindow.held.owner = second;
+  fixed = step(fixed, third.contentWindow.twice(3) + third.contentWindow.held.owner.contentWindow.held.list.length);
+  await new Promise((resolve) => { second.onload = resolve; second.contentWindow.location.reload(); });
+  fixed = step(fixed, second.contentWindow.held.list.length);
+  answer(fixed, step(fixed, Math.floor(second.contentWindow.performance.now())));
+})();
+</script>

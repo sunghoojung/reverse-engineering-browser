@@ -68,8 +68,10 @@ editing client configuration. A running connection refuses calls if its file
 changes, disappears, becomes invalid, or its live backend instance changes,
 including replacement at the same port. The refused call returns its error, then
 the server exits with status 3, so the client shows a stopped server rather than
-a connected one whose every call fails. Restoring the old file contents does not
-revive it. It never retries or forwards a pending tool call to another backend.
+a connected one whose every call fails. A call that waits while the session ends
+is answered at once with `code=session_ended`, and the server exits after it.
+Restoring the old file contents does not revive it. It never retries or forwards
+a pending tool call to another backend.
 Reconfirm the intended session and reselect evidence before issuing new work
 after reconnect; this does not transfer authorization.
 Tool requests also carry the startup backend identity as an instance precondition;
@@ -182,8 +184,17 @@ it. It acts only on a session this connection started, never on the
 researcher's own session, and it is hidden without `--allow-session-start`.
 `open_url` reports `capture_observed`; false means the page was not recorded.
 Ending the session, or closing its browser by hand, leaves the connection
-usable: the next call names what ended it and the folder that keeps the
-evidence, and `start_live_session` starts the next session.
+usable. The answer to `session_action end` (`mcp_next`), or the next call after
+the browser was closed, names what ended it and the folder that keeps the
+evidence. The connection then goes on reading that evidence: the first read
+starts an idle backend over the session's folder, for this connection alone,
+which captures nothing, publishes no endpoint and ends with the connection. This
+is how an agent reads and replays a recording, which is whole only after the end.
+`session_action` and the browser tools refuse there, and `--require-live` does not
+apply to it, because the connection was told that the session is over. A
+connection that was opened on another session goes back to that one instead,
+unless its own session has a recording: then it goes back at a second
+`session_action end`. `start_live_session` starts the next session from either.
 The input actions (`list_inputs`, `click`, `type`, `press`, `scroll`) send
 real macOS input and need Accessibility for the app that started the
 session: Origin Trace for app sessions, or the terminal or T3 Code app when an
@@ -195,7 +206,11 @@ ended, unless `duration_seconds` sets a limit. Agent sessions share one
 persistent research profile under `~/.config/origin-trace/agent-sessions/`, so
 a sign-in carries over to the next session; `fresh_profile` starts one signed
 out, and a second session started while another holds the shared profile is
-refused with a cause that names `fresh_profile`. The flags are not
+refused with a cause that names `fresh_profile`. Give test runs a session root
+of their own with `REB_LIVE_SESSION_ROOT`: their names, comments, saved sites
+and sign-ins then stay in it and never reach the researcher's
+([which stores a session uses](../../protocol/http-api.md#which-stores-a-session-uses));
+`stores` in the start result names them. The flags are not
 authorization: start sessions and open URLs only for the authorized target,
 or for public pages the researcher names under SAFETY.md's passive observation rule.
 `complete_recording`, `light_recording` and `native_debugger` are experiments, off
@@ -239,11 +254,12 @@ The loop the tools are built for:
    for links, controls and frames; `get_browser_screenshot` with `refs` 1
    shows the same refs drawn on the page.
 3. `browser_action` `click` or `type` with a `ref` (`clear` and `submit` for
-   forms), `navigate`, `new_tab`, `back`, `forward`, `reload`, `switch_tab`,
+   forms), `hover` for a menu that opens under the pointer, `navigate`, `new_tab`, `back`, `forward`, `reload`, `switch_tab`,
    `close_tab` or `scroll`, then `wait` for `network_idle` or `load`. An input
    answers `confirmed` when its effect was seen, and `dialog` names an open
    alert, confirm, prompt or beforeunload dialog, which `answer_dialog`
-   accepts or dismisses.
+   accepts or dismisses, or one of the browser's own, whose `note` says what to
+   do.
 4. `get_events` with `after` set to the action's `events_after` reads the
    records stored since that action started, which can include other tabs,
    timers and late records of earlier steps; `get_requests` and the other
@@ -284,7 +300,7 @@ scripts/reb-api-mcp.sh --print-config claude --permission auto
 | `read-only` | Structural reads; every result has captured content withheld | Any |
 | `ask` | Also every effectful operation except running captured Wasm, content still withheld | Keep the client asking before each `origin-trace` tool call, as Claude Code does by default for MCP tools |
 | `auto` | The same tools as `ask` | Let the client run `origin-trace` tools without asking: in Claude Code an allow rule for `mcp__origin-trace`; in other clients their own approval setting for this server |
-| `full` | Also `start_live_session`, `session_action`, the browser tools (`get_browser_tabs`, `get_browser_snapshot`, `get_browser_screenshot`, `browser_action`), `get_artifact_text`, `search_artifact_text`, `search_wasm_inspection`, `get_websocket_message`, `get_recording_function_source`, `get_recording_values`, `export_requests_har`, `run_wasm_function`, `get_wasm_runs` and `get_wasm_run_memory`, with content in results | As for `auto`, if the agent should act without asking |
+| `full` | Also `start_live_session`, `session_action`, the browser tools (`get_browser_tabs`, `get_browser_snapshot`, `get_browser_screenshot`, `browser_action`), `get_artifact_text`, `search_artifact_text`, `search_wasm_inspection`, `get_websocket_message`, `get_recording_function_source`, `get_recording_values`, the guest VM states (`get_vm_states`, `get_vm_machine`, `get_vm_program`, `get_vm_steps`, `get_vm_state`, `get_vm_value`, `trace_vm_value`, `get_vm_pictures` and `vm_state_action`), `export_requests_har`, `run_wasm_function`, `get_wasm_runs` and `get_wasm_run_memory`, with content in results | As for `auto`, if the agent should act without asking |
 
 The server cannot see whether the client asks, so `ask` and `auto` list the
 same tools; `get_session_context` reports the level in `mcp_admission` so the

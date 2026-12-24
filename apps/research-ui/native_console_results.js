@@ -93,12 +93,19 @@ function createNativeConsoleResults(ctx) {
   function checkValue(value) {
     if (!value || !types.includes(value.type) || typeof value.text !== 'string' || value.handle != null && !numberId(value.handle)) throw new TypeError('Malformed runtime value');
   }
+  // Text that held lone surrogates, which UTF-8 cannot carry, says so.
+  function loneNote(container, count) {
+    if (!(count > 0)) return;
+    const note = document.createElement('span'); note.className = 'native-console-note';
+    note.textContent = ` (${countText(count, 'lone surrogate')} shown as U+FFFD)`; container.append(note);
+  }
   // Each level expands only when opened, one page at a time, so any depth can be inspected.
-  function renderValue(container, value, scope) {
+  // `entries` marks the value of an [[Entries]] row, whose rows are entries.
+  function renderValue(container, value, scope, entries = false) {
     checkValue(value);
     if (value.handle && ['object', 'function', 'promise'].includes(value.type)) {
       const disclosure = document.createElement('details'); disclosure.className = 'native-console-object';
-      const summary = document.createElement('summary'); appendCode(summary, value.text);
+      const summary = document.createElement('summary'); appendCode(summary, value.text); loneNote(summary, value.lone_surrogates);
       const children = document.createElement('div'); children.className = 'native-console-properties';
       const actions = document.createElement('div'); actions.className = 'native-console-actions';
       const status = document.createElement('div'); status.className = 'native-console-property-status'; status.setAttribute('role', 'status');
@@ -120,14 +127,19 @@ function createNativeConsoleResults(ctx) {
           if (!disclosure.isConnected) return;
           focusBeforeUpdate = document.activeElement;
           if (!result || result.status !== 'ok') throw new Error(result?.text || 'Inspection unavailable. Refresh documents if the connection was lost.');
-          if (!Array.isArray(result.properties) || result.properties.length > 17 || typeof result.more !== 'boolean' || !Number.isInteger(result.offset) || result.offset < 0 || result.offset > pageOffset + 16 || result.more && result.offset <= pageOffset || result.offset < pageOffset && (result.more || result.properties.length !== 0)) throw new TypeError('Malformed property page.');
+          if (!Array.isArray(result.properties) || result.properties.filter(property => !property?.internal && property?.name !== '[[Prototype]]' || entries).length > 16 || typeof result.more !== 'boolean' || !Number.isInteger(result.offset) || result.offset < 0 || result.offset > pageOffset + 16 || result.more && result.offset <= pageOffset || result.offset < pageOffset && (result.more || result.properties.length !== 0)) throw new TypeError('Malformed property page.');
           const fragment = document.createDocumentFragment();
           for (const property of result.properties) {
             if (typeof property.name !== 'string') throw new TypeError('Malformed property name.');
             checkValue(property.value);
             const row = document.createElement('div'); row.className = 'native-console-property';
-            const name = document.createElement('span'); name.className = 'native-console-property-name'; name.textContent = `${property.name}: `;
-            row.append(name); renderValue(row, property.value, scope); fragment.append(row);
+            const name = document.createElement('span'); name.className = 'native-console-property-name'; name.textContent = property.name;
+            // A row that is no property of the object, such as [[Prototype]].
+            if (property.internal && !entries) row.dataset.internal = 'true';
+            loneNote(name, property.name_lone_surrogates); name.append(': '); row.append(name);
+            // An entry of a Map: its key, then its value.
+            if (property.key) { checkValue(property.key); row.className += ' native-console-entry'; renderValue(row, property.key, scope); const arrow = document.createElement('span'); arrow.className = 'native-console-entry-arrow'; arrow.textContent = '=>'; row.append(arrow); }
+            renderValue(row, property.value, scope, property.internal === true && property.name === '[[Entries]]'); fragment.append(row);
           }
           // Replace one property page. Navigating a large object never grows a
           // permanent list or retains detached child pages and their handles.
@@ -137,7 +149,10 @@ function createNativeConsoleResults(ctx) {
           pageUnavailable = pageOffset > 0 && !result.more && result.properties.length === 0 && result.offset <= pageOffset;
           previous.textContent = pageUnavailable ? 'First properties' : 'Previous properties';
           retry.textContent = pageUnavailable ? 'Reload this page' : 'Retry inspection'; retry.hidden = !pageUnavailable;
-          status.textContent = pageUnavailable ? `This page is no longer available (${countText(result.offset, 'property', 'properties')} remain). Return to the first page or reload this page if the object changes.` : result.properties.length ? `Properties ${pageOffset + 1}–${result.offset || result.properties.length}${pageOffset === 0 && result.properties.some(property => property.name === '[[Prototype]]') ? ' + prototype' : ''}` : 'No inspectable properties.';
+          const rows = entries ? ['Entries', 'entry', 'entries'] : ['Properties', 'property', 'properties'];
+          const own = result.properties.filter(property => entries || !property.internal && property.name !== '[[Prototype]]').length;
+          const range = own ? `${rows[0]} ${pageOffset + 1}–${result.offset || own}` : 'No own properties';
+          status.textContent = pageUnavailable ? `This page is no longer available (${countText(result.offset, rows[1], rows[2])} remain). Return to the first page or reload this page if the object changes.` : result.properties.length ? `${range}${!entries && result.properties.some(property => property.name === '[[Prototype]]') ? ' + prototype' : ''}` : entries ? 'No entries.' : 'No inspectable properties.';
           previous.disabled = offset === 0; more.disabled = !result.more;
           pager.hidden = previous.disabled && more.disabled && retry.hidden;
         } catch (error) {
@@ -166,18 +181,20 @@ function createNativeConsoleResults(ctx) {
         const result = await runtime({operation: 'source', handle: value.handle}, scope.target, false, scope.session, scope.generation);
         if (result?.text && disclosure.isConnected) { pager.hidden = true; status.textContent = result.status === 'ok' ? 'Native function source' : 'Source unavailable'; const source = document.createElement('pre'); appendCode(source, result.text); children.replaceChildren(source); disclosure.open = true; loaded = true; changedRow(container.closest('article')); }
       }));
-      // An element describes itself by its tag; window and document describe
-      // themselves as a plain Object, and the runtime lists their listeners
-      // too (getEventListeners(window)). It refuses any other object, and says so.
+      // An element describes itself by its tag; window and document by their
+      // class, and the runtime lists their listeners too
+      // (getEventListeners(window)). A browser from before the Console named
+      // classes calls every object Object. It refuses any other object, and
+      // says so.
       const element = value.text.startsWith('<');
-      if (element || value.type === 'object' && value.text === 'Object') actions.append(button('Event listeners', async () => {
+      if (element || value.type === 'object' && /^(Object|Window|(HTML|XML)?Document)$/.test(value.text)) actions.append(button('Event listeners', async () => {
         const result = await runtime({operation: 'listeners', handle: value.handle}, scope.target, false, scope.session, scope.generation);
         if (!result) return;
         children.replaceChildren(); pager.hidden = true; status.textContent = 'Registered event listeners'; loaded = true; disclosure.open = true;
         if (result.status !== 'ok') { appendText(children, result.text); return; }
         if (!result.properties?.length) children.textContent = 'No registered listeners.';
         for (const property of result.properties || []) {
-          const row = document.createElement('div'); row.className = 'native-console-property'; row.append(document.createTextNode(property.name + ': ')); renderValue(row, property.value, scope); children.append(row);
+          const row = document.createElement('div'); row.className = 'native-console-property'; row.append(document.createTextNode(property.name)); loneNote(row, property.name_lone_surrogates); row.append(': '); renderValue(row, property.value, scope); children.append(row);
         }
         changedRow(container.closest('article'));
       }));
@@ -193,51 +210,72 @@ function createNativeConsoleResults(ctx) {
       }
     } else {
       const output = document.createElement('span'); output.className = 'native-console-primitive'; output.dataset.type = value.type;
-      appendText(output, value.type === 'string' ? JSON.stringify(value.text) : value.text); container.append(output);
+      appendText(output, value.type === 'string' ? JSON.stringify(value.text) : value.text); container.append(output); loneNote(container, value.lone_surrogates);
     }
   }
-  async function awaitValue(container, value, scope, replace = false) {
+  // A command whose own top-level await is pending: the browser says so in the
+  // value. One from before #799 did not, and what begins with await always is.
+  const unfinished = (value, source) => value?.type === 'promise' && (value.top_level_await === true || /^\s*await\b/.test(source));
+  // Where such a command shows its value, to how it takes its result.
+  const commands = new WeakMap();
+  // Asks until the promise settles, for as long as its row is in the transcript
+  // and its document and session are the selected ones. A row that is not drawn
+  // yet, was scrolled away, or stands in a closed panel is still waited for.
+  function awaitValue(container, value, scope) {
     if (container.dataset.awaiting === 'true') return;
-    const started = Date.now(); const token = ctx.generation;
+    const started = Date.now(), token = ctx.generation, row = container.closest('article'), command = commands.get(container);
     // Checks often at first, then once a second, for as long as it takes.
     const delay = () => Date.now() - started < 10000 ? 200 : 1000;
     const wait = String(Number(container.dataset.wait || 0) + 1); container.dataset.wait = wait;
     container.dataset.awaiting = 'true';
-    const current = () => container.dataset.wait === wait && container.isConnected && token === ctx.generation && ctx.session === scope.session && controls.target.value === scope.target;
+    command?.progress('waiting');
+    const current = () => container.dataset.wait === wait && transcript.holds(row) && row.contains(container) && token === ctx.generation && ctx.session === scope.session && controls.target.value === scope.target;
+    function settle(result) {
+      const settled = document.createElement('div'); settled.className = 'native-console-value';
+      if (result.value) { renderValue(settled, result.value, scope); row.dataset.status = result.status; row.dataset.level = result.status === 'ok' ? 'result' : 'error'; }
+      // Stop ended the read while the page was busy. The promise is still there.
+      else appendText(settled, result.status === 'stopped' ? 'Stopped waiting. Await asks again.' : result.text || 'Await stopped');
+      container.querySelector('summary').textContent = result.status === 'rejected' ? 'Promise {<rejected>}' : result.status === 'ok' ? 'Promise {<fulfilled>}' : value.text; container.append(settled);
+    }
     async function tick() {
-      let polling = false;
+      let polling = false, result = null;
       try {
-        if (!current()) return;
-        const result = await runtime({operation: 'await', handle: value.handle}, scope.target, true, scope.session, scope.generation);
-        if (!result || !current()) return;
-        if (result.status === 'pending') { polling = true; setTimeout(tick, delay()); return; }
-        const settled = document.createElement('div'); settled.className = 'native-console-value';
-        if (result.value) { renderValue(settled, result.value, scope); const row = container.closest('article'); row.dataset.status = result.status; row.dataset.level = result.status === 'ok' ? 'result' : 'error'; }
-        else appendText(settled, result.text || 'Await stopped');
-        if (replace && result.value) { container.replaceChildren(); renderValue(container, result.value, scope); }
-        else if (replace) container.replaceChildren(settled);
-        else { container.querySelector('summary').textContent = result.status === 'rejected' ? 'Promise {<rejected>}' : result.status === 'ok' ? 'Promise {<fulfilled>}' : value.text; container.append(settled); }
-        changedRow(container.closest('article'));
+        if (current()) result = await runtime({operation: 'await', handle: value.handle}, scope.target, true, scope.session, scope.generation);
+        if (!current()) result = null;
+        // One that gave way to a command, or was refused, was never asked.
+        polling = ['pending', 'gave_way', 'refused'].includes(result?.status);
+        if (polling) setTimeout(tick, delay());
+        else if (command && result?.value) { commands.delete(container); command.finish(result); }
+        else if (result) settle(result);
       } finally {
         // Only a newer wait owns the flag, so every other exit lets Await run again.
         if (!polling && container.dataset.wait === wait) container.dataset.awaiting = 'false';
       }
+      if (polling) return;
+      if (!result?.value && container.dataset.awaiting !== 'true') command?.progress('left');
+      changedRow(row);
     }
     tick();
   }
   function result(value, source, scope) {
-    const row = document.createElement('article'); row.className = 'native-console-result'; row.dataset.status = value.status; row.dataset.requestId = value.request_id || '';
-    row.dataset.level = value.status === 'ok' ? 'result' : 'error'; row.dataset.commandId = scope.command; row.dataset.commandNumber = scope.command; row.dataset.consoleSession = scope.session; row.dataset.consoleDocument = scope.target;
-    row.setAttribute('aria-label', `Result for command ${scope.command}: ${value.status}`);
+    const row = document.createElement('article'); row.className = 'native-console-result'; row.dataset.requestId = value.request_id || '';
+    row.dataset.commandId = scope.command; row.dataset.commandNumber = scope.command; row.dataset.consoleSession = scope.session; row.dataset.consoleDocument = scope.target;
     const output = document.createElement('div'); output.className = 'native-console-value';
     row.append(output);
-    if (value.value) { row.dataset.type = value.value.type; renderValue(output, value.value, scope); }
-    else { appendText(output, value.text || value.status); location(row, value.location); }
+    let shown = value.value;
+    if (shown) renderValue(output, shown, scope);
+    else { appendText(output, value.text || value.status); loneNote(output, value.lone_surrogates); location(row, value.location); }
     if (Array.isArray(value.stack)) for (const frame of value.stack) { const entry = document.createElement('div'); location(entry, frame); row.append(entry); }
     const details = document.createElement('details'); details.className = 'native-console-result-details';
-    const summary = document.createElement('summary'); summary.textContent = '⋯'; summary.setAttribute('aria-label', `Result details: ${value.status}`);
-    const label = document.createElement('div'); label.className = 'native-console-result-type'; label.textContent = `${value.status} · session ${scope.session} · document ${scope.target} · ${scope.live ? 'live capture' : 'disposable experiment'}`;
-    label.append(button('Copy result', () => value.value ? copyValue(value.value, scope) : copy(value.text || '')), button('Save snippet', () => saveSnippet(source)), button('Experiment activity', async () => {
+    const summary = document.createElement('summary'); summary.textContent = '⋯';
+    const label = document.createElement('div'); label.className = 'native-console-result-type'; const context = document.createTextNode('');
+    function describe(status) {
+      row.dataset.status = status; row.dataset.level = status === 'ok' ? 'result' : 'error'; if (shown) row.dataset.type = shown.type;
+      row.setAttribute('aria-label', `Result for command ${scope.command}: ${status}`); summary.setAttribute('aria-label', `Result details: ${status}`);
+      context.textContent = `${status} · session ${scope.session} · document ${scope.target} · ${scope.live ? 'live capture' : 'disposable experiment'}`;
+    }
+    describe(value.status);
+    label.append(context, button('Copy result', () => shown ? copyValue(shown, scope) : copy(value.text || '')), button('Save snippet', () => saveSnippet(source)), button('Experiment activity', async () => {
       // Each read drains the oldest page of this document's activity, so read
       // until none remains and show every page that arrived.
       const events = []; let dropped = 0, read = false, reply;
@@ -249,14 +287,19 @@ function createNativeConsoleResults(ctx) {
       } while (reply.more === true);
       if (read) document.dispatchEvent(new CustomEvent('reb-console-traffic', {detail: {session: scope.session, target: scope.target, request: value.request_id, events, dropped}}));
     })); details.append(summary, label); row.append(details); transcript.add({node: row, command: source});
-    if (value.value?.type === 'promise' && /^\s*await\b/.test(source)) awaitValue(output, value.value, scope, true);
+    if (unfinished(value.value, source)) {
+      commands.set(output, {progress: scope.progress, finish(result) {
+        shown = result.value; describe(result.status); output.replaceChildren(); renderValue(output, shown, scope); scope.progress(result.status);
+      }});
+      awaitValue(output, value.value, scope);
+    }
     return row;
   }
   function logRow(message) {
     const row = document.createElement('article'); row.className = 'native-console-result native-console-log'; row.dataset.level = message.level;
     const time = document.createElement('span'); time.className = 'native-console-time'; time.textContent = new Date(message.time).toLocaleTimeString(); row.append(time);
-    const output = document.createElement('pre'); appendText(output, message.text); row.append(output); location(row, message);
-    if (message.stack) { const details = document.createElement('details'); const summary = document.createElement('summary'); summary.textContent = 'Stack'; const stack = document.createElement('pre'); appendText(stack, message.stack); details.append(summary, stack); row.append(details); }
+    const output = document.createElement('pre'); appendText(output, message.text); loneNote(output, message.lone_surrogates); row.append(output); location(row, message);
+    if (message.stack) { const details = document.createElement('details'); const summary = document.createElement('summary'); summary.textContent = 'Stack'; const stack = document.createElement('pre'); appendText(stack, message.stack); loneNote(stack, message.stack_lone_surrogates); details.append(summary, stack); row.append(details); }
     return row;
   }
   function logs(value, epoch = ctx.outputGeneration) {
@@ -269,5 +312,5 @@ function createNativeConsoleResults(ctx) {
         text: `${new Date(message.time).toLocaleTimeString()}${message.text}${locationText(message)}${message.stack ? `Stack${message.stack}` : ''}`});
     }
   }
-  return {changedRow, boundary, button, appendCode, copyValue, renderValue, result, logs};
+  return {changedRow, boundary, button, loneNote, appendCode, copyValue, renderValue, unfinished, result, logs};
 }

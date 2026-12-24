@@ -189,7 +189,14 @@ if [[ "${embedded_session}" == 1 ]]; then
   chmod 600 "${handshake_temporary}"
   mv "${handshake_temporary}" "${session_handshake}"
 else
-  "${open_command}" -n "${origin_trace_app}" --args --store "${store_path}" \
+  # The window is given the root and the stores of this session: its own rule
+  # (RecordedSession.swift) does not know a checkout, and what it opens or
+  # starts later belongs to the same root.
+  REB_LIVE_SESSION_ROOT="${live_session_root}" \
+    REB_LOCAL_ANALYST_STORE="${local_analyst_store}" \
+    REB_API_COLLECTION_STORE="${api_collection_store}" \
+    REB_JS_INVOCATION_SITE_STORE="${js_invocation_site_store}" \
+    "${open_command}" -n "${origin_trace_app}" --args --store "${store_path}" \
     --trace-store "${trace_store_path}" --signal-store "${signal_store_path}" \
     --artifacts "${artifact_store_path}" \
     --broker-socket "${socket_path}" \

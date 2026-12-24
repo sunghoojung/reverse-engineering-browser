@@ -1,0 +1,28 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>what came last to the platform</title>
+<script src="answer.js"></script>
+<body>
+<button id="opens" commandfor="sheet" command="show-modal">open</button><button id="owns" commandfor="list" command="--add">add</button><button id="tips" popovertarget="tip">tip</button>
+<dialog id="sheet"><button id="closes" commandfor="sheet" command="close" value="done">close</button></dialog><div id="tip" popover>tip</div><ul id="list"><li>1<li>2<li>3</ul><div id="other"></div>
+<script>
+(async () => {
+  let fixed = seed;
+  const note = (value) => { fixed = step(fixed, Number(value)); }, id = (name) => document.getElementById(name), tried = async (work) => { try { return await work(); } catch (error) { return error.name.length; } };
+  // Buttons that need no script, and the events they send.
+  const heard = []; for (const [name, type] of [["sheet", "command"], ["sheet", "close"], ["list", "command"], ["tip", "beforetoggle"], ["tip", "toggle"]]) id(name).addEventListener(type, (event) => heard.push(name + type + (event.command ?? event.newState ?? "") + (event.source?.id ?? "")));
+  id("opens").click(); note(id("sheet").open); id("closes").click(); note(id("sheet").open); note(id("sheet").returnValue.length); id("owns").click(); id("tips").click(); note(id("tip").matches(":popover-open")); id("tip").hidePopover(); await new Promise((go) => setTimeout(go, 30)); note(heard.length); heard.sort().forEach((one) => note(one.length));
+  // Events as values that can be waited for, taken and mapped.
+  if (typeof id("list").when === "function") { const taken = id("list").when("tick").map((event) => event.detail * 2).filter((value) => value > 2).take(3).toArray(), stop = new AbortController(), seen = []; id("list").when("tick").subscribe({ next: (event) => seen.push(event.detail) }, { signal: stop.signal }); for (let at = 0; at < 9; at += 1) { if (at === 4) stop.abort(); id("list").dispatchEvent(new CustomEvent("tick", { detail: at })); } note((await taken).reduce((all, one) => all + one, 0)); note(seen.length);
+    const own = new Observable((to) => { let left = 3; const timer = setInterval(() => { to.next(left); if (--left === 0) to.complete(); }, 2); to.addTeardown(() => { clearInterval(timer); note(left); }); }); note(await own.reduce((all, one) => all * 10 + one, 0)); note(await own.first()); note(await tried(() => new Observable((to) => to.error(new RangeError("own"))).toArray())); note((await Observable.from([1, 2, 3]).switchMap((one) => [one, one]).toArray()).length); } else note(6);
+  // Text of a stranger, made safe, and nodes that move and keep their state.
+  if (id("other").setHTML) { id("other").setHTML('<b onclick="x()">bold</b><script>x()<\/script><i data-x="1">i</i>'); note(id("other").innerHTML.length); id("other").setHTML("<b>bold</b><i>i</i>", { sanitizer: { elements: ["b"] } }); note(id("other").childElementCount); note(await tried(() => new Sanitizer({ elements: ["p", "a"] }).get().elements.length)); note(Document.parseHTML("<p>one<script>1<\/script></p>").querySelectorAll("p, script").length); } else note(7);
+  const part = document.createElement("li"); part.tabIndex = 0; list.append(part); part.focus(); list.moveBefore?.(part, list.firstChild); note(document.activeElement === part); note(list.firstChild === part);
+  // Iterators that are put together, and what ends by itself.
+  note(typeof Iterator.concat === "function" ? Iterator.concat([1, 2], new Set([3])).toArray().length : 3); note(typeof Iterator.zip === "function" ? Iterator.zip([[1, 2], [3, 4]]).map(([a, b]) => a * b).reduce((all, one) => all + one) : 11); note([3, 1, 2].with(1, 9).toSorted()[2]); note([1, 2, 3].toSpliced(1, 1).length); note(Array.from({ length: 3 }, (_, at) => at).values().flatMap((at) => [at, at]).drop(1).take(4).toArray().length);
+  const ended = []; await (async () => { await using later = new AsyncDisposableStack(); later.defer(async () => { await null; ended.push(1); }); later.adopt(5, (value) => ended.push(value)); using now = { [Symbol.dispose]() { ended.push(ended.length); } }; void now; ended.push(8); })(); note(ended.join("")); note(await tried(() => { using wrong = { [Symbol.dispose]() { throw new RangeError("a"); } }; void wrong; throw new TypeError("b"); }));
+  // Colours, sheets and styles that the page asks as objects.
+  const sheet = new CSSStyleSheet(); sheet.replaceSync("@layer own { #other { --deep: 4; width: 40px; & b { color: red } } } @scope (#list) { li { height: 10px } }"); document.adoptedStyleSheets = [sheet]; note(sheet.cssRules.length); note(sheet.cssRules[0].cssRules[0].cssRules?.length ?? 0); note(id("other").computedStyleMap().get("width").value); note(id("other").computedStyleMap().get("--deep").length); id("other").attributeStyleMap.set("width", CSS.px(12)); note(id("other").offsetWidth); note(new CSSUnitValue(3, "em").add(CSS.px(2)).toString().length); note(CSSStyleValue.parse("transform", "translate(3px, 4px)").is2D);
+  answer(fixed, step(fixed, Math.floor(performance.now())));
+})();
+</script>

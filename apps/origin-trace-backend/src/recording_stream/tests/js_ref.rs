@@ -39,6 +39,12 @@ const TABLE: &[(u8, &str, &[&str])] = &[
     (23, "SuspendGenerator", &[]),
     (24, "CallUndefinedReceiver0", &[]),
     (25, "StaGlobal", &[]),
+    (26, "CallJSRuntime", &["UImm"]),
+    (27, "CallRuntime", &["UImm"]),
+    (28, "TestEqualStrict", &["Reg"]),
+    (29, "Mov", &["Reg", "RegOut"]),
+    (30, "LdaCurrentContextSlot", &["ContextSlot"]),
+    (31, "LdaImmutableCurrentContextSlot", &["ContextSlot"]),
 ];
 
 /// V8's own answers for a bytecode of the table, as the stream's table says
@@ -89,12 +95,25 @@ pub fn table_json() -> String {
 pub enum JI {
     /// Where the next bytecode is, for jumps and handler ranges.
     Label(usize),
+    /// The source position of the next bytecode, which begins a statement or an
+    /// expression there. In a function that names one, every other bytecode has
+    /// none; in one that names none, each has a position of its own.
+    Statement(u32),
+    Expression(u32),
     Smi(i64),
     Star(u8),
     Ldar(u8),
     Add(u8),
     Sub(u8),
     Inc,
+    /// Whether the accumulator is what the register holds: 1 or 0.
+    Same(u8),
+    /// Copies the first register to the second.
+    Mov(u8, u8),
+    /// What a variable of the scope holds, for which a register stands in here:
+    /// one the program may assign again, and one that it never does.
+    Variable(u8),
+    Constant(u8),
     Jump(usize),
     JumpIfTrue(usize),
     JumpIfFalse(usize),
@@ -113,6 +132,10 @@ pub enum JI {
     /// Stores the accumulator where only other code sees it.
     Store,
     CallFn(u32),
+    /// `CallJSRuntime` of `Reflect.apply`, which leaves no frame of its own.
+    CallReflect(u32),
+    /// `CallRuntime`, from which no function of the page is called directly.
+    CallRuntime(u32),
     CallVia(u32),
     CallHost(u32),
     CallWasm(u32, u32),
@@ -158,6 +181,7 @@ struct Flat {
     id: u8,
     scale: u8,
     op: JI,
+    position: Option<(u32, u32)>,
 }
 
 pub struct Encoded {
@@ -195,7 +219,13 @@ fn id_of(op: &JI) -> u8 {
         JI::Suspend => 23,
         JI::CallAcc => 24,
         JI::Store => 25,
-        JI::Label(_) => unreachable!(),
+        JI::CallReflect(_) => 26,
+        JI::CallRuntime(_) => 27,
+        JI::Same(_) => 28,
+        JI::Mov(..) => 29,
+        JI::Variable(_) => 30,
+        JI::Constant(_) => 31,
+        JI::Label(_) | JI::Statement(_) | JI::Expression(_) => unreachable!(),
     }
 }
 
@@ -214,19 +244,35 @@ pub fn encode(f: &JsFn) -> Encoded {
         id: 2,
         scale: 0,
         op: JI::Inc,
+        position: None,
     }];
     let mut label = HashMap::new();
+    let mut position = None;
     for ins in &f.ins {
-        if let JI::Label(l) = ins.op {
-            label.insert(l, flat.len());
-        } else {
-            flat.push(Flat {
+        match ins.op {
+            JI::Label(l) => {
+                label.insert(l, flat.len());
+            }
+            JI::Statement(at) => position = Some((at, 1)),
+            JI::Expression(at) => position = Some((at, 0)),
+            _ => flat.push(Flat {
                 id: id_of(&ins.op),
                 scale: ins.scale,
                 op: ins.op.clone(),
-            });
+                position: position.take(),
+            }),
         }
     }
+    if flat.iter().all(|op| op.position.is_none()) {
+        for (n, op) in flat.iter_mut().enumerate() {
+            op.position = Some((10 + 2 * n as u32, 1));
+        }
+    }
+    let positions: Vec<(usize, (u32, u32))> = flat
+        .iter()
+        .enumerate()
+        .filter_map(|(n, op)| Some((n, op.position?)))
+        .collect();
     // Layout.
     let (mut starts, mut op_offs) = (Vec::new(), Vec::new());
     let mut at = 0u32;
@@ -250,7 +296,9 @@ pub fn encode(f: &JsFn) -> Encoded {
         let rel = |l: &usize| starts[label[l]] as i64 - op_offs[n] as i64;
         let values: Vec<i64> = match &op.op {
             JI::Smi(v) => vec![*v],
-            JI::Star(r) | JI::Ldar(r) | JI::Add(r) | JI::Sub(r) => vec![*r as i64],
+            JI::Star(r) | JI::Ldar(r) | JI::Add(r) | JI::Sub(r) | JI::Same(r) => vec![*r as i64],
+            JI::Mov(from, to) => vec![*from as i64, *to as i64],
+            JI::Variable(slot) | JI::Constant(slot) => vec![*slot as i64],
             JI::Jump(l) | JI::JumpIfTrue(l) | JI::JumpIfFalse(l) => vec![rel(l)],
             JI::JumpLoop(l) => vec![-rel(l), 0],
             JI::JumpConst(l) | JI::JumpIfTrueConst(l) | JI::JumpIfFalseConst(l) => {
@@ -262,7 +310,11 @@ pub fn encode(f: &JsFn) -> Encoded {
                 constants.extend(labels.iter().map(rel));
                 vec![start, labels.len() as i64, *base as i64]
             }
-            JI::CallFn(g) | JI::CallVia(g) | JI::CallHost(g) => vec![*g as i64],
+            JI::CallFn(g)
+            | JI::CallReflect(g)
+            | JI::CallRuntime(g)
+            | JI::CallVia(g)
+            | JI::CallHost(g) => vec![*g as i64],
             JI::CallWasm(a, b) => vec![*a as i64, *b as i64],
             JI::CallWasmAcc(a) => vec![*a as i64, 0],
             _ => vec![],
@@ -304,7 +356,7 @@ pub fn encode(f: &JsFn) -> Encoded {
         total,
         handlers.len() as u32,
         // The positions of the bytecodes and the function's own, first.
-        flat.len() as u32 + 1,
+        positions.len() as u32 + 1,
         constants.len() as u32,
         1,
         4,
@@ -324,8 +376,8 @@ pub fn encode(f: &JsFn) -> Encoded {
     for v in [u32::MAX, 5, 1] {
         blob.extend_from_slice(&v.to_le_bytes());
     }
-    for (n, start) in starts.iter().enumerate() {
-        for v in [*start, 10 + 2 * n as u32, 1] {
+    for (n, (position, flags)) in positions {
+        for v in [starts[n], position, flags] {
             blob.extend_from_slice(&v.to_le_bytes());
         }
     }
@@ -476,10 +528,12 @@ impl World {
         match &op.op {
             JI::Smi(v) => *acc = *v,
             JI::Star(r) => regs[*r as usize] = *acc,
-            JI::Ldar(r) => *acc = regs[*r as usize],
+            JI::Ldar(r) | JI::Variable(r) | JI::Constant(r) => *acc = regs[*r as usize],
             JI::Add(r) => *acc += regs[*r as usize],
             JI::Sub(r) => *acc -= regs[*r as usize],
             JI::Inc => *acc += 1,
+            JI::Same(r) => *acc = i64::from(*acc == regs[*r as usize]),
+            JI::Mov(from, to) => regs[*to as usize] = regs[*from as usize],
             JI::Jump(l) | JI::JumpConst(l) => return After::Next(to(l)),
             JI::JumpIfTrue(l) | JI::JumpIfTrueConst(l) => return branch(self, *acc != 0, l),
             JI::JumpIfFalse(l) | JI::JumpIfFalseConst(l) => return branch(self, *acc == 0, l),
@@ -494,9 +548,13 @@ impl World {
             }
             JI::Return | JI::Suspend => return After::Next(pc),
             JI::Throw => return After::Fail(Exc::Js),
-            JI::CallFn(g) | JI::CallVia(g) | JI::CallHost(g) => {
+            JI::CallFn(g)
+            | JI::CallReflect(g)
+            | JI::CallRuntime(g)
+            | JI::CallVia(g)
+            | JI::CallHost(g) => {
                 let route = match op.op {
-                    JI::CallFn(_) => 0,
+                    JI::CallFn(_) | JI::CallReflect(_) | JI::CallRuntime(_) => 0,
                     JI::CallVia(_) => 1,
                     _ => 2,
                 };
@@ -520,7 +578,7 @@ impl World {
                     return After::Fail(e);
                 }
             }
-            JI::Label(_) => unreachable!(),
+            JI::Label(_) | JI::Statement(_) | JI::Expression(_) => unreachable!(),
         }
         let _ = (f, NO_CALLER);
         After::Next(pc + 1)

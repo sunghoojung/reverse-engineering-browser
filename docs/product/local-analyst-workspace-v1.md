@@ -16,7 +16,9 @@ explicitly authorized document, where target scope and consent remain visible.
 The versioned library is stored locally with atomic replacement and user-only
 permissions. The browser development server defaults to
 `build/sessions/local-analyst-workspace-v1.json`. The native application uses
-`Application Support/Origin Trace/local-analyst-workspace-v1.json`.
+`Application Support/Origin Trace/local-analyst-workspace-v1.json`. A session
+root named with `REB_LIVE_SESSION_ROOT` has
+[a library of its own](../../protocol/http-api.md#which-stores-a-session-uses).
 
 The library supports:
 

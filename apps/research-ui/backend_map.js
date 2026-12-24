@@ -5,8 +5,11 @@
  * name, token and host in the map comes from captured traffic, so all of it
  * is inserted as text. Evidence buttons open the Traffic row they cite. The
  * map is read when the screen opens and on Refresh, and a failed read keeps
- * the last map on screen. */
+ * the last map on screen. The first map of a long session takes a while, so a
+ * read says how far it is until the map is there. */
 const BACKEND_MAP_FORMAT = 'reb-backend-map-v1';
+/* How long one read waits for the map before it says how far the map is. */
+const BACKEND_MAP_WAIT_MS = 2000;
 /* Detail tokens a Stack row shows before the rest go to its detail pane. */
 const BACKEND_MAP_ROW_TOKENS = 2;
 const BACKEND_MAP_ROLE = {
@@ -38,6 +41,15 @@ function isBackendMap(map) {
 function backendMapCount(value, one, many = `${one}s`) {
   const count = Number(value || 0);
   return `${count.toLocaleString()} ${count === 1 ? one : many}`;
+}
+
+/** How far a map that is being made is, as the last answer said. */
+function backendMapProgress(progress) {
+  const {phase, done = 0, total = 0} = progress ?? {};
+  if (phase === 'request_index') return `Reading the event store: ${total > 0 ? Math.floor(done / total * 100) : 0}%`;
+  if (phase === 'requests') return `Reading requests: ${done.toLocaleString()} of ${total.toLocaleString()}`;
+  if (phase === 'scripts') return `Reading scripts: ${done.toLocaleString()} of ${total.toLocaleString()}`;
+  return 'Reading every captured request…';
 }
 
 /** One line on what the map covers, and whether it can say much at all.
@@ -450,25 +462,34 @@ function createBackendMapPanel({root, openRow, openArtifact = () => {}}) {
     loading = true;
     refreshButton.disabled = true;
     root.setAttribute('aria-busy', 'true');
-    if (!map) say('loading', 'Reading every captured request…');
+    if (!map) say('loading', backendMapProgress());
+    const asked = Date.now();
     try {
-      const headers = tag ? {'If-None-Match': tag} : {};
-      const response = await fetch('/api/backend-map', {cache: 'no-store', headers, signal: current.signal});
-      if (current.signal.aborted) return;
-      if (response.status === 304 && map) {
-        loading = false;
+      for (;;) {
+        const headers = tag ? {'If-None-Match': tag} : {};
+        const response = await fetch(`/api/backend-map?wait_ms=${BACKEND_MAP_WAIT_MS}`, {cache: 'no-store', headers, signal: current.signal});
+        if (current.signal.aborted) return;
+        if (response.status !== 304 || !map) {
+          const body = await response.json().catch(() => null);
+          if (current.signal.aborted) return;
+          if (!response.ok) throw new Error(body?.error || `the backend answered ${response.status}`);
+          // The map goes on without this read, and the next one waits for it.
+          if (response.status === 202) {
+            say('loading', backendMapProgress(body?.progress));
+            continue;
+          }
+          if (!isBackendMap(body)) throw new Error('the answer is not a reb-backend-map-v1 document');
+          map = body;
+          tag = response.headers.get('etag');
+        }
         failure = '';
+        // One an earlier read left can lack what was captured since: it is
+        // shown while the map of now is made.
+        loading = map.store_changed === true && map.analyzed_up_to_ms < asked;
         render();
-        return;
+        if (!loading) return;
+        say('loading', backendMapProgress());
       }
-      const body = await response.json().catch(() => null);
-      if (!response.ok) throw new Error(body?.error || `the backend answered ${response.status}`);
-      if (!isBackendMap(body)) throw new Error('the answer is not a reb-backend-map-v1 document');
-      map = body;
-      tag = response.headers.get('etag');
-      loading = false;
-      failure = '';
-      render();
     } catch (error) {
       if (current.signal.aborted) return;
       loading = false;
@@ -500,6 +521,7 @@ function createBackendMapPanel({root, openRow, openArtifact = () => {}}) {
   refreshButton.addEventListener('click', () => refresh());
   arrowList($('.backend-map-stack-list'));
   arrowList($('.backend-map-host-list'));
+  render();
 
   return {
     setVisible(next) {
@@ -513,4 +535,4 @@ function createBackendMapPanel({root, openRow, openArtifact = () => {}}) {
   };
 }
 
-if (typeof module === 'object' && module?.exports) module.exports = {isBackendMap, backendMapCoverage, backendMapGroups, backendMapTokens, createBackendMapPanel};
+if (typeof module === 'object' && module?.exports) module.exports = {isBackendMap, backendMapProgress, backendMapCoverage, backendMapGroups, backendMapTokens, createBackendMapPanel};

@@ -44,6 +44,8 @@ FLOOR_KIB = 5 * GIB
 UNSEEN_KIB = 5 * GIB
 ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
 LINKED = (".a", ".dylib", ".pak")
+# Nothing is generated from these: once removed, only an unused object is left.
+COMPILED = (".cc", ".mm", ".h")
 # GN and Siso read these from an output folder: manifests, arguments, and the
 # depfiles that most generated-source steps keep on disk.
 NAMED_IN = (".ninja", ".gn", ".gni", ".d")
@@ -56,8 +58,9 @@ def changed_sources(repository, before, after):
     """Every path below src/ that differs between two integration commits.
 
     The sync that follows writes overlay files and applies patches after the
-    ones already applied. It cannot take anything back, so any other difference
-    is refused with what to do about it.
+    ones already applied. The carry deletes a removed overlay file from the copy
+    (`removed_overlays`). Nothing else can be taken back, so any other
+    difference is refused with what to do about it.
     """
     def git(*arguments):
         return subprocess.check_output(["git", "-C", str(repository), *arguments], stderr=subprocess.DEVNULL)
@@ -83,10 +86,10 @@ def changed_sources(repository, before, after):
         if path.startswith("browser/config/"):
             raise ValueError(f"The pin {path} changed. " + FRESH)
         if path.startswith(OVERLAY):
-            if status == "D":
-                raise ValueError(f"The overlay file {path[len(OVERLAY):]} was removed or renamed, and the copy "
-                                 "would keep it. " + FRESH)
-            if not is_file:
+            if status == "D" and not path.endswith(COMPILED):
+                raise ValueError(f"The overlay file {path[len(OVERLAY):]} was removed or renamed, and what was "
+                                 "generated from it would stay in the copy. " + FRESH)
+            if status != "D" and not is_file:
                 raise ValueError(f"The overlay entry {path[len(OVERLAY):]} is not a regular file. " + FRESH)
             sources.add("brave/" + path[len(OVERLAY):])
             continue
@@ -117,6 +120,24 @@ def changed_sources(repository, before, after):
                                  "one would stay in the copy. " + FRESH)
             sources.update(STACK_ROOTS[folder] + str(path) for path in patch_paths([patch]))
     return sorted(sources)
+
+
+def removed_overlays(repository, before, after, brave):
+    """The overlay files, below Brave, that only the older commit has.
+
+    A fresh checkout has none of them, so the copy must not either: a source
+    that still names one has to fail, not compile against it. One that stood in
+    for a file of Brave's own cannot be followed, since that file is gone.
+    """
+    names = subprocess.check_output(["git", "-C", str(repository), "diff", "--name-only", "-z", "--no-renames",
+                                     "--diff-filter=D", before, after, "--", OVERLAY]).split(b"\0")
+    removed = [os.fsdecode(name)[len(OVERLAY):] for name in names if name]
+    for path in removed:
+        if subprocess.run(["git", "-C", str(brave), "cat-file", "-e", f"HEAD:{path}"], stderr=subprocess.DEVNULL,
+                          check=False).returncode == 0:
+            raise ValueError(f"The removed overlay file {path} replaced one of Brave's own, which the copy does not "
+                             "have. " + FRESH)
+    return removed
 
 
 # The copy.

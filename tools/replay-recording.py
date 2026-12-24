@@ -3,11 +3,15 @@
 
   tools/replay-recording.py --session <session folder> --program <reb-replay> \\
       --confirm-offline-execution [--stream N] [--global DUMP.json[.gz]] \\
-      [--worker-global DUMP.json[.gz]] [--values RECIPE.json] [--v8-flags FLAGS] [--seconds N]
+      [--worker-global DUMP.json[.gz]]... [--values RECIPE.json] [--v8-flags FLAGS] [--seconds N]
 
 A stream is the recording of one thread. Without --stream every stream is replayed,
-one after the other, and each gets a line: matched, or where and why not. A thread
-of a worker gets the dump of --worker-global when there is one.
+one after the other, and each gets a line: matched, or where and why not.
+
+A thread gets the dump of its own kind of global. Each dump says which one it is of,
+so --worker-global can be given once for each kind of worker a page has. When dumps
+are given and none is of a thread's kind, that thread is not replayed: with another
+global it would leave its recording for a reason that is not the page's.
 
 It runs the page's recorded code again, so it asks for that confirmation each
 time, and SAFETY.md says when it may be used. The program runs without a network
@@ -25,6 +29,12 @@ replay (`replay=<number>`), marks every such answer, and never takes it for the
 recording. Evidence packages leave it out, and `capture clear` removes it with the
 recording.
 
+A run without a verdict stays, with what the program printed in program.log, and so
+does one that the program refused. With --discard-failed their folders go, as they
+hold nothing of the page's run. With --owner-pid the run ends when that process is not
+the parent any more, so that a program that was killed leaves no replay behind, and the
+first line printed is the folder, so that the owner can remove it when this is killed.
+
 The exit code is the program's: 0 matched, 3 left the recording, 4 refused,
 5 matched what a recording that is not whole holds, 2 could not start, and 1
 when the program failed or was stopped. Of several streams it is the worst one's.
@@ -39,21 +49,27 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import struct
 import subprocess
 import sys
 import time
 
 FOLDER = "recording-replays"
 LOCK = "recorder.lock"
-VERDICTS = {0: "matched", 3: "left", 4: "refused", 5: "matched_incomplete"}
+REFUSED = 4
+VERDICTS = {0: "matched", 3: "left", REFUSED: "refused", 5: "matched_incomplete"}
 CANNOT_START = 2
 FAILED = 1
 # The exit codes from the worst to the best, for a run of several streams.
-WORST_FIRST = (FAILED, 3, 4, CANNOT_START, 5, 0)
-# The threads that have the global of a worker.
-WORKERS = (2, 3, 4)
+WORST_FIRST = (FAILED, 3, REFUSED, CANNOT_START, 5, 0)
 THREADS = {1: "main thread", 2: "dedicated worker", 3: "shared worker", 4: "service worker", 5: "worklet",
            6: "audio worklet"}
+# The global each kind of thread has, as its dump names it, and the file in which
+# `collect.mjs --page full` leaves that dump. No dump is made of the other worklets,
+# whose globals the recording does not tell apart.
+GLOBALS = {1: ("Window", "full.json"), 2: ("DedicatedWorkerGlobalScope", "worker.json"),
+           3: ("SharedWorkerGlobalScope", "shared-worker.json"), 4: ("ServiceWorkerGlobalScope", "service-worker.json"),
+           6: ("AudioWorkletGlobalScope", "audio-worklet.json")}
 MIB = 1 << 20
 # The replay of a complete stream is as long as the stream, and that of a light one
 # as long as the steps it adds, which nothing tells beforehand. So the free disk is
@@ -69,8 +85,12 @@ ENDINGS = ("stream_end", "process_exit", "neither")
 # Enough for every reason reb-recording-verify has for what the browser said.
 MOST_REASONS = 8
 MOST_REASON = 300
+# V8's own data, which the browser's build leaves beside the program.
+PROGRAM_DATA = ("icudtl.dat", "snapshot_blob.bin")
 # What run.json repeats of the program's report.
 MOST_WHY = 2000
+OLDER = ("this program is older than the browser that made the recording, and the reb-replay built with that "
+         "browser may play it")
 # A line of values.jsonl repeats what did not change since the one before, so a long
 # replay of a large state can take more than all else here.
 MOST_VALUES = 1024 * MIB
@@ -125,22 +145,20 @@ def rules(kind, paths):
 def darwin_profile(program, recording, out):
     """A sandbox that denies everything a replay does not need.
 
-    The program may read itself and what lies beside it, the recording and its own
-    folder, and the system's libraries. It may write its own folder, signal
-    itself, and nothing else: no network, no other process, no other file."""
-    home = Path.home().resolve()
-    if home.is_relative_to(program.parent):
-        raise Refused(f"{program.parent} holds the home folder, which the program would then read; "
-                      "put the program in a folder of its own")
-    readable = [program.parent, recording, out]
-    ancestors = sorted({str(parent) for path in readable for parent in path.parents})
+    The program may read itself and the two files it was built with, the recording and
+    its own folder, and the system's libraries. It may write its own folder, signal
+    itself, and nothing else: no network, no other process, no other file. What else
+    stands beside the program is not its business: it may stand among downloads."""
+    readable = [recording, out]
+    files = [program, *(program.with_name(name) for name in PROGRAM_DATA)]
+    ancestors = sorted({str(parent) for path in [*files, *readable] for parent in path.parents})
     system = rules("subpath", ["/usr/lib", "/System"])
     return (f"(version 1)(deny default)"
             f"(allow process-exec (literal {quoted(program)}))"
             f"(allow file-read* {rules('literal', ['/', '/dev/null', '/dev/random', '/dev/urandom'])}{system})"
             # The data volume is also reachable under /System.
             f"(deny file-read* {rules('subpath', ['/System/Volumes/Data'])})"
-            f"(allow file-read* {rules('subpath', readable)})"
+            f"(allow file-read* {rules('subpath', readable)}{rules('literal', files)})"
             f"(allow file-read-metadata {rules('literal', ancestors)})"
             f"(allow file-map-executable (literal {quoted(program)}){system})"
             f"(allow file-write* (subpath {quoted(out)})(literal \"/dev/null\"))"
@@ -152,8 +170,8 @@ def isolated(command, recording, out):
     if sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").exists():
         profile = darwin_profile(Path(command[0]), recording, out)
         return (["/usr/bin/sandbox-exec", "-p", profile, *command],
-                "sandbox-exec: no network; reads its own folders and the system's libraries; "
-                "writes its own folder; signals itself only")
+                "sandbox-exec: no network; reads the recording, its own files and folder, and the system's "
+                "libraries; writes its own folder; signals itself only")
     if sys.platform.startswith("linux") and shutil.which("unshare"):
         prefix = ["unshare", "--user", "--map-root-user", "--net"]
         if subprocess.run([*prefix, "true"], capture_output=True, check=False).returncode == 0:
@@ -174,6 +192,17 @@ def input_bytes(path):
     if len(data) > MOST_INPUT:
         raise Refused(f"{path} is larger than {MOST_INPUT // MIB} MiB")
     return data
+
+
+def global_named(data, path):
+    """Which global a dump of tools/global-shape is of."""
+    try:
+        name = json.loads(data)["exposure"]["global"]
+        if isinstance(name, str):
+            return name
+    except (ValueError, KeyError, TypeError, RecursionError):
+        pass
+    raise Refused(f"{path} is no dump of tools/global-shape/collect.mjs: it does not say which global it is of")
 
 
 class Values:
@@ -278,7 +307,9 @@ class Values:
             lines.append(f"  place {at} ({place.language}): {said}")
         agreed = self.replay_values.agreed(report)
         if states > agreed:
-            lines.append(f"  {states - agreed} of the {states} states come after the last thing that agreed; "
+            after = ("the page read what the recording does not say" if report.get("verdict") == "matched_incomplete"
+                     else "the last thing that agreed")
+            lines.append(f"  {states - agreed} of the {states} states come after {after}; "
                          "they say `\"agreed\": false`")
         if made is not None and made["cut"] is not None:
             lines.append(f"  values.jsonl holds {made['states']} states and is not whole: {made['cut']}")
@@ -332,6 +363,17 @@ def recorded_bytes(recording, stream):
     return sum(path.stat().st_size for path in (recording / "streams" / str(stream)).glob("*.rebr"))
 
 
+def recorded_sources(recording, stream):
+    """The digest of the sources of the browser that made the recording: the high half
+    of the third word of the stream_begin record. 0 when it wrote none."""
+    try:
+        with open(recording / "streams" / str(stream) / "0.rebr", "rb") as file:
+            begin = struct.unpack("<4Q", file.read(64 + 4 * 8)[64:])
+    except (OSError, struct.error):
+        return 0
+    return begin[3] >> 32 if begin[0] >> 48 == 0x8104 else 0
+
+
 def streams_of(recording):
     """The number of each stream there is, with the kind of its thread where the
     recorder's manifest has it. The folders count: a recorder that was killed left
@@ -381,7 +423,7 @@ def raise_it(error):
     raise error
 
 
-def watched(run, log, folder, seconds):
+def watched(run, log, folder, seconds, owner=None):
     """Runs the program to its end: (its exit code, why it was stopped)."""
     # The page's own code is what runs, so it gets nothing of this process: no
     # variable, no input, no open file.
@@ -393,6 +435,8 @@ def watched(run, log, folder, seconds):
             try:
                 return program.wait(LOOK_EVERY), None
             except subprocess.TimeoutExpired:
+                if owner is not None and os.getppid() != owner:
+                    return None, "stopped when the program that asked for it was gone"
                 if time.monotonic() > until:
                     return None, f"stopped after {seconds} seconds"
                 if shutil.disk_usage(folder).free < RESERVE:
@@ -445,18 +489,41 @@ class Run:
         if not self.program.is_file() or not os.access(self.program, os.X_OK):
             raise Refused(f"{self.program} is no program")
         private_folder(self.recording, "recording in this session")
-        self.inputs = {name: input_bytes(path) for name in ("global", "worker_global", "values")
-                       if (path := getattr(options, name)) is not None}
-        self.values = Values.of(options.values, self.inputs["values"]) if "values" in self.inputs else None
+        self.recipe = None if options.values is None else input_bytes(options.values)
+        self.values = None if self.recipe is None else Values.of(options.values, self.recipe)
+        self.globals = {}
+        for path in [getattr(options, "global"), *options.worker_global]:
+            if path is None:
+                continue
+            data = input_bytes(path)
+            name = global_named(data, path)
+            if name in self.globals:
+                raise Refused(f"two dumps of {name} were given, and only one can be right")
+            self.globals[name] = data
         self.program_sha256 = digest(self.program)
         # Asked for before any stream, because the answer is the same for each, and
         # before a folder is made, so that a refusal leaves none.
         isolated([str(self.program)], self.recording, self.session)
 
+    def global_for(self, kind):
+        """The dump of the global the thread had, or None when no dump was given."""
+        if not self.globals:
+            return None
+        # Without the recorder's manifest nothing says what the thread was. A page's
+        # own thread is the likely one, and a replay with another global says so.
+        name, file = GLOBALS.get(kind if kind in THREADS else 1, (None, None))
+        if name in self.globals:
+            return self.globals[name]
+        thread = THREADS.get(kind, "thread of unknown kind")
+        if name is None:
+            raise Refused(f"it is the thread of a {thread} other than an audio one, and no dump can be made of its global")
+        raise Refused(f"it is the thread of a {thread}, and none of the dumps given is of {name}. "
+                      f"`node tools/global-shape/collect.mjs --page full --constants` leaves one as {file}; pass it with "
+                      f"{'--global' if name == 'Window' else '--worker-global'}")
+
     def inputs_for(self, kind):
         """The global the thread had, and the recipe."""
-        described = "worker_global" if kind in WORKERS and "worker_global" in self.inputs else "global"
-        chosen = {"global": self.inputs.get(described), "values": self.inputs.get("values")}
+        chosen = {"global": self.global_for(kind), "values": self.recipe}
         return {name: data for name, data in chosen.items() if data is not None}
 
     def command(self, stream, inputs, folder):
@@ -472,14 +539,28 @@ class Run:
 
     def replay(self, stream, kind):
         """Replays one stream into a folder of its own: (exit code, what the program
-        says, how it was isolated, the folder)."""
+        says, how it was isolated, the folder when it is kept)."""
+        inputs = self.inputs_for(kind)
         needed = recorded_bytes(self.recording, stream) + RESERVE
         if shutil.disk_usage(self.session).free < needed:
             raise Refused(f"a replay needs {needed // MIB} MiB of free disk, its reserve included")
         folder = new_folder(self.session / FOLDER)
-        inputs = self.inputs_for(kind)
-        for name, data in inputs.items():
-            write_new(folder / f"input-{name}.json", data)
+        kept = not self.options.discard_failed
+        try:
+            if self.options.owner_pid is not None:
+                # Whoever waits for this can then remove it when this is killed.
+                print(folder, flush=True)
+            for name, data in inputs.items():
+                write_new(folder / f"input-{name}.json", data)
+            code, said, isolation = self.run(stream, kind, inputs, folder)
+            kept = kept or code not in (FAILED, CANNOT_START, REFUSED)
+        finally:
+            # After an interrupt too: what was asked to stop has no verdict.
+            if not kept:
+                shutil.rmtree(folder, ignore_errors=True)
+        return code, said, isolation, folder if kept else None
+
+    def run(self, stream, kind, inputs, folder):
         run, isolation = isolated(self.command(stream, inputs, folder), self.recording, folder)
         began = time.time()
         # The folder is held from before the program runs, so that what is read
@@ -487,7 +568,7 @@ class Run:
         held_folder = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             with open(folder / "program.log", "x+b") as log:
-                code, problem = watched(run, log, folder, self.options.seconds)
+                code, problem = watched(run, log, folder, self.options.seconds, self.options.owner_pid)
                 said = printable(tail(log, MOST_LOG))
             verdict, report = VERDICTS.get(code), {}
             if verdict is not None:
@@ -506,6 +587,10 @@ class Run:
                 report = {}
             made = None if self.values is None else self.values.write(held_folder, report, self.options.seconds)
             manifest = self.recording / "manifest.json"
+            # A program that knows the digest has compared the two, and says so itself.
+            if verdict in ("left", "refused") and "sources" not in report and recorded_sources(self.recording, stream):
+                report["why"] = f"{report.get('why')}; {OLDER}"
+                said += f"\n  {OLDER}"
             word, why, place = (report.get(name) for name in ("word", "why", "place"))
             write_new("run.json", (json.dumps({
                 "schema": "reb-recording-replay-run-v1",
@@ -537,7 +622,7 @@ class Run:
             code, said = CANNOT_START if code == CANNOT_START else FAILED, f"The replay failed: {problem}"
         if self.values is not None:
             said += self.values.told(report, made, self.options.stream is not None)
-        return code, said, isolation, folder
+        return code, said, isolation
 
 
 def replay(options):
@@ -550,7 +635,9 @@ def replay(options):
             raise Refused(f"the recording has no stream {options.stream}: it has "
                           f"{', '.join(map(str, streams))}" if streams else "the recording has no stream")
         code, said, isolation, folder = run.replay(options.stream, streams[options.stream])
-    print(f"{said}\nisolation: {isolation}\n{folder}")
+    print(f"{said}\nisolation: {isolation}")
+    if folder:
+        print(folder)
     return code
 
 
@@ -589,10 +676,12 @@ def main(arguments=None):
     parser.add_argument("--confirm-offline-execution", action="store_true")
     parser.add_argument("--stream", type=positive)
     parser.add_argument("--global", type=Path)
-    parser.add_argument("--worker-global", type=Path)
+    parser.add_argument("--worker-global", type=Path, action="append", default=[])
     parser.add_argument("--values", type=Path)
     parser.add_argument("--v8-flags")
     parser.add_argument("--seconds", type=positive, default=3600)
+    parser.add_argument("--owner-pid", type=positive)
+    parser.add_argument("--discard-failed", action="store_true")
     options = parser.parse_args(arguments)
     os.umask(0o077)
     try:

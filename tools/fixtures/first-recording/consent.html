@@ -1,0 +1,27 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>a dialog that asks for consent</title>
+<script src="answer.js"></script>
+<script>
+// The stub that stands in the page until the script of the dialog comes.
+(function () {
+  const waiting = [];
+  const frame = document.createElement("iframe");
+  frame.style.cssText = "display:none"; frame.name = "__ownLocator";
+  document.documentElement.appendChild(frame);
+  window.__consent = function (command, version, callback, parameter) {
+    if (!arguments.length) return waiting;
+    if (command === "ping") callback({ loaded: false, status: "stub", version }, true);
+    else waiting.push([command, version, callback, parameter]);
+  };
+  window.addEventListener("message", function (event) {
+    let call; try { call = typeof event.data === "string" ? JSON.parse(event.data).__consentCall : event.data.__consentCall; } catch { return; }
+    if (call) window.__consent(call.command, call.version, (value, success) => {
+      event.source.postMessage({ __consentReturn: { value, success, callId: call.callId } }, "*");
+    }, call.parameter);
+  }, false);
+})();
+</script>
+<h1>A page</h1><script src="consent.js" defer></script>
+<script type="text/plain" data-category="statistics">window.unlocked = (window.unlocked || 0) + 1;</script>
+<script type="text/plain" data-category="marketing">window.unlocked = 100;</script>

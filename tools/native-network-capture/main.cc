@@ -121,6 +121,8 @@ constexpr auto kRaw = reb::NativeNetworkHeadersKind::kRawRequest;
 
 #include "cookie_lists_test.h"
 
+#include "cors_preflight_test.h"
+
 // A navigation's request start names the renderer stack its loader noted.
 void NavigationLinks() {
   auto& sink = reb::NativeNetworkCaptureSink::Get();
@@ -147,16 +149,27 @@ void NavigationLinks() {
   assert(reb::NotifyNativeNavigationInitiator("5E1F00D", 41, 10));
   sink.RecordRequestStarted(302, 0, 0, 4, 5, 11, 12, request);
   assert(CountType(reb::NativeProbeType::kNavigationInitiatorLink) == 1);
+  // A navigation DevTools gave no ID has the loader's own, "reb-" and a token of
+  // 32 digits, which the sink keeps.
+  const std::string own = "reb-5E1F00D5E1F00D5E1F00D5E1F00D5E1F";
+  request.devtools_request_id = own;
+  assert(reb::NotifyNativeNavigationInitiator(own, 41, 12));
+  sink.RecordRequestStarted(304, 0, 0, 4, 5, 11, 12, request, navigation);
+  assert(CountType(reb::NativeProbeType::kNavigationInitiatorLink) == 2 &&
+         Last(reb::NativeProbeType::kNavigationInitiatorLink).header.request_id == 304 &&
+         request.devtools_request_id == own);
+  request.devtools_request_id = "5E1F00D";
   // A new configuration forgets noted stacks; Network off observes nothing.
   sink.SetEmitter(Emit, 24, reb::NativeProbeCategoryMask(reb::NativeProbeCategory::kNetwork), 200);
   sink.RecordRequestStarted(303, 0, 0, 4, 5, 11, 12, request, navigation);
-  assert(CountType(reb::NativeProbeType::kNavigationInitiatorLink) == 1);
+  assert(CountType(reb::NativeProbeType::kNavigationInitiatorLink) == 2);
   sink.SetEmitter(Emit, 24, 1, 200);
   assert(!reb::NotifyNativeNavigationInitiator("5E1F00D", 41, 11));
   sink.SetEmitter(nullptr, 0, 0, 0);
   assert(!reb::NotifyNativeNavigationInitiator("5E1F00D", 41, 11));
   std::cout << "PASS native navigation links: disabled, malformed notes, one link per noted "
-               "navigation start, never a subresource, configuration reset, Network off\n";
+               "navigation start, never a subresource, an ID of the loader's own, configuration "
+               "reset, Network off\n";
 }
 }  // namespace
 // protocol/native-network-v3.md "Request owners and tabs": what a proxy factory
@@ -393,6 +406,31 @@ int main() {
   head.headers->code = 302;
   sink.RecordRequestRedirected(17, 9, 42, 3, 5, 11, 12, redirect, head);
   assert(events.back().header.status_code == 302 && Payload(events.back()) == "GET fixture.test");
+  // Without its scheme a target that has no host would be nothing at all.
+  for (const auto& [target, named] : std::initializer_list<std::pair<GURL, std::string_view>>{
+           {{"myapp", "", "open"}, "GET myapp:"},
+           {{"ftp", "files.test", "/x"}, "GET ftp://files.test"},
+           {{"chrome", "settings", "/"}, "GET chrome://settings"},
+           {{"data", "", "text/plain,x"}, "GET data:"},
+           {{"", "", ""}, "GET "}}) {
+    redirect.new_url = target;
+    sink.RecordRequestRedirected(17, 9, 42, 3, 5, 11, 12, redirect, head);
+    assert(Payload(events.back()) == named);
+  }
+  // A start spells out only the scheme its class does not say.
+  request.method = "GET";
+  for (const auto& [url, named, scheme_class] :
+       std::initializer_list<std::tuple<GURL, std::string_view, int>>{
+           {{"myapp", "", "open"}, "GET myapp:", 15},
+           {{"ftp", "files.test", "/x"}, "GET ftp://files.test", 15},
+           {{"data", "", "text/plain,x"}, "GET ", 5},
+           {{"chrome", "settings", "/"}, "GET settings", 16}}) {
+    request.url = url;
+    start();
+    started = &Last(reb::NativeProbeType::kRequestStarted);
+    assert(Payload(*started) == named && started->header.scheme_class == scheme_class);
+  }
+  request.url = GURL();
   head.headers->code = 200;
   head.was_fetched_via_cache = true;
   head.was_fetched_via_service_worker = true;
@@ -405,6 +443,11 @@ int main() {
   if (active.Finish(sink.generation()))
     sink.RecordRequestCompleted(17, 9, 42, 3, 5, 11, 12, status, "proxy_destroyed");
   assert(Payload(events.back()) == "proxy_destroyed" && events.back().header.error_code == -3);
+  sink.RecordRequestCompleted(17, 9, 42, 3, 5, 11, 12, status, {}, true);
+  assert(Payload(events.back()) == "failed; redirect_not_followed");
+  sink.RecordRequestCompleted(17, 9, 42, 3, 5, 11, 12, status, "blocked_by_shields", true);
+  assert(Payload(events.back()) == "blocked_by_shields; redirect_not_followed" &&
+         events.back().header.flags == 0 && events.back().header.error_code == -3);
   assert(events.back().header.type == reb::NativeProbeType::kRequestFailed);
   assert(!active.Open() && !active.Finish(sink.generation()) &&
          !active.IsCurrent(sink.generation()));
@@ -419,6 +462,12 @@ int main() {
   sink.SetEmitter(Emit, 22, 1, 200, true);
   start();
   assert(!sink.IsEnabled() && events.size() == before_expiry);
+  // A script waits for its answer's end in a session without this category too.
+  auto& ends = reb::NativeArtifactCaptureSink::Get().ends;
+  ends.clear();
+  sink.RecordRequestCompleted(17, 9, 42, 3, 5, 11, 12, status);
+  assert(events.size() == before_expiry && ends.size() == 1 && ends[0].first == 17 &&
+         ends[0].second == -3);
   // Each admitted metadata-only start now produces its start and body records.
   sink.SetEmitter(Queue, 22, mask, 200);
   for (std::size_t i = 0; i < reb::kNativeProbeQueueCapacity + 7; ++i)
@@ -449,6 +498,8 @@ int main() {
   HeaderBlocks();
   LateHeaderBlocks();
   CookieLists();
+  CorsPreflights();
+  UnreportedCorsPreflights();
   NavigationLinks();
   FactoryOwners();
   // No path of the network sink, the response body capture or the tab links

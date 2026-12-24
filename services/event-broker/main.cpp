@@ -27,6 +27,7 @@
 #include "../local_resources.hpp"
 #include "../stop_record.hpp"
 #include "../stop_signal.hpp"
+#include "reb/capture_stream_end.hpp"
 #include "reb/event.hpp"
 #include "reb/event_broker.hpp"
 #include "reb/evidence_guard.hpp"
@@ -203,16 +204,26 @@ int MillisecondsUntil(const std::uint64_t deadline_ns) noexcept {
       remaining_ms, static_cast<std::uint64_t>(std::numeric_limits<int>::max())));
 }
 
+// The session's whole time from now, or never when the clock cannot count it.
+std::uint64_t SessionDeadline(const Options& options) noexcept {
+  const std::uint64_t duration_ns = options.duration_seconds * 1'000'000'000ULL;
+  const std::uint64_t now = MonotonicTimeNs();
+  return duration_ns > std::numeric_limits<std::uint64_t>::max() - now
+             ? std::numeric_limits<std::uint64_t>::max()
+             : now + duration_ns;
+}
+
+// Until a browser has connected, the deadline is how long the broker waits for
+// one.
 bool MakeSessionPolicy(const Options& options, reb::SessionPolicy& policy) noexcept {
   if (options.socket_path.empty()) {
     return true;
   }
-  const std::uint64_t duration_ns = options.duration_seconds * 1'000'000'000ULL;
-  const std::uint64_t now = MonotonicTimeNs();
-  if (duration_ns > std::numeric_limits<std::uint64_t>::max() - now) {
+  const std::uint64_t deadline_ns = SessionDeadline(options);
+  if (deadline_ns == std::numeric_limits<std::uint64_t>::max()) {
     return false;
   }
-  policy = {.category_mask = options.category_mask, .expires_at_monotonic_ns = now + duration_ns};
+  policy = {.category_mask = options.category_mask, .expires_at_monotonic_ns = deadline_ns};
   return true;
 }
 
@@ -434,6 +445,9 @@ struct Outcome final {
   std::uint64_t drained_records = 0;
   // Stream end records read while draining, which the browser sent at the stop.
   std::uint64_t drained_stream_ends = 0;
+  // Whether a stream already ended at the browser's own deadline, which lies a
+  // moment before the broker's.
+  bool ended_at_deadline = false;
   // Records read from the browser's connection, whatever became of them, and
   // the bytes of a record that the connection ended in the middle of. A
   // browser that connected and delivered nothing reads as zero here.
@@ -602,6 +616,15 @@ class SocketEventReader final {
   std::size_t buffered_bytes_ = 0;
 };
 
+// Whether the record ends a stream because the browser reached its deadline.
+bool EndedAtDeadline(const reb::EventRecord& event) noexcept {
+  reb::CaptureStreamEndPayload end;
+  return reb::IsValidCaptureStreamEnd(event) &&
+         reb::DecodeCaptureStreamEndPayload(
+             std::span(event.inline_payload).first(reb::kCaptureStreamEndPayloadSize), end) &&
+         end.reason == reb::CaptureStreamEndReason::kSessionExpired;
+}
+
 enum class BatchResult { kStored, kSessionMismatch, kStoreFailed };
 
 BatchResult StoreBatch(Outputs& out,
@@ -634,8 +657,9 @@ BatchResult StoreBatch(Outputs& out,
 // How long it waits depends on why it runs. A session end waits for the
 // browser to close, up to the drain bound. A capture stop reads what is
 // already there and stops after a quiet moment. A deadline waits for the
-// stream end records the browser writes at its own deadline: the first can
-// take until the bound, and the drain ends 250 ms after the last one.
+// stream end records the browser writes at its own deadline: unless one came
+// before the drain, the first can take until the bound, and the drain ends
+// 250 ms after the last one.
 void Drain(const int descriptor,
            const Options& options,
            const DrainKind kind,
@@ -663,8 +687,9 @@ void Drain(const int descriptor,
     std::size_t count = 0;
     const std::uint64_t now = MonotonicTimeNs();
     // A deadline drain that has read no end record yet waits as long as it may.
-    const bool waiting_for_first_end =
-        kind == DrainKind::kDeadline && outcome.drained_stream_ends == 0;
+    const bool waiting_for_first_end = kind == DrainKind::kDeadline &&
+                                       outcome.drained_stream_ends == 0 &&
+                                       !outcome.ended_at_deadline;
     const TimedReadStatus status = reader.ReadBatch(
         descriptor, events,
         until_closed || waiting_for_first_end ? bound : std::min(bound, now + kCaptureStopQuietNs),
@@ -719,7 +744,7 @@ void Drain(const int descriptor,
 
 Outcome IngestSocket(const int descriptor,
                      const Options& options,
-                     const reb::SessionPolicy& policy,
+                     reb::SessionPolicy policy,
                      const reb::LocalIpcToken& expected_token,
                      Outputs& out) {
   Outcome outcome;
@@ -773,6 +798,10 @@ Outcome IngestSocket(const int descriptor,
     return outcome;
   }
   outcome.connected = true;
+  // The session's time runs from here. The browser starts its own clock just
+  // before it connects, so the two agree however long it took to start.
+  policy.expires_at_monotonic_ns = SessionDeadline(options);
+  out.broker.SetExpiry(policy.expires_at_monotonic_ns);
 
   SocketEventReader reader;
   std::array<reb::EventRecord, kSocketEventBatchCapacity> events{};
@@ -823,6 +852,8 @@ Outcome IngestSocket(const int descriptor,
     }
 
     outcome.records_received += event_count;
+    outcome.ended_at_deadline |=
+        std::ranges::any_of(std::span(events).first(event_count), EndedAtDeadline);
     switch (
         StoreBatch(out, options, std::span<const reb::EventRecord>(events.data(), event_count))) {
       case BatchResult::kStored:

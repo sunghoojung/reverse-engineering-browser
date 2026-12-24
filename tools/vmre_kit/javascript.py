@@ -66,6 +66,10 @@ class Arm:
     test: str
     keys: list
     group: str = ""     # what the arms of one switch, or of one if ladder, have in common
+    rest: bool = False  # it has the `default`
+    empty: bool = False     # nothing in it does anything, so what comes after the switch or the if runs next
+    unread: tuple = ()  # its labels whose value the source does not say
+    beside: str = ""    # of an `else`: the group of its `if`
 
 
 def number(text: str) -> int | float | None:
@@ -445,12 +449,37 @@ class Script:
                 closed = self.closes[at + 1]
                 stop = self._statement(closed + 1)
                 test = self.source(at + 2, closed)
-                keys, against = self._compared(at + 2, closed)
-                out.append(Arm(self._start(closed + 1), self._start(stop), test, keys, against))
+                keys, against, unread = self._compared(at + 2, closed)
+                out.append(Arm(self._start(closed + 1), self._start(stop), test, keys, against, empty=self._bare(closed + 1, stop),
+                               unread=unread))
                 if self._is(stop, "else"):
-                    out.append(Arm(self._start(stop + 1), self._start(self._statement(stop + 1)), f"not ({test})", []))
+                    after = self._statement(stop + 1)
+                    out.append(Arm(self._start(stop + 1), self._start(after), f"not ({test})", [], empty=self._bare(stop + 1, after),
+                                   beside=against))
             at += 1
         return out
+
+    def _bare(self, first: int, end: int) -> bool:
+        """Whether a token range holds nothing but brackets of blocks and semicolons."""
+        return all(self._is(at, "{", "}", ";") for at in range(first, end))
+
+    def choosing(self, position: int, start: int = 0) -> str | None:
+        """The group of the switch whose head or whose labels hold a position, in the function that starts at `start`."""
+        found = self._chooser(position, start)
+        return found and f"switch at {found}"
+
+    def _chooser(self, position: int, start: int) -> int | None:
+        """The bracket that opens the cases of that switch."""
+        found = None
+        for at in range(self.at(start), len(self.tokens)):
+            if self.tokens[at].start > position:
+                break
+            opening = self.closes.get(at + 1, -2) + 1
+            if self._is(at, "switch") and self._is(at + 1, "(") and self._is(opening, "{") and \
+                    position < self._start(self.closes.get(opening, len(self.tokens))):
+                inside = any(arm.start <= position < arm.end for arm in self._cases(opening))
+                found = None if inside else opening
+        return found
 
     def _start(self, at: int) -> int:
         return self.tokens[at].start if at < len(self.tokens) else len(self.text)
@@ -466,14 +495,27 @@ class Script:
             at = self.closes.get(at, at) + 1
         return at + 1 if self._is(at, ";") else at
 
-    def _compared(self, first: int, end: int) -> tuple[list, str]:
-        """The constant a test compares with `===`, and what it compares with it: `op === 3` or `3 === op`."""
+    def _compared(self, first: int, end: int) -> tuple[list, str, tuple]:
+        """The constant a test compares with `===`, what it compares with it, as `op === 3` or `3 === op`, and what the
+        source does not say of it: in `op === name(3)` a label that is worked out when the test runs."""
         for at in range(first, end):
             if self._is(at, "===", "=="):
-                for (begin, stop), (other, last) in (((at + 1, end), (first, at)), ((first, at), (at + 1, end))):
-                    if (value := self.constant(begin, stop)) is not None:
-                        return [value], self.source(other, last)
-        return [], ""
+                ways = ((at + 1, end), (first, at)), ((first, at), (at + 1, end))
+                for label, other in ways:
+                    if (value := self.constant(*label)) is not None:
+                        return [value], self.source(*other), ()
+                for label, (other, last) in ways:
+                    if last - other == 1 and self.tokens[other].kind == "id" and not self._joins(*label):
+                        return [], self.source(other, last), (self.source(*label),)
+        return [], "", ()
+
+    def _joins(self, first: int, end: int) -> bool:
+        """Whether a token range is more than one value: conditions that are joined, or a choice."""
+        while first < end:
+            if self._is(first, "&&", "||", "??", "?", ","):
+                return True
+            first = self.closes.get(first, first) + 1
+        return False
 
     def _cases(self, opening: int) -> list[Arm]:
         end, at, marks = self.closes.get(opening, len(self.tokens) - 1), opening + 1, []
@@ -490,17 +532,22 @@ class Script:
         for (at, stop), following in zip(marks, [mark for mark, _ in marks[1:]] + [end]):
             value = self.constant(at + 1, stop) if self._is(at, "case") else None
             waiting.append((self.source(at, stop), value))
-            if stop + 1 < following:            # `case 1: case 2: body` is one arm
-                arms.append(Arm(self._start(stop + 1), self._start(following), ", ".join(text for text, _ in waiting),
-                                [value for _, value in waiting if value is not None], f"switch at {opening}"))
-                waiting = []
+            bare = self._bare(stop + 1, following)
+            if bare and following != end:       # `case 1: case 2: body` is one arm
+                continue
+            labels = [text for text, _ in waiting]
+            arms.append(Arm(self._start(stop + 1), self._start(following), ", ".join(labels),
+                            [value for _, value in waiting if value is not None], f"switch at {opening}", "default" in labels, bare,
+                            tuple(text for text, value in waiting if value is None and text != "default")))
+            waiting = []
         return arms
 
     # Text
 
     def around(self, position: int, longest: int = 160) -> str:
-        """The statement that holds a position, on one line."""
-        first = end = self.at(position)
+        """The statement that holds a position, on one line. Of a switch that is its head, also for a place in its labels."""
+        switch = self._chooser(position, 0)
+        first = end = self.at(position) if switch is None else self.opens[switch - 1]
         while first and not self._is(first - 1, ";", "{", "}"):
             first = self.opens.get(first - 1, first - 1)
         while end < len(self.tokens) and not self._is(end, ";", "{", "}"):

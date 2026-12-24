@@ -1,0 +1,43 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>streams that go to a worker and come back</title>
+<script src="answer.js"></script>
+<script>
+(async () => {
+  let fixed = seed;
+  const note = (value) => { fixed = step(fixed, Number(value)); };
+  // A stream from what the page can walk through.
+  const from = (what) => ReadableStream.from ? ReadableStream.from(what) : new ReadableStream({ start(own) { for (const one of what) own.enqueue(one); own.close(); } });
+  let sum = 0; for await (const one of from([3, 4, 5])) sum += one; note(sum);
+  if (ReadableStream.from) {
+    const walked = []; const walk = async function* () { try { for (let i = 0; i < 9; i += 1) { walked.push(i); yield i; } } finally { walked.push("left"); } };
+    const reader = ReadableStream.from(walk()).getReader(); await reader.read(); await reader.read(); await reader.cancel("enough"); note(walked.join().length);
+  }
+  // Bytes in the memory the page gives, and a source that is asked for them.
+  const bytes = new ReadableStream({ type: "bytes", autoAllocateChunkSize: 8, pull(own) { const asked = own.byobRequest; if (this.n >= 5) { own.close(); asked?.respond(0); return; } asked.view[0] = this.n++; asked.respond(1); }, n: 1 });
+  const own = bytes.getReader({ mode: "byob" }); let memory = new Uint8Array(4), seen = 0;
+  for (;;) { const { value, done } = await own.read(memory); if (value) { seen += value.length ? value[0] : 100; memory = new Uint8Array(value.buffer); } if (done) break; } note(seen); note(memory.byteLength);
+  // To a worker and back, with the stream itself in the message.
+  const worker = new Worker("exchange.js"), ask = (data, moved) => new Promise((done) => { worker.onmessage = (event) => done(event.data); worker.postMessage(data, moved); });
+  const { readable, writable } = new TransformStream({ transform(part, out) { out.enqueue(part * 2); } });
+  const back = await ask({ readable: from([1, 2, 3, 4]), writable }, []).catch(() => null);
+  note(back === null ? 1 : 2);
+  const sent = from([1, 2, 3, 4]), answered = ask({ kind: "double", sent, writable }, [sent, writable]);
+  const reader = readable.getReader(); let got = 0; for (;;) { const { value, done } = await reader.read(); if (done) break; got += value; } note(got); note((await answered).parts);
+  try { sent.getReader(); } catch (error) { note(error.name.length); }
+  // A pipe that the page stops, one whose source fails, and one that waits for its target.
+  const stop = new AbortController(), piped = new ReadableStream({ pull(out) { out.enqueue(1); return new Promise((go) => setTimeout(go, 1)); } }).pipeTo(new WritableStream({ write() { if ((stop.times = (stop.times ?? 0) + 1) === 3) stop.abort(new Error("own")); } }), { signal: stop.signal });
+  note(await piped.then(() => 1, (error) => error.message.length)); note(stop.times);
+  note(await new ReadableStream({ start(out) { out.error(new RangeError("own")); } }).pipeTo(new WritableStream({ abort(why) { note(why.name.length); } })).then(() => 1, (error) => error.name.length));
+  const strategy = new CountQueuingStrategy({ highWaterMark: 2 }), slow = new WritableStream({ write: () => new Promise((go) => setTimeout(go, 1)) }, strategy), writer = slow.getWriter();
+  const sizes = []; for (let i = 0; i < 4; i += 1) { sizes.push(writer.desiredSize); writer.write(i); } await writer.ready; await writer.close(); await writer.closed; note(sizes.join().length); note(writer.desiredSize);
+  // Text in parts, whose letters are cut in the middle.
+  const cut = new TextEncoder().encode("an ü and a €"), parts = [cut.slice(0, 4), cut.slice(4, 12), cut.slice(12)];
+  let text = ""; for await (const part of from(parts).pipeThrough(new TextDecoderStream("utf-8", { fatal: true }))) text += part; note(text.length);
+  const lines = () => { let rest = ""; return new TransformStream({ transform(part, out) { const all = (rest + part).split("\n"); rest = all.pop(); all.forEach((line) => out.enqueue(line)); }, flush(out) { if (rest) out.enqueue(rest); } }); };
+  const read = []; for await (const line of from(["a\nb", "c\n", "d"]).pipeThrough(lines())) read.push(line); note(read.join().length);
+  note((await new Response(from([new Uint8Array([65, 66])])).text()).length); const [one, two] = from([1, 2]).tee(); note((await Array.fromAsync(one)).length + (await Array.fromAsync(two)).length);
+  worker.terminate();
+  answer(fixed, step(fixed, Math.floor(performance.now())));
+})();
+</script>

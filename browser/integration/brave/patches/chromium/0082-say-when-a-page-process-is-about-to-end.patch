@@ -1,0 +1,42 @@
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index cf64747..68029fd 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -4691,6 +4691,9 @@ void RenderProcessHostImpl::Cleanup() {
+   // will be destroyed a bit later. Observers shouldn't rely on this process
+   // anymore.
+   if (IsInitializedAndNotDead()) {
++    for (auto& observer : observers_) {
++      observer.RenderProcessWillEnd(this);
++    }
+     // Populates Android-only fields and closes the underlying base::Process.
+     ChildProcessTerminationInfo info = GetChildTerminationInfo(false);
+     info.status = base::TERMINATION_STATUS_NORMAL_TERMINATION;
+@@ -5812,6 +5815,10 @@ void RenderProcessHostImpl::ProcessDied(
+ }
+ 
+ void RenderProcessHostImpl::FastShutdown() {
++  for (auto& observer : observers_) {
++    observer.RenderProcessWillEnd(this);
++  }
++
+   // Set this before ProcessDied() so observers can know that process died due
+   // to fast shutdown.
+   fast_shutdown_started_ = true;
+diff --git a/content/public/browser/render_process_host_observer.h b/content/public/browser/render_process_host_observer.h
+index f6c93bc..093543d 100644
+--- a/content/public/browser/render_process_host_observer.h
++++ b/content/public/browser/render_process_host_observer.h
+@@ -26,6 +26,12 @@ class CONTENT_EXPORT RenderProcessHostObserver : public base::CheckedObserver {
+   // RenderProcessHost.
+   virtual void RenderProcessReady(RenderProcessHost* host) {}
+ 
++  // This method is invoked when the browser is about to end the process of the
++  // observed RenderProcessHost because nothing uses it any more. The process
++  // still runs and its IPC channel is open. It is not invoked for a process
++  // that crashed or that Shutdown() ends.
++  virtual void RenderProcessWillEnd(RenderProcessHost* host) {}
++
+   // This method is invoked when the process of the observed RenderProcessHost
+   // exits (either normally or with a crash). To determine if the process closed
+   // normally or crashed, examine the |status| parameter.

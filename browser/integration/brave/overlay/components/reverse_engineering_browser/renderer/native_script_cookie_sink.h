@@ -60,11 +60,12 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeScriptCookieSink final {
   void Flush() noexcept;
   // Any thread, while the queue of `generation` is open: records each read key's
   // remainder and keeps the table. Never waits for a thread that holds the
-  // table. False when that thread or a full ring left a remainder: the caller
-  // tries again. From `name_after_ns` on, or right before the time limit, a
-  // table that is still held has its loss named by one gap instead.
-  [[nodiscard]] bool WriteRemainders(std::uint64_t generation,
-                                     std::uint64_t name_after_ns) noexcept;
+  // table. When that thread or a full ring leaves a remainder it is still held
+  // (NativeProbeQueue::Held), and the caller tries again. `last` ends the
+  // recording of cookie calls once no remainder is left, because a read after
+  // that would be counted in no record. From then on a thread that reads writes
+  // the remainders too, so one that reads without a pause ends as well.
+  void WriteRemainders(std::uint64_t generation, bool last) noexcept;
   [[nodiscard]] static bool IsEnabled() noexcept {
     return generation_.load(std::memory_order_acquire) != 0;
   }
@@ -131,9 +132,17 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeScriptCookieSink final {
                                std::uint32_t thread_id) noexcept;
   // The reads of `entry` that no record counts, which one now does.
   std::uint32_t TakeUnreported(ReadEntry& entry) noexcept;
+  // Keeps the queue's word of what is held: runs after the reads that no record
+  // counts changed.
+  void SayReadsHeld() const noexcept;
+  // The next three with reads_lock_ held. Writes remainders from entry `next` on,
+  // which it moves; false when the ring is full.
+  bool WriteSomeRemainders(std::uint64_t generation, std::size_t& next) noexcept;
+  // False when a read is still in no record.
+  bool EndRecording(std::uint64_t generation) noexcept;
+  // Runs last in each recorded read.
+  void EndRead(std::uint64_t generation) noexcept;
   bool EmitRemainder(const ReadEntry& entry, std::uint64_t generation) noexcept;
-  // Whether the gap for reads that could not be written is stored.
-  bool NameUnwrittenReads(std::uint64_t generation) noexcept;
   // The frame a record names: a worker's context ID on a worker, else
   // `frame_id` when Blink passed one, else the calling document's.
   [[nodiscard]] static std::uint64_t CallingFrameId(std::uint64_t frame_id) noexcept;
@@ -155,8 +164,8 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeScriptCookieSink final {
   // The sum of every entry's `unreported`, changed under the lock and read
   // without it.
   std::atomic<std::uint64_t> unreported_reads_{0};
-  // The configuration whose unwritten reads have their gap.
-  std::atomic<std::uint64_t> named_generation_{0};
+  // The configuration that ends once no remainder is left.
+  std::atomic<std::uint64_t> last_look_generation_{0};
 };
 
 }  // namespace reb

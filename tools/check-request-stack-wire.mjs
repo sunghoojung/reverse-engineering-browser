@@ -203,9 +203,56 @@ assert.match(tree.textContent, /a dedicated worker started this request: its scr
 const parser = structuredClone(stackEvent);
 parser.payload = `0100800002080000${'00'.repeat(120)}`;
 panel.render(tree, {events: [initiated], details: [parser]}, [chain]);
-assert.match(tree.textContent, /Request call stack\s*Parser/);
+assert.match(tree.textContent, /Request call stack\s*Not known/);
+assert.match(tree.textContent, /The browser that recorded this capture did not say what asked for it/);
+// A version 4 record says what asked for a request that no script started.
+[['00', 'Not known', /could not tell what asked/], ['01', 'Parser', /HTML or XML parser asked/],
+  ['02', 'CSS', /style sheet or a style attribute asked/], ['03', 'Module import', /import statement of a module script asked/],
+  ['04', 'Script, stack gone', /A script asked for this request earlier/]]
+  .forEach(([starter, label, text]) => {
+    const started = structuredClone(stackEvent);
+    started.payload = `0400800002000000${'00'.repeat(72)}01${'00'.repeat(15)}${starter}${'00'.repeat(31)}`;
+    panel.render(tree, {events: [initiated], details: [started]}, [chain]);
+    assert.equal(tree.querySelector('.request-stack-parser').textContent, label);
+    assert.match(tree.textContent, text);
+  });
+// A load the browser started in a later task shows the calls that asked for it.
+const laterEvent = structuredClone(stackEvent);
+laterEvent.payload = `0400800001200200${'00'.repeat(14)}0200${'00'.repeat(8)}${'09'.repeat(32)}${stackEvent.payload.slice(128, 160)}01${'00'.repeat(47)}`;
+let laterPending = null;
+const laterPanel = createRequestStackPanel({
+  load: () => laterPending = Promise.resolve({status: 'recorded', state: 'captured', starter: null, asked_earlier: true,
+    request: {sequence_number: laterEvent.sequence_number}, frames_retained: true, frames: [], scope: {thread: 'document', isolate_key: '0'},
+    task_segments: [{...taskSegments[0], kind: 'event'}, {...taskSegments[0], index: 1, kind: 'event'}], task_chain_cut: false, async_callers_not_shown: []}),
+  refresh: () => {}, open: () => {}
+});
+laterPanel.render(tree, {events: [initiated], details: [laterEvent]}, [chain]);
+assert.match(tree.textContent, /JavaScript asked for this request in an earlier task\. Resolving frames/);
+await laterPending;
+await new Promise(resolve => setTimeout(resolve, 0));
+laterPanel.render(tree, {events: [initiated], details: [laterEvent]}, [chain]);
+assert.match(tree.textContent, /The browser started this request in a later task\. These are the calls that asked for it\./);
+assert.deepEqual([...tree.querySelectorAll('li')].map(item => item.textContent), [
+  'Asked for this load', 'schedule @ page:30:5', 'Event or observer', 'schedule @ page:30:5'
+]);
 panel.render(tree, {events: [initiated], details: []}, [chain]);
 assert.match(tree.textContent, /No request call stack record/);
+
+// A CORS preflight names the request it was sent for, and that one its preflights; each opens the other.
+const shownRequests = [];
+const preflightPanel = createRequestStackPanel({load: () => assert.fail('a preflight has no stack to read'), refresh: () => {}, open: () => {},
+  openRequest: id => shownRequests.push(id)});
+const asking = {id: 'S1:R52:1', method: 'PUT', path: 'https://api.test/<b>', status: 200};
+preflightPanel.render(tree, {initiator: 'preflight', events: [], details: [], preflightFor: asking, preflights: []}, [chain]);
+assert.match(tree.textContent, /Sent for\s*PUT https:\/\/api\.test\/<b> · 200/);
+assert.doesNotMatch(tree.textContent, /call stack record/);
+tree.querySelector('button').click();
+preflightPanel.render(tree, {initiator: 'preflight', events: [], details: [], preflightFor: null, preflights: []}, [chain]);
+assert.match(tree.textContent, /not in the retained records/);
+preflightPanel.render(tree, {events: [initiated], details: [], preflights: [{id: 'S1:B7:9', method: 'OPTIONS', path: 'api.test', status: 'pending'}]}, [chain]);
+assert.match(tree.textContent, /CORS preflight\s*OPTIONS api\.test\s*Request initiator chain/);
+tree.querySelector('button').click();
+assert.deepEqual(shownRequests, ['S1:R52:1', 'S1:B7:9']);
 
 // A browser navigation row reads the renderer stack its link names.
 const linkCase = cases.find(item => item.name === 'navigation link');
@@ -270,4 +317,4 @@ await outsidePending;
 await new Promise(resolve => setTimeout(resolve, 0));
 scriptOutside.render(tree, request, [chain]);
 assert.match(tree.textContent, /not in the scanned range/);
-console.log('PASS Initiator panel: frames as text, Wasm, unresolved reason, omitted marker, await, setTimeout and microtask segments, cut chain, worker stacks, Promise.then registrations, message segments from another process, no-script ends, promise stacks on with nothing remembered, rejected origins, per-thread budgets, the worker thread limit, navigation stacks, Parser, Worker loader, no record and an outside-scan status');
+console.log('PASS Initiator panel: frames as text, Wasm, unresolved reason, omitted marker, await, setTimeout and microtask segments, cut chain, worker stacks, what asked without a script, a load started later, Promise.then registrations, message segments from another process, no-script ends, promise stacks on with nothing remembered, rejected origins, per-thread budgets, the worker thread limit, navigation stacks, Parser, Worker loader, CORS preflights, no record and an outside-scan status');

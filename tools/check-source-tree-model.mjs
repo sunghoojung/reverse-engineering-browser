@@ -43,9 +43,11 @@ export async function checkSourceTreeModel(root) {
   const syntax=await readFile(join(root,'apps/research-ui/source_syntax.js'),'utf8');
   const facts=await readFile(join(root,'apps/research-ui/source_facts.js'),'utf8');
   const tree=await readFile(join(root,'apps/research-ui/source_tree.js'),'utf8');
+  const responses=await readFile(join(root,'apps/research-ui/evidence_models_responses.js'),'utf8');
   const part=(text,start,end)=>{const from=text.indexOf(start),to=text.indexOf(end,from);assert(from>=0&&to>from,`Missing ${start}`);return text.slice(from,to);};
   // The production module and the production app.js wiring, including the Console hook.
   const program=countTextSource+part(facts,'const sourceFactsFields','function sourceFactsUnavailable')+
+    part(responses,'      const artifactCompletions = ','      function isArtifact(')+
     part(syntax,'      function sourceName(','      function formatByteSize(')+
     part(app,'      function sourceIdentity(','      function retireSourceAnalysis(')+
     part(app,'      function sourceDisplayName(','      function selectedSource(')+
@@ -139,6 +141,16 @@ export async function checkSourceTreeModel(root) {
     const t=fixture([artifact(1),artifact(2,'https://a.invalid/index.html',{capture_origin:'shields_injected',execution_context_id:'4'})]);
     t.api.renderSourceTree();
     same(labels(t),['top','a.invalid/index.html','a.invalid','shared/nested','1.js','Added by Shields','a.invalid','index.html']);
+  }
+  // So is the copy a request stack kept of it. The page's own script stays the page's, also with the same text.
+  {
+    const page='https://a.invalid/index.html',sha256='c'.repeat(64);
+    const t=fixture([artifact(1,page,{capture_origin:'stack_script',sha256}),artifact(2,page,{capture_origin:'shields_injected',sha256}),
+      artifact(3,page,{capture_origin:'runtime_allocating_script',sha256}),artifact(4,page,{capture_origin:'compiled_script',sha256}),
+      artifact(5,page,{capture_origin:'stack_script',sha256:'d'.repeat(64)})]);
+    t.api.renderSourceTree();t.api.sourceTreeView.expandAll();
+    const group=value=>{let at=value;while(at.kind!=='group'&&at.kind!=='frame')at=t.nav().model.nodes.get(at.parent);return at.kind;};
+    same([1,2,3,4,5].map(id=>group(file(t,id))),['group','group','group','frame','frame']);
   }
   // Same-named siblings: a query, a session, a frame or the artifact ID tells them apart.
   {

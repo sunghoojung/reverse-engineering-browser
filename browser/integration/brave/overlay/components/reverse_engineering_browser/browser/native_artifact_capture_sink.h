@@ -13,6 +13,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -26,10 +27,10 @@
 #include "base/functional/callback_helpers.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/no_destructor.h"
-#include "brave/components/reverse_engineering_browser/browser/native_artifact_body_tee.h"
 #include "brave/components/reverse_engineering_browser/browser/native_artifact_socket_client.h"
 #include "brave/components/reverse_engineering_browser/browser/native_artifact_stream.h"
 #include "brave/components/reverse_engineering_browser/browser/native_request_body_reader.h"
+#include "brave/components/reverse_engineering_browser/common/native_artifact_body_tee.h"
 #include "brave/components/reverse_engineering_browser/common/native_artifact_memory_pool.h"
 #include "brave/components/reverse_engineering_browser/common/native_network_request.h"
 #include "brave/components/reverse_engineering_browser/common/native_network_response_body.h"
@@ -116,6 +117,10 @@ class NativeArtifactCaptureSink final {
                   std::uint64_t expires_at_monotonic_ns,
                   const NativeResponseBodyPolicy& response_bodies = {}) noexcept;
 
+  // Whether a response is kept as a script or a module, which every session
+  // does, rather than as a body, which only a content session does.
+  [[nodiscard]] static bool KeepsAsSource(const network::ResourceRequest& request,
+                                          const network::mojom::URLResponseHead& response_head);
   [[nodiscard]] mojo::ScopedDataPipeConsumerHandle MaybeCaptureResponse(
       std::uint64_t request_id,
       std::uint64_t frame_id,
@@ -123,6 +128,17 @@ class NativeArtifactCaptureSink final {
       const network::ResourceRequest& request,
       const network::mojom::URLResponseHead& response_head,
       mojo::ScopedDataPipeConsumerHandle body);
+  // UI sequence, as every call of a service worker's answer is. Whether its copy
+  // is still open, as a source or a body.
+  [[nodiscard]] bool HoldsWorkerAnswer(std::uint64_t request_id,
+                                       std::uint64_t frame_id) const noexcept;
+  // The end of the request that a script or a module answered: the copy is whole
+  // only if that is, and the end of its bytes does not say.
+  void EndResponse(std::uint64_t request_id, std::int32_t error_code) noexcept;
+  // Names the script or module of an answer whose bytes the sink cannot get.
+  void RecordSourceNotKept(std::uint64_t request_id,
+                           std::uint64_t frame_id,
+                           const char* reason) noexcept;
 
   // Each renderer paces these records and its probe host bounds them, so the
   // sink keeps no count of its own: one shared count would let one renderer's
@@ -258,11 +274,18 @@ class NativeArtifactCaptureSink final {
     // That credit is what bounds the bytes that wait here.
     base::ScopedClosureRunner content_released;
   };
-  // A script or Wasm response streaming through the tee.
+  // A script or Wasm response streaming through the tee. Its bytes end alike
+  // when the response is whole and when it was cut, so it waits for the end of
+  // the request, which says which of the two it was. One that never comes is
+  // waited for kNativeCompletionWaitNs after the bytes ended.
   struct ResponseStream final {
     std::uint64_t request_id = 0;
     std::uint64_t frame_id = 0;
     NativeArtifactStream stream;
+    // How the copy ended, once it has.
+    std::optional<NativeArtifactBodyEnd> end = {};
+    // How the request ended, once it has.
+    std::optional<std::int32_t> error_code = {};
   };
 
   struct PendingContext final {
@@ -279,6 +302,9 @@ class NativeArtifactCaptureSink final {
     std::uint32_t creator_process_id = 0;
     NativeProbeCategory result_category = NativeProbeCategory::kArtifact;
     bool tracked_stream = false;
+    // How the response ended that this script or module is: its
+    // artifact_captured says so when nothing showed that it is whole.
+    NativeArtifactBodyCompletion completion = NativeArtifactBodyCompletion::kWhole;
     // A header block or cookie list; its ACK decides whether later requests
     // can share it by artifact ID.
     bool shared_block = false;
@@ -352,9 +378,9 @@ class NativeArtifactCaptureSink final {
   // Runs shortly before session expiry, after which the session drops every
   // record: unresolved guest work becomes explicit gaps, held hosts survive.
   void FlushBeforeExpiry(std::uint64_t generation);
-  // Retains open response bodies, then turns every unresolved guest dispatch
-  // and held Wasm observation into a gap in its own slot, publishing held
-  // hosts unparented.
+  // Keeps every open response body, script and module with what arrived of it,
+  // then turns every unresolved guest dispatch and held Wasm observation into a
+  // gap in its own slot, publishing held hosts unparented.
   void FlushPendingWork(std::string_view guest_reason, std::string_view wasm_reason);
   // Settles every transfer still waiting for the receiver as failed, naming
   // detail, while the emitter can still record the result. A configuration
@@ -402,6 +428,12 @@ class NativeArtifactCaptureSink final {
   void WaitToSendArtifacts();
   void SendWaitingArtifacts(std::uint64_t generation);
   void OnBodyComplete(std::uint64_t artifact_id, NativeArtifactBodyEnd end);
+  // Stores a response whose bytes are all here, or, where the capture ends, all
+  // that will be recorded, with how it ended: as nothing said, when that was not
+  // seen.
+  void FinishResponseStream(std::uint64_t artifact_id, bool capture_ends = false);
+  // Takes a response stream that is over out of those that are open.
+  ResponseStream CloseResponseStream(std::map<std::uint64_t, ResponseStream>::iterator found);
   // Ends a response stream that failed, with the reason it carries.
   void FailResponseStream(std::uint64_t artifact_id, const char* reason);
   void OnRequestBodyRead(std::uint64_t generation,

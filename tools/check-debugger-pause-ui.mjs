@@ -58,7 +58,7 @@ function paused(overrides = {}) {
   const {panel} = load(async () => { throw new Error('no request is sent'); });
   const {create} = load(async () => { throw new Error('unused'); });
   for (const [reason, text] of [['browser_debugger_unsupported', 'experiment is off for this session'],
-    ['peer_unavailable', 'did not answer']]) {
+    ['peer_unavailable', 'did not answer'], ['peer_not_answering', 'is not known']]) {
     const body = create('div', 'body');
     sectionOf(panel, 'pause').render(body, {status: 'ready', document: {contract_version: 1, availability: 'unsupported',
       reason, active_indication: null, document: null, paused: false, pause: null, breakpoints: []}});
@@ -185,7 +185,7 @@ function paused(overrides = {}) {
   buttonNamed(body, 'local').listeners.click[0]();
   await settle();
   assert.deepEqual(sent[0], {action: 'get_properties', target_id: '22',
-    lease_id: '4', object_id: '2', offset: 0});
+    lease_id: '4', object_id: '2', offset: 0, limit: 256});
   // The section painted itself again when the read landed, with no second
   // render from the sidebar and without losing the scope just opened.
   assert(body.textContent.includes('item'), 'the opened scope shows at once');
@@ -386,11 +386,18 @@ function paused(overrides = {}) {
     {action: 'pause_on_exceptions', target_id: '22', mode: 'none', confirm_pause: true},
     {action: 'release_document', target_id: '22'}
   ]);
-  // An iframe says how Pause behaves there.
-  const child = create('div', 'child');
-  sectionOf(panel, 'pause').render(child, {status: 'ready', document: paused({document: {target_id: '23', frame: 'child'}})});
-  assert(child.textContent.includes('In an iframe, Pause stops at the next JavaScript this renderer runs'));
-  assert(!body.textContent.includes('In an iframe'));
+  // A Pause that is still to come says so and is not sent twice.
+  const waiting = create('div', 'waiting');
+  sectionOf(panel, 'pause').render(waiting, {status: 'ready', document: paused({paused: false, pause: null,
+    lease: null, pause_pending: true, document: {target_id: '23', frame: 'child'}})});
+  assert(waiting.textContent.includes('running; stops at this document’s next JavaScript'));
+  assert(buttonNamed(waiting, 'Pause').disabled);
+  // It can be taken back, which names no lease because nothing has stopped.
+  sent.length = 0;
+  buttonNamed(waiting, 'Cancel pause').listeners.click[0]();
+  await settle();
+  assert.deepEqual(sent, [{action: 'resume', target_id: '23'}]);
+  assert.equal(buttonNamed(body, 'Cancel pause'), undefined, 'nothing to take back while the page is stopped');
 }
 
 // Adding a breakpoint: the form checks what it can before anything is sent,
@@ -448,6 +455,105 @@ function paused(overrides = {}) {
   assert.deepEqual(sent.at(-1), {action: 'set_breakpoint', target_id: '22', script_id: 11, line: 9, column: 0,
     log_message: 'reached ${total}', confirm_pause: true});
   assert.equal(sent.length, 3);
+  // The same field takes a URL, for a script that has no id yet.
+  buttons(body).find(button => button.textContent === 'Line').listeners.click[0]();
+  script.value = ' https://a.test/late.js ';
+  buttonNamed(body, 'Add breakpoint').listeners.click[0]();
+  await settle();
+  assert.deepEqual(sent.at(-1), {action: 'set_breakpoint', target_id: '22', url: 'https://a.test/late.js', line: 9,
+    column: 0, confirm_pause: true});
+  script.value = '';
+  buttonNamed(body, 'Add breakpoint').listeners.click[0]();
+  await settle();
+  assert.equal(sent.length, 4);
+  assert(body.textContent.includes('a script id or a URL of at most 2048 bytes is needed; nothing was sent'));
+}
+
+// A breakpoint by URL names it, one that waits for its script says so, and a
+// condition that threw is not a breakpoint that was never reached.
+{
+  const {panel, create} = load(async () => { throw new Error('unused'); });
+  const answer = paused();
+  answer.breakpoints = [
+    {breakpoint_id: '1', kind: 'line', resolved: false, hits: 0, script_id: 0, url: 'https://a.test/late.js', line: 7,
+      column: 0, condition_set: false, condition_error: null, logpoint: false},
+    {breakpoint_id: '2', kind: 'conditional', resolved: true, hits: 0, script_id: 11, url: null, line: 9, column: 2,
+      condition_set: true, condition_error: 'ReferenceError: x is not defined', logpoint: false}
+  ];
+  const body = create('div', 'body');
+  sectionOf(panel, 'breakpoints').render(body, {status: 'ready', document: answer});
+  assert(body.textContent.includes('Line · https://a.test/late.js line 7:0'));
+  assert(body.textContent.includes('waits for its script'));
+  assert(body.textContent.includes('Condition failed: ReferenceError: x is not defined'));
+}
+
+// A refusal gives its reason, and so does an answer that ended something.
+{
+  const reasons = ['SyntaxError: Unexpected end of input', 'The document went away while the expression ran. The debugger is off.'];
+  const {panel, create} = load(async (url, options) => ({ok: true, status: 200,
+    json: async () => ({action: JSON.parse(options.body).action, status: reasons.length === 2 ? 'invalid_input' : 'ok',
+      reason: reasons.shift(), paused: true, resumed: false, lease: null, pause: null, breakpoint: null, value: null,
+      properties: null})}));
+  const body = create('div', 'body');
+  sectionOf(panel, 'pause').render(body, {status: 'ready', document: paused()});
+  buttonNamed(body, 'Step over').listeners.click[0]();
+  await settle();
+  assert(body.textContent.includes('step_over: SyntaxError: Unexpected end of input'));
+  buttonNamed(body, 'Step over').listeners.click[0]();
+  await settle();
+  assert(body.textContent.includes('step_over: The document went away while the expression ran.'));
+}
+
+// What a pause could not read, what was thrown, what scheduled the code, whose
+// place the selection took and a page that does not answer are all said.
+{
+  const sent = [];
+  const {panel, create} = load(async (url, options) => {
+    sent.push(JSON.parse(options.body));
+    return {ok: true, status: 200, json: async () => ({action: 'get_properties', status: 'ok', paused: true, resumed: false,
+      lease: null, pause: null, breakpoint: null, value: null, properties: {object_id: '40', offset: 0, next_offset: null,
+        total: 4, items: [
+          {name: 'message', kind: 'string', text: '"a\ufffd"', truncated: true, lone_surrogates: 1, slot: 'own', object_id: null},
+          {name: '#key', kind: 'number', text: '7', truncated: false, slot: 'private', object_id: null},
+          {name: '[[Entries]]', kind: 'object', text: 'Array(2)', truncated: false, slot: 'internal', object_id: '41'},
+          {name: 'n\ufffd', name_truncated: true, name_lone_surrogates: 2, kind: 'number', text: '1', wasm_type: 'i32',
+            truncated: false, slot: 'own', object_id: null}]}})};
+  });
+  const answer = paused({renderer: 'not_answering', replaced_document: '21'});
+  Object.assign(answer.pause, {reason: 'other', note: 'V8 called this stop OOM.',
+    exception: {kind: 'object', text: 'Error: no', truncated: false, object_id: '40', threw: true, uncaught: true},
+    async_frames: 2, async_truncated: true, async_stack: [
+      {cause: 'Promise.then', function_name: 'later', script_id: 11, line: 10, column: 1},
+      {function_name: '', script_id: 11, line: 2, column: 0}]});
+  const view = {status: 'ready', document: answer};
+  const body = create('div', 'body');
+  sectionOf(panel, 'pause').render(body, view);
+  assert(body.textContent.includes('V8 called this stop OOM.'));
+  assert(body.textContent.includes('target 21; its breakpoints are gone'));
+  assert(body.textContent.includes('busy or showing a dialog'));
+  buttonNamed(body, '▶ Thrown: Error: no · uncaught').listeners.click[0]();
+  await settle();
+  assert.equal(sent[0].object_id, '40');
+  assert(body.textContent.includes('"a\ufffd" (cut, 1 lone surrogate)'));
+  assert(body.textContent.includes('#key') && body.textContent.includes('private'));
+  assert(buttonNamed(body, '▶ [[Entries]]') && body.textContent.includes('internal'));
+  assert(body.textContent.includes('n\ufffd (cut, 2 lone surrogates)') && body.textContent.includes('i32'));
+  const stack = create('div', 'stack');
+  sectionOf(panel, 'call-stack').render(stack, view);
+  const async = stack.all.slice(1).filter(node => node.className.includes?.('debugger-pause-async'));
+  assert.deepEqual(async.map(node => node.textContent), ['later · script 11 line 10:1', '(anonymous) · script 11 line 2:0']);
+  assert(stack.textContent.includes('Scheduled by Promise.then'));
+  assert(stack.textContent.includes('the async part goes back further'));
+  // A read that was not answered neither shows a running page nor drops what
+  // was read under the pause.
+  const unread = {...paused(), availability: 'unknown', reason: 'peer_not_answering', paused: null, pause: null,
+    lease: null, document: null};
+  sectionOf(panel, 'pause').render(body, {status: 'ready', document: unread});
+  assert(body.textContent.includes('whether a page is paused is not known'));
+  assert(!body.textContent.includes('running'));
+  sectionOf(panel, 'pause').render(body, view);
+  assert(body.textContent.includes('#key'), 'the values of this pause are still there');
+  assert.equal(sent.length, 1);
 }
 
 // Choosing a frame in Call stack moves Scope and Watch to it, and Break here
@@ -515,7 +621,7 @@ function paused(overrides = {}) {
   assert.equal(sent.length, 1);
   buttonNamed(body, '▶ config').listeners.click[0]();
   await settle();
-  assert.deepEqual(sent.at(-1), {action: 'get_properties', target_id: '22', lease_id: '4', object_id: '30', offset: 0});
+  assert.deepEqual(sent.at(-1), {action: 'get_properties', target_id: '22', lease_id: '4', object_id: '30', offset: 0, limit: 256});
   assert(body.textContent.includes('"k-1"'), 'the nested page shows in place');
   buttonNamed(body, '▼ config').listeners.click[0]();
   assert(!body.textContent.includes('"k-1"'), 'closing it hides the nested page');
@@ -557,6 +663,8 @@ function paused(overrides = {}) {
     base,
     {...base, active_indication: 'Debugger active (detectable)', document: {target_id: '22', frame: 'top'}},
     {...base, active_indication: 'Debugger active (detectable)', document: {target_id: '22', frame: 'top'}, paused: true},
+    {...base, availability: 'unknown', reason: 'peer_not_answering', paused: null},
+    {...base, active_indication: 'Debugger active (detectable)', document: {target_id: '22', frame: 'top'}, paused: true},
     new Error('backend gone')
   ]});
   await on.indicator.start();
@@ -570,6 +678,11 @@ function paused(overrides = {}) {
   await run();
   assert.equal(on.element.textContent, 'Page paused (detectable)');
   assert.equal(on.element.dataset.state, 'paused');
+  await run();
+  assert.equal(on.element.textContent, 'Debugger not answering', 'never that nothing is paused');
+  assert(on.element.title.includes('whether a page is paused is not known'));
+  await run();
+  assert.equal(on.element.textContent, 'Page paused (detectable)');
   await run();
   assert.equal(on.element.textContent, 'Page paused (detectable)', 'a failed read keeps the last state');
   assert.equal(on.element.dataset.stale, 'true');

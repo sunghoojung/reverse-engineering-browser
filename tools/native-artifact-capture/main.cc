@@ -14,6 +14,7 @@
 #include <iterator>
 #include <limits>
 #include <mutex>
+#include <numeric>
 #include <ranges>
 #include <set>
 #include <span>
@@ -29,8 +30,9 @@
 #include "brave/components/reverse_engineering_browser/browser/native_probe_host.h"
 #include "brave/components/reverse_engineering_browser/browser/native_tab_resolver.h"
 #include "brave/components/reverse_engineering_browser/browser/native_websocket_capture.h"
-#include "brave/components/reverse_engineering_browser/browser/native_websocket_pump.h"
+#include "brave/components/reverse_engineering_browser/browser/native_websocket_relay.h"
 #include "brave/components/reverse_engineering_browser/common/native_emit_admission.h"
+#include "brave/components/reverse_engineering_browser/common/native_ending_wait.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_dispatch.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_invocation.h"
 #include "brave/components/reverse_engineering_browser/common/native_network_request.h"
@@ -39,6 +41,7 @@
 #include "brave/components/reverse_engineering_browser/common/native_sequence_counter.h"
 #include "brave/components/reverse_engineering_browser/common/native_session_expiry.h"
 #include "brave/components/reverse_engineering_browser/common/native_stream_ledger.h"
+#include "brave/components/reverse_engineering_browser/common/native_websocket_hook.h"
 #include "chromium_stubs.h"
 #include "crypto/hash.h"
 #include "reb/artifact.hpp"
@@ -50,6 +53,7 @@
 #include "reb/wasm_dispatch.hpp"
 #include "reb/wasm_guest.hpp"
 #include "reb/websocket.hpp"
+#include "websocket_mojo_stubs.h"
 
 static_assert(sizeof(reb::NativeArtifactStreamFrame) == sizeof(reb::ArtifactStreamFrame) &&
               reb::kNativeArtifactStreamMagic == reb::kArtifactStreamMagic &&
@@ -57,6 +61,18 @@ static_assert(sizeof(reb::NativeArtifactStreamFrame) == sizeof(reb::ArtifactStre
               reb::kNativeArtifactStreamChunkBytes == reb::kMaxArtifactStreamChunkBytes &&
               offsetof(reb::NativeArtifactStreamFrame, expected_sha256) ==
                   offsetof(reb::ArtifactStreamFrame, expected_sha256));
+
+// The factory of the page the WebSocket tests open its connections in
+// (browser/native_factory_scope.cc, which needs the browser's tab registry).
+reb::NativeFactoryScope reb::NativeFactoryScopeOf(content::BrowserContext*,
+                                                  content::RenderFrameHost*,
+                                                  int,
+                                                  int,
+                                                  const url::Origin&) {
+  NativeFactoryScope scope;
+  scope.tab_id = 1;
+  return scope;
+}
 
 namespace {
 using reb::NativeArtifactBodyTee;
@@ -150,6 +166,8 @@ Request Start(std::uint64_t id, std::uint64_t context = 11) {
   Check(response == events.back().header.sequence_number, "Response returns its emitted sequence");
   return {id, root, response};
 }
+// The request each open body answers, which says how it ended.
+std::map<int, std::uint64_t> pipe_requests;
 int Begin(const Request& request,
           bool has_creator = true,
           const network::ResourceRequest& resource = {},
@@ -158,13 +176,15 @@ int Begin(const Request& request,
   const auto returned = NativeArtifactCaptureSink::Get().MaybeCaptureResponse(
       request.id, kFrame, has_creator ? request.response : 0, resource, head, {pipe});
   Check(returned.id == pipe, "Adapter preserves the original response body handle");
+  pipe_requests[pipe] = request.id;
   return pipe;
 }
 bool Settled(const reb::NativeArtifactTransfer& transfer) {
   return transfer.stream_id == 0 &&
          (transfer.op == reb::NativeArtifactTransferOp::kWhole || transfer.ended);
 }
-// The artifact a body completion queued whole or ended, or zero.
+// The artifact a body completion queued whole or ended, or zero. Its request
+// ends as the proxy ends one, after the last byte.
 std::uint64_t Finish(int pipe, bool complete = true, std::span<const std::uint8_t> body = source) {
   auto& transfers = NativeArtifactSocketClient::Get().transfers;
   std::set<std::uint64_t> settled;
@@ -174,6 +194,9 @@ std::uint64_t Finish(int pipe, bool complete = true, std::span<const std::uint8_
     }
   }
   NativeArtifactBodyTee::Complete(pipe, complete, body);
+  if (const auto request = pipe_requests.extract(pipe); complete && !request.empty()) {
+    NativeArtifactCaptureSink::Get().EndResponse(request.mapped(), 0);
+  }
   for (const auto& [id, transfer] : transfers) {
     if (Settled(*transfer) && !settled.contains(id)) {
       return id;
@@ -330,6 +353,7 @@ std::shared_ptr<network::ResourceRequestBody> BodyOf(const std::string& text) {
 #include "request_bodies_test.h"
 #include "request_body_reads_test.h"
 #include "response_bodies_test.h"
+#include "response_body_blocks_test.h"
 #include "stream_end_vectors_test.h"
 
 void Corpus(reb::ArtifactReceiver& receiver, const std::filesystem::path& output) {
@@ -438,6 +462,7 @@ void Corpus(reb::ArtifactReceiver& receiver, const std::filesystem::path& output
   RequestBodies(receiver, output);
   ResponseBodies(receiver, output);
   StreamPastExpiry();
+  BlockedBodies();
   ResponseBodySchedule(receiver, output);
   record_corpus = false;
   std::cout << "PASS actual sinks/receiver ACK: exact, missing ACK/creator, generated/runtime, "
@@ -495,8 +520,16 @@ void Lifecycle(reb::ArtifactReceiver& receiver) {
 #include "probe_host_test.h"
 #include "websocket_test.h"
 
+#include "cut_sources_test.h"
+#include "service_worker_answers_test.h"
 #include "websocket_fixture.h"
-#include "websocket_pump_test.h"
+#include "websocket_harness.h"
+
+#include "websocket_connection_test.h"
+#include "websocket_network_model.h"
+
+#include "websocket_equal_test.h"
+#include "websocket_random_test.h"
 }  // namespace
 
 void NativeWasmExecutionOutcomes(reb::ArtifactReceiver& receiver) {
@@ -665,15 +698,20 @@ int main(int argc, char** argv) {
     NativeProbeHostStackRefusal();
     NativeProbeHostSourceSettled();
     NativeProbeHostStreamEnd();
+    NativeProbeHostLastCounts();
     NativeProbeHostHostilePage();
     SessionDeadlineEndsStreams();
     NativeProbeHostRendererTargets();
     NativeProbeHostArtifactCredit();
+    CutSources(output);
+    ServiceWorkerAnswers();
     NativeProbeHostRecordingRings();
     RequestBodyPolicy(output);
     ResponseBodyLimits(receiver, output);
     WebSockets(output);
-    WebSocketPump();
+    WebSocketConnections();
+    WebSocketEqual();
+    WebSocketConnectionsRandom();
     event_wire.flush();
     artifact_wire.flush();
     ack_wire.flush();

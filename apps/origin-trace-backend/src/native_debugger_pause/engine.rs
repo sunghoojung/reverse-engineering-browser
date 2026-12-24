@@ -24,6 +24,10 @@ mod program;
 pub const FIXTURE_TARGET: u64 = 22;
 pub const FIXTURE_CHILD_TARGET: u64 = 23;
 pub const FIXTURE_SCRIPT_ID: u32 = 11;
+pub const FIXTURE_SCRIPT_URL: &str = "https://fixture.test/app.js";
+/// The length of the fixture's `heap`, as a WebAssembly memory view has it:
+/// far more rows than one answer could hold.
+pub const FIXTURE_HEAP: i64 = 1_000_000;
 pub const FIXTURE_SOURCE: &str = "\
 function add(a, b) {
   return a + b;
@@ -62,11 +66,15 @@ impl BreakpointKind {
 struct Breakpoint {
     id: u64,
     kind: BreakpointKind,
+    /// The URL it was set by. `script_id` is 0 until a script of it loads.
+    url: Option<String>,
     script_id: u32,
     line: u32,
     column: u32,
     condition: Option<String>,
     log_message: Option<String>,
+    /// The first error of the condition. It then did not stop the page.
+    condition_error: Option<String>,
     hits: u64,
 }
 
@@ -76,20 +84,67 @@ impl Breakpoint {
         row.insert("breakpoint_id".into(), json!(self.id.to_string()));
         row.insert("kind".into(), json!(self.kind.as_str()));
         row.insert("hits".into(), json!(self.hits));
-        // V8 binds a script breakpoint when it sets it, so a set breakpoint
-        // of this contract's kinds is resolved.
-        row.insert("resolved".into(), json!(true));
+        // V8 binds a breakpoint named by script id when it sets it. One
+        // named by URL waits for a script of that URL.
+        row.insert("resolved".into(), json!(self.script_id != 0));
+        row.insert("url".into(), json!(self.url));
         row.insert("script_id".into(), json!(self.script_id));
         row.insert("line".into(), json!(self.line));
         row.insert("column".into(), json!(self.column));
         row.insert("condition_set".into(), json!(self.condition.is_some()));
+        row.insert("condition_error".into(), json!(self.condition_error));
         row.insert("logpoint".into(), json!(self.log_message.is_some()));
         Value::Object(row)
     }
 }
 
-struct Object {
-    properties: Vec<(String, Val, Option<u64>)>,
+/// One row of an object, as `get_properties` lists it.
+struct Row {
+    slot: &'static str,
+    name: String,
+    value: Val,
+    child: Option<u64>,
+}
+
+/// What an object id opens. An array makes only the rows it is asked for.
+enum Object {
+    Rows(Vec<Row>),
+    Array(Vec<i64>),
+}
+
+impl Object {
+    fn total(&self) -> usize {
+        match self {
+            Self::Rows(rows) => rows.len(),
+            // Its elements, and its length.
+            Self::Array(items) => items.len() + 1,
+        }
+    }
+    fn page(&self, offset: usize, limit: usize) -> Vec<Value> {
+        match self {
+            Self::Rows(rows) => rows
+                .iter()
+                .skip(offset)
+                .take(limit)
+                .map(Row::value)
+                .collect(),
+            Self::Array(items) => (offset..self.total().min(offset.saturating_add(limit)))
+                .map(|index| {
+                    let (name, value) = match items.get(index) {
+                        Some(item) => (index.to_string(), *item),
+                        None => ("length".into(), items.len() as i64),
+                    };
+                    Row {
+                        slot: "own",
+                        name,
+                        value: Val::Int(value),
+                        child: None,
+                    }
+                    .value()
+                })
+                .collect(),
+        }
+    }
 }
 
 struct Pause {
@@ -137,6 +192,8 @@ pub struct Engine {
     quiet_mode: bool,
     /// The one authorized document, by id.
     pub(super) authorized: Option<u64>,
+    /// The document whose authorization ended when this one was selected.
+    replaced: Option<u64>,
     last_clear: Option<&'static str>,
     exceptions: &'static str,
     breakpoints: Vec<Breakpoint>,
@@ -170,6 +227,10 @@ impl Engine {
         let mut globals = BTreeMap::new();
         globals.insert("table".into(), Val::Arr((0..200).collect()));
         globals.insert("origin".into(), Val::Str("https://fixture.test".into()));
+        globals.insert("heap".into(), Val::Arr((0..FIXTURE_HEAP).collect()));
+        globals.insert("jar".into(), Val::Map(vec![("a", 1), ("b", 2)]));
+        globals.insert("torn".into(), Val::Torn("x\u{fffd}", 1));
+        globals.insert("later".into(), Val::Unavailable);
         Self {
             documents: vec![
                 Document {
@@ -184,6 +245,7 @@ impl Engine {
             next_document: FIXTURE_CHILD_TARGET + 1,
             quiet_mode: true,
             authorized: None,
+            replaced: None,
             last_clear: None,
             exceptions: "none",
             breakpoints: Vec::new(),
@@ -336,6 +398,7 @@ impl Engine {
 
     fn clear(&mut self, reason: &'static str) {
         self.authorized = None;
+        self.replaced = None;
         self.breakpoints.clear();
         self.pause = None;
         self.stack.clear();

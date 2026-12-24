@@ -38,7 +38,7 @@
         const filtered = trafficApplyFilter(scoped, search.matches, filter, {flags: state.trafficFlags, range: state.trafficRange, all: state.requests});
         state.trafficSearchMatches = filtered.matches;
         const visible = trafficSortedRequests(scoped.filter(request => filtered.matches.has(request.id)), state.trafficSort, state.trafficSortDirection);
-        const totals = {sizes: filtered.sizes, hiddenInternal: filtered.hiddenInternal};
+        const totals = {sizes: filtered.sizes, hiddenInternal: filtered.hiddenInternal, headersLost: trafficHeadersLostTotal(visible)};
         state.trafficOverview?.render(filtered.timeline, state.trafficRange,
           unread ? 'No request timeline yet' : trafficEmptyTimeline(state.requests.length));
         const filterKey = trafficRequestFilterKey();
@@ -200,7 +200,7 @@
           const unresolved = answer?.document.facets?.tabs?.find(tab => tab.tab_id === '0')?.count;
           renderTrafficWindowStatus(null, answer ? answer.document.total : null, false,
             failure ? `${trafficIndexNote(null, failure)}, filter not applied` : 'reading the request index',
-            unresolved === undefined ? null : {unresolved});
+            answer ? {unresolved, headersLost: null} : null);
           return;
         }
         const page = current.document, matching = page.matching;
@@ -223,7 +223,7 @@
         // Undefined until an answer was asked for this row.
         const positionOf = id => mounted.has(id) ? start + rows.findIndex(row => row?.id === id) : located[id];
         const note = trafficIndexNote(page, index.error());
-        const totals = {sizes: page.sizes, hiddenInternal: page.hidden_internal,
+        const totals = {sizes: page.sizes, hiddenInternal: page.hidden_internal, headersLost: page.headers_lost,
           unresolved: page.facets.tabs.find(tab => tab.tab_id === '0')?.count ?? 0};
         const timeline = {first: page.timeline.first_time_ns === null ? null : BigInt(page.timeline.first_time_ns),
           last: page.timeline.last_time_ns === null ? null : BigInt(page.timeline.last_time_ns), buckets: page.timeline.buckets};
@@ -279,12 +279,13 @@
         }
         elements.selectedMethod.textContent = request.method;
         if (elements.selectedMethod.dataset) elements.selectedMethod.dataset.method = typeof trafficMethodClass === 'function' ? trafficMethodClass(request.method) : 'safe';
-        elements.selectedStatus.textContent = request.shields ?? (request.endLost ? 'end lost' : request.status);
+        const ended = typeof trafficSocketEnd === 'function' ? trafficSocketEnd(request)?.toLowerCase() : undefined;
+        elements.selectedStatus.textContent = request.unfollowedRedirect ? request.status : request.shields ?? (request.blockedReason ? 'blocked' : request.endLost ? 'end lost' : ended ?? request.status);
         // Until an index answer holds the row, its Pending is the window's alone.
         elements.selectedStatus.title = request.status === 'pending' && !request.endLost &&
           typeof trafficIndexUnchecked === 'function' && trafficIndexUnchecked(request)
           ? 'Pending in the newest window. The request index, which alone records an end the renderer could not join (End lost), has not answered for this request yet.'
-          : '';
+          : request.unfollowedRedirect && typeof trafficStatusCell === 'function' ? trafficStatusCell(request).title : '';
         const numericStatus = Number(request.status);
         const failed = Boolean(request.failed) || Number.isFinite(numericStatus) && numericStatus >= 400;
         elements.selectedStatus.classList.toggle('status-error', failed);

@@ -110,9 +110,10 @@ class NativeConsoleDocumentStartHost final : public mojom::NativeConsoleScriptHo
                 std::uint64_t frame_id,
                 const base::UnguessableToken& document,
                 std::uint32_t record,
-                const std::string& text) override {
+                const std::string& text,
+                std::uint32_t lone_surrogates) override {
     NativeConsoleDocumentStartRegistry::Get().Observe(Resolve(document), script_id, frame_id,
-                                                      record, text);
+                                                      record, text, lone_surrogates);
   }
 
   // The renderer names a document it hosts. Resolve it only among this
@@ -432,7 +433,8 @@ void NativeConsoleDocumentStartRegistry::Observe(content::RenderFrameHost* owner
                                                  std::uint64_t script_id,
                                                  std::uint64_t frame_id,
                                                  std::uint32_t record,
-                                                 const std::string& text) {
+                                                 const std::string& text,
+                                                 std::uint32_t lone_surrogates) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
   if (!IsPermitted() || scripts_.empty())
     return;
@@ -479,6 +481,7 @@ void NativeConsoleDocumentStartRegistry::Observe(content::RenderFrameHost* owner
                      .time = base::Time::Now().InMillisecondsFSinceUnixEpoch(),
                      .record = record,
                      .top_frame = owner->GetParentOrOuterDocument() == nullptr,
+                     .lone_surrogates = lone_surrogates,
                      .text = text});
 }
 
@@ -513,16 +516,21 @@ base::DictValue NativeConsoleDocumentStartRegistry::State(std::uint64_t after) c
     if (!page.empty() && used + cost > kNativeConsolePageBytes)
       break;
     used += cost;
-    page.Append(base::DictValue()
-                    .Set("sequence", base::NumberToString(entry->sequence))
-                    .Set("record", NativeConsoleDocumentStartRecordName(entry->record))
-                    .Set("provenance", "console-document-start-script")
-                    .Set("script_id", base::NumberToString(entry->script_id))
-                    .Set("document_id", base::NumberToString(entry->document_id))
-                    .Set("frame_id", base::NumberToString(entry->frame_id))
-                    .Set("top_frame", entry->top_frame)
-                    .Set("time", entry->time)
-                    .Set("text", entry->text));
+    auto row = base::DictValue()
+                   .Set("sequence", base::NumberToString(entry->sequence))
+                   .Set("record", NativeConsoleDocumentStartRecordName(entry->record))
+                   .Set("provenance", "console-document-start-script")
+                   .Set("script_id", base::NumberToString(entry->script_id))
+                   .Set("document_id", base::NumberToString(entry->document_id))
+                   .Set("frame_id", base::NumberToString(entry->frame_id))
+                   .Set("top_frame", entry->top_frame)
+                   .Set("time", entry->time)
+                   .Set("text", entry->text);
+    // As the renderer counted them. More than a JSON integer holds is more
+    // than a V8 string can have.
+    if (entry->lone_surrogates != 0)
+      row.Set("lone_surrogates", Count(entry->lone_surrogates));
+    page.Append(std::move(row));
   }
   const bool more = entry != output_.end();
   std::size_t pending = 0;

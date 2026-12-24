@@ -185,6 +185,37 @@ fn a_stream_folder_the_manifest_does_not_list_decides_a_closed_recording() {
     assert_eq!(s.unlisted_streams, [2]);
 }
 
+/// A running recorder has a folder ready for each thread that may still start.
+#[test]
+fn a_folder_that_waits_for_a_thread_is_no_stream_until_it_holds_something() {
+    let disk = Disk::new();
+    let one = disk.write_stream(&whole_stream(1));
+    let streams = disk.session().join("recording/streams");
+    for folder in 2..=32 {
+        fs::create_dir_all(streams.join(folder.to_string())).unwrap();
+    }
+    // A chunk that cannot be read is something, and stays in sight.
+    fs::write(streams.join("9/0.rebr"), b"cut").unwrap();
+    let list = |closed: bool| {
+        let streams = serde_json::Value::Array(vec![one.clone()]);
+        disk.write_manifest(streams, closed);
+        let listing = Service::new().list(disk.session()).unwrap().unwrap();
+        let numbers: Vec<u64> = listing.streams.iter().map(|s| s.stream).collect();
+        (listing.recording, numbers)
+    };
+    let (running, numbers) = list(false);
+    assert_eq!(numbers, [1, 9]);
+    assert_eq!(running.waiting_folders.len(), 30);
+    assert_eq!(running.unlisted_streams, [9]);
+    assert!(!reasons(&running).contains("folder 2"), "{running:#?}");
+    // A finished recording has none ready: a folder it does not know is damage.
+    let (closed, numbers) = list(true);
+    assert_eq!(numbers.len(), 32);
+    assert!(closed.waiting_folders.is_empty());
+    assert_eq!(closed.unlisted_streams.len(), 31);
+    assert_eq!(closed.verdict, "not_complete");
+}
+
 #[test]
 fn a_manifest_that_lists_a_stream_twice_cannot_be_read() {
     let disk = Disk::new();

@@ -185,8 +185,7 @@
           state.nativeRequests = requestsFromEvents(body.network_events ?? state.events, eventOrigin);
           globalThis.RebRequestTabs?.attachRequestTabs(state.nativeRequests, body.network_events ?? state.events);
           state.captureExclusions = globalThis.RebNetworkScope?.captureExclusionTotals(body.network_events ?? state.events) ?? null;
-          // Header blocks and cookie lists not retained or joined, and requests without final headers.
-          state.headerCoverage = typeof trafficHeaderCoverage === 'function' ? trafficHeaderCoverage(state.nativeRequests) : null;
+          state.lateHeaderRecords = typeof trafficLateHeaderRecords === 'function' ? trafficLateHeaderRecords(state.nativeRequests) : null;
           rebuildTrafficRequests();
           state.trafficIndex?.invalidate();
           let selectedRequest = state.requests.find(request => request.id === state.selectedRequestId);

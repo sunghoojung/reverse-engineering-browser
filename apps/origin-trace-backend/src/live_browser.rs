@@ -3,7 +3,8 @@
 //! profile and launcher this backend was started with. Neither touches another
 //! browser, and neither runs page JavaScript.
 use crate::{
-    browser_page::{self, Action, Followed, PageRequest, PageState, Sight, Until},
+    browser_page::{self, Action, Arriving, Followed, PageRequest, PageState, Sight, Until},
+    capture::{Capture, State},
     config::Options,
     error::{Code, Error, Result},
     event_query, native_input, native_screen, validation,
@@ -14,9 +15,15 @@ use std::{
     os::unix::process::ExitStatusExt,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
+
+mod pages;
+use pages::{Pages, Record};
 
 /// Chromium hands a second launch with the same profile to the running browser
 /// and exits; on a loaded machine that launch alone takes several seconds.
@@ -38,6 +45,10 @@ const END_GRACE: Duration = Duration::from_millis(300);
 const OBSERVE_DEADLINE: Duration = Duration::from_secs(10);
 /// How long a history command has to start a navigation.
 const NAVIGATION_DEADLINE: Duration = Duration::from_secs(5);
+/// How long its page has to show, and how long after its server's answer the
+/// tab shows that page and no longer the one from before.
+const ARRIVAL_DEADLINE: Duration = Duration::from_millis(1500);
+const ANSWER_SHOWN: Duration = Duration::from_millis(300);
 /// Switches for the relay process. The running browser ignores them, since a
 /// relayed command line only names what to open. If the relay ever starts a
 /// browser of its own, they leave it with no network to reach.
@@ -62,10 +73,18 @@ pub struct LiveBrowser {
     seen: AtomicBool,
     /// The session was asked to end.
     ending: AtomicBool,
+    /// The pages this session waits for.
+    record: Arc<Record>,
 }
 
 impl LiveBrowser {
-    pub fn new(options: &Options) -> Self {
+    pub fn new(options: &Options, capture: Arc<Capture>) -> Self {
+        let records = move || capture.state() == State::Running;
+        let record = Arc::new(Record::new(options.store.clone(), records));
+        if options.brave_profile.is_some() {
+            let record = record.clone();
+            native_input::await_pages(move || record.awaited());
+        }
         Self {
             binary: options.brave_binary.clone(),
             profile: options.brave_profile.clone(),
@@ -74,6 +93,18 @@ impl LiveBrowser {
             wasm_budget_reset_file: options.wasm_budget_reset_file.clone(),
             seen: AtomicBool::new(false),
             ending: AtomicBool::new(false),
+            record,
+        }
+    }
+
+    /// Reads on in what the session recorded of its pages until `deadline`,
+    /// for a backend that has a browser.
+    pub fn follower(&self) -> impl FnOnce(std::time::Instant) + Send + 'static {
+        let record = self.profile.as_ref().map(|_| self.record.clone());
+        move |deadline| {
+            if let Some(record) = record {
+                record.follow(deadline);
+            }
         }
     }
 
@@ -231,7 +262,7 @@ impl LiveBrowser {
             .with_code(Code::DependencyUnavailable));
         };
         let holder = self.browser_pid("No URL was opened.")?;
-        let before = event_query::current_boundary(&self.store).unwrap_or(0);
+        let before = self.store_end();
         let deadline =
             tokio::time::Instant::from_std(until).min(tokio::time::Instant::now() + RELAY_DEADLINE);
         let mut launches = 1;
@@ -278,6 +309,11 @@ impl LiveBrowser {
         Ok((before, tokio::time::Instant::now()))
     }
 
+    /// Where the store ends before an action.
+    fn store_end(&self) -> u64 {
+        event_query::current_boundary(&self.store).unwrap_or(0)
+    }
+
     /// Whether a record past `before` reaches the store by `deadline`. The
     /// broker socket proves only that the broker is listening. A new stored
     /// record proves the browser is a connected capture browser.
@@ -294,9 +330,9 @@ impl LiveBrowser {
         }
     }
 
-    /// What followed a history command by `until`: the browser requested a
-    /// page, or the tab in front shows another one than `shown`, which a page
-    /// that comes back from memory does without a request.
+    /// What followed a history command by `until`: the tab in front shows
+    /// another page than `shown`, or it loads and a page was requested. Another
+    /// tab can request a page just then, so a request alone does not count.
     async fn followed(
         &self,
         pid: i32,
@@ -305,16 +341,15 @@ impl LiveBrowser {
         until: std::time::Instant,
     ) -> Result<Followed> {
         let mut cursor = before;
+        let mut requested = false;
         loop {
             let path = self.store.clone();
-            let (requested, end) = Self::blocking(move || page_requested(&path, cursor)).await?;
+            let (found, end) = Self::blocking(move || page_requested(&path, cursor)).await?;
             cursor = end;
-            if requested {
-                return Ok(Followed::Navigation);
-            }
+            requested |= found;
             let now = Self::blocking(move || native_input::sight(pid, until)).await;
-            if let (Some(shown), Ok(now)) = (shown, now)
-                && shown.moved(&now)
+            if let (Some(shown), Ok(Some(now))) = (shown, now)
+                && (shown.moved(&now) || requested && shown.began_to_load(&now))
             {
                 return Ok(Followed::Navigation);
             }
@@ -327,7 +362,50 @@ impl LiveBrowser {
             }
             let left = until.saturating_duration_since(std::time::Instant::now());
             if left.is_zero() {
-                return Ok(Followed::Nothing);
+                return Ok(if requested {
+                    Followed::Requested
+                } else {
+                    Followed::Nothing
+                });
+            }
+            tokio::time::sleep(Duration::from_millis(100).min(left)).await;
+        }
+    }
+
+    /// What the tab shows of the page a history command went to. A server that
+    /// refuses and a page whose process dies on it show soon, and a slow one
+    /// can take as long as it likes, so this waits only for the first signs.
+    async fn arrived(
+        &self,
+        pid: i32,
+        before: u64,
+        shown: Option<Sight>,
+        until: std::time::Instant,
+    ) -> Result<PageState> {
+        let until = until.min(std::time::Instant::now() + ARRIVAL_DEADLINE);
+        let (mut arriving, mut pages) = (Arriving::after(shown), Pages::after(before));
+        let mut answered = None;
+        let mut state = PageState::Loading;
+        loop {
+            let path = self.store.clone();
+            pages = Self::blocking(move || pages.read(&path).map(|_| pages)).await?;
+            let now = std::time::Instant::now();
+            if !pages.pending() {
+                answered.get_or_insert(now);
+            }
+            let answer_shown = answered.is_some_and(|at| now - at >= ANSWER_SHOWN);
+            if let Ok(Some(sight)) = Self::blocking(move || native_input::sight(pid, until)).await {
+                if let Some(state) = arriving.see(&sight, answer_shown) {
+                    return Ok(state);
+                }
+                state = match sight.state {
+                    PageState::Unknown => PageState::Unknown,
+                    _ => PageState::Loading,
+                };
+            }
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Ok(state);
             }
             tokio::time::sleep(Duration::from_millis(100).min(left)).await;
         }
@@ -365,8 +443,10 @@ impl LiveBrowser {
     /// The tab strip of this session's capture browser.
     pub async fn tabs(&self) -> Result<Value> {
         let pid = self.browser_pid("Nothing was read.")?;
+        let record = self.record.clone();
         Self::blocking(move || {
             let mut tabs = native_input::tabs(pid)?;
+            tabs["pages_awaited"] = json!(record.awaited());
             if let Some(dialog) = native_input::dialog(pid)? {
                 tabs["dialog"] = dialog;
             }
@@ -439,7 +519,7 @@ impl LiveBrowser {
             .with_code(Code::NativeCaptureUnavailable));
         }
         let pid = self.browser_pid("Nothing was sent.")?;
-        let before = event_query::current_boundary(&self.store).unwrap_or(0);
+        let before = self.store_end();
         let budget = std::time::Instant::now() + browser_page::ACTION_BUDGET;
         let deadline = tokio::time::Instant::from_std(budget);
         // An input refuses under a dialog itself.
@@ -492,12 +572,17 @@ impl LiveBrowser {
             Action::History(command) => {
                 let shown = Self::blocking(move || native_input::sight(pid, budget))
                     .await
-                    .ok();
+                    .ok()
+                    .flatten();
                 let mut result =
                     Self::blocking(move || native_input::history(pid, command, budget)).await?;
                 let until = budget.min(std::time::Instant::now() + NAVIGATION_DEADLINE);
                 let followed = self.followed(pid, before, shown.as_ref(), until).await?;
                 browser_page::note_followed(&mut result, shown.as_ref(), followed);
+                if followed == Followed::Navigation {
+                    let state = self.arrived(pid, before, shown, budget).await?;
+                    browser_page::note_arrived(&mut result, state, self.dialog().await);
+                }
                 result
             }
             Action::SwitchTab(index) => {
@@ -521,6 +606,7 @@ impl LiveBrowser {
         // What the action opened, or left open. Not worth failing a finished
         // action for.
         if !names_dialog
+            && result.get("dialog").is_none()
             && std::time::Instant::now() < budget
             && let Ok(Some(dialog)) = Self::blocking(move || native_input::dialog(pid)).await
         {
@@ -531,8 +617,9 @@ impl LiveBrowser {
     }
 
     /// Waits until the page settles: for `load`, the active tab's page says
-    /// it loaded, and for both, no network record reaches the store for
-    /// `quiet_ms`; at most `timeout_ms`.
+    /// it loaded and no other one is on its way, and for both, no network
+    /// record reaches the store for `quiet_ms`; at most `timeout_ms`. A tab
+    /// that nothing tells of never settles.
     async fn wait(
         &self,
         pid: i32,
@@ -549,7 +636,8 @@ impl LiveBrowser {
         let mut cursor = start;
         let mut last_network = Duration::ZERO;
         let mut network_records = 0u64;
-        let mut sight = None;
+        // What the tab shows, and how many pages were awaited a moment before.
+        let mut seen: Option<(Sight, Option<usize>)> = None;
         let settled = loop {
             let path = self.store.clone();
             let (count, end) = Self::blocking(move || network_after(&path, cursor)).await?;
@@ -559,17 +647,26 @@ impl LiveBrowser {
                 network_records += count;
             }
             cursor = end;
+            // A look that the deadline cut short is none: the answer tells of
+            // the last whole one, and only a fresh one ends the wait.
+            let mut fresh = None;
             if until == Until::Load && std::time::Instant::now() < deadline {
-                sight = Some(Self::blocking(move || native_input::sight(pid, deadline)).await?);
+                let record = self.record.clone();
+                let look = move || {
+                    let awaited = record.awaited();
+                    Ok(native_input::sight(pid, deadline)?.map(|sight| (sight, awaited)))
+                };
+                fresh = Self::blocking(look).await?;
             }
-            let state = sight.as_ref().map(|sight| sight.state);
-            if browser_page::settled(now, last_network, quiet) {
-                match (until, state) {
-                    (Until::NetworkIdle, _) | (_, Some(PageState::Loaded)) => break true,
-                    // It stays so however long this waits.
-                    (_, Some(state)) if state.failed() => break false,
-                    _ => {}
-                }
+            let silence = now.saturating_sub(last_network);
+            let ends = match (until, &fresh) {
+                (Until::NetworkIdle, _) => (silence >= quiet).then_some(true),
+                (Until::Load, Some((sight, awaited))) => sight.settles(*awaited, silence, quiet),
+                (Until::Load, None) => None,
+            };
+            seen = fresh.or(seen);
+            if let Some(settled) = ends {
+                break settled;
             }
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             if left.is_zero() {
@@ -587,17 +684,35 @@ impl LiveBrowser {
             "quiet_ms": quiet_ms,
             "timeout_ms": timeout_ms,
         });
-        if until == Until::Load {
-            result["loaded"] = json!(
-                sight
-                    .as_ref()
-                    .and_then(|sight| { sight.url.as_ref().map(|_| sight.loaded == Some(true)) })
-            );
-            let state = sight.map(|sight| sight.state);
-            result["page_state"] = json!(state.map(PageState::name));
-            if let Some(state) = state.filter(|_| !settled) {
-                result["note"] = json!(state.explained());
+        if let Some((sight, awaited)) = seen {
+            let part = settled && sight.loads_a_part(awaited);
+            let loaded = if part { Some(true) } else { sight.finished() };
+            let state = if part { PageState::Loaded } else { sight.state };
+            let pending = if settled {
+                Some(false)
+            } else {
+                sight.awaits_a_page(awaited)
+            };
+            result["loaded"] = json!(loaded);
+            result["page_state"] = json!(state.name());
+            result["url"] = json!(sight.url.as_deref().map(browser_page::bounded_url));
+            result["navigation_pending"] = json!(pending);
+            if part {
+                result["note"] = json!(
+                    "The page has loaded. The tab still loads something, which is not another page as far as the recorded requests tell: a frame or a part of this one."
+                );
+            } else if pending == Some(true) && sight.finished_page() {
+                result["note"] = json!(
+                    "The tab loads, and a page was requested whose server has not answered yet. Until it does the tab still shows the page at url. Wait on, or stop it with press Escape."
+                );
+            } else if !settled {
+                result["note"] = json!(sight.explained());
             }
+        } else if until == Until::Load {
+            result["page_state"] = json!(PageState::Unknown.name());
+            result["note"] = json!(
+                "The time was over before the browser's window could be read, so nothing is known of the page. Wait again with a longer timeout_ms."
+            );
         }
         Ok(result)
     }
@@ -668,9 +783,7 @@ impl LiveBrowser {
 /// front now.
 fn describe(result: &mut Value, opened: native_input::Opened) {
     browser_page::note_opened(result, opened.kept, opened.state, opened.url.as_deref());
-    if let (Some(result), Value::Object(place)) = (result.as_object_mut(), opened.place) {
-        result.extend(place);
-    }
+    browser_page::note_place(result, opened.place);
 }
 
 /// Network records stored after `cursor`, and where the read stopped. One

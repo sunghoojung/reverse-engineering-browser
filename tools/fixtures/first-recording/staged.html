@@ -1,0 +1,32 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>moving parts that a script puts in step</title>
+<script src="answer.js"></script>
+<style>.box { width: 40px; height: 40px } @keyframes grow { to { transform: scale(2) } } .grow { animation: grow 20ms linear 1 both } #menu { opacity: 1; transition: opacity 20ms } #menu.off { opacity: 0 } #long { height: 80px; overflow: auto } #long div { height: 60px }</style>
+<div id="stage"></div><nav id="menu">menu</nav><div id="long"></div><dialog id="sheet">sheet</dialog>
+<script>
+(async () => {
+  let fixed = seed;
+  const note = (value) => { fixed = step(fixed, Math.round(Number(value))); };
+  const stage = document.getElementById("stage"), menu = document.getElementById("menu"), long = document.getElementById("long"), once = (target, type) => new Promise((go) => target.addEventListener(type, go, { once: true })), frame = () => new Promise((go) => requestAnimationFrame(go));
+  // Boxes that start one after the other, each with work at its end.
+  const boxes = Array.from({ length: 4 }, (_, at) => { const box = document.createElement("div"); box.className = "box"; box.dataset.at = at; stage.append(box); return box; }), ended = [];
+  const moves = boxes.map((box, at) => { const move = box.animate([{ transform: "none", offset: 0 }, { transform: `translate(${at * 10}px)`, easing: "ease-in" }], { duration: 12, delay: at * 3, fill: "forwards", id: "move" + at }); move.onfinish = (event) => ended.push(event.target.id); return move; });
+  note(document.getAnimations().length); note((await Promise.all(moves.map((move) => move.finished))).length); await frame(); note(ended.join().length); note(moves[2].playState.length); note(new DOMMatrix(getComputedStyle(boxes[2]).transform).m41); note(moves[3].effect.getComputedTiming().progress); note(moves[1].effect.getKeyframes().map((one) => one.easing).join().length);
+  for (const move of moves) { move.commitStyles(); move.cancel(); } note(boxes[3].style.transform.length); note(boxes[1].getAnimations().length);
+  // One stopped, set by hand, turned around, and one that nothing lets end.
+  const hand = boxes[0].animate({ opacity: [0, 1] }, { duration: 1000 }); hand.pause(); await hand.ready; hand.currentTime = 250; note(Number(getComputedStyle(boxes[0]).opacity) * 100); hand.playbackRate = -1; hand.updatePlaybackRate(2); hand.effect.updateTiming({ duration: 500, iterations: 2 }); note(hand.effect.getTiming().iterations); hand.effect.setKeyframes([{ left: "0px" }, { left: "10px" }]); note(hand.effect.getKeyframes().length); const stopped = hand.finished.catch((error) => error.name.length); hand.cancel(); note(await stopped);
+  const own = new Animation(new KeyframeEffect(boxes[1], [{ width: "40px" }, { width: "80px" }], 10), document.timeline); own.play(); const alone = own.finished; note(alone === own.finished); await alone; note(own.currentTime); own.finish(); own.persist(); note(own.replaceState.length);
+  // What style sheets move, and the events of it.
+  boxes[2].classList.add("grow"); const told = []; for (const type of ["animationstart", "animationend"]) stage.addEventListener(type, (event) => told.push(event.type, event.animationName, event.target.dataset.at)); await once(boxes[2], "animationend"); note(told.join().length); const [css] = boxes[2].getAnimations(); note(css instanceof CSSAnimation); note(css.animationName.length); boxes[2].classList.remove("grow");
+  const gone = once(menu, "transitionend"); menu.offsetWidth; menu.classList.add("off"); note(menu.getAnimations()[0].transitionProperty.length); const event = await gone; note(event.propertyName.length + event.elapsedTime * 1000); note(getComputedStyle(menu).opacity * 1);
+  // A list that follows its scroll place, with parts that come when they are near.
+  const near = [], watcher = new IntersectionObserver((entries) => { for (const entry of entries) if (entry.isIntersecting) { near.push(entry.target.textContent); watcher.unobserve(entry.target); } }, { root: long, rootMargin: "0px 0px 20px 0px", threshold: [0, 0.5] });
+  for (let i = 0; i < 8; i += 1) { const part = document.createElement("div"); part.textContent = i; long.append(part); watcher.observe(part); } await frame(); await frame(); await new Promise((go) => setTimeout(go, 20)); note(near[0] === "0"); const scrolled = once(long, "scroll"), over = "onscrollend" in window ? once(long, "scrollend") : null; long.scrollTo({ top: 300, behavior: "instant" }); await scrolled; await over; note(long.scrollTop); await new Promise((go) => setTimeout(go, 40)); note(near.includes("5")); watcher.disconnect();
+  if (window.ScrollTimeline) { const timeline = new ScrollTimeline({ source: long, axis: "block" }), follows = boxes[3].animate({ opacity: [0, 1] }, { timeline, fill: "both" }); await follows.ready; note(timeline.currentTime.unit.length); note(timeline.source === long); follows.cancel(); }
+  // Changes that the browser blends, and a sheet above the page.
+  if (document.startViewTransition) { const change = document.startViewTransition(async () => { await null; stage.append(boxes[0]); return 5; }); note(await change.updateCallbackDone === undefined); await change.ready.catch(() => 0); change.skipTransition(); note(await change.finished === undefined); note(stage.lastChild === boxes[0]); }
+  const sheet = document.getElementById("sheet"), closed = once(sheet, "close"); sheet.showModal(); note(sheet.matches(":modal")); note(sheet.getBoundingClientRect().width > 0); sheet.oncancel = (event) => event.preventDefault(); sheet.requestClose?.("early"); note(sheet.open); sheet.close("done"); await closed; note(sheet.returnValue.length); menu.popover = "auto"; menu.ontoggle = ({ newState }) => told.push(newState); menu.showPopover(); await frame(); note(menu.matches(":popover-open")); menu.hidePopover(); await new Promise((go) => setTimeout(go, 5)); note(told.at(-1).length);
+  answer(fixed, step(fixed, Math.floor(performance.now())));
+})();
+</script>

@@ -212,7 +212,7 @@
 }
 .researcher-name[hidden] { display: none; }
 .request-name > .researcher-name { flex: 0 1 auto; max-width: 50%; font-size: 11px; }
-.request-name:has(> .researcher-name) > .request-host, .request-name:has(> .request-watched) > .request-host { flex-shrink: 3; }
+.request-name:has(> .researcher-name) > .request-host, .request-name:has(> :is(.request-watched, .request-lost)) > .request-host { flex-shrink: 3; }
 /* Traffic's strip stacks the name over the raw URL, so both share the width
    the URL had; the rename control is an icon to keep the actions on one line. */
 #screen-traffic .selection-target { display: flex; flex: 1 1 160px; flex-direction: column; justify-content: center; min-width: 80px; }

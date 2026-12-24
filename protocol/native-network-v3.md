@@ -3124,7 +3124,11 @@ Still required before declaring this browser-ready:
 1. Replay all stacks and overlays on a disposable initialized pinned checkout,
    run `make brave-doctor` and `make brave-probe-check`, and compile.
 2. A 150-frame stack through framework wrappers matches DevTools' synchronous
-   initiator stack frame for frame.
+   initiator stack frame for frame. The v0.6.2 browser passed this on 2026-12-24, and the
+   frames kept of point 3 were DevTools' too. In an `await` chain the functions and lines
+   are the same, with two differences: the column is the one of the `await` and not of the
+   call after it, and DevTools also lists the callers that were on the stack at the first
+   `await` and had returned when the request was made, which this record leaves out.
 3. A 5,000-deep recursion records 1,024 frames, the omitted count and depth.
 4. Frames into an inline script, an `eval` script and a network script resolve
    to file, line and column. A `fetch` from a Wasm import shows Wasm frames.

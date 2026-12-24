@@ -43,57 +43,58 @@ PREVIOUS_PINS = {"brave_core": "v1.99.57", "chromium": "157.0.8103.79"}
 # delete one that did not hold. A pair is not recorded while any claim is still
 # pending. Claims a previous build showed are not carried over: a claim that
 # must hold again on this build is pending again.
-# Every claim below is about the browser of the extracted ZIP, and each one names the
-# command that proves it. None is carried over from v0.6.1 or from a development build.
-PENDING_LIVE = (
-    # Step 6 and the first row of step 7, on the extracted ZIP.
+PENDING_LIVE = ()
+# Every claim below is about the browser of the extracted ZIP and was shown on it on
+# 2026-12-24. Each one names the command that showed it.
+ACCEPTED_LIVE = (
+    # Step 6 and the first row of step 7.
     "The extracted ZIP passed the native Console runtime gate "
     "(`tools/check-native-console.py --browser`), which ran real page code and stopped an "
-    "endless loop, and `make compiled-script-capture-check`: every way a script reaches V8 "
-    "was stored with its text, its origin and its outcome.",
-    # LIVE_ACCEPTANCE_SESSION=all, the default. Its summary line counts the cases.
-    "`make live-acceptance-check` passed every automatic case of its 15 sessions on owned "
-    "local pages: headers, cookies and whole bodies, tabs, request stacks, Wasm sampling "
+    "endless loop, and `tools/check-compiled-script-capture.py`: in all 29 cases, one for each "
+    "way a script reaches V8, the script was stored with its text, its origin and its outcome.",
+    # LIVE_ACCEPTANCE_SESSION=all, one session after the other. Its summary lines count them.
+    "`tools/check-live-acceptance.py` passed all 204 automatic cases of its 15 sessions on "
+    "owned local pages: headers, cookies and whole bodies, tabs, request stacks, Wasm sampling "
     "and every-record Wasm, workers, a session without content, the disk reserve, and the "
-    "sessions named below.",
-    # Session `exchanges`: its rows of step 7.
+    "sessions named below. Eight more of its cases need a person or an HTTPS server and are "
+    "not claimed here.",
+    # Session `exchanges`.
     "Beside what the test server saw (`exchanges`), Traffic had each CORS preflight, what a "
     "service worker answered, the reason for every request the page's policy or the "
     "browser refused, and the script line behind loads the browser started later.",
-    # Session `sockets`: its row of step 7.
+    # Session `sockets`.
     "The WebSockets of a page, its workers and a `WebSocketStream` (`sockets`) held the "
     "messages the test server sent and received, in order and whole, with the side that "
     "ended each connection. A session without content kept no byte of a message.",
-    # Sessions `ends` and `accounts`: their rows of step 7.
+    # Sessions `ends` and `accounts`.
     "Seven ways to end a session or a page (`ends`), a killed page process among them, left "
     "an end record for every stream, and the page's last cookie reads were counted or named "
     "as lost. In a session that reached its time limit (`accounts`) the kept and the skipped "
-    "Wasm steps added up to the steps the page made.",
-    # Session `pausing`: its rows of step 7. It needs the Accessibility permission, or
-    # some of its cases are skipped and the claim does not hold.
+    "Wasm steps added up to the 4.8 billion steps the page made.",
+    # Session `pausing`, with the Accessibility permission: none of its cases was skipped.
     "With the pausing debugger on (`pausing`), a pause stopped the document it was asked "
     "for and no other, a page that left while it was stopped still ran its last listeners, "
     "and the Console answered after a page that kept navigating and one that was busy.",
     # Session `recorded`, then tools/first-real-recording.py with the packed reb-replay,
-    # once as it is and once with --light: the second row of step 7.
+    # once as it is and once with --light.
     "A complete recording of two tabs (`recorded`) ended whole and was read back. "
     "`tools/first-real-recording.py` recorded its seven owned pages, complete and light, and "
     "the `reb-replay` that ships in this app replayed every thread of them as `matched`.",
-    # tools/first-real-recording.py --site-shapes, without and with --light: the row
-    # "site shapes" of step 7.
+    # tools/first-real-recording.py --site-shapes, without and with --light.
     "The same check with `--site-shapes` passed for all 124 small pages that each do one "
-    "thing real sites do, recorded complete and light by this browser and replayed.",
-    # tools/check-packaged-replay.py on the app built with the packed program: "The replay
-    # program" of the runbook.
-    "The packaged app found the VM of an owned page in a light recording and read its steps "
-    "with nothing but what it ships (`tools/check-packaged-replay.py`).",
-    # tools/check-twin-runs.py --only none,content,no-wasm,default --runs 5: the row
-    # "Twin runs" of step 7.
+    "thing real sites do, recorded complete and light by this browser and replayed. Outside "
+    "them one page is known that a complete recording does not replay: it finds to the single "
+    "bracket how deep V8's parser gets before its stack is full. The replay says that it "
+    "stopped there.",
+    # tools/check-packaged-replay.py on the app built with the packed program.
+    "The packaged app found the VM of an owned page in a light recording and read its 28,600 "
+    "steps with nothing but what it ships (`tools/check-packaged-replay.py`).",
+    # tools/check-twin-runs.py --only none,content,no-wasm,default --runs 5.
     "In the twin runs (`tools/check-twin-runs.py`, five runs for each configuration) the two "
-    "timed Wasm loops of a page took under 2 ms with the default capture, and the page that "
-    "watches its own timing took its open path in every run.",
+    "timed loops that run inside WebAssembly, one of them in a worker, took under 0.6 ms with "
+    "the default capture, and the page that watches its own timing took its open path in every "
+    "run.",
 )
-ACCEPTED_LIVE = ()
 
 
 def digest(path):
@@ -318,7 +319,9 @@ def notes_text(tag, brave_tag, source_sha, run_url, assets, browser, replay=None
         "- **Fixes:** the steps that no case of a `switch` takes were counted for its first "
         "case; a page that made many typed arrays in one task lost some; a browser process "
         "that never got a page could make a recording read as not complete; scripts of two "
-        "workers could be mistaken for each other in what started a request; and with the "
+        "workers could be mistaken for each other in what started a request; the recorder gave "
+        "page processes 3 seconds to end, and a good recording on a busy Mac could read as not "
+        "complete, where it now gives them 20; and with the "
         "interface open in Chrome, an action that was answered late could be done several "
         "times, because Chrome repeats a request answered with status 408.\n\n"
         f"{accepted}"

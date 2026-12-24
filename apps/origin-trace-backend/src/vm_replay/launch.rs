@@ -4,10 +4,13 @@ use crate::{config::Options, recording_stream::replays};
 use serde_json::{Value, json};
 use std::{
     io::Read,
-    os::unix::process::CommandExt,
+    os::unix::{ffi::OsStrExt, process::CommandExt},
     path::{Component, Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -37,12 +40,39 @@ const PROGRAM_DATA: [&str; 2] = ["icudtl.dat", "snapshot_blob.bin"];
 const DUMPED_BY: &str = "tools/global-shape/collect.mjs";
 const PROGRAM: &str = "reb-replay/reb-replay";
 const LAUNCHER: &str = "replay-recording.py";
+/// The app that carries the replay program of the browser it was released with.
+const RELEASED: &str = "Origin Trace.app/Contents/Resources";
+/// What runs the launcher.
+const PYTHON: &str = "/usr/bin/python3";
+/// What a release says of its program, beside it (`tools/replay_package.py`).
+const RECORD: &str = "replay-program.json";
 
-/// The programs and dumps a replay takes.
+/// The browser build a program was made with, as the record beside it says.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Build {
+    pub release: String,
+    /// The digest of its V8 sources, which that browser writes into each recording.
+    pub sources: u32,
+}
+
+impl Build {
+    fn beside(program: &Path) -> Option<Self> {
+        let record = read_report(&program.with_file_name(RECORD))?;
+        let sources = u32::from_str_radix(record["sources"].as_str()?, 16).ok()?;
+        Some(Self {
+            release: record["release"].as_str()?.to_owned(),
+            sources,
+        })
+    }
+}
+
+/// One replay program, and the launcher and dumps it is run with.
 #[derive(Clone, Debug)]
 pub struct Tools {
     pub launcher: PathBuf,
     pub program: PathBuf,
+    /// Not known of a program that somebody built and put there.
+    pub build: Option<Build>,
     /// The program was named, and not looked for.
     pub named: bool,
     pub global: Option<PathBuf>,
@@ -76,20 +106,75 @@ fn beside(executable: &Path) -> Option<&Path> {
     bundle.unwrap_or(executable).parent()
 }
 
-/// Where the replay program is looked for, best first. It belongs to one build
-/// of the browser, so it stands beside the browser: in a folder `reb-replay` with
-/// its dumps, or as the build leaves it in its output folder.
+/// Where the replay program is looked for, best first. It belongs to one build of the
+/// browser. A release has it in its app, and that app can stand beside a backend of a
+/// source checkout or beside the browser. One that was built stands beside the browser:
+/// in a folder `reb-replay` with its dumps, or as the build leaves it in its output folder.
 fn programs(own: Option<&Path>, browser: Option<&Path>) -> Vec<PathBuf> {
     let mut all = Vec::new();
-    all.extend(own.and_then(Path::parent).map(|own| own.join(PROGRAM)));
+    if let Some(own) = own.and_then(Path::parent) {
+        all.extend([own.join(PROGRAM), own.join("../Resources").join(PROGRAM)]);
+    }
     for folder in [own, browser].into_iter().flatten().filter_map(beside) {
-        all.extend([folder.join(PROGRAM), folder.join("reb-replay")]);
+        all.extend([
+            folder.join(PROGRAM),
+            folder.join("reb-replay"),
+            folder.join(RELEASED).join(PROGRAM),
+        ]);
     }
     all
 }
 
+/// Why the launcher cannot run, when it cannot. On macOS `/usr/bin/python3` is always
+/// there and only stands for the one of Apple's developer tools: without these it opens
+/// their installer. `developer` is where they are, as `xcode-select` says it.
+fn no_python(developer: Option<&Path>) -> Option<String> {
+    let there = match developer {
+        Some(folder) => folder.join("usr/bin/python3").is_file(),
+        None => !cfg!(target_os = "macos") && Path::new(PYTHON).is_file(),
+    };
+    (!there).then(|| "A replay is started with Python 3, which comes with Apple's Command Line Tools, and these are not installed. Install them with `xcode-select --install`".into())
+}
+
+fn python_missing() -> Option<String> {
+    // Once it is there it stays, and an answer asks for this every time.
+    static THERE: OnceLock<()> = OnceLock::new();
+    if THERE.get().is_some() {
+        return None;
+    }
+    let said = cfg!(target_os = "macos")
+        .then(|| {
+            Command::new("/usr/bin/xcode-select")
+                .arg("-p")
+                .stdin(Stdio::null())
+                .output()
+        })
+        .and_then(|output| output.ok().filter(|output| output.status.success()));
+    let folder = said
+        .map(|output| PathBuf::from(std::ffi::OsStr::from_bytes(output.stdout.trim_ascii_end())));
+    let missing = no_python(folder.as_deref());
+    if missing.is_none() {
+        let _ = THERE.set(());
+    }
+    missing
+}
+
+/// The program for a recording: the one its browser was built with, else one of which
+/// nothing is known, else one of another build, which can still match it. `recorded` is
+/// what the recording says of its browser's sources (`session::sources`).
+pub fn chosen(all: &[Tools], recorded: Option<u32>) -> &Tools {
+    let far = |tools: &&Tools| match (&tools.build, recorded) {
+        (Some(build), Some(recorded)) if build.sources == recorded => 0,
+        (Some(_), Some(_)) => 2,
+        _ => 1,
+    };
+    all.iter().min_by_key(far).expect("there is one always")
+}
+
 impl Tools {
-    pub fn new(options: &Options) -> Self {
+    /// Every program there is, best first, or the place where the last one was looked
+    /// for when there is none.
+    pub fn all(options: &Options) -> Vec<Self> {
         let own = std::env::current_exe().ok();
         let browser = options
             .replay_browser
@@ -103,10 +188,18 @@ impl Tools {
         let first = |all: Vec<PathBuf>, last: PathBuf| {
             all.into_iter().find(|path| path.is_file()).unwrap_or(last)
         };
-        let program = options.replay_program.clone().unwrap_or_else(|| {
-            let all = programs(own.as_deref(), browser.map(PathBuf::as_path));
-            first(all, source("build/reb-replay/reb-replay"))
-        });
+        let mut found = match &options.replay_program {
+            Some(named) => vec![named.clone()],
+            None => {
+                let mut all = programs(own.as_deref(), browser.map(PathBuf::as_path));
+                all.push(source("build/reb-replay/reb-replay"));
+                all.retain(|path| path.is_file());
+                all
+            }
+        };
+        if found.is_empty() {
+            found.push(source("build/reb-replay/reb-replay"));
+        }
         let launcher = options.replay_launcher.clone().unwrap_or_else(|| {
             // Beside the backend, or in the resources of the app it is part of.
             let folder = own.as_deref().and_then(Path::parent);
@@ -116,6 +209,11 @@ impl Tools {
                 source("tools/replay-recording.py"),
             )
         });
+        let of = |program| Self::of(options, program, launcher.clone());
+        found.into_iter().map(of).collect()
+    }
+
+    fn of(options: &Options, program: PathBuf, launcher: PathBuf) -> Self {
         // The dumps belong to one build of the browser, as the program does.
         let beside = |name: &str| Some(program.with_file_name(name)).filter(|path| path.is_file());
         let worker_globals = match &options.replay_worker_global[..] {
@@ -130,8 +228,25 @@ impl Tools {
             global: options.replay_global.clone().or_else(|| beside(PAGE_DUMP)),
             worker_globals,
             launcher,
+            build: Build::beside(&program),
             program,
         }
+    }
+
+    /// What there is to say when the recording is not of the browser this program was
+    /// built with. A replay by it can still match, and a match is one.
+    pub fn other_build(&self, recorded: Option<u32>) -> Option<String> {
+        let (build, recorded) = (self.build.as_ref()?, recorded?);
+        let release = &build.release;
+        let by = match recorded {
+            sources if sources == build.sources => return None,
+            0 => "by one that is older and names no V8 sources".to_owned(),
+            other => format!("by one with the V8 sources {other:08x}"),
+        };
+        Some(format!(
+            "This recording is of another browser build. The replay program here is the one of the browser of Origin Trace {release} (V8 sources {:08x}) and plays what that browser recorded; this recording was made {by}. Use the reb-replay that was built with that browser (docs/product/vm-states-v1.md, Setting it up)",
+            build.sources
+        ))
     }
 
     /// Why no replay can be started here, when none can.
@@ -142,7 +257,7 @@ impl Tools {
                     "The replay program is not here: there is no {}",
                     plain(&self.program).display()
                 ),
-                false => "The replay program is not installed: there is no reb-replay beside the browser or beside Origin Trace. It is built with the browser and plays only what that build recorded (docs/product/vm-states-v1.md, Setting it up). Put it there, or name it with --replay-program or REB_REPLAY_PROGRAM".into(),
+                false => "The replay program is not installed: there is no reb-replay in Origin Trace, beside it or beside the browser. It is built with the browser and plays only what that build recorded. A release from v0.6.2 on carries the one of its browser; in a source checkout, `make replay-program` fetches that one. Or put one you built beside the browser, or name it with --replay-program or REB_REPLAY_PROGRAM (docs/product/vm-states-v1.md, Setting it up)".into(),
             });
         }
         if !self.launcher.is_file() {
@@ -150,6 +265,9 @@ impl Tools {
                 "The launcher of replays is not here: there is no {}. Name it with --replay-launcher or REB_REPLAY_LAUNCHER",
                 plain(&self.launcher).display()
             ));
+        }
+        if let Some(why) = python_missing() {
+            return Some(why);
         }
         for dump in self.global.iter().chain(&self.worker_globals) {
             if !dump.is_file() {
@@ -162,11 +280,13 @@ impl Tools {
         None
     }
 
-    pub fn describe(&self) -> Value {
+    /// `recorded` as in [`chosen`].
+    pub fn describe(&self, recorded: Option<u32>) -> Value {
         let missing = self.missing();
         json!({
             "ready": missing.is_none(), "missing": missing,
             "browser_global": self.global.is_some(), "worker_global": !self.worker_globals.is_empty(),
+            "other_build": self.other_build(recorded).filter(|_| missing.is_none()),
         })
     }
 
@@ -180,7 +300,7 @@ impl Tools {
         stop: &AtomicBool,
         progress: impl Fn(u64),
     ) -> Result<Ended, String> {
-        let mut command = Command::new("/usr/bin/python3");
+        let mut command = Command::new(PYTHON);
         command
             .arg("-I")
             .arg(&self.launcher)
@@ -429,10 +549,13 @@ mod tests {
         let found = programs(Some(own), Some(browser));
         let expected = [
             "/Apps/Origin Trace.app/Contents/MacOS/reb-replay/reb-replay",
+            "/Apps/Origin Trace.app/Contents/MacOS/../Resources/reb-replay/reb-replay",
             "/Apps/reb-replay/reb-replay",
             "/Apps/reb-replay",
+            "/Apps/Origin Trace.app/Contents/Resources/reb-replay/reb-replay",
             "/out/reb-replay/reb-replay",
             "/out/reb-replay",
+            "/out/Origin Trace.app/Contents/Resources/reb-replay/reb-replay",
         ];
         assert_eq!(found, expected.map(PathBuf::from));
         // A backend that is in no bundle looks in its own folder.
@@ -456,18 +579,85 @@ mod tests {
         let mut options = Options::parse_from([Path::new("backend")]);
         options.replay_program = None;
         options.replay_browser = Some(browser);
-        let tools = Tools::new(&options);
+        let tools = Tools::all(&options).remove(0);
         assert_eq!(tools.program, at("reb-replay/reb-replay"));
+        assert_eq!(tools.build, None, "nothing says which build it is of");
         assert_eq!(tools.global, Some(at("reb-replay/window.json")));
         assert_eq!(tools.worker_globals, [at("reb-replay/shared-worker.json")]);
         assert!(tools.launcher.is_file(), "{}", tools.launcher.display());
         // A named one wins, and is not looked for elsewhere when it is not there.
         options.replay_worker_global = vec![at("a.json"), at("b.json")];
         assert_eq!(
-            Tools::new(&options).worker_globals,
+            Tools::all(&options)[0].worker_globals,
             options.replay_worker_global
         );
         options.replay_program = Some(at("other"));
-        assert!(Tools::new(&options).missing().unwrap().contains("other"));
+        let named = Tools::all(&options);
+        assert_eq!(named.len(), 1);
+        assert!(named[0].missing().unwrap().contains("other"));
+    }
+
+    #[test]
+    fn a_mac_without_the_developer_tools_is_told_what_to_install() {
+        let folder = tempfile::tempdir().unwrap();
+        let why = no_python(Some(folder.path())).unwrap();
+        assert!(why.contains("xcode-select --install"), "{why}");
+        std::fs::create_dir_all(folder.path().join("usr/bin")).unwrap();
+        std::fs::write(folder.path().join("usr/bin/python3"), "").unwrap();
+        assert_eq!(no_python(Some(folder.path())), None);
+        assert_eq!(
+            no_python(None).is_some(),
+            cfg!(target_os = "macos"),
+            "xcode-select knows of none"
+        );
+    }
+
+    #[test]
+    fn a_recording_gets_the_program_of_its_browser() {
+        use clap::Parser;
+        let folder = tempfile::tempdir().unwrap();
+        let put = |path: &str, text: &str| {
+            let path = folder.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        // The app of a release stands beside the browser, and so does one that was built.
+        put(&format!("{RELEASED}/{PROGRAM}"), "");
+        put(
+            &format!("{RELEASED}/reb-replay/{RECORD}"),
+            r#"{"release": "v0.6.2", "sources": "a19ba7a2"}"#,
+        );
+        put(&format!("{RELEASED}/reb-replay/{PAGE_DUMP}"), "");
+        put("reb-replay", "");
+        let mut options = Options::parse_from([Path::new("backend")]);
+        options.replay_program = None;
+        options.replay_browser = Some(folder.path().join("Brave.app/Contents/MacOS/Brave"));
+        let mut all = Tools::all(&options);
+        // A checkout can have one of its own.
+        all.retain(|tools| tools.program.starts_with(folder.path()));
+        let [built, released] = &all[..] else {
+            panic!("{all:#?}")
+        };
+        assert!(built.build.is_none() && built.global.is_none() && released.global.is_some());
+        let of = |recorded| &chosen(&all, recorded).program;
+        assert_eq!(of(Some(0xa19b_a7a2)), &released.program);
+        for recorded in [None, Some(0), Some(0x2b2b_2b2b)] {
+            assert_eq!(of(recorded), &built.program, "{recorded:x?}");
+        }
+        // Where only that of another browser is, it is taken, and this is said.
+        let only = std::slice::from_ref(released);
+        assert_eq!(chosen(only, Some(1)).program, released.program);
+        let said = |recorded| released.other_build(recorded);
+        assert_eq!((said(None), said(Some(0xa19b_a7a2))), (None, None));
+        let other = said(Some(0x2b2b_2b2b)).unwrap();
+        for part in [
+            "of another browser build",
+            "Origin Trace v0.6.2 (V8 sources a19ba7a2)",
+            "with the V8 sources 2b2b2b2b",
+        ] {
+            assert!(other.contains(part), "{other}");
+        }
+        assert!(said(Some(0)).unwrap().contains("older and names no V8"));
+        assert_eq!(built.other_build(Some(1)), None);
     }
 }

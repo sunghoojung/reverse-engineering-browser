@@ -117,15 +117,13 @@ pub(super) fn again(
     stored.refs.kept(number)
 }
 
-/// The address the tab in front shows, which the page's own accessibility
-/// element does not know after a step back within one document.
-fn shown_url(app: &Ax, window: &Ax, page: &Ax) -> Option<String> {
-    let deadline = Instant::now() + Duration::from_secs(1);
-    crate::browser_page::read_window(window.retain(), Some(deadline))
-        .sight(tabs::busy(app, deadline))
-        .url
-        .or_else(|| page.url())
-        .map(|url| crate::browser_page::bounded_url(&url))
+/// What the tab in front shows, and its address, which the page's own
+/// accessibility element does not know after a step back within one document.
+fn shown(app: &Ax, window: &Ax, page: &Ax) -> (PageState, Option<String>) {
+    let sight = tabs::look(app, window, Instant::now() + Duration::from_secs(1));
+    let url = sight.url.or_else(|| page.url());
+    let url = url.map(|url| crate::browser_page::bounded_url(&url));
+    (sight.state, url)
 }
 
 pub fn snapshot(pid: i32, request: &crate::browser_page::PageRequest) -> Result<Value> {
@@ -213,10 +211,10 @@ fn take(
     page: Ax,
     limit: Instant,
 ) -> Result<std::sync::MutexGuard<'static, Latest>> {
-    let shown = page.retain();
+    let taken = page.retain();
     let (mut snapshot, handles) = crate::browser_page::snapshot(page, Some(limit))
         .ok_or_else(|| lost("The page has no position on screen."))?;
-    snapshot.url = shown_url(app, window, &shown);
+    (snapshot.state, snapshot.url) = shown(app, window, &taken);
     let mut refs = refs();
     let previous = refs
         .stored
@@ -237,7 +235,7 @@ fn take(
         pid,
         id,
         refs: Refs {
-            page: shown,
+            page: taken,
             snapshot,
             handles,
             numbers,
@@ -255,7 +253,7 @@ pub fn screen_layout(pid: i32, with_refs: bool) -> Result<ScreenLayout> {
         .ok_or_else(|| lost("The page has no position on screen."))?;
     let mut layout = ScreenLayout {
         viewport,
-        url: shown_url(&app, &window, &page),
+        url: shown(&app, &window, &page).1,
         refs: Vec::new(),
         texts: Vec::new(),
         snapshot_id: None,

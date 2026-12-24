@@ -157,8 +157,9 @@ impl<N: Node> View<N> {
     pub fn is_complete(&self) -> bool {
         self.complete
     }
-    /// `busy` is whether the browser says its tab in front loads something,
-    /// for the window in front.
+    /// `busy` is whether the tab this window shows loads something, read before
+    /// the window was: an old page that is still up then cannot pass for one
+    /// that nothing follows.
     pub fn sight(&self, busy: Option<bool>) -> Sight {
         let url = self.page.as_ref().and_then(Node::url);
         let web = url.as_deref().is_some_and(is_web);
@@ -166,7 +167,8 @@ impl<N: Node> View<N> {
             .then(|| self.page.as_ref().and_then(Node::loaded))
             .flatten();
         let state = match (url.as_deref(), self.instead) {
-            _ if web && loaded == Some(true) && busy != Some(true) => PageState::Loaded,
+            _ if web && loaded == Some(true) && busy.is_none() => PageState::Unknown,
+            _ if web && loaded == Some(true) && busy == Some(false) => PageState::Loaded,
             _ if web => PageState::Loading,
             (_, Some(instead)) => instead,
             // An error page and New Tab stay up while the next page is awaited.
@@ -175,7 +177,7 @@ impl<N: Node> View<N> {
             (Some(url), _) if !url.is_empty() && url != "about:blank" => PageState::BrowserPage,
             _ if busy == Some(false) => PageState::Blank,
             // A new tab is blank until its page arrives.
-            _ => PageState::Loading,
+            _ => PageState::Unknown,
         };
         Sight {
             state,
@@ -242,9 +244,13 @@ impl Arriving {
     /// What the tab shows of the new page, once `now` says so. `answered` when
     /// its server did a moment ago: a page that loads again can look the same.
     pub fn see(&mut self, now: &Sight, answered: bool) -> Option<PageState> {
-        let other = |before: &Sight| before.state != now.state || before.moved(now);
+        let known = |sight: &Sight| sight.state != PageState::Unknown;
+        let other = |before: &Sight| {
+            before.moved(now) || known(before) && known(now) && before.state != now.state
+        };
         self.left |= self.before.as_ref().is_none_or(other);
-        ((self.left || answered) && now.state != PageState::Loading).then_some(now.state)
+        let there = known(now) && now.state != PageState::Loading;
+        ((self.left || answered) && there).then_some(now.state)
     }
 }
 
@@ -285,6 +291,9 @@ pub struct Entry<N> {
     pub window: usize,
     /// The page's address, for a selected tab.
     pub url: Option<String>,
+    /// Whether it loads something, or `None` when nothing tells, as of a tab
+    /// behind another one.
+    pub loading: Option<bool>,
     /// The tab, or a popup's window.
     pub node: N,
     pub window_node: N,
@@ -299,20 +308,28 @@ pub struct Open<N> {
     pub marks: Vec<String>,
 }
 
+/// One window as it was read, and whether the tab it shows loads something.
+pub struct Window<N> {
+    pub node: N,
+    pub view: View<N>,
+    pub busy: Option<bool>,
+}
+
 /// Lists the windows in the order given. `front` is the one that has the
-/// focus, and `busy` whether the browser says its tab loads something.
-pub fn open<N: Node>(
-    windows: Vec<(N, View<N>)>,
-    front: usize,
-    busy: Option<bool>,
-    titles: &mut Titles,
-) -> Open<N> {
+/// focus.
+pub fn open<N: Node>(windows: Vec<Window<N>>, front: usize, titles: &mut Titles) -> Open<N> {
     let mut entries = Vec::new();
     let mut sight = None;
     let mut marks = Vec::new();
-    for (number, (window, view)) in windows.into_iter().enumerate() {
+    for (number, window) in windows.into_iter().enumerate() {
+        let Window {
+            node: window,
+            view,
+            busy,
+        } = window;
         let in_front = number == front;
-        let shown = view.sight(busy.filter(|_| in_front));
+        let shown = view.sight(busy);
+        let loading = shown.loading();
         let named = view.page.as_ref().map(Node::name).unwrap_or_default();
         if view.tabs.is_empty() {
             let title = match native_input::clean_name(&named) {
@@ -326,6 +343,7 @@ pub fn open<N: Node>(
                 popup: true,
                 window: number,
                 url: shown.url.clone(),
+                loading,
                 node: window.clone_handle(),
                 window_node: window,
             });
@@ -341,6 +359,7 @@ pub fn open<N: Node>(
                     popup: false,
                     window: number,
                     url: shown.url.clone().filter(|_| tab.selected),
+                    loading: loading.filter(|_| tab.selected),
                     node,
                     window_node: window.clone_handle(),
                 });
@@ -403,6 +422,7 @@ impl<N> Open<N> {
                     "active": entry.active,
                     "popup": entry.popup,
                     "window": entry.window,
+                    "loading": entry.loading,
                 });
                 if let Some(url) = &entry.url {
                     item["url"] = json!(bounded_url(url));

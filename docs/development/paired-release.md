@@ -339,11 +339,7 @@ the pin, or delete the claim and say so in the pin PR.
    then `package-brave-distribution.sh v0.6.1`.
    Build the replay program from the same output folder, since a component build
    has no such target: `cd "$WT/src" && autoninja -C out/Static_arm64 v8:reb-replay`.
-   It is not part of the browser or the app bundle. Keep it with the build it
-   came from: it refuses a recording of another V8. Origin Trace finds it in a
-   folder `reb-replay` beside the browser, with `icudtl.dat` and `snapshot_blob.bin`
-   of the same output folder, without which it plays nothing, and the dumps of its globals
-   ([layout](../product/vm-states-v1.md#setting-it-up)).
+   Step 2 packs it, as [the replay program](#the-replay-program) says.
    Brave's `ads_internals_ui` reads `bat_ads.mojom.m.js` without depending on
    the target that writes it, so a first distribution build can stop with
    `Can't resolve '.../bat_ads.mojom.m.js'`, as the v0.6.1 one did after two
@@ -351,9 +347,10 @@ the pin, or delete the claim and say so in the pin PR.
    `autoninja -C out/Static_arm64 gen/brave/components/services/bat_ads/public/interfaces/bat_ads.mojom.m.js`
    and repeat `build-brave-distribution.sh`, which resumes.
 2. Extract the ZIP, rerun the native Console runtime gate and a short content
-   session against the extracted app, and record its identity and provenance
+   session against the extracted app. Make the dumps and a light recording with it,
+   pack [the replay program](#the-replay-program), and record identity and provenance
    ([section 2](#2-record-identity-and-provenance)).
-3. Upload the ZIP and provenance to a new prerelease, for example
+3. Upload both ZIPs and the provenance to a new prerelease, for example
    `brave-0.6.1-<short build commit>` ([section 3](#3-host-the-browser-assets)).
 4. Open the pin pull request ([section 4](#4-fill-the-reviewed-pin)). In the same
    change, move each release note claim in `PENDING_LIVE` in
@@ -406,8 +403,11 @@ python3 tools/write-brave-provenance.py \
   --source-commit <full build_source commit> \
   --build-args /absolute/path/to/src/out/Static_arm64/args.gn \
   --executable-version "$version" \
-  --cdhash "$cdhash"
+  --cdhash "$cdhash" \
+  --replay build/reb-replay-v0.6.1-macos-arm64.zip
 ```
+
+Leave `--replay` out for a browser that is published without its replay program.
 
 [`write-brave-provenance.py`](../../tools/write-brave-provenance.py) is
 deterministic and offline. It writes
@@ -424,6 +424,9 @@ refuses to replace an existing file, and prints the record's SHA-256. It:
 - redacts credential-named build arguments and local home paths;
 - checks that the executable version matches the pinned Chromium major and
   Brave minor version;
+- takes the record of the [replay program](#the-replay-program) with the digest and
+  size of its ZIP into `replay_program`, and refuses one that was packed for another
+  release, build commit, set of pins or CDHash;
 - names in `carried_from` the builds this one was carried forward from, with the
   digests of their receipts. It reads them from
   `build/integrated-brave-complete.json`, so run it in the source checkout that
@@ -432,9 +435,89 @@ refuses to replace an existing file, and prints the record's SHA-256. It:
 
 `write-brave-provenance-test.py` covers these cases with synthetic inputs.
 
+### The replay program
+
+`reb-replay` plays only what the browser it was built with recorded, so a release has
+both from one build. It is a third asset of the browser's prerelease,
+`reb-replay-v0.6.1-macos-arm64.zip`, pinned beside the browser. The release workflow
+puts its folder into the app at `Contents/Resources/reb-replay/`, where the backend looks
+first, so whoever downloads the release has it with nothing to do:
+
+- **In the app, and not a second download.** macOS opens a downloaded app from a folder
+  of its own (App Translocation) until it is moved, and there nothing stands beside it.
+- **In `Resources`, and not beside the backend.** The program looks for V8's data beside
+  itself, and a data file in `Contents/MacOS` counts as code without a signature, which
+  a strict check of the app refuses. In `Resources` the app's own signature seals every
+  file.
+- **On the prerelease, and not in the browser's ZIP.** The browser is opened and signed
+  as one bundle, and it needs none of it.
+
+Pack it on the build workstation, after the browser is packaged and extracted to
+`$check` (section 2) and before its provenance is written. First the dumps of the
+globals and a light recording of an owned page, both with that very browser. The page
+`guest` holds a VM, so the same recording checks the finished app below:
+
+```sh
+app="$check/Brave Browser Development.app"
+node tools/global-shape/collect.mjs --page full --constants \
+  --browser "$app/Contents/MacOS/Brave Browser Development" --out "$check/globals"
+python3 tools/first-real-recording.py --light --keep --case guest \
+  --brave-binary "$app/Contents/MacOS/Brave Browser Development" --sessions-root "$check/recorded"
+python3 tools/package-replay-program.py v0.6.1 \
+  --build "$WT/src/out/Static_arm64" --source-commit <full build_source commit> \
+  --browser "$app" --globals "$check/globals" \
+  --session "<the session folder it kept>" --confirm-offline-execution
+```
+
+[`package-replay-program.py`](../../tools/package-replay-program.py) reads the build
+folder and changes nothing in it. It refuses dumps of another browser (by CDHash), of a
+machine without an Apple graphics processor
+([why](../product/value-replay-v1.md#what-of-a-dump-is-the-machines)) or without
+`--constants`. It strips the local symbols (52.5 MB become 34.6 MB), signs the result
+ad hoc, adds the notices of V8, of all that is linked into it and of Rust's standard
+library, and has the packed program replay the session. Each thread has to match, and
+the digest of the V8 sources in the recording has to be the program's own, or no ZIP is
+written. The same inputs give the same ZIP. It prints the SHA-256, which is
+`replay_sha256` of the pin.
+
+The ZIP holds `reb-replay/`: the program, `icudtl.dat`, `snapshot_blob.bin`, five dumps,
+`LICENSES.txt` and `replay-program.json`. That record names the release, the build
+commit, the browser's CDHash, the pins, each V8 patch, the digest of the V8 sources and
+the digest and size of every other file. `tools/replay_package.py check` compares a
+folder or ZIP with its record. The ZIP is 17.0 MB, and the app's ZIP grows by as much, from
+29.4 to 46.4 MB.
+
+Before the release is dispatched, build the app with the packed program and let it find
+the VM. The workflow has no recording that a real browser made, so it does not do this:
+
+```sh
+unzip -q build/reb-replay-v0.6.1-macos-arm64.zip -d "$check/packed"
+REB_APP_REPLAY_PROGRAM="$check/packed/reb-replay" make app-build
+python3 tools/check-packaged-replay.py --app "build/Origin Trace.app" \
+  --session "<the same session folder>" --confirm-offline-execution
+```
+
+[`check-packaged-replay.py`](../../tools/check-packaged-replay.py) starts the backend of
+that app on a copy of the session, tells it of no program and no dump, and starts the job
+as the app does. It passes when a VM with readable steps came from the program in the app.
+With `--expect-other-build` the session is one of another browser, and the job has to say so.
+
+What macOS does with a downloaded app was tried on macOS 26.5 with an ad-hoc signed copy.
+`spctl` rejects it, so macOS opens it only once the person allows it under Privacy &
+Security, and nothing in it runs before that. The apps that had been allowed on that Mac
+have the mark of it on the files inside too, the nested executables included. In a copy
+with that mark on every file (`com.apple.quarantine` `03c1`) the job found the VM: the
+program starts in the sandbox of the launcher as it does without. It also did so from a
+read-only volume, which is what App Translocation makes of the app, and the strict
+signature check still passed afterwards, since a job writes nothing into the app. The mark
+was set by hand: no copy was allowed through the dialog, and none was started without it.
+
+A pin whose `replay_sha256` is `none` pairs a browser without a replay program, as every
+one up to v0.6.1. The app then says that none is installed.
+
 ## 3. Host the browser assets
 
-Upload the ZIP and its provenance JSON unchanged to a prerelease in this
+Upload the ZIP, the replay program's ZIP and the provenance JSON unchanged to a prerelease in this
 repository, as for `preview-0.3.2-6b984ab`. Never replace those assets later:
 the pins below name their exact bytes.
 
@@ -447,6 +530,7 @@ Replace every `PLACEHOLDER` in one change:
 | `source_url` | pin block in `scripts/prepare-release-brave.sh` | `https://github.com/sunghoojung/reverse-engineering-browser/releases/download/<prerelease tag>` |
 | `brave_sha256` | same block | SHA-256 printed by the packager |
 | `provenance_sha256` | same block | SHA-256 printed by the provenance tool |
+| `replay_sha256` | same block | SHA-256 printed by `package-replay-program.py`, or `none` when the browser is published without a replay program |
 | `build_source` | same block | full build commit; it must stay reachable from `main` |
 
 `brave_name` names the release the browser was built for, here
@@ -480,13 +564,19 @@ Run the local gate from [AGENTS.md](../../AGENTS.md#validation), including the
 native app checks. The pull request runs
 [`release.yml`](../../.github/workflows/release.yml) without publishing:
 
-1. `make check`, the app build and its strict signature check;
+1. `make check`;
 2. `prepare-release-brave.sh`: placeholder check, browser-input equivalence
    with `build_source`, pinned download and SHA-256 check, strict Brave
-   signature, Brave CDHash equal to its provenance record, and `--version`;
-3. the packaged launcher with the extracted Brave, native close/Quit,
+   signature, Brave CDHash equal to its provenance record, and `--version`. When the
+   pin names a replay program, the same for its ZIP, whose record has to be the one in
+   the provenance;
+3. the app build with that program (`REB_APP_REPLAY_PROGRAM`) and its strict signature
+   check;
+4. the packaged launcher with the extracted Brave, native close/Quit,
    live-session startup XCUITest and rendered UI checks;
-4. `write-release-pair.py`: pair provenance, checksums and release notes.
+5. `write-release-pair.py`: pair provenance, checksums and release notes. It refuses
+   the pair when the pin, the browser's provenance and the files in the app's ZIP do not
+   agree on the replay program, or when one of them has it and another has not.
 
 After merge, manually dispatch `release.yml` with the full `main` commit as
 `source_sha` and `v0.6.1` as `release_tag`, or push the `v0.6.1` tag at that
@@ -504,7 +594,9 @@ push, shares one concurrency group, so two cannot publish at once.
 Release assets: `Origin-Trace-v0.6.1-macos.zip`,
 `Brave-Browser-Development-v0.6.1-macos-arm64.zip`, its `.provenance.json`,
 `Origin-Trace-Brave-v0.6.1.provenance.json` (schema
-`origin-trace-release-pair-v2`) and `SHA256SUMS-v0.6.1.txt`. The release notes
+`origin-trace-release-pair-v2`) and `SHA256SUMS-v0.6.1.txt`. The replay program is in
+the app and is no asset of its own; `replay_program` of the pair's provenance names its
+ZIP on the prerelease. The release notes
 are generated by `write-release-pair.py`.
 
 ## Live sessions and the browser identity

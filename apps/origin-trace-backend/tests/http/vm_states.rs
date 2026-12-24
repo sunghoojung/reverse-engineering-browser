@@ -359,7 +359,10 @@ async fn searches_hold_up_nothing_and_end_when_nobody_waits_for_them() {
 
 #[tokio::test]
 async fn nothing_runs_before_it_is_confirmed_and_can() {
-    let server = Server::start().await;
+    // One of this checkout (make replay-program) is not for this test.
+    let server =
+        Server::start_with_args(&["--replay-program", "/nowhere/reb-replay"].map(String::from))
+            .await;
     let ask = Asker(&server);
     let refused = ask.act(json!({"action": "start"}), 400).await;
     assert!(
@@ -380,7 +383,6 @@ async fn nothing_runs_before_it_is_confirmed_and_can() {
     .await;
     ask.act(json!({"action": "start", "confirm_offline_execution": true, "dispatcher": {"kind": "wasm"}}), 400).await;
     ask.act(json!({"action": "pause"}), 400).await;
-    // The program is not part of a checkout, and says so.
     let refused = ask
         .act(
             json!({"action": "start", "confirm_offline_execution": true}),
@@ -391,7 +393,7 @@ async fn nothing_runs_before_it_is_confirmed_and_can() {
         refused["error"]
             .as_str()
             .unwrap()
-            .contains("REB_REPLAY_PROGRAM"),
+            .contains("there is no /nowhere/reb-replay"),
         "{refused}"
     );
     let stopped = ask.act(json!({"action": "stop"}), 200).await;

@@ -44,6 +44,12 @@ gives the cadence and the check to run after a build.
    object for the buffer has the memory. A new use that writes outside the view
    would be a write no recording has: its range then has to be given to the
    recorder too.
+7. Take the texts of the reload button, by which the browser tools tell whether a
+   tab loads: `python3 tools/reload-button-texts.py --source <src>`. The tool
+   stops when a message has another name. The button is found by its view class,
+   `ReloadButton` in a toolbar; a renamed class leaves every state to the Stop
+   command and the recorded requests, so look at `loading` in
+   `get_browser_tabs` once with another app in front.
 
 Brave initialization installs its own Chromium/V8 modifications and dependencies.
 Record that known baseline before applying REB's patches. Brave's `sync` and

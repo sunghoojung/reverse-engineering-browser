@@ -9,6 +9,7 @@ use super::recording::{MAX_BUDGET_MS, rest_of_sequence};
 use super::*;
 use crate::recording_stream::dispatch::From;
 use crate::recording_stream::tests::{
+    dispatch_labels::in_parts,
     dispatch_small::{LONG, built, read, switched, wasm_from_one_call},
     files::{Disk, StreamSpec},
     reader::{looped, scripted, scripted_at},
@@ -574,6 +575,34 @@ async fn a_source_read_says_how_many_handlers_are_wasm() {
     assert_eq!(source["functions"], json!([]));
     let said = source["not_javascript"].as_str().unwrap();
     assert!(said.starts_with("3 handlers are Wasm functions"), "{said}");
+    app.stop().await;
+}
+
+/// A `switch` whose way from label to label cannot be read is ranked in parts.
+/// The answer, the row and the order each say so.
+#[tokio::test]
+async fn a_switch_in_parts_is_named_wherever_it_is_read() {
+    let disk = Disk::new();
+    disk.write(&[StreamSpec::new(1, in_parts(), "ended")], true);
+    let app = app_in(disk.session()).await;
+    let ranked = ask(&app, "dispatchers", "stream=1&wait_ms=60000")
+        .await
+        .unwrap();
+    assert_eq!(ranked["index"]["complete"], true, "{ranked:#}");
+    assert_eq!(ranked["complete"], false);
+    let row = &ranked["dispatchers"][0];
+    let said = ranked["incomplete"].as_str().unwrap();
+    let named = |at: &Value| {
+        said.contains(" js:4 at offsets ")
+            && said.contains(&format!(" {at}"))
+            && !said.contains("more")
+    };
+    assert!(named(&row["offset"]), "{ranked:#}");
+    let part = row["incomplete"].as_str().unwrap();
+    assert!(part.starts_with("This is one part of a switch"), "{part}");
+    let place = format!("stream=1&kind=js&id=4&offset={}", row["offset"]);
+    let order = ask(&app, "dispatchers", &place).await.unwrap();
+    assert_eq!(order["incomplete"], part);
     app.stop().await;
 }
 

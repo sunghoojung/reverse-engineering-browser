@@ -2753,10 +2753,10 @@ index 4819fb95..8e8f84cf 100644
      StepAction step_action = isolate->debug()->last_step_action();
      v8::debug::BreakReasons break_reasons =
 diff --git a/test/cctest/BUILD.gn b/test/cctest/BUILD.gn
-index 2896cb6b..df06ffa6 100644
+index 659221fa..1ab42a09 100644
 --- a/test/cctest/BUILD.gn
 +++ b/test/cctest/BUILD.gn
-@@ -185,6 +185,8 @@ v8_cluster_source_set("cctest_sources") {
+@@ -186,6 +186,8 @@ v8_cluster_source_set("cctest_sources") {
      "test-usecounters.cc",
      "test-utils.cc",
      "test-reb-js-dispatch-workers.cc",

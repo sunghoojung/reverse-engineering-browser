@@ -28,6 +28,7 @@ struct Fake {
     focused: bool,
     dom_id: Option<&'static str>,
     classes: &'static [&'static str],
+    described: Option<&'static str>,
     identity: Option<u64>,
     modal: bool,
     /// A window's default and cancelling buttons.
@@ -98,6 +99,9 @@ impl Node for Fake {
     }
     fn dom_id(&self) -> Option<String> {
         self.dom_id.map(str::to_owned)
+    }
+    fn described(&self) -> Vec<String> {
+        self.described.into_iter().map(str::to_owned).collect()
     }
     fn classes(&self) -> Vec<String> {
         self.classes
@@ -417,6 +421,7 @@ fn pages_continue_by_offset_and_stop_at_the_character_budget() {
             height: 100.0,
         },
         url: None,
+        state: PageState::Loaded,
         nodes,
         truncated: Some("nodes"),
         text_dropped: false,

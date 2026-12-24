@@ -95,6 +95,10 @@ Everything that follows comes from the fit: how long instructions are, what a
 jump adds or XORs to its operand, and which numbers select which handler where
 the source hides them.
 
+- `a jump goes to` stands only where the walk shows a jump: an instruction from
+  which the program went on at a place that no length explains, or one whose
+  operand names the next place and that passed whole instructions on the way. One
+  that always goes on a few numbers later is an instruction of that length.
 - Steps before the program are another program that ran first, such as the setup
   of a library. They are named, and their order is above.
 - `never chosen` instructions are decoded from the lengths seen elsewhere. Other
@@ -112,7 +116,9 @@ the source hides them.
   before the session ([contract](../../protocol/native-js-dispatch-v1.md)).
   A value that no `case` takes runs the `default`, or goes on after the `switch`:
   that is a row of its own, `no case`. A `case` that does nothing goes on at the
-  same place, so its row reads "`case 3` or no case".
+  same place, so its row reads "`case 3` or no case". A label that is worked out
+  when the `switch` runs, as `case name('0x1'):`, is shown as the source has it:
+  the recording says which `case` ran, not what the label came to.
 - **Wasm.** Functions in a table behind a `call_indirect`, or the arms of a
   `br_table` with the code of each, shared code included. When the number comes
   out of a byte, some bits of a word, or a table in the module's data, the
@@ -135,6 +141,7 @@ replay, the one with the best verdict, and says which it was. Only one that
 | `there is nothing to judge by` | Record the page completely, or arm the JavaScript sites that `scan` names |
 | `the index is still being built` | Run it again. It waits `--wait` seconds, 900 unless you say otherwise |
 | `sampling left records out`, `N records lost` | Record completely. Samples cannot prove an order whole |
+| `This is one part of a switch` | The bytecode did not say how its tests follow each other. Read the other parts too: the message of the stream names where they stand |
 | `no captured numbers were there to try` | The numbers are made at run time, or were not saved. For Wasm see `recipe`; for JavaScript read in `handlers` where the program variable is filled |
 | `the order takes only N different steps` | The program is too short to prove which numbers it came from. The candidates are listed: compare them by eye |
 | `its handlers choose the next one themselves` | The machine has no one dispatcher. Read each place it names |

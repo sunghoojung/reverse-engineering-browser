@@ -721,7 +721,7 @@ class OnASession(unittest.TestCase):
 
         def dispatchers(id=None, **_):
             if id is None:
-                return {"complete": True, "index": {"error": None}, "dispatchers": [{
+                return {"complete": True, "index": {"error": None, "complete": True}, "dispatchers": [{
                     "function": function, "offset": self.sealed_site, "executions": len(steps), "handler_count": 3, "form": "call",
                     "handlers": [{"handler": one, "count": steps.count(one)} for one in set(steps)], "handlers_truncated": False}]}
             return {"sequence": {"choices": [{"handler": one, "depth": 1, "step": at} for at, one in enumerate(steps)], "exhausted": True, "index_complete": True}}

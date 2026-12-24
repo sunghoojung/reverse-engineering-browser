@@ -9,7 +9,7 @@ const own = {
   fill(buffer) { new Uint8Array(buffer).fill(9); return buffer; },
   join(port) { joined = port; port.onmessage = ({ data, ports }) => { if (ports[0]) ports[0].postMessage(data * 2); }; },
   over(value) { const { port1, port2 } = new MessageChannel(); return new Promise((go) => { port1.onmessage = ({ data }) => go(data); joined.postMessage(value, [port2]); }); },
-  async paint(canvas) { const brush = canvas.getContext("2d"); brush.fillStyle = "#010203"; brush.fillRect(0, 0, 9, 9); await new Promise((go) => requestAnimationFrame(go)); return [...brush.getImageData(8, 8, 2, 1).data].join().length; },
+  async paint(canvas) { const brush = canvas.getContext("2d"); brush.fillStyle = "#010203"; brush.fillRect(0, 0, 9, 9); await new Promise((go) => requestAnimationFrame(go)); return [...brush.getImageData(8, 8, 2, 1).data].filter((one) => one > 9).length; },
   nested(n) { const text = "onmessage = ({ data }) => { postMessage(data + 1); close(); }"; return new Promise((go) => { const inner = new Worker(URL.createObjectURL(new Blob([text]))); inner.onmessage = ({ data }) => go(data); inner.postMessage(n); }); },
   async asks(address) { const { values } = await (await fetch(new URL(address, location.href))).json(); return values; },
   says(name, value) { const line = new BroadcastChannel(name); line.postMessage(value); line.close(); },

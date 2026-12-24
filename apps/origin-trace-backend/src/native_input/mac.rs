@@ -2,9 +2,10 @@
 //! loaded at run time, and what the platform-independent parts ask of them.
 use super::steps::{Live, out_of_time, unsent};
 use super::*;
+use crate::browser_page::PageState;
 use std::{
     ffi::{c_ulong, c_void},
-    ptr::null,
+    ptr::{null, null_mut},
     sync::OnceLock,
     thread::sleep,
     time::{Duration, Instant},
@@ -139,6 +140,16 @@ struct Api {
         *mut CFIndex,
     ) -> CFIndex,
     cf_url_string: unsafe extern "C" fn(CFTypeRef) -> CFTypeRef,
+    cf_data_type: unsafe extern "C" fn() -> usize,
+    cf_dictionary_type: unsafe extern "C" fn() -> usize,
+    cf_value: unsafe extern "C" fn(CFTypeRef, CFTypeRef) -> CFTypeRef,
+    cf_plist: unsafe extern "C" fn(
+        CFTypeRef,
+        CFTypeRef,
+        c_ulong,
+        *mut CFIndex,
+        *mut CFTypeRef,
+    ) -> CFTypeRef,
     transform: unsafe extern "C" fn(*const ProcessSerial, u32) -> i32,
 }
 // Function pointers and the immortal kCFBooleanTrue constant.
@@ -225,6 +236,10 @@ fn load() -> Option<Api> {
             cf_length: f!("CFStringGetLength"),
             cf_bytes: f!("CFStringGetBytes"),
             cf_url_string: f!("CFURLGetString"),
+            cf_data_type: f!("CFDataGetTypeID"),
+            cf_dictionary_type: f!("CFDictionaryGetTypeID"),
+            cf_value: f!("CFDictionaryGetValue"),
+            cf_plist: f!("CFPropertyListCreateWithData"),
             transform: f!("TransformProcessType"),
         })
     }
@@ -293,6 +308,29 @@ fn members(array: &Cf) -> Vec<Cf> {
             .map(|index| (a.cf_at)(array.0, index))
             .filter(|member| !member.is_null())
             .map(|member| Cf((a.cf_retain)(member)))
+            .collect()
+    }
+}
+
+/// The strings of a keyed archive, which custom content arrives as.
+fn archived_strings(archive: &Cf) -> Vec<String> {
+    let a = api();
+    unsafe {
+        if (a.cf_type)(archive.0) != (a.cf_data_type)() {
+            return Vec::new();
+        }
+        let list = Cf((a.cf_plist)(null(), archive.0, 0, null_mut(), null_mut()));
+        if list.0.is_null() || (a.cf_type)(list.0) != (a.cf_dictionary_type)() {
+            return Vec::new();
+        }
+        // Get rule: the objects belong to the list.
+        let objects = (a.cf_value)(list.0, cfstr("$objects").0);
+        if objects.is_null() {
+            return Vec::new();
+        }
+        members(&Cf((a.cf_retain)(objects)))
+            .iter()
+            .filter_map(|object| string(object.0))
             .collect()
     }
 }
@@ -527,6 +565,12 @@ impl Node for Ax {
             .filter_map(|class| string(class.0))
             .collect()
     }
+    /// Which of the two Chromium uses depends on where the text comes from.
+    fn described(&self) -> Vec<String> {
+        let custom = self.attribute("AXCustomContent");
+        let custom = custom.as_ref().map(archived_strings).unwrap_or_default();
+        self.text("AXHelp").into_iter().chain(custom).collect()
+    }
     fn children(&self) -> Vec<Self> {
         self.elements("AXChildren")
     }
@@ -692,10 +736,8 @@ fn page(app: &Ax, window: &Ax, until: Option<Instant>) -> Result<Ax> {
         if until.is_some_and(|until| Instant::now() >= until) {
             return Err(out_of_time(""));
         }
-        let state = crate::browser_page::read_window(window.retain(), Some(deadline))
-            .sight(tabs::busy(app, deadline))
-            .state;
-        let waits = state == crate::browser_page::PageState::Loading;
+        let state = tabs::look(app, window, deadline).state;
+        let waits = matches!(state, PageState::Loading | PageState::Unknown);
         if Instant::now() >= if waits { deadline } else { other.min(deadline) } {
             return Err(lost(state.explained()));
         }

@@ -132,7 +132,7 @@ impl VmReplay {
     pub fn new(options: &Options, recordings: Arc<Service>) -> Self {
         Self {
             machines: Machines::default(),
-            jobs: Jobs::new(Tools::new(options), session(options), recordings),
+            jobs: Jobs::new(Tools::all(options), session(options), recordings),
         }
     }
 

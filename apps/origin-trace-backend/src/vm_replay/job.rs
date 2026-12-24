@@ -4,7 +4,7 @@
 use super::{
     STATES, Tools,
     kept::{came_to, keep, not_reached, take_the_place_of_older},
-    launch::Ended,
+    launch::{self, Ended},
     open_file,
     recipe::{self, Site},
     session,
@@ -99,7 +99,8 @@ impl Shared {
 }
 
 pub struct Jobs {
-    tools: Tools,
+    /// Every replay program there is; the recording says which one it needs.
+    tools: Vec<Tools>,
     session: Option<PathBuf>,
     recordings: Arc<Service>,
     shared: Arc<Shared>,
@@ -109,7 +110,7 @@ pub struct Jobs {
 }
 
 impl Jobs {
-    pub fn new(tools: Tools, session: Option<PathBuf>, recordings: Arc<Service>) -> Self {
+    pub fn new(tools: Vec<Tools>, session: Option<PathBuf>, recordings: Arc<Service>) -> Self {
         let shared = Arc::new(Shared {
             state: Mutex::default(),
             stop: AtomicBool::new(false),
@@ -124,8 +125,16 @@ impl Jobs {
         }
     }
 
+    /// The program for this session's recording, and what that says of its browser.
+    fn chosen(&self) -> (&Tools, Option<u32>) {
+        let session = self.session.as_deref();
+        let recorded = session.and_then(|session| session::sources(session, &self.recordings));
+        (launch::chosen(&self.tools, recorded), recorded)
+    }
+
     pub fn tools(&self) -> Value {
-        self.tools.describe()
+        let (tools, recorded) = self.chosen();
+        tools.describe(recorded)
     }
 
     /// The job that runs, or the last one. `null` when none was started.
@@ -146,7 +155,8 @@ impl Jobs {
 
     /// Starts one. Only one runs at a time: each fills the disk and a processor.
     pub fn start(&self, start: Start) -> Result<Value> {
-        if let Some(why) = self.tools.missing() {
+        let (tools, recorded) = self.chosen();
+        if let Some(why) = tools.missing() {
             return Err(Error::new(409, why).with_code(Code::StateConflict));
         }
         let session = self
@@ -185,7 +195,8 @@ impl Jobs {
             };
         }
         let job = Job {
-            tools: self.tools.clone(),
+            tools: tools.clone(),
+            other_build: tools.other_build(recorded),
             session,
             recordings: self.recordings.clone(),
             shared: self.shared.clone(),
@@ -248,6 +259,8 @@ impl Jobs {
 
 struct Job {
     tools: Tools,
+    /// What there is to say when the recording is of another browser than the program.
+    other_build: Option<String>,
     session: PathBuf,
     recordings: Arc<Service>,
     shared: Arc<Shared>,
@@ -329,6 +342,13 @@ impl Job {
                     state.error = Some(why);
                 }
             }
+        }
+        // The likely reason, whatever else it says.
+        if state.outcome == Some("failed")
+            && let Some(other) = &self.other_build
+        {
+            let why = state.error.take().unwrap_or_default();
+            state.error = Some(format!("{other}.\n{why}"));
         }
         if let Some(replay) = state.replay {
             let folder = self.session.join(replays::FOLDER).join(replay.to_string());

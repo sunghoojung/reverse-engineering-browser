@@ -26,6 +26,15 @@ smoke() {
 }
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# A release carries the replay program of the browser it is paired with, which
+# scripts/prepare-release-brave.sh checked against the pin and leaves in
+# build/release-pair/replay/reb-replay. A local build has none: the program
+# plays only what its own browser build recorded, and which one that is only
+# the pin says. The app then says that no replay program is installed.
+replay_program="${REB_APP_REPLAY_PROGRAM:-}"
+if [[ -n "${replay_program}" ]]; then
+  python3 "${repo_root}/tools/replay_package.py" check "${replay_program}"
+fi
 final_app_path="${repo_root}/build/Origin Trace.app"
 # Assemble and sign a private copy, then replace the bundle in one rename. A
 # failed or interrupted build leaves the previous complete bundle, never an
@@ -198,10 +207,14 @@ mkdir "${resources_path}/live-session"
 cp "${repo_root}/scripts/live-session/"*.sh "${resources_path}/live-session/"
 chmod 644 "${resources_path}/live-session/"*.sh
 # The backend runs a replay of a recording only through this launcher, which cuts
-# the replay program off from the network and from what it does not need. The
-# program itself belongs to one browser build and stands beside that browser.
+# the replay program off from the network and from what it does not need.
 cp "${repo_root}/tools/replay-recording.py" "${resources_path}/replay-recording.py"
 chmod 755 "${resources_path}/replay-recording.py"
+# The program looks for V8's data beside itself, and data in Contents/MacOS would
+# be code without a signature. In Resources the seal of the app covers all of it.
+if [[ -n "${replay_program}" ]]; then
+  cp -R "${replay_program}" "${resources_path}/reb-replay"
+fi
 cp "${decoder_binary}" "${macos_path}/OriginTraceDecoder"
 chmod 755 "${macos_path}/OriginTraceDecoder"
 cp "${repo_root}/build/reb-event-broker" "${macos_path}/OriginTraceEventBroker"
@@ -313,6 +326,10 @@ codesign --force --deep --sign - "${app_path}" >/dev/null
 codesign --force --sign - --entitlements "${analyst_runner_entitlements}" \
   "${macos_path}/OriginTraceAnalystRunner" >/dev/null
 codesign --force --sign - "${app_path}" >/dev/null
+# Signing the app has to leave the program as its record names it.
+if [[ -n "${replay_program}" ]]; then
+  python3 "${repo_root}/tools/replay_package.py" check "${resources_path}/reb-replay"
+fi
 # macOS opens the app on any release LSMinimumSystemVersion admits, but will
 # not start a helper built for a newer one. Never replace the bundle with one
 # that has such a helper.

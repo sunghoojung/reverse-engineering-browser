@@ -121,6 +121,9 @@ pub struct Dispatcher {
     pub handlers_truncated: bool,
     /// What is known of the key that selected each handler, and how.
     pub handler_keys: &'static str,
+    /// The place is a part of a `switch` whose other tests are elsewhere.
+    #[serde(skip)]
+    pub apart: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_range: Option<SourceRange>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -139,6 +142,8 @@ pub struct Ranking {
     pub budget_exhausted: bool,
     /// Every candidate was looked at and the counts are the whole stream's.
     pub complete: bool,
+    /// Where the parts stand of each `switch` that ran and is no one place here.
+    pub apart: Vec<(FnDesc, Vec<u32>)>,
     /// The index the counts were read from.
     pub progress: Progress,
 }
@@ -212,6 +217,9 @@ pub struct Sequence {
     /// reads no more than its time budget.
     #[serde(skip)]
     pub budget_exhausted: bool,
+    /// The place is a part of a `switch` whose other tests are elsewhere.
+    #[serde(skip)]
+    pub apart: bool,
     pub index_complete: bool,
     #[serde(skip)]
     pub progress: Progress,
@@ -234,6 +242,8 @@ struct Plan {
     leaves: HashMap<(u32, u32), Target>,
     /// Call instructions whose callees are handlers.
     calls: Vec<u32>,
+    /// Other tests of the same `switch` are not part of it.
+    apart: bool,
 }
 
 impl Plan {
@@ -428,6 +438,7 @@ impl StreamReader {
                             .map(|(i, to)| ((at as u32, i as u32), Target::Place(*to)))
                             .collect(),
                         calls: Vec::new(),
+                        apart: false,
                     });
                 }
             }
@@ -492,6 +503,7 @@ impl StreamReader {
                     root: tree.root,
                     leaves,
                     calls,
+                    apart: tree.apart,
                 });
             }
         }
@@ -500,6 +512,7 @@ impl StreamReader {
                 root: *at,
                 leaves: HashMap::new(),
                 calls: vec![*at],
+                apart: false,
             });
         }
         Ok(Places {
@@ -596,6 +609,7 @@ impl StreamReader {
             handlers_truncated: handler_count > handlers.len(),
             handlers,
             handler_keys: places.handler_keys(plan),
+            apart: plan.apart,
             source_range: None,
             source_unavailable: None,
         }))
@@ -690,6 +704,7 @@ impl StreamReader {
         let indexed = self.indexed()?;
         let functions = indexed.index.varied_functions(MIN_HANDLERS)?;
         let mut found = Vec::new();
+        let mut apart = Vec::new();
         let mut examined = 0;
         let mut late = false;
         for key in functions.iter().copied().take(MAX_FUNCTIONS) {
@@ -699,6 +714,15 @@ impl StreamReader {
             }
             examined += 1;
             let places = self.places(&indexed, key)?;
+            let parts: Vec<u32> = places
+                .plans
+                .iter()
+                .filter(|plan| plan.apart && !places.counts(plan).is_empty())
+                .map(|plan| places.offsets[plan.root as usize])
+                .collect();
+            if !parts.is_empty() {
+                apart.push((describe(&indexed.reg, key), parts));
+            }
             let mut part_of = Vec::new();
             let mut own = Vec::new();
             for plan in &places.plans {
@@ -724,7 +748,11 @@ impl StreamReader {
             candidate_functions: functions.len(),
             examined_functions: examined,
             budget_exhausted: late,
-            complete: progress.complete && progress.error.is_none() && examined == functions.len(),
+            complete: progress.complete
+                && progress.error.is_none()
+                && examined == functions.len()
+                && apart.is_empty(),
+            apart,
             progress,
         })
     }
@@ -750,6 +778,7 @@ impl StreamReader {
                 next_cursor: None,
                 exhausted: false,
                 budget_exhausted: false,
+                apart: false,
                 index_complete: indexed.progress.complete,
                 progress: indexed.progress,
             });
@@ -811,6 +840,7 @@ impl StreamReader {
                 .collect(),
             exhausted: next.is_none(),
             budget_exhausted: next.is_some() && !full,
+            apart: plan.apart,
             next_cursor: next.map(|step| {
                 let reading = plan.reading();
                 PageCursor { step, reading }.to_string()

@@ -55,6 +55,8 @@ def load_services():
 
 
 SERVICES = load_services()
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import replay_package  # noqa: E402
 
 
 def digest(path):
@@ -189,6 +191,19 @@ def browser_version(output, pins):
     return version
 
 
+def replay_program(path, record):
+    """What the browser's record says of the replay program packed for it. Its ZIP says
+    of which browser it is, and one of another build is refused."""
+    program = replay_package.check_archive(path)
+    replay_package.belongs(program, record)
+    return {
+        "artifact": path.name,
+        "sha256": digest(path),
+        "size_bytes": path.stat().st_size,
+        "record": program,
+    }
+
+
 def provenance(root, options):
     archive = Path(options.zip)
     match = ARCHIVE.fullmatch(archive.name)
@@ -235,6 +250,8 @@ def provenance(root, options):
             f"{carried[0]['build_source_commit']}, brought to this commit and built incrementally."
         )
         record["carried_from"] = carried
+    if options.replay:
+        record["replay_program"] = replay_program(Path(options.replay), record)
     return record
 
 
@@ -247,6 +264,7 @@ def main(argv=None):
     parser.add_argument("--executable-version", required=True,
                         help="output of the extracted browser's --version")
     parser.add_argument("--cdhash", required=True, help="CDHash of the extracted app")
+    parser.add_argument("--replay", help="ZIP of tools/package-replay-program.py, packed for this browser")
     parser.add_argument("--output", help="defaults to the ZIP path with .provenance.json")
     options = parser.parse_args(argv)
     record = provenance(Path(__file__).resolve().parents[1], options)

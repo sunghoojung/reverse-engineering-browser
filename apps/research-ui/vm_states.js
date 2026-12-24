@@ -192,6 +192,8 @@ const RebVmStates = (() => {
         if (job) nodes.push(...problems(job));
         const go = button('Find the VMs', 'primary-button', () => void start()); go.disabled = !ready || loading; nodes.push(go);
         if (!ready) nodes.push(el('p', 'vs-problem', states.tools.missing));
+        // A job that failed for it has said so.
+        else if (states.tools.other_build && job?.outcome !== 'failed') nodes.push(el('p', 'vs-problem', states.tools.other_build));
         else if (!states.tools.browser_global) nodes.push(el('p', 'vs-problem', 'The dump of the browser’s global, window.json, is not beside the replay program. The recording of a page cannot be played without it (docs/product/vm-states-v1.md, Setting it up).'));
         nodes.push(...goBack());
       }

@@ -29,6 +29,7 @@ use serde_json::{Value, json};
 mod actions;
 mod again;
 mod dialog;
+mod loading;
 mod menu;
 mod shown;
 mod snapshot;
@@ -38,6 +39,9 @@ mod titles;
 pub use actions::*;
 pub use again::*;
 pub use dialog::*;
+// Only the macOS half asks whether a tab loads.
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+pub use loading::*;
 pub use menu::*;
 pub use shown::*;
 pub use snapshot::*;

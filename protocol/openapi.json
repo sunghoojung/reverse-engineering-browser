@@ -302,7 +302,7 @@
         "get_backend_map": "7a15b2e116ec",
         "get_browser_screenshot": "bc2e697bc18d",
         "get_browser_snapshot": "4eb704d86cad",
-        "get_browser_tabs": "8467b96575a0",
+        "get_browser_tabs": "60c9632556e2",
         "get_cookie_provenance": "fd308199ca65",
         "get_events": "805510269fad",
         "get_flow_graph": "4d61198a5643",
@@ -481,7 +481,7 @@
         "get_native_debugger": "threads lists the Console documents, the recorded workers and the frames that observation records came from. watch is what the Console watch command has armed and the scope the browser keeps for later documents. observations are the newest decoded records, chosen by type and by session_id, process_id and frame_id together and paged with before; wait_for_events waits for new ones. A type of the pausing debugger (debugger_attached, debugger_paused, debugger_resumed or debugger_breakpoint) lists what it did instead. The pausing fields come from the browser itself: availability unsupported means no debugger is there, with the reason, and is not an empty breakpoint list; unknown means its state could not be read, so a page may be standing still. Reading never pauses, steps or resumes anything.",
         "get_browser_snapshot": "Links with their URLs, form controls with their role, name and state, the options of an open select, and frames of the active tab, cross-origin frames included; headings, text and field values only at Full access. Every node has a ref such as e12 that browser_action takes, and an element keeps its ref in later snapshots. One without a name has its dom_id and dom_class. Positions are viewport points. The value of a password field is never read. truncated says a limit was reached: 2,000 links, controls and frames, as many texts, 10,000 nodes. Page with snapshot_id and next_offset. An open dialog is named under dialog. No page JavaScript runs.",
         "get_browser_screenshot": "The web content of the active tab as an image, without browser chrome, desktop or other apps, scaled to max_width. With refs true the refs of the latest snapshot are drawn beside their controls, to match what you see to get_browser_snapshot. An open dialog is not in the image; dialog names it. macOS must grant Screen Recording to the app that started the session, and a refusal names that app.",
-        "get_browser_tabs": "The tabs and popup windows of the capture browser with index, title and which one is active, and the URL and page_state (loaded, loading, network_error, crashed, sign_in, blank or browser_page) of the active page. browser_marks names a popup the browser blocked. A popup window follows the window that opened it and has popup true. The index is what browser_action switch_tab and close_tab take.",
+        "get_browser_tabs": "The tabs and popup windows of the capture browser with index, title and which one is active, and the URL and page_state (loaded, loading, network_error, crashed, sign_in, blank, browser_page or unknown) of the active page. loading says of the tab each window shows whether it loads, null when that is not known, as for a tab behind it; pages_awaited counts the pages any tab waits for. browser_marks names a popup the browser blocked. A popup window follows the window that opened it and has popup true. The index is what browser_action switch_tab and close_tab take.",
         "get_native_console": "First Console step: lists the HTTP(S) documents of the capture browser and the binding_id. Each target has an id, valid only with this binding_id, frame (top or child), origin, url and label, and a child also top_relation and out_of_process. There is no parent link, so evaluate location.ancestorOrigins after connecting to confirm the parents. Next: native_console_action connect_live with binding_id, target_id and confirm_live true. While connected, selection stale means the document navigated, reloaded or was removed: stop, then connect_live with a current id. document_start_supported says whether arm_document_start is permitted. live_available false means there is no Console binding: restart the capture.",
         "get_artifact_text": "Captured content: one page of an artifact's bytes as UTF-8 text, hex or base64, checked against its digest. A page holds at most 65,536 source bytes as utf-8, 49,152 as base64 and 32,768 as hex. Go on with next_offset, which is null at the end. A utf-8 page that starts inside a character begins at the next one, and invalid bytes become U+FFFD and are counted in replacements.",
         "get_vm_analysis": "Ranks every analyzed artifact by how much it looks like a virtual machine. view=findings lists only candidates, likely machines and failed results and counts the rest; offset and limit give one page. When the analysis outlasts wait_ms, status running holds no result, and store_changed marks an answer without the records stored after analyzed_up_to_ms: the same call again waits on. request_id, session_id, root_process_id and root_sequence_number together narrow it to the response body that request received; with no such link there are no results, never a guess. runtime_context counts frame records as correlation, not as cause.",
@@ -14077,7 +14077,7 @@
       "get": {
         "operationId": "get_browser_tabs",
         "summary": "List the capture browser's tabs",
-        "description": "The tabs of this live session's capture browser and its popup windows, with index, title and which one is active (in front), plus the active page's URL and page_state: loaded, loading, network_error, crashed, sign_in, blank or browser_page. browser_marks lists what the browser marks in the address bar, such as a popup window it blocked. Tabs are in tab strip order; a popup window, as sign-in and payment pages open one, comes after the window that opened it and has popup true. Titles and the URL are page text bounded like control names. Read from the browser's accessibility tree; nothing is clicked and no page JavaScript runs. Use an index with browser_action switch_tab or close_tab. Through MCP it is listed only with --allow-session-start (--permission full) and acts only on a session started by that connection with start_live_session.",
+        "description": "The tabs of this live session's capture browser and its popup windows, with index, title and which one is active (in front), plus the active page's URL and page_state: loaded, loading, network_error, crashed, sign_in, blank, browser_page or unknown. loading says of the tab each window shows whether it loads something, also while another app is in front, and null when that is not known, as for a tab behind another one; pages_awaited counts the pages that any tab asked for and that have no answer yet. browser_marks lists what the browser marks in the address bar, such as a popup window it blocked. Tabs are in tab strip order; a popup window, as sign-in and payment pages open one, comes after the window that opened it and has popup true. Titles and the URL are page text bounded like control names. Read from the browser's accessibility tree; nothing is clicked and no page JavaScript runs. Use an index with browser_action switch_tab or close_tab. Through MCP it is listed only with --allow-session-start (--permission full) and acts only on a session started by that connection with start_live_session.",
         "tags": [
           "capture"
         ],
@@ -36136,7 +36136,7 @@
       },
       "RecordingDispatchers": {
         "type": "object",
-        "description": "Places that chose between three handlers or more, ordered by score: the bits one choice tells times the base-2 logarithm of the executions. effective_handlers is the number of equally likely handlers that would be as hard to foretell. handlers holds the most frequent ones; a sequence can name one it leaves out. A handler is a function (function) or a place in the dispatcher's own function (offset). A call that entered no function the stream records is in the sequence, as null, and not in these counts. candidate_functions went on in enough different ways to be looked at, and examined_functions of them were, the busiest first: budget_ms ends the look (budget_exhausted), and so do 1024 functions. complete says all of them were looked at and the counts are the whole stream's: false while the index grows and for a stream that cannot be read to its end (index.error).",
+        "description": "Places that chose between three handlers or more, ordered by score: the bits one choice tells times the base-2 logarithm of the executions. effective_handlers is the number of equally likely handlers that would be as hard to foretell. handlers holds the most frequent ones; a sequence can name one it leaves out. A handler is a function (function) or a place in the dispatcher's own function (offset). A call that entered no function the stream records is in the sequence, as null, and not in these counts. candidate_functions went on in enough different ways to be looked at, and examined_functions of them were, the busiest first: budget_ms ends the look (budget_exhausted), and so do 1024 functions. complete says all of them were looked at and the counts are the whole stream's: false while the index grows, for a stream that cannot be read to its end (index.error), and when the way between the tests of a switch could not be read, so that it is listed in parts (incomplete names them).",
         "additionalProperties": false,
         "required": [
           "schema",
@@ -36304,6 +36304,11 @@
                   "x-reb-content": false,
                   "type": "string"
                 },
+                "incomplete": {
+                  "x-reb-content": false,
+                  "type": "string",
+                  "description": "Only on a part of such a switch: it counts the steps that came to this part and no others."
+                },
                 "sequence_call": {
                   "type": "object",
                   "description": "The tool and arguments of the next call, as it accepts them.",
@@ -36368,7 +36373,7 @@
           "incomplete": {
             "x-reb-content": false,
             "type": "string",
-            "description": "Present only while the index does not cover the whole stream: how much is indexed. Counts and rankings will change. Also present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
+            "description": "Present while the index does not cover the whole stream: how much is indexed. Counts and rankings will change. Also present when a switch is listed in parts, because the way from one of its tests to the next could not be read from the bytecode: the function and where the parts stand. Also present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
           },
           "artifact_lookup_error": {
             "x-reb-content": false,
@@ -36584,7 +36589,7 @@
           "incomplete": {
             "x-reb-content": false,
             "type": "string",
-            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come. Also present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
+            "description": "Present while the index does not cover the whole stream: how much is indexed. Also present when what the request names is not in the stream yet, and can still come, and when the place is one part of a switch whose other tests stand elsewhere. Also present when the answer was read from a replay that left the recording or could not go on: which of its steps are proven."
           },
           "returned": {
             "type": "integer",
@@ -37330,7 +37335,8 @@
               "ready",
               "missing",
               "browser_global",
-              "worker_global"
+              "worker_global",
+              "other_build"
             ],
             "properties": {
               "ready": {
@@ -37355,6 +37361,18 @@
               "worker_global": {
                 "type": "boolean",
                 "description": "The dump of the global of at least one kind of worker is there. When there are dumps and none is of a thread's kind, that thread is not replayed, and the job says which one is missing."
+              },
+              "other_build": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "x-reb-content": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Says that the recording is of another browser build than the replay program, which plays what its own build recorded. A job can be started all the same, and a replay that matches is as good as any; one that failed repeats this. null when both are of one build, and when nothing says which build one of them is of."
               }
             }
           },
@@ -37703,7 +37721,7 @@
                 },
                 {
                   "id": "replay-program",
-                  "condition": "reb-replay stands beside the browser or Origin Trace, or --replay-program or REB_REPLAY_PROGRAM names it, and the launcher of replays is there."
+                  "condition": "reb-replay is in Origin Trace, as a release has it, or stands beside it or beside the browser, or --replay-program or REB_REPLAY_PROGRAM names it, and the launcher of replays is there."
                 },
                 {
                   "id": "one-job",
@@ -63618,7 +63636,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Polls this session's event store every 100 ms for network records after the request arrived, and for until load the active page's loaded state through the accessibility tree (which needs Accessibility), whether the browser says its tab loads something, and whether a page was requested that has no answer yet. url is the page the answer is about. settled false means timeout_ms passed first, or that the tab shows an error page, a sign-in or nothing at all, which waiting does not change; page_state, navigation_pending and note say so. It answers within timeout_ms, its last poll included, plus one look for an open dialog, which is why a page may not settle. Sends no input.",
+              "notes": "Polls this session's event store every 100 ms for network records after the request arrived, and for until load the active page's loaded state through the accessibility tree (which needs Accessibility), whether the browser says its tab loads something, and whether a page was requested that has no answer yet. A tab of which nothing tells whether it loads (page_state unknown) never counts as settled. url is the page the answer is about. settled false means timeout_ms passed first, or that the tab shows an error page, a sign-in or nothing at all, which waiting does not change; page_state, navigation_pending and note say so. It answers within timeout_ms, its last poll included, plus one look for an open dialog, which is why a page may not settle. Sends no input.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",
@@ -63642,9 +63660,10 @@
           "crashed",
           "sign_in",
           "blank",
-          "browser_page"
+          "browser_page",
+          "unknown"
         ],
-        "description": "What a tab shows. loading: a web page that has not finished, or one that has while the tab loads the next, or no page yet; wait for it with wait until load, stop it with press Escape, or reload. network_error: the browser's error page, since the address could not be opened or its certificate is not trusted (the title says which); check it, then reload or navigate. crashed: the page's process ended; reload loads it again. sign_in: the server asks for a user name and a password first; signing in is for the researcher, and answer_dialog with accept false goes on without. blank: about:blank, or a server that answered without a page, as with status 204; waiting changes nothing, so navigate or switch_tab. browser_page: one of the browser's own, such as New Tab; navigate opens a website."
+        "description": "What a tab shows. loading: a web page that has not finished, or one that has while the tab loads the next, or no page yet; wait for it with wait until load, stop it with press Escape, or reload. network_error: the browser's error page, since the address could not be opened or its certificate is not trusted (the title says which); check it, then reload or navigate. crashed: the page's process ended; reload loads it again. sign_in: the server asks for a user name and a password first; signing in is for the researcher, and answer_dialog with accept false goes on without. blank: about:blank, or a server that answered without a page, as with status 204; waiting changes nothing, so navigate or switch_tab. browser_page: one of the browser's own, such as New Tab; navigate opens a website. unknown: a page that has finished, or none that can be read, and nothing tells whether the tab loads the next one, as for a popup window behind another app while some tab waits for a page; wait until load waits for it."
       },
       "ActiveTabIndex": {
         "type": [
@@ -64708,7 +64727,7 @@
                   "boolean",
                   "null"
                 ],
-                "description": "For until load: whether the active tab's page finished loading and no other page is on its way; null when the active tab shows no web page, where page_state says what it shows."
+                "description": "For until load: whether the active tab's page finished loading and no other page is on its way; null when the active tab shows no web page, where page_state says what it shows, or when that is not known."
               },
               "url": {
                 "type": [
@@ -64719,8 +64738,11 @@
                 "description": "For until load: the address of the page the active tab shows, so an answer about the page from before a click cannot pass for the next one. Null when it shows no web page."
               },
               "navigation_pending": {
-                "type": "boolean",
-                "description": "For until load: the browser requested another page and its server has not answered, so url is still the page from before."
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "For until load: the tab loads and a page was requested whose server has not answered, so url is still the page from before. Null when nothing tells whether the tab waits for one."
               },
               "page_state": {
                 "oneOf": [
@@ -64766,7 +64788,8 @@
           "active_popup",
           "url",
           "loaded",
-          "page_state"
+          "page_state",
+          "pages_awaited"
         ],
         "properties": {
           "ok": {
@@ -64788,7 +64811,8 @@
                 "title",
                 "active",
                 "popup",
-                "window"
+                "window",
+                "loading"
               ],
               "properties": {
                 "index": {
@@ -64812,6 +64836,13 @@
                   "type": "integer",
                   "minimum": 0,
                   "description": "Which browser window it is in, in the order they opened."
+                },
+                "loading": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "description": "Whether the tab loads its page, a part of it or the next one, for the tab each window shows. Null when that is not known, as for a tab behind another one, of which the browser says nothing: pages_awaited 0 means that no page is on its way to it."
                 },
                 "url": {
                   "type": "string",
@@ -64852,6 +64883,14 @@
           "page_state": {
             "$ref": "#/components/schemas/PageState"
           },
+          "pages_awaited": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "How many pages the tabs of this browser asked for that have no answer yet, tabs behind included, from the requests this session recorded. Null when they do not say, as after capture stopped."
+          },
           "note": {
             "$ref": "#/components/schemas/BrowserNote"
           },
@@ -64870,6 +64909,7 @@
           "ok",
           "snapshot_id",
           "url",
+          "page_state",
           "viewport",
           "page_text",
           "nodes",
@@ -64890,6 +64930,14 @@
             "type": "string",
             "pattern": "^[1-9][0-9]*$",
             "description": "Pass with offset to read another page of this snapshot."
+          },
+          "page_state": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PageState"
+              }
+            ],
+            "description": "What the tab showed when the snapshot was taken. loading means that this page has not finished, or that it has and the tab loads the next one or a part of this one."
           },
           "url": {
             "type": [

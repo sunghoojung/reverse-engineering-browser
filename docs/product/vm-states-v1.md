@@ -248,10 +248,31 @@ schedule, and never from an analysis. The values are captured content, so throug
 
 ## Setting it up
 
-The job needs `reb-replay`, which is built with the browser
-([where it lives](replay-tool-v1.md#where-it-lives)) and plays only what that build
-recorded, and for a page's recording the dump of that browser's global. Neither is
-in the browser's ZIP or in the app, so put them beside the browser:
+A release needs no setting up on a Mac that has Apple's Command Line Tools. From v0.6.2
+on, Origin Trace carries `reb-replay` and the dumps of the browser's globals in
+`Contents/Resources/reb-replay/`, and the job finds them there, from the app and over
+MCP. The program plays only what the browser it was built with recorded, so it is the one
+of the browser the release is paired with
+([how a release gets it](../development/paired-release.md#the-replay-program)).
+
+| What runs the job | What it takes |
+| --- | --- |
+| A released Origin Trace, its window or its `reb-api` | nothing, but the Command Line Tools |
+| `reb-api` or `make live` of a source checkout, with the released browser | `make replay-program`, once for each release. It downloads the program of the browser that the checkout pins, checks it against that pin and leaves it in `build/reb-replay/`. A released `Origin Trace.app` beside the browser does as well |
+| An app built with `make app`, and any browser you built | `reb-replay` of that build, beside the browser |
+| v0.6.1 and before | its browser was published without the program. Build it from the same sources, and put it beside the browser |
+
+`tools.missing` says when there is none. When the recording is of another browser build
+than the program, `tools.other_build` says so, and the screen does before the click. The
+two are compared by the
+[digest of their V8 sources](../../protocol/native-recording-stream-v1.md#the-digest-of-the-sources):
+the browser writes it into each recording, and `replay-program.json` beside the program
+of a release has it. A job can be started all the same, because a replay that matches is
+as good as any. One that fails repeats that the recording is of another build, before
+the program's own reason. When there are several programs, the one of the recording's
+browser is taken.
+
+One you built goes beside the browser:
 
 ```text
 Brave Browser Development.app
@@ -267,21 +288,33 @@ reb-replay/
   audio-worklet.json
 ```
 
-The backend looks for the folder beside Origin Trace, beside the browser the session
-uses (the app and `reb-api` say which), beside itself, and in `build/` of a source
-checkout. A program that stands where the browser's build left it, in the same output
-folder, is found too. `node tools/global-shape/collect.mjs --page full --constants` makes
-the dumps, in the browser that records. The page's is `full.json` there and has to be
-renamed; those of the workers have their names. Each kind of thread needs the dump of its
-own global: with one that is not there the thread is not replayed, the job says which file
-is missing, and it does not say that the thread has no VM. Only the dumps of the kinds a
-page uses have to be there.
+The backend looks in the app it is part of, in `reb-replay/` and `Origin Trace.app`
+beside Origin Trace and beside the browser the session uses (the app and `reb-api` say
+which), and in `build/` of a source checkout. A program that stands where the browser's
+build left it, in the same output folder, is found too.
+`node tools/global-shape/collect.mjs --page full --constants` makes the dumps, in the
+browser that records. The page's is `full.json` there and has to be renamed; those of
+the workers have their names. Each kind of thread needs the dump of its own global: with
+one that is not there the thread is not replayed, the job says which file is missing, and
+it does not say that the thread has no VM. Only the dumps of the kinds a page uses have
+to be there.
+
+The dumps of a release are made on one Mac. Only the WebGL extensions in them are the
+machine's, and by the browser's sources these are the same on every Mac with Apple
+silicon; a virtual machine has fewer
+([what of a dump is the machine's](value-replay-v1.md#what-of-a-dump-is-the-machines)).
+They are of a page in a secure context that is not cross-origin isolated. A page served
+over plain HTTP from another host than this one, or one that is isolated, has other
+objects, and its replay leaves the recording where it looks for them.
+`--replay-global` then names a dump of your own.
 
 `--replay-program`, `--replay-global`, `--replay-worker-global` and `--replay-launcher`
 (or `REB_REPLAY_PROGRAM`, `REB_REPLAY_GLOBAL`, `REB_REPLAY_WORKER_GLOBAL` and
 `REB_REPLAY_LAUNCHER`, which the app passes on) name others. `--replay-worker-global`
 takes several files with a `:` between them. The launcher, `tools/replay-recording.py`,
-is in the app. It needs Python 3 at `/usr/bin/python3`, which comes with Apple's Command Line Tools.
+is in the app. It needs Python 3 at `/usr/bin/python3`, which comes with Apple's Command
+Line Tools and with Xcode. On a Mac that has neither, `tools.missing` says so and names
+`xcode-select --install`.
 Without the program every read still works on replays that are there, and
 `tools.missing` says why no job can start.
 

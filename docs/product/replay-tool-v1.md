@@ -717,14 +717,18 @@ promises of the page's asynchronous WebAssembly calls, a light recording of vers
   as many functions of the page on the stack, at the same places, and the same values in the
   innermost one. When it was one of V8's own functions that found no room, the replay
   leaves it as much as it had below the frame of the function that called it. So it takes as
-  many arguments before it throws, and V8 comes as far in it and calls the page as often. The
-  frames of V8's own functions have the same size only in a program of the same build.
+  many arguments before it throws, and V8 comes as far in it and calls the page as often.
   Compiled code asks other functions of V8's for the same instruction, and some need more room
   than those the replay asks, such as `instanceof` in a `catch` right where the stack was full.
   With next to no room the first check in any of them fails, so there the replay leaves none.
   With a little more it goes back to the instruction when V8's function came to its end, and
-  ends it as the recording did. `recording_lacks` counts these, and those where V8 came
-  another way down and had called the page before.
+  ends it as the recording did.
+  The frames of V8's own functions have the same size only in a program of the same build, and
+  on x64 the same check can be 8 bytes deeper or less deep. So the replay may run out at
+  another check of the same call. That is no other answer where the call left nothing that the
+  page can see, as with `instanceof`, a function that only reads, and a literal.
+  `recording_lacks` counts the others, those where V8 had called the page before, and, in a
+  light recording, those where it does not say which of several calls it was.
 - **Memory** is refused where the recording says that it was, by the number of the
   request. Everything else that the page asked for it gets. Memory that the page does not
   write to takes none here.

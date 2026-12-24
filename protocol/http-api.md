@@ -2706,10 +2706,11 @@ replay does not hold answers 404 and names the replay that does.
   stream records (one of V8's own or a host function). What it cannot tell: two
   bytecode numbers that run one handler are one handler, a handler made of
   several steps is one handler, a Wasm `br_if` ladder is not joined, an `if`
-  ladder that reads its value from an object or an outer variable again after a
-  call is not joined either, since the call can have changed it, and
-  handlers that each choose the next from a call of their own have no one
-  dispatcher, so such a program shows as several places with a part each.
+  ladder that reads its value again after a call, from an object or from an outer
+  variable that the program assigns, is not joined either, since the call can
+  have changed it, and handlers that each choose the next from a call of their
+  own have no one dispatcher, so such a program shows as several places with a
+  part each.
   A JavaScript function has no function index: its rows leave `function` out,
   a request may too, and `function=0` is accepted and ignored. Each ranked row
   carries `sequence_call` and, for JavaScript, `source_call`, the tool and

@@ -20,8 +20,12 @@
 //! code is told from a handler's by where it stands ([`Flow::starts`]): it ends
 //! in the comparison, every way there goes through all of it, no statement begins
 //! in it, for V8 keeps the position of each, and it runs only while the value has
-//! equalled nothing.
-use super::js_code::{BytecodeTable, Insn, JClass, JsCode, Registers, Use};
+//! equalled nothing. A statement may begin in the label of a `switch`, which
+//! [`switch_labels`] knows by its shape.
+use super::{
+    js_code::{BytecodeTable, Insn, JClass, JsCode, Registers, Use},
+    switch_labels,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The operand value of register 0. V8 writes the short forms `Star0` to
@@ -64,7 +68,8 @@ enum Value {
     /// follow.
     Fresh(u32),
     /// A computation: the same inputs give the same value while nothing was
-    /// stored, which `epoch` counts.
+    /// stored, which `epoch` counts. A variable that is never assigned again
+    /// keeps its value for as long as its scope lasts, and `epoch` counts those.
     Of {
         opcode: u8,
         epoch: u32,
@@ -141,7 +146,7 @@ impl Values {
 }
 
 /// The bytecode of `===`, and how a `switch` compares each label.
-const STRICTLY: &str = "TestEqualStrict";
+pub const STRICTLY: &str = "TestEqualStrict";
 
 /// What the accumulator and the registers hold.
 #[derive(Clone, Default)]
@@ -149,6 +154,7 @@ struct Env {
     accumulator: Option<Id>,
     registers: BTreeMap<i64, Id>,
     epoch: u32,
+    scope: u32,
 }
 
 /// What a bytecode does, by the name the stream's own table gives it.
@@ -297,7 +303,13 @@ impl Reader<'_> {
                     args.remove(0);
                 }
                 let arithmetic = what == Does::Arithmetic;
-                let epoch = if arithmetic { 0 } else { env.epoch };
+                let epoch = if arithmetic {
+                    0
+                } else if name.starts_with("LdaImmutable") {
+                    env.scope
+                } else {
+                    env.epoch
+                };
                 env.accumulator = Some(self.values.id(
                     Value::Of {
                         opcode,
@@ -315,6 +327,10 @@ impl Reader<'_> {
     fn anything(&mut self, env: &mut Env, ordinal: u32) -> bool {
         self.values.fresh += 1;
         env.epoch = self.values.fresh;
+        let name = self.table.name(self.code.insns[ordinal as usize].opcode);
+        if ["PushContext", "PopContext"].contains(&name) {
+            env.scope = env.epoch;
+        }
         env.accumulator = Some(self.values.new_one());
         for register in written(self.code, self.table, ordinal) {
             let id = self.values.new_one();
@@ -345,7 +361,7 @@ impl Reader<'_> {
 }
 
 /// Every register the bytecode at `ordinal` gives another value.
-fn written(code: &JsCode, table: &BytecodeTable, ordinal: u32) -> Vec<i64> {
+pub fn written(code: &JsCode, table: &BytecodeTable, ordinal: u32) -> Vec<i64> {
     let name = table.name(code.insns[ordinal as usize].opcode);
     if let Some(register) = short_star(name) {
         return vec![register];
@@ -580,6 +596,24 @@ impl<'a> Flow<'a> {
         }
         starts
     }
+
+    /// Whether control that comes in at `start` is the only one between it and
+    /// the test at `at`, and stays there until it is at the test or has left the
+    /// function.
+    fn closed(&self, start: u32, at: u32) -> bool {
+        (start..=at).all(|ordinal| {
+            let into = self.into[ordinal as usize];
+            let comes = into.is_none_or(|(first, last)| first >= start && last < at);
+            let insn = &self.code.insns[ordinal as usize];
+            let stays = match insn.class {
+                JClass::Jump | JClass::JumpIf => insn.a <= at,
+                JClass::JumpLoop => insn.a >= start,
+                JClass::Switch => false,
+                _ => true,
+            };
+            (ordinal == start || comes) && (ordinal == at || stays)
+        })
+    }
 }
 
 struct Node {
@@ -659,6 +693,7 @@ pub fn trees(code: &JsCode, table: &BytecodeTable) -> Vec<Tree> {
         flow: Flow::new(code, table),
         nodes: BTreeMap::new(),
     };
+    let labels = switch_labels::labels(code, table);
     let mut trees: Vec<Tree> = Vec::new();
     let mut inside: BTreeSet<(u32, Outcome)> = BTreeSet::new();
     for (at, insn) in code.insns.iter().enumerate() {
@@ -666,14 +701,22 @@ pub fn trees(code: &JsCode, table: &BytecodeTable) -> Vec<Tree> {
             continue;
         }
         let at = at as u32;
-        let found = join.flow.starts(at).into_iter().find_map(|start| {
+        let goes_on = |join: &mut Join, start: u32, label: bool| {
             let first = next[start as usize];
             let mut coming = into.get(&first).cloned().unwrap_or_default();
             // A loop in the code of the test comes back to where it begins.
             coming.retain(|e| e.from.is_none_or(|from| !(start..at).contains(&from)));
-            Some((start, join.joined(start, at, &coming)?, coming))
-        });
-        if let Some((start, node, coming)) = found {
+            Some((start, join.joined(start, at, &coming, label)?, coming))
+        };
+        let label = labels.get(&at).copied();
+        let mut found = label
+            .filter(|start| join.flow.closed(*start, at))
+            .and_then(|start| goes_on(&mut join, start, true));
+        if found.is_none() {
+            let mut starts = join.flow.starts(at).into_iter();
+            found = starts.find_map(|start| goes_on(&mut join, start, false));
+        }
+        let node = if let Some((start, node, coming)) = found {
             let decision = |e: &Edge| Some((e.from?, e.decided?));
             inside.extend(coming.iter().filter_map(decision));
             // A test of the same value in the code of this one decides which
@@ -685,32 +728,36 @@ pub fn trees(code: &JsCode, table: &BytecodeTable) -> Vec<Tree> {
                     inside.extend(left.filter_map(decision));
                 }
             }
-            join.nodes.insert(at, node);
-            continue;
+            node
+        } else {
+            // A tree of its own: what it tests is read from the straight code
+            // before it.
+            let mut start = at;
+            while start > 0
+                && !code.insns[start as usize - 1].class.stops()
+                && join.flow.into[start as usize].is_none()
+            {
+                start -= 1;
+            }
+            let mut env = Env::default();
+            for ordinal in start..at {
+                join.reader.step(&mut env, ordinal);
+            }
+            trees.push(Tree {
+                root: at,
+                leaves: BTreeMap::new(),
+                apart: false,
+            });
+            join.node(trees.len() - 1, env)
+        };
+        if let Some(start) = label {
+            let before = join.nodes[&(start - 1)].tree;
+            if before != node.tree {
+                trees[before].apart = true;
+                trees[node.tree].apart = true;
+            }
         }
-        // A tree of its own: what it tests is read from the straight code
-        // before it.
-        let mut start = at;
-        while start > 0
-            && !code.insns[start as usize - 1].class.stops()
-            && join.flow.into[start as usize].is_none()
-        {
-            start -= 1;
-        }
-        let mut env = Env::default();
-        for ordinal in start..at {
-            join.reader.step(&mut env, ordinal);
-        }
-        let node = join.node(trees.len(), env);
         join.nodes.insert(at, node);
-        trees.push(Tree {
-            root: at,
-            leaves: BTreeMap::new(),
-            apart: false,
-        });
-        for part in join.parts(at) {
-            trees[part].apart = true;
-        }
     }
     for edge in &edges {
         if let (Some(from), Some(decided)) = (edge.from, edge.decided)
@@ -747,8 +794,9 @@ impl Join<'_> {
 
     /// The node of the test at `at`, whose own code begins at `start`, when it
     /// goes on with the choice of the tests `coming` leave. `None` when it does
-    /// not.
-    fn joined(&mut self, start: u32, at: u32, coming: &[Edge]) -> Option<Node> {
+    /// not. `label` says that the test is known to be of a label of their
+    /// `switch`.
+    fn joined(&mut self, start: u32, at: u32, coming: &[Edge], label: bool) -> Option<Node> {
         let works = start < at;
         let mut tree = None;
         let mut placed = works && self.flow.begins_statement(start);
@@ -774,6 +822,7 @@ impl Join<'_> {
             ways.push((branch, env));
         }
         let tree = tree?;
+        placed &= !label;
         // In a statement of its own a test may keep what it works out for the
         // code after it, as `switch (n >> 2)` in a `case` does for its labels.
         // Then it is the first test of another choice.
@@ -809,40 +858,6 @@ impl Join<'_> {
         Some(node)
     }
 
-    /// The trees that hold tests of one `switch` with the test at `at`, which was
-    /// joined to none before it: its own, and that of the last test in the
-    /// statement that compares the same register and leaves for a case behind
-    /// this one. None when there is no such test.
-    fn parts(&mut self, at: u32) -> Vec<usize> {
-        let (code, table) = (self.reader.code, self.reader.table);
-        let name = |ordinal: u32| table.name(code.insns[ordinal as usize].opcode);
-        let own = &self.nodes[&at];
-        let begin = self.flow.statements[at as usize];
-        // V8 may copy a register between the comparison and the jump.
-        let compare = (begin..at).rev().find(|o| name(*o) != "Mov");
-        let Some(compare) = compare.filter(|o| own.compared.is_some() && name(*o) == STRICTLY)
-        else {
-            return Vec::new();
-        };
-        let Some(Use::Reg(register)) = code.uses(compare, table).first().copied() else {
-            return Vec::new();
-        };
-        let own = own.tree;
-        for (before, node) in self.nodes.range(begin..at).rev() {
-            if self.flow.budget == 0 {
-                return vec![own];
-            }
-            self.flow.budget -= 1;
-            if code.insns[*before as usize].a > at
-                && self.flow.equal(*before, 1)
-                && node.compared == Some(self.reader.register(&node.env, register))
-            {
-                return vec![node.tree, own];
-            }
-        }
-        Vec::new()
-    }
-
     /// What is known where several ways meet: what they agree on.
     fn agreed(&mut self, ways: &[(u32, Env)]) -> Env {
         let mut ways = ways.iter().map(|(_, env)| env);
@@ -866,6 +881,10 @@ impl Join<'_> {
             if all.epoch != env.epoch {
                 values.fresh += 1;
                 all.epoch = values.fresh;
+            }
+            if all.scope != env.scope {
+                values.fresh += 1;
+                all.scope = values.fresh;
             }
         }
         all

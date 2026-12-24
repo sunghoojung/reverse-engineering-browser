@@ -39,6 +39,7 @@ pub mod source;
 pub mod source_read;
 pub mod stats;
 pub mod steps;
+pub mod switch_labels;
 pub mod verify;
 pub mod walk;
 mod walk_call;

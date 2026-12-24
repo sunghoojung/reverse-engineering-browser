@@ -87,16 +87,38 @@ fn called(number: usize) -> Vec<Ins> {
     case(number, [Smi(number as i64), at, CallFn(NAME)])
 }
 
+/// `store; break;`, at 100 times its number.
+fn body(number: usize) -> [JI; 5] {
+    let at = 100 * number as u32;
+    [Statement(at), Smi(1), Store, Statement(at + 5), Jump(9)]
+}
+
 /// V8's own jump, and the bodies in the order of `labels`, where 4 is
-/// `default`. Each stands at 100 times its number.
+/// `default`.
 fn bodies(labels: &[usize]) -> Vec<Ins> {
     let mut code = all([Jump(4)]);
     for label in labels {
-        let at = 100 * *label as u32;
-        code.extend(all([Label(*label), Statement(at), Smi(1), Store]));
-        code.extend(all([Statement(at + 5), Jump(9)]));
+        code.extend(all([Label(*label)].into_iter().chain(body(*label))));
     }
     code
+}
+
+/// `if (n === number) {...} else`: `label` leaves the number, and the body stands
+/// behind the test.
+fn arm(number: usize, label: Vec<JI>) -> Vec<JI> {
+    let test = [Same(0), JumpIfFalse(10 + number)];
+    let arm = [label, test.into(), body(number).into()].concat();
+    arm.into_iter().chain([Label(10 + number)]).collect()
+}
+
+/// `if (n === 1) {...} else if (n === 2) {...} else if (n === 3) {...} else {...}`
+fn ladder(label: impl Fn(usize) -> Vec<JI>) -> Vec<Ins> {
+    let if_ = |n: usize| {
+        [Statement(50 + n as u32)]
+            .into_iter()
+            .chain(arm(n, label(n)))
+    };
+    all((1..=3).flat_map(if_).chain(body(4)))
 }
 
 /// `switch (n) {...}`
@@ -155,49 +177,139 @@ fn a_label_may_branch_go_round_and_write_what_is_read_later() {
     }
 }
 
+/// `case (kept = name(number), number):`, whose comma begins a statement.
+fn comma(number: usize) -> Vec<Ins> {
+    let call = [Smi(number as i64), Expression(60), CallFn(NAME), Star(3)];
+    let right = [Statement(70 + number as u32), Smi(number as i64)];
+    case(number, call.into_iter().chain(right))
+}
+
+#[test]
+fn a_statement_may_begin_in_a_label() {
+    for commas in 1..8usize {
+        let labels = [1, 2, 3].map(|n: usize| match commas >> (n - 1) & 1 {
+            0 => called(n),
+            _ => comma(n),
+        });
+        for places in [[4, 1, 2, 3], [1, 2, 4, 3], [1, 2, 3, 4]] {
+            let got = order(switch(labels.clone(), &places));
+            assert_eq!(got, RIGHT, "commas {commas:03b}, bodies {places:?}");
+        }
+    }
+    // V8 compares the first with the variable, and copies that for the others.
+    let mut code = all([Statement(50), Smi(1), Statement(70)]);
+    code.extend(all([Same(0), Mov(0, 1), JumpIfTrue(1)]));
+    code.extend([2, 3].into_iter().flat_map(comma));
+    code.extend(bodies(&[1, 2, 3, 4]));
+    assert_eq!(order(code), RIGHT);
+}
+
+/// `if (n === name(1)) {...} else if ...` in a function inside the one that has
+/// `n`, so that each `if` reads it again.
+#[test]
+fn a_ladder_may_read_its_value_again_when_nothing_assigns_it() {
+    let again = |read: JI, n: usize| {
+        let call = [Smi(n as i64), Expression(60), CallFn(NAME)];
+        let test = [read, Star(1)].into_iter().chain(call);
+        let test = test.chain([Same(1), JumpIfFalse(10 + n)]);
+        let code = [Statement(50 + n as u32)].into_iter().chain(test);
+        code.chain(body(n)).chain([Label(10 + n)])
+    };
+    let ladder = |read: JI| {
+        let ifs = (1..=3).flat_map(|n| again(read.clone(), n));
+        all(ifs.chain(body(4)))
+    };
+    assert_eq!(order(ladder(Constant(0))), RIGHT);
+    // `name` could have assigned this one.
+    let (ranking, _) = ranked(ladder(Variable(0)));
+    assert!(ranking.dispatchers.is_empty(), "{ranking:#?}");
+}
+
 #[test]
 fn a_ladder_of_ifs_may_call_in_its_conditions() {
-    // `if (n === name(1)) {...} else if (n === name(2)) {...}`, or with a
-    // statement of the program before each `if` but the first.
-    let ladder = |between: Vec<JI>| {
-        let mut code = Vec::new();
-        for n in 1..=3usize {
-            if n > 1 {
-                code.extend(all(between.clone()));
-            }
-            let call = [Smi(n as i64), Expression(60), CallFn(NAME)];
-            code.extend(all([Statement(50 + n as u32)]));
-            code.extend(all(call.into_iter().chain([Same(0), JumpIfTrue(n)])));
-        }
-        code.extend(bodies(&[1, 2, 3, 4]));
-        code
+    let calls = |n: usize| vec![Smi(n as i64), Expression(60), CallFn(NAME)];
+    assert_eq!(order(ladder(calls)), RIGHT);
+    // `else { name(0); if (...) ... }`: a statement of the program.
+    let own = |n: usize| {
+        [
+            Statement(40),
+            Smi(0),
+            CallFn(NAME),
+            Statement(50 + n as u32),
+        ]
     };
-    assert_eq!(order(ladder(Vec::new())), RIGHT);
-    let (ranking, _) = ranked(ladder(vec![Statement(40), CallFn(NAME)]));
+    let states = |n: usize| [own(n).into(), calls(n)].concat();
+    let (ranking, _) = ranked(ladder(states));
     assert!(ranking.dispatchers.is_empty(), "{ranking:#?}");
     assert!(ranking.complete, "{ranking:#?}");
 }
 
+/// `if (n !== 1) { if (name(0)) break; if (n !== 2) {...} }`: V8 jumps forward
+/// when they are equal here too, and what stands between is no label.
+#[test]
+fn an_if_inside_an_if_is_no_label() {
+    let unequal = |n: usize, to| [Statement(50), Smi(n as i64), Same(0), JumpIfTrue(to)];
+    let calls = [Statement(40), Smi(0), CallFn(NAME), JumpIfTrue(9)];
+    // `nested(at)` jumps to `at(n)` when n is the number.
+    let nested = |at: fn(usize) -> usize| {
+        let inner = [2, 3].map(|n| [calls.clone().to_vec(), unequal(n, at(n)).into()]);
+        all([unequal(1, at(1)).into(), inner.concat().concat()].concat())
+    };
+    // With an `else` each, whose bodies stand in reverse.
+    let mut code = nested(|n| n);
+    code.extend(bodies(&[4, 3, 2, 1]));
+    let mut codes = vec![code];
+    // Without: all go to the end, where V8 may have a jump without a place. The
+    // last holds something, a jump of the program or nothing.
+    for held in [body(4).to_vec(), vec![Statement(45), Jump(9)], Vec::new()] {
+        let mut code = nested(|_| 8);
+        code.extend(all(held.into_iter().chain([Label(8), Jump(9)])));
+        codes.push(code);
+    }
+    for (number, code) in codes.into_iter().enumerate() {
+        let (ranking, _) = ranked(code);
+        assert!(ranking.dispatchers.is_empty(), "{number} {ranking:#?}");
+        assert!(ranking.complete, "{number} {ranking:#?}");
+    }
+}
+
 #[test]
 fn labels_behind_a_jump_table_belong_to_it() {
-    // The table holds 1 and 2; V8 asks whether the value is an integer first.
-    let mut code = all([Statement(50), Ldar(0), Star(3), Same(0), JumpIfFalse(7)]);
-    code.extend(all([Ldar(3), Switch(vec![1, 2], 1), Label(7)]));
-    code.extend(all([Ldar(0), Star(1)]));
-    code.extend(called(3));
-    code.extend(bodies(&[1, 2, 3, 4]));
-    assert_eq!(order(code), RIGHT);
+    // V8 asks whether the value is an integer first. A number between those of
+    // the table goes on behind it.
+    let (whole, holed) = (vec![1, 2], vec![1, 7, 3]);
+    for (table, label) in [(&whole, called(3)), (&whole, comma(3)), (&holed, comma(2))] {
+        let mut code = all([Statement(50), Ldar(0), Star(3), Same(0), JumpIfFalse(7)]);
+        code.extend(all([
+            Ldar(3),
+            Switch(table.clone(), 1),
+            Label(7),
+            Mov(0, 1),
+        ]));
+        code.extend(label);
+        code.extend(bodies(&[1, 2, 3, 4]));
+        assert_eq!(order(code), RIGHT);
+    }
 }
 
 #[test]
 fn a_switch_on_a_constant_is_one_choice() {
     // `switch (true) { case is1(n): ...`
-    let mut code = all([Statement(50), Smi(1), Star(1)]);
-    for n in 1..=3 {
-        code.extend(case(n, [Ldar(0), Expression(60), CallFn(n as u32)]));
+    let label = |n: usize| case(n, [Ldar(0), Expression(60), CallFn(n as u32)]);
+    // `case n === 2 && n === 2:`, whose tests are about `n`, as no test before
+    // them is.
+    let same = [Smi(2), Same(0)];
+    let both = [
+        same.clone(),
+        [JumpIfFalse(12), Smi(2)],
+        [Same(0), Label(12)],
+    ];
+    for second in [label(2), case(2, both.concat())] {
+        let mut code = all([Statement(50), Smi(1), Star(1)]);
+        code.extend([label(1), second, label(3)].concat());
+        code.extend(bodies(&[1, 2, 3, 4]));
+        assert_eq!(order(code), RIGHT);
     }
-    code.extend(bodies(&[1, 2, 3, 4]));
-    assert_eq!(order(code), RIGHT);
 }
 
 /// `ends && (c = 0); switch (c) {...}`: which of two values the `switch` gets is
@@ -214,14 +326,21 @@ fn a_switch_on_what_a_branch_may_have_written_keeps_its_first_case() {
 #[test]
 fn a_handler_that_tests_the_value_again_stays_whole() {
     // `n === 1 ? (name(), n === 3 ? ... : ...) : n === 2 ? ... : ...`
-    let mut arms = all([Statement(50), Smi(1), Same(0), JumpIfFalse(11)]);
-    arms.extend(all([Expression(100), CallFn(NAME), Smi(3), Same(0)]));
-    arms.extend(all([JumpIfTrue(2), Store, Jump(9), Label(11)]));
-    for n in [2, 3] {
-        arms.extend(all([Smi(n), Same(0), JumpIfTrue(n as usize)]));
-    }
-    arms.extend(bodies(&[2, 3, 4]));
-    assert_eq!(order(arms), RIGHT);
+    let again = [
+        Expression(100),
+        CallFn(NAME),
+        Smi(3),
+        Same(0),
+        JumpIfFalse(15),
+    ];
+    let both = [Store, Jump(9), Label(15), Store, Jump(9), Label(16)];
+    let first = [Statement(50), Smi(1), Same(0), JumpIfFalse(16)];
+    let mut code = all(first.into_iter().chain(again).chain(both));
+    code.extend(all([2, 3]
+        .iter()
+        .flat_map(|n| arm(*n, vec![Smi(*n as i64)]))));
+    code.extend(all(body(4)));
+    assert_eq!(order(code), RIGHT);
     // `case 1: switch (n + name(0)) {...}` on another value, and on `n - 1`,
     // which V8 keeps for the labels.
     for tag in [vec![Smi(0), CallFn(NAME), Add(0)], vec![Ldar(0), Add(2)]] {

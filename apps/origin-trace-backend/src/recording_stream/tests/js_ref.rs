@@ -40,6 +40,9 @@ const TABLE: &[(u8, &str, &[&str])] = &[
     (24, "CallUndefinedReceiver0", &[]),
     (25, "StaGlobal", &[]),
     (26, "TestEqualStrict", &["Reg"]),
+    (27, "Mov", &["Reg", "RegOut"]),
+    (28, "LdaCurrentContextSlot", &["ContextSlot"]),
+    (29, "LdaImmutableCurrentContextSlot", &["ContextSlot"]),
 ];
 
 /// V8's own answers for a bytecode of the table, as the stream's table says
@@ -103,6 +106,12 @@ pub enum JI {
     Inc,
     /// Whether the accumulator is what the register holds: 1 or 0.
     Same(u8),
+    /// Copies the first register to the second.
+    Mov(u8, u8),
+    /// What a variable of the scope holds, for which a register stands in here:
+    /// one the program may assign again, and one that it never does.
+    Variable(u8),
+    Constant(u8),
     Jump(usize),
     JumpIfTrue(usize),
     JumpIfFalse(usize),
@@ -205,6 +214,9 @@ fn id_of(op: &JI) -> u8 {
         JI::CallAcc => 24,
         JI::Store => 25,
         JI::Same(_) => 26,
+        JI::Mov(..) => 27,
+        JI::Variable(_) => 28,
+        JI::Constant(_) => 29,
         JI::Label(_) | JI::Statement(_) | JI::Expression(_) => unreachable!(),
     }
 }
@@ -277,6 +289,8 @@ pub fn encode(f: &JsFn) -> Encoded {
         let values: Vec<i64> = match &op.op {
             JI::Smi(v) => vec![*v],
             JI::Star(r) | JI::Ldar(r) | JI::Add(r) | JI::Sub(r) | JI::Same(r) => vec![*r as i64],
+            JI::Mov(from, to) => vec![*from as i64, *to as i64],
+            JI::Variable(slot) | JI::Constant(slot) => vec![*slot as i64],
             JI::Jump(l) | JI::JumpIfTrue(l) | JI::JumpIfFalse(l) => vec![rel(l)],
             JI::JumpLoop(l) => vec![-rel(l), 0],
             JI::JumpConst(l) | JI::JumpIfTrueConst(l) | JI::JumpIfFalseConst(l) => {
@@ -502,11 +516,12 @@ impl World {
         match &op.op {
             JI::Smi(v) => *acc = *v,
             JI::Star(r) => regs[*r as usize] = *acc,
-            JI::Ldar(r) => *acc = regs[*r as usize],
+            JI::Ldar(r) | JI::Variable(r) | JI::Constant(r) => *acc = regs[*r as usize],
             JI::Add(r) => *acc += regs[*r as usize],
             JI::Sub(r) => *acc -= regs[*r as usize],
             JI::Inc => *acc += 1,
             JI::Same(r) => *acc = i64::from(*acc == regs[*r as usize]),
+            JI::Mov(from, to) => regs[*to as usize] = regs[*from as usize],
             JI::Jump(l) | JI::JumpConst(l) => return After::Next(to(l)),
             JI::JumpIfTrue(l) | JI::JumpIfTrueConst(l) => return branch(self, *acc != 0, l),
             JI::JumpIfFalse(l) | JI::JumpIfFalseConst(l) => return branch(self, *acc == 0, l),

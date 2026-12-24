@@ -129,6 +129,12 @@ vm-observed-evidence:
 		vm_opcode::observed::tests::nested_guest_links_inner_interpreter_to_outer_handler
 	test -s "$(VM_OBSERVED_EVIDENCE)/manifest.jsonl"
 
+# The replay program of the released browser, for a source checkout that is used
+# with it. A release has it in the app.
+.PHONY: replay-program
+replay-program:
+	./scripts/prepare-release-brave.sh --replay-program
+
 app: app-build
 	open "$(CURDIR)/$(BUILD_DIR)/Origin Trace.app"
 

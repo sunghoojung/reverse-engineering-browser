@@ -134,10 +134,11 @@ and where it stops, is in
 `/api/recording/states` and works nothing out by itself.
 
 It needs an ended session with a [light or complete
-recording](../../docs/product/replay-tool-v1.md#a-light-recording), and `reb-replay`, which
-is built with the browser and is not part of the app
-([setting it up](../../docs/product/vm-states-v1.md#setting-it-up)). Without the dump of the
-browser's global beside it, the screen says so before a start. **Find the
+recording](../../docs/product/replay-tool-v1.md#a-light-recording), and the `reb-replay`
+of the browser that recorded it. A release carries that one, and an app built from source
+has none ([setting it up](../../docs/product/vm-states-v1.md#setting-it-up)). Without it,
+without the dump of the browser's global beside it, and when the recording is of another
+browser build, the screen says so before a start. **Find the
 VMs** plays the recording again, offline, which runs the page's recorded code:
 nothing starts before that click, and the words beside it say so. The screen then
 shows how far the job is, with **Stop**. When there is nothing to show it names

@@ -33,6 +33,8 @@ use std::{
 };
 use tokio::runtime::Runtime;
 
+mod builds;
+
 const LAUNCHER: &str = r#"
 import json, os, shutil, signal, subprocess, sys, time
 here, given = os.path.dirname(os.path.abspath(__file__)), sys.argv[1:]
@@ -88,6 +90,17 @@ print(folder)
 sys.exit(3 if left else 0)
 "#;
 
+fn tools_in(folder: &Path) -> Tools {
+    Tools {
+        build: None,
+        named: false,
+        launcher: folder.join("launcher.py"),
+        program: folder.join("program"),
+        global: None,
+        worker_globals: Vec::new(),
+    }
+}
+
 struct Bench {
     disk: Disk,
     tools: tempfile::TempDir,
@@ -116,15 +129,8 @@ impl Bench {
             file(name, b"");
         }
         file("states.bin", &states.0);
-        let tools = Tools {
-            named: false,
-            launcher: folder.path().join("launcher.py"),
-            program: folder.path().join("program"),
-            global: None,
-            worker_globals: Vec::new(),
-        };
         let jobs = Jobs::new(
-            tools,
+            vec![tools_in(folder.path())],
             Some(disk.session().to_owned()),
             Arc::new(Service::new()),
         );
@@ -890,14 +896,8 @@ fn the_short_look_stays_when_the_long_replay_fails_and_nothing_else_does() {
 #[test]
 fn two_backends_make_no_replays_of_one_session_at_once() {
     let bench = Bench::new(1, &guests::register_machine(100).0);
-    let tools = Tools {
-        named: false,
-        launcher: bench.tool("launcher.py"),
-        program: bench.tool("program"),
-        global: None,
-        worker_globals: Vec::new(),
-    };
     let session = Some(bench.session().to_owned());
+    let tools = vec![tools_in(bench.tools.path())];
     let other = Jobs::new(tools, session, Arc::new(Service::new()));
     std::fs::write(bench.tool("wait"), "").unwrap();
     bench.jobs.start(anything()).unwrap();

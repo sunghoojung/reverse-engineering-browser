@@ -7,10 +7,17 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import zipfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import replay_package  # noqa: E402
+import replay_package_fixture  # noqa: E402
 
 
 HELPER = Path(__file__).with_name("write-release-pair.py")
@@ -50,7 +57,7 @@ class ReleasePair(unittest.TestCase):
         self.plist = self.root / "apps/research-ui/macos/Info.plist"
         self.plist.parent.mkdir(parents=True)
         self.plist.write_bytes(plistlib.dumps(self.info))
-        (self.output / f"Origin-Trace-{TAG}-macos.zip").write_bytes(b"synthetic app")
+        self.write_app()
         (self.output / "source").mkdir()
         self.brave = self.output / "source" / f"{NAME}.zip"
         self.brave.write_bytes(b"synthetic paired browser")
@@ -59,7 +66,7 @@ class ReleasePair(unittest.TestCase):
             "schema": "reb-brave-distribution-provenance-v1", "release": BRAVE_TAG,
             "artifact": f"{NAME}.zip", "sha256": self.helper.digest(self.brave),
             "build_source_commit": BUILD, "app_cdhash": CDHASH,
-            "pins": {"brave_core": "v1.99.57", "chromium": "157.0.8103.79", "v8": "307108153d1e"},
+            "pins": replay_package_fixture.PINS,
         }
         self.pin = {}
         self.write_provenance(self.browser)
@@ -68,12 +75,35 @@ class ReleasePair(unittest.TestCase):
             "RELEASE_TAG": TAG,
         }
 
+    def write_app(self, program=None):
+        """An application's ZIP as ditto writes it, with this folder as its replay program."""
+        with zipfile.ZipFile(self.output / f"Origin-Trace-{TAG}-macos.zip", "w") as archive:
+            archive.writestr("Origin Trace.app/Contents/MacOS/OriginTrace", b"synthetic app")
+            archive.writestr("__MACOSX/Origin Trace.app/Contents/MacOS/._OriginTrace", b"")
+            if program:
+                archive.writestr(f"{replay_package.APP_RESOURCES}/", b"")
+                for path in sorted(program.iterdir()):
+                    archive.write(path, f"{replay_package.APP_RESOURCES}/{path.name}")
+
+    def write_replay(self, **about):
+        """A browser that was published with a replay program, and an application with it."""
+        self.replay = self.root / "reb-replay"
+        shutil.rmtree(self.replay, ignore_errors=True)
+        record = replay_package_fixture.write_folder(self.replay, **{"release": BRAVE_TAG, **about})
+        archive = self.output / "source" / f"reb-replay-{BRAVE_TAG}-macos-arm64.zip"
+        archive.unlink(missing_ok=True)
+        replay_package.write_archive(self.replay, archive)
+        self.write_app(self.replay)
+        self.write_provenance({**self.browser, "replay_program": replay_package_fixture.provenance_entry(archive, record)})
+        self.write_pin(replay_sha256=self.helper.digest(archive))
+        return archive
+
     def write_pin(self, **overrides):
         self.pin = {
             "brave_name": NAME, "source_url": SOURCE_URL,
             "brave_sha256": self.helper.digest(self.brave),
             "provenance_sha256": self.helper.digest(self.provenance),
-            "build_source": BUILD, **overrides,
+            "replay_sha256": "none", "build_source": BUILD, **overrides,
         }
         script = self.root / self.helper.PIN_SCRIPT
         script.parent.mkdir(parents=True, exist_ok=True)
@@ -124,6 +154,88 @@ class ReleasePair(unittest.TestCase):
         pair = json.loads((self.output / f"Origin-Trace-Brave-{TAG}.provenance.json").read_text())
         self.assertIn("Guest-state adapters, JavaScript dispatch sites and Finder automatic launch "
                       "were not exercised live", pair["pairing"]["limits"])
+
+        self.assertNotIn("replay_program", pair)
+        self.assertIn("`reb-replay`, a program built from the source", notes)
+
+    def test_pair_records_the_replay_program_the_application_carries(self):
+        archive = self.write_replay()
+        self.run_helper()
+        pair = json.loads((self.output / f"Origin-Trace-Brave-{TAG}.provenance.json").read_text())
+        self.assertEqual(pair["replay_program"], {
+            "artifact": archive.name, "sha256": self.helper.digest(archive), "size_bytes": archive.stat().st_size,
+            "hosted_source": f"{SOURCE_URL}/{archive.name}",
+            "installed_in": "Origin Trace.app/Contents/Resources/reb-replay", "v8_sources": "a19ba7a2"})
+        self.assertEqual(pair["brave"]["provenance"]["replay_program"]["record"]["build_source_commit"], BUILD)
+        # The release's own files stay the same: the program is in the application.
+        sums = (self.output / f"SHA256SUMS-{TAG}.txt").read_text()
+        self.assertEqual((len(sums.splitlines()), "reb-replay" in sums), (4, False))
+        notes = (self.output / "release-notes.md").read_text()
+        self.assertIn("Origin Trace carries the one of this browser build", notes)
+        self.assertNotIn("built from the source, runs", notes)
+
+    def test_a_replay_program_that_is_not_the_browsers_is_refused(self):
+        def stripped_provenance():
+            self.write_replay()
+            self.write_provenance(self.browser)
+            self.write_pin(replay_sha256="a" * 64)
+
+        def unpinned():
+            self.write_replay()
+            self.write_pin()
+
+        def only_in_the_app():
+            self.write_replay()
+            self.write_provenance(self.browser)
+
+        def not_in_the_app():
+            self.write_replay()
+            self.write_app()
+
+        def another_in_the_app():
+            self.write_replay()
+            another = self.root / "another/reb-replay"
+            shutil.rmtree(another.parent, ignore_errors=True)
+            replay_package_fixture.write_folder(another, release=BRAVE_TAG, sources="2b2b2b2b")
+            self.write_app(another)
+
+        def damaged_in_the_app():
+            self.write_replay()
+            (self.replay / "icudtl.dat").write_bytes(b"other data")
+            self.write_app(self.replay)
+
+        def file_missing_in_the_app():
+            self.write_replay()
+            (self.replay / "window.json").unlink()
+            self.write_app(self.replay)
+
+        def changed_bytes():
+            archive = self.write_replay()
+            archive.write_bytes(archive.read_bytes() + b"x")
+
+        def another_pinned():
+            self.write_replay()
+            self.write_pin(replay_sha256="a" * 64)
+
+        cases = {
+            "The pin names a replay program, and Brave provenance does not": stripped_provenance,
+            "Brave provenance names a replay program, and the pin names none": unpinned,
+            "The application carries a replay program, and the pin names none": only_in_the_app,
+            "The application does not carry the pinned replay program": not_in_the_app,
+            "The application does not carry the pinned replay program ": another_in_the_app,
+            "icudtl.dat is not the file": damaged_in_the_app,
+            "it lacks window.json": file_missing_in_the_app,
+            "Pinned replay program bytes changed": changed_bytes,
+            "Brave provenance names another replay program than the pin": another_pinned,
+            "it has another build_source_commit": lambda: self.write_replay(build_source_commit="e" * 40),
+            "it has another browser_cdhash": lambda: self.write_replay(browser_cdhash="e" * 40),
+        }
+        for about, damage in cases.items():
+            with self.subTest(damage=about):
+                damage()
+                with self.assertRaisesRegex(ValueError, about.strip()):
+                    self.run_helper()
+                self.assertFalse((self.output / f"{NAME}.zip").exists())
 
     def rebuild_for_this_release(self, pins=None):
         """Name the browser for TAG, as a build made for this release is."""
@@ -329,19 +441,21 @@ class RepositoryPin(unittest.TestCase):
                                re.DOTALL)
             placeholders = pin_script(
                 brave_name=self.helper.pin_block(self.script)["brave_name"], source_url="PLACEHOLDER",
-                brave_sha256="PLACEHOLDER", provenance_sha256="PLACEHOLDER", build_source="PLACEHOLDER",
+                brave_sha256="PLACEHOLDER", provenance_sha256="PLACEHOLDER", replay_sha256="PLACEHOLDER",
+                build_source="PLACEHOLDER",
             ).split("\n", 1)[1]
             script = root / "scripts/prepare-release-brave.sh"
             script.write_text(block.sub(lambda _: placeholders, self.script, count=1))
             result = subprocess.run(["bash", str(script)], cwd=root, capture_output=True, text=True)
             self.assertEqual(result.returncode, 1, result.stderr)
-            for name in ["source_url", "brave_sha256", "provenance_sha256", "build_source"]:
+            for name in ["source_url", "brave_sha256", "provenance_sha256", "replay_sha256", "build_source"]:
                 self.assertIn(name, result.stderr)
             self.assertNotIn("brave_name", result.stderr)
             self.assertFalse((root / "build").exists())
             later = pin_script(
                 brave_name="Brave-Browser-Development-v99.0.0-macos-arm64", source_url="PLACEHOLDER",
-                brave_sha256="PLACEHOLDER", provenance_sha256="PLACEHOLDER", build_source="PLACEHOLDER",
+                brave_sha256="PLACEHOLDER", provenance_sha256="PLACEHOLDER", replay_sha256="PLACEHOLDER",
+                build_source="PLACEHOLDER",
             ).split("\n", 1)[1]
             script.write_text(block.sub(lambda _: later, self.script, count=1))
             result = subprocess.run(["bash", str(script)], cwd=root, capture_output=True, text=True)
@@ -387,7 +501,8 @@ class RepositoryPin(unittest.TestCase):
             reviewed = pin_script(
                 brave_name=self.helper.pin_block(self.script)["brave_name"],
                 source_url="https://github.com/sunghoojung/reverse-engineering-browser/releases/download/brave-test",
-                brave_sha256="a" * 64, provenance_sha256="b" * 64, build_source=build,
+                brave_sha256="a" * 64, provenance_sha256="b" * 64, replay_sha256="none",
+                build_source=build,
             ).split("\n", 1)[1]
             script = root / "scripts/prepare-release-brave.sh"
             script.write_text(block.sub(lambda _: reviewed, self.script, count=1))

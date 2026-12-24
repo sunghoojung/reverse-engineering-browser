@@ -80,14 +80,14 @@ and only the sessions of failed cases are kept there.
 
 ### The site shapes
 
-`--site-shapes` runs 123 small pages, one for each thing that pages of real sites do
+`--site-shapes` runs 124 small pages, one for each thing that pages of real sites do
 and the seven do not. The first 28 do one thing each: frames of the same and of
 another site, timers, observers, custom elements, modules with `import()`, streams,
-storage, canvas and WebGL reads, 2.5 MB of obfuscated code, and more. The other 95
+storage, canvas and WebGL reads, 2.5 MB of obfuscated code, and more. The next 95
 stand for groups of pages: a bundled application, hydration, analytics, a consent
 dialog, forms, players, maps, a challenge of our own
-([the list](../product/replay-tool-v1.md#pages-of-real-sites)). Run them after the
-seven, with `--replay-program` and the dumps, once complete and once with `--light`.
+([the list](../product/replay-tool-v1.md#pages-of-real-sites)). The last, `guest`, is a VM
+that the job for VM states has to find. Run them after the seven, with `--replay-program` and the dumps, once complete and once with `--light`.
 The program must have V8 patch `0053`. Make the dumps with this checkout, or
 `unnamed`, `canvas`, `probe` and `worker-global` do not match:
 

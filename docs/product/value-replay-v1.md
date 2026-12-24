@@ -150,6 +150,34 @@ capture and one with the default. The four dedicated worker dumps were equal too
 | page variables and functions | page code | nothing: the replay runs that code |
 | a frame's `Temporal` is the object of the window that read it first | V8 makes `Temporal` at its first use, in the context that asks | nothing, if the replay's V8 does it too |
 
+### What of a dump is the machine's
+
+A dump of a release is made on one Mac and used on others, so what in it could be that
+Mac's was looked for (2026-12-23, the browser of v0.6.2 before its release, Apple M5 Pro).
+The dumps of the window and of every kind of worker came out byte for byte the same from
+two builds of the browser, from new profiles, and with German in place of English. What a
+dump holds of values are the constants of the interfaces and digests; none is a size of
+the screen, a language, a name of the machine or anything Brave randomises.
+
+**The WebGL extensions are the graphics processor's.** `--constants` adds their objects at
+the end of the dump, 75 on that Mac. Without a graphics processor there are none, and
+with Chromium's software renderer 66, one of them another. Everything before them is the
+same bytes. An audio worklet has no WebGL, so its dump has nothing of the machine.
+ANGLE decides which extensions a Mac has by the family of its Apple processor and asks for
+family 7 at most, which is the M1's, so every Mac with Apple silicon has the same. That
+was read in its sources and tried on one Mac.
+
+A browser in a virtual machine, or one started without its graphics processor, has fewer.
+The other way round, a replay with a dump that lacks an extension the page used is refused
+where the page got it, with its name (`EXTColorBufferFloat`), and one with more extensions
+than the browser had matches. Neither gives a wrong value. So the packer of a release
+refuses dumps that were made without an Apple graphics processor.
+
+A session does not make its own dump. The walk has to run in a page of its own before any
+script, and in each kind of worker. `tools/global-shape/collect.mjs` does that from a
+source checkout in under a minute, and `--replay-global` and `--replay-worker-global`
+name what it left.
+
 No difference came from Brave's randomisation: it changes values, not shape. The walk
 does not look at what only a call returns, such as the prototype of
 `new Headers().entries()`.

@@ -30,7 +30,10 @@ on every recording the cctests write.
 
 A replay needs the V8 revision, patches and flags that recorded, so the program
 is built by the browser build, from the same checkout and arguments. It is not a
-second product with its own V8. A program of another build can still play a recording,
+second product with its own V8. Origin Trace of a release carries the one of its
+browser, with `replay-program.json`, which names the browser, the V8 patches, the digest
+of the sources and every file
+([the replay program of a release](../development/paired-release.md#the-replay-program)). A program of another build can still play a recording,
 and a match is a match. When it left or refused one, `why` says that the program was not
 built from the sources of the browser that made the recording: look for the `reb-replay` of
 that build before anything else. `sources` in `replay.json` has the two
@@ -287,12 +290,14 @@ decision that differs. It is reported as `left`, with the page code that was run
 ## Pages of real sites
 
 The seven owned pages each do one thing. `tools/first-real-recording.py --site-shapes`
-has 123 more, each with something that pages of real sites do. The first 28 were recorded with
+has 124 more, each with something that pages of real sites do. The first 28 were recorded with
 the v0.6.1 browser, complete and light, and replayed with the `reb-replay` that came
 with it and with one made of the same V8 and the sources of patch `0046`. Then a browser
 with patches `0043` to `0046` and `0050` recorded the 28 and the seven, and its
 `reb-replay` matched all 35, complete and light. No page of a real site was opened.
-The other 95 pages came with patch `0053` and are [below](#what-patch-0053-added).
+The next 95 pages came with patch `0053` and are [below](#what-patch-0053-added). The last,
+`guest`, is a VM with registers whose program goes back, in which a job that
+[looks for VMs](vm-states-v1.md) has to find one.
 
 | What the page does | v0.6.1 | With `0046` | How common |
 | --- | --- | --- | --- |
@@ -332,7 +337,7 @@ the browser chose. V8's own tests alone have shown that.
 
 ### What patch 0053 added
 
-The other 95 pages are larger: each stands for a group of pages, such as a bundled
+The next 95 pages are larger: each stands for a group of pages, such as a bundled
 application, a form, a map or a challenge. Development browsers with the patches up to `0043`
 and up to `0046` recorded them, complete and light. The `reb-replay` of the second one matched 10
 of the first 43. With `0053` it matches all 95 but six, which need a recording of a browser with

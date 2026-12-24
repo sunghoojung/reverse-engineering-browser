@@ -1,0 +1,50 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>a JavaScript VM whose program goes back</title>
+<script src="answer.js"></script>
+<script>
+// A register machine that hashes in a loop. The program of js-vm.html is only read from
+// front to back, as data is; here a job that looks for VMs has to find one, with its
+// position, its program and its registers (docs/product/vm-states-v1.md).
+const LOAD = 0, ADD = 1, MULTIPLY = 2, REMAINDER = 3, XOR = 4, LESS = 5, JUMP_IF = 6, HALT = 7;
+const code = [
+  LOAD, 1, 0, 0,        // how often it went round
+  LOAD, 2, 40, 0,
+  LOAD, 3, 31, 0,
+  LOAD, 4, 1000003, 0,
+  LOAD, 5, 1, 0,
+  MULTIPLY, 0, 0, 3,    // 20: the loop
+  ADD, 0, 0, 1,
+  REMAINDER, 0, 0, 4,
+  XOR, 6, 0, 1,
+  ADD, 1, 1, 5,
+  LESS, 7, 1, 2,
+  JUMP_IF, 7, 20, 0,
+  HALT, 6, 0, 0,
+];
+function run(input) {
+  const registers = [input, 0, 0, 0, 0, 0, 0, 0];
+  let pc = 0;
+  for (;;) {
+    const a = code[pc + 1], b = code[pc + 2], c = code[pc + 3];
+    switch (code[pc]) {
+      case LOAD: registers[a] = b; break;
+      case ADD: registers[a] = registers[b] + registers[c]; break;
+      case MULTIPLY: registers[a] = registers[b] * registers[c]; break;
+      case REMAINDER: registers[a] = registers[b] % registers[c]; break;
+      case XOR: registers[a] = registers[b] ^ registers[c]; break;
+      case LESS: registers[a] = registers[b] < registers[c] ? 1 : 0; break;
+      case JUMP_IF: if (registers[a]) { pc = b; continue; } break;
+      case HALT: return registers[a];
+      default: throw new Error("unknown operation");
+    }
+    pc += 4;
+  }
+}
+let fixed = seed, mixed = seed;
+for (let round = 0; round < 50; round += 1) {
+  fixed = step(fixed, run(seed + round));
+  mixed = step(mixed, run(Math.floor(Math.random() * 1000)));
+}
+answer(fixed, mixed);
+</script>

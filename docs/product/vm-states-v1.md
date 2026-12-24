@@ -248,10 +248,11 @@ schedule, and never from an analysis. The values are captured content, so throug
 
 ## Setting it up
 
-A release needs no setting up, on a Mac that has Apple's Command Line Tools. From v0.6.2 on Origin Trace carries `reb-replay` and the dumps
-of the browser's globals in `Contents/Resources/reb-replay/`, and the job from the app
-and over MCP finds them there. The program plays only what the browser it was built with
-recorded, so it is the one of the browser the release is paired with
+A release needs no setting up on a Mac that has Apple's Command Line Tools. From v0.6.2
+on, Origin Trace carries `reb-replay` and the dumps of the browser's globals in
+`Contents/Resources/reb-replay/`, and the job finds them there, from the app and over
+MCP. The program plays only what the browser it was built with recorded, so it is the one
+of the browser the release is paired with
 ([how a release gets it](../development/paired-release.md#the-replay-program)).
 
 | What runs the job | What it takes |
@@ -298,8 +299,9 @@ one that is not there the thread is not replayed, the job says which file is mis
 it does not say that the thread has no VM. Only the dumps of the kinds a page uses have
 to be there.
 
-The dumps of a release are of one Mac and right on every Mac it runs on, with one limit
-that a virtual machine meets
+The dumps of a release are made on one Mac. Only the WebGL extensions in them are the
+machine's, and by the browser's sources these are the same on every Mac with Apple
+silicon; a virtual machine has fewer
 ([what of a dump is the machine's](value-replay-v1.md#what-of-a-dump-is-the-machines)).
 They are of a page in a secure context that is not cross-origin isolated. A page served
 over plain HTTP from another host than this one, or one that is isolated, has other

@@ -515,7 +515,7 @@ async function checkNativeConsoleAwait(root) {
   const last = asked.length; await pause(300); assert.equal(asked.length, last, 'a settled promise is asked for no more');
 
   await run('await no');
-  assert.equal(shown(), '"Error: no"'); assert.match(command().textContent, /#3 · rejected/);
+  assert.equal(shown(), '"Error: no"'); assert.match(command().textContent, /#3 · Rejected/);
   for (const row of [command(), result()]) assert.equal(row.dataset.level, 'error');
   assert.equal(result().dataset.status, 'rejected'); assert.match(result().getAttribute('aria-label'), /rejected/);
   assert.match(result().querySelector('.native-console-result-type').textContent, /^rejected · session/);

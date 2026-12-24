@@ -428,13 +428,15 @@ the pin, or delete the claim and say so in the pin PR.
 
 | Issue | On v0.6.2 |
 | --- | --- |
-| #434 debugger | The `pausing` rows of step 7 retire that item of [Acceptance still required](../product/native-debugger-v1.md#acceptance-still-required); the issue stays open for the rest |
-| #435 tracking | Stays open while #434 is open |
-| #663 what Shields injected and blocked | Open. The two rows of step 7 with filter lists are its live proof |
-| #681 dispatch sites of a service worker | Open. Its row of step 7 says which came first, the script or the configuration. Close the issue with what the session showed |
-| #683 light recording, #689 replay | Open. The runs of the seven pages and the site shapes with `--light` and `reb-replay` show what of their lists holds |
-| #694 last counts at a stop | Open. The rows of step 7 that name it, `ends` and `accounts` among them, are its live proof |
-| #743 `error.stack` of a `DOMException` and arrays with named properties | Open. Its row of step 7 is its live proof |
+| #434 debugger, #435 tracking | Close with the pull request that brings the last debugger fixes to main. The `pausing` rows of step 7 and the #434 rows of `content` passed on a development build of these sources. What is left is in [Acceptance still required](../product/native-debugger-v1.md#acceptance-still-required) |
+| #663 what Shields injected and blocked | Closes the same way: its two rows of step 7 passed on 2026-12-24, and Sources now lists the copies a stack kept of Shields' scripts with them |
+| #681 dispatch sites of a service worker | Closed. In 24 of 24 starts the site recorded, so the configuration came before the script |
+| #683 light recording, #689 replay | Close the same way. What a replay still refuses is in [What it refuses](../product/replay-tool-v1.md#what-it-refuses) |
+| #694 last counts at a stop | Closes the same way. The rows of step 7 that name it passed on a development build |
+| #743 `error.stack` of a `DOMException` and arrays with named properties | Closed. Its row of step 7 passed, complete and light |
+
+The rows of step 7 still have to pass on the release build. Open an issue again when one
+does not.
 
 ## 1. Build and package the browser
 

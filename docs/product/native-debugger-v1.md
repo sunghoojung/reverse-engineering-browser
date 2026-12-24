@@ -327,24 +327,16 @@ selected; a sibling's `debugger;` ended at once with no usable lease; an
 iframe detached from an evaluation and from a breakpoint condition without
 crashing the renderer; the experiment off; and the 200 ms evaluation timeout,
 which does fire inside a pause (an endless loop answered after 0.21 s).
-What remains:
+A development build of the v0.6.2 sources then passed all 44 `pausing` checks of
+`make live-acceptance-check` on 2026-12-23: what real pages had done to the
+pausing debugger (a page that left while it was stopped, text that is no
+Unicode, a large typed array, variables without a value) and the pause that
+never landed beside a busy iframe. Phase 1 passed there too, with the rules
+armed by an agent: the next fetch to `/api/x` with its stack, the next click
+handler with its position, the next CSP violation, and the rules kept for a new
+tab. What remains:
 
-- Phase 1 on a live fixture: wait for the next fetch to `/api/x` and read its
-  stack; the next click handler and its position; the next CSP violation; and
-  measure that disarmed probes cost one atomic load. The agent half of these
-  waits passes on the deterministic fixture records through `reb-api mcp`
-  (`an_agent_waits_on_observation_records_and_reads_their_positions` in
-  `apps/origin-trace-backend/tests/mcp_stdio/debugger_observations.rs`); a
-  Brave build from these inputs has to produce the records.
-- What real pages did to the pausing debugger, found live on 2026-12-22 and
-  changed since: a page that left while it was stopped crashed its renderer, a
-  stop V8 described with a lone surrogate held the page and said nothing, a large
-  typed array hung the browser, variables without a value read as `undefined`,
-  and a `pause` was used up by another document of the same process. A build of
-  2026-12-23 passed the live checks of the first four. The pause still never
-  landed beside a busy iframe; V8 now asks whose code may stop, which has not run
-  live yet. `make live-acceptance-check` with `LIVE_ACCEPTANCE_SESSION=pausing`
-  and the `pausing` rows of [paired release](../development/paired-release.md)
-  are the checks.
+- Measure that disarmed probes cost one atomic load. The code has that one load
+  before anything else; no profile of a real page shows it yet.
 - Phase 3 in the packaged app: a rendered test of the paused sections against
   a peer, and its screenshots.

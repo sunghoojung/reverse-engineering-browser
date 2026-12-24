@@ -444,6 +444,7 @@ def carry_checkout(args, integration, brave):
     if os.path.lexists(partial):
         raise ValueError(f"An interrupted copy is in {partial}. Remove that folder and run this again")
     changed = brave_carry.changed_sources(args.repository, source["integration"], integration)
+    removed = brave_carry.removed_overlays(args.repository, source["integration"], integration, old_brave)
     brave_carry.check_names(old, new)
     brave_carry.check_siso_state(old)
     brave_carry.check_idle(old)
@@ -462,7 +463,8 @@ def carry_checkout(args, integration, brave):
         by_clone = brave_carry.can_clone(old_brave.parent / brave_carry.COMPONENT / "args.gn", new.parent)
         measured = brave_carry.rewritten(old_brave.parent / brave_carry.COMPONENT, changed)
         needed, free = brave_carry.required_kib(measured), brave_carry.free_kib(new.parent)
-        print(f"Carrying {source['integration'][:12]} to {integration[:12]}: {len(changed)} changed source files.")
+        print(f"Carrying {source['integration'][:12]} to {integration[:12]}: {len(changed)} changed source files"
+              + (f", {len(removed)} of them removed." if removed else "."))
         print(f"Browser build: {brave_carry.describe(measured)}; {brave_carry.gib(free)} is free.")
         static = old_brave.parent / brave_carry.STATIC
         if static.is_dir():
@@ -491,6 +493,8 @@ def carry_checkout(args, integration, brave):
         if left:
             raise ValueError(f"The copy still names the finished workspace: {left}. {brave_carry.FRESH}")
         prove_sources(args.previous_repository, copied_brave, source, "The copy")
+        for path in removed:
+            (copied_brave / path).unlink()
         upstream = source_states(args.repository, copied_brave)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         raise ValueError(f"{leftover}{error}") from error

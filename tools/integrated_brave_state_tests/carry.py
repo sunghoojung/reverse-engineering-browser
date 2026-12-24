@@ -83,6 +83,14 @@ class CarryTests:
         staged.write_text(text.replace("    status = os.statvfs(path)\n", f"    return int(open({str(self.free)!r}).read())\n"))
         overlay = self.repo / OVERLAY / "ignored"
         (overlay / "edited.cc").write_text("before\n")
+        (overlay / "leaves.cc").write_text("moved by the next release\n")
+        (overlay / "api.mojom").write_text("headers are generated from this\n")
+        # An overlay file that stands in for one of Brave's own.
+        (self.brave / "own.cc").write_text("Brave's own\n")
+        git(self.brave, "add", "own.cc")
+        git(self.brave, "commit", "-qm", "a file of Brave's own")
+        (self.repo / "browser/config/brave-core.rev").write_text(git(self.brave, "rev-parse", "HEAD"))
+        (self.repo / OVERLAY / "own.cc").write_text("owned in its place\n")
         git(self.repo, "add", "-A")
         git(self.repo, "commit", "-qm", "finished commit")
         self.workspace = self.chromium.parent
@@ -103,7 +111,7 @@ class CarryTests:
         return target
 
     def newer_inputs(self):
-        """What a new release brings: patches at the end of their stacks, a new and an edited overlay file."""
+        """What a new release brings: patches at the end of their stacks, a new, an edited and a moved overlay file."""
         for relative, text in {
             PATCHES + "0002.patch": new_file("late.cc", "late"),
             PATCHES + "v8/0003.patch": ("diff --git a/tracked.txt b/tracked.txt\n--- a/tracked.txt\n+++ b/tracked.txt\n"
@@ -113,6 +121,7 @@ class CarryTests:
             "README.md": "nothing the browser reads\n",
         }.items():
             (self.newer / relative).write_text(text)
+        (self.newer / OVERLAY / "ignored/leaves.cc").rename(self.newer / OVERLAY / "ignored/moved.cc")
         git(self.newer, "add", "-A")
         git(self.newer, "commit", "-qm", "newer inputs")
 
@@ -193,10 +202,14 @@ class CarryTests:
         ready = self.passes(self.carry("--dry-run"))
         self.assertIn("status: ready", ready)
         self.assertIn("1 objects that a changed file reaches", ready)
+        self.assertIn("6 changed source files, 1 of them removed.", ready)
         self.assertFalse(self.carried.exists() or (self.newer / "build").exists())
         self.assertIn("status: carried", self.passes(self.carry()))
         brave = self.carried / "src/brave"
         copied = self.carried / "src/out/Component_arm64"
+        # Nothing in the copy can still compile against a file that the commit no longer has.
+        self.assertFalse((brave / "ignored/leaves.cc").exists())
+        self.assertTrue((self.brave / "ignored/leaves.cc").exists())
         for name in ("obj/brave/other.o", "obj/brave/reached.o", "args.gn"):
             self.assertEqual((copied / name).stat().st_mtime_ns, (self.output / name).stat().st_mtime_ns)
         # Every record of the copy names the copy, and nothing in it the original.
@@ -217,7 +230,7 @@ class CarryTests:
         overlay = "ignored/overlay.cc"
         carried = self.build_in(self.newer, brave)
         self.assertEqual((brave / overlay).stat().st_mtime_ns, (self.brave / overlay).stat().st_mtime_ns)
-        for changed in ("ignored/edited.cc", "ignored/new.cc", "late.cc"):
+        for changed in ("ignored/edited.cc", "ignored/new.cc", "ignored/moved.cc", "late.cc"):
             self.assertGreater((brave / changed).stat().st_mtime_ns, (self.output / "obj/brave/reached.o").stat().st_mtime_ns)
         fresh = self.build_in(self.clone_newer("fresh"), self.pristine / "src/brave")
         self.assertEqual(carried["source"]["upstream"], fresh["source"]["upstream"])
@@ -285,9 +298,11 @@ class CarryTests:
             ("bootstrap-brave.sh changed", lambda: write("scripts/bootstrap-brave.sh", "exit 92\n")),
             ("pre-initialization patch 0001.patch changed",
              lambda: write(PATCHES + "init/0001.patch", new_file("early.cc", "early"))),
-            ("overlay file ignored/overlay.cc was removed", lambda: (self.newer / OVERLAY / "ignored/overlay.cc").unlink()),
-            ("overlay file ignored/overlay.cc was removed",
-             lambda: move(OVERLAY + "ignored/overlay.cc", OVERLAY + "ignored/other.cc")),
+            ("overlay file ignored/api.mojom was removed", lambda: (self.newer / OVERLAY / "ignored/api.mojom").unlink()),
+            ("overlay file ignored/api.mojom was removed",
+             lambda: move(OVERLAY + "ignored/api.mojom", OVERLAY + "ignored/other.mojom")),
+            ("overlay file own.cc replaced one of Brave's own", lambda: (self.newer / OVERLAY / "own.cc").unlink()),
+            ("overlay file own.cc replaced one of Brave's own", lambda: move(OVERLAY + "own.cc", OVERLAY + "ignored/own.cc")),
             ("overlay entry ignored/overlay.cc is not a regular file", link),
             ("applied patch v8/0002.patch changed",
              lambda: write(PATCHES + "v8/0002.patch", (self.newer / PATCHES / "v8/0002.patch").read_text()

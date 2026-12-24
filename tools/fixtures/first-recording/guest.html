@@ -6,21 +6,21 @@
 // A register machine that hashes in a loop. The program of js-vm.html is only read from
 // front to back, as data is; here a job that looks for VMs has to find one, with its
 // position, its program and its registers (docs/product/vm-states-v1.md).
-const LOAD = 0, ADD = 1, MULTIPLY = 2, REMAINDER = 3, XOR = 4, LESS = 5, JUMP_IF = 6, HALT = 7;
+// Operations: 0 load, 1 add, 2 multiply, 3 remainder, 4 xor, 5 less than, 6 jump if, 7 halt.
 const code = [
-  LOAD, 1, 0, 0,        // how often it went round
-  LOAD, 2, 40, 0,
-  LOAD, 3, 31, 0,
-  LOAD, 4, 1000003, 0,
-  LOAD, 5, 1, 0,
-  MULTIPLY, 0, 0, 3,    // 20: the loop
-  ADD, 0, 0, 1,
-  REMAINDER, 0, 0, 4,
-  XOR, 6, 0, 1,
-  ADD, 1, 1, 5,
-  LESS, 7, 1, 2,
-  JUMP_IF, 7, 20, 0,
-  HALT, 6, 0, 0,
+  0, 1, 0, 0,        // how often it went round
+  0, 2, 40, 0,
+  0, 3, 31, 0,
+  0, 4, 1000003, 0,
+  0, 5, 1, 0,
+  2, 0, 0, 3,        // 20: the loop
+  1, 0, 0, 1,
+  3, 0, 0, 4,
+  4, 6, 0, 1,
+  1, 1, 1, 5,
+  5, 7, 1, 2,
+  6, 7, 20, 0,
+  7, 6, 0, 0,
 ];
 function run(input) {
   const registers = [input, 0, 0, 0, 0, 0, 0, 0];
@@ -28,14 +28,14 @@ function run(input) {
   for (;;) {
     const a = code[pc + 1], b = code[pc + 2], c = code[pc + 3];
     switch (code[pc]) {
-      case LOAD: registers[a] = b; break;
-      case ADD: registers[a] = registers[b] + registers[c]; break;
-      case MULTIPLY: registers[a] = registers[b] * registers[c]; break;
-      case REMAINDER: registers[a] = registers[b] % registers[c]; break;
-      case XOR: registers[a] = registers[b] ^ registers[c]; break;
-      case LESS: registers[a] = registers[b] < registers[c] ? 1 : 0; break;
-      case JUMP_IF: if (registers[a]) { pc = b; continue; } break;
-      case HALT: return registers[a];
+      case 0: registers[a] = b; break;
+      case 1: registers[a] = registers[b] + registers[c]; break;
+      case 2: registers[a] = registers[b] * registers[c]; break;
+      case 3: registers[a] = registers[b] % registers[c]; break;
+      case 4: registers[a] = registers[b] ^ registers[c]; break;
+      case 5: registers[a] = registers[b] < registers[c] ? 1 : 0; break;
+      case 6: if (registers[a]) { pc = b; continue; } break;
+      case 7: return registers[a];
       default: throw new Error("unknown operation");
     }
     pc += 4;

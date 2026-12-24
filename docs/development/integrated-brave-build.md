@@ -194,8 +194,9 @@ What happens, in this order:
    almost no disk on APFS. On a filesystem that cannot clone, the copy is made
    only when there is room for all of it.
 3. The copy gets its own name in Siso's records, the manifests, the depfiles and
-   the absolute links, and is proven against the previous receipts again. It gets
-   its final folder name last.
+   the absolute links, and is proven against the previous receipts again. Then the
+   overlay files that the new commit no longer has are deleted from it, as a fresh
+   checkout would not have them. It gets its final folder name last.
 4. The normal steps run: sync, record, preparation, foundation check, full build,
    `complete`. The sync writes only the overlay files whose bytes differ, so
    every other object stays valid.
@@ -217,7 +218,7 @@ history. Carry it again instead.
 | --- | --- |
 | Changes a pin, a pre-initialization patch or `scripts/bootstrap-brave.sh` | Initialization would give another checkout |
 | Changes, removes or renames an applied patch, or adds one that sorts before the last applied one | The sync never reverses a patch. Put the change in a new patch at the end of the stack |
-| Removes or renames an overlay file, or adds a patch that deletes or renames a file | The old file, or what was built from it, would stay |
+| Removes or renames an overlay file that is no `.cc`, `.mm` or `.h` file or that replaced one of Brave's own, or adds a patch that deletes or renames a file | The old file, or what was generated from it, would stay, or Brave's own would be missing |
 | Changes anything else under `browser/` except documentation | Nothing says what it does to a finished checkout |
 | Does not contain the previous commit | The changes between the two cannot be listed |
 

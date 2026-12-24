@@ -39,7 +39,9 @@ void CheckOneSideAtATime() {
   // Fresh shared memory is zeros.
   Check(kWaiting == 0, "a new word waits");
   NativeConsoleTurnWord word{0};
+  Check(!IsNativeConsoleTurnTaken(word), "a waiting command is nobody's yet");
   Check(BeginNativeConsoleTurn(word) && word == kBegun, "a waiting command begins");
+  Check(IsNativeConsoleTurnTaken(word), "one that began is taken");
   Check(!BeginNativeConsoleTurn(word), "a command begins once");
   Check(!WithdrawNativeConsoleTurn(word) && word == kBegun, "one that began is not withdrawn");
   word = kWaiting;
@@ -49,7 +51,8 @@ void CheckOneSideAtATime() {
   // A renderer can write anything. The browser takes it as begun and leaves it.
   for (const std::uint32_t other : {3U, 0x80000000U, 0xffffffffU}) {
     word = other;
-    Check(!WithdrawNativeConsoleTurn(word) && !BeginNativeConsoleTurn(word) && word == other,
+    Check(!WithdrawNativeConsoleTurn(word) && !BeginNativeConsoleTurn(word) && word == other &&
+              IsNativeConsoleTurnTaken(word),
           "an unknown value reads as begun");
   }
 }

@@ -136,18 +136,23 @@ The browser collects resource-completion metadata only for documents in its
 bound profile and current native target listing. Experiment activity opens an isolated
 Traffic view, retaining prior delivered metadata for that session/document.
 Each record has an event ID, document ID, browser resource ID, completion time,
-origin, method, HTTP status, network error, cache state and last evaluation
-request ID. Paths, query strings, headers and bodies are excluded. Observation
-order is not a causal claim. The browser keeps every completion of a current
-target until it is read, with no count limit. One `traffic` reply carries the
-oldest that fit the 64 KiB runtime response and `more: true` while some
-remain; Experiment activity reads on until none remain, up to 64 replies per
-read, and says when more wait. Completed resources before the initial listing
-and of other documents are not reconstructed or replayed. Only a listing that
-can no longer name a document discards its unread records: a refresh without
-the live binding renumbers every target, and a document that left the listing
-is gone. Each discarded record increments the visible drop count. The view
-never merges these ephemeral records into baseline evidence.
+origin, method, HTTP status, network error, cache state and, as
+`after_request_id`, the request ID of the last evaluation that a page had begun
+with. An evaluation counts from when its page begins with it: one that waits for
+a busy page, was stopped there, was refused or met a document that had gone is
+not named. The one before it stays the last then, and `0` says that there was
+none. A browser before #799 named an evaluation as soon as it was sent. Paths,
+query strings, headers and bodies are excluded. Observation order is not a
+causal claim. The browser keeps every completion of a current target until it is
+read, with no count limit. One `traffic` reply carries the oldest that fit the
+64 KiB runtime response and `more: true` while some remain; Experiment activity
+reads on until none remain, up to 64 replies per read, and says when more wait.
+Completed resources before the initial listing and of other documents are not
+reconstructed or replayed. Only a listing that can no longer name a document
+discards its unread records: a refresh without the live binding renumbers every
+target, and a document that left the listing is gone. Each discarded record
+increments the visible drop count. The view never merges these ephemeral records
+into baseline evidence.
 
 ## Ownership and bounds
 

@@ -92,12 +92,34 @@ class NativeConsoleCommandTurn final {
   bool Withdraw();
   // Whether somebody did, so that nobody else answers.
   bool withdrawn() const;
+  // Whether the page has begun with the command.
+  bool begun() const;
 
  private:
   const base::UnsafeSharedMemoryRegion region_;
   mutable base::Lock lock_;
   base::WritableSharedMemoryMapping mapping_ GUARDED_BY(lock_);
   bool withdrawn_ GUARDED_BY(lock_) = false;
+};
+
+// The last evaluation that a page began with, for what is told of a page
+// afterwards. One that its page was handed counts from when it begins, which it
+// may never do. UI thread.
+class NativeConsoleLastEvaluation final {
+ public:
+  NativeConsoleLastEvaluation();
+  NativeConsoleLastEvaluation(const NativeConsoleLastEvaluation&) = delete;
+  NativeConsoleLastEvaluation& operator=(const NativeConsoleLastEvaluation&) = delete;
+  ~NativeConsoleLastEvaluation();
+
+  void HandedOver(std::uint64_t request_id, std::shared_ptr<NativeConsoleCommandTurn> turn);
+  // 0 while no page has begun with one.
+  std::uint64_t request_id();
+
+ private:
+  std::uint64_t begun_ = 0;
+  std::uint64_t handed_over_ = 0;
+  std::shared_ptr<NativeConsoleCommandTurn> turn_;
 };
 
 }  // namespace reb

@@ -114,6 +114,12 @@ class PageAgent final : public reb::mojom::NativeConsoleAgent,
                 base::UnsafeSharedMemoryRegion turn,
                 const std::string& source,
                 EvaluateCallback callback) override {
+    if (source == "for another document") {
+      // The renderer looks at the document before it takes the turn.
+      std::move(callback).Run(static_cast<std::uint16_t>(Status::kStaleTarget),
+                              static_cast<std::uint16_t>(Type::kUndefined), "changed before it");
+      return;
+    }
     if (!Begins(request_id, turn, callback)) {
       return;
     }
@@ -208,6 +214,15 @@ class Browser {
     frame.render = std::make_shared<content::RenderFrame>(&frame.web);
     frame.agent = std::make_unique<PageAgent>(frame.render.get());
     frame.host.interfaces = blink::AssociatedInterfaceProvider(frame.render);
+  }
+  // A resource of the frame's page has loaded.
+  void Loads(Frame& frame) {
+    blink::mojom::ResourceLoadInfo info;
+    info.final_url = GURL("http://owned.test/resource");
+    info.method = "GET";
+    for (content::WebContentsObserver* const observer : std::vector(contents_.observers)) {
+      observer->ResourceLoadComplete(&frame.host, content::GlobalRequestID(), info.final_url, info);
+    }
   }
   // The renderer's half of a removed frame, before the browser hears of it.
   void LoseRenderer(Frame& frame) {
@@ -725,6 +740,58 @@ void StoppedUnwatchForgetsNothing(Browser& browser) {
   check(false, "rules that are forgotten without their document");
 }
 
+// Activity names the last evaluation that a page began with. One that never
+// began is not what a resource was loaded after.
+void ActivityNamesWhatBegan(Browser& browser) {
+  const std::uint64_t target = browser.List().targets.front();
+  // What the oldest event that nobody has read names, and that it is the only
+  // one.
+  const auto named = [&](const std::uint64_t request, const std::string_view what) {
+    browser.Send(Operation::kRuntime, target, R"({"operation":"traffic"})");
+    const Answer answer = browser.Read(Browser::kSoon);
+    const std::string id = R"("after_request_id":")" + std::to_string(request) + '"';
+    const std::size_t found = answer.text.find("after_request_id");
+    Check(answer.arrived && answer.text.find(id) != std::string::npos &&
+              answer.text.find("after_request_id", found + 1) == std::string::npos,
+          std::string(what) + ", not " + answer.text);
+  };
+  const auto load = [&] { browser.Do([&] { browser.Loads(*browser.top); }); };
+  load();
+  named(0, "nothing before the first evaluation");
+  const std::uint64_t first = browser.Send(Operation::kEvaluate, target, "1");
+  CheckAnswer(browser.Read(Browser::kSoon), Status::kOk, "1");
+  load();
+  named(first, "the evaluation that ran");
+  // It waits for a busy page and is stopped there.
+  BusyPage(browser, true);
+  browser.Send(Operation::kEvaluate, target, "2");
+  Check(!browser.Read(milliseconds(300)).arrived, "no answer while the page is busy");
+  load();
+  browser.Send(Operation::kStop);
+  CheckAnswer(browser.Read(milliseconds(500)), Status::kStopped, reb::kNativeConsoleNeverBegan);
+  named(first, "the evaluation before the one that waits");
+  load();
+  named(first, "the evaluation before the one that was stopped");
+  BusyPage(browser, false);
+  // Refused: by the page, whose document had changed, and by the browser.
+  CheckAnswer(browser.Evaluate(target, "for another document"), Status::kStaleTarget, "changed");
+  CheckAnswer(browser.Evaluate(target + 1000, "3"), Status::kStaleTarget, "");
+  load();
+  named(first, "the evaluation before the refused ones");
+  // One counts while it runs.
+  const std::uint64_t held = browser.Send(Operation::kEvaluate, target, "hold");
+  browser.Eventually([&] { return browser.top->agent->held.size() == 1; }, "the command runs");
+  load();
+  browser.Do([&] { browser.top->agent->Finish(Status::kOk, Type::kString, "done"); });
+  CheckAnswer(browser.Read(Browser::kSoon), Status::kOk, "done");
+  named(held, "the evaluation that was running");
+  const std::uint64_t runtime =
+      browser.Send(Operation::kRuntime, target, R"({"operation":"evaluate","source":"4"})");
+  CheckAnswer(browser.Read(Browser::kSoon), Status::kOk, "ok");
+  load();
+  named(runtime, "an evaluation of the runtime");
+}
+
 void OwnerLeaves(Browser& browser) {
   browser.Send(Operation::kEvaluate, browser.List().targets.front(), "hold");
   browser.Eventually([&] { return browser.top->agent->held.size() == 1; }, "the command runs");
@@ -763,6 +830,7 @@ int main(int count, char** arguments) {
       {"the owner leaves before the command began", &stand_in::OwnerLeavesBeforeItBegan},
       {"no shared memory for a command", &stand_in::NoSharedMemory},
       {"a stopped unwatch forgets nothing", &stand_in::StoppedUnwatchForgetsNothing},
+      {"activity names what began", &stand_in::ActivityNamesWhatBegan},
   };
   std::vector<stand_in::NamedCase> named;
   for (const auto& each : cases) {

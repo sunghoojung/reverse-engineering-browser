@@ -92,4 +92,29 @@ bool NativeConsoleCommandTurn::withdrawn() const {
   return withdrawn_;
 }
 
+bool NativeConsoleCommandTurn::begun() const {
+  base::AutoLock lock(lock_);
+  return !withdrawn_ &&
+         IsNativeConsoleTurnTaken(*mapping_.GetMemoryAs<const NativeConsoleTurnWord>());
+}
+
+NativeConsoleLastEvaluation::NativeConsoleLastEvaluation() = default;
+NativeConsoleLastEvaluation::~NativeConsoleLastEvaluation() = default;
+
+void NativeConsoleLastEvaluation::HandedOver(const std::uint64_t request_id,
+                                             std::shared_ptr<NativeConsoleCommandTurn> turn) {
+  // The one before it may have begun since anybody asked.
+  static_cast<void>(this->request_id());
+  handed_over_ = request_id;
+  turn_ = std::move(turn);
+}
+
+std::uint64_t NativeConsoleLastEvaluation::request_id() {
+  if (turn_ && turn_->begun()) {
+    begun_ = handed_over_;
+    turn_.reset();
+  }
+  return begun_;
+}
+
 }  // namespace reb

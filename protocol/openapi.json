@@ -46461,7 +46461,8 @@
           },
           "after_request_id": {
             "type": "string",
-            "pattern": "^(0|[1-9][0-9]{0,19})$"
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "description": "The request_id of the last evaluation of this session that a page had begun with when the resource completed, 0 for none. One that was refused, went stale or was stopped before it began is never named. Observation order, not cause."
           },
           "origin": {
             "type": "string"

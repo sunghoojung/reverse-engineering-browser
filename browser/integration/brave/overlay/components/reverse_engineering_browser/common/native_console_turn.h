@@ -49,6 +49,13 @@ static_assert(sizeof(NativeConsoleTurnWord) == sizeof(std::uint32_t));
   return MoveNativeConsoleTurn(word, NativeConsoleTurn::kBegun);
 }
 
+// Whether either side took it. For a browser that did not withdraw it, that is
+// whether the command began.
+[[nodiscard]] inline bool IsNativeConsoleTurnTaken(const NativeConsoleTurnWord& word) noexcept {
+  return word.load(std::memory_order_acquire) !=
+         static_cast<std::uint32_t>(NativeConsoleTurn::kWaiting);
+}
+
 // The browser. True: the command has not begun, and never will.
 [[nodiscard]] inline bool WithdrawNativeConsoleTurn(NativeConsoleTurnWord& word) noexcept {
   return MoveNativeConsoleTurn(word, NativeConsoleTurn::kWithdrawn);

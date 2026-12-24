@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <memory>
 #include <mutex>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -50,10 +51,15 @@ class WritableSharedMemoryMapping {
   WritableSharedMemoryMapping(WritableSharedMemoryMapping&&) = default;
   WritableSharedMemoryMapping& operator=(WritableSharedMemoryMapping&&) = default;
   template <typename T>
-  T* GetMemoryAs() {
+  const T* GetMemoryAs() const {
     return memory_ && sizeof(T) <= memory_->size() * sizeof(std::max_align_t)
-               ? reinterpret_cast<T*>(memory_->data())
+               ? reinterpret_cast<const T*>(memory_->data())
                : nullptr;
+  }
+  template <typename T>
+    requires(!std::is_const_v<T>)
+  T* GetMemoryAs() {
+    return const_cast<T*>(std::as_const(*this).template GetMemoryAs<const T>());
   }
 
  private:

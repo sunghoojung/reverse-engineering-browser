@@ -43,7 +43,7 @@ build/reb-recorder --directory SESSION/recording --session-id 42 \
 | `--main-ring-words`, `--worker-ring-words` | ring sizes, powers of two of at least 512 words; 4,194,304 (32 MiB) and 524,288 (4 MiB) by default |
 | `--disk-reserve-bytes` | stop before less than this stays free; the artifact receiver's reserve, 4 GiB, by default (`REB_ARTIFACT_DISK_RESERVE_MIB` sets both) |
 | `--max-rings` | rings held at once, 1024 by default |
-| `--end-grace-ms` | how long to wait for live producers to end when asked to stop, 3000 by default |
+| `--end-grace-ms` | how long to wait at most for live producers to end when asked to stop, 20000 by default. The launcher ends the recorder after 60 seconds |
 | `--recover-only` | map the rings a dead recorder left, seal what they hold, write the manifest, end |
 | `--no-full-sync` | for measuring a commit's cost only |
 

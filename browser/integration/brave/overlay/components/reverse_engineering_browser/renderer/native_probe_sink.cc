@@ -5526,6 +5526,11 @@ bool NativeProbeSink::NoteNativeJsInvocationOmission(const std::uint64_t generat
       // ring has room.
       if (!retained)
         HoldNativeJsInvocationGap(gap, generation);
+      // Another thread's record of it was refused before this one was taken, and
+      // that thread may hold it only now. Pairs with the fence there.
+      std::atomic_thread_fence(std::memory_order_seq_cst);
+      if (retained && InvocationGap(gap).wanted.load(std::memory_order_relaxed) != 0)
+        PublishNativeJsInvocationGaps(generation);
       return retained;
     }
   }
@@ -5548,6 +5553,11 @@ void NativeProbeSink::HoldNativeJsInvocationGap(const std::size_t gap,
       } while (!native_invocation_held_.compare_exchange_weak(
           top, gap + 1, std::memory_order_release, std::memory_order_relaxed));
     }
+    // The ring may have taken another thread's record of it since it refused
+    // this one. Then nothing of it is held, and it must not be said to be.
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (state.retained.load(std::memory_order_relaxed) == generation)
+      PublishNativeJsInvocationGaps(generation);
     SayReasonsHeld();
     return;
   }

@@ -617,22 +617,22 @@ class Session final {
     auto callback = mojo::WrapCallbackWithDefaultInvokeIfNotRun(
         base::BindOnce(
             [](Session* session, std::optional<WatchCommand> watched,
-               content::WeakDocumentPtr document, std::shared_ptr<Turn> turn,
+               content::WeakDocumentPtr document, std::shared_ptr<Turn> its_turn,
                std::shared_ptr<Reply> result, std::uint16_t status, std::uint16_t type,
                const std::string& text) {
               // A renderer that went away took its documents with it, and with
               // them a command that still waited.
               if (status == static_cast<std::uint16_t>(NativeConsoleStatus::kDisconnected) &&
-                  turn->Withdraw()) {
+                  its_turn->Withdraw()) {
                 result->Fail(NativeConsoleStatus::kStaleTarget, kGoneBeforeItBegan);
                 return;
               }
               // The owner has its answer. Rules armed after it are kept for no
               // later document: nobody was told that they are.
-              if (result->finished() || turn->withdrawn())
+              if (result->finished() || its_turn->withdrawn())
                 return;
               if (!document.AsRenderFrameHostIfValid()) {
-                DocumentGone(*turn, *result);
+                DocumentGone(*its_turn, *result);
                 return;
               }
               // Target listings and document-start results are produced by the

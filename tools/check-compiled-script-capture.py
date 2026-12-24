@@ -363,7 +363,8 @@ def main() -> int:
     seen: set[str] = set()
     server = serve(pages, seen)
     origin = f"http://127.0.0.1:{server.server_address[1]}"
-    with tempfile.TemporaryDirectory() as root:
+    # The browser can still write its profile for a moment after its session ended.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root:
         started = subprocess.run(
             [str(args.reb_api), "session", "start", "--url", f"{origin}/index.html{START_FRAGMENT}",
              "--localhost-only", "--request-content",

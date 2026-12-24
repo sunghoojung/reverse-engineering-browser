@@ -39,6 +39,8 @@ mod titles;
 pub use actions::*;
 pub use again::*;
 pub use dialog::*;
+// Only the macOS half asks whether a tab loads.
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
 pub use loading::*;
 pub use menu::*;
 pub use shown::*;

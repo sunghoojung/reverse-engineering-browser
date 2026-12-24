@@ -606,7 +606,8 @@ fn calls_sent_while_a_recording_is_stored_wait_together() {
     assert_eq!(mcp.answer(ended)["result"]["isError"], false);
     let sent = Instant::now();
     let calls = [(); 3].map(|()| mcp.begin_tool("get_session_context", json!({})));
-    for call in calls {
+    // They come together, and in any order.
+    for call in calls.into_iter().rev() {
         let answer = mcp.answer(call);
         let text = tool_text(&answer);
         assert!(

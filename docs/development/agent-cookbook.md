@@ -1197,10 +1197,10 @@ browser_action {"body": {"action": "click", "ref": "<ref of the link that appear
 
 When the page opens an alert, a confirm, a prompt or the question before
 leaving, the result that saw it has `dialog` with its `kind` and `title`, and
-everything that needs the page answers `dialog_open` until you answer it, the
-Console included: `get_native_console` says `busy` with the dialog's name, and
-the same connection goes on once it is answered. The
-snapshot has its `message` too:
+everything that needs the page answers `dialog_open` until you answer it. A
+Console command waits instead, and runs once it is answered: `get_native_console`
+names the `dialog` meanwhile, beside `command` or `busy`, and the connection goes
+on. The snapshot has its `message` too:
 
 ```text
 get_browser_snapshot {"limit": 1}

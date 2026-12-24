@@ -255,3 +255,31 @@ await check('a busy read leaves the arm outcome', async () => {
   assert.match(section(), /Armed on document 22\. The renderer confirmed the set below\./);
   ui.close();
 });
+
+// Rules nobody knows of are not shown as off, and Clear rules settles them.
+await check('a watch without an answer may have armed rules', async () => {
+  const live = {session_id: '5', target_id: '22', label: 'top #22'};
+  const store = createStore(1);
+  const sent = [];
+  const ui = mount({store, globals: {RebNativeConsole: {liveDocument: () => live, watch: async rules => {
+    sent.push(rules);
+    store.watch = rules ? {state: 'unknown', armed: null, kept: null} : {state: 'none', armed: null, kept: null};
+    return rules ? {status: 'stopped', text: 'Stopped; side effects may have occurred'} : {status: 'ok'};
+  }}}});
+  const section = () => ui.text('[data-debugger-section="watch-rules"] .debugger-section-body');
+  const clear = () => [...ui.sidebar.querySelectorAll('.debugger-watch-form button')].find(button => button.textContent === 'Clear rules');
+  ui.open();
+  await until(() => clear()?.disabled, 'nothing to clear');
+  const form = ui.sidebar.querySelector('.debugger-watch-form');
+  form.querySelector('textarea').value = '/collect';
+  form.dispatchEvent(event(ui, 'submit'));
+  await until(() => /rules may be armed on the Console document\. Arm or clear them to know\./.test(section()), 'the unknown rules');
+  assert.match(section(), /Not confirmed by document 22: Stopped; side effects may have occurred\. Nothing was retried\./);
+  assert.doesNotMatch(section(), /No rules armed|holds rules of its own|leaves nothing armed/);
+  assert.equal(clear().disabled, false);
+  click(ui, clear());
+  await until(() => /No rules armed/.test(section()), 'the cleared rules');
+  assert.deepEqual(sent.map(Boolean), [true, false]);
+  assert.equal(clear().disabled, true);
+  ui.close();
+});

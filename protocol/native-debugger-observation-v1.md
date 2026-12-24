@@ -48,9 +48,11 @@ already exist when the scope arrives are not armed by it.
 
 A `watch` whose outcome the owner was told is unknown, because the page gave no
 answer to its Stop, changes nothing that is kept, however the page answers
-later: the scope that was kept before stays, and `get_native_debugger` shows no
-rules as armed. The rules may be armed on that one document. Send `watch` or
-`unwatch` again to know. A `watch` or `unwatch` that was stopped before the page
+later: the scope that was kept before stays. Rules may be armed on that one
+document, so `watch.state` in `get_native_debugger` is `unknown`, with `armed`
+null, until the page answers another `watch` or `unwatch` or the document goes. A
+Console Stop sends `unwatch` then too; the back ends before #799 sent none, and
+left the rules armed. A `watch` or `unwatch` that was stopped before the page
 began with it changed nothing at all: what was armed and kept stays.
 
 A later `watch` replaces the scope, and one without `keep` clears it. A

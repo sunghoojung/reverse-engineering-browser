@@ -144,6 +144,7 @@ impl BridgeProcess {
             stop_answered: false,
             document_start_armed: false,
             watch: None,
+            watch_unknown: None,
             kept: None,
             listing: Value::Null,
         }

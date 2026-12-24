@@ -37,6 +37,7 @@ class NativeDebuggerPauseAgent {
                        std::uint64_t expires_at_monotonic_us,
                        const std::string& command,
                        CommandCallback callback) = 0;
+  virtual void Ended(std::uint8_t reason) = 0;
 };
 
 class NativeDebuggerPauseObserver {
@@ -87,6 +88,10 @@ class NativeDebuggerPauseAgentProxy final : public NativeDebuggerPauseAgent {
         },
         document, operation, lease_id, expires_at_monotonic_us, command,
         pipe_->Owe(std::move(callback))));
+  }
+  void Ended(std::uint8_t reason) override {
+    pipe_->Send(base::BindOnce(
+        [](std::uint8_t code, NativeDebuggerPauseAgent* agent) { agent->Ended(code); }, reason));
   }
 
  private:

@@ -150,6 +150,8 @@ while True:
     elif '__document_gone__' in source:
         # The page went away under a command that had begun.
         payload, kind, wire_status = b'Document changed during execution; side effects may have occurred', 0, 2
+    elif '__refused__' in source:
+        payload = b'{"status":"error","text":"The rules do not fit"}'
     else:
         with (root / 'ran.jsonl').open('a') as log:
             log.write(json.dumps({'operation':operation,'source':source}) + '\n')
@@ -193,6 +195,7 @@ while True:
         stop_answered: false,
         document_start_armed: false,
         watch: None,
+        watch_unknown: None,
         kept: None,
         listing: Value::Null,
     };

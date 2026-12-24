@@ -47,7 +47,7 @@ class NativeDebuggerPauseAgent::IoAgent final : public mojom::NativeDebuggerPaus
   IoAgent(scoped_refptr<base::SingleThreadTaskRunner> io_task_runner,
           scoped_refptr<blink::WebNativeDebuggerPoster> poster,
           base::WeakPtr<::reb::NativeDebuggerPauseAgent> agent,
-          base::OnceCallback<void(std::uint32_t)> lost,
+          base::OnceCallback<void(std::uint8_t)> lost,
           mojo::PendingReceiver<mojom::NativeDebuggerPauseAgent> receiver)
       : io_task_runner_(std::move(io_task_runner)),
         poster_(std::move(poster)),
@@ -70,17 +70,17 @@ class NativeDebuggerPauseAgent::IoAgent final : public mojom::NativeDebuggerPaus
     receiver_.Bind(std::move(receiver), io_task_runner_);
     // Losing the browser side must not leave a page stopped, so the loss is
     // reported to the main thread, which resumes and disarms.
-    receiver_.set_disconnect_with_reason_handler(
+    receiver_.set_disconnect_handler(
         base::BindOnce(&IoAgent::OnDisconnect, base::Unretained(this)));
   }
 
-  void OnDisconnect(const std::uint32_t reason, const std::string& description) {
+  void OnDisconnect() {
     if (!lost_) {
       return;
     }
     // Interrupting, because the main thread may be inside the pause this is
     // meant to end.
-    static_cast<void>(poster_->Post(true, base::BindOnce(std::move(lost_), reason)));
+    static_cast<void>(poster_->Post(true, base::BindOnce(std::move(lost_), ended_)));
   }
 
   // mojom::NativeDebuggerPauseAgent:
@@ -111,10 +111,14 @@ class NativeDebuggerPauseAgent::IoAgent final : public mojom::NativeDebuggerPaus
                        lease_id, expires_at_monotonic_us, command, std::move(reply))));
   }
 
+  // The end of the pipe comes right after this and is what ends the session.
+  void Ended(const std::uint8_t reason) override { ended_ = reason; }
+
   const scoped_refptr<base::SingleThreadTaskRunner> io_task_runner_;
   const scoped_refptr<blink::WebNativeDebuggerPoster> poster_;
   const base::WeakPtr<::reb::NativeDebuggerPauseAgent> agent_;
-  base::OnceCallback<void(std::uint32_t)> lost_;
+  base::OnceCallback<void(std::uint8_t)> lost_;
+  std::uint8_t ended_ = kNativeDebuggerPauseClearNone;
   mojo::Receiver<mojom::NativeDebuggerPauseAgent> receiver_{this};
 };
 
@@ -203,7 +207,7 @@ void NativeDebuggerPauseAgent::DiscardSession(const std::uint8_t reason) {
 }
 
 void NativeDebuggerPauseAgent::OnIoAgentLost(const std::uint64_t generation,
-                                             const std::uint32_t reason) {
+                                             const std::uint8_t reason) {
   if (generation != generation_) {
     // A replaced IO agent reporting its own disconnect. The attachment that
     // replaced it is the live one and is left alone.
@@ -211,9 +215,8 @@ void NativeDebuggerPauseAgent::OnIoAgentLost(const std::uint64_t generation,
   }
   // A browser that ended this on purpose says why: a closed tab, or another
   // document selected. One that went away says nothing.
-  DiscardSession(reason > kNativeDebuggerPauseClearNone && reason <= kNativeDebuggerPauseClearIdle
-                     ? static_cast<std::uint8_t>(reason)
-                     : kNativeDebuggerPauseClearPeerLost);
+  DiscardSession(reason != kNativeDebuggerPauseClearNone ? reason
+                                                         : kNativeDebuggerPauseClearPeerLost);
 }
 
 void NativeDebuggerPauseAgent::Bind(

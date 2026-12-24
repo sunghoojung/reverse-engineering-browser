@@ -81,6 +81,9 @@ pub(super) struct Session {
     pub(super) document_start_armed: bool,
     // The document and rules the renderer last confirmed armed through `watch`.
     pub(super) watch: Option<(u64, Value)>,
+    // The document of a `watch` or `unwatch` that began and that nobody knows
+    // the outcome of. Rules may be armed on it, so Stop disarms it as well.
+    pub(super) watch_unknown: Option<u64>,
     // The scope the browser confirmed it keeps for later documents, and the
     // document it was armed from. It outlives that document's navigation, so
     // Stop clears it through an `unwatch` even when the document is gone
@@ -140,6 +143,9 @@ impl Session {
         {
             self.watch = None;
         }
+        self.watch_unknown = self
+            .watch_unknown
+            .filter(|target| self.native_targets.contains(target));
         if let Some(target) = self
             .live_target
             .filter(|target| !self.native_targets.contains(target))
@@ -179,7 +185,7 @@ impl Session {
         // page held up is sent again.
         let armed = self.watch.as_ref().map(|(target, _)| *target);
         let kept = self.kept.as_ref().map(|(target, _)| *target);
-        if let Some(target) = armed.or(kept) {
+        if let Some(target) = armed.or(self.watch_unknown).or(kept) {
             let result = self
                 .exchange(3, target, r#"{"operation":"unwatch"}"#)
                 .await?;
@@ -189,6 +195,7 @@ impl Session {
                 ));
             }
             self.watch = None;
+            self.watch_unknown = None;
             self.kept = None;
         }
         // Clear only documents used by this console connection. Stale native

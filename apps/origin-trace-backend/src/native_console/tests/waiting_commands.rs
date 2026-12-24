@@ -200,6 +200,81 @@ async fn a_watch_that_never_began_leaves_the_rules_as_they_were() {
     console.stop().await;
 }
 
+/// A `watch` or an `unwatch` whose page never said what became of it may have
+/// left rules armed. The state says so, and a Disconnect disarms them.
+#[tokio::test]
+async fn a_disconnect_disarms_rules_nobody_knows_of() {
+    let (console, directory) = live_fixture().await;
+    let console = Arc::new(console);
+    let known = json!({"armed":null,"kept":null,"unknown":false});
+    let unknown = json!({"armed":null,"kept":null,"unknown":true});
+    let watch = json!({"operation":"watch","rules":{"events":["click"]}});
+    let unwatch = json!({"operation":"unwatch"});
+    let disarmed = |since: usize| {
+        ran(&directory)[since..]
+            .iter()
+            .filter(|command| command["source"] == r#"{"operation":"unwatch"}"#)
+            .count()
+    };
+    // A page that does not answer its Stop, and one that says the command was
+    // stopped on its way.
+    for (page, ends, armed) in [
+        ("silent-page", "timeout", false),
+        ("endless-command", "stopped", false),
+        ("silent-page", "timeout", true),
+    ] {
+        let identity = connect_fixture(&console, "22").await;
+        assert_eq!(console.watch().unwrap(), known);
+        if armed {
+            let answer = console.action(&runtime(&identity, watch.clone())).await;
+            assert_eq!(answer.unwrap()["runtime"]["status"], "ok");
+        }
+        std::fs::write(directory.path().join(page), "").unwrap();
+        let command = if armed { &unwatch } else { &watch };
+        let command = start(&console, runtime(&identity, command.clone()));
+        waiting(&console).await;
+        console.action(&interrupt(&identity)).await.unwrap();
+        assert_eq!(command.await.unwrap().unwrap()["status"], ends);
+        std::fs::remove_file(directory.path().join(page)).unwrap();
+        assert_eq!(console.watch().unwrap(), unknown);
+        // Commands that say nothing of the rules leave it so.
+        console.action(&evaluate(&identity)).await.unwrap();
+        assert_eq!(console.watch().unwrap(), unknown);
+        let before = ran(&directory).len();
+        let stop = json!({"action":"stop","session_id":identity});
+        console.action(&stop).await.unwrap();
+        assert_eq!(disarmed(before), 1, "{page}, armed before: {armed}");
+        assert_eq!(console.watch().unwrap(), known);
+    }
+    // The next answer of the page settles it, and so does the end of the page.
+    let refused = json!({"operation":"watch","rules":{"events":["__refused__"]}});
+    let gone = json!({"operation":"evaluate","source":"1"});
+    for (next, settled) in [(&watch, 1), (&unwatch, 0), (&refused, 0), (&gone, 0)] {
+        let identity = connect_fixture(&console, "22").await;
+        let lost = json!({"operation":"watch","rules":{"events":["__renderer_gone__"]}});
+        let answer = console.action(&runtime(&identity, lost)).await.unwrap();
+        assert_eq!(answer["status"], "disconnected");
+        assert_eq!(console.watch().unwrap(), unknown);
+        if next == &gone {
+            std::fs::write(
+                directory.path().join("targets.json"),
+                r#"[{"id":11,"url":"https://same.test/page"}]"#,
+            )
+            .unwrap();
+        }
+        console
+            .action(&runtime(&identity, next.clone()))
+            .await
+            .unwrap();
+        assert_eq!(console.watch().unwrap()["unknown"], false, "{next}");
+        let before = ran(&directory).len();
+        let stop = json!({"action":"stop","session_id":identity});
+        console.action(&stop).await.unwrap();
+        assert_eq!(disarmed(before), settled, "{next}");
+    }
+    console.stop().await;
+}
+
 /// Only the browser knows whether a command had begun when its document went, so
 /// what it says is what the caller reads.
 #[tokio::test]

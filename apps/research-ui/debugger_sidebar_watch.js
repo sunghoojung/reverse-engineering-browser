@@ -157,9 +157,11 @@ function debuggerWatchSection() {
       const kept = !keep ? '' : reply?.kept
         ? ` Kept for every later ${reply.kept.origin} ${reply.kept.frame === 'top' ? 'top-frame' : 'child-frame'} document.`
         : reply && 'kept' in reply ? ' Nothing is kept: only DOM rules were armed.' : ' This browser does not keep rules for later documents; nothing is kept.';
+      // Only the page's own error is a refused set. Every other end leaves what
+      // was armed, or says nothing of it.
       if (!reply) say(`No confirmed answer from document ${live.target_id}. The rules may have changed; nothing was retried.`);
-      else if (reply.status === 'refused') say(`Not confirmed by document ${live.target_id}: ${reply.text} Nothing was retried.`);
-      else if (reply.status !== 'ok') say(`Refused by document ${live.target_id}: ${reply.text || reply.status}. A refused set leaves nothing armed.`);
+      else if (!['ok', 'error'].includes(reply.status)) say(`Not confirmed by document ${live.target_id}: ${debuggerSentence(reply.text || reply.status)} Nothing was retried.`);
+      else if (reply.status === 'error') say(`Refused by document ${live.target_id}: ${reply.text || reply.status}. A refused set leaves nothing armed.`);
       else if (action === 'arm') say(`Armed on document ${live.target_id}. The renderer confirmed the set below.${kept}`, 'armed', live.target_id, view.readsStarted());
       else say(`Cleared on document ${live.target_id}. Nothing is kept for later documents.`, 'cleared', live.target_id, view.readsStarted());
     } catch (error) {
@@ -206,8 +208,12 @@ function debuggerWatchSection() {
         line.title = detail;
         return line;
       };
+      // Nobody knows what the last watch or unwatch did, so nothing below may
+      // read as "off", and Clear rules is how to know.
+      const unknown = watch.state === 'unknown';
+      if (unknown) nodes.push(debuggerNote('A watch command ended without an answer, so rules may be armed on the Console document. Arm or clear them to know.', 'warning'));
       if (watch.state === 'busy') nodes.push(debuggerNote('A Console action holds the session; reading the armed set again shortly.', 'warning'));
-      else if (!armed && !kept) {
+      else if (!armed && !kept && !unknown) {
         // One line and, without a live connection, the way to get one.
         const empty = debuggerNode('div', 'debugger-empty-row');
         empty.append(debuggerNode('span', 'debugger-empty-text', 'No rules armed'));
@@ -224,7 +230,7 @@ function debuggerWatchSection() {
           const thread = view.thread;
           if (thread?.kind === 'document' && thread.target_id !== armed.target_id) nodes.push(debuggerNote(`Selected document ${thread.target_id} has no rules; they are on document ${armed.target_id}.`, 'warning'));
           nodes.push(debuggerRulesList(armed.rules));
-        } else {
+        } else if (!unknown) {
           nodes.push(debuggerNote('No Console document holds rules of its own now.'));
         }
         if (kept) {
@@ -271,7 +277,7 @@ function debuggerWatchSection() {
       form.arm.title = `Arms these rules on Console document ${form.document.target_id}${form.document.label ? ` (${form.document.label})` : ''} through the live Console connection, replacing the whole set; a refused set leaves nothing armed. Nothing pauses and no value is read.`;
       form.arm.disabled = form.sending;
       // Clear also forgets the kept scope, even after its document navigated.
-      form.clear.disabled = form.sending || !(same || kept);
+      form.clear.disabled = form.sending || !(same || kept || unknown);
       if (form.output.textContent !== text) form.output.textContent = text;
       form.output.hidden = !text;
     },

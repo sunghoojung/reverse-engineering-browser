@@ -104,12 +104,13 @@ impl NativeConsole {
         state
     }
     /// The confirmed watch rules as `armed` and the scope the browser keeps
-    /// as `kept`, each null when there is none, or `None` while an action
-    /// holds the session. Never exchanges with the browser.
+    /// as `kept`, each null when there is none, and as `unknown` whether rules
+    /// may be armed that nobody confirmed. `None` while an action holds the
+    /// session. Never exchanges with the browser.
     pub fn watch(&self) -> Option<Value> {
         let guard = self.inner.session.try_lock().ok()?;
         let Some(session) = guard.as_ref() else {
-            return Some(json!({"armed": null, "kept": null}));
+            return Some(json!({"armed": null, "kept": null, "unknown": false}));
         };
         let armed = session.watch.as_ref().map(|(target, rules)| {
             json!({"session_id": session.id, "target_id": target.to_string(), "rules": rules})
@@ -120,7 +121,7 @@ impl NativeConsole {
             kept["target_id"] = json!(target.to_string());
             kept
         });
-        Some(json!({"armed": armed, "kept": kept}))
+        Some(json!({"armed": armed, "kept": kept, "unknown": session.watch_unknown.is_some()}))
     }
     pub async fn document_start(&self, after: u64) -> Result<Value> {
         let inner = self.inner.clone();
@@ -528,7 +529,12 @@ impl Inner {
             value["text"] = json!(stale_answer(target, said));
         }
         let watch = request["command"]["operation"].as_str();
-        if result.as_ref().is_ok_and(never_began) {
+        let nothing_done = match &result {
+            Ok(answer) => never_began(answer),
+            // It was not sent: the browser still owes an earlier answer.
+            Err(_) => session.waits(),
+        };
+        if nothing_done {
             // Neither the page nor the browser did anything, so what was armed
             // and kept still is, and a Console Stop still has to disarm it.
         } else if operation == 3 && matches!(watch, Some("watch" | "unwatch")) {
@@ -538,6 +544,14 @@ impl Inner {
                 .ok()
                 .filter(|value| watch == Some("watch") && value["runtime"]["status"] == "ok");
             session.watch = confirmed.map(|_| (target, request["command"]["rules"].clone()));
+            // Without the page's own answer it may have armed the rules, or
+            // left the earlier ones armed.
+            session.watch_unknown = result
+                .as_ref()
+                .is_ok_and(|value| {
+                    !value["runtime"].is_object() && value["status"] != "stale_target"
+                })
+                .then_some(target);
             // The browser replaces or clears its kept scope on every confirmed
             // watch and forgets it with any other answer to an unwatch; a
             // refused watch leaves it as it was.
@@ -547,8 +561,9 @@ impl Inner {
                 session.kept = kept_scope(&value["runtime"]["kept"], &request["command"]["rules"])
                     .map(|kept| (target, kept));
             }
-        } else if session.watch.as_ref().map(|(armed, _)| *armed) == session.stale_target {
-            session.watch = None;
+        } else if let Some(gone) = session.stale_target {
+            session.watch = session.watch.take().filter(|(armed, _)| *armed != gone);
+            session.watch_unknown = session.watch_unknown.filter(|target| *target != gone);
         }
         if result.is_err() && !session.waits() {
             self.end(guard.take().unwrap(), LOST_EXCHANGE).await;

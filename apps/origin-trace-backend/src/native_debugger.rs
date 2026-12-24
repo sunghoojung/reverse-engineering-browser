@@ -44,7 +44,13 @@ pub fn state(
     let watch = match watch {
         None => json!({"state": "busy", "armed": null, "kept": null}),
         Some(watch) => json!({
-            "state": if watch["armed"].is_null() { "none" } else { "armed" },
+            "state": if !watch["armed"].is_null() {
+                "armed"
+            } else if watch["unknown"] == true {
+                "unknown"
+            } else {
+                "none"
+            },
             "armed": watch["armed"],
             "kept": watch["kept"],
         }),
@@ -302,13 +308,20 @@ mod tests {
             &path,
             &indexes,
             &console,
-            Some(json!({"armed":null,"kept":kept})),
+            Some(json!({"armed":null,"kept":kept,"unknown":false})),
             &every,
             pause.state(),
         )
         .unwrap();
         assert_eq!(keeping["watch"]["state"], "none");
         assert_eq!(keeping["watch"]["kept"], kept);
+        // Rules that may be armed are not said to be off.
+        let unknown = Some(json!({"armed":null,"kept":null,"unknown":true}));
+        let unsure = state(&path, &indexes, &console, unknown, &every, pause.state()).unwrap();
+        assert_eq!(
+            unsure["watch"],
+            json!({"state":"unknown","armed":null,"kept":null})
+        );
         let busy = state(&path, &indexes, &json!({}), None, &every, pause.state()).unwrap();
         assert_eq!(busy["watch"]["state"], "busy");
         let held = json!({"busy":true,"binding_state":"connected","targets":[

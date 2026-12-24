@@ -48,7 +48,7 @@ const REPLAY = {number: 2, recorded_stream: 1, derived: true, verdict: 'matched'
 const DISPATCHER = {form: 'branch', executions: run.length, handlers: 6, kind: 'js', function: null, id: 6, module_sha256: null, offset: 41, source_position: 1200, source_range: null};
 const SITE = {site: 0, language: 'javascript', found: true, offset: 41, steps: run.length, followed: run.length, left_out: 0, most_steps: null, problem: null, dispatcher: DISPATCHER, verdict: 'vm', sure: 'strong', note: '', sha256: 'ab'};
 
-const server = {recording: 'ready', tools: {ready: true, missing: null, browser_global: true, worker_global: false}, job: null, replays: [], replay: REPLAY, asked: [], posted: [], fails: null, machine: {}};
+const server = {recording: 'ready', tools: {ready: true, missing: null, browser_global: true, worker_global: false, other_build: null}, job: null, replays: [], replay: REPLAY, asked: [], posted: [], fails: null, machine: {}};
 const job = more => ({id: 1, stream: 1, running: true, doing: 'Looking at the recording', done: null, states_bytes: 0, seconds: .2, outcome: null, error: null, replay: null, site: null, looked_at: [], not_looked_at: 0, threads: [], ...more});
 const pages = {
   '': () => ({schema: 'vm-states-v1', tools: server.tools, recording: server.recording, job: server.job, replays: server.replays}),
@@ -98,7 +98,7 @@ async function fetchStub(url, options = {}) {
 
 /** A page with the workspace mounted, over what `server` serves now. */
 function screen(changes = {}) {
-  Object.assign(server, {recording: 'ready', tools: {ready: true, missing: null, browser_global: true, worker_global: true}, job: null, replays: [], replay: REPLAY, asked: [], posted: [], fails: null, machine: {}}, changes);
+  Object.assign(server, {recording: 'ready', tools: {ready: true, missing: null, browser_global: true, worker_global: true, other_build: null}, job: null, replays: [], replay: REPLAY, asked: [], posted: [], fails: null, machine: {}}, changes);
   const {window, document} = parseHTML('<!doctype html><section id="vm-states-workspace"></section>');
   const layout = window.HTMLElement.prototype, scrolled = new WeakMap();
   Object.defineProperty(layout, 'clientHeight', {configurable: true, get() { return 440; }});
@@ -415,9 +415,20 @@ for (const own of [true, false]) {
 }
 // What a page's recording cannot be played without is said before the click.
 {
-  const page = screen({tools: {ready: true, missing: null, browser_global: false, worker_global: false}});
+  const page = screen({tools: {ready: true, missing: null, browser_global: false, worker_global: false, other_build: null}});
   page.view.setVisible(true); await until('the button', () => button(page, 'Find the VMs')?.disabled === false);
   assert.match(page.words('.vs-problem').join(' '), /window\.json, is not beside the replay program/);
+}
+// So is that the recording is of another browser than the program, and once it was
+// tried the job says it, one time.
+{
+  const other_build = 'This recording is of another browser build', tools = {ready: true, missing: null, browser_global: true, worker_global: true, other_build};
+  const page = screen({tools});
+  page.view.setVisible(true); await until('the button', () => button(page, 'Find the VMs')?.disabled === false);
+  assert.deepEqual(page.words('.vs-problem'), [other_build]);
+  const tried = screen({tools, job: job({running: false, outcome: 'failed', error: `${other_build}.\nIt was refused`})});
+  tried.view.setVisible(true); await until('the button', () => button(tried, 'Find the VMs'));
+  assert.deepEqual(tried.words('.vs-problem'), [`${other_build}.`, 'It was refused']);
 }
 // A job that ended while another tab was looked at has its VM shown on the way back.
 {

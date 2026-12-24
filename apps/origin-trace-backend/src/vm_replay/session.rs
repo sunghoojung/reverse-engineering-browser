@@ -3,7 +3,12 @@
 use crate::{
     error::{Code, Error, Result},
     recording_clear::LOCK_NAME,
-    recording_stream::{replays, service::Service},
+    recording_stream::{
+        replays,
+        service::Service,
+        source::WordSource,
+        words::{Word, classify, kind},
+    },
     session_completeness::{files::writer_active, recording::FOLDER},
 };
 use std::{
@@ -35,6 +40,21 @@ pub fn recorded(session: &Path, recordings: &Service) -> Result<&'static str> {
         "unfinished"
     } else {
         "ready"
+    })
+}
+
+/// The digest of the V8 sources that the browser wrote into the recording
+/// (`protocol/native-recording-stream-v1.md`), which only a program of the same sources
+/// has. 0 for a browser that names none, and `None` without a stream that began.
+pub fn sources(session: &Path, recordings: &Service) -> Option<u32> {
+    let recording = recordings.recording(session).ok()??;
+    recording.folders.iter().find_map(|stream| {
+        let mut begin = [0; 4];
+        let read = recording.files(*stream).ok()?.read(0, &mut begin).ok()?;
+        let Word::Header(header) = classify(begin[0]) else {
+            return None;
+        };
+        (read == begin.len() && header.kind == kind::STREAM_BEGIN).then(|| (begin[3] >> 32) as u32)
     })
 }
 

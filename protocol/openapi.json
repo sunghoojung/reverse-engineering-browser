@@ -37330,7 +37330,8 @@
               "ready",
               "missing",
               "browser_global",
-              "worker_global"
+              "worker_global",
+              "other_build"
             ],
             "properties": {
               "ready": {
@@ -37355,6 +37356,18 @@
               "worker_global": {
                 "type": "boolean",
                 "description": "The dump of the global of at least one kind of worker is there. When there are dumps and none is of a thread's kind, that thread is not replayed, and the job says which one is missing."
+              },
+              "other_build": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "x-reb-content": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Says that the recording is of another browser build than the replay program, which plays what its own build recorded. A job can be started all the same, and a replay that matches is as good as any; one that failed repeats this. null when both are of one build, and when nothing says which build one of them is of."
               }
             }
           },
@@ -37703,7 +37716,7 @@
                 },
                 {
                   "id": "replay-program",
-                  "condition": "reb-replay stands beside the browser or Origin Trace, or --replay-program or REB_REPLAY_PROGRAM names it, and the launcher of replays is there."
+                  "condition": "reb-replay is in Origin Trace, as a release has it, or stands beside it or beside the browser, or --replay-program or REB_REPLAY_PROGRAM names it, and the launcher of replays is there."
                 },
                 {
                   "id": "one-job",

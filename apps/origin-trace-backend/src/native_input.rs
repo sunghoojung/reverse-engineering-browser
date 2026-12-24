@@ -241,6 +241,11 @@ pub trait Node: Sized {
     fn classes(&self) -> Vec<String> {
         Vec::new()
     }
+    /// What describes the element to a screen reader beside its name: its help
+    /// text, and what the browser gives as custom content.
+    fn described(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 pub(crate) fn short_role(role: &str, subrole: Option<&str>) -> Option<&'static str> {
@@ -677,6 +682,28 @@ pub fn history(
         let _ = (pid, command, until);
         Err(unsupported())
     }
+}
+
+/// How many pages the session recorded a request for, by any tab, and no answer
+/// yet, or `None` when its record does not say.
+type Awaited = Box<dyn Fn() -> Option<usize> + Send + Sync>;
+
+/// Of this backend's one session, as all that is kept here of its browser.
+static AWAITED: std::sync::RwLock<Option<Awaited>> = std::sync::RwLock::new(None);
+
+/// Sets where the reads below learn of pages on their way, for a window that
+/// does not say it itself.
+pub fn await_pages(awaited: impl Fn() -> Option<usize> + Send + Sync + 'static) {
+    *AWAITED
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Box::new(awaited));
+}
+
+fn awaited_pages() -> Option<usize> {
+    let awaited = AWAITED.read();
+    awaited
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()?()
 }
 
 /// What the tab in front shows. The search stops at `until`.

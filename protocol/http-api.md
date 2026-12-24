@@ -1041,7 +1041,13 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
 - `GET /api/browser/tabs` (`get_browser_tabs`) returns the tabs of the capture
   browser in tab strip order, each tab's `index`, `title` (bounded like a
   control name), `window` and `active`, plus `active_index`, `active_title`,
-  the active page's `url`, whether it `loaded` and its `page_state`. The tab
+  the active page's `url`, whether it `loaded` and its `page_state`. `loading`
+  says of the tab each window shows whether it loads something, and is null when
+  nothing tells, as for a tab behind another one. `pages_awaited` counts the
+  pages that any tab asked for and that have no answer yet, from the requests
+  the session recorded, and is null when they do not say: at 0 no page is on its
+  way to a tab behind either.
+  The tab
   strip is the tab group outside every web area, so a page's own tab widgets
   are never listed. A popup window, as `window.open` with a size opens one for
   a sign-in or a payment, has no tab strip: it is listed after the window that
@@ -1057,15 +1063,24 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   browser's error page, for an address that could not be opened or a certificate
   that is not trusted; `crashed`; `sign_in`, when the server asks for a user
   name and a password first; `blank`, for `about:blank` or an answer without a
-  page, as with status 204, where nothing more comes; or `browser_page`, one of
-  the browser's own, such as New Tab. `url` is what the address bar shows once
+  page, as with status 204, where nothing more comes; `browser_page`, one of
+  the browser's own, such as New Tab; or `unknown`, for a page that has finished,
+  or none that can be read, when nothing tells whether the tab loads the next
+  one. Whether it does is what the window's own reload button says, which is a
+  stop button for as long as the tab loads, also while another app is in front.
+  A popup window has no such button. There the browser's Stop command says it
+  while the browser is the app in front (macOS disables the commands of every
+  other app), and otherwise only a session that waits for no page at all: a
+  request without an answer can be another tab's.
+  `url` is what the address bar shows once
   nothing loads, since the page's own accessibility element keeps the old
   address after a step back within one document. `browser_marks` lists what the
   browser marks in the address bar in its own words, such as a popup window it
   blocked. A click that made the browser block one has it too, while that page
   is still the one in front.
 - `GET /api/browser/snapshot` (`get_browser_snapshot`) walks the active page,
-  cross-origin frames included, into `nodes`: links (with `url`), every
+  cross-origin frames included, with its `page_state`, into `nodes`: links
+  (with `url`), every
   control role `list_inputs` knows (with `name`, the states above and
   `focused`), number, date, time and color fields included (`spinbutton`,
   `datefield`, `timefield`, `color`), frames (`frame_depth`), and, with `page_text=1`, headings
@@ -1155,7 +1170,9 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   key equivalent with modifiers read as Command alone; when several items
   match, only one in the History or View menu is pressed, otherwise none is
   (409 `dependency_unavailable`). A disabled one, such as `back` on a tab's
-  first page, is refused with 409 `target_unavailable`. The menu takes a press
+  first page, is refused with 409 `target_unavailable`, and so is each when
+  another app comes to the front before the press; the message says which.
+  The menu takes a press
   even when the browser does nothing with it, so `confirmed` is true only when
   a navigation of the tab in front was seen within 5 seconds: it shows another
   page or the same one loaded again, or it loads and the browser requested a
@@ -1194,7 +1211,9 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   loaded, until the next one's server answers. So `load` also asks whether the
   browser says the tab loads something and whether a page was requested without
   an answer yet (`navigation_pending`), and `url` names the page the answer is
-  about. An error page, a crashed one, a sign-in or a blank tab ends the wait
+  about. When nothing tells whether the tab loads (`page_state` `unknown`),
+  `settled` stays false and `navigation_pending` is null.
+  An error page, a crashed one, a sign-in or a blank tab ends the wait
   early, `settled` false, and `page_state` and `note` say so. Every action answers within 25 seconds, below
   `reb-api`'s default 30-second client timeout, since its work cannot be
   stopped once the client has gone. It is one deadline that every step

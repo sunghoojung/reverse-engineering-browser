@@ -328,7 +328,7 @@ pub struct App {
     /// Offline runs of captured Wasm functions; derived records only.
     wasm_runs: crate::wasm_run::Runs,
     /// The live capture lifecycle; `capture` serializes stop and clear.
-    lifecycle: Capture,
+    lifecycle: Arc<Capture>,
     capture: Mutex<()>,
     /// The reader slots, `READER_SLOTS` of them.
     io: Arc<Semaphore>,
@@ -437,6 +437,7 @@ impl App {
             &invocation_sites,
         ));
         let workspace = Arc::new(Store::new(options.local_analyst.clone(), Kind::Analyst));
+        let lifecycle = Arc::new(Capture::new(&options));
         let recordings = Arc::new(crate::recording_stream::service::Service::new());
         let app = Arc::new(Self {
             port,
@@ -486,8 +487,8 @@ impl App {
                 options.artifacts.clone(),
                 options.store.clone(),
             ),
-            live_browser: LiveBrowser::new(&options),
-            lifecycle: Capture::new(&options),
+            live_browser: LiveBrowser::new(&options, lifecycle.clone()),
+            lifecycle,
             requests: Arc::new(
                 RequestIndex::new(&options.store)
                     .with_artifacts(&options.artifacts)
@@ -553,9 +554,11 @@ impl App {
                 };
                 let (root, indexes) = (app.options.artifacts.clone(), app.indexes.clone());
                 let (store, gaps) = (app.options.store.clone(), app.gaps.clone());
+                let follow_pages = app.live_browser.follower();
                 drop(app);
                 let _ = tokio::task::spawn_blocking(move || {
                     let deadline = std::time::Instant::now() + INDEX_INTERVAL;
+                    follow_pages(deadline);
                     let _ = crate::artifact_lookup::catch_up(&root, deadline);
                     let _ = indexes
                         .lock()

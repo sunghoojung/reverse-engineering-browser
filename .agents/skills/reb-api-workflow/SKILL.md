@@ -247,7 +247,8 @@ pages uses the narrower setup below.
    sign-in.
    `tabs_changed` means a tab or popup window opened or closed meanwhile; the
    browser tools act on the one `active_title` names, and `switch_tab` goes back.
-   `page_state` says what an opened page shows, a dead address included.
+   `page_state` says what an opened page shows, a dead address included;
+   `unknown` means that nothing tells whether the tab still loads, so `wait`.
    `browser_marks` names a popup window the browser blocked.
 4. `browser_action {"body": {"action": "wait", "until": "load"}}` (or the
    default `network_idle`); after a click on a link it waits for the next page,

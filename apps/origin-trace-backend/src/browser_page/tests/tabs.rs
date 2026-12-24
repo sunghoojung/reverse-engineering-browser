@@ -37,11 +37,17 @@ fn popup(name: &'static str, shown: Vec<Fake>) -> Fake {
 }
 
 fn listed(windows: Vec<Fake>, front: usize) -> Open<Fake> {
-    let windows = windows
-        .into_iter()
-        .map(|window| (window.clone(), read_window(window, None)))
-        .collect();
-    open(windows, front, Some(false), &mut Titles::new())
+    let windows = windows.into_iter().map(|window| (window, Some(false)));
+    listed_while(windows.collect(), front)
+}
+/// Each window with whether its tab loads something.
+fn listed_while(windows: Vec<(Fake, Option<bool>)>, front: usize) -> Open<Fake> {
+    let windows = windows.into_iter().map(|(node, busy)| Window {
+        view: read_window(node.clone(), None),
+        node,
+        busy,
+    });
+    open(windows.collect(), front, &mut Titles::new())
 }
 
 /// Holds what `document` says to its contract.
@@ -50,6 +56,9 @@ fn checked(schema: &str, document: &Value, action: &str) {
     document["action"] = json!(action);
     if schema == "BrowserActionResult" {
         document["events_after"] = json!("7");
+    }
+    if schema == "BrowserTabs" {
+        document["pages_awaited"] = json!(0);
     }
     crate::validation::schema(schema, &document, 500).unwrap();
 }
@@ -286,30 +295,136 @@ fn a_tab_without_a_readable_page_says_why_and_what_to_do() {
             state == PageState::Loaded || sight.loaded.is_some()
         );
     }
-    // While the tab loads something, or may, none of them is what it ends as.
-    for (shown, busy) in [
-        (vec![], Some(true)),
-        (vec![], None),
-        (vec![web("", "about:blank", Some(true))], Some(true)),
-        (
-            vec![web("New Tab", "chrome://newtab/", Some(true))],
-            Some(true),
-        ),
-        (
-            vec![web("", "chrome-error://chromewebdata/", Some(true))],
-            Some(true),
-        ),
-        (vec![web("Demo", url, Some(true))], Some(true)),
+    // While the tab loads something none of them is what it ends as.
+    for shown in [
+        vec![],
+        vec![web("", "about:blank", Some(true))],
+        vec![web("New Tab", "chrome://newtab/", Some(true))],
+        vec![web("", "chrome-error://chromewebdata/", Some(true))],
+        vec![web("Demo", url, Some(true))],
     ] {
-        let sight = state_while(shown, busy);
+        let sight = state_while(shown, Some(true));
         assert_eq!(sight.state, PageState::Loading);
+        assert_eq!(sight.loading(), Some(true));
         assert!(sight.finished() != Some(true));
         assert!(sight.explained().contains("wait until load"));
         assert!(sight.explained().contains("press Escape"));
     }
+    // When nothing tells whether it does, nobody hears that nothing comes.
+    for shown in [
+        vec![],
+        vec![web("", "about:blank", Some(true))],
+        vec![web("Demo", url, Some(true))],
+    ] {
+        let sight = state_while(shown, None);
+        assert_eq!(sight.state, PageState::Unknown);
+        assert_eq!((sight.loading(), sight.finished()), (None, None));
+        assert!(sight.explained().contains("not known"));
+        assert!(sight.explained().contains("wait until load"));
+    }
+    // A page that says itself that it has not finished loads.
+    let unfinished = state_while(vec![web("Demo", url, Some(false))], None);
+    assert_eq!(unfinished.state, PageState::Loading);
+    assert_eq!(unfinished.loading(), Some(true));
     // The page that is still shown can be used until the next one answers.
     let old = state_while(vec![web("Demo", url, Some(true))], Some(true));
     assert!(old.explained().contains("page shown can be read"));
+}
+
+/// The browser's reload button with its tooltip, between two other ones.
+fn toolbar(tooltip: &'static str) -> Fake {
+    let button = |classes, described| Fake {
+        classes,
+        described,
+        ..node("AXButton", "Reload", (0.0, 30.0, 30.0, 30.0))
+    };
+    let mut bar = node("AXToolbar", "", (0.0, 30.0, 800.0, 40.0));
+    bar.children = vec![
+        button(&["ToolbarButton"], Some("Click to go back")),
+        button(&["ReloadButton"], Some(tooltip)),
+        button(&["ToolbarButton"], None),
+    ];
+    bar
+}
+
+#[test]
+fn the_reload_button_says_whether_the_tab_of_its_window_loads() {
+    let says = |tooltip| {
+        let mut root = window(vec![tab("Demo", true)], vec![]);
+        root.children[1] = toolbar(tooltip);
+        loads(&reload_button(root, None).unwrap())
+    };
+    assert_eq!(says("Stop loading this page"), Some(true));
+    assert_eq!(says("Reload this page"), Some(false));
+    // With developer tools open.
+    let more = "Reload this page, hold to see more options";
+    assert_eq!(says(more), Some(false));
+    assert_eq!(says("Seite nicht weiter laden"), Some(true));
+    assert_eq!(says("Diese Seite neu laden"), Some(false));
+    assert_eq!(says("このページの読み込みを停止します"), Some(true));
+    // Words the browser of today does not use there say nothing.
+    assert_eq!(says("Stop"), None);
+    assert_eq!(says(""), None);
+    // A popup window has no such button, and one in a page is the page's.
+    assert!(reload_button(popup("Pay - Brave", vec![]), None).is_none());
+    let mut page = web("Demo", "https://demo.example/", Some(true));
+    page.children = vec![toolbar("Stop loading this page")];
+    assert!(reload_button(popup("Pay - Brave", vec![page]), None).is_none());
+    let whole = popup("Demo - Brave", vec![toolbar("Reload this page")]);
+    assert!(reload_button(whole, Some(std::time::Instant::now())).is_none());
+}
+
+#[test]
+fn a_disabled_stop_command_says_nothing_of_an_app_that_is_behind() {
+    let command = |enabled, in_front| Some(Command { enabled, in_front });
+    // The button is asked first, and alone when it answers.
+    for loads in [true, false] {
+        let unasked = || panic!("the button had answered");
+        assert_eq!(busy(Some(loads), unasked, || None), Some(loads));
+    }
+    let popup = |command, awaited| busy(None, || command, || awaited);
+    assert_eq!(popup(command(true, true), Some(0)), Some(true));
+    assert_eq!(popup(command(false, true), Some(3)), Some(false));
+    // macOS disables every command of an app behind another one. Then the
+    // record tells when no tab at all waits for a page.
+    for command in [command(false, false), None] {
+        assert_eq!(popup(command, Some(0)), Some(false));
+        assert_eq!(popup(command, Some(1)), None);
+        assert_eq!(popup(command, None), None);
+    }
+    let back = History::Back.disabled(true);
+    assert!(back.contains("no page to go to"), "{back}");
+    let behind = History::Back.disabled(false);
+    assert!(!behind.contains("no page"), "{behind}");
+    assert!(behind.contains("Another app"), "{behind}");
+}
+
+#[test]
+fn each_window_says_whether_its_own_tab_loads() {
+    let url = "https://demo.example/";
+    let shop = |loaded| {
+        window(
+            vec![tab("Behind", false), tab("Shop", true)],
+            vec![web("Shop", url, loaded)],
+        )
+    };
+    let pay = popup("Pay - Brave", vec![web("Pay", url, Some(true))]);
+    let windows = vec![
+        (shop(Some(true)), Some(true)),
+        (shop(Some(true)), Some(false)),
+        (pay.clone(), None),
+        (popup("Slow - Brave", vec![]), None),
+    ];
+    let document = listed_while(windows, 2).document();
+    checked("BrowserTabs", &document, "tabs");
+    let tabs = document["tabs"].as_array().unwrap();
+    let loading = tabs.iter().map(|tab| &tab["loading"]).collect::<Vec<_>>();
+    let (yes, no, unknown) = (&json!(true), &json!(false), &Value::Null);
+    // The browser says nothing of a tab behind another one.
+    assert_eq!(loading, [unknown, yes, unknown, no, unknown, unknown]);
+    assert_eq!(document["page_state"], "unknown");
+    assert_eq!(document["loaded"], Value::Null);
+    assert_eq!(document["url"], url);
 }
 
 #[test]
@@ -319,13 +434,7 @@ fn the_address_bar_has_the_address_after_a_step_back_and_the_blocked_mark() {
         let page = web("Demo", "https://demo.example/spa?step=2", Some(true));
         let mut root = window(vec![tab("Demo", true)], vec![page]);
         root.children[1].children = vec![bar];
-        open(
-            vec![(root.clone(), read_window(root, None))],
-            0,
-            busy,
-            &mut Titles::new(),
-        )
-        .document()
+        listed_while(vec![(root, busy)], 0).document()
     };
     let blocked = "Pop-ups were blocked on this page.";
     let document = shown(address_bar("demo.example/spa", blocked, MARK), Some(false));
@@ -521,6 +630,12 @@ fn a_history_command_says_what_the_page_it_went_to_shows() {
     let other = page("https://demo.example/2", PageState::Loaded);
     let crashed = page("", PageState::Crashed);
     let refused = page("", PageState::NetworkError);
+    // The same page, while nothing tells whether the next one is on its way.
+    let unsure = Sight {
+        state: PageState::Unknown,
+        busy: None,
+        ..old.clone()
+    };
     use PageState::{Crashed, Loaded, NetworkError};
     for (name, before, seen, expected) in [
         (
@@ -566,6 +681,18 @@ fn a_history_command_says_what_the_page_it_went_to_shows() {
             Some(Crashed),
         ),
         ("is slow", &old, vec![(&old, false), (&loading, true)], None),
+        (
+            "stays, though that was not known for a moment",
+            &old,
+            vec![(&unsure, false), (&old, false)],
+            None,
+        ),
+        (
+            "may be the old one still",
+            &old,
+            vec![(&old, false), (&unsure, true)],
+            None,
+        ),
     ] {
         let mut arriving = Arriving::after(Some(before.clone()));
         let last = seen.len() - 1;

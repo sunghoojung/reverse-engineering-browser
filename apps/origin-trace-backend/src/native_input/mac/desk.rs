@@ -97,7 +97,8 @@ impl Desk for Mac {
         system().element("AXFocusedUIElement")
     }
     fn busy(&self) -> Option<bool> {
-        tabs::busy(&self.app, Instant::now() + Duration::from_secs(1))
+        let deadline = Instant::now() + Duration::from_secs(1);
+        tabs::busy(&self.app, &self.window, true, deadline)
     }
     fn dialogs(&self) -> Vec<(Dialog<Ax>, Ax)> {
         open_dialogs(&self.app, &self.window)

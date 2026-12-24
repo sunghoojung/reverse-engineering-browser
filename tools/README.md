@@ -39,6 +39,10 @@ token and expects the verdict to be gone.
 `node tools/check-count-text.mjs` tests the count words and refuses a count in
 any UI script that is written with a fixed plural.
 
+`python3 tools/reload-button-texts.py --source <src>` takes the texts of the
+browser's reload and stop button from Chromium in every language, by which
+Origin Trace tells whether a tab loads.
+
 `python3 tools/update-chromium-names.py --write --source <src>` takes the names
 of the Chromium enum values the browser records by number (cookie exclusion and
 warning reasons, net errors, resource types, referrer policies, CSP directives)

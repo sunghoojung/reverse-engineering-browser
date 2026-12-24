@@ -1173,7 +1173,11 @@ takes the focus, nothing is typed: use the picker.
 
 The `wait` after a click on a link waits for the next page, even while a slow
 server keeps the old one on the screen: `navigation_pending` true says that it
-has not answered yet, and `url` names the page the answer is about.
+has not answered yet, and `url` names the page the answer is about. It is null,
+with `page_state` `unknown` and `settled` false, when nothing tells whether the
+tab loads the next page. That happens to a popup window behind another app while
+some tab waits for a page: wait again, or ask the researcher to bring the browser
+to the front.
 
 To choose from a select, click it, take a new snapshot and click the option:
 
@@ -1251,13 +1255,19 @@ new page has no back history; `previous_tab_kept` names why the old tab
 stayed, if it did. Both ways to open a page say in `page_state` what its tab
 shows: `loaded`, `loading`, `network_error` (then `ok` is false: check the
 address and that its server is up), `crashed`, `sign_in` (the server asks for a
-user name and a password), `blank` (the server answered without a page) or
-`browser_page`. `press` with `Escape` stops a tab that keeps loading. Each action
+user name and a password), `blank` (the server answered without a page),
+`browser_page` or `unknown` (see `wait` above). They hold while another app is in
+front too. `press` with `Escape` stops a tab that keeps loading. Each action
 says which tab is in front after it (`active_index`, `active_title`), so do not
 guess after `close_tab`: indexes after a closed tab move down by one. `back`,
-`forward` and `reload` press the browser's own menu items, and `confirmed` says
-whether the tab in front went somewhere. The last tab is never closed (`state_conflict`);
-end the session instead.
+`forward` and `reload` bring the browser to the front and press its own menu
+items, and `confirmed` says whether the tab in front went somewhere.
+The last tab is never closed (`state_conflict`); end the session instead.
+
+`get_browser_tabs` has `loading` for the tab each window shows. The browser says
+nothing of a tab behind another one, so it is null there; `pages_awaited` 0 says
+that no page is on its way to any tab, and otherwise `switch_tab` shows which
+one waits.
 
 A sign-in or a payment often opens a popup window. The click that opened it
 answers `tabs_changed` true with `active_popup` true, and every browser tool

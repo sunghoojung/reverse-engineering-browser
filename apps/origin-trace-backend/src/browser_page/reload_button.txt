@@ -1,0 +1,237 @@
+stop	Arrêter le chargement de cette page
+stop	Atura la càrrega d'aquesta pàgina
+stop	Berhenti membuka halaman ini
+stop	Berhenti memuatkan halaman ini
+stop	Bu sayfayı yüklemeyi durdur
+stop	Bu səhifəni yükləməyi dayandırın
+stop	Deixa de cargar esta páxina
+stop	Dừng tải trang này
+stop	Hou op om hierdie bladsy te laai
+stop	Ihinto ang pagkarga sa pahinang ito
+stop	Interrompi il caricamento della pagina
+stop	Interrumpir la carga de esta página
+stop	Misa ukulayisha leli khasi
+stop	Ndalo ngarkimin e kësaj faqeje
+stop	Nutraukti šio puslapio įkėlimą
+stop	Oldal betöltésének leállítása
+stop	Oprește încărcarea acestei pagini
+stop	Parar de carregar esta página
+stop	Peata selle lehekülje laadimine
+stop	Prekini učitavanje ove stranice
+stop	Prekinite učitavanje ove stranice
+stop	Pysäytä tämän sivun lataus
+stop	Pārtraukt šīs lapas ielādi
+stop	Přerušit načítání této stránky
+stop	Seite nicht weiter laden
+stop	Simamisha upakiaji wa ukurasa huu
+stop	Sluta ladda den här sidan
+stop	Stop indlæsning af denne side
+stop	Stop loading this page
+stop	Stopio llwytho'r dudalen hon
+stop	Stopp innlasting av denne siden
+stop	Stoppen met het laden van deze pagina
+stop	Stöðva hleðslu þessarar síðu
+stop	Ushbu sahifa yuklanishini to‘xtatish
+stop	Ustavite nalaganje te strani
+stop	Utzi orria kargatzeari
+stop	Zastaviť otváranie tejto stránky
+stop	Zatrzymaj ładowanie strony
+stop	Zaustavi učitavanje ove stranice
+stop	Διακοπή φόρτωσης αυτής της σελίδας
+stop	Бул беттин жүктөлүшүн токтотуу
+stop	Бұл бетті жүктеуді тоқтату
+stop	Запри со вчитување на страницава
+stop	Остановить загрузку этой страницы
+stop	Прекините учитавање ове странице
+stop	Припинити завантаження цієї сторінки
+stop	Спира зареждането на тази страница
+stop	Спыніць загрузку гэтай старонкі
+stop	Энэ хуудсыг ачааллахаа зогсоо
+stop	Դադարեցնել այս էջի բեռնումը
+stop	הפסקת טעינת הדף
+stop	توقف بارگیری این صفحه
+stop	وقف تحميل هذه الصفحة
+stop	یہ صفحہ لوڈ کرنا بند کریں
+stop	इस पेज को लोड करना रोकें
+stop	यो पृष्ठ लोड गर्न रोक्नुहोस्
+stop	हे पेज लोड करणे थांबवा
+stop	এই পৃষ্ঠা লোড করা বন্ধ করুন
+stop	এই পৃষ্ঠাটো ল'ড কৰাটো বন্ধ কৰক
+stop	ਇਹ ਸਫ਼ਾ ਲੋਡ ਕਰਨਾ ਬੰਦ ਕਰੋ
+stop	આ પેજ લોડ કરવાનું રોકો
+stop	ଏହି ପୃଷ୍ଠାଟି ଲୋଡ୍ କରିବା ସ୍ଥଗିତ ରଖନ୍ତୁ
+stop	இந்த பக்கத்தை நினைவேற்றுவதை நிறுத்து
+stop	ఈ పేజిని లోడ్ చేయడం ఆపు
+stop	ಈ ಪುಟ ಲೋಡ್ ಆಗುತ್ತಿರುವುದನ್ನು ತಡೆಯಿರಿ
+stop	ഈ പേജ് ലോഡ് ചെയ്യുന്നത് നിര്‍ത്തുക
+stop	මෙම පිටුව ලබාගැනීම නවත්වන්න
+stop	หยุดโหลดหน้านี้
+stop	ຢຸດ​ໂຫຼດ​ຫນ້າ​ນີ້
+stop	ဤစာမျက်နှာကို ဖွင့်ခြင်းမှ ရပ်
+stop	ამ გვერდის ჩატვირთვის შეწყვეტა
+stop	ይህን ገፅ መጫን አቁም
+stop	បញ្ឈប់ដំណើរការទំព័រនេះ
+stop	このページの読み込みを停止します
+stop	停止加载此页
+stop	停止載入此網頁
+stop	停止載入這個網頁
+stop	해당 페이지 로드 중지
+reload	Actualiser cette page
+reload	Actualiser cette page, maintenir enfoncé pour obtenir davantage d'options
+reload	Actualiser cette page, patienter pour voir plus d'options
+reload	Ail-lwytho'r dudalen hon
+reload	Ail-lwythwch y dudalen hon, daliwch i weld rhagor o ddewisiadau
+reload	Atkārtoti ielādējiet šo lapu; turiet, lai redzētu citas opcijas
+reload	Atualizar esta página, premir sem soltar para ver mais opções
+reload	Az oldal újratöltése
+reload	Az oldal újratöltése – további lehetőségek megtekintéséhez tartsa lenyomva.
+reload	Bu sahifani yangilash
+reload	Bu sayfayı yeniden yükleyin
+reload	Bu sayfayı yeniden yükleyin, daha fazla seçeneği görmek için tutun
+reload	Bu səhifəni yenidən yükləyin
+reload	Bu səhifəni yenidən yükləyin, daha çox seçim üçün basıb saxlayın
+reload	Cargar página de nuevo
+reload	Deze pagina opnieuw laden
+reload	Diese Seite neu laden
+reload	Endurhlaða þessa síðu
+reload	Endurhlaða þessa síðu, haltu inni til að sjá fleiri valkosti
+reload	Genindlæs denne side
+reload	Herlaai hierdie bladsy
+reload	Herlaai hierdie bladsy, hou om meer opsies te sien
+reload	I-reload ang page na ito
+reload	I-reload ang pahinang ito, pindutin nang matagal upang makakita ng higit pang mga pagpipilian
+reload	Iš naujo įkelkite šį puslapį; palaukite, kol bus pateikta daugiau parinkčių
+reload	Kargatu berriro orri hau
+reload	Kargatu orria berriro eta, aukera gehiago ikusteko, eduki hau sakatuta
+reload	Laad deze pagina opnieuw, houd vast om meer opties te zien
+reload	Laadi see lehekülg uuesti
+reload	Laadige leht uuesti ja oodake, et näha rohkem valikuid
+reload	Last inn denne siden på nytt
+reload	Last inn denne siden på nytt – hold inne for flere alternativer
+reload	Lataa tämä sivu uudelleen
+reload	Läs in sidan igen
+reload	Muat semula halaman ini, tahan untuk melihat lagi pilihan
+reload	Muat ulang halaman ini
+reload	Muat ulang halaman ini, tahan untuk melihat opsi lainnya
+reload	Muatkan semula halaman ini
+reload	Načíst tuto stránku znovu
+reload	Načítať túto stránku, ďalšie možnosti zobrazíte podržaním
+reload	Obnoviť túto stránku
+reload	Odśwież stronę
+reload	Opdater denne side, og hold markøren for at se flere valgmuligheder
+reload	Pakia ukurasa huu upya
+reload	Pakia upya ukurasa huu, shikilia ili kuona chaguo zaidi
+reload	Phinda ulayishe ikhasi. bamba ukuze ubone okunye okungakhethwa
+reload	Phinda ulayishe leli khasi
+reload	Ponovno naložite to stran
+reload	Ponovno učitaj ovu stranicu
+reload	Ponovno učitajte ovu stranicu. Držite da vidite više opcija
+reload	Ponovo učitaj stranicu
+reload	Ponovo učitajte ovu stranicu
+reload	Ponovo učitajte ovu stranicu, zadržite da biste videli više opcija
+reload	Ponovo učitajte ovu stranicu, zadržite da biste vidjeli više opcija
+reload	Päivitä tämä sivu, näet lisää asetuksia painamalla pitkään
+reload	Pārlādēt šo lapu
+reload	Recarrega esta página; pressione para ver mais opções
+reload	Recarregar esta página
+reload	Reload this page
+reload	Reload this page, hold to see more options
+reload	Reîncarcă această pagină
+reload	Reîncărcați această pagină. Țineți apăsat pentru a vedea mai multe opțiuni
+reload	Ricarica questa pagina
+reload	Ricarica questa pagina, tieni premuto per visualizzare altre opzioni
+reload	Ringarkoje këtë faqe
+reload	Ringarkoje këtë faqe, mbaj shtypur për të parë më shumë opsione
+reload	Sahifani yangilash (bosib tursangiz, qo‘shimcha parametrlarni ko‘rishingiz mumkin)
+reload	Seite aktualisieren, für weitere Optionen gedrückt halten
+reload	Torna a carregar aquesta pàgina
+reload	Torneu a carregar aquesta pàgina, espereu per veure més opcions
+reload	Tải lại trang này
+reload	Tải lại trang này, giữ để xem các tùy chọn khác
+reload	Uppdatera sidan och vänta om du vill se fler alternativ
+reload	Vnovično nalaganje te strani, pridržite za prikaz več možnosti
+reload	Volve cargar esta páxina e agarda para ver máis opcións
+reload	Volver a cargar esta página
+reload	Volver cargar esta páxina
+reload	Vuelve a cargar esta página y espera para ver más opciones
+reload	Vuelve a cargar esta página y espera para ver más opciones.
+reload	Załaduj tę stronę ponownie. Przytrzymaj, by wyświetlić więcej opcji
+reload	Znovu načíst tuto stránku, další možnosti zobrazíte podržením.
+reload	Įkelti iš naujo šį puslapį
+reload	Επανάληψη φόρτωσης αυτής της σελίδας, πατήστε παρατεταμένα για δείτε περισσότερες επιλογές
+reload	Επαναφόρτωση αυτής της σελίδας
+reload	Бул баракты кайра жүктөп, көбүрөөк параметр көрүү үчүн коё бербей кармап туруңуз
+reload	Бул бетти кайра жүктөө
+reload	Бұл бетті қайта жүктеу
+reload	Зарежда повторно тази страница
+reload	Обновить страницу (удерживайте, чтобы отобразить дополнительные параметры)
+reload	Обновить эту страницу
+reload	Осы бетті қайта жүктеу, қосымша опцияларды көру үшін ұстап тұрыңыз
+reload	Пак вчитај страница
+reload	Перазагрузіце старонку
+reload	Перазагрузіць гэту старонку (утрымлівайце, каб убачыць больш варыянтаў)
+reload	Перезавантажити цю сторінку
+reload	Перезавантажити цю сторінку. Утримуйте, щоб побачити інші варіанти
+reload	Повторно вчитај ја страницава, задржи за приказ на повеќе опции
+reload	Поново учитајте ову страницу
+reload	Поново учитајте ову страницу, задржите да бисте видели више опција
+reload	Презареждане на тази страница – задръжте, за да видите още опции
+reload	Энэ хуудсыг дахин ачаалла
+reload	Энэ хуудсыг дахин ачаална уу. Түр хүлээн нэмэлт сонголтуудыг харна уу.
+reload	Վերաբեռնել այս էջը
+reload	Վերաբեռնել էջը (սեղմած պահեք՝ լրացուցիչ ընտրանքները տեսնելու համար)
+reload	יש לטעון מחדש את הדף, אפשר ללחוץ לחיצה ארוכה כדי להציג אפשרויות נוספות
+reload	רענון הדף
+reload	إعادة تحميل هذه الصفحة
+reload	إعادة تحميل هذه الصفحة، انتظر لمشاهدة المزيد من الخيارات
+reload	اس صفحہ کو دوبارہ لوڈ کریں، مزید اختیارات دیکھنے کیلئے روکیں
+reload	بار کردن مجدد این صفحه
+reload	بار کردن مجدد این صفحه، آن را نگهدارید تا گزینه‌های بیشتری را ببینید
+reload	یہ صفحہ دوبارہ لوڈ کریں
+reload	यस पृष्ठलाई पुन: लोड गर्नुहोस्, थप विकल्पहरू हेर्नको लागि होल्ड गर्नुहोस्
+reload	यस पृष्ठलाई रिलोड गर्नुहोस्
+reload	यह पेज फिर लोड करें, ज़्यादा विकल्प देखने के लिए रोककर रखें
+reload	यह पेज फिर से लोड करें
+reload	हे पेज रीलोड करा
+reload	हे पेज रीलोड करा, अधिक पर्याय पहाण्यासाठी होल्ड करा
+reload	এই পৃষ্ঠাটি রিলোড করুন
+reload	এই পৃষ্ঠাটি রিলোড করুন, আরও বিকল্প দেখতে ধরে থাকুন
+reload	এই পৃষ্ঠাটো পুনৰ ল'ড কৰক
+reload	এই পৃষ্ঠাটো পুনৰ ল'ড কৰি অধিৰক বিকল্পৰ বাবে টিপি ধৰি ৰাখক
+reload	ਇਸ ਪੰਨੇ ਨੂੰ ਰੀਲੋਡ ਕਰਨ ਲਈ, ਹੋਰ ਚੋਣਾਂ ਦੇਖਣ ਲਈ ਹੋਲਡ ਕਰੋ
+reload	ਇਹ ਪੰਨਾ ਰੀਲੋਡ ਕਰੋ
+reload	આ પેજને ફરીથી લોડ કરો
+reload	આ પેજને ફરીથી લોડ કરો, વધુ વિકલ્પો જોવા માટે દબાવી રાખો
+reload	ଏହି ପୃଷ୍ଠାକୁ ପୁନଃଲୋଡ୍ କରି ଅଧିକ ବିକଳ୍ପ ଦେଖିବା ପାଇଁ ଦବାଇ ରଖନ୍ତୁ
+reload	ଏହି ପୃଷ୍ଠାଟି ପୁନଃଲୋଡ୍ କରନ୍ତୁ
+reload	இந்தப் பக்கத்தை மீண்டும் ஏற்று
+reload	மேலும் விருப்பங்களைக் காண இந்தப் பக்கத்தை மீண்டும் ஏற்றி காத்திருக்கவும்
+reload	ఈ పేజీని మళ్లీ లోడ్ చేయండి, మరిన్ని ఎంపికలను చూడటానికి దీనిపై కర్సర్ ఉంచండి
+reload	ఈ పేజీని మళ్లీ లోడ్ చేయి
+reload	ಈ ಪುಟವನ್ನು ಮರು ಲೋಡ್ ಮಾಡಿ, ಇನ್ನಷ್ಟು ಆಯ್ಕೆಗಳನ್ನು ವೀಕ್ಷಿಸಲು ಒತ್ತಿಹಿಡಿಯಿರಿ
+reload	ಈ ಪುಟವನ್ನು ರೀಲೋಡ್ ಮಾಡಿ
+reload	ഈ പേജ് വീണ്ടും ലോഡ് ചെയ്യുക
+reload	കൂടുതൽ ഓപ്‌ഷനുകൾ കാണുന്നതിന് ഈ പേജ് വീണ്ടും ലോഡ് ചെയ്‌ത് ഹോൾഡ് ചെയ്യുക
+reload	මෙම පිටුව නැවත ලබාගන්න
+reload	මෙම පිටුව ප්‍රවේශනය කරන්න, තවත් අභිරුචි බැලීමට අල්ලාගෙන සිටින්න
+reload	โหลดหน้านี้ใหม่
+reload	โหลดหน้าเว็บนี้ซ้ำ กดค้างไว้เพื่อดูตัวเลือกเพิ่มเติม
+reload	ໂຫຼດໜ້ານີ້ຄືນໃໝ່, ກົດຄ້າງໄວ້ ເພື່ອເບິ່ງທາງເລືອກເພີ່ມເຕີມ
+reload	ဤစာမျက်နှာကို ပြန်ဖွင့်ပါ၊ နောက်ထပ်ရွေးချယ်စရာများကို ကြည့်ရန် ဖိထားပါ
+reload	ဤစာမျက်နှာအား ပြန်ဖွင်
+reload	ამ გვერდის ხელახლა ჩატვირთვა
+reload	გადატვირთეთ ეს გვერდი, გააჩერეთ რათა დაიხნახოთ მეტი ფუნქციები
+reload	ይህን ገፅ ዳግም ይጫኑ፣ ተጨማሪ አማራጮችን ለማየት ይያዙት
+reload	ይህን ገፅ ዳግም ጫን
+reload	ដំណើរការទំព័រនេះឡើងវិញ កាន់ឲ្យជាប់ដើម្បីមើលជម្រើសច្រើនទៀត
+reload	ដំណើរការទំព័រឡើងវិញ
+reload	​ໂຫຼດ​ຫນ້າ​ນີ້ຄືນອີກ
+reload	このページを再読み込みするには、詳細オプションが表示されるまで押し続けます
+reload	ページを再読み込み
+reload	重新加载此网页，按下可查看更多选项
+reload	重新加载此页
+reload	重新載入網頁
+reload	重新載入這個網頁
+reload	重新載入這個網頁 (按住即可查看更多選項)
+reload	옵션을 더 보려면 이 페이지를 새로고친 다음 누르기
+reload	페이지 새로고침

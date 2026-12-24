@@ -27,7 +27,10 @@ class Holder {
 }
 const cases = {
   leave() {
-    return rounds;  // @leave
+    const last = globalThis.leaving;
+    globalThis.stoppedIn = rounds;  // @leave
+    // Set at the stop, so this is the rest of the task that was stopped.
+    if (!last && globalThis.leaving) said('task');
   },
   name() {
     const named = {['f\ud800n']() {
@@ -113,6 +116,17 @@ const cases = {
 };
 const [name] = location.search.slice(1).split('&');
 let rounds = 0;
+// What a page that goes still does. Each beacon has all of it so far, in order.
+const did = [];
+function said(what) {
+  did.push(what);
+  navigator.sendBeacon('/__beacon?m=' + encodeURIComponent('pausing:goodbye:' + location.search.slice(1)),
+                       JSON.stringify(did));
+}
+if (name === 'leave') {
+  for (const each of ['pagehide', 'unload']) addEventListener(each, () => said(each));
+  document.addEventListener('visibilitychange', () => said('visibilitychange'));
+}
 // How a tab is told from the others in the browser's list.
 document.title = 'pausing ' + location.search.slice(1);
 REB.beacon('pausing:open:' + location.search.slice(1));

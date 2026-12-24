@@ -333,11 +333,17 @@ class PausingCases(unittest.TestCase):
 
     def test_a_page_that_left_is_told_from_one_that_crashed(self):
         left = {"availability": "available", "document": False, "paused": False, "last_clear": "navigated",
-                "loaded": True}
+                "loaded": True, "did": ["task", "pagehide", "visibilitychange", "unload"]}
         self.assertEqual(cases.judge_leave(left), [])
+        self.assertEqual(cases.judge_leave({**left, "did": ["task", "pagehide", "unload"]}), [])
+        self.assertEqual(cases.judge_leave({**left, "did": None}), [])
         self.assertEqual(cases.judge_leave({**left, "loaded": None}), [])
         self.assertEqual(cases.judge_leave({**left, "last_clear": "peer_lost", "loaded": False}),
                          ["last_clear is 'peer_lost', expected 'navigated'", "the next page did not load"])
+        # What the browser before #799 did, and one that ends the stop too late for the task.
+        for did in ([], ["task"], ["pagehide", "visibilitychange", "unload", "task"],
+                    ["task", "task", "pagehide", "unload"]):
+            self.assertEqual(len(cases.judge_leave({**left, "did": did})), 1, did)
         # A state nobody read is not a page that went.
         unread = {**left, "availability": "unknown", "document": True, "paused": None}
         self.assertEqual(len(cases.judge_leave(unread)), 3)

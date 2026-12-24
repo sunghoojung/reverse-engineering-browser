@@ -605,7 +605,7 @@ class Session final {
     }
     if (request.operation == NativeConsoleOperation::kEvaluate ||
         (operation && *operation == "evaluate"))
-      last_evaluation_ = request.request_id;
+      last_evaluation_.HandedOver(request.request_id, turn);
     std::optional<WatchCommand> watch;
     if (operation && *operation == "watch") {
       const auto* rules = command->FindDict("rules");
@@ -910,7 +910,7 @@ class Session final {
       Activity event{.event_id = next_activity_++,
                      .document_id = target.id,
                      .resource_id = info.request_id,
-                     .after_request_id = last_evaluation_,
+                     .after_request_id = last_evaluation_.request_id(),
                      .origin = std::move(origin),
                      .method = info.method,
                      .status = info.http_status_code,
@@ -936,7 +936,7 @@ class Session final {
   std::deque<Activity> activity_;
   std::size_t activity_bytes_ = 0;
   std::uint64_t next_activity_ = 1;
-  std::uint64_t last_evaluation_ = 0;
+  NativeConsoleLastEvaluation last_evaluation_;
   unsigned activity_drops_ = 0;
 
   // Metadata and weak document references only; no V8 objects are retained.

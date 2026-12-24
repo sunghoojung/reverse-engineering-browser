@@ -135,7 +135,8 @@ def check(binary, browser):
                     awaited = runtime("await", handle=awaited["handle"])["value"]
                 assert awaited["type"] == "number" and awaited["text"] == "42", awaited
                 deferred = runtime("evaluate", source="await new Promise(resolve => setTimeout(() => resolve(43), 500))")["value"]
-                assert deferred["type"] == "promise", deferred
+                # The browser before #799 does not say that the command waits.
+                assert deferred["type"] == "promise" and deferred["top_level_await"] is True, deferred
                 assert runtime("await", handle=deferred["handle"])["status"] == "pending"
                 assert runtime("store", handle=deferred["handle"])["status"] == "error"
                 last_deferred = runtime("last")["value"]
@@ -148,7 +149,7 @@ def check(binary, browser):
                     time.sleep(.05)
                 assert settled["status"] == "ok" and settled["value"]["text"] == "43", settled
                 promise = runtime("evaluate", source="Promise.resolve(42)")["value"]
-                assert promise["type"] == "promise", promise
+                assert promise["type"] == "promise" and "top_level_await" not in promise, promise
                 assert runtime("await", handle=promise["handle"])["value"]["text"] == "42"
                 # An object that resembles the engine wrapper remains user
                 # evidence, including its property descriptor and getter.

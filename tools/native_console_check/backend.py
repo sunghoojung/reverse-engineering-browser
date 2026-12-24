@@ -187,6 +187,7 @@ def check_backend(binary, backend):
             command("release", handle=obj["handle"])
             assert command("inspect", handle=obj["handle"], offset=0)["status"] == "error"
             promise = command("evaluate", source="await Promise.resolve(42)")["value"]
+            assert promise["top_level_await"] is True, promise
             assert command("await", handle=promise["handle"])["value"]["text"] == "42"
             command("cancel", handle=promise["handle"])
             assert command("await", handle=promise["handle"])["status"] == "error"
@@ -203,6 +204,7 @@ def check_backend(binary, backend):
             command("monitor", handle=dom["handle"])
             command("unmonitor", handle=dom["handle"])
             waiting = command("evaluate", source="new Promise(() => {})")["value"]
+            assert "top_level_await" not in waiting, waiting
             assert command("await", handle=waiting["handle"])["status"] == "pending"
             command("cancel", handle=waiting["handle"])
             assert command("await", handle=waiting["handle"])["status"] == "error"

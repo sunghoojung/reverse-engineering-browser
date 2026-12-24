@@ -18,7 +18,8 @@ function createNativeConsoleTranscript(ctx) {
   // compressed into it rather than past it, where its newest rows would be
   // out of reach.
   const transcriptExtent = 1 << 24;
-  const entries = [], owners = new WeakMap();
+  const entries = [];
+  let owners = new WeakMap();
   // shown is the filtered order. tops[i] is where shown[i] starts and
   // tops[shown.length] is the transcript's height; an entry that was never
   // rendered counts as the median rendered height until it is, so one very
@@ -306,12 +307,14 @@ function createNativeConsoleTranscript(ctx) {
     },
     clear() {
       detach(from, to); from = to = 0;
-      entries.length = 0; shown = []; tops = [0]; stale = false; heights.clear(); measured = 0; typical = 24; typicalStale = false;
+      entries.length = 0; owners = new WeakMap(); shown = []; tops = [0]; stale = false; heights.clear(); measured = 0; typical = 24; typicalStale = false;
       follow = true; ctx.unread = 0; position = shift = laid = 0; compressed = false; jump = null;
       pull = scrolling = false; held = 0;
       controls.output.style.paddingTop = controls.output.style.paddingBottom = '0px';
     },
     latest,
+    // Whether a live row is one of the transcript's, rendered or not.
+    holds: row => owners.has(row),
     // Live rows that match, rendered or not.
     find: predicate => entries.filter(entry => !entry.build && predicate(entry.node)),
     // Scrolls one entry to the middle of the viewport and returns its row.

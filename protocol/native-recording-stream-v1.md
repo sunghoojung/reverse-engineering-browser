@@ -1033,12 +1033,12 @@ mean the same whichever compiler made the running code:
 
 | Word | Meaning |
 | --- | --- |
-| 0, 1 | The bytes of stack used and the limit in bytes. They are the machine's |
+| 0, 1 | The bytes of stack used, and in the low 32 bits of word 1 the limit in bytes. They are the machine's. The high 32 bits of word 1 are 1: words 8 and 9 count from the end of the frame, as said there |
 | 2, 3 | How many functions of the page were on the stack: of JavaScript, then of WebAssembly. Inlined ones count. V8's own do not, nor does the function of V8's through which JavaScript calls WebAssembly: it has a frame only until V8 has made code for the call |
 | 4 | A digest of where each of them stood. The number of a script is not in it |
 | 5, 6, 7 | The place in the innermost one, in the words of [`host_place`](#the-light-stream): the entry of the function (offset 0) when that found no room for its own frame. All 0 when no code of the page is on the stack |
-| 8 | The bytes that were left below the frame of that function, signed. Less than 0 when it found no room itself |
-| 9 | The bytes from there to where V8 found no more room |
+| 8 | The bytes that were left below the frame of that function, signed. The frame ends before what the function pushed for the call it was in, so the arguments of the call are among these bytes. Less than 0 when the function found no room itself |
+| 9 | The bytes from the same place to where V8 found no more room |
 | 10 | A digest of the variables of the innermost function of JavaScript: its `this`, its contexts, its parameters and its registers, one level deep, by the values that the page can read |
 | 11 and on | Which of them are in the digest: bit n % 64 of word 11 + n / 64 for the variable n, in that order. Optimized code keeps only those that the function still reads |
 
@@ -1046,8 +1046,9 @@ The last words are for the functions of V8's own that need room, such as
 `Math.max(...list)`, `String.fromCharCode.apply(null, bytes)` and `JSON.stringify` of
 something deep. The page may have made the same call from the same place many
 times, with as many functions below, and only the values tell the one that had no
-room. How far V8 came in it, which the page sees when V8 called it on the way,
-follows from word 8.
+room. How far V8 came in it follows from word 8. The page sees that when V8 called it on
+the way, or when it makes the same call with one argument more each time until V8 has no
+room for them.
 
 A `SyntaxError` of a regular expression that V8 had no stack to read, and a text of
 an error that the page's own `Error.prepareStackTrace` did not make because the
@@ -1056,6 +1057,11 @@ stack was full, have this record too.
 Before V8 patch `0054` the record had the words 0 and 1, and in a light stream word 2.
 It was then not told which call of V8's own ran out, functions of WebAssembly were in no
 count, and V8's own through which JavaScript calls them counted where they had a frame.
+
+Development builds, never a released one, had words 8 and 9 from below what the function
+had pushed. The high 32 bits of their word 1 are 0, and how much was pushed is not in the
+recording. `reb-replay` refuses such a recording at the first full stack in one of V8's own
+functions, and says that a development build made it.
 
 **`host_write`.** The embedder changed an entity through the V8 API, after the
 entity crossed. Write kinds and their words, every cell after the target a

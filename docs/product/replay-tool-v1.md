@@ -183,6 +183,9 @@ While running, at the word that needs it:
   met it while entering a function and the replay runs out at one of V8's earlier checks
   instead. Which check a recorded page reached depends on how its process was laid
   out, so one program's recordings can replay and another's be refused;
+- a full stack in one of V8's own functions, when a
+  [development build](../../protocol/native-recording-stream-v1.md#where-the-stack-ran-out)
+  of the browser made the recording and says how much room there was in an older form;
 - memory shared with another thread, and dropped crossings. The bytes of a
   streaming WebAssembly compilation that came on another thread are such a
   crossing;
@@ -709,7 +712,8 @@ promises of the page's asynchronous WebAssembly calls, a light recording of vers
 - **A full stack** is where the recording says, whatever the size of a frame here: with
   as many functions of the page on the stack, at the same places, and the same values in the
   innermost one. When it was one of V8's own functions that found no room, the replay
-  leaves it as much as it had, so V8 comes as far in it and calls the page as often. The
+  leaves it as much as it had below the frame of the function that called it. So it takes as
+  many arguments before it throws, and V8 comes as far in it and calls the page as often. The
   frames of V8's own functions have the same size only in a program of the same build.
   When V8 came another way down and had called the page before, `recording_lacks` says so.
 - **Memory** is refused where the recording says that it was, by the number of the

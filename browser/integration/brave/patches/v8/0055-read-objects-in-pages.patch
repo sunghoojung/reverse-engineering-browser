@@ -2766,7 +2766,7 @@ index 659221fa..1ab42a09 100644
      "trace-extension.cc",
      "trace-extension.h",
 diff --git a/test/cctest/test-reb-host-inputs.cc b/test/cctest/test-reb-host-inputs.cc
-index ae839b01..ea5d3c00 100644
+index a55dbf11..c6bc29db 100644
 --- a/test/cctest/test-reb-host-inputs.cc
 +++ b/test/cctest/test-reb-host-inputs.cc
 @@ -1179,6 +1179,30 @@ UNINITIALIZED_TEST(RebHostThrowingCallbackAndThrowingEntry) {

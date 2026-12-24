@@ -212,7 +212,10 @@ mod tests {
         assert!(!waits_for_the_capture(&state(json!({}))));
         // The capture browser's dialog holds no command of a disposable one.
         let mut disposable = running.clone();
-        disposable.as_object_mut().unwrap().remove("document_source");
+        disposable
+            .as_object_mut()
+            .unwrap()
+            .remove("document_source");
         assert!(!waits_for_the_capture(&disposable));
 
         let confirm = json!({"kind":"confirm","blocks_input":true,"title":"a.test says"});

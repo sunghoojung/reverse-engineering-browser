@@ -227,13 +227,13 @@ An answer that is only late ends nothing. A page does not answer while it has a
 dialog open or while one of its scripts keeps running. A request that was sent
 whole and has no byte of an answer at its deadline is therefore owed: the state
 says `busy`, with the last known documents and, for a dialog, `dialog`; every
-action that needs the browser answers 408 (`dialog_open` for a page's dialog,
+action that needs the browser answers 504 (`dialog_open` for a page's dialog,
 otherwise `timeout`, or `command_outcome_unknown` for one that was sent, such
 as a Stop) and sends nothing; and the next request first reads the owed answer,
 checks it against its own request and drops it. A clean-up command of a
 Disconnect owes nothing: at its deadline the backend sends its Stop in the same
 request and waits for the answer to that. A page that had not begun with it is
-answered for at once, `408` saying that nothing was done and to send `stop`
+answered for at once, `504` saying that nothing was done and to send `stop`
 again, and the connection is kept. The backend does so only where the listing
 says that the browser answers a Stop whatever the page does (flag 4): a browser
 from before 2026-12-23 ends its one Console connection over a Stop its page does

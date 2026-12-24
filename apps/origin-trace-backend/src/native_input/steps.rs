@@ -140,7 +140,7 @@ const DIALOG_WAIT: Duration = Duration::from_millis(400);
 /// `done` says what was or was not sent.
 pub(super) fn out_of_time(done: &str) -> Error {
     Error::new(
-        408,
+        504,
         format!(
             "The browser answered too slowly for this action to finish within its 25 seconds. {done}"
         )

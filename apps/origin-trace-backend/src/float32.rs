@@ -159,7 +159,7 @@ fn open(root: &Path, input: &Input) -> Result<Side> {
             let record =
                 evidence::find_artifact(root, artifact_id).map_err(|error| match error.status {
                     404 => error.with_code(Code::TargetUnavailable),
-                    408 => error.with_code(Code::Timeout),
+                    504 => error.with_code(Code::Timeout),
                     _ => error,
                 })?;
             if record["session_id"] != *session_id {

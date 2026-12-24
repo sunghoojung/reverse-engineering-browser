@@ -279,7 +279,7 @@ fn a_lookup_past_its_deadline_keeps_its_progress() {
     fs::write(&path, [record(1), record(2)].concat()).unwrap();
     assert_eq!(
         find(root.path(), "1", Instant::now()).unwrap_err().status,
-        408
+        504
     );
     assert_eq!(lookup(root.path(), "2").unwrap()["artifact_id"], "2");
 }

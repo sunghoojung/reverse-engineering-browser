@@ -236,7 +236,7 @@ fn unavailable(message: &str) -> Error {
 
 fn uncertain(cause: Cause, message: &str) -> Error {
     let status = if matches!(cause, Cause::Timeout) {
-        408
+        504
     } else {
         422
     };

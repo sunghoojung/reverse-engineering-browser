@@ -328,8 +328,8 @@ mod tests {
     }
     #[test]
     fn legacy_text_and_status_do_not_classify_reasons() {
-        let error = Error::new(408, "secret: cancelled stale target timed out");
-        assert_eq!(error.status, 408);
+        let error = Error::new(504, "secret: cancelled stale target timed out");
+        assert_eq!(error.status, 504);
         assert_eq!(
             error.to_string(),
             "secret: cancelled stale target timed out"

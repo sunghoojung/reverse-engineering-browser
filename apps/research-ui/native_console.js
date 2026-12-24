@@ -541,7 +541,7 @@
     // Returned is not finished: a command can still wait in its own top-level
     // await, which can end long after this, or be left.
     scope.progress = status => {
-      commandStatus.textContent = `#${scope.command} · ${{ok: 'Complete', stopped: 'Stopped', waiting: 'Waiting', left: 'Stopped waiting'}[status] ?? status}`;
+      commandStatus.textContent = `#${scope.command} · ${{ok: 'Complete', left: 'Stopped waiting'}[status] ?? status[0].toUpperCase() + status.slice(1).replaceAll('_', ' ')}`;
       commandRow.dataset.level = ['ok', 'waiting', 'left'].includes(status) ? 'result' : 'error'; changedRow(commandRow);
     };
     try {

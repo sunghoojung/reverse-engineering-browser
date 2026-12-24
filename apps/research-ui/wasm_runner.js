@@ -60,10 +60,11 @@ function wasmRunOutcomeText(record) {
   return `${label}${outcome.trap_kind ? ` (${outcome.trap_kind})` : ''} · ${outcome.phase ?? 'unknown'} phase`;
 }
 
-/** What a failed response without a server message means, by status: a 4xx
- * or 503 was refused before the module ran; a 500 may come after it ran. */
+/** What a failed response without a server message means, by status: a 4xx,
+ * a 503 or a 504 came before the module ran; a 500 may come after it ran. */
 function wasmRunFailureText(status) {
   if (status === 503) return 'The runner is unavailable (503). Nothing ran.';
+  if (status === 504) return 'The module was not found in time (504). Nothing ran.';
   if (status >= 400 && status < 500) return `The run was refused (${status}). Nothing ran.`;
   return `The run failed in the backend (${status}). The function may have run, but no record was returned.`;
 }

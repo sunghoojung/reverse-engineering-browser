@@ -50,7 +50,7 @@ async fn reading_the_console_under_a_dialog_says_busy_and_ends_nothing() {
         .action(&json!({"action":"connect_live","binding_id":"42","target_id":"22","confirm_live":true}))
         .await
         .unwrap_err();
-    assert_eq!((error.status, error.reason.code), (408, Code::Timeout));
+    assert_eq!((error.status, error.reason.code), (504, Code::Timeout));
     release(&directory);
     let state = console.state().await;
     assert_eq!(state["binding_state"], "ready");
@@ -71,7 +71,7 @@ async fn a_connected_console_and_its_stop_wait_out_a_dialog() {
     let evaluated = sent(&directory, 3);
     hold(&directory);
     let error = console.action(&evaluate).await.unwrap_err();
-    assert_eq!((error.status, error.reason.code), (408, Code::Timeout));
+    assert_eq!((error.status, error.reason.code), (504, Code::Timeout));
     assert!(
         error.message.contains("nothing was sent"),
         "{}",
@@ -85,7 +85,7 @@ async fn a_connected_console_and_its_stop_wait_out_a_dialog() {
     assert_eq!(state["selected_target_id"], "22");
     let stop = json!({"action":"stop","session_id":identity});
     let error = console.action(&stop).await.unwrap_err();
-    assert_eq!(error.status, 408);
+    assert_eq!(error.status, 504);
     assert!(
         error.message.contains("send stop again"),
         "{}",
@@ -118,7 +118,7 @@ async fn a_command_a_page_does_not_answer_is_stopped_once() {
     let error = console.action(&stop).await.unwrap_err();
     assert_eq!(
         (error.status, error.reason.code),
-        (408, Code::CommandOutcomeUnknown),
+        (504, Code::CommandOutcomeUnknown),
         "the page had begun with it"
     );
     assert!(
@@ -149,7 +149,7 @@ async fn an_older_browser_is_waited_for_and_sent_no_stop() {
     console.action(&evaluate(&identity)).await.unwrap();
     std::fs::write(directory.path().join("silent-page"), "").unwrap();
     let stop = json!({"action":"stop","session_id":identity});
-    assert_eq!(console.action(&stop).await.unwrap_err().status, 408);
+    assert_eq!(console.action(&stop).await.unwrap_err().status, 504);
     for _ in 0..2 {
         let state = console.state().await;
         assert_eq!(state["binding_state"], "connected", "{state}");
@@ -275,7 +275,7 @@ async fn a_browser_that_stays_too_busy_says_so_and_keeps_the_console() {
         console.state().await
     });
     let error = read.unwrap_err();
-    assert_eq!((error.status, error.reason.code), (408, Code::Timeout));
+    assert_eq!((error.status, error.reason.code), (504, Code::Timeout));
     assert!(error.message.contains("too busy"), "{}", error.message);
     assert_eq!(state["binding_state"], "connected", "{state}");
     assert_eq!(state["busy"], true);

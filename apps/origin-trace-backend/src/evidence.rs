@@ -493,7 +493,7 @@ fn manifest_records(
     loop {
         if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
             return Err(Error::new(
-                408,
+                504,
                 "Artifact manifest read exceeded its deadline",
             ));
         }

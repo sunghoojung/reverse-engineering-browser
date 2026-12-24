@@ -638,7 +638,7 @@ def look_held(api: Api, fx: Fixture) -> dict:
 
 def judge_held(seen: dict) -> list[str]:
     # `ok` would mean that the page was never held.
-    problems = unlike("Disconnect while the page is held", seen["held"], "HTTP 408")
+    problems = unlike("Disconnect while the page is held", seen["held"], "HTTP 504")
     if seen["listed"] != "connected":
         problems.append(f"the Console was {seen['listed'] or 'busy'} after {seen['seconds']} s, with the page held")
     return problems + unlike("Disconnect afterwards", seen["free"], True) + unlike("6 * 7", seen["then"], "42")

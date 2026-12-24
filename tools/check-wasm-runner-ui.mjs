@@ -184,6 +184,7 @@ assert.match(error.textContent, /Argument 1/);
 // Without a server message, the status decides whether code may have run.
 assert.match(wasmRunFailureText(409), /Nothing ran/);
 assert.match(wasmRunFailureText(503), /Nothing ran/);
+assert.match(wasmRunFailureText(504), /Nothing ran/);
 assert.doesNotMatch(wasmRunFailureText(500), /Nothing ran/);
 assert.match(wasmRunFailureText(500), /may have run/);
 byLabel('Arguments').value = 'i32 7, i32 5';

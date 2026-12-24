@@ -133,7 +133,7 @@ index 3c887566..94093cd7 100644
              std::to_string(replayer == nullptr ? 0 : replayer->answered()) +
              ",\n  \"records_played\": " +
 diff --git a/src/reb-replay/session.cc b/src/reb-replay/session.cc
-index 4bd06812..5d04dad7 100644
+index 1f257ca6..3d937b84 100644
 --- a/src/reb-replay/session.cc
 +++ b/src/reb-replay/session.cc
 @@ -200,7 +200,7 @@ Session::~Session() = default;
@@ -146,7 +146,7 @@ index 4bd06812..5d04dad7 100644
  }
  
 diff --git a/src/reb-replay/session.h b/src/reb-replay/session.h
-index 48924a7b..2e682044 100644
+index 06ee13eb..af24331f 100644
 --- a/src/reb-replay/session.h
 +++ b/src/reb-replay/session.h
 @@ -137,10 +137,12 @@ class Session final : public ReplayHost, public v8::NativeRecordingSink {

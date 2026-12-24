@@ -37,11 +37,11 @@ readonly check_pin_only replay_program_only
 # reb-replay-vX.Y.Z-macos-arm64.zip on the same prerelease, or none for a
 # browser published without one, as v0.6.1 and every one before it.
 readonly brave_name=Brave-Browser-Development-v0.6.2-macos-arm64
-readonly source_url=PLACEHOLDER
-readonly brave_sha256=PLACEHOLDER
-readonly provenance_sha256=PLACEHOLDER
-readonly replay_sha256=PLACEHOLDER
-readonly build_source=PLACEHOLDER
+readonly source_url=https://github.com/sunghoojung/reverse-engineering-browser/releases/download/brave-0.6.2-a10ba3c
+readonly brave_sha256=268ba0a5923fc3b5776c77daac9130e42c7ce84e7cc0345ddc515cc606cf946c
+readonly provenance_sha256=3a626c259e1bc8335103c3929ec292de80ff852101da5fffe3a2f8d20b937c5f
+readonly replay_sha256=5a93a9d04676754ceeeaedbee9d1698a3bb807baee20f3375be0a0d324462264
+readonly build_source=a10ba3c09b9bed84d0708a1e0656bc497db134ee
 # END reviewed paired browser pin
 
 readonly plist=apps/research-ui/macos/Info.plist

@@ -13,7 +13,10 @@ use super::{
     light::light_words,
     reader::open,
 };
-use crate::recording_stream::words::{Word, classify, kind};
+use crate::recording_stream::{
+    index::CHECKPOINT_WORDS,
+    words::{Word, classify, kind},
+};
 use serde_json::Value;
 use std::{collections::BTreeMap, fs, path::Path};
 
@@ -73,6 +76,9 @@ fn without_clocks_and_digest(mut words: Vec<u64>) -> Vec<u64> {
 /// What is not held, by the verifier's names, counted by the reader.
 fn read_by_reader(disk: &Disk) -> BTreeMap<String, u64> {
     let reader = open(disk, 1);
+    // As the app does. `open` takes a checkpoint every 8 words, and each holds
+    // the whole stack: 10 GB for V8's recording of a full one.
+    reader.set_checkpoint_interval(CHECKPOINT_WORDS);
     reader.build(None).unwrap();
     let verdict = reader.verdict(None).unwrap();
     let inputs = serde_json::to_value(&verdict.inputs).unwrap();

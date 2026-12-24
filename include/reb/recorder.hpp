@@ -48,8 +48,12 @@ struct RecorderOptions final {
   // The longest the drain sleeps when nothing is waiting. A ring of 4 MiB
   // holds a few milliseconds of a fast producer, so this stays small.
   std::uint32_t idle_sleep_max_us = 4000;
-  // How long `Finish` waits for producers that are still alive to end.
-  std::uint32_t end_grace_ms = 3000;
+  // How long `Finish` waits for producers that are still alive to end. The wait
+  // is over with the last of them. On a busy machine the processes of background
+  // tabs, which run at a low priority, outlived their browser by more than three
+  // seconds, and their streams read as not whole. The launcher ends a recorder
+  // after 60 seconds, which leaves the rest of them for the last words.
+  std::uint32_t end_grace_ms = 20000;
   // How long the last manifest keeps trying when the volume refuses it for room
   // after the reserve was handed back: a file system gives the blocks of a
   // removed file back when a later transaction commits (APFS took up to three

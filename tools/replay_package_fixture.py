@@ -18,7 +18,7 @@ def write_folder(folder, **about):
         (folder / name).write_bytes(f"synthetic {name} of {about.get('sources', 'a19ba7a2')}".encode())
     os.chmod(folder / replay_package.PROGRAM, 0o755)
     record = {
-        "schema": replay_package.SCHEMA, "release": "v0.6.1", "platform": "macOS arm64",
+        "schema": replay_package.SCHEMA, "release": "v0.6.2", "platform": "macOS arm64",
         "build_source_commit": "b" * 40, "browser_cdhash": "c" * 40, "pins": PINS, "v8_version": "15.7.112.43",
         "v8_patches": [{"name": "0056-name-the-sources-of-a-recording.patch", "sha256": "d" * 64}],
         "sources": "a19ba7a2",
@@ -34,7 +34,7 @@ def write_record(folder, record):
     (Path(folder) / replay_package.RECORD).write_text(json.dumps(record, indent=1) + "\n")
 
 
-def write_archive(folder, into, release="v0.6.1"):
+def write_archive(folder, into, release="v0.6.2"):
     archive = Path(into) / f"reb-replay-{release}-macos-arm64.zip"
     replay_package.write_archive(folder, archive)
     return archive

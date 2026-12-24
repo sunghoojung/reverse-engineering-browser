@@ -368,7 +368,7 @@ These pins moved from Brave `v1.95.52` (Chromium `151.0.7922.108`) in #439 by
 file-level replay of every patch, without an initialized checkout, and the
 v0.6.0 Brave was the first build from them. A pin change needs a fresh pinned
 checkout and full build; `adopt`, `advance-patch` and `--carry` do not cover it. The
-[v0.6.1 runbook](paired-release.md#build-runbook-for-v061) orders the next build
+[v0.6.2 runbook](paired-release.md#build-runbook-for-v062) orders the next build
 from the same pins and its acceptance.
 
 A full browser build does **not** compile the proxy preparation-only targets by

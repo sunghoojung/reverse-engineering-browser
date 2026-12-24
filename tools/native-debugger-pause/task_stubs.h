@@ -80,7 +80,16 @@ namespace base {
 // base/task/*.h
 class SingleThreadTaskRunner : public RefCountedThreadSafe<SingleThreadTaskRunner> {
  public:
-  explicit SingleThreadTaskRunner(std::optional<stand_in::Queue> queue) : queue_(queue) {}
+  explicit SingleThreadTaskRunner(std::optional<stand_in::Queue> queue) : queue_(queue) {
+    if (!queue_) {
+      // A thread of the pool, which takes one task after the other.
+      std::thread([tasks = tasks_] {
+        while (true) {
+          tasks->Next().Run();
+        }
+      }).detach();
+    }
+  }
   virtual ~SingleThreadTaskRunner() = default;
   // The one thread that asks is the browser's.
   static scoped_refptr<SingleThreadTaskRunner> GetCurrentDefault() {
@@ -93,9 +102,7 @@ class SingleThreadTaskRunner : public RefCountedThreadSafe<SingleThreadTaskRunne
     if (queue_) {
       stand_in::World::Get().Post(*queue_, std::move(task), delay);
     } else {
-      std::thread([held = std::make_shared<OnceClosure>(std::move(task))] {
-        std::move(*held).Run();
-      }).detach();
+      tasks_->Add(std::move(task));
     }
     return true;
   }
@@ -105,8 +112,31 @@ class SingleThreadTaskRunner : public RefCountedThreadSafe<SingleThreadTaskRunne
   }
 
  private:
+  class Tasks {
+   public:
+    void Add(OnceClosure task) {
+      const std::lock_guard<std::mutex> held(lock_);
+      tasks_.push_back(std::move(task));
+      added_.notify_one();
+    }
+    OnceClosure Next() {
+      std::unique_lock<std::mutex> held(lock_);
+      added_.wait(held, [this] { return !tasks_.empty(); });
+      OnceClosure next = std::move(tasks_.front());
+      tasks_.pop_front();
+      return next;
+    }
+
+   private:
+    std::mutex lock_;
+    std::condition_variable added_;
+    std::list<OnceClosure> tasks_;
+  };
+
   std::optional<stand_in::Queue> queue_;
+  const std::shared_ptr<Tasks> tasks_ = std::make_shared<Tasks>();
 };
+using SequencedTaskRunner = SingleThreadTaskRunner;
 inline scoped_refptr<SingleThreadTaskRunner> RunnerOf(stand_in::Queue queue) {
   return MakeRefCounted<SingleThreadTaskRunner>(queue);
 }
@@ -118,12 +148,18 @@ struct WithBaseSyncPrimitives {};
 class TaskTraits {
  public:
   template <typename... Ts>
-  TaskTraits(Ts...) {}  // NOLINT(runtime/explicit)
+  constexpr TaskTraits(Ts...) {}  // NOLINT(runtime/explicit)
 };
 class ThreadPool {
  public:
   static bool PostTask(const Location& from, const TaskTraits&, OnceClosure task) {
-    return MakeRefCounted<SingleThreadTaskRunner>(std::nullopt)->PostTask(from, std::move(task));
+    std::thread([held = std::make_shared<OnceClosure>(std::move(task))] {
+      std::move(*held).Run();
+    }).detach();
+    return true;
+  }
+  static scoped_refptr<SequencedTaskRunner> CreateSequencedTaskRunner(const TaskTraits&) {
+    return MakeRefCounted<SequencedTaskRunner>(std::nullopt);
   }
   static scoped_refptr<SingleThreadTaskRunner> CreateSingleThreadTaskRunner(
       const TaskTraits&,

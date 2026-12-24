@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <optional>
@@ -31,8 +32,10 @@
 #include "base/posix/eintr_wrapper.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/synchronization/waitable_event.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/single_thread_task_runner_thread_mode.h"
+#include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
@@ -61,10 +64,6 @@ namespace reb {
 namespace {
 
 using Deadline = std::chrono::steady_clock::time_point;
-
-Deadline ReplyDeadline() {
-  return std::chrono::steady_clock::now() + std::chrono::milliseconds(kNativeDebuggerPauseReplyMs);
-}
 
 std::string SocketPath() {
   return base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(kNativeDebuggerPauseSwitch);
@@ -589,42 +588,59 @@ bool SameUser(const int socket) {
 #endif
 }
 
-void ServeConnection(base::ScopedFD connection) {
-  // Both deadlines are stamped now, when this connection was accepted. One
-  // accept thread serving a queue would otherwise hand a command that waited
-  // its turn a full two seconds measured from that turn, while the client
-  // gave up long before.
-  const Deadline deadline = ReplyDeadline();
-  const auto execute_before =
+// One request, from the moment its connection was accepted to its reply. The
+// deadlines are stamped at that moment, whenever its turn comes: a command that
+// waited would otherwise have a full two seconds from its turn, while the client
+// gave up long before.
+struct Request {
+  explicit Request(base::ScopedFD accepted) : connection(std::move(accepted)) {}
+
+  base::ScopedFD connection;
+  Deadline deadline =
+      std::chrono::steady_clock::now() + std::chrono::milliseconds(kNativeDebuggerPauseReplyMs);
+  base::TimeTicks execute_before =
       base::TimeTicks::Now() +
       base::Milliseconds(kNativeDebuggerPauseReplyMs - kNativeDebuggerPauseReplyMarginMs);
-  NativeDebuggerPauseRequest request;
-  if (!SameUser(connection.get()) ||
-      !NativeConsoleRead(connection.get(), NativeConsoleBytes(request), deadline) ||
-      !IsValidNativeDebuggerPauseRequest(request)) {
+  NativeDebuggerPauseRequest header;
+  std::string command;
+};
+
+// False for one that asks for nothing, which has its answer already.
+bool ReadRequest(Request& request) {
+  const int connection = request.connection.get();
+  NativeDebuggerPauseRequest& header = request.header;
+  if (!SameUser(connection) ||
+      !NativeConsoleRead(connection, NativeConsoleBytes(header), request.deadline) ||
+      !IsValidNativeDebuggerPauseRequest(header)) {
     NativeDebuggerPauseReply refused;
-    refused.request_id = request.request_id != 0 ? request.request_id : 1;
+    refused.request_id = header.request_id != 0 ? header.request_id : 1;
     refused.status = NativeDebuggerPauseStatus::kMalformed;
-    static_cast<void>(NativeConsoleWrite(connection.get(), NativeConsoleBytes(refused), deadline));
-    return;
+    static_cast<void>(
+        NativeConsoleWrite(connection, NativeConsoleBytes(refused), request.deadline));
+    return false;
   }
-  std::string command(request.payload_size, '\0');
-  if (request.payload_size != 0 &&
-      !NativeConsoleRead(connection.get(), std::as_writable_bytes(std::span(command)), deadline)) {
-    return;
-  }
+  request.command.resize(header.payload_size);
+  return header.payload_size == 0 ||
+         NativeConsoleRead(connection, std::as_writable_bytes(std::span(request.command)),
+                           request.deadline);
+}
+
+void ServeRequest(Request request) {
   auto reply = std::make_shared<Reply>();
-  reply->header.request_id = request.request_id;
+  reply->header.request_id = request.header.request_id;
   if (!content::GetUIThreadTaskRunner({})->PostTask(
-          FROM_HERE, base::BindOnce(
-                         [](NativeDebuggerPauseRequest served, std::string body,
-                            base::TimeTicks deadline_at, std::shared_ptr<Reply> slot) {
-                           Host::Get().Serve(served, std::move(body), deadline_at, std::move(slot));
-                         },
-                         request, std::move(command), execute_before, reply))) {
+          FROM_HERE,
+          base::BindOnce(
+              [](NativeDebuggerPauseRequest served, std::string body, base::TimeTicks deadline_at,
+                 std::shared_ptr<Reply> slot) {
+                Host::Get().Serve(served, std::move(body), deadline_at, std::move(slot));
+              },
+              request.header, std::move(request.command), request.execute_before, reply))) {
     return;
   }
-  if (!reply->ready.TimedWait(base::Milliseconds(kNativeDebuggerPauseReplyMs))) {
+  const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+      request.deadline - std::chrono::steady_clock::now());
+  if (!reply->ready.TimedWait(base::Milliseconds(left.count()))) {
     // The socket closes with no reply, so the backend reports the outcome
     // unknown rather than a status it did not receive. The shared Reply
     // stays alive for the late callback, which execute_before has already
@@ -634,20 +650,47 @@ void ServeConnection(base::ScopedFD connection) {
   if (reply->payload.size() > kNativeDebuggerPauseReplyLimit) {
     return;
   }
-  if (NativeConsoleWrite(connection.get(), NativeConsoleBytes(reply->header), deadline)) {
+  const int connection = request.connection.get();
+  if (NativeConsoleWrite(connection, NativeConsoleBytes(reply->header), request.deadline)) {
     static_cast<void>(
-        NativeConsoleWrite(connection.get(), std::as_bytes(std::span(reply->payload)), deadline));
+        NativeConsoleWrite(connection, std::as_bytes(std::span(reply->payload)), request.deadline));
   }
 }
 
+// How many requests wait for an answer at most, each for the reply deadline. A
+// connection past that is closed with nothing of it read.
+constexpr int kMostRequests = 32;
+
 void Listen(base::ScopedFD listener) {
   base::PlatformThread::SetName("reb-native-debugger");
+  static constexpr base::TaskTraits kWaits = {base::MayBlock(), base::WithBaseSyncPrimitives(),
+                                              base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN};
+  // Commands run one after the other, in the order they came: the page runs one
+  // at a time, and a selection must not take a document from under one.
+  const auto commands = base::ThreadPool::CreateSequencedTaskRunner(kWaits);
+  static std::atomic<int> waiting{0};
   while (true) {
-    const int connection = HANDLE_EINTR(accept(listener.get(), nullptr, nullptr));
-    if (connection < 0) {
+    Request request(base::ScopedFD(HANDLE_EINTR(accept(listener.get(), nullptr, nullptr))));
+    if (!request.connection.is_valid()) {
       return;
     }
-    ServeConnection(base::ScopedFD(connection));
+    if (waiting.load() >= kMostRequests || !ReadRequest(request)) {
+      continue;
+    }
+    ++waiting;
+    // A state read does not wait behind a command that the page does not answer.
+    const bool reads = request.header.operation == NativeDebuggerPauseOperation::kState;
+    base::OnceClosure serve = base::BindOnce(
+        [](Request served) {
+          ServeRequest(std::move(served));
+          --waiting;
+        },
+        std::move(request));
+    if (reads) {
+      base::ThreadPool::PostTask(FROM_HERE, kWaits, std::move(serve));
+    } else {
+      commands->PostTask(FROM_HERE, std::move(serve));
+    }
   }
 }
 
@@ -685,7 +728,7 @@ void StartNativeDebuggerPauseHost() {
   address.sun_family = AF_UNIX;
   std::copy(path.begin(), path.end(), address.sun_path);
   if (bind(listener.get(), reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 ||
-      listen(listener.get(), 8) != 0) {
+      listen(listener.get(), kMostRequests) != 0) {
     return;
   }
   // User-only, set on the socket itself rather than by changing this

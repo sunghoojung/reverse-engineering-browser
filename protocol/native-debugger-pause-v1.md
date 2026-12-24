@@ -252,14 +252,18 @@ answered for by the browser, with the state it was last told and `renderer:
 not_answering`. A long script is no such thing: commands interrupt it, so a page
 in a loop answers at once, takes a breakpoint and stops in the loop for `pause`.
 
-That deadline is derived from the moment the connection was accepted, less a
+Commands run one after the other, in the order their connections were accepted. A
+`state` read does not take a turn: it is answered beside a command that the page
+has not answered. The browser before #799 took both in turn, so such a read took up
+to 2,500 ms. 32 requests can wait at once; a connection past that is closed with
+nothing of it read.
+
+The deadline is derived from the moment the connection was accepted, less a
 margin for writing the reply, and it is carried to whatever runs the command.
-Deriving it from the moment a thread got round to reading the request would
-make a queued request look fresh: one accept thread serving a queue would
-hand every command a full two seconds measured from its own turn, while the
-client gave up long before. A conforming browser stamps the deadline at
-accept time and refuses, rather than runs, a command that reaches the session
-after it.
+Deriving it from a command's turn would make one that waited look fresh, with a
+full two seconds from there, while the client gave up long before. A conforming
+browser stamps the deadline at accept time and refuses, rather than runs, a
+command that reaches the session after it.
 
 Request header, 48 bytes, little endian:
 

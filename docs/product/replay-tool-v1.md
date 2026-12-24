@@ -443,6 +443,10 @@ In the order in which a page is likely to meet it:
    had no room to find the lines of its functions then, and the page got `<anonymous>:1:1`
    for lines that the replay knows. A page that uses that text is `left` there, and one that
    only keeps it has the text of the replay. A complete recording plays it.
+10. A complete recording of a page that finds to the single bracket how deep V8's parser
+    gets before its stack is full, by trying code that is nested deeper and less deep. The
+    replay is `left` where one of the tries came out otherwise. A light recording of the same
+    page plays, and so do both of a page that nests code far too deep.
 
 ### The first line of a stack
 

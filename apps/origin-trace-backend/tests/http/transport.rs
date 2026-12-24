@@ -38,7 +38,8 @@ async fn openapi_request_body_deadline_is_a_documented_json_error() {
 }
 
 /// A browser built on Chromium sends a request again by itself after a 408, a
-/// POST too. So an action that answered its own deadline with it was done twice.
+/// POST too, once for each connection it has open. So an action that answered
+/// its own deadline with it was done several times.
 #[test]
 fn only_a_request_body_that_did_not_arrive_is_answered_408() {
     let spec = specification();

@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <memory>
 #include <optional>
@@ -24,6 +25,7 @@
 #include "base/files/file_path.h"
 #include "base/files/scoped_file.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
 #include "base/memory/raw_ref.h"
@@ -31,8 +33,10 @@
 #include "base/posix/eintr_wrapper.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/synchronization/waitable_event.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/single_thread_task_runner_thread_mode.h"
+#include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
@@ -44,8 +48,10 @@
 #include "brave/components/reverse_engineering_browser/common/native_debugger_pause.h"
 #include "brave/components/reverse_engineering_browser/common/native_debugger_pause.mojom.h"
 #include "brave/components/reverse_engineering_browser/common/native_debugger_pause_reply.h"
+#include "brave/components/reverse_engineering_browser/common/native_page_close_hook.h"
 #include "build/build_config.h"
 #include "content/public/browser/browser_thread.h"
+#include "content/public/browser/frame_tree_node_id.h"
 #include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
@@ -61,10 +67,6 @@ namespace reb {
 namespace {
 
 using Deadline = std::chrono::steady_clock::time_point;
-
-Deadline ReplyDeadline() {
-  return std::chrono::steady_clock::now() + std::chrono::milliseconds(kNativeDebuggerPauseReplyMs);
-}
 
 std::string SocketPath() {
   return base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(kNativeDebuggerPauseSwitch);
@@ -187,6 +189,24 @@ class Host : public mojom::NativeDebuggerPauseObserver {
          std::move(reply));
   }
 
+  // The renderer ends the observer's pipe once the page runs, so the end of it
+  // is what `gone` waits for. Whatever the renderer's main thread is told after
+  // that comes after the rest of the task that was stopped: the loop of a stop
+  // takes no other task once it is asked to end.
+  [[nodiscard]] bool LetGo(const content::FrameTreeNodeId leaving, base::OnceClosure gone) {
+    DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+    if (!attached_ || lease_ == 0 || !IsInside(leaving)) {
+      return false;
+    }
+    last_clear_ = kNativeDebuggerPauseClearNavigated;
+    Disarm();
+    ResetAgent();
+    leaving_.push_back(std::move(gone));
+    leave_timer_.Start(FROM_HERE, base::Milliseconds(kNativeDebuggerPauseLeaveMs),
+                       base::BindOnce(&Host::Detach, base::Unretained(this)));
+    return true;
+  }
+
  private:
   friend class base::NoDestructor<Host>;
 
@@ -211,11 +231,7 @@ class Host : public mojom::NativeDebuggerPauseObserver {
     // The page of a closed tab never stops being the shown one: it is deleted
     // with the tab, while its process can live on for another tab.
     void RenderFrameDeleted(content::RenderFrameHost* frame) override {
-      // Said of a process that ended as well. The document did not go then, and
-      // the end of the pipes says which of the two it was.
-      if (frame->GetProcess()->IsInitializedAndNotDead()) {
-        host_->OnFrameGone(*frame);
-      }
+      host_->OnFrameGone(*frame);
     }
 
     const base::raw_ref<Host> host_;
@@ -333,10 +349,30 @@ class Host : public mojom::NativeDebuggerPauseObserver {
     return true;
   }
 
+  // The selected document is in the frame `leaving` or below it.
+  [[nodiscard]] bool IsInside(const content::FrameTreeNodeId leaving) const {
+    for (const content::RenderFrameHost* frame = content::RenderFrameHost::FromID(frame_); frame;
+         frame = frame->GetParentOrOuterDocument()) {
+      if (frame->GetFrameTreeNodeId() == leaving) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   // The frame is known by its id: Chromium allows no question about the
   // document of one that has not committed, and those are deleted too.
   void OnFrameGone(content::RenderFrameHost& frame) {
     if (!attached_ || frame.GetGlobalId() != frame_) {
+      return;
+    }
+    content::RenderProcessHost& process = *frame.GetProcess();
+    if (!process.IsInitializedAndNotDead()) {
+      // The process ended first. That ends the pipes too, after whatever the
+      // renderer said last, and their end says why. By then the child frame of
+      // a page that crashed has left the tree like a removed one, so the crash
+      // is kept.
+      crashed_ = !process.FastShutdownStarted();
       return;
     }
     // Navigated away from, kept for the back button, removed or closed.
@@ -359,8 +395,8 @@ class Host : public mojom::NativeDebuggerPauseObserver {
     // of a process does, or under it, which is a lost connection and nothing
     // else is.
     if (attached_) {
-      last_clear_ = Resolve(selected_target_) ? kNativeDebuggerPauseClearPeerLost
-                                              : kNativeDebuggerPauseClearNavigated;
+      last_clear_ = crashed_ || Resolve(selected_target_) ? kNativeDebuggerPauseClearPeerLost
+                                                          : kNativeDebuggerPauseClearNavigated;
       Disarm();
     }
     observer_.reset();
@@ -381,6 +417,7 @@ class Host : public mojom::NativeDebuggerPauseObserver {
     selected_target_ = 0;
     document_ = base::UnguessableToken::Null();
     frame_ = content::GlobalRenderFrameHostId();
+    crashed_ = false;
     told_state_.reset();
     watch_.Observe(nullptr);
     // Whoever is still waiting on a renderer that dropped its answer.
@@ -392,13 +429,25 @@ class Host : public mojom::NativeDebuggerPauseObserver {
   }
 
   // Leaves last_clear_ alone: the state read that follows says why the
-  // authorization ended. The renderer hears the same with the end of its pipe,
-  // for the record it writes: a lost peer is one that gives no reason.
+  // authorization ended.
   void Detach() {
     Disarm();
+    ResetAgent();
+    observer_.reset();
+    // In tasks of their own: each of them commits a navigation.
+    leave_timer_.Stop();
+    std::vector<base::OnceClosure> leaving = std::move(leaving_);
+    leaving_.clear();
+    for (base::OnceClosure& gone : leaving) {
+      content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE, std::move(gone));
+    }
+  }
+
+  // The renderer hears why the authorization ended with the end of its pipe,
+  // for the record it writes: a lost peer is one that gives no reason.
+  void ResetAgent() {
     agent_.ResetWithReason(last_clear_, std::string_view());
     broker_.reset();
-    observer_.reset();
   }
 
   [[nodiscard]] NativeDebuggerPauseStanding Standing() const {
@@ -550,6 +599,8 @@ class Host : public mojom::NativeDebuggerPauseObserver {
   std::uint8_t last_clear_ = kNativeDebuggerPauseClearNone;
   base::UnguessableToken document_ = base::UnguessableToken::Null();
   content::GlobalRenderFrameHostId frame_;
+  // The process of the selected document ended, and not because its tab closed.
+  bool crashed_ = false;
   DocumentWatch watch_{*this};
   // The state the renderer last pushed, and when it arrived.
   std::optional<base::DictValue> told_state_;
@@ -561,6 +612,9 @@ class Host : public mojom::NativeDebuggerPauseObserver {
   std::uint64_t lease_ = 0;
   base::OneShotTimer lease_timer_;
   base::OneShotTimer idle_timer_;
+  // Navigations that wait until the page they replace runs, and for how long.
+  std::vector<base::OnceClosure> leaving_;
+  base::OneShotTimer leave_timer_;
 };
 
 // The same check the backend makes from its side, with the same platform
@@ -581,42 +635,59 @@ bool SameUser(const int socket) {
 #endif
 }
 
-void ServeConnection(base::ScopedFD connection) {
-  // Both deadlines are stamped now, when this connection was accepted. One
-  // accept thread serving a queue would otherwise hand a command that waited
-  // its turn a full two seconds measured from that turn, while the client
-  // gave up long before.
-  const Deadline deadline = ReplyDeadline();
-  const auto execute_before =
+// One request, from the moment its connection was accepted to its reply. The
+// deadlines are stamped at that moment, whenever its turn comes: a command that
+// waited would otherwise have a full two seconds from its turn, while the client
+// gave up long before.
+struct Request {
+  explicit Request(base::ScopedFD accepted) : connection(std::move(accepted)) {}
+
+  base::ScopedFD connection;
+  Deadline deadline =
+      std::chrono::steady_clock::now() + std::chrono::milliseconds(kNativeDebuggerPauseReplyMs);
+  base::TimeTicks execute_before =
       base::TimeTicks::Now() +
       base::Milliseconds(kNativeDebuggerPauseReplyMs - kNativeDebuggerPauseReplyMarginMs);
-  NativeDebuggerPauseRequest request;
-  if (!SameUser(connection.get()) ||
-      !NativeConsoleRead(connection.get(), NativeConsoleBytes(request), deadline) ||
-      !IsValidNativeDebuggerPauseRequest(request)) {
+  NativeDebuggerPauseRequest header;
+  std::string command;
+};
+
+// False for one that asks for nothing, which has its answer already.
+bool ReadRequest(Request& request) {
+  const int connection = request.connection.get();
+  NativeDebuggerPauseRequest& header = request.header;
+  if (!SameUser(connection) ||
+      !NativeConsoleRead(connection, NativeConsoleBytes(header), request.deadline) ||
+      !IsValidNativeDebuggerPauseRequest(header)) {
     NativeDebuggerPauseReply refused;
-    refused.request_id = request.request_id != 0 ? request.request_id : 1;
+    refused.request_id = header.request_id != 0 ? header.request_id : 1;
     refused.status = NativeDebuggerPauseStatus::kMalformed;
-    static_cast<void>(NativeConsoleWrite(connection.get(), NativeConsoleBytes(refused), deadline));
-    return;
+    static_cast<void>(
+        NativeConsoleWrite(connection, NativeConsoleBytes(refused), request.deadline));
+    return false;
   }
-  std::string command(request.payload_size, '\0');
-  if (request.payload_size != 0 &&
-      !NativeConsoleRead(connection.get(), std::as_writable_bytes(std::span(command)), deadline)) {
-    return;
-  }
+  request.command.resize(header.payload_size);
+  return header.payload_size == 0 ||
+         NativeConsoleRead(connection, std::as_writable_bytes(std::span(request.command)),
+                           request.deadline);
+}
+
+void ServeRequest(Request request) {
   auto reply = std::make_shared<Reply>();
-  reply->header.request_id = request.request_id;
+  reply->header.request_id = request.header.request_id;
   if (!content::GetUIThreadTaskRunner({})->PostTask(
-          FROM_HERE, base::BindOnce(
-                         [](NativeDebuggerPauseRequest served, std::string body,
-                            base::TimeTicks deadline_at, std::shared_ptr<Reply> slot) {
-                           Host::Get().Serve(served, std::move(body), deadline_at, std::move(slot));
-                         },
-                         request, std::move(command), execute_before, reply))) {
+          FROM_HERE,
+          base::BindOnce(
+              [](NativeDebuggerPauseRequest served, std::string body, base::TimeTicks deadline_at,
+                 std::shared_ptr<Reply> slot) {
+                Host::Get().Serve(served, std::move(body), deadline_at, std::move(slot));
+              },
+              request.header, std::move(request.command), request.execute_before, reply))) {
     return;
   }
-  if (!reply->ready.TimedWait(base::Milliseconds(kNativeDebuggerPauseReplyMs))) {
+  const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+      request.deadline - std::chrono::steady_clock::now());
+  if (!reply->ready.TimedWait(base::Milliseconds(left.count()))) {
     // The socket closes with no reply, so the backend reports the outcome
     // unknown rather than a status it did not receive. The shared Reply
     // stays alive for the late callback, which execute_before has already
@@ -626,20 +697,47 @@ void ServeConnection(base::ScopedFD connection) {
   if (reply->payload.size() > kNativeDebuggerPauseReplyLimit) {
     return;
   }
-  if (NativeConsoleWrite(connection.get(), NativeConsoleBytes(reply->header), deadline)) {
+  const int connection = request.connection.get();
+  if (NativeConsoleWrite(connection, NativeConsoleBytes(reply->header), request.deadline)) {
     static_cast<void>(
-        NativeConsoleWrite(connection.get(), std::as_bytes(std::span(reply->payload)), deadline));
+        NativeConsoleWrite(connection, std::as_bytes(std::span(reply->payload)), request.deadline));
   }
 }
 
+// How many requests wait for an answer at most, each for the reply deadline. A
+// connection past that is closed with nothing of it read.
+constexpr int kMostRequests = 32;
+
 void Listen(base::ScopedFD listener) {
   base::PlatformThread::SetName("reb-native-debugger");
+  static constexpr base::TaskTraits kWaits = {base::MayBlock(), base::WithBaseSyncPrimitives(),
+                                              base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN};
+  // Commands run one after the other, in the order they came: the page runs one
+  // at a time, and a selection must not take a document from under one.
+  const auto commands = base::ThreadPool::CreateSequencedTaskRunner(kWaits);
+  static std::atomic<int> waiting{0};
   while (true) {
-    const int connection = HANDLE_EINTR(accept(listener.get(), nullptr, nullptr));
-    if (connection < 0) {
+    Request request(base::ScopedFD(HANDLE_EINTR(accept(listener.get(), nullptr, nullptr))));
+    if (!request.connection.is_valid()) {
       return;
     }
-    ServeConnection(base::ScopedFD(connection));
+    if (waiting.load() >= kMostRequests || !ReadRequest(request)) {
+      continue;
+    }
+    ++waiting;
+    // A state read does not wait behind a command that the page does not answer.
+    const bool reads = request.header.operation == NativeDebuggerPauseOperation::kState;
+    base::OnceClosure serve = base::BindOnce(
+        [](Request served) {
+          ServeRequest(std::move(served));
+          --waiting;
+        },
+        std::move(request));
+    if (reads) {
+      base::ThreadPool::PostTask(FROM_HERE, kWaits, std::move(serve));
+    } else {
+      commands->PostTask(FROM_HERE, std::move(serve));
+    }
   }
 }
 
@@ -657,6 +755,12 @@ void StartNativeDebuggerPauseHost() {
     return;
   }
   started = true;
+  // A closing tab does not wait: what asks its page for its goodbyes is a task
+  // of the page, which comes after the one that was stopped.
+  SetNativePageCloseObserver([](const std::int32_t frame_tree_node_id) {
+    static_cast<void>(
+        Host::Get().LetGo(content::FrameTreeNodeId(frame_tree_node_id), base::DoNothing()));
+  });
   const std::string path = SocketPath();
   // Only a socket this user already owns is replaced. The switch names a
   // path; it does not license deleting whatever is there.
@@ -677,7 +781,7 @@ void StartNativeDebuggerPauseHost() {
   address.sun_family = AF_UNIX;
   std::copy(path.begin(), path.end(), address.sun_path);
   if (bind(listener.get(), reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 ||
-      listen(listener.get(), 8) != 0) {
+      listen(listener.get(), kMostRequests) != 0) {
     return;
   }
   // User-only, set on the socket itself rather than by changing this
@@ -694,6 +798,10 @@ void StartNativeDebuggerPauseHost() {
                                                   base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
                                                  base::SingleThreadTaskRunnerThreadMode::DEDICATED)
       ->PostTask(FROM_HERE, base::BindOnce(&Listen, std::move(listener)));
+}
+
+bool LetNativeDebuggerPageGo(const content::FrameTreeNodeId leaving, base::OnceClosure gone) {
+  return Host::Get().LetGo(leaving, std::move(gone));
 }
 
 }  // namespace reb

@@ -31,6 +31,7 @@ static_assert(reb::NativeDebuggerPauseNeedsConfirmation(Operation::kSelectDocume
 int main(int count, char** arguments) {
   using stand_in::Tab;
   std::vector<stand_in::Case> cases;
+  stand_in::AddLeavingCases(cases);
   stand_in::AddLifetimeCases(cases);
   stand_in::AddStopCases(cases);
   stand_in::AddValueCases(cases);

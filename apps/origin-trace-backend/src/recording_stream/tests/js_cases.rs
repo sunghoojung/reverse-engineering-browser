@@ -3,6 +3,7 @@
 use super::{
     asm::{Asm, Catch},
     cases::{agrees, host},
+    decode::decode,
     js_ref::{JI::*, JsFn, extra, func, i, wide},
     reference::{NO_CALLER, World},
 };
@@ -162,6 +163,35 @@ fn termination_is_not_catchable() {
     top(&mut w, fns[0], 0);
     assert!(w.stopped);
     agrees("terminated", w);
+}
+
+/// `caller` calls a function of the page with nothing between them.
+fn called_directly(call: super::js_ref::JI) -> World {
+    let mut w = World::new();
+    let fns = w.define_js(vec![
+        func(vec![i(call), i(Inc), i(Return)]),
+        func(vec![i(Smi(5)), i(Return)]),
+    ]);
+    top(&mut w, fns[0], 0);
+    w
+}
+
+/// `f(...a, ...b)` calls `Reflect.apply`, which hands its frame to `f`: V8 made
+/// no other frame, and says so.
+#[test]
+fn a_call_with_two_spreads_is_direct() {
+    agrees("through Reflect.apply", called_directly(CallReflect(1)));
+}
+
+#[test]
+fn a_direct_entry_comes_from_a_call() {
+    let (words, _) = called_directly(CallRuntime(1)).finish();
+    let got = decode(words);
+    let error = got.status.expect_err("no function is called by one");
+    assert!(
+        error.message.contains("which is no call bytecode"),
+        "{error:?}"
+    );
 }
 
 #[test]

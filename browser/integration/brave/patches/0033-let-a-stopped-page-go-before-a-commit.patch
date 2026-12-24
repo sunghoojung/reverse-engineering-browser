@@ -1,0 +1,56 @@
+diff --git a/browser/brave_content_browser_client.cc b/browser/brave_content_browser_client.cc
+index 9b70679..172e535 100644
+--- a/browser/brave_content_browser_client.cc
++++ b/browser/brave_content_browser_client.cc
+@@ -93,6 +93,7 @@
+ #include "brave/components/reverse_engineering_browser/browser/native_artifact_capture_sink.h"
+ #include "brave/components/reverse_engineering_browser/browser/native_console_document_start.h"
+ #include "brave/components/reverse_engineering_browser/browser/native_console_session.h"
++#include "brave/components/reverse_engineering_browser/browser/native_debugger_leave.h"
+ #include "brave/components/reverse_engineering_browser/browser/native_debugger_pause_host.h"
+ #include "brave/components/reverse_engineering_browser/browser/native_network_capture_sink.h"
+ #include "brave/components/reverse_engineering_browser/browser/native_probe_session.h"
+@@ -1623,6 +1624,26 @@ bool BraveContentBrowserClient::HandleURLOverrideRewrite(
+   return false;
+ }
+ 
++void BraveContentBrowserClient::CreateThrottlesForCommitWithoutUrlLoader(
++    content::NavigationThrottleRegistry& registry) {
++  ChromeContentBrowserClient::CreateThrottlesForCommitWithoutUrlLoader(
++      registry);
++  reb::AddNativeDebuggerLeaveThrottle(registry);
++}
++
++std::vector<std::unique_ptr<content::CommitDeferringCondition>>
++BraveContentBrowserClient::CreateCommitDeferringConditionsForNavigation(
++    content::NavigationHandle* navigation_handle,
++    content::CommitDeferringCondition::NavigationType type) {
++  auto conditions =
++      ChromeContentBrowserClient::CreateCommitDeferringConditionsForNavigation(
++          navigation_handle, type);
++  // After Chrome's own, so that a stopped page is not let go for a navigation
++  // that one of those holds back.
++  reb::AddNativeDebuggerLeaveCondition(*navigation_handle, conditions);
++  return conditions;
++}
++
+ void BraveContentBrowserClient::CreateThrottlesForNavigation(
+     content::NavigationThrottleRegistry& registry) {
+ #if BUILDFLAG(ENABLE_BRAVE_REWARDS)
+diff --git a/browser/brave_content_browser_client.h b/browser/brave_content_browser_client.h
+index 21a37f8..e750504 100644
+--- a/browser/brave_content_browser_client.h
++++ b/browser/brave_content_browser_client.h
+@@ -182,6 +182,12 @@ class BraveContentBrowserClient : public ChromeContentBrowserClient {
+       content::BrowserContext* browser_context);
+   void CreateThrottlesForNavigation(
+       content::NavigationThrottleRegistry& registry) override;
++  void CreateThrottlesForCommitWithoutUrlLoader(
++      content::NavigationThrottleRegistry& registry) override;
++  std::vector<std::unique_ptr<content::CommitDeferringCondition>>
++  CreateCommitDeferringConditionsForNavigation(
++      content::NavigationHandle* navigation_handle,
++      content::CommitDeferringCondition::NavigationType type) override;
+   std::vector<url::Origin> GetOriginsRequiringDedicatedProcess() override;
+   // We use this for the Google Sign-In feature
+   bool CanCreateWindow(content::RenderFrameHost* opener,

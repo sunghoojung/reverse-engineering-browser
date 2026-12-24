@@ -344,7 +344,7 @@
       ? (value.targets.length ? `${liveNotice}${partialTargets ? ' Document listing is partial.' : ''}` : 'No eligible documents yet. Open an HTTP or HTTPS page in the live capture.')
       : (value.targets.length ? `Select a document in the disposable browser.${partialTargets ? ' Document listing is partial.' : ''}` : 'No eligible documents yet. Open an HTTP or HTTPS page in the disposable browser, then refresh.'));
   }
-  const {changedRow, boundary, button, loneNote, appendCode, copyValue, renderValue, result, logs} = createNativeConsoleResults(ctx);
+  const {changedRow, boundary, button, loneNote, appendCode, copyValue, renderValue, unfinished, result, logs} = createNativeConsoleResults(ctx);
 
   const documentStart = createNativeConsoleDocumentStart(ctx);
 
@@ -538,12 +538,17 @@
     const commandStatus = document.createElement('span'); commandStatus.className = 'native-console-command-status'; commandStatus.textContent = `#${scope.command} · Running`; commandStatus.setAttribute('role', 'status'); commandRow.append(commandStatus);
     const expression = document.createElement('pre'); expression.className = 'native-console-expression'; expression.append(document.createTextNode('> ')); appendCode(expression, source); commandRow.append(expression);
     transcript.add({node: commandRow});
+    // Returned is not finished: a command can still wait in its own top-level
+    // await, which can end long after this, or be left.
+    scope.progress = status => {
+      commandStatus.textContent = `#${scope.command} · ${{ok: 'Complete', stopped: 'Stopped', waiting: 'Waiting', left: 'Stopped waiting'}[status] ?? status}`;
+      commandRow.dataset.level = ['ok', 'waiting', 'left'].includes(status) ? 'result' : 'error'; changedRow(commandRow);
+    };
     try {
       const value = await runtime({operation: 'evaluate', source: helper ? helper[2] : source}, scope.target, false, scope.session, scope.generation);
       if (value) {
-        commandStatus.textContent = `#${scope.command} · ${value.status === 'ok' ? 'Complete' : value.status === 'stopped' ? 'Stopped' : value.status}`;
+        scope.progress(unfinished(value.value, source) ? 'waiting' : value.status);
         commandRow.dataset.requestId = value.request_id || '';
-        commandRow.dataset.level = value.status === 'ok' ? 'result' : 'error';
         // Its messages come before its result, unless the page is busy again:
         // then the result does not wait for them.
         await within(poll(), 500);

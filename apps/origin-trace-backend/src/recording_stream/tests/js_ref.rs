@@ -39,10 +39,12 @@ const TABLE: &[(u8, &str, &[&str])] = &[
     (23, "SuspendGenerator", &[]),
     (24, "CallUndefinedReceiver0", &[]),
     (25, "StaGlobal", &[]),
-    (26, "TestEqualStrict", &["Reg"]),
-    (27, "Mov", &["Reg", "RegOut"]),
-    (28, "LdaCurrentContextSlot", &["ContextSlot"]),
-    (29, "LdaImmutableCurrentContextSlot", &["ContextSlot"]),
+    (26, "CallJSRuntime", &["UImm"]),
+    (27, "CallRuntime", &["UImm"]),
+    (28, "TestEqualStrict", &["Reg"]),
+    (29, "Mov", &["Reg", "RegOut"]),
+    (30, "LdaCurrentContextSlot", &["ContextSlot"]),
+    (31, "LdaImmutableCurrentContextSlot", &["ContextSlot"]),
 ];
 
 /// V8's own answers for a bytecode of the table, as the stream's table says
@@ -130,6 +132,10 @@ pub enum JI {
     /// Stores the accumulator where only other code sees it.
     Store,
     CallFn(u32),
+    /// `CallJSRuntime` of `Reflect.apply`, which leaves no frame of its own.
+    CallReflect(u32),
+    /// `CallRuntime`, from which no function of the page is called directly.
+    CallRuntime(u32),
     CallVia(u32),
     CallHost(u32),
     CallWasm(u32, u32),
@@ -213,10 +219,12 @@ fn id_of(op: &JI) -> u8 {
         JI::Suspend => 23,
         JI::CallAcc => 24,
         JI::Store => 25,
-        JI::Same(_) => 26,
-        JI::Mov(..) => 27,
-        JI::Variable(_) => 28,
-        JI::Constant(_) => 29,
+        JI::CallReflect(_) => 26,
+        JI::CallRuntime(_) => 27,
+        JI::Same(_) => 28,
+        JI::Mov(..) => 29,
+        JI::Variable(_) => 30,
+        JI::Constant(_) => 31,
         JI::Label(_) | JI::Statement(_) | JI::Expression(_) => unreachable!(),
     }
 }
@@ -302,7 +310,11 @@ pub fn encode(f: &JsFn) -> Encoded {
                 constants.extend(labels.iter().map(rel));
                 vec![start, labels.len() as i64, *base as i64]
             }
-            JI::CallFn(g) | JI::CallVia(g) | JI::CallHost(g) => vec![*g as i64],
+            JI::CallFn(g)
+            | JI::CallReflect(g)
+            | JI::CallRuntime(g)
+            | JI::CallVia(g)
+            | JI::CallHost(g) => vec![*g as i64],
             JI::CallWasm(a, b) => vec![*a as i64, *b as i64],
             JI::CallWasmAcc(a) => vec![*a as i64, 0],
             _ => vec![],
@@ -536,9 +548,13 @@ impl World {
             }
             JI::Return | JI::Suspend => return After::Next(pc),
             JI::Throw => return After::Fail(Exc::Js),
-            JI::CallFn(g) | JI::CallVia(g) | JI::CallHost(g) => {
+            JI::CallFn(g)
+            | JI::CallReflect(g)
+            | JI::CallRuntime(g)
+            | JI::CallVia(g)
+            | JI::CallHost(g) => {
                 let route = match op.op {
-                    JI::CallFn(_) => 0,
+                    JI::CallFn(_) | JI::CallReflect(_) | JI::CallRuntime(_) => 0,
                     JI::CallVia(_) => 1,
                     _ => 2,
                 };

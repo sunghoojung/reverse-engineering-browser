@@ -1,5 +1,5 @@
 diff --git a/include/js_protocol.pdl b/include/js_protocol.pdl
-index 7f1e082..31105f3 100644
+index 7f1e0829..31105f3f 100644
 --- a/include/js_protocol.pdl
 +++ b/include/js_protocol.pdl
 @@ -307,6 +307,10 @@ domain Debugger
@@ -86,7 +86,7 @@ index 7f1e082..31105f3 100644
    # Will cancel the termination when the outer-most script execution ends.
    experimental command terminateExecution
 diff --git a/include/v8-inspector.h b/include/v8-inspector.h
-index 2f80c9f..d64f04f 100644
+index 2f80c9ff..d64f04fa 100644
 --- a/include/v8-inspector.h
 +++ b/include/v8-inspector.h
 @@ -437,6 +437,16 @@ class V8_EXPORT V8Inspector {
@@ -117,7 +117,7 @@ index 2f80c9f..d64f04f 100644
    };
  
 diff --git a/src/debug/debug-interface.cc b/src/debug/debug-interface.cc
-index e36ddde..3d3851f 100644
+index e36dddef..3d3851f5 100644
 --- a/src/debug/debug-interface.cc
 +++ b/src/debug/debug-interface.cc
 @@ -7,6 +7,7 @@
@@ -272,7 +272,7 @@ index e36ddde..3d3851f 100644
  
  namespace internal {
 diff --git a/src/debug/debug-interface.h b/src/debug/debug-interface.h
-index 20a3b98..90d522e 100644
+index 20a3b98c..90d522e7 100644
 --- a/src/debug/debug-interface.h
 +++ b/src/debug/debug-interface.h
 @@ -151,6 +151,26 @@ V8_EXPORT_PRIVATE void PrepareStep(Isolate* isolate, StepAction action,
@@ -355,7 +355,7 @@ index 20a3b98..90d522e 100644
    // Returns |Nothing| should |Advance| throw an exception,
    // |true| otherwise.
 diff --git a/src/debug/debug-property-iterator.cc b/src/debug/debug-property-iterator.cc
-index 44788a2..96b5a87 100644
+index 44788a2e..96b5a872 100644
 --- a/src/debug/debug-property-iterator.cc
 +++ b/src/debug/debug-property-iterator.cc
 @@ -4,6 +4,8 @@
@@ -470,7 +470,7 @@ index 44788a2..96b5a87 100644
  }
  
 diff --git a/src/debug/debug-property-iterator.h b/src/debug/debug-property-iterator.h
-index 410a2de..4d06c65 100644
+index 410a2de7..4d06c658 100644
 --- a/src/debug/debug-property-iterator.h
 +++ b/src/debug/debug-property-iterator.h
 @@ -25,10 +25,17 @@ class DebugPropertyIterator final : public debug::PropertyIterator {
@@ -504,7 +504,7 @@ index 410a2de..4d06c65 100644
  }  // namespace internal
  }  // namespace v8
 diff --git a/src/debug/debug.cc b/src/debug/debug.cc
-index 08b0233..525850d 100644
+index 08b0233f..525850d8 100644
 --- a/src/debug/debug.cc
 +++ b/src/debug/debug.cc
 @@ -720,8 +720,11 @@ void Debug::Break(JavaScriptFrame* frame,
@@ -685,7 +685,7 @@ index 08b0233..525850d 100644
  
  void Debug::HandleDebugBreak(IgnoreBreakMode ignore_break_mode,
 diff --git a/src/debug/debug.h b/src/debug/debug.h
-index 66234d2..beeabc6 100644
+index 66234d25..beeabc61 100644
 --- a/src/debug/debug.h
 +++ b/src/debug/debug.h
 @@ -339,6 +339,26 @@ class V8_EXPORT_PRIVATE Debug {
@@ -739,10 +739,10 @@ index 66234d2..beeabc6 100644
    friend class DebugScope;
    friend class DisableBreak;
 diff --git a/src/execution/execution.cc b/src/execution/execution.cc
-index 68da422..f4eec72 100644
+index 4a33d8c8..6afb8f08 100644
 --- a/src/execution/execution.cc
 +++ b/src/execution/execution.cc
-@@ -592,7 +592,10 @@ class RebOwnBuiltinCall {
+@@ -596,7 +596,10 @@ class RebOwnBuiltinCall {
  // (--reb-recording): see src/execution/reb-host-inputs.h.
  V8_WARN_UNUSED_RESULT MaybeHandle<Object> Invoke(Isolate* isolate,
                                                   const InvokeParams& params) {
@@ -755,7 +755,7 @@ index 68da422..f4eec72 100644
    }
    RebHostEntry entry;
 diff --git a/src/execution/messages.cc b/src/execution/messages.cc
-index 90199c3..99f12bb 100644
+index c758a68b..49c7215e 100644
 --- a/src/execution/messages.cc
 +++ b/src/execution/messages.cc
 @@ -9,6 +9,7 @@
@@ -766,7 +766,7 @@ index 90199c3..99f12bb 100644
  #include "src/execution/execution.h"
  #include "src/execution/frames-inl.h"
  #include "src/execution/frames.h"
-@@ -298,6 +299,12 @@ MaybeDirectHandle<JSAny> ErrorUtils::FormatStackTrace(
+@@ -300,6 +301,12 @@ MaybeDirectHandle<JSAny> ErrorUtils::FormatStackTrace(
      return isolate->factory()->empty_string();
    }
    DCHECK(IsFixedArray(*raw_stack));
@@ -780,7 +780,7 @@ index 90199c3..99f12bb 100644
  
    const bool in_recursion = isolate->formatting_stack_trace();
 diff --git a/src/inspector/injected-script.cc b/src/inspector/injected-script.cc
-index 6999a35..11e23de 100644
+index 6999a35f..11e23de3 100644
 --- a/src/inspector/injected-script.cc
 +++ b/src/inspector/injected-script.cc
 @@ -451,7 +451,7 @@ class PropertyAccumulator : public ValueMirror::PropertyAccumulator {
@@ -1045,7 +1045,7 @@ index 6999a35..11e23de 100644
    v8::Local<v8::Value> value = mirror.v8Value(v8::Isolate::GetCurrent());
    response = bindRemoteObjectIfNeeded(sessionId, context, value, groupName,
 diff --git a/src/inspector/injected-script.h b/src/inspector/injected-script.h
-index faf984d..65e08f6 100644
+index faf984d3..65e08f63 100644
 --- a/src/inspector/injected-script.h
 +++ b/src/inspector/injected-script.h
 @@ -87,14 +87,14 @@ class InjectedScript final {
@@ -1093,7 +1093,7 @@ index faf984d..65e08f6 100644
  
  // Owns and tracks the life-time of {ProtocolPromiseHandler} instances.
 diff --git a/src/inspector/string-util.cc b/src/inspector/string-util.cc
-index 27ff1f6..a353814 100644
+index 27ff1f61..a3538147 100644
 --- a/src/inspector/string-util.cc
 +++ b/src/inspector/string-util.cc
 @@ -142,9 +142,13 @@ v8::Local<v8::String> toV8String(v8::Isolate* isolate,
@@ -1112,7 +1112,7 @@ index 27ff1f6..a353814 100644
    value->Write(isolate, 0, length, reinterpret_cast<uint16_t*>(buffer.get()));
    return String16(buffer.get(), length);
 diff --git a/src/inspector/string-util.h b/src/inspector/string-util.h
-index db03343..22b72f8 100644
+index db03343b..22b72f81 100644
 --- a/src/inspector/string-util.h
 +++ b/src/inspector/string-util.h
 @@ -75,7 +75,9 @@ v8::Local<v8::String> toV8StringInternalized(v8::Isolate*, const String16&);
@@ -1127,7 +1127,7 @@ index db03343..22b72f8 100644
  V8_EXPORT_PRIVATE String16 toString16(const StringView&);
  V8_EXPORT_PRIVATE StringView toStringView(const String16&);
 diff --git a/src/inspector/v8-debugger-agent-impl.cc b/src/inspector/v8-debugger-agent-impl.cc
-index eb5621c..23be56f 100644
+index eb5621c4..23be56f6 100644
 --- a/src/inspector/v8-debugger-agent-impl.cc
 +++ b/src/inspector/v8-debugger-agent-impl.cc
 @@ -73,6 +73,8 @@ static const char kBacktraceObjectGroup[] = "backtrace";
@@ -1404,7 +1404,7 @@ index eb5621c..23be56f 100644
    m_frontend.flush();
  }
 diff --git a/src/inspector/v8-debugger-agent-impl.h b/src/inspector/v8-debugger-agent-impl.h
-index ef1cb28..012e812 100644
+index ef1cb281..012e8129 100644
 --- a/src/inspector/v8-debugger-agent-impl.h
 +++ b/src/inspector/v8-debugger-agent-impl.h
 @@ -72,12 +72,14 @@ class V8DebuggerAgentImpl : public protocol::Debugger::Backend {
@@ -1486,7 +1486,7 @@ index ef1cb28..012e812 100644
    void pushBreakDetails(
        const String16& breakReason,
 diff --git a/src/inspector/v8-debugger.cc b/src/inspector/v8-debugger.cc
-index 4ca9548..c26d44e 100644
+index 4ca95480..c26d44ea 100644
 --- a/src/inspector/v8-debugger.cc
 +++ b/src/inspector/v8-debugger.cc
 @@ -223,6 +223,101 @@ void V8Debugger::setPauseOnNextCall(bool pause, int targetContextGroupId) {
@@ -1841,7 +1841,7 @@ index 4ca9548..c26d44e 100644
                         toV8StringInternalized(m_isolate, "[[Entries]]"));
      createDataProperty(context, properties, properties->Length(), entries);
 diff --git a/src/inspector/v8-debugger.h b/src/inspector/v8-debugger.h
-index b4a35c9..85876b0 100644
+index b4a35c96..85876b01 100644
 --- a/src/inspector/v8-debugger.h
 +++ b/src/inspector/v8-debugger.h
 @@ -5,11 +5,14 @@
@@ -2022,7 +2022,7 @@ index b4a35c9..85876b0 100644
  
  }  // namespace v8_inspector
 diff --git a/src/inspector/v8-inspector-impl.cc b/src/inspector/v8-inspector-impl.cc
-index 5f89266..32487c8 100644
+index 5f892667..32487c83 100644
 --- a/src/inspector/v8-inspector-impl.cc
 +++ b/src/inspector/v8-inspector-impl.cc
 @@ -185,6 +185,12 @@ class ChannelWrapper : public V8Inspector::ManagedChannel {
@@ -2052,7 +2052,7 @@ index 5f89266..32487c8 100644
    map.erase(session->sessionId());
    if (map.empty()) {
 diff --git a/src/inspector/v8-inspector-impl.h b/src/inspector/v8-inspector-impl.h
-index 249fd33..f9fde64 100644
+index 249fd331..f9fde64e 100644
 --- a/src/inspector/v8-inspector-impl.h
 +++ b/src/inspector/v8-inspector-impl.h
 @@ -148,6 +148,11 @@ class V8InspectorImpl : public V8Inspector {
@@ -2076,7 +2076,7 @@ index 249fd33..f9fde64 100644
    std::unordered_map<int, std::weak_ptr<V8DebuggerBarrier>> m_debuggerBarriers;
  
 diff --git a/src/inspector/v8-inspector-session-impl.cc b/src/inspector/v8-inspector-session-impl.cc
-index a894e37..182b049 100644
+index a894e378..182b0497 100644
 --- a/src/inspector/v8-inspector-session-impl.cc
 +++ b/src/inspector/v8-inspector-session-impl.cc
 @@ -112,6 +112,7 @@ V8InspectorSessionImpl::V8InspectorSessionImpl(
@@ -2120,7 +2120,7 @@ index a894e37..182b049 100644
    m_inspector->forEachContext(m_contextGroupId,
                                [&agent](InspectedContext* context) {
 diff --git a/src/inspector/v8-inspector-session-impl.h b/src/inspector/v8-inspector-session-impl.h
-index 8a87b95..58644b4 100644
+index 8a87b951..58644b40 100644
 --- a/src/inspector/v8-inspector-session-impl.h
 +++ b/src/inspector/v8-inspector-session-impl.h
 @@ -66,6 +66,9 @@ class V8InspectorSessionImpl : public V8InspectorSession,
@@ -2158,7 +2158,7 @@ index 8a87b95..58644b4 100644
    protocol::UberDispatcher m_dispatcher;
    std::unique_ptr<protocol::DictionaryValue> m_state;
 diff --git a/src/inspector/v8-runtime-agent-impl.cc b/src/inspector/v8-runtime-agent-impl.cc
-index 0120bbd..2ef68b8 100644
+index 0120bbd5..2ef68b83 100644
 --- a/src/inspector/v8-runtime-agent-impl.cc
 +++ b/src/inspector/v8-runtime-agent-impl.cc
 @@ -32,6 +32,7 @@
@@ -2255,7 +2255,7 @@ index 0120bbd..2ef68b8 100644
    if (size < 0) {
      return Response::ServerError(
 diff --git a/src/inspector/v8-runtime-agent-impl.h b/src/inspector/v8-runtime-agent-impl.h
-index b0efbe6..13f0f1b 100644
+index b0efbe69..13f0f1bf 100644
 --- a/src/inspector/v8-runtime-agent-impl.h
 +++ b/src/inspector/v8-runtime-agent-impl.h
 @@ -104,6 +104,7 @@ class V8RuntimeAgentImpl : public protocol::Runtime::Backend {
@@ -2282,7 +2282,7 @@ index b0efbe6..13f0f1b 100644
    Response compileScript(
        const String16& expression, const String16& sourceURL, bool persistScript,
 diff --git a/src/inspector/value-mirror.cc b/src/inspector/value-mirror.cc
-index ac78cea..79147b6 100644
+index ac78cea1..79147b63 100644
 --- a/src/inspector/value-mirror.cc
 +++ b/src/inspector/value-mirror.cc
 @@ -6,6 +6,7 @@
@@ -2699,7 +2699,7 @@ index ac78cea..79147b6 100644
  
  // static
 diff --git a/src/inspector/value-mirror.h b/src/inspector/value-mirror.h
-index b758401..aab484f 100644
+index b7584019..aab484f1 100644
 --- a/src/inspector/value-mirror.h
 +++ b/src/inspector/value-mirror.h
 @@ -83,10 +83,14 @@ class ValueMirror {
@@ -2720,7 +2720,7 @@ index b758401..aab484f 100644
        v8::Local<v8::Context> context, v8::Local<v8::Object> object,
        bool accessorPropertiesOnly);
 diff --git a/src/runtime/runtime-debug.cc b/src/runtime/runtime-debug.cc
-index 46e216e..b6c5993 100644
+index 46e216ef..b6c59938 100644
 --- a/src/runtime/runtime-debug.cc
 +++ b/src/runtime/runtime-debug.cc
 @@ -780,6 +780,10 @@ RUNTIME_FUNCTION(Runtime_DebugOnFunctionCall) {
@@ -2735,7 +2735,7 @@ index 46e216e..b6c5993 100644
      DirectHandle<SharedFunctionInfo> shared(fun->shared(), isolate);
      isolate->debug()->DeoptimizeFunction(shared);
 diff --git a/src/runtime/runtime-wasm.cc b/src/runtime/runtime-wasm.cc
-index 4819fb9..8e8f84c 100644
+index 4819fb95..8e8f84cf 100644
 --- a/src/runtime/runtime-wasm.cc
 +++ b/src/runtime/runtime-wasm.cc
 @@ -1794,7 +1794,12 @@ bool ExecuteWasmDebugBreaks(
@@ -2753,10 +2753,10 @@ index 4819fb9..8e8f84c 100644
      StepAction step_action = isolate->debug()->last_step_action();
      v8::debug::BreakReasons break_reasons =
 diff --git a/test/cctest/BUILD.gn b/test/cctest/BUILD.gn
-index 8a6fdc8..02ed76d 100644
+index 2896cb6b..df06ffa6 100644
 --- a/test/cctest/BUILD.gn
 +++ b/test/cctest/BUILD.gn
-@@ -184,6 +184,8 @@ v8_cluster_source_set("cctest_sources") {
+@@ -185,6 +185,8 @@ v8_cluster_source_set("cctest_sources") {
      "test-usecounters.cc",
      "test-utils.cc",
      "test-reb-js-dispatch-workers.cc",
@@ -2766,10 +2766,10 @@ index 8a6fdc8..02ed76d 100644
      "trace-extension.cc",
      "trace-extension.h",
 diff --git a/test/cctest/test-reb-host-inputs.cc b/test/cctest/test-reb-host-inputs.cc
-index 35267c9..7936ed2 100644
+index ae839b01..ea5d3c00 100644
 --- a/test/cctest/test-reb-host-inputs.cc
 +++ b/test/cctest/test-reb-host-inputs.cc
-@@ -1177,6 +1177,30 @@ UNINITIALIZED_TEST(RebHostThrowingCallbackAndThrowingEntry) {
+@@ -1179,6 +1179,30 @@ UNINITIALIZED_TEST(RebHostThrowingCallbackAndThrowingEntry) {
    host.DumpRecording(__func__);
  }
  
@@ -2802,7 +2802,7 @@ index 35267c9..7936ed2 100644
    CurrentHost current(&host);
 diff --git a/test/cctest/test-reb-inspector-pages.cc b/test/cctest/test-reb-inspector-pages.cc
 new file mode 100644
-index 0000000..3dbd797
+index 00000000..3dbd7979
 --- /dev/null
 +++ b/test/cctest/test-reb-inspector-pages.cc
 @@ -0,0 +1,853 @@
@@ -3661,7 +3661,7 @@ index 0000000..3dbd797
 +}
 diff --git a/test/cctest/test-reb-inspector-stops.cc b/test/cctest/test-reb-inspector-stops.cc
 new file mode 100644
-index 0000000..447b4c0
+index 00000000..447b4c0f
 --- /dev/null
 +++ b/test/cctest/test-reb-inspector-stops.cc
 @@ -0,0 +1,1048 @@

@@ -188,8 +188,8 @@ component("renderer_sink") {
   ]
 }
 
-# Linked by content (Chromium patches 0025, 0034 and 0078) and the browser sink,
-# so one observer slot serves both in component builds.
+# Linked by content (Chromium patches 0025, 0034, 0078 and 0084) and by the
+# browser side here, so one observer slot serves both in component builds.
 component("network_headers_hook") {
   output_name = "reverse_engineering_browser_network_headers_hook"
 
@@ -200,6 +200,8 @@ component("network_headers_hook") {
     "common/native_navigation_initiator_hook.h",
     "common/native_network_headers_hook.cc",
     "common/native_network_headers_hook.h",
+    "common/native_page_close_hook.cc",
+    "common/native_page_close_hook.h",
     "common/native_websocket_hook.cc",
     "common/native_websocket_hook.h",
   ]
@@ -299,6 +301,8 @@ source_set("browser") {
     "browser/native_console_exchange.h",
     "browser/native_console_session.cc",
     "browser/native_console_session.h",
+    "browser/native_debugger_leave.cc",
+    "browser/native_debugger_leave.h",
     "browser/native_debugger_pause_host.cc",
     "browser/native_debugger_pause_host.h",
     "browser/native_factory_scope.cc",

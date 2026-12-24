@@ -795,6 +795,17 @@ breakpoints are not here: an inspector session does not dispatch Blink's
 DOMDebugger domain, and phase 1 records all four without pausing. See
 [native debugger pause v1](../../../protocol/native-debugger-pause-v1.md).
 
+A stopped page runs none of its listeners, so it has to be let go before it is
+replaced or closed. Brave patch `0033-let-a-stopped-page-go-before-a-commit` adds
+`browser/native_debugger_leave.cc` to every navigation that is about to commit: a
+commit deferring condition for one with a response and a navigation throttle for
+one without. Chromium patch `0084-let-a-stopped-page-say-its-goodbyes` tells the
+debugger's host when a tab asks its page to close, and has Blink tell the
+renderer's session before a document unloads, for a stop that the browser could
+not end in time. Without `--reb-native-debugger` no condition or throttle is made,
+and the other two find nobody to tell. The order this gives is in
+[What a stopped page still does](../../../protocol/native-debugger-pause-v1.md#what-a-stopped-page-still-does).
+
 ## Native Wasm dispatch (opt-in)
 
 Rebuilt browsers can record physical `br_table` operands with
@@ -1203,6 +1214,28 @@ result of an asynchronous WebAssembly call, which a replay gives in the order of
 recording, the timer and the wake-up task of `Atomics.waitAsync`, and the text of a stack
 as it is made. The patch needs no
 Chromium change and applies on top of `0052`.
+
+V8 patch `0054` lets a recording say where the page asked for more than the machine had,
+because a page can tell and a replay cannot guess it:
+
+- **A full stack.** The record says which functions stood where, counts those of
+  WebAssembly too, and has a digest of the variables of the innermost one and the room below
+  it. So a replay stops one of V8's own functions, such as `Math.max(...list)`, at the same
+  call of many and as far in it. `src/execution/reb-page-variables.cc` reads the variables
+  the same way in each compiler's code. A regular expression V8 had no stack to read, and a
+  stack's text that the page's own formatter did not make because of a full stack, have the
+  record too.
+- **Memory the machine has not.** The page's requests for the memory of a buffer or a
+  WebAssembly memory are counted, and the record of a refused one has its number. Before, a
+  WebAssembly memory that could not be made was in no recording.
+
+The [contract](../../../protocol/native-recording-stream-v1.md#where-the-stack-ran-out) has
+the words. A page that never asks for more pays for the count of its requests and nothing
+else. `reb-replay` refuses what the recording says was refused, gives everything else, and
+says so when its own machine has no memory for it. A recording of an older browser plays as
+far as before and is `matched_incomplete` where it does not say which call it was.
+`test-reb-full-stack` records such pages complete and light, and replays them. The patch
+needs no Chromium change and applies on top of `0053`.
 
 V8 patch `0056` names the sources a build was made of. The build runs
 `tools/reb-sources-digest.py` of the patch over V8's sources, the recorder writes the

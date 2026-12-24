@@ -439,6 +439,10 @@ In the order in which a page is likely to meet it:
    such as `window.CSS`.
 8. A worker that the page ended in the middle of a loop, in a light recording, is
    `matched_incomplete`: nothing says how far the loop had come.
+9. A light recording of a page that first reads `error.stack` with almost no stack left. V8
+   had no room to find the lines of its functions then, and the page got `<anonymous>:1:1`
+   for lines that the replay knows. A page that uses that text is `left` there, and one that
+   only keeps it has the text of the replay. A complete recording plays it.
 
 ### The first line of a stack
 
@@ -715,7 +719,12 @@ promises of the page's asynchronous WebAssembly calls, a light recording of vers
   leaves it as much as it had below the frame of the function that called it. So it takes as
   many arguments before it throws, and V8 comes as far in it and calls the page as often. The
   frames of V8's own functions have the same size only in a program of the same build.
-  When V8 came another way down and had called the page before, `recording_lacks` says so.
+  Compiled code asks other functions of V8's for the same instruction, and some need more room
+  than those the replay asks, such as `instanceof` in a `catch` right where the stack was full.
+  With next to no room the first check in any of them fails, so there the replay leaves none.
+  With a little more it goes back to the instruction when V8's function came to its end, and
+  ends it as the recording did. `recording_lacks` counts these, and those where V8 came
+  another way down and had called the page before.
 - **Memory** is refused where the recording says that it was, by the number of the
   request. Everything else that the page asked for it gets. Memory that the page does not
   write to takes none here.

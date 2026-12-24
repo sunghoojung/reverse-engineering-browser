@@ -1034,7 +1034,7 @@ mean the same whichever compiler made the running code:
 | Word | Meaning |
 | --- | --- |
 | 0, 1 | The bytes of stack used and the limit in bytes. They are the machine's |
-| 2, 3 | How many functions of the page were on the stack: of JavaScript, then of WebAssembly. Inlined ones count, V8's own builtins do not |
+| 2, 3 | How many functions of the page were on the stack: of JavaScript, then of WebAssembly. Inlined ones count. V8's own do not, nor does the function of V8's through which JavaScript calls WebAssembly: it has a frame only until V8 has made code for the call |
 | 4 | A digest of where each of them stood. The number of a script is not in it |
 | 5, 6, 7 | The place in the innermost one, in the words of [`host_place`](#the-light-stream): the entry of the function (offset 0) when that found no room for its own frame. All 0 when no code of the page is on the stack |
 | 8 | The bytes that were left below the frame of that function, signed. Less than 0 when it found no room itself |
@@ -1054,8 +1054,8 @@ an error that the page's own `Error.prepareStackTrace` did not make because the
 stack was full, have this record too.
 
 Before V8 patch `0054` the record had the words 0 and 1, and in a light stream word 2.
-It was then not told which call of V8's own ran out, and functions of WebAssembly were
-in no count.
+It was then not told which call of V8's own ran out, functions of WebAssembly were in no
+count, and V8's own through which JavaScript calls them counted where they had a frame.
 
 **`host_write`.** The embedder changed an entity through the V8 API, after the
 entity crossed. Write kinds and their words, every cell after the target a

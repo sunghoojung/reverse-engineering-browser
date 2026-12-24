@@ -133,7 +133,7 @@ index 3c887566..94093cd7 100644
              std::to_string(replayer == nullptr ? 0 : replayer->answered()) +
              ",\n  \"records_played\": " +
 diff --git a/src/reb-replay/session.cc b/src/reb-replay/session.cc
-index a3d16d15..7aacf5eb 100644
+index 4bd06812..5d04dad7 100644
 --- a/src/reb-replay/session.cc
 +++ b/src/reb-replay/session.cc
 @@ -200,7 +200,7 @@ Session::~Session() = default;

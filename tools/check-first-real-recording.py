@@ -226,7 +226,7 @@ def check_replay_tool_answers(root):
 
 def check_run_and_report(root):
     real = frr.Server, frr.stop_leftovers
-    frr.Server, frr.stop_leftovers = Server, lambda folder: 0
+    frr.Server, frr.stop_leftovers = Server, lambda folder: []
     try:
         for name, browser, code, kept in [
             ("passed", Browser(root), 0, False),

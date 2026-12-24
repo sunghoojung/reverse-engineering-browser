@@ -188,8 +188,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             return self.end_headers()
         if (folder, name) == ("first-recording", "data.json"):
-            seed = int(parse_qs(path.query).get("seed", ["0"])[0])
-            values = [random.Random(seed).randrange(1000) for _ in range(64)]
+            numbers = random.Random(int(parse_qs(path.query).get("seed", ["0"])[0]))
+            values = [numbers.randrange(1000) for _ in range(64)]
             return self.send(200, "application/json", json.dumps({"values": values}).encode())
         if (folder, name) == ("first-recording", "bundle.js"):
             return self.send(200, "text/javascript", make_bundle().encode())
@@ -279,14 +279,15 @@ def end_session(api, launcher, seconds):
 
 
 def stop_leftovers(folder):
-    """Kills anything still running on this run's own files."""
-    found = [pid for pid, command in commands() if str(folder) + os.sep in command]
-    for pid in found:
+    """Kills anything still running on this run's own files, and says what it was."""
+    found = [(pid, command) for pid, command in commands() if str(folder) + os.sep in command]
+    for pid, _ in found:
         try:
             os.kill(pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             pass
-    return len(found)
+    return [f"{pid} {command[:command.find(' --')][-80:] if ' --' in command else command[:80]}"
+            f"{''.join(re.findall(r' --(?:type|utility-sub-type)=[^ ]+', command))}" for pid, command in found]
 
 
 class Browser:
@@ -646,7 +647,8 @@ def run(options, browser=None):
                     left = stop_leftovers(case)
                 if left:
                     row.update(status="failed",
-                               reason=f"{row['reason']}; {left} processes outlived the session".lstrip("; "))
+                               reason=(f"{row['reason']}; {len(left)} processes outlived the session: "
+                                       f"{', '.join(left)}").lstrip("; "))
             if row["status"] != "failed" and not options.keep:
                 shutil.rmtree(case, ignore_errors=True)
                 row["session"] = None

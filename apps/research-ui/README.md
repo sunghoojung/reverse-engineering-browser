@@ -1548,8 +1548,13 @@ runtime describes `window` and `document` as a plain `Object`, so a plain
 `Object` result offers it too, and the page refuses any other object with its
 own reason. **Monitor events** stays for elements only.
 
-Top-level await and promise controls show resolved/rejected values. Stopping a
-wait releases its handle; it does not cancel previously scheduled page work.
+A command that waits in a top-level `await` reads **Waiting**, and its result
+takes the place of the promise by itself: at once, late, or as a rejection, also
+when the row is out of view or the panel is closed. Clearing the output,
+refreshing the documents, selecting another one or a session that ends stops it,
+and the command reads **Stopped waiting**. A promise that a command returned, such as `fetch(url)`,
+settles in the row once **Await** is pressed. **Stop waiting** releases its
+handle; it does not cancel previously scheduled page work.
 Page messages appear separately from evaluation results. For example,
 `console.log("hello")` shows a `hello` message and an `undefined` return value.
 Command/Ctrl+F opens console filtering. Levels, timestamps and session-only

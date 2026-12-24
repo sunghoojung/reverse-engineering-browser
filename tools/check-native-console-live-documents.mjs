@@ -32,6 +32,7 @@ async function mount(root, fetch) {
         child.remove(); child.parentNode = this; this.children.push(child);
       }
     }
+    prepend(...children) { const rest = [...this.children]; for (const child of rest) child.remove(); this.append(...children, ...rest); }
     replaceChildren(...children) {
       for (const child of this.children) child.parentNode = null;
       this.children = []; this._text = ''; this.append(...children);
@@ -341,6 +342,7 @@ async function checkNativeConsoleSessionLifecycle(root) {
   console.log('PASS native console never drops a queued Stop, watches for a session ended elsewhere, keeps a declared mode, and releases an abandoned Await');
   await checkNativeConsoleUnavailable(root);
   await checkNativeConsoleBusyPage(root);
+  await checkNativeConsoleAwait(root);
   await checkNativeConsoleRefusals(root);
 }
 
@@ -446,6 +448,126 @@ async function checkNativeConsoleBusyPage(root) {
   assert.deepEqual(ran, ['first', 'second'], 'nothing that was stopped ever ran');
   assert.equal(calls.includes('fourth'), false);
   console.log('PASS native console: a command waits for a busy page and runs once, one Stop or Disconnect ends the wait, and background reads give way');
+}
+
+// `await x` is a command that has not finished. Its row takes the result by
+// itself, whenever that comes and wherever the row is by then, and nobody asks
+// for it any more once the row, the document or the session has gone. A promise
+// that a command returned stays one until Await is pressed.
+async function checkNativeConsoleAwait(root) {
+  const asked = [], held = {};
+  let session = null, serial = 90, handles = 0, busy = false, waiting = null;
+  const state = () => ({contract_version: 2, state: session ? 'ready' : 'idle', session_id: session, available: true});
+  const targets = ['22', '23'].map(id => ({id, origin: 'https://alpha.test', label: `Page ${id}`, url: `https://alpha.test/${id}`, main_frame: true}));
+  const reply = value => ({ok: true, status: 200, json: async () => value});
+  const text = value => ({type: 'string', text: value});
+  // What each source awaits: the answer to the read that follows it, or null
+  // for a promise that is pending until the test settles it.
+  const sources = {
+    'await now': {status: 'ok', value: text('at once')}, 'await no': {status: 'rejected', value: text('Error: no')},
+    'await late': null, 'await lost': null, 'await busy': null, 'await scrolled': null, 'await gone': null, 'await left': null, 'await stopped': null,
+    'await ended': null, 'const r = await late': null, 'fetch("/x")': null,
+  };
+  const fetch = async (path, options) => {
+    if (path === '/api/native-console') return reply({...state(), message: 'Ready'});
+    if (path.startsWith('/api/native-console/document-start')) return reply({contract_version: 4, available: true, state: state().state, session_id: session, document_start: {status: 'unavailable', permitted: false, scripts: [], message: 'Unavailable'}});
+    const {action, command, session_id: named} = JSON.parse(options.body);
+    if (action !== 'start' && named !== session) return {ok: false, status: 409, json: async () => ({error: 'Native console session ended; start another session'})};
+    if (action === 'start') { session = String(++serial); return reply({...state(), targets, truncated: false}); }
+    if (action === 'interrupt') { const read = waiting; read?.(false); return reply({...state(), command: read ? 'stopping' : 'none'}); }
+    if (waiting) return {ok: false, status: 409, json: async () => ({error: 'Another native console action is running'})};
+    if (action === 'stop') { session = null; return reply(state()); }
+    if (command.operation === 'await') asked.push(held[command.handle].source);
+    if (busy) {
+      const began = await new Promise(resolve => { waiting = resolve; });
+      waiting = null;
+      if (!began) return reply({...state(), status: 'stopped', type: 'undefined', text: 'Stopped before it began; nothing ran', code: 'cancelled', details: {}});
+    }
+    const answer = runtime => reply({...state(), request_id: '1', runtime});
+    if (command.operation === 'poll') return answer({status: 'ok', messages: [], dropped: 0});
+    if (command.operation === 'await') return answer(held[command.handle].answer ?? {status: 'pending'});
+    if (!(command.source in sources)) return answer({status: 'ok', value: text(`ran ${command.source}`)});
+    const handle = String(++handles); held[handle] = {source: command.source, answer: sources[command.source]};
+    return answer({status: 'ok', value: {type: 'promise', text: 'Promise {<pending>}', handle, ...(command.source.startsWith('const') ? {top_level_await: true} : {})}});
+  };
+  const {get, api, panel, select, settle} = await mount(root, fetch);
+  const pause = async milliseconds => { await new Promise(resolve => setTimeout(resolve, milliseconds)); await settle(); };
+  const run = async source => { get('source').value = source; await get('source').emit('input'); await get('form').emit('submit'); await settle(); };
+  const answers = (source, answer) => { for (const promise of Object.values(held)) if (promise.source === source) promise.answer = answer; };
+  const rows = () => get('output').querySelectorAll('.native-console-result');
+  const command = () => rows().filter(row => row.className.includes('command')).at(-1);
+  const result = () => rows().filter(row => !row.className.includes('command')).at(-1);
+  const shown = () => result().querySelector('.native-console-value').textContent;
+  const buttons = node => [node, ...node.children.flatMap(buttons)].filter(child => child.tagName === 'button');
+  const press = (row, label) => buttons(row).find(button => button.textContent === label).click();
+  await api.initialize();
+  get('url').value = 'https://alpha.test/'; await get('start').click(); await settle(); await select('22');
+
+  await run('await now');
+  assert.equal(shown(), '"at once"', 'a value that is there takes the place of the promise');
+  assert.match(command().textContent, /#1 · Complete/); assert.equal(result().dataset.type, 'string');
+
+  await run('await late');
+  assert.match(shown(), /^Promise/); assert.match(command().textContent, /#2 · Waiting/);
+  await pause(300); assert.match(shown(), /^Promise/); assert.ok(asked.filter(source => source === 'await late').length >= 2);
+  answers('await late', {status: 'ok', value: text('it came')}); await pause(300);
+  assert.equal(shown(), '"it came"'); assert.match(command().textContent, /#2 · Complete/);
+  const last = asked.length; await pause(300); assert.equal(asked.length, last, 'a settled promise is asked for no more');
+
+  await run('await no');
+  assert.equal(shown(), '"Error: no"'); assert.match(command().textContent, /#3 · rejected/);
+  for (const row of [command(), result()]) assert.equal(row.dataset.level, 'error');
+  assert.equal(result().dataset.status, 'rejected'); assert.match(result().getAttribute('aria-label'), /rejected/);
+  assert.match(result().querySelector('.native-console-result-type').textContent, /^rejected · session/);
+
+  // The browser says that a command still waits, whatever it begins with.
+  await run('const r = await late'); assert.match(command().textContent, /#4 · Waiting/);
+  answers('const r = await late', {status: 'ok', value: {type: 'undefined', text: 'undefined'}}); await pause(300);
+  assert.equal(shown(), 'undefined');
+  // A promise that a command returned waits for Await.
+  await run('fetch("/x")'); await pause(300);
+  assert.match(command().textContent, /#5 · Complete/); assert.equal(asked.includes('fetch("/x")'), false);
+  answers('fetch("/x")', {status: 'ok', value: text('fetched')}); void press(result(), 'Await'); await settle();
+  assert.match(shown(), /fetched/); assert.match(shown(), /^Promise {<fulfilled>}/);
+
+  // A command that is typed while the page holds the read up goes first.
+  await run('await busy'); const waits = result(); busy = true; await pause(300);
+  assert.ok(waiting, 'the read waits for the page');
+  get('source').value = 'beside'; await get('source').emit('input'); const beside = get('form').emit('submit'); await pause(400);
+  busy = false; waiting(true); await beside; await settle();
+  assert.equal(shown(), '"ran beside"');
+  answers('await busy', {status: 'ok', value: text('after all')}); await pause(300);
+  assert.equal(waits.querySelector('.native-console-value').textContent, '"after all"', 'a read that gave way is made again');
+
+  // A row that is not drawn, scrolled away or in a closed panel, still waits.
+  await run('await scrolled'); const away = result();
+  for (let index = 0; index < 20; ++index) await run('more');
+  assert.equal(away.isConnected, false, 'the row is not drawn'); panel.hidden = true;
+  answers('await scrolled', {status: 'ok', value: text('out of sight')}); await pause(300); panel.hidden = false;
+  assert.equal(away.querySelector('.native-console-value').textContent, '"out of sight"');
+
+  // Stop ends the read that a busy page holds up, and Await waits on.
+  await run('await stopped'); const ended = result(), line = command(); busy = true; await pause(1300);
+  assert.equal(get('interrupt').hidden, false); await get('interrupt').click(); busy = false; await pause(300);
+  assert.match(line.textContent, /Stopped waiting/); assert.match(ended.textContent, /^Promise.*Stopped waiting\. Await asks again\./);
+  assert.doesNotMatch(ended.textContent, /nothing ran/, 'the command did run');
+  answers('await stopped', {status: 'ok', value: text('asked again')}); void press(ended, 'Await'); await settle();
+  assert.equal(ended.querySelector('.native-console-value').textContent, '"asked again"'); assert.match(line.textContent, /Complete/);
+
+  // The row goes, the document, the session: nobody asks any more.
+  const over = async (source, leave) => {
+    await run(source); const row = command(); await pause(250); await leave(); await pause(250);
+    const count = asked.length; await pause(500);
+    assert.equal(asked.length, count, `${source}: nobody asks any more`); assert.ok(count);
+    return row.textContent;
+  };
+  await over('await gone', () => get('clear').click());
+  assert.match(await over('await left', () => select('23')), /Stopped waiting/);
+  assert.match(await over('await ended', () => get('stop').click()), /Stopped waiting/);
+  // The back end lost it: the panel learns of that from its next read.
+  await get('start').click(); await settle(); await select('22');
+  assert.match(await over('await lost', async () => { session = null; }), /Stopped waiting/);
+  console.log('PASS native console: a typed await settles by itself, late, rejected, behind a command or out of sight, and ends with its row, document or session');
 }
 
 // A refusal is the back end's answer. While it still holds the session the

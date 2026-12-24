@@ -91,9 +91,20 @@ page overrides. Source locations link to corresponding URLs in the current
 read-only evidence workspace; absent source is reported. Disposable Console and captured Sources are separate contexts. Live Console is
 bound only to its explicitly selected captured document; source links are not ownership.
 
-Top-level await uses native V8 REPL semantics. Promise settlement is polled
-until the promise settles or the researcher stops waiting. Stop waiting
-releases the handle without rolling back effects or canceling page work.
+Top-level await uses native V8 REPL semantics. A command that waits in one is
+answered at once with a promise whose `top_level_await` is true: it stands for
+the command, not for a value that the command returned. `await` with its handle
+answers `pending` until it has the command's own result, which is `ok` or
+`rejected`. The browser before #799 leaves the mark out.
+
+The Console panel asks by itself after such a command, five times a second at
+first and once a second after ten seconds, until its result takes the place of
+the promise. It goes on when the row is scrolled out of view or the panel is
+closed. It ends with **Stop waiting**, with Stop while a busy page holds the
+question up, and when the row is cleared, the listing is refreshed, another
+document is selected or the session ends. A promise that a command returned,
+such as `fetch(url)`, is only asked after once **Await** is pressed. Stop
+waiting releases the handle without rolling back effects or canceling page work.
 Commands appear immediately, followed by page messages and the return value.
 Page logs/errors are delivered independently of evaluation results. For
 `console.log("hello")`, the message is `hello` and the result is `undefined`.
@@ -333,8 +344,9 @@ evaluation path with side effects denied and without REPL mode; a failed lexical
 lookup stops completion. The bridge also exposes the existing lexical
 enumeration without importing V8's internal check macros into Chromium code. The
 engine's REPL promise wrapper is unwrapped using its private handle provenance:
-synchronous commands show their actual result, and pending top-level await
-commands expose that result after settlement. Page-supplied promises retain
+synchronous commands show their actual result, and a command that is still at
+its top-level await is marked `top_level_await` and exposes that result after
+settlement. Page-supplied promises retain
 normal promise identity and are never treated as engine wrappers. Pending REPL
 handles cannot be stored in the page; await the result before storing it.
 

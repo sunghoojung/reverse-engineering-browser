@@ -213,49 +213,69 @@ function createNativeConsoleResults(ctx) {
       appendText(output, value.type === 'string' ? JSON.stringify(value.text) : value.text); container.append(output); loneNote(container, value.lone_surrogates);
     }
   }
-  async function awaitValue(container, value, scope, replace = false) {
+  // A command whose own top-level await is pending: the browser says so in the
+  // value. One from before #799 did not, and what begins with await always is.
+  const unfinished = (value, source) => value?.type === 'promise' && (value.top_level_await === true || /^\s*await\b/.test(source));
+  // Where such a command shows its value, to how it takes its result.
+  const commands = new WeakMap();
+  // Asks until the promise settles, for as long as its row is in the transcript
+  // and its document and session are the selected ones. A row that is not drawn
+  // yet, was scrolled away, or stands in a closed panel is still waited for.
+  function awaitValue(container, value, scope) {
     if (container.dataset.awaiting === 'true') return;
-    const started = Date.now(); const token = ctx.generation;
+    const started = Date.now(), token = ctx.generation, row = container.closest('article'), command = commands.get(container);
     // Checks often at first, then once a second, for as long as it takes.
     const delay = () => Date.now() - started < 10000 ? 200 : 1000;
     const wait = String(Number(container.dataset.wait || 0) + 1); container.dataset.wait = wait;
     container.dataset.awaiting = 'true';
-    const current = () => container.dataset.wait === wait && container.isConnected && token === ctx.generation && ctx.session === scope.session && controls.target.value === scope.target;
+    command?.progress('waiting');
+    const current = () => container.dataset.wait === wait && transcript.holds(row) && row.contains(container) && token === ctx.generation && ctx.session === scope.session && controls.target.value === scope.target;
+    function settle(result) {
+      const settled = document.createElement('div'); settled.className = 'native-console-value';
+      if (result.value) { renderValue(settled, result.value, scope); row.dataset.status = result.status; row.dataset.level = result.status === 'ok' ? 'result' : 'error'; }
+      // Stop ended the read while the page was busy. The promise is still there.
+      else appendText(settled, result.status === 'stopped' ? 'Stopped waiting. Await asks again.' : result.text || 'Await stopped');
+      container.querySelector('summary').textContent = result.status === 'rejected' ? 'Promise {<rejected>}' : result.status === 'ok' ? 'Promise {<fulfilled>}' : value.text; container.append(settled);
+    }
     async function tick() {
-      let polling = false;
+      let polling = false, result = null;
       try {
-        if (!current()) return;
-        const result = await runtime({operation: 'await', handle: value.handle}, scope.target, true, scope.session, scope.generation);
-        if (!result || !current()) return;
+        if (current()) result = await runtime({operation: 'await', handle: value.handle}, scope.target, true, scope.session, scope.generation);
+        if (!current()) result = null;
         // One that gave way to a command, or was refused, was never asked.
-        if (['pending', 'gave_way', 'refused'].includes(result.status)) { polling = true; setTimeout(tick, delay()); return; }
-        const settled = document.createElement('div'); settled.className = 'native-console-value';
-        if (result.value) { renderValue(settled, result.value, scope); const row = container.closest('article'); row.dataset.status = result.status; row.dataset.level = result.status === 'ok' ? 'result' : 'error'; }
-        else appendText(settled, result.text || 'Await stopped');
-        if (replace && result.value) { container.replaceChildren(); renderValue(container, result.value, scope); }
-        else if (replace) container.replaceChildren(settled);
-        else { container.querySelector('summary').textContent = result.status === 'rejected' ? 'Promise {<rejected>}' : result.status === 'ok' ? 'Promise {<fulfilled>}' : value.text; container.append(settled); }
-        changedRow(container.closest('article'));
+        polling = ['pending', 'gave_way', 'refused'].includes(result?.status);
+        if (polling) setTimeout(tick, delay());
+        else if (command && result?.value) { commands.delete(container); command.finish(result); }
+        else if (result) settle(result);
       } finally {
         // Only a newer wait owns the flag, so every other exit lets Await run again.
         if (!polling && container.dataset.wait === wait) container.dataset.awaiting = 'false';
       }
+      if (polling) return;
+      if (!result?.value && container.dataset.awaiting !== 'true') command?.progress('left');
+      changedRow(row);
     }
     tick();
   }
   function result(value, source, scope) {
-    const row = document.createElement('article'); row.className = 'native-console-result'; row.dataset.status = value.status; row.dataset.requestId = value.request_id || '';
-    row.dataset.level = value.status === 'ok' ? 'result' : 'error'; row.dataset.commandId = scope.command; row.dataset.commandNumber = scope.command; row.dataset.consoleSession = scope.session; row.dataset.consoleDocument = scope.target;
-    row.setAttribute('aria-label', `Result for command ${scope.command}: ${value.status}`);
+    const row = document.createElement('article'); row.className = 'native-console-result'; row.dataset.requestId = value.request_id || '';
+    row.dataset.commandId = scope.command; row.dataset.commandNumber = scope.command; row.dataset.consoleSession = scope.session; row.dataset.consoleDocument = scope.target;
     const output = document.createElement('div'); output.className = 'native-console-value';
     row.append(output);
-    if (value.value) { row.dataset.type = value.value.type; renderValue(output, value.value, scope); }
+    let shown = value.value;
+    if (shown) renderValue(output, shown, scope);
     else { appendText(output, value.text || value.status); loneNote(output, value.lone_surrogates); location(row, value.location); }
     if (Array.isArray(value.stack)) for (const frame of value.stack) { const entry = document.createElement('div'); location(entry, frame); row.append(entry); }
     const details = document.createElement('details'); details.className = 'native-console-result-details';
-    const summary = document.createElement('summary'); summary.textContent = '⋯'; summary.setAttribute('aria-label', `Result details: ${value.status}`);
-    const label = document.createElement('div'); label.className = 'native-console-result-type'; label.textContent = `${value.status} · session ${scope.session} · document ${scope.target} · ${scope.live ? 'live capture' : 'disposable experiment'}`;
-    label.append(button('Copy result', () => value.value ? copyValue(value.value, scope) : copy(value.text || '')), button('Save snippet', () => saveSnippet(source)), button('Experiment activity', async () => {
+    const summary = document.createElement('summary'); summary.textContent = '⋯';
+    const label = document.createElement('div'); label.className = 'native-console-result-type'; const context = document.createTextNode('');
+    function describe(status) {
+      row.dataset.status = status; row.dataset.level = status === 'ok' ? 'result' : 'error'; if (shown) row.dataset.type = shown.type;
+      row.setAttribute('aria-label', `Result for command ${scope.command}: ${status}`); summary.setAttribute('aria-label', `Result details: ${status}`);
+      context.textContent = `${status} · session ${scope.session} · document ${scope.target} · ${scope.live ? 'live capture' : 'disposable experiment'}`;
+    }
+    describe(value.status);
+    label.append(context, button('Copy result', () => shown ? copyValue(shown, scope) : copy(value.text || '')), button('Save snippet', () => saveSnippet(source)), button('Experiment activity', async () => {
       // Each read drains the oldest page of this document's activity, so read
       // until none remains and show every page that arrived.
       const events = []; let dropped = 0, read = false, reply;
@@ -267,7 +287,12 @@ function createNativeConsoleResults(ctx) {
       } while (reply.more === true);
       if (read) document.dispatchEvent(new CustomEvent('reb-console-traffic', {detail: {session: scope.session, target: scope.target, request: value.request_id, events, dropped}}));
     })); details.append(summary, label); row.append(details); transcript.add({node: row, command: source});
-    if (value.value?.type === 'promise' && /^\s*await\b/.test(source)) awaitValue(output, value.value, scope, true);
+    if (unfinished(value.value, source)) {
+      commands.set(output, {progress: scope.progress, finish(result) {
+        shown = result.value; describe(result.status); output.replaceChildren(); renderValue(output, shown, scope); scope.progress(result.status);
+      }});
+      awaitValue(output, value.value, scope);
+    }
     return row;
   }
   function logRow(message) {
@@ -287,5 +312,5 @@ function createNativeConsoleResults(ctx) {
         text: `${new Date(message.time).toLocaleTimeString()}${message.text}${locationText(message)}${message.stack ? `Stack${message.stack}` : ''}`});
     }
   }
-  return {changedRow, boundary, button, loneNote, appendCode, copyValue, renderValue, result, logs};
+  return {changedRow, boundary, button, loneNote, appendCode, copyValue, renderValue, unfinished, result, logs};
 }

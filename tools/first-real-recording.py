@@ -3,7 +3,7 @@
 
   tools/first-real-recording.py --brave-binary <Brave executable> \\
       [--replay-program <reb-replay>] [--replay-global DUMP.json] [--case NAME ...] \\
-      [--sessions-root DIR] [--light] [--site-shapes]
+      [--sessions-root DIR] [--light] [--site-shapes] [--keep]
 
 It serves its own pages on 127.0.0.1 and opens nothing else. Each case runs in
 two sessions, started through `reb-api session start` with a fresh throwaway
@@ -23,7 +23,8 @@ outside inputs and no steps. It passes when nothing failed and every input is
 held. Its replay compares the inputs and the place in the page each call was made
 from, and adds the steps. reb-replay plays a light stream from V8 patch 0045 on.
 Exit code 0: every selected case passed. 1: a case failed. 2: none failed, but a
-case could not run. The session folders of failed cases are kept.
+case could not run. The session folders of failed cases are kept, and with --keep
+those of every case.
 """
 from __future__ import annotations
 
@@ -94,6 +95,8 @@ SITE_CASES += [(name, f"{name}.html", {1: 1}) for name in (
 SITE_CASES += [(name, f"{name}.html", {1: 1, kind: 1}) for name, kind in (
     ("remote", 2), ("cycles", 2), ("exchanged", 2), ("installed", 4), ("forgotten", 2), ("offline", 2))]
 SITE_CASES += [("threads", "threads.html", {1: 1, 2: 3})]
+# The page in which a job that looks for VMs has to find one (tools/check-packaged-replay.py).
+SITE_CASES += [("guest", "guest.html", {1: 1})]
 KINDS = {1: "main thread", 2: "dedicated worker", 3: "shared worker", 4: "service worker", 6: "audio worklet"}
 CONTENT_TYPES = {".html": "text/html", ".js": "text/javascript", ".wasm": "application/wasm",
                  ".json": "application/json", ".events": "text/event-stream"}
@@ -644,7 +647,7 @@ def run(options, browser=None):
                 if left:
                     row.update(status="failed",
                                reason=f"{row['reason']}; {left} processes outlived the session".lstrip("; "))
-            if row["status"] != "failed":
+            if row["status"] != "failed" and not options.keep:
                 shutil.rmtree(case, ignore_errors=True)
                 row["session"] = None
             rows.append(row)
@@ -686,6 +689,7 @@ def parse(arguments):
     parser.add_argument("--replay-worker-global", type=Path, action="append", default=[],
                         help="the same of a worker, once for each kind of worker")
     parser.add_argument("--light", action="store_true")
+    parser.add_argument("--keep", action="store_true", help="keep the sessions of cases that passed too")
     parser.add_argument("--reb-api", type=Path, default=target / "reb-api")
     parser.add_argument("--backend", type=Path, help="default: origin-trace-backend beside --reb-api")
     parser.add_argument("--page-timeout", type=int, default=300)

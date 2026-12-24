@@ -11,7 +11,10 @@
 // is for a replay: it keeps the numbers of the interfaces, and adds the objects
 // whose interfaces have no name on the global, such as the WebGL extensions of
 // this machine.
-import { spawn } from 'node:child_process';
+//
+// browser.json says which browser the dumps are of: the CDHash of its app, which a
+// packed replay program is checked against (tools/package-replay-program.py).
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -44,7 +47,13 @@ const pages = { '/walk.js': ['walk.js'], '/report.js': ['pages/report.js'], '/wo
   '/bare.html': ['pages/bare.html'], '/full.html': ['pages/full.html'], '/frame.html': ['pages/frame.html'] };
 const largestDump = 64 * 1024 * 1024;
 
+// The hash is null for a browser that is in no signed app.
+const app = resolve(options.browser).match(/^.*\.app(?=\/)/)?.[0] ?? options.browser;
+const signature = spawnSync('codesign', ['-dvvv', app], { encoding: 'utf8' }).stderr ?? '';
+const cdhash = signature.match(/^CDHash=([0-9a-f]{40})$/m)?.[1] ?? null;
+
 mkdirSync(options.out, { recursive: true });
+rmSync(join(options.out, 'browser.json'), { force: true });
 const missing = new Set(expected);
 let finish;
 const finished = new Promise((done) => { finish = done; });
@@ -123,6 +132,8 @@ try {
   let done = false;
   finished.then(() => { done = true; });
   await until(() => done, 180, `the page sent ${[...missing].join(', ')}`);
+  // Last, so that it stands only beside dumps that are all of this browser.
+  writeFileSync(join(options.out, 'browser.json'), `${JSON.stringify({ app_cdhash: cdhash })}\n`);
 } finally {
   if (!ended) {
     browser.kill('SIGTERM');

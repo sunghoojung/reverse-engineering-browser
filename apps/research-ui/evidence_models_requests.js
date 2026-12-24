@@ -88,20 +88,23 @@
 
       function settleRedirect(row) {
         row.unfollowedRedirect = null;
-        if (row.responseStarted || row.workerAnswer) return;
+        const answer = row.workerAnswer;
+        if (answer ? !answer.redirected : row.responseStarted) return;
         let code = row.code, target = null;
-        if (row.refusedTarget) {
+        // The end of a request a service worker redirected names no target.
+        if (answer) code = answer.code;
+        else if (row.refusedTarget) {
           const hop = {...row.refusedTarget};
           composeTarget(hop, row.details);
           target = {path: hop.path, urlTruncated: Boolean(hop.urlTruncated)};
         } else {
           // One the network service refused itself is only an answer it reported.
           const start = row.events.filter(event => event.type === 'request_started').at(-1);
-          const answer = row.headerBlocks.filter(block => block.kind === 'response' && block.source === 'network' &&
+          const reported = row.headerBlocks.filter(block => block.kind === 'response' && block.source === 'network' &&
             block.statusCode >= 300 && block.statusCode < 400 && block.statusCode !== 304 &&
             (!start || BigInt(block.sequenceNumber) > BigInt(start.sequence_number))).at(-1);
-          if (!row.failed || !answer || answer.hop !== row.redirects) return;
-          code = answer.statusCode;
+          if (!row.failed || !reported || reported.hop !== row.redirects) return;
+          code = reported.statusCode;
         }
         row.unfollowedRedirect = target ?? {path: null, urlTruncated: false};
         // The browser ends one it does not follow with ERR_ABORTED, or a keepalive one with ERR_FAILED.
@@ -353,12 +356,21 @@
         return host ? {method: null, value: host, kind: 'host'} : null;
       }
 
-      // Hostless URLs (data:, blob:) and browser schemes name their scheme, so
-      // a row never reads as a bare host of the web.
+      // Hostless URLs (data:, blob:) and schemes other than the web's name their
+      // scheme, so a row never reads as a bare host of the web. The payload says
+      // it itself where the record has no class for it: `myapp:`, `ftp://host`.
       function scopedNetworkTarget(target, payload, event) {
-        const scheme = requestSchemeClassNames.get(event.scheme_class);
-        if (!scheme || event.scheme_class <= 4 || !['request_initiated', 'request_started'].includes(event.type)) return target;
-        if (target?.kind === 'host' && target.method) return {...target, value: `${scheme}://${target.value}`};
+        // A redirect has no class. An earlier browser named neither the scheme
+        // nor the host of a target that has no host.
+        const redirect = event.type === 'request_redirected';
+        const start = event.scheme_class > 4 && ['request_initiated', 'request_started'].includes(event.type);
+        const scheme = redirect ? 'unknown' : start ? requestSchemeClassNames.get(event.scheme_class) : null;
+        if (!scheme) return target;
+        if (target?.kind === 'host' && target.method) {
+          const schemeOnly = target.value.endsWith(':') && !target.value.includes('://');
+          return schemeOnly ? {...target, schemeOnly}
+            : redirect || target.value.includes('://') ? target : {...target, value: `${scheme}://${target.value}`};
+        }
         const method = target ? null : payload.match(/^([A-Z][A-Z0-9!#$%&'*+.^_`|~-]{0,31}) $/)?.[1];
         return method ? {method, value: `${scheme}:`, kind: 'host', schemeOnly: true} : target;
       }
@@ -440,7 +452,7 @@
           // received; the browser's records on such a row are a race network
           // request (protocol/native-network-v3.md).
           const workerAnswer = serviceWorkerEnd(event)
-            ? {failed: event.type === 'request_failed', code: numericStatus, errorCode: event.error_code}
+            ? {failed: event.type === 'request_failed', code: numericStatus, errorCode: event.error_code, redirected: notFollowed}
             : previous?.workerAnswer ?? null;
           const shields = versioned && event.type === 'response_started' && payload.startsWith('synthetic_shields; ')
             ? 'replaced'
@@ -458,6 +470,8 @@
             status,
             time: terminal ? formatMilliseconds(lastTimestamp - firstTimestamp) : 'pending',
             type: resourceTypeFilter(event, previous, payload, response),
+            // Its loader was asked for a script (ResourceType 3), whatever the answer says it is.
+            scriptRequest: versioned && event.type === 'request_started' ? event.resource_type === 3 : Boolean(previous?.scriptRequest),
             origin: ['live', 'demo'].includes(origin) ? origin : 'live',
             targetKind: updatesTarget ? target.kind : previous?.targetKind ?? 'unknown',
             hostOnly: (updatesTarget ? target.kind : previous?.targetKind) === 'host',
@@ -511,9 +525,10 @@
             mainFrame: Boolean(previous?.mainFrame) ||
               (versioned && event.type === 'request_started' && event.resource_type === 0 && event.loader_kind !== 2 && !preflightOf)
           });
-          // A loader that hands its redirect over has not followed it.
+          // A loader that hands its redirect over has not followed it. The
+          // worker's end is not of the browser's own chain.
           const row = requests.get(id);
-          if (row.redirectedFrom && (notFollowed || (interruption && payload === 'redirect_handoff'))) {
+          if (row.redirectedFrom && ((notFollowed && !serviceWorkerEnd(event)) || (interruption && payload === 'redirect_handoff'))) {
             Object.assign(row, row.redirectedFrom, {refusedTarget: hopOf(row), redirectedFrom: null});
           }
         });

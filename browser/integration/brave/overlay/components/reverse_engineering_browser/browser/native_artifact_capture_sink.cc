@@ -337,9 +337,10 @@ void NativeArtifactCaptureSink::OnBodyComplete(const std::uint64_t artifact_id,
       base::Nanoseconds(kNativeCompletionWaitNs));
 }
 
-void NativeArtifactCaptureSink::FinishResponseStream(const std::uint64_t artifact_id) {
+void NativeArtifactCaptureSink::FinishResponseStream(const std::uint64_t artifact_id,
+                                                     const bool capture_ends) {
   const auto found = response_streams_.find(artifact_id);
-  if (found == response_streams_.end() || !found->second.end) {
+  if (found == response_streams_.end() || (!found->second.end && !capture_ends)) {
     return;
   }
   if (!IsEnabled()) {
@@ -355,7 +356,9 @@ void NativeArtifactCaptureSink::FinishResponseStream(const std::uint64_t artifac
   } else if (response.end == NativeArtifactBodyEnd::kSourceFailed ||
              response.error_code.value_or(net::OK) != net::OK) {
     completion = NativeArtifactBodyCompletion::kAborted;
-  } else if (!response.error_code) {
+  } else if (!response.error_code || !response.end) {
+    // Bytes may still have been on their way when the capture ended, whatever
+    // the end of the request said.
     completion = NativeArtifactBodyCompletion::kUnobserved;
   }
   if (!response.stream.End(0, completion)) {
@@ -1148,7 +1151,7 @@ void NativeArtifactCaptureSink::FlushBeforeExpiry(const std::uint64_t generation
 void NativeArtifactCaptureSink::FlushPendingWork(const std::string_view guest_reason,
                                                  const std::string_view wasm_reason) {
   for (auto next = response_streams_.begin(); next != response_streams_.end();) {
-    FinishResponseStream((next++)->first);
+    FinishResponseStream((next++)->first, /*capture_ends=*/true);
   }
   NativeResponseBodyCapture::Get().Flush();
   NativeWebSocketCapture::Get().Flush();

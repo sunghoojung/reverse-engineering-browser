@@ -334,6 +334,12 @@ class HttpResponseHeaders {
   std::optional<std::string> content_encoding;
   std::vector<std::pair<std::string, std::string>> lines;
   int response_code() const { return code; }
+  bool IsRedirect(std::string* /*location*/) const {
+    return code >= 301 && code <= 308 && code != 304 &&
+           std::ranges::any_of(lines, [](const auto& line) {
+             return line.first == "Location" && !line.second.empty();
+           });
+  }
   std::optional<std::string> GetNormalizedHeader(std::string_view name) const {
     return name == "Content-Encoding" ? content_encoding : std::nullopt;
   }

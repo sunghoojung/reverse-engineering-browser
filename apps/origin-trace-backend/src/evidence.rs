@@ -264,6 +264,14 @@ pub(crate) fn consistent_provenance(artifact: &Value) -> bool {
     let named = |field: &str| canonical(&artifact[field], 64, true);
     let context = named("execution_context_id");
     let network_request = is_network_request_artifact(artifact);
+    // Only a script or module that the network sent can have been cut.
+    if artifact.get("completion").is_some_and(|completion| {
+        !(ARTIFACT_COMPLETIONS.contains(&completion.as_str().unwrap_or(""))
+            && matches!(kind, "javascript" | "wasm")
+            && origin == "network_response")
+    }) {
+        return false;
+    }
     // A log of WebSocket messages is sensitive only in a content session.
     if kind != "websocket_messages"
         && artifact["sensitive"]
@@ -350,13 +358,6 @@ pub fn validate_artifact(artifact: &mut Value) -> Result<()> {
         return Err(malformed());
     }
     let recorded = |field: &str| artifact.get(field).is_some();
-    if recorded("completion")
-        && !(ARTIFACT_COMPLETIONS.contains(&artifact["completion"].as_str().unwrap_or(""))
-            && matches!(artifact["kind"].as_str(), Some("javascript" | "wasm"))
-            && artifact["capture_origin"] == "network_response")
-    {
-        return Err(malformed());
-    }
     if !recorded("execution_context_id") && !recorded("capture_origin") {
         if is_network_request_artifact(artifact)
             || matches!(

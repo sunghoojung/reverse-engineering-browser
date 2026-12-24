@@ -37,6 +37,9 @@ pub(super) fn rank(kind: &str) -> Option<u8> {
 pub(super) fn memory_cache_resource(kind: u8) -> &'static str {
     chromium_names::name(&NAMES.memory_cache_type_classes, i64::from(kind)).unwrap_or("other")
 }
+/// Stands for a scheme the capture did not record. No program opens it, so it
+/// is never taken for `http`.
+pub(crate) const UNKNOWN_SCHEME: &str = "unknown";
 /// Scheme class names of protocol/native-network-v3.md.
 pub(crate) fn scheme_name(class: u8) -> Option<&'static str> {
     Some(match class {
@@ -124,28 +127,41 @@ pub(super) fn memory_cache_target(event: &Value, host: &str) -> (Option<RowTarge
     };
     (Some((Some("GET".into()), value)), scheme_only)
 }
-/// Hostless URLs (`data:`, `blob:`) and browser schemes name their scheme;
-/// port of `scopedNetworkTarget`.
+/// What a payload says before the host of a URL whose scheme no other field of
+/// its record names: `ftp://` of `ftp://host`, or all of `myapp:`, which has no
+/// host (protocol/native-network-v3.md, "Scheme class").
+pub(crate) fn spelled_scheme(value: &str) -> Option<(&str, &str)> {
+    value
+        .split_once("://")
+        .or_else(|| Some((value.strip_suffix(':')?, "")))
+}
+/// Hostless URLs (`data:`, `blob:`) and schemes other than the web's name their
+/// scheme; port of `scopedNetworkTarget`.
 pub(super) fn scoped_target(
     target: Option<RowTarget>,
     payload: &str,
     event: &Value,
 ) -> (Option<RowTarget>, bool) {
     let class = event["scheme_class"].as_u64().unwrap_or(0) as u8;
+    // A redirect has no class. An earlier browser named neither the scheme nor
+    // the host of a target that has no host.
+    let redirect = event["type"] == "request_redirected";
+    let start = event["type"] == "request_initiated" || event["type"] == "request_started";
     let scheme = match scheme_name(class) {
-        Some(scheme)
-            if class > 4
-                && matches!(
-                    event["type"].as_str(),
-                    Some("request_initiated" | "request_started")
-                ) =>
-        {
-            scheme
-        }
+        _ if redirect => UNKNOWN_SCHEME,
+        Some(scheme) if class > 4 && start => scheme,
         _ => return (target, false),
     };
     match target {
-        Some((Some(method), value)) => (Some((Some(method), format!("{scheme}://{value}"))), false),
+        Some((Some(method), value)) => {
+            // `myapp:` is all there is, and `ftp://host` a host like any other.
+            let spelled = spelled_scheme(&value).map(|_| !value.contains("://"));
+            let value = match spelled {
+                None if !redirect => format!("{scheme}://{value}"),
+                _ => value,
+            };
+            (Some((Some(method), value)), spelled.unwrap_or(false))
+        }
         Some(target) => (Some(target), false),
         None => match METHOD_ONLY.captures(payload) {
             Some(found) => (
@@ -181,6 +197,32 @@ pub(super) fn mime_class(mime: &str) -> &'static str {
         _ if mime.starts_with("audio/") || mime.starts_with("video/") => "media",
         _ => "other",
     }
+}
+/// Whether the browser keeps an answer of this type as a script or a module of
+/// its own, with no `response_body` record, whoever asked for it: the types of
+/// `Classify` in its `native_artifact_capture_sink.cc`, which
+/// `request-index-check` holds this list and Traffic's to.
+pub(super) fn source_mime(mime: &str) -> bool {
+    matches!(
+        mime,
+        "application/wasm"
+            | "application/ecmascript"
+            | "application/javascript"
+            | "application/x-ecmascript"
+            | "application/x-javascript"
+            | "text/ecmascript"
+            | "text/javascript"
+            | "text/javascript1.0"
+            | "text/javascript1.1"
+            | "text/javascript1.2"
+            | "text/javascript1.3"
+            | "text/javascript1.4"
+            | "text/javascript1.5"
+            | "text/jscript"
+            | "text/livescript"
+            | "text/x-ecmascript"
+            | "text/x-javascript"
+    )
 }
 /// What Shields did to a request: the proxy's refusal names them, as does the
 /// response they answer with in the server's place.

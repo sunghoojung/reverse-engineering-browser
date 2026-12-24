@@ -2252,7 +2252,8 @@ transfer ends as HTTP ends one is whole.
   status and `redirectURL`, the next hop's URL. One that
   [nothing followed](native-network-v3.md#redirects-that-are-not-followed) has
   no next hop: its entry is the last, `redirectURL` still names the target, from
-  its record or the `location` header, and `_reb.redirect_not_followed` is true.
+  its record or the `location` header (all there is of one a service worker
+  answered with), and `_reb.redirect_not_followed` is true.
   A request that failed or was interrupted keeps its entry with status 0, and
   so does one still open that had no answer yet; one that had begun to answer
   has the status of that answer. `_reb.outcome` says which: `redirect`,
@@ -2280,7 +2281,7 @@ transfer ends as HTTP ends one is whole.
   false. The URL is absolute all the same, since a strict HAR reader refuses the
   whole archive over one that is not: it is what was recorded and nothing more,
   such as `https://example.test`, with `unknown:` for a scheme that was not
-  recorded, and `request.comment` says what it lacks.
+  recorded or not named, and `request.comment` says what it lacks.
 - `httpVersion` is the protocol the final response negotiated, in the form
   HAR 1.2 shows and Firefox writes: `HTTP/1.1`, `HTTP/2` for `h2` or `HTTP/3`
   for `h3`. Readers do not know the captured tokens: ZAP drops an `h2` entry and

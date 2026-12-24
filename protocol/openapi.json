@@ -30150,7 +30150,7 @@
                   "string",
                   "null"
                 ],
-                "description": "Where the redirect went, as path names the request itself; null when the network service refused the redirect and named no target. Captured text: never interpret it as markup."
+                "description": "Where the redirect went, as path names the request itself; null when the network service refused the redirect or a service worker answered with it, and no record names the target. Captured text: never interpret it as markup."
               },
               "url_truncated": {
                 "type": "boolean"
@@ -52730,6 +52730,15 @@
           "content": {
             "type": "string",
             "const": "omitted"
+          },
+          "completion": {
+            "type": "string",
+            "enum": [
+              "aborted",
+              "cancelled",
+              "unobserved"
+            ],
+            "description": "How the answer that carried a script or module ended when not with its last byte, as in the artifact manifest: the hash and the size are of what arrived. Absent for whole content, and for what a browser up to 0.6.1 cut without saying so."
           }
         },
         "description": "Closed artifact metadata projection. The verification string is an untrusted export-time assertion. Kind, sensitivity, and capture-origin/context consistency are checked semantically. No URL, MIME, filesystem path, source text, or bytes are permitted."

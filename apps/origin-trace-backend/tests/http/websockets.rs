@@ -854,15 +854,11 @@ async fn a_message_that_is_not_whole_is_named_in_every_answer() {
 #[tokio::test]
 async fn an_evidence_package_takes_a_whole_session_with_websockets() {
     use crate::support::evidence_packages::{
-        EVIDENCE_PACKAGE_ROUTE, EXPORT_PACKAGE_ROUTE, assert_untrusted_package_result,
+        EVIDENCE_PACKAGE_ROUTE, EXPORT_PACKAGE_ROUTE, assert_untrusted_package_result, guard_stores,
     };
-    use std::os::unix::fs::PermissionsExt;
     let session = Session::start("content").await;
     let root = session.server.root.path();
-    for name in ["events.jsonl.reb-lock-v1", "artifacts/evidence.reb-lock-v1"] {
-        session.server.file(name, b"REB_EVIDENCE_GUARD_V1\n");
-        std::fs::set_permissions(root.join(name), std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
+    guard_stores(&session.server);
     let keys = |file: &str, names: &[&str]| -> Vec<Value> {
         std::fs::read_to_string(root.join(file))
             .unwrap()

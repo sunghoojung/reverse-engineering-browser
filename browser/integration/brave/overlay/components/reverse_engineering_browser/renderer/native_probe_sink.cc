@@ -1513,7 +1513,10 @@ RegionScore ScoreRegion(const RegionScan& scan) noexcept {
 
 void SetPayload(NativeProbeEvent& event,
                 const std::string_view first,
-                const std::string_view second = {}) noexcept {
+                const std::string_view second = {},
+                const std::string_view third = {},
+                const std::string_view fourth = {},
+                const std::string_view fifth = {}) noexcept {
   std::size_t written = 0;
   const auto append = [&event, &written](const std::string_view value) {
     const std::size_t available = event.inline_payload.size() - written;
@@ -1527,7 +1530,8 @@ void SetPayload(NativeProbeEvent& event,
     return size == value.size();
   };
 
-  const bool complete = append(first) && append(second);
+  const bool complete =
+      append(first) && append(second) && append(third) && append(fourth) && append(fifth);
   event.header.payload_size = static_cast<std::uint32_t>(written);
   if (!complete) {
     event.header.flags |= static_cast<std::uint16_t>(NativeProbeFlag::kPayloadTruncated);
@@ -2877,21 +2881,8 @@ NativeRendererRequest NativeProbeSink::RecordRequestInitiatedSlow(
   NameRequestOwner(event.header, NativeFetchOwnerScope::Current());
   event.header.request_id = static_cast<std::uint64_t>(static_cast<std::uint32_t>(request_id));
   event.header.scheme_class = static_cast<std::uint8_t>(scheme_class);
-  SetPayload(event, method, " ");
-  const std::size_t method_size = event.header.payload_size;
-  if ((event.header.flags & static_cast<std::uint16_t>(NativeProbeFlag::kPayloadTruncated)) == 0) {
-    const std::size_t available = event.inline_payload.size() - method_size;
-    const std::size_t host_size = std::min(host.size(), available);
-    std::transform(host.begin(), host.begin() + static_cast<std::ptrdiff_t>(host_size),
-                   event.inline_payload.begin() + static_cast<std::ptrdiff_t>(method_size),
-                   [](const char character) {
-                     return static_cast<std::byte>(static_cast<unsigned char>(character));
-                   });
-    event.header.payload_size += static_cast<std::uint32_t>(host_size);
-    if (host_size != host.size()) {
-      event.header.flags |= static_cast<std::uint16_t>(NativeProbeFlag::kPayloadTruncated);
-    }
-  }
+  const NativeSpelledScheme spelled = SpellNativeStartScheme(scheme, host);
+  SetPayload(event, method, " ", spelled.scheme, spelled.separator, host);
   // A start the ring refused has no record for its completion to join; the
   // queue's drop count already reports it.
   if (EmitStatus(event, config_generation) != NativeProbeEmitStatus::kAdmitted) {
@@ -3075,11 +3066,13 @@ void NativeProbeSink::RecordRendererRequestCompleteSlow(const NativeRendererRequ
   static_cast<void>(EmitStatus(event, config_generation));
 }
 
-void NativeProbeSink::RecordServiceWorkerRequestEndSlow(const std::int32_t request_id,
-                                                        const std::string_view target,
-                                                        const std::size_t target_length,
-                                                        const int port,
-                                                        const std::int32_t error_code) noexcept {
+void NativeProbeSink::RecordServiceWorkerRequestEndSlow(
+    const std::int32_t request_id,
+    const std::string_view target,
+    const std::size_t target_length,
+    const int port,
+    const std::int32_t error_code,
+    const std::int32_t redirect_status) noexcept {
   const std::uint64_t config_generation = config_generation_.load(std::memory_order_acquire);
   if ((config_generation & 1U) != 0) {
     return;
@@ -3096,8 +3089,14 @@ void NativeProbeSink::RecordServiceWorkerRequestEndSlow(const std::int32_t reque
   if (read && start.request_id == id) {
     start.session_id = session_id_.load(std::memory_order_relaxed);
     start.flags = static_cast<std::uint16_t>(NativeProbeFlag::kFromServiceWorker);
-    // RecordRendererRequestComplete drops it if the configuration changed.
-    RecordRendererRequestComplete(start, target, target_length, port, error_code, 0, 0);
+    start.status_code = redirect_status;
+    // Drops it if the configuration changed.
+    RecordRendererRequestCompleteSlow(
+        start, {.target = target,
+                .target_length = target_length,
+                .port = port,
+                .error_code = error_code,
+                .failure = redirect_status == 0 ? "failed" : "failed; redirect_not_followed"});
     return;
   }
   // Another start of this configuration took the slot, so this end has no

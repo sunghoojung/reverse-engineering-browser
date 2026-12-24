@@ -1,6 +1,6 @@
 //! Why each row's response body is or is not retained, and the snapshot a
 //! repeated or late body record keeps.
-use super::body_fixtures::{body, response_bodies};
+use super::body_fixtures::{WITHOUT_RECORD, body, response_bodies, without_record};
 use super::*;
 
 #[test]
@@ -113,6 +113,26 @@ fn every_row_names_why_its_body_is_or_is_not_retained() {
     let retained = rows.iter().find(|row| row["id"] == "S1:R61:20").unwrap();
     assert_eq!(retained["response_body"]["case"], "captured");
     assert!(retained["memory_cache_source"].is_null());
+}
+
+#[test]
+fn a_script_is_a_source_artifact_whoever_asked_for_it() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("events.jsonl");
+    let mut store = Store {
+        events: Vec::new(),
+        sequence: 0,
+    };
+    without_record(&mut store);
+    write(&path, &store);
+    let mut index = RequestIndex::new(&path);
+    let document = page(&mut index, "limit=100");
+    let rows = document["requests"].as_array().unwrap();
+    for (request, _, payload, case) in WITHOUT_RECORD {
+        let id = format!("S1:R65:{request}");
+        let row = rows.iter().find(|row| row["id"] == *id).unwrap();
+        assert_eq!(row["response_body"]["case"], case, "{payload}");
+    }
 }
 
 #[test]

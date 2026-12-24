@@ -2177,8 +2177,10 @@ named by its `direction` and its `number` in that direction, from 0, which never
 `position` is where it stands among both. Messages in a segment that is not
 stored are one item with `not_stored` (the range in each direction) and `missing`
 (why). A message has `complete: false` and `missing` when part of it is not
-stored, and `wire_length` null when its size on the wire was not found or not
-observed; `wire_bytes` of the connection is the exact sum, or null.
+stored, or `unfinished` when all of it that came is stored and its end never
+came, since the connection or its capture ended first. `wire_length` is null when
+its size on the wire was not found or not observed; `wire_bytes` of the
+connection is the exact sum, or null.
 `preview` is the start of what it held, at most `preview_bytes` (default 256, up to
 4,096); a session without content has none, and its messages say
 `missing: not_kept`.
@@ -2198,7 +2200,8 @@ segment is checked against its digest. `holes` names the bytes that are missing,
 and `next_offset` goes on behind them. The content route writes a message to a
 private temporary file as it reads it, so one of any size is never whole in
 memory, and stops at the first hole: `X-Message-Whole` is then `false` and
-`X-Message-Bytes` says how long the message was.
+`X-Message-Bytes` says how long the message was. It is `false` too, as `complete`
+of `get_websocket_message` is, for a message whose end is not recorded.
 
 A handshake can be sent twice, for a sign-in or because the reused connection had
 just closed. `get_request_headers` then has a `network` block for each time, in
@@ -2317,9 +2320,11 @@ transfer ends as HTTP ends one is whole.
   `time` in seconds, `opcode` (1 text, 2 binary) and `data`, the text or the
   base64 of the bytes. `_reb_number` is its number among those of its direction.
   A message that is not whole ends where its stored bytes do and has its length
-  in `_reb_length` and the reason in `_reb_missing` (`not_kept` in a session
-  without contents); one the store lacks is not listed, so the numbers step past
-  it, and `_reb.missing` has the part `websocket_messages` with the reason.
+  in `_reb_length` and the reason in `_reb_missing`: `not_kept` in a session
+  without contents, `unfinished` when its end is not recorded, or why its bytes
+  are not stored. One the store lacks is not listed, so the numbers step past it.
+  `_reb.missing` has the part `websocket_messages` once with each of these
+  reasons, so an archive with a message that was cut is not `complete`.
   `_reb.websocket` is the connection as `get_requests` describes it. Each
   segment of the log is checked against its record before the entry is written,
   and one is in memory at a time, so a message of any size and any number of

@@ -5,6 +5,7 @@ mod damage;
 mod made;
 mod marks;
 mod resume;
+mod unfinished;
 
 use super::{
     document, log,

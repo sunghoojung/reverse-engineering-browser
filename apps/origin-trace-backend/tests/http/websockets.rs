@@ -37,6 +37,11 @@ const GONE: &str = "gone";
 /// connection "large" was recorded. `REST` holds the records that followed.
 const GROWING: &str = "growing";
 const REST: &str = "rest.jsonl";
+/// The session with content, where the last part of the one message of the
+/// connection "lost" never came.
+const CUT: &str = "cut";
+/// The same where no reader takes the entry of that message.
+const DAMAGED: &str = "damaged";
 
 fn rows(path: &Path) -> Vec<Value> {
     std::fs::read_to_string(path)
@@ -121,6 +126,43 @@ fn hold_back(root: &Path, fixture: &Path) {
     std::fs::write(path, &events[..read]).unwrap();
 }
 
+/// Changes the entry of the one message of the connection "lost" and the record of
+/// its segment, and what names the bytes.
+fn change_message(root: &Path, fixture: &Path, change: impl Fn(&mut [u8], &mut [u8])) {
+    let truth = std::fs::read(fixture.join("truth.json")).unwrap();
+    let truth: Value = serde_json::from_slice(&truth).unwrap();
+    let connections = truth["connections"].as_array().unwrap();
+    let lost = connections.iter().find(|c| c["name"] == "lost").unwrap();
+    let artifacts = root.join("artifacts");
+    let (events, manifest) = (root.join("events.jsonl"), artifacts.join("manifest.jsonl"));
+    let (mut records, mut stored) = (rows(&events), rows(&manifest));
+    let segment = records
+        .iter_mut()
+        .find(|event| {
+            event["type"] == "websocket_messages" && event["request_id"] == lost["request_id"]
+        })
+        .unwrap();
+    let artifact = stored
+        .iter_mut()
+        .find(|artifact| artifact["artifact_id"] == segment["artifact_id"])
+        .unwrap();
+    let held = artifact["content_path"].as_str().unwrap();
+    let mut bytes = std::fs::read(artifacts.join(held)).unwrap();
+    let mut record = hex::decode(segment["payload"].as_str().unwrap()).unwrap();
+    change(&mut bytes[32..], &mut record);
+    let digest = Sha256::digest(&bytes);
+    record[96..].copy_from_slice(&digest);
+    let path = format!("blobs/{}.bin", hex::encode(digest));
+    std::fs::write(artifacts.join(&path), &bytes).unwrap();
+    segment["payload"] = hex::encode(record).into();
+    artifact["sha256"] = hex::encode(digest).into();
+    artifact["content_path"] = path.into();
+    for (path, rows) in [(events, records), (manifest, stored)] {
+        let lines: String = rows.iter().map(|row| format!("{row}\n")).collect();
+        std::fs::write(path, lines).unwrap();
+    }
+}
+
 struct Session {
     server: Server,
     truth: Value,
@@ -131,7 +173,7 @@ impl Session {
     async fn start(variant: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
         let fixture = fixture(match variant {
-            MARKED | GONE | GROWING => "content",
+            MARKED | GONE | GROWING | CUT | DAMAGED => "content",
             _ => variant,
         });
         for (stored, named) in [
@@ -146,6 +188,12 @@ impl Session {
             MARKED => mark_stored(root.path()),
             GONE => lose_unanswered(root.path()),
             GROWING => hold_back(root.path(), &fixture),
+            CUT => change_message(root.path(), &fixture, |entry, record| {
+                entry[3] &= !4;
+                // Of the messages received: how many ended.
+                record[52] = 0;
+            }),
+            DAMAGED => change_message(root.path(), &fixture, |entry, _| entry[2] = 9),
             _ => {}
         }
         let truth = std::fs::read(fixture.join("truth.json")).unwrap();
@@ -732,6 +780,71 @@ async fn a_har_holds_what_every_websocket_said() {
                 "{variant} {name}: {reasons:?}"
             );
         }
+    }
+}
+
+/// The archive of the connection "lost" alone, with every value.
+async fn archive_of_lost(session: &Session) -> Value {
+    let request = &session.connection("lost")["request_id"];
+    let rows = session.read("/api/requests", "type=socket").await;
+    let row = rows["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["root"]["request_id"] == *request)
+        .unwrap();
+    let query = format!("credential_values=1&rows={}", row["id"].as_str().unwrap());
+    session.read("/api/requests/har", &query).await
+}
+
+/// A message that ended before its end, and one that cannot be read in a segment
+/// that is stored, are named wherever they are: in the list and alone, in the
+/// entry of the archive and in the archive itself, which is whole without them.
+#[tokio::test]
+async fn a_message_that_is_not_whole_is_named_in_every_answer() {
+    let session = Session::start("content").await;
+    let whole = archive_of_lost(&session).await;
+    assert_eq!(whole["log"]["_reb"]["complete"], true);
+    let length = session.connection("lost")["messages"][0]["length"].clone();
+    for (variant, reason) in [(CUT, "unfinished"), (DAMAGED, "log_damaged")] {
+        let session = Session::start(variant).await;
+        let har = archive_of_lost(&session).await;
+        let (archive, entry) = (&har["log"]["_reb"], &har["log"]["entries"][0]);
+        assert_eq!(archive["complete"], false, "{variant}");
+        assert_eq!(archive["incomplete_entries"], 1);
+        for missing in [&archive["missing"][0], &entry["_reb"]["missing"][0]] {
+            assert_eq!(missing["part"], "websocket_messages");
+            assert_eq!(missing["reason"], reason);
+        }
+
+        let place = session.place(session.connection("lost"));
+        let list = session.read("/api/websocket/messages", &place).await;
+        assert_eq!(list["resume_offset"], Value::Null);
+        assert_eq!(list["returned"], 1);
+        let message = &list["messages"][0];
+        assert_eq!(message["missing"], reason);
+        let written = &entry["_webSocketMessages"];
+        if variant == DAMAGED {
+            assert_eq!(message["not_stored"]["received"]["count"], 1);
+            assert_eq!(*written, json!([]));
+            continue;
+        }
+        assert_eq!(message["complete"], false);
+        for field in ["length", "stored_length"] {
+            assert_eq!(message[field], length);
+        }
+        assert_eq!(written[0]["_reb_missing"], reason);
+        assert_eq!(written[0]["_reb_length"], length);
+        let query = format!("{place}&direction=received&number=0");
+        let alone = session.read("/api/websocket/message", &query).await;
+        assert_eq!(alone["message"]["missing"], reason);
+        assert_eq!(alone["complete"], false);
+        assert_eq!(alone["length"], length);
+        assert_eq!(alone["text"], written[0]["data"]);
+        let content = format!("/api/websocket/message/content?{query}");
+        let answer = session.server.get(&content).await;
+        assert_eq!(answer.headers()["x-message-whole"], "false");
+        assert_eq!(answer.headers()["x-message-bytes"], length.to_string());
     }
 }
 

@@ -394,7 +394,7 @@ class URLResponseHead {
 }  // namespace mojom
 }  // namespace network
 namespace mojo {
-// Most tests hand a number around. The WebSocket relay reads the pipe behind it
+// Most tests hand a number around. The WebSocket tests read the pipe behind it
 // (websocket_mojo_stubs.h).
 class DataPipeConsumerHandle;
 struct ScopedDataPipeConsumerHandle {
@@ -428,6 +428,7 @@ class DataPipeDrainer {
 namespace mojo_base {
 class BigBuffer {
  public:
+  BigBuffer() = default;
   explicit BigBuffer(std::span<const std::uint8_t> bytes) : bytes_(bytes.begin(), bytes.end()) {}
   std::size_t size() const { return bytes_.size(); }
   const std::uint8_t* data() const { return bytes_.data(); }

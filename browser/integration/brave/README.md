@@ -1199,13 +1199,13 @@ The message is one more cell of the error's record in
 not change the format. Older recordings play as before, but for one with a mapped buffer of
 WebGPU, which leaves there, and one whose page read a stack with an unknown first line, which
 is `matched_incomplete`.
-`test-reb-replay-pages`, `test-reb-replay-page-objects`, `test-reb-replay-page-modules` and
-`test-reb-replay-page-memory` record such pages complete and light, and replay them. Four
+`test-reb-replay-pages`, `test-reb-replay-page-objects`, `test-reb-replay-page-modules`,
+`test-reb-replay-page-memory` and `test-reb-replay-page-refusals` record such pages complete
+and light, and replay them. The last has calls that fail, and frames of other sites. Four
 more places of V8 ask whether a replay runs, and do in a browser what they did before: the
 result of an asynchronous WebAssembly call, which a replay gives in the order of the
-recording, the timer and the wake-up task of `Atomics.waitAsync`, and the text of a stack
-as it is made. The patch needs no
-Chromium change and applies on top of `0052`.
+recording, the timer and the wake-up task of `Atomics.waitAsync`, and the text of a stack as
+it is made. The patch needs no Chromium change and applies on top of `0052`.
 
 V8 patch `0054` lets a recording say where the page asked for more than the machine had,
 because a page can tell and a replay cannot guess it:

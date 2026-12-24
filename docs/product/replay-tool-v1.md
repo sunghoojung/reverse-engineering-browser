@@ -205,7 +205,7 @@ a wrong choice that changes a step, a call or a value that crosses is `left`. A 
 recording has no steps, so there a wrong one can stay unseen when it changes only what
 page code keeps to itself. `guesses` in `replay.json` says which choices were made, how
 often and at which word first, and so do the printed lines. An empty list means that
-each of the first ten rows was certain wherever it came up, but for the one case that
+each of the first eleven rows was certain wherever it came up, but for the one case that
 the first row says. For the other rows no choice is listed.
 
 | The recording does not say | The replay takes | In `guesses` |
@@ -220,6 +220,7 @@ the first row says. For the other rows no choice is listed.
 | Which of several asynchronous compilations of the same bytes was over, or which that failed with the same message, in a complete recording. A light one has them in V8's order | The one the page asked for first | always |
 | Which `Atomics.waitAsync` ran out of time, when several could | The one whose time was over first | always |
 | Which error the browser was told of, when the recording ends before the script or listener that threw does | The next error the recording names | always |
+| Whether V8 asked an object that the page threw for its text, in a light recording. It does when the browser has it report the error, as `window.onerror` hears it | It did for what a script or a listener of an event threw, and did not for what another function threw | when the page wrote the `toString` that V8 would call |
 | Which window a task of the browser is about, when it names no object | That of the next object it touches. For a module or the handler in an attribute, the next one with a document | no |
 | Which window's constructor the browser handed over, when several have one of that name | That of the window which gets the next object of it. Else another that has no number in the recording yet, else one that has | no |
 | Which property the browser read, when a getter answered and no other record followed | None by name. The getter of the recording runs for the object that was asked, which is all that the page can see | no |
@@ -267,7 +268,7 @@ happens at each:
 | A value the dump holds as a digest | refused, with the path: `the page reads Node.DOCUMENT_NODE, whose value ...` |
 | An object that is made by the browser and that the recording never hands out | refused, with the path |
 | An object of a class the global has no interface for | made when the dump holds one, else refused, with the class. `collect.mjs --constants` puts into the dump `performance.memory`, `navigator.webkitTemporaryStorage` and the WebGL extensions the machine has. An iterator of a browser object, such as that of a `FormData`, is made from the WebIDL standard |
-| An object with access checks, such as a cross-origin window | made with nothing in it. The page gets what the recording shows the browser answering |
+| An object with access checks, such as a cross-origin window | made with nothing in it. At each use the page gets what the recording shows the browser answering, also the `SecurityError` for what it may not read |
 | A function that the browser compiled itself | the handler in an attribute, such as `onclick`, is compiled again from its text. Another is refused, with its script |
 | Another window in the same thread, such as a same-site frame | made from the same dump |
 | The global of a worker | each kind has interfaces of its own and needs a dump of its own. `collect.mjs --page full --constants` leaves `worker.json`, `shared-worker.json`, `service-worker.json` and `audio-worklet.json`. Without one a worker that uses them leaves the recording. No dump can be made of a paint, layout or animation worklet |
@@ -383,6 +384,23 @@ the next, until a round of new pages brought nothing new. The `reb-replay` of be
 | Code that guards itself, programs kept as text, functions of the browser replaced, errors taken apart, work that proves something | `guarded`, `packed`, `zoned`, `traced`, `proof` |
 | What a page asks of the device and of the browser, sign-in, signed and secret tokens | `device`, `detected`, `signin`, `signed` |
 | A page that measures itself, writes a visit down and plays it again, or holds things weakly | `measured`, `watched`, `forgotten` |
+
+Small pages of a tester then found ordinary calls that fail and that no page above has. Each
+left the recording, complete and light, and plays now, with recordings of older browsers too:
+
+- A page that asks whether a frame is of its own origin, `try { frame.contentWindow.document }
+  catch {}`, reads a name of its location, or lists what it has: the browser's
+  `SecurityError`. Also a frame with a `data:` address that the page reads from or posts to.
+- A promise that the browser rejects, in an arrow function with nothing but that call, such as
+  `() => crypto.subtle.digest('none', bytes)`: the function is in the `stack`.
+- A method that gives a promise, on an object it is not for, such as
+  `Response.prototype.json.call({})`. It answers a rejected promise and throws nothing.
+- An error that page code throws and that comes back to the page through the browser: from a
+  getter of an options object, the `toString` of an argument, a `NodeFilter`, the constructor of
+  an element, or an event's listener, which `window.onerror` hears. The page gets the
+  object it threw. So does `signal.throwIfAborted()`.
+- What is too deep for the browser, such as a list in a list in a list that the page gives to
+  `structuredClone()`.
 
 ### What is still refused or left
 

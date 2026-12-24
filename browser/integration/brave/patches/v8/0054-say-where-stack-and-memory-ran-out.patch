@@ -1899,10 +1899,10 @@ index e2226986..3c887566 100644
      if (replayer != nullptr && replayer->unknown_stacks_read() > 0) {
        unknown_stacks =
 diff --git a/src/reb-replay/replayer.cc b/src/reb-replay/replayer.cc
-index 36bb0a33..b284cdfd 100644
+index 4e089133..766e250c 100644
 --- a/src/reb-replay/replayer.cc
 +++ b/src/reb-replay/replayer.cc
-@@ -1150,7 +1150,9 @@ bool Replayer::IsShared(size_t buffer_record) const {
+@@ -1144,7 +1144,9 @@ bool Replayer::IsShared(size_t buffer_record) const {
  // the next crossing, so page code that runs until then may have read it: it is
  // changed as soon as the page runs on.
  void Replayer::OnPageRuns() {
@@ -1914,7 +1914,7 @@ index 36bb0a33..b284cdfd 100644
    for (size_t at = RecordAt(NextWord()); at < records().size(); ++at) {
      const HostRecord& record = records()[at];
 diff --git a/src/reb-replay/replayer.h b/src/reb-replay/replayer.h
-index 1929f4aa..c3ee360f 100644
+index cf4e4313..1c80b7f6 100644
 --- a/src/reb-replay/replayer.h
 +++ b/src/reb-replay/replayer.h
 @@ -86,9 +86,12 @@ class ReplayHost {
@@ -1944,7 +1944,7 @@ index 1929f4aa..c3ee360f 100644
    // V8 handles interrupts: whether the recorded run was ended here.
    virtual bool OnStackCheck(Isolate* isolate, Tagged<Object>* result) {
      return false;
-@@ -203,7 +211,7 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -206,7 +214,7 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    bool ReadTimeZone(int which, double time_ms, bool is_utc,
                      double* milliseconds) override;
    bool ReadTemporalClock(int64_t* nanoseconds) override;
@@ -1953,7 +1953,7 @@ index 1929f4aa..c3ee360f 100644
    void ObserveCallPlace(const v8::NativeCallPlace& place) override {
      host_->ObserveCallPlace(place);
    }
-@@ -214,6 +222,9 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -217,6 +225,9 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    bool RefusesReceiver(
        const v8::FunctionCallbackInfo<v8::Value>& info) override;
    void OnPageRuns() override;
@@ -1963,7 +1963,7 @@ index 1929f4aa..c3ee360f 100644
    bool ChangesHere(std::vector<MemoryChange>* changes) override;
    MemoryHolder HolderHere(uint64_t number, MemoryHolder holder) override;
    bool HoldsFirstLine(uint64_t number) override;
-@@ -254,6 +265,12 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
+@@ -257,6 +268,12 @@ class Replayer final : public v8::NativeInputSource, public RebReplayHooks {
    };
    const std::map<std::string, Guess>& guesses() const { return guesses_; }
    bool OnStackCheck(Isolate* isolate, Tagged<Object>* result) override;
@@ -2071,7 +2071,7 @@ index 00000000..a1e3adc1
 +
 +#endif  // V8_REB_REPLAY_ROOMY_ALLOCATOR_H_
 diff --git a/src/reb-replay/session.cc b/src/reb-replay/session.cc
-index 5a303694..a3d16d15 100644
+index d31539e2..4bd06812 100644
 --- a/src/reb-replay/session.cc
 +++ b/src/reb-replay/session.cc
 @@ -41,6 +41,9 @@ constexpr size_t kWindowWords = 4096;
@@ -2092,7 +2092,7 @@ index 5a303694..a3d16d15 100644
    if (stream_.light()) {
      // The words of the replay are not the recording's, so there is no word to
      // stop V8 at.
-@@ -461,11 +465,18 @@ void Session::FindCuts() {
+@@ -462,11 +466,18 @@ void Session::FindCuts() {
      }
    }
    auto end_of = [&](size_t at) { return records[at].at + 1 + records[at].count; };
@@ -2112,7 +2112,7 @@ index 5a303694..a3d16d15 100644
        cut.overflow = true;
        cut.at = records[at].at;
        if (at > 0 && end_of(at - 1) == cut.at &&
-@@ -475,6 +486,9 @@ void Session::FindCuts() {
+@@ -476,6 +487,9 @@ void Session::FindCuts() {
          cut.wasm = true;
        }
        cuts_.push_back(cut);
@@ -2122,7 +2122,7 @@ index 5a303694..a3d16d15 100644
      } else if (records[at].kind == reb::kRecordExit && (payload & 2) != 0) {
        size_t first = at;
        while (first > 0 && end_of(first - 1) == records[first].at &&
-@@ -495,6 +509,55 @@ void Session::FindCuts() {
+@@ -496,6 +510,55 @@ void Session::FindCuts() {
    }
  }
  
@@ -2178,7 +2178,7 @@ index 5a303694..a3d16d15 100644
  const Session::Cut* Session::CutAt(size_t at) const {
    for (const Cut& cut : cuts_) {
      if (cut.at == at) return &cut;
-@@ -619,6 +682,34 @@ std::string Session::OtherTypes(size_t at, uint64_t replayed) const {
+@@ -620,6 +683,34 @@ std::string Session::OtherTypes(size_t at, uint64_t replayed) const {
    return OtherTypesText(recorded, replayed);
  }
  
@@ -2213,7 +2213,7 @@ index 5a303694..a3d16d15 100644
  void Session::Compare() {
    if (light_ != nullptr) {
      CompareLight();
-@@ -636,7 +727,14 @@ void Session::Compare() {
+@@ -637,7 +728,14 @@ void Session::Compare() {
          std::memory_order_relaxed);
      size_t at = next_;
      int taken = taken_;
@@ -2229,7 +2229,7 @@ index 5a303694..a3d16d15 100644
        ++next_;
      } else if (Consume(word, &at, &taken)) {
        next_ = at;
-@@ -738,7 +836,7 @@ v8::NativeRecordingWords Session::MoreWords(uint64_t word) {
+@@ -739,7 +837,7 @@ v8::NativeRecordingWords Session::MoreWords(uint64_t word) {
        stack_limit_ = 0;
      }
      if (const Cut* cut = CutAt(at); cut != nullptr && isolate_ != nullptr) {
@@ -2238,7 +2238,7 @@ index 5a303694..a3d16d15 100644
          stack_limit_ = StackLimitOf(isolate_);
          SetStackLimitTo(isolate_, ~uintptr_t{0xffff});
        } else {
-@@ -763,33 +861,54 @@ v8::NativeRecordingWords Session::MoreWords(uint64_t word) {
+@@ -764,33 +862,54 @@ v8::NativeRecordingWords Session::MoreWords(uint64_t word) {
    return {begin, begin + (end - at)};
  }
  
@@ -2308,7 +2308,7 @@ index 5a303694..a3d16d15 100644
    return true;
  }
  
-@@ -812,7 +931,7 @@ void Session::FindLightStops() {
+@@ -813,7 +932,7 @@ void Session::FindLightStops() {
      if (record.kind == reb::kRecordCall) {
        // The replayer is asked for the answer once the call is written.
        from = at + 1;
@@ -2317,7 +2317,7 @@ index 5a303694..a3d16d15 100644
        if (record.words.size() < 3) {
          walls_.emplace(record.at,
                         "the page ran out of stack, and the recording does not "
-@@ -820,7 +939,7 @@ void Session::FindLightStops() {
+@@ -821,7 +940,7 @@ void Session::FindLightStops() {
          walls_at_once_.insert(record.at);
          continue;
        }
@@ -2326,7 +2326,7 @@ index 5a303694..a3d16d15 100644
      } else if (record.kind == reb::kRecordRead &&
                 (record.payload & 0xff) == 5 && !record.words.empty() &&
                 record.words[0] == 4) {
-@@ -836,14 +955,42 @@ void Session::FindLightStops() {
+@@ -837,14 +956,42 @@ void Session::FindLightStops() {
    }
  }
  
@@ -2376,7 +2376,7 @@ index 5a303694..a3d16d15 100644
  }
  
  void Session::EndLight(const LightFollower::Difference& difference) {
-@@ -898,6 +1045,9 @@ void Session::CompareLight() {
+@@ -899,6 +1046,9 @@ void Session::CompareLight() {
      }
      ++compared_;
      if (light_->next() == before) continue;
@@ -2386,7 +2386,7 @@ index 5a303694..a3d16d15 100644
      if (states_ != nullptr) states_agreed_ = states_->steps();
      // The replay wrote the same record, and cannot go on as the page did.
      auto wall = walls_.find(light_->WordOf(before));
-@@ -908,9 +1058,6 @@ void Session::CompareLight() {
+@@ -909,9 +1059,6 @@ void Session::CompareLight() {
      End(At(Verdict::kRefused, walls_[light_->next_word()],
             light_->next_word()));
    }
@@ -2396,7 +2396,7 @@ index 5a303694..a3d16d15 100644
  }
  
  bool Session::SameScript(uint32_t recorded, uint32_t replayed) {
-@@ -922,89 +1069,21 @@ void Session::PassWasmCall(size_t record) {
+@@ -923,89 +1070,21 @@ void Session::PassWasmCall(size_t record) {
    if (light_ != nullptr) light_->PassWasmCall(record);
  }
  
@@ -2497,7 +2497,7 @@ index 5a303694..a3d16d15 100644
  }
  
  // --- The end -------------------------------------------------------------------
-@@ -1272,7 +1351,9 @@ Outcome Session::Run(v8::ArrayBuffer::Allocator* allocator) {
+@@ -1273,7 +1352,9 @@ Outcome Session::Run(v8::ArrayBuffer::Allocator* allocator) {
        v8::debug::Coverage::SelectMode(isolate_,
                                        v8::debug::CoverageMode::kBlockCount);
      }
@@ -2508,7 +2508,7 @@ index 5a303694..a3d16d15 100644
        reader_ = std::make_unique<StateReader>(isolate_, sites_, states_);
        reader_->set_goes_on([this] {
          CheckFollows();
-@@ -1332,6 +1413,9 @@ Outcome Session::Run(v8::ArrayBuffer::Allocator* allocator) {
+@@ -1333,6 +1414,9 @@ Outcome Session::Run(v8::ArrayBuffer::Allocator* allocator) {
        pauses_ = reader_->pauses();
        reader_.reset();
      }
@@ -2864,7 +2864,7 @@ index cf533f1d..e94d15b7 100644
    }
  
 diff --git a/test/cctest/BUILD.gn b/test/cctest/BUILD.gn
-index 8a6fdc83..2896cb6b 100644
+index cd75f2c6..659221fa 100644
 --- a/test/cctest/BUILD.gn
 +++ b/test/cctest/BUILD.gn
 @@ -153,6 +153,7 @@ v8_cluster_source_set("cctest_sources") {
@@ -3433,10 +3433,10 @@ index 61a0577e..2b4628c5 100644
    CHECK(!IsLight(facts));
  }
 diff --git a/test/cctest/test-reb-replay-pages.cc b/test/cctest/test-reb-replay-pages.cc
-index 64d778a5..63a20563 100644
+index cbe4988c..1d5739a7 100644
 --- a/test/cctest/test-reb-replay-pages.cc
 +++ b/test/cctest/test-reb-replay-pages.cc
-@@ -595,6 +595,7 @@ struct PlayedBack {
+@@ -783,6 +783,7 @@ struct PlayedBack {
    replay::Outcome outcome;
    bool compared_all;
    Guesses guesses;  // what the replay chose where the recording does not say
@@ -3444,7 +3444,7 @@ index 64d778a5..63a20563 100644
  };
  
  // Replays a recording here, on the global that |dump| describes or, without one,
-@@ -625,6 +626,7 @@ PlayedBack Replay(const std::vector<uint64_t>& words, const std::string& dump) {
+@@ -813,6 +814,7 @@ PlayedBack Replay(const std::vector<uint64_t>& words, const std::string& dump) {
      CHECK(session.builder()->problems().empty());
    }
    replayed.guesses = session.replayer()->guesses();

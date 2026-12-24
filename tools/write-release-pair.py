@@ -9,7 +9,11 @@ import plistlib
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import replay_package  # noqa: E402
 
 
 REPOSITORY = "https://github.com/sunghoojung/reverse-engineering-browser"
@@ -21,6 +25,8 @@ PIN_SHAPES = {
     "source_url": re.escape(REPOSITORY) + r"/releases/download/[A-Za-z0-9._-]+",
     "brave_sha256": r"[0-9a-f]{64}",
     "provenance_sha256": r"[0-9a-f]{64}",
+    # `none` for a browser that was published without a replay program.
+    "replay_sha256": r"[0-9a-f]{64}|none",
     "build_source": r"[0-9a-f]{40}",
 }
 PROVENANCE_SCHEMA = "reb-brave-distribution-provenance-v1"
@@ -182,10 +188,50 @@ def browser_pin(root):
     return values
 
 
-def notes_text(tag, brave_tag, source_sha, run_url, assets, browser):
+def paired_replay(pin, brave_tag, browser, folder, origin):
+    """The replay program the pinned browser was published with, when it was, after the
+    same files were found in the app. None when there is none anywhere: a program that
+    only one of the three knows of would play nothing, or be missed where it is needed."""
+    name = f"reb-replay-{brave_tag}-macos-arm64.zip"
+    named = browser.get("replay_program")
+    if pin["replay_sha256"] == "none":
+        if named is not None:
+            raise ValueError("Brave provenance names a replay program, and the pin names none")
+        if replay_package.in_app(origin) is not None:
+            raise ValueError("The application carries a replay program, and the pin names none")
+        return None
+    if named is None:
+        raise ValueError("The pin names a replay program, and Brave provenance does not")
+    if named.get("artifact") != name or named.get("sha256") != pin["replay_sha256"]:
+        raise ValueError("Brave provenance names another replay program than the pin")
+    if digest(folder / name) != pin["replay_sha256"]:
+        raise ValueError("Pinned replay program bytes changed")
+    record = replay_package.check_archive(folder / name)
+    replay_package.recorded(record, browser)
+    if replay_package.in_app(origin) != record:
+        raise ValueError("The application does not carry the pinned replay program")
+    return {
+        "artifact": name,
+        "sha256": pin["replay_sha256"],
+        "size_bytes": named["size_bytes"],
+        "hosted_source": f"{pin['source_url']}/{name}",
+        "installed_in": replay_package.APP_RESOURCES,
+        "v8_sources": record["sources"],
+    }
+
+
+def notes_text(tag, brave_tag, source_sha, run_url, assets, browser, replay=None):
     origin, brave, provenance, pair, sums = assets
     downloads = f"{REPOSITORY}/releases/download/{tag}"
     pins = browser["pins"]
+    replaying = (
+        "`reb-replay` runs the recorded code of a recording again offline and compares it "
+        "word by word. Origin Trace carries the one of this browser build, so the states of "
+        "a VM can be looked for with nothing to set up. It plays what this build recorded."
+        if replay else
+        "`reb-replay`, a program built from the source, runs the recorded code of a complete "
+        "recording again offline and compares it word by word."
+    )
     reused = brave_tag != tag
     paired = (
         f"the unchanged Brave Browser Development build first published with {brave_tag}"
@@ -253,9 +299,7 @@ def notes_text(tag, brave_tag, source_sha, run_url, assets, browser):
         "interpreter and gives the order of the handlers it picked. It starts only with a "
         "browser that defines the recording switches.\n"
         "- **Light recording and replay (experiments):** a light recording keeps only what "
-        "came into the page from outside and leaves V8's compilers on. `reb-replay`, a "
-        "program built from the source, runs the recorded code of a complete recording "
-        "again offline and compares it word by word.\n"
+        f"came into the page from outside and leaves V8's compilers on. {replaying}\n"
         "- **JavaScript dispatch:** interpreters in workers and worklets are recorded with "
         "their own realm, and handlers picked before the call (an aliased call, a self "
         "call or an `if` ladder) can be armed.\n"
@@ -369,6 +413,7 @@ def main():
         raise ValueError("Brave provenance does not describe this pinned archive")
     if not re.fullmatch(r"[0-9a-f]{40}", str(browser.get("app_cdhash", ""))):
         raise ValueError("Brave provenance does not record the app CDHash")
+    replay = paired_replay(pin, brave_tag, browser, output / "source", origin)
     brave = output / f"{name}.zip"
     provenance = output / f"{name}.provenance.json"
     place_pinned_copy(source_brave, brave, pin["brave_sha256"])
@@ -414,6 +459,8 @@ def main():
                 "Live sessions start without a pairing prompt; startup failure, Retry, "
                 "Continue Offline and reopen with an owned unsigned fake browser",
                 "Rendered packaged UI with hosted XCTest",
+                *(["Replay program of this browser build, by the pinned ZIP, the Brave "
+                   "provenance and the files in the application"] if replay else []),
             ],
             "limits": [
                 "Ad-hoc signing, not Apple notarization",
@@ -426,13 +473,15 @@ def main():
             ],
         },
     }
+    if replay:
+        manifest["replay_program"] = replay
     pair = output / f"Origin-Trace-Brave-{tag}.provenance.json"
     write_text_atomically(pair, json.dumps(manifest, indent=2) + "\n")
     assets = [origin, brave, provenance, pair]
     sums = output / f"SHA256SUMS-{tag}.txt"
     write_text_atomically(sums, "".join(f"{digest(path)}  {path.name}\n" for path in assets))
     write_text_atomically(output / "release-notes.md",
-                          notes_text(tag, brave_tag, source_sha, run_url, [*assets, sums], browser))
+                          notes_text(tag, brave_tag, source_sha, run_url, [*assets, sums], browser, replay))
 
 
 if __name__ == "__main__":

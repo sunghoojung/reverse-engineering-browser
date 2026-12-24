@@ -1207,6 +1207,28 @@ recording, the timer and the wake-up task of `Atomics.waitAsync`, and the text o
 as it is made. The patch needs no
 Chromium change and applies on top of `0052`.
 
+V8 patch `0054` lets a recording say where the page asked for more than the machine had,
+because a page can tell and a replay cannot guess it:
+
+- **A full stack.** The record says which functions stood where, counts those of
+  WebAssembly too, and has a digest of the variables of the innermost one and the room below
+  it. So a replay stops one of V8's own functions, such as `Math.max(...list)`, at the same
+  call of many and as far in it. `src/execution/reb-page-variables.cc` reads the variables
+  the same way in each compiler's code. A regular expression V8 had no stack to read, and a
+  stack's text that the page's own formatter did not make because of a full stack, have the
+  record too.
+- **Memory the machine has not.** The page's requests for the memory of a buffer or a
+  WebAssembly memory are counted, and the record of a refused one has its number. Before, a
+  WebAssembly memory that could not be made was in no recording.
+
+The [contract](../../../protocol/native-recording-stream-v1.md#where-the-stack-ran-out) has
+the words. A page that never asks for more pays for the count of its requests and nothing
+else. `reb-replay` refuses what the recording says was refused, gives everything else, and
+says so when its own machine has no memory for it. A recording of an older browser plays as
+far as before and is `matched_incomplete` where it does not say which call it was.
+`test-reb-full-stack` records such pages complete and light, and replays them. The patch
+needs no Chromium change and applies on top of `0053`.
+
 V8 patch `0056` names the sources a build was made of. The build runs
 `tools/reb-sources-digest.py` of the patch over V8's sources, the recorder writes the
 digest in the

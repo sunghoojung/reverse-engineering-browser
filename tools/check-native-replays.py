@@ -84,13 +84,10 @@ LACKS = {
                     "the text of the stack of an error the browser made"),
 }
 
-# Where the recorded stack ran out depends on how the recording process was laid
-# out: in some layouts the frame that did not fit was one being entered, and V8
-# has checks before that one. Such a recording is refused for that, and in the
-# other layouts it matches.
-MAY_BE_REFUSED = dict.fromkeys(
-    ("recursion-to-a-stack-overflow", "stack-overflow-in-a-getter-and-a-callback"),
-    "ran out of stack while entering a function")
+# In V8's simulator of another processor the code of the page has a stack of its
+# own, and no limit gives one of V8's functions the room it had. A replay there
+# says that it is not sure of the call that ran out.
+UNSURE_IN_A_SIMULATOR = "which call of the page ran out of stack"
 
 # What a test program ran V8 with beside --reb-recording.
 FLAGS = {"host-inputs-LongStringsTheValve": "--reb-recording-max-value-bytes=1000"}
@@ -221,8 +218,13 @@ OTHER_BUILD = "this program was not built from the sources of the browser that m
 
 
 class Replays:
-    def __init__(self, program, scratch, failures=None):
+    def __init__(self, program, scratch, failures=None, simulated=False):
         self.program, self.scratch, self.failures, self.count = program, scratch, failures, 0
+        self.simulated = simulated
+
+    def is_unsure(self, answer):
+        return (self.simulated and answer["verdict"] == "matched_incomplete"
+                and UNSURE_IN_A_SIMULATOR in answer["why"])
 
     def run(self, recording, name, *extra, global_file=None, env=None):
         self.count += 1
@@ -281,7 +283,7 @@ def check_recording(replays, folder):
     elif answer["verdict"] == "left" and chose:
         if not any(chose in guess["what"] for guess in answer["guesses"]):
             wrong = f"does not name its guess: {answer['guesses']}"
-    elif answer["verdict"] == "refused" and name in MAY_BE_REFUSED and MAY_BE_REFUSED[name] in answer["why"]:
+    elif replays.is_unsure(answer):
         pass
     elif answer["verdict"] != "refused" or not refused or refused not in answer["why"]:
         wrong = f"{answer['verdict']} at word {answer.get('word')}: {answer['why']} ({answer.get('place')})"
@@ -319,7 +321,7 @@ def what_a_light_replay_wrote(replays, folder, answer, replayed):
     wrong = None
     # What the replay of a recording that lacks something writes can lack the same.
     lacks_it_too = folder.name in LACKS and again["verdict"] == "matched_incomplete" and LACKS[folder.name] in again["why"]
-    if again["verdict"] != matched_as(replayed) and not lacks_it_too:
+    if again["verdict"] != matched_as(replayed) and not lacks_it_too and not replays.is_unsure(again):
         wrong = f"its replay is {again['verdict']} when replayed: {again['why']} ({again.get('place')})"
     else:
         differs = first_difference(replayed, words_of(again["out"] / "recording"))
@@ -833,6 +835,7 @@ def main():
     parser.add_argument("--recordings", type=Path, required=True)
     parser.add_argument("--report", type=Path)
     parser.add_argument("--jobs", type=int, default=os.cpu_count())
+    parser.add_argument("--simulated", action="store_true", help="V8 runs its code in a simulator of another processor")
     args = parser.parse_args()
     folders = args.recordings.resolve() / "javascript"
     names = sorted(path for path in folders.iterdir() if (path / "streams/1").is_dir())
@@ -844,7 +847,8 @@ def main():
     failures, told, tally = [], {}, collections.Counter()
     with tempfile.TemporaryDirectory() as directory:
         scratch = Path(directory).resolve()
-        replays = Replays(args.program.resolve(), scratch, args.report and args.report.resolve().parent / "failed-replays")
+        replays = Replays(args.program.resolve(), scratch, args.report and args.report.resolve().parent / "failed-replays",
+                          args.simulated)
         with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
             for name, answer, wrong in pool.map(lambda path: check_recording(replays, path), names):
                 tally[answer["verdict"]] += 1

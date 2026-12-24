@@ -599,9 +599,13 @@ impl<'a> Flow<'a> {
 
     /// Whether control that comes in at `start` is the only one between it and
     /// the test at `at`, and stays there until it is at the test or has left the
-    /// function.
-    fn closed(&self, start: u32, at: u32) -> bool {
+    /// function. No when the budget does not reach that far.
+    fn closed(&mut self, start: u32, at: u32) -> bool {
         (start..=at).all(|ordinal| {
+            if self.budget == 0 {
+                return false;
+            }
+            self.budget -= 1;
             let into = self.into[ordinal as usize];
             let comes = into.is_none_or(|(first, last)| first >= start && last < at);
             let insn = &self.code.insns[ordinal as usize];
@@ -743,12 +747,14 @@ pub fn trees(code: &JsCode, table: &BytecodeTable) -> Vec<Tree> {
             for ordinal in start..at {
                 join.reader.step(&mut env, ordinal);
             }
+            let node = join.node(trees.len(), env);
             trees.push(Tree {
                 root: at,
                 leaves: BTreeMap::new(),
-                apart: false,
+                // Without a budget nobody looked for the tests it goes on with.
+                apart: node.compared.is_some() && join.flow.budget == 0,
             });
-            join.node(trees.len() - 1, env)
+            node
         };
         if let Some(start) = label {
             let before = join.nodes[&(start - 1)].tree;

@@ -1010,8 +1010,8 @@ callback only listens.
 | 1 | the clock: `Date.now()`, `new Date()` | one raw word, the milliseconds as the 64 bits of a double; none when flag bit 0 says it is the value of the last clock read |
 | 2 | the seed of one realm's `Math.random` | one raw word, the 64-bit seed V8 drew |
 | 3 | `Atomics.wait` returned | none; flags bits 15..8 are 0 `"ok"`, 1 `"not-equal"`, 2 `"timed-out"` |
-| 4 | stack overflow thrown | two raw words: the bytes of stack used, the stack limit in bytes; in a light stream a third, how many functions of the page were on the stack |
-| 5 | a memory limit refused page code | two raw words: what was refused (1 array buffer allocation failed, 2 invalid array length, 3 invalid string length, 4 the heap reached its limit (the process then ends), 5 a Wasm memory refused to grow), then the size asked for, 0 when V8 does not know it |
+| 4 | the stack ran out: V8 threw a `RangeError`, or gave the page another answer because it was full | 12 raw words or more, see [Where the stack ran out](#where-the-stack-ran-out) |
+| 5 | a limit of memory refused page code | raw words: what was refused (1 the machine had no memory for a buffer, 2 invalid array length, 3 invalid string length, 4 the heap reached its limit (the process then ends), 5 the machine had no memory for a WebAssembly memory, to make one or to grow it), then the size asked for, 0 when V8 does not know it. For 1 and 5 a third: the number of the request. The page's requests for memory of these two kinds are counted together from 1, those that were granted too. Before V8 patch `0054` there was no number, and no record of a WebAssembly memory that could not be made |
 | 6 | configuration, before the first other record of kinds `0x30` to `0x3d` and again when the embedder tells V8 it changed (a stream with no outside input has none) | flags bit 8 set for a change. Five cells, one word each: locale name, time zone name, ICU version, time zone data version as string cells (`undefined` when V8 has none, always in a build without ICU), then an `int` cell that is 1 while V8 keeps the targets of weak references and finalization registries alive for the whole stream |
 | 7 | a `SharedArrayBuffer` or shared Wasm memory became visible to a second agent: the embedder serialized it for another thread | the buffer as an `object` cell, then an `int` cell, the id the embedder gave it. From here the page can read bytes another agent wrote with no crossing between: the claim that the stream holds every input ends for this memory (see Coverage) |
 | 8 | `Temporal.Now` | one raw word, the nanoseconds since the epoch, as a signed 64-bit integer |
@@ -1023,6 +1023,39 @@ callback only listens.
 V8 keeps those targets alive so that `WeakRef.prototype.deref` always answers the
 target and no finalization callback ever runs. Both are allowed outcomes, and
 they stay the same in a replay, so there is nothing to record per call.
+
+#### Where the stack ran out
+
+How deep a page comes is no property of the page: the frames of optimized code are
+smaller, and the browser has frames of its own below them. The page can tell,
+because it counts its calls. So `host_read` kind 4 says where it was, in words that
+mean the same whichever compiler made the running code:
+
+| Word | Meaning |
+| --- | --- |
+| 0, 1 | The bytes of stack used and the limit in bytes. They are the machine's |
+| 2, 3 | How many functions of the page were on the stack: of JavaScript, then of WebAssembly. Inlined ones count, V8's own builtins do not |
+| 4 | A digest of where each of them stood. The number of a script is not in it |
+| 5, 6, 7 | The place in the innermost one, in the words of [`host_place`](#the-light-stream): the entry of the function (offset 0) when that found no room for its own frame. All 0 when no code of the page is on the stack |
+| 8 | The bytes that were left below the frame of that function, signed. Less than 0 when it found no room itself |
+| 9 | The bytes from there to where V8 found no more room |
+| 10 | A digest of the variables of the innermost function of JavaScript: its `this`, its contexts, its parameters and its registers, one level deep, by the values that the page can read |
+| 11 and on | Which of them are in the digest: bit n % 64 of word 11 + n / 64 for the variable n, in that order. Optimized code keeps only those that the function still reads |
+
+The last words are for the functions of V8's own that need room, such as
+`Math.max(...list)`, `String.fromCharCode.apply(null, bytes)` and `JSON.stringify` of
+something deep. The page may have made the same call from the same place many
+times, with as many functions below, and only the values tell the one that had no
+room. How far V8 came in it, which the page sees when V8 called it on the way,
+follows from word 8.
+
+A `SyntaxError` of a regular expression that V8 had no stack to read, and a text of
+an error that the page's own `Error.prepareStackTrace` did not make because the
+stack was full, have this record too.
+
+Before V8 patch `0054` the record had the words 0 and 1, and in a light stream word 2.
+It was then not told which call of V8's own ran out, and functions of WebAssembly were
+in no count.
 
 **`host_write`.** The embedder changed an entity through the V8 API, after the
 entity crossed. Write kinds and their words, every cell after the target a
@@ -1408,10 +1441,9 @@ the values of any later call. A replay that agrees on every call and every place
 has shown that and nothing more.
 
 **Stack overflow.** Optimized code has smaller frames, so the same page
-overflows at another depth in each compiler, and in the replay. The third word
-of `host_read` kind 4 is how many functions of the page were on the stack,
-inlined ones included and V8's own builtins not, which is what a replay can count
-and throw at.
+overflows at another depth in each compiler, and in the replay. A replay has more
+room and throws where the record says that the
+[stack ran out](#where-the-stack-ran-out).
 
 **How a replay asks.** A `v8::NativeInputSource` whose `ChecksCallPlaces()` is
 true is told each place through `ObserveCallPlace(const NativeCallPlace&)`, right
@@ -1430,8 +1462,14 @@ are those of [Coverage and what is not recorded](#coverage-and-what-is-not-recor
 **What a light stream does not cover.** None of these leaves a mark, because V8
 cannot see them happen in optimized code:
 
-- the bits of a NaN that Wasm computes, and the results of relaxed SIMD: the
-  specification lets each compiler choose;
+- the bits of a NaN that Wasm or JavaScript computes, and the results of relaxed
+  SIMD: the specification lets each compiler choose. In JavaScript these are the
+  sign and the payload that a typed array or a `DataView` shows of `-x`, of
+  `+undefined`, or of a signalling NaN that was read from one and written to
+  another. `Number.isNaN`, comparisons and texts are the same for all of them;
+- what `f.arguments` and `f.caller.arguments` say of a function that is running and
+  has written to a parameter since it was called: V8's compilers show the value
+  that was passed, or the one that the parameter has now;
 - the instruction at which an interrupt of the embedder ran or execution was
   terminated;
 - racing accesses to memory shared with another thread. The stream marks the

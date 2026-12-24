@@ -8,9 +8,9 @@ use super::{
     refusals::{BROWSER_LOST, stale_message},
     running::{Running, RunningSlot, write_stop},
     wire::{
-        BUSY_LIMIT, BUSY_PAUSE, LATE_LIMIT, LATE_WAIT, MAGIC, ResponseHeader, VERSION,
-        answer_deadline, gave_up, no_answer, read_head, read_moving, stalled, still_waiting,
-        too_busy, write_moving,
+        BUSY_LIMIT, BUSY_PAUSE, LATE_LIMIT, LATE_WAIT, MAGIC, ResponseHeader, STOP_WAIT, VERSION,
+        answer_deadline, gave_up, never_began, no_answer, read_head, read_moving, stalled,
+        still_waiting, taken_back, too_busy, write_moving,
     },
 };
 use crate::error::{Cause, Code, Error, Reason, Result};
@@ -38,9 +38,6 @@ pub(super) struct Late {
     request: u64,
     operation: u16,
     pub(super) since: Instant,
-    // The browser was told to stop the command, which it answers whether or not
-    // the page hears it.
-    stopped: bool,
 }
 
 pub(super) struct Session {
@@ -58,7 +55,8 @@ pub(super) struct Session {
     pub(super) next_request: u64,
     pub(super) poisoned: bool,
     pub(super) late: Option<Late>,
-    // The browser was too busy to begin with the last request.
+    // Nothing came of the last request, because the browser or the page was too
+    // busy for it, and nothing is owed for it either.
     pub(super) busy: bool,
     pub(super) live: bool,
     pub(super) live_target: Option<u64>,
@@ -230,8 +228,8 @@ impl Session {
         target: u64,
         source: &str,
     ) -> Result<Value> {
-        // Nobody can stop such a request, so a timeout is only ever the browser
-        // saying that it did not begin with it, and it can be made again.
+        // A timeout here is only ever the browser saying that it did not begin
+        // with the request, so it can be made again.
         let until = Instant::now() + BUSY_LIMIT;
         loop {
             let result = self
@@ -249,22 +247,15 @@ impl Session {
     }
     // Reads and drops the answer still owed for an earlier request. Until it
     // came nothing else is sent, since the browser takes one request at a time.
-    // A page's command is stopped after the first wait, where the browser
-    // answers that Stop whatever the page does, so a page that never answers
-    // cannot hold the Console; and a browser that owes an answer for LATE_LIMIT
-    // is not waited for any more.
+    // A browser that owes an answer for LATE_LIMIT is not waited for any more.
     async fn settle_late(&mut self) -> Result<()> {
-        let Some(mut late) = self.late.take() else {
+        let Some(late) = self.late.take() else {
             return Ok(());
         };
         self.poisoned = true;
         let Some(head) = read_head(&mut self.output, LATE_WAIT).await? else {
             if late.since.elapsed() >= LATE_LIMIT {
                 return Err(gave_up());
-            }
-            if late.operation == 3 && !late.stopped && self.stop_answered {
-                write_stop(&mut *self.input.lock().await, late.request).await?;
-                late.stopped = true;
             }
             self.late = Some(late);
             self.poisoned = false;
@@ -290,12 +281,14 @@ impl Session {
             self.document_start_armed = !scripts.is_empty();
         }
     }
-    // Commands (operations 2 and 3) run in the page until they return or are
-    // stopped, so their answer is awaited for as long, and `running` registers
-    // them for `interrupt`. Listings and document-start operations are browser
-    // work, so their answer must start within a short deadline, past which it
-    // is `late` and the connection stays. Either way a record of any size
-    // moves for as long as it keeps moving.
+    // Commands (operations 2 and 3) wait for their page and run in it until they
+    // return or are stopped, so their answer is awaited for as long, and
+    // `running` registers them for `interrupt`. Everything else must start to be
+    // answered within a short deadline, past which it is `late` and the
+    // connection stays. Of that, only a page's command can be held up by its
+    // page, and the browser answers its Stop whatever the page does (flag 4 of
+    // the listing), so it is taken back and nothing is owed. Either way a record
+    // of any size moves for as long as it keeps moving.
     pub(super) async fn exchange_running(
         &mut self,
         operation: u16,
@@ -322,6 +315,8 @@ impl Session {
         let answer = running
             .is_none()
             .then(|| answer_deadline(id == 1, source.len()));
+        let takes_back = running.is_none() && operation == 3 && self.stop_answered;
+        let mut stopped = false;
         let (session_id, shared) = (self.id.clone(), self.input.clone());
         let result = async {
             let mut input = shared.lock().await;
@@ -339,7 +334,13 @@ impl Session {
             write_moving(&mut input, source.as_bytes()).await?;
             stalled(input.flush()).await??;
             drop(input);
-            let Some(response) = read_head(&mut self.output, answer).await? else {
+            let mut response = read_head(&mut self.output, answer).await?;
+            if response.is_none() && takes_back {
+                write_stop(&mut *shared.lock().await, id).await?;
+                stopped = true;
+                response = read_head(&mut self.output, STOP_WAIT).await?;
+            }
+            let Some(response) = response else {
                 return Ok(None);
             };
             let parsed = ResponseHeader::parse(&response, id, operation)?;
@@ -371,11 +372,20 @@ impl Session {
                 request: id,
                 operation,
                 since: Instant::now(),
-                stopped: false,
             });
             return Err(no_answer(operation));
         };
         self.learn(operation, &header, &result);
+        // A command that answered its Stop with a result of its own had just
+        // finished. The other two answers confirm nothing.
+        if stopped && matches!(result["status"].as_str(), Some("stopped" | "timeout")) {
+            self.busy = true;
+            return Err(if never_began(&result) {
+                taken_back()
+            } else {
+                no_answer(operation)
+            });
+        }
         Ok(result)
     }
 }

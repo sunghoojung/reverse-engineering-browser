@@ -158,6 +158,7 @@ function debuggerWatchSection() {
         ? ` Kept for every later ${reply.kept.origin} ${reply.kept.frame === 'top' ? 'top-frame' : 'child-frame'} document.`
         : reply && 'kept' in reply ? ' Nothing is kept: only DOM rules were armed.' : ' This browser does not keep rules for later documents; nothing is kept.';
       if (!reply) say(`No confirmed answer from document ${live.target_id}. The rules may have changed; nothing was retried.`);
+      else if (reply.status === 'refused') say(`Not confirmed by document ${live.target_id}: ${reply.text} Nothing was retried.`);
       else if (reply.status !== 'ok') say(`Refused by document ${live.target_id}: ${reply.text || reply.status}. A refused set leaves nothing armed.`);
       else if (action === 'arm') say(`Armed on document ${live.target_id}. The renderer confirmed the set below.${kept}`, 'armed', live.target_id, view.readsStarted());
       else say(`Cleared on document ${live.target_id}. Nothing is kept for later documents.`, 'cleared', live.target_id, view.readsStarted());

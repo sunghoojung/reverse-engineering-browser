@@ -308,6 +308,9 @@ mod tests {
             js_invocation_sites_armed: None,
             js_dispatch_sites_left_out: None,
             stores: Value::Null,
+            records: false,
+            browser: None,
+            launcher_ended: Arc::default(),
         };
         let task = server.tasks.spawn(async { Done::of_start(started) });
         let cancelled = Arc::new(AtomicBool::new(false));

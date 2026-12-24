@@ -854,6 +854,15 @@
         "content": {
           "type": "string",
           "const": "omitted"
+        },
+        "completion": {
+          "type": "string",
+          "enum": [
+            "aborted",
+            "cancelled",
+            "unobserved"
+          ],
+          "description": "How the answer that carried a script or module ended when not with its last byte, as in the artifact manifest: the hash and the size are of what arrived. Absent for whole content, and for what a browser up to 0.6.1 cut without saying so."
         }
       },
       "description": "Closed artifact metadata projection. The verification string is an untrusted export-time assertion. Kind, sensitivity, and capture-origin/context consistency are checked semantically. No URL, MIME, filesystem path, source text, or bytes are permitted."

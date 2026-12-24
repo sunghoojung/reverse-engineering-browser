@@ -80,6 +80,23 @@ void BrowserInternalExclusion() {
     assert(event.header.scheme_class == expected && Core(event).header.scheme_class == expected);
   }
 
+  // The payload spells out the one scheme the class does not say.
+  const std::string long_host(200, 'h');
+  for (const auto& [scheme, host, payload] : std::array<std::array<std::string_view, 3>, 6>{
+           {{"myapp", "", "GET myapp:"},
+            {"ftp", "files.test", "GET ftp://files.test"},
+            {"https", "a.test", "GET a.test"},
+            {"blob", "", "GET "},
+            {"", "", "GET "},
+            {"https", long_host, ""}}}) {
+    static_cast<void>(sink.RecordRequestInitiated(4, "GET", scheme, host));
+    const auto event = One(queue);
+    const bool cut = host.size() == long_host.size();
+    assert((event.header.flags & 1) == (cut ? 1 : 0));
+    assert(cut ? PayloadText(event) == "GET " + long_host.substr(0, 124)
+               : PayloadText(event) == payload);
+  }
+
   auto opted_ring = std::make_unique<NativeProbeQueue>();
   auto& opted = *opted_ring;
   ConfigureScope(opted, false, true, 52);
@@ -386,9 +403,22 @@ void ServiceWorkerRequestEnds() {
   static_cast<void>(sink.RecordRequestInitiated(5001, "POST", "http", "example.test"));
   const auto plain = Core(One(metadata));
   sink.RecordServiceWorkerRequestEnd(5001, "/upload", 7, -1, -3);
-  const auto aborted = Core(One(metadata));
+  const auto held = One(metadata);
+  const auto aborted = Core(held);
   assert(aborted.header.error_code == -3 && aborted.header.frame_id == plain.header.frame_id &&
-         aborted.header.scheme_class == 1);
+         aborted.header.scheme_class == 1 && aborted.header.status_code == 0 &&
+         PayloadText(held) == "failed");
+
+  // The worker answered with a redirect and nothing asked for its target.
+  static_cast<void>(sink.RecordRequestInitiated(5007, "GET", "https", "example.test"));
+  One(metadata);
+  sink.RecordServiceWorkerRequestEnd(5007, "/manual", 7, -1, -3, /*redirect_status=*/302);
+  const auto redirected = One(metadata);
+  const auto left = Core(redirected);
+  assert(left.header.type == reb::EventType::kRequestFailed && left.header.error_code == -3 &&
+         left.header.status_code == 302 &&
+         PayloadText(redirected) == "failed; redirect_not_followed" &&
+         left.header.flags == static_cast<std::uint16_t>(reb::EventFlag::kFromServiceWorker));
 
   // Only http(s) starts are kept; another scheme's ID finds an older start or nothing.
   static_cast<void>(sink.RecordRequestInitiated(5002 + 1024, "GET", "data", ""));

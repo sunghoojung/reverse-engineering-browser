@@ -13,6 +13,7 @@ mod live_binding;
 mod live_commands;
 mod live_document_start;
 mod missing_parts;
+mod waiting_commands;
 mod wire;
 
 // A scripted pipe peer tests backend dispatch, not Blink/V8 behavior.
@@ -71,6 +72,19 @@ while True:
     stopped = operation in (2, 3) and (root / 'endless-command').exists()
     # One the page never hears about: the browser answers the Stop for it.
     silent = operation in (2, 3) and (root / 'silent-page').exists()
+    # A page that is busy has not begun with its command, which waits until the
+    # page is free. A Stop that comes first takes it back.
+    withdrawn = False
+    while operation in (2, 3) and not withdrawn and (root / 'busy-page').exists():
+        if select.select([sys.stdin], [], [], 0.02)[0]:
+            header = sys.stdin.buffer.read(32)
+            if not header:
+                sys.exit(0)
+            stop = request.unpack(header)
+            with (root / 'requests.jsonl').open('a') as log:
+                log.write(json.dumps({'operation':stop[2],'target':stop[4],'source':'','request':stop[3]}) + '\n')
+            assert stop[2] == 5 and stop[3] == sequence
+            withdrawn = True
     # An older browser has nobody answer for the page: it waits, and a Stop that
     # the page does not answer ends the connection.
     while silent and (root / 'older-browser').exists() and (root / 'silent-page').exists():
@@ -80,7 +94,9 @@ while True:
                 log.write(json.dumps({'operation':stop[2],'target':stop[4],'source':'','request':stop[3]}) + '\n')
             sys.exit(0)
     silent = silent and not (root / 'older-browser').exists()
-    if stopped or silent:
+    if withdrawn:
+        payload, kind, wire_status = b'Stopped before it began; nothing ran', 0, 7
+    elif stopped or silent:
         stop = request.unpack(sys.stdin.buffer.read(32))
         with (root / 'requests.jsonl').open('a') as log:
             log.write(json.dumps({'operation':stop[2],'target':stop[4],'source':'','request':stop[3]}) + '\n')
@@ -131,7 +147,12 @@ while True:
     elif '__renderer_gone__' in source:
         # The browser's per-command reply when the selected renderer's pipe drops.
         payload, kind, wire_status = b'Renderer disconnected', 0, 6
+    elif '__document_gone__' in source:
+        # The page went away under a command that had begun.
+        payload, kind, wire_status = b'Document changed during execution; side effects may have occurred', 0, 2
     else:
+        with (root / 'ran.jsonl').open('a') as log:
+            log.write(json.dumps({'operation':operation,'source':source}) + '\n')
         reply = {'status':'ok','value':{'type':'object','text':str(target),'handle':'7'}}
         # The browser says what a confirmed watch keeps, from the document's own origin.
         command = json.loads(source) if operation == 3 else {}
@@ -190,7 +211,14 @@ fn binding(console: &NativeConsole) -> &'static str {
     }
 }
 fn requests(directory: &TempDir) -> Vec<Value> {
-    std::fs::read_to_string(directory.path().join("requests.jsonl"))
+    logged(directory, "requests.jsonl")
+}
+/// The commands that ran in a page, unlike those that the browser was only sent.
+fn ran(directory: &TempDir) -> Vec<Value> {
+    logged(directory, "ran.jsonl")
+}
+fn logged(directory: &TempDir, name: &str) -> Vec<Value> {
+    std::fs::read_to_string(directory.path().join(name))
         .unwrap_or_default()
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())

@@ -1,6 +1,10 @@
 //! The cookbook, run as an agent would run it: each call as it is written, at
 //! the lowest level its recipe names, over a small stored session. A value in
 //! angle brackets comes from the answers before it, or from that session.
+#[path = "../support/vm_states.rs"]
+mod guests;
+#[path = "../support/vm_known.rs"]
+mod known;
 mod recipes;
 use crate::content_boundary::recording;
 use crate::content_boundary::store::{self, MODULE, REBUILT_MODULE, SCRIPT};
@@ -10,8 +14,9 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::Write;
 
-/// Calls that act on a browser. `mcp/tests/cookbook.rs` checks what they send.
-const NEEDS_A_BROWSER: [&str; 8] = [
+/// Calls that act on a browser, and the one that starts the replay program, which
+/// is built with it. `mcp/tests/cookbook.rs` checks what they send.
+const NEEDS_A_BROWSER: [&str; 9] = [
     "browser_action",
     "get_browser_screenshot",
     "get_browser_snapshot",
@@ -20,11 +25,12 @@ const NEEDS_A_BROWSER: [&str; 8] = [
     "native_debugger_action",
     "session_action",
     "start_live_session",
+    "vm_state_action",
 ];
 
 /// The list a tool answers with. An empty one reads as "nothing is there", so
 /// a recipe that filters everything out fails.
-const ROWS: [(&str, &str); 18] = [
+const ROWS: [(&str, &str); 25] = [
     ("get_artifacts", "/artifacts"),
     ("get_events", "/events"),
     ("get_origin_trace", "/steps"),
@@ -33,6 +39,12 @@ const ROWS: [(&str, &str); 18] = [
     ("get_recording_values", "/rows"),
     ("get_request_signal_profile", "/signals"),
     ("get_requests", "/requests"),
+    ("get_vm_machine", "/roles"),
+    ("get_vm_pictures", "/rows"),
+    ("get_vm_program", "/rows"),
+    ("get_vm_state", "/rows"),
+    ("get_vm_states", "/replays"),
+    ("get_vm_steps", "/rows"),
     ("get_wasm_annotations", "/rows"),
     ("get_wasm_function_graph", "/blocks"),
     ("get_wasm_functions", "/functions"),
@@ -43,6 +55,7 @@ const ROWS: [(&str, &str); 18] = [
     ("get_websocket_messages", "/messages"),
     ("inspect_wasm", "/rows"),
     ("search_artifact_text", "/matches"),
+    ("trace_vm_value", "/rows"),
 ];
 
 /// A recording of a JavaScript interpreter: `switched()` of
@@ -150,6 +163,21 @@ fn plant(server: &Server) {
     let switch = recording::write_stream(&folder, 3, JS_SWITCH);
     manifest["streams"].as_array_mut().unwrap().push(switch);
     std::fs::write(place, manifest.to_string()).unwrap();
+    // A replay that kept the states of a guest VM, which ran two programs.
+    let mut random = known::Random::new(1);
+    let [first, second] = [40, 30].map(|rounds| {
+        let mut code = known::random_program(&mut random, (8, rounds), 5, 8);
+        code.push([known::END, 0, 0, 0]);
+        code
+    });
+    let guest = known::Guest {
+        registers: 8,
+        holder: known::Holder::List,
+        names_operation: true,
+        frames: false,
+        other: Box::new(known::plain),
+    };
+    guests::write_replay(root, &guest.run(&[&first, &second, &first]).0);
 }
 
 struct Reader {

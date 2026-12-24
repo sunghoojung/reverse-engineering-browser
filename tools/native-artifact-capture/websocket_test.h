@@ -1,6 +1,6 @@
 // NativeWebSocketCapture against the production receiver and core validators
-// (protocol/native-websocket-v1.md). The browser's Mojo relay is the one part
-// that is not here: each call below is one it makes.
+// (protocol/native-websocket-v1.md). What hears of a connection in the browser is
+// not here: each call below is one it makes.
 constexpr std::uint64_t kSocketExpiry = 400'000'000'000;
 constexpr std::uint64_t kSocketStart = 1'000'000'000;
 
@@ -45,6 +45,10 @@ void AdvanceSockets(const std::uint64_t by_ns) {
   base::SequencedTaskRunner::RunPosted();
 }
 
+std::uint64_t SocketNow() {
+  return reb::NativeWebSocketCapture::Now();
+}
+
 struct SocketSpec {
   std::string url = "wss://fixture.test/live?room=7";
   std::string origin = "https://fixture.test";
@@ -55,7 +59,7 @@ struct SocketSpec {
   std::uint64_t frame = kFrame;
 };
 
-// One connection as the relay reports it.
+// One connection as the browser hears of it.
 struct Socket {
   std::uint64_t id = 0;
   bool followed = false;
@@ -112,7 +116,8 @@ struct Socket {
                           const bool last,
                           const std::span<const std::uint8_t> bytes,
                           int* resumed = nullptr) const {
-    return Capture().OnMessage(id, direction, opcode, last, bytes, base::OnceClosure([resumed] {
+    return Capture().OnMessage(id, direction, opcode, last, bytes, SocketNow(),
+                               base::OnceClosure([resumed] {
                                  if (resumed) {
                                    ++*resumed;
                                  }
@@ -275,8 +280,8 @@ void SocketMessagesInOrder() {
   capture.OnWireSizes(socket.id, Socket::Direction::kReceived,
                       std::vector<std::uint64_t>{4, 8, 11});
   capture.OnControlFrames(socket.id, 3);
-  capture.OnPageClose(socket.id, 1000, "done");
-  capture.OnDropped(socket.id, true, 1000, "done");
+  capture.OnPageClose(socket.id, 1000, "done", SocketNow());
+  capture.OnDropped(socket.id, true, true, 1000, "done", SocketNow());
   capture.Finish(socket.id);
 
   const auto opened = SocketRecords(NativeProbeType::kWebSocketOpened, socket.id);
@@ -328,15 +333,15 @@ void SocketClosers() {
   std::uint64_t next = 20;
   const Socket server = Socket::Connect(next++);
   server.Open();
-  capture.OnServerClose(server.id);
-  capture.OnDropped(server.id, true, 1001, "going away");
+  capture.OnServerClose(server.id, SocketNow());
+  capture.OnDropped(server.id, true, true, 1001, "going away", SocketNow());
   capture.Finish(server.id);
   Check(ClosedOf(server).closer == 2 && ClosedOf(server).code == 1001,
         "A close frame of the server's that came first makes the server the closer");
 
   const Socket lost = Socket::Connect(next++);
   lost.Open();
-  capture.OnDropped(lost.id, false, 1006, "");
+  capture.OnDropped(lost.id, false, false, 1006, "", SocketNow());
   capture.Finish(lost.id);
   Check(ClosedOf(lost).closer == 3 && (ClosedOf(lost).flags & 2) == 0 &&
             LastOf(NativeProbeType::kRequestFailed).header.error_code == -100,
@@ -345,8 +350,8 @@ void SocketClosers() {
   const Socket refused = Socket::Connect(next++);
   capture.OnResponse(refused.id, Socket::Head(403, {{"X-Why", "closed"}}));
   capture.OnFailed(refused.id, reb::NativeWebSocketCloser::kNetwork,
-                   "Error during WebSocket handshake: Unexpected response code: 403", -320, 403,
-                   {});
+                   "Error during WebSocket handshake: Unexpected response code: 403", -320, 403, {},
+                   SocketNow());
   capture.Finish(refused.id);
   const auto closed = ClosedOf(refused);
   Check(closed.closer == 3 && closed.status_code == 403 && closed.net_error == -320 &&
@@ -357,14 +362,14 @@ void SocketClosers() {
 
   const Socket blocked = Socket::Connect(next++);
   capture.OnFailed(blocked.id, reb::NativeWebSocketCloser::kBrowser, "", -20, 0,
-                   "blocked_by_shields");
+                   "blocked_by_shields", SocketNow());
   capture.Finish(blocked.id);
   Check(ClosedOf(blocked).closer == 5 &&
             Payload(LastOf(NativeProbeType::kRequestFailed)) == "blocked_by_shields",
         "A connection Shields refused says so");
 
   const Socket given_up = Socket::Connect(next++);
-  capture.OnFailed(given_up.id, reb::NativeWebSocketCloser::kPage, "", -3, 0, {});
+  capture.OnFailed(given_up.id, reb::NativeWebSocketCloser::kPage, "", -3, 0, {}, SocketNow());
   capture.Finish(given_up.id);
   Check(ClosedOf(given_up).closer == 1 && (ClosedOf(given_up).flags & 1) == 0 &&
             LastOf(NativeProbeType::kRequestFailed).header.error_code == -3,
@@ -386,9 +391,10 @@ void SocketClosers() {
   // These ended before the capture did, and nobody said Finish() yet.
   const Socket dropped = Socket::Connect(next++);
   dropped.Open();
-  capture.OnDropped(dropped.id, true, 1000, "");
+  capture.OnDropped(dropped.id, true, true, 1000, "", SocketNow());
   const Socket failed = Socket::Connect(next++);
-  capture.OnFailed(failed.id, reb::NativeWebSocketCloser::kNetwork, "refused", -102, 0, {});
+  capture.OnFailed(failed.id, reb::NativeWebSocketCloser::kNetwork, "refused", -102, 0, {},
+                   SocketNow());
   const Socket left = Socket::Connect(next++);
   left.Open();
   capture.OnPageGone(left.id);
@@ -591,8 +597,8 @@ void SocketModes(reb::ArtifactReceiver& receiver) {
                            .protocols = {"secret-protocol"}});
   socket.Open("secret-protocol");
   socket.Send("secret-payload");
-  capture.OnPageClose(socket.id, 1000, "secret-reason");
-  capture.OnDropped(socket.id, true, 1000, "secret-reason");
+  capture.OnPageClose(socket.id, 1000, "secret-reason", SocketNow());
+  capture.OnDropped(socket.id, true, true, 1000, "secret-reason", SocketNow());
   capture.Finish(socket.id);
   Check(transfers.size() == 1, "A metadata session keeps its log");
   const auto& transfer = *transfers.begin()->second;

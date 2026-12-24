@@ -1,6 +1,9 @@
 //! A script or module whose answer did not end with its last byte: every answer
 //! that names it or reads from it says so, and its bytes stay whole.
 use crate::request_har::{Store, archive, entries, reasons};
+use crate::support::evidence_packages::{
+    EXPORT_PACKAGE_ROUTE, assert_untrusted_package_result, guard_stores, validate_package_http,
+};
 use crate::support::vm::{assert_vm_document, vm_artifact};
 use crate::support::{Server, assert_contract_response, jsonl};
 use serde_json::{Value, json};
@@ -17,9 +20,20 @@ async fn read(server: &Server, query: &str) -> Value {
 
 const HALF: &[u8] = b"const half = [1, 2,\n";
 
-/// Request `id` for a script or module, how it ended, and its stored bytes.
-fn answered(store: &mut Store, id: u64, mime: &str, bytes: &[u8], error: i64) -> String {
-    let resource = json!({"resource_type": if mime == "application/wasm" { 13 } else { 3 }});
+/// `blink::mojom::ResourceType` of a script element and of `fetch` or XHR.
+const SCRIPT: i64 = 3;
+const FETCH: i64 = 13;
+
+/// Request `id` for a script or module, which `asked` for, how it ended, and
+/// its stored bytes.
+fn answered(
+    store: &mut Store,
+    (id, asked): (u64, i64),
+    mime: &str,
+    bytes: &[u8],
+    error: i64,
+) -> String {
+    let resource = json!({"resource_type": asked});
     let start = store.event(id, "request_started", 0, b"GET example.test", resource);
     let set = json!({"status_code": 200});
     let response = store.event(id, "response_started", start, mime.as_bytes(), set);
@@ -52,32 +66,47 @@ async fn half_a_script_says_so_wherever_it_is_read() {
     let names = module.windows(4).position(|at| at == b"name").unwrap() - 3;
     let mut made = Vec::new();
     for (request, mime, bytes, error, completion) in [
-        (11, "text/javascript", HALF, -354, Some("aborted")),
-        (12, "text/javascript", HALF, -3, Some("cancelled")),
-        (13, "text/javascript", HALF, 0, Some("unobserved")),
-        (14, "text/javascript", b"const whole = 1;\n", 0, None),
-        // Stored by a browser that marked none: only its request says it.
-        (15, "text/javascript", HALF, -355, None),
+        ((11, SCRIPT), "text/javascript", HALF, -354, Some("aborted")),
+        ((12, SCRIPT), "text/javascript", HALF, -3, Some("cancelled")),
+        ((13, SCRIPT), "text/javascript", HALF, 0, Some("unobserved")),
         (
-            16,
+            (14, SCRIPT),
+            "text/javascript",
+            b"const whole = 1;\n",
+            0,
+            None,
+        ),
+        // Stored by a browser that marked none: only its request says it.
+        ((15, SCRIPT), "text/javascript", HALF, -355, None),
+        (
+            (16, FETCH),
             "application/wasm",
             &module[..names],
             -355,
             Some("aborted"),
         ),
         (
-            17,
+            (17, FETCH),
             "application/wasm",
             &module[..names - 2],
             -355,
             Some("aborted"),
+        ),
+        // A loader that reads its script with fetch and evaluates it.
+        ((18, FETCH), "text/javascript", HALF, -354, Some("aborted")),
+        (
+            (19, FETCH),
+            "text/javascript",
+            b"const read = 1;\n",
+            0,
+            None,
         ),
     ] {
         let id = answered(&mut store, request, mime, bytes, error);
         if let Some(completion) = completion {
             store.manifest.last_mut().unwrap()["completion"] = json!(completion);
         }
-        made.push((id, request, bytes, completion));
+        made.push((id, request.0, bytes, completion));
     }
     store.write(&server);
 
@@ -108,6 +137,41 @@ async fn half_a_script_says_so_wherever_it_is_read() {
         assert_eq!(file["completion"], json!(made.unwrap().3));
     }
 
+    // An evidence package takes the hash and the size of half a script, so it
+    // says that it is one. The field only fits what the network can cut.
+    let chosen: Vec<Value> = made
+        .iter()
+        .map(|(id, ..)| json!({"session_id": "1", "artifact_id": id}))
+        .collect();
+    let selection = json!({"protocol_version": 1, "profile": "reb-metadata-only-v1",
+        "selection": {"events": [], "artifacts": chosen}});
+    guard_stores(&server);
+    let answer = server.action(EXPORT_PACKAGE_ROUTE, selection).await;
+    let bytes = assert_contract_response(answer, "post", EXPORT_PACKAGE_ROUTE, 200).await;
+    let mut package: Value = serde_json::from_slice(&bytes).unwrap();
+    for (id, _, bytes, completion) in &made {
+        let records = package["records"]["artifacts"].as_array().unwrap();
+        let record = records
+            .iter()
+            .find(|item| item["key"]["artifact_id"] == *id);
+        let record = record.unwrap();
+        assert_eq!(record["byte_size"], bytes.len().to_string());
+        assert_eq!(
+            record.get("completion"),
+            completion.map(Value::from).as_ref()
+        );
+    }
+    let judged = validate_package_http(&server, &bytes, 200).await;
+    assert_untrusted_package_result(&judged, "valid");
+    package["records"]["artifacts"][0]["capture_origin"] = json!("compiled_script");
+    package["records"]["artifacts"][0]["execution_context_id"] = json!("5");
+    let id = origin_trace_backend::evidence_package::package_id(&package).unwrap();
+    package["package_id"] = json!(id);
+    let changed = serde_json::to_vec(&package).unwrap();
+    let judged = validate_package_http(&server, &changed, 200).await;
+    assert_untrusted_package_result(&judged, "invalid");
+    assert_eq!(judged["checks"]["metadata_profile"], "failed");
+
     // The module is read as far as it goes, and says why it stops.
     let route = format!("/api/wasm?artifact_id={}", made[5].0);
     let inspected = read(&server, &route).await;
@@ -123,6 +187,10 @@ async fn half_a_script_says_so_wherever_it_is_read() {
     let refused = String::from_utf8_lossy(&refused);
     assert!(refused.contains("WASM decoding failed") && refused.contains("Cut short: the answer"));
 
+    let rows = read(&server, "/api/requests").await;
+    for row in rows["requests"].as_array().unwrap() {
+        assert_eq!(row["response_body"]["case"], "source_artifact");
+    }
     let log = archive(&server, "").await;
     for (_, request, bytes, completion) in &made {
         let entry = entries(&log, *request)[0];
@@ -132,7 +200,7 @@ async fn half_a_script_says_so_wherever_it_is_read() {
             Vec::from_iter(expected),
             "{request}"
         );
-        if *request < 16 {
+        if !(16..18).contains(request) {
             let content = &entry["response"]["content"];
             assert_eq!(content["text"], String::from_utf8_lossy(bytes).as_ref());
         }
@@ -190,7 +258,7 @@ async fn a_mark_only_a_script_of_the_network_can_carry() {
     ] {
         let server = Server::start().await;
         let mut store = Store::default();
-        answered(&mut store, 11, "text/javascript", HALF, -354);
+        answered(&mut store, (11, SCRIPT), "text/javascript", HALF, -354);
         let record = store.manifest.last_mut().unwrap();
         record["completion"] = json!("aborted");
         record[field] = value;

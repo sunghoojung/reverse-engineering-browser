@@ -119,4 +119,11 @@ bool NativeDebuggerInspector::AcceptsPauseIn(const blink::WebLocalFrame* frame) 
   return !closing_ && listener_->AcceptsPauseIn(frame);
 }
 
+void NativeDebuggerInspector::WillUnload(const blink::WebLocalFrame* leaving) {
+  if (!closing_) {
+    // This can end the session and with it this object.
+    listener_->WillUnload(leaving);
+  }
+}
+
 }  // namespace reb

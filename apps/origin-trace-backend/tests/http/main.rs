@@ -50,6 +50,7 @@ mod transport;
 mod unseen_ends;
 mod vm_analysis;
 mod vm_lexical;
+mod vm_states;
 mod vm_workspace;
 mod wasm_analysis;
 mod wasm_annotations;

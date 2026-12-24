@@ -4,10 +4,14 @@
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
-/// The process-lifetime instance identity of a backend whose `/api/health`
-/// reports a live capture with a connected broker and a browser that holds its
-/// profile: before that every browser action is refused.
-pub(super) async fn live_instance(client: &reqwest::Client, endpoint: &str) -> Option<String> {
+/// The process-lifetime instance identity of a healthy backend in this capture
+/// mode: `idle`, or `live` with a connected broker and a browser that holds its
+/// profile, as before that every browser action is refused.
+pub(super) async fn instance(
+    client: &reqwest::Client,
+    endpoint: &str,
+    mode: &str,
+) -> Option<String> {
     let health: Value = client
         .get(format!("{endpoint}/api/health"))
         .send()
@@ -17,9 +21,9 @@ pub(super) async fn live_instance(client: &reqwest::Client, endpoint: &str) -> O
         .await
         .ok()?;
     (health["status"] == "ok"
-        && health["capture_mode"] == "live"
-        && health["broker_connected"] == true
-        && health["browser_state"] != "starting")
+        && health["capture_mode"] == mode
+        && (mode != "live"
+            || (health["broker_connected"] == true && health["browser_state"] != "starting")))
         .then(|| health["instance_id"].as_str().map(str::to_owned))
         .flatten()
         .filter(|id| {

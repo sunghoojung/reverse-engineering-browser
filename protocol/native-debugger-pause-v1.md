@@ -128,6 +128,8 @@ it rather than by asking a session that no longer exists.
 navigation, being stored into the back-forward cache, the frame being removed
 and the tab being closed. `peer_lost` is for one thing only, the renderer
 process ending while its document was still the one shown, which a crash does.
+A crashed page takes its child frames out of the tab, and a selected one reads
+`peer_lost` like the page does: the crash ended it, not a page that moved on.
 `idle` is the authorization ending on its own. A client told `peer_lost` for a
 document that navigated would look for a broken connection when the page simply
 moved on.
@@ -164,22 +166,64 @@ stands. Until 2026-12-23 it did not: a swap or a detach under a pause ended the
 inspector session in the middle of Blink's own teardown, and the renderer
 crashed. A reload, a link to another site and a closed tab all did it.
 
-Which process notices first depends on the way out. The renderer is told by
-Blink before a frame commits another document or is detached. The browser is
-told when the frame host stops being the shown one, and then drops the pipes,
-which the renderer's IO thread hears while its main thread stands still. Either
-is enough on its own, and both can come.
+Which process notices first depends on the way out. The browser holds a
+navigation back before it replaces a stopped document, and is told when a tab
+closes, when the frame host stops being the shown one, and when it is deleted.
+It then drops the pipes, which the renderer's IO thread hears while its main
+thread stands still. The renderer is told by Blink before a document unloads and
+before a frame is detached. Either is enough on its own, and both can come.
+
+### What a stopped page still does
+
+Blink runs no listener of a stopped page. So the stop ends before the document
+unloads, and the order is the one of a page that never stopped: first the rest
+of the task it was stopped in, then `pagehide`, `visibilitychange` and `unload`,
+and then it is gone. What one of them sends with `sendBeacon` is sent. Nothing
+is skipped, and nothing runs twice. The browsers before #799 ran none of the
+three when a tab closed or the next page was of the same site.
+
+- **A navigation** waits, once it is ready to replace the document, until the
+  page runs again. It waits 500 ms at most: a page in a native call or behind a
+  dialog hears of it later than that and is replaced all the same. This covers a
+  link, a reload, Back, `about:blank`, another site and another process, for the
+  selected document and for every frame around it. A download or an answer
+  without a page replaces nothing, so the page stays stopped.
+- **A tab that closes** lets the page go when it asks the page for its goodbyes.
+  Chromium gives a page 500 ms for them, whether it was stopped or not.
+- **Where the browser cannot come first**, the renderer ends the stop at the
+  first of these steps: when the page stops just as the navigation goes through,
+  and when an evaluation of a client, or script in another process, removes the
+  frame. The three events then come before the rest of the stopped task.
+
+All of these read `navigated`. A navigation that is cancelled in the moment it
+waits has ended the authorization too, and its document can be selected again.
+
+A page that runs keeps its breakpoints. One in a `pagehide` handler stops there
+when the next document takes the place of this one in the same frame. When the
+browser swaps the frame, it has disarmed this one by then.
+
+Two things are not said. Another document of the same process that goes while the
+selected one is stopped says no goodbye: the stop is not its own, and stays, as it
+does with Chrome's own debugger. A page whose process crashes says none either.
+
+A closed tab is only ever told of as deleted. That matters when another tab
+shares its process: the process lives on, so the pipes do not end by themselves,
+and the message that would take the frame waits on the stopped thread, on which
+the other tab stands still as well. The browser before #799 did not listen to
+it. The stop of the closed tab stayed, with no document left to resume, until
+its lease ran out.
 
 | Way out | Who acts | `document` | `last_clear` |
 | --- | --- | --- | --- |
-| a commit in the same frame, a reload included | renderer | null | `navigated` |
-| a swap to another frame or process, a reload included, whichever process is first | either | null | `navigated` |
+| a commit in the same frame, a reload included | browser for a stopped page, renderer for a running one | null | `navigated` |
+| a swap to another frame or process, a reload included, whichever process is first | browser for a stopped page, either for a running one | null | `navigated` |
 | a swap whose message waits for the stopped page | browser | null | `navigated` |
-| a closed tab | renderer, else the end of its pipes | null | `navigated` |
-| a removed frame | renderer | null | `navigated` |
+| a closed tab or window, however it was closed | browser, or the renderer of a running page | null | `navigated` |
+| the last tab of a process, which ends with it, a selected child frame included | browser | null | `navigated` |
+| a removed frame | renderer, or the browser when a parent in another process removes it | null | `navigated` |
 | the parent of a selected child frame reloads | browser | null | `navigated` |
 | the back-forward cache | browser | null | `navigated` |
-| the renderer process ends | browser | null | `peer_lost` |
+| the renderer process crashes or is killed, a selected child frame of its page included | browser | null | `peer_lost` |
 | another document is selected | browser | the new one, `replaced_document` the old | null |
 | the same document is selected again | nobody | unchanged | unchanged |
 | `release_document` | renderer | null | `released` |
@@ -197,7 +241,8 @@ What it means for the state the page is in when that happens:
 
 Selecting the same document again is the one row that keeps a pause: the page
 stays stopped and its lease stands. `tools/check-native-debugger-pause.sh` runs
-every way out in every state against the real host, agent and session.
+every way out in every state against the real host, agent and session, and checks
+what the page still did, in which order.
 
 ## Lease
 
@@ -242,14 +287,18 @@ answered for by the browser, with the state it was last told and `renderer:
 not_answering`. A long script is no such thing: commands interrupt it, so a page
 in a loop answers at once, takes a breakpoint and stops in the loop for `pause`.
 
-That deadline is derived from the moment the connection was accepted, less a
+Commands run one after the other, in the order their connections were accepted. A
+`state` read does not take a turn: it is answered beside a command that the page
+has not answered. The browser before #799 took both in turn, so such a read took up
+to 2,500 ms. 32 requests can wait at once; a connection past that is closed with
+nothing of it read.
+
+The deadline is derived from the moment the connection was accepted, less a
 margin for writing the reply, and it is carried to whatever runs the command.
-Deriving it from the moment a thread got round to reading the request would
-make a queued request look fresh: one accept thread serving a queue would
-hand every command a full two seconds measured from its own turn, while the
-client gave up long before. A conforming browser stamps the deadline at
-accept time and refuses, rather than runs, a command that reaches the session
-after it.
+Deriving it from a command's turn would make one that waited look fresh, with a
+full two seconds from there, while the client gave up long before. A conforming
+browser stamps the deadline at accept time and refuses, rather than runs, a
+command that reaches the session after it.
 
 Request header, 48 bytes, little endian:
 
@@ -740,7 +789,11 @@ a record.
 `debugger_attached` (80): `u8` phase (1 attach, 2 detach), `u8` clear reason
 (0 none, 1 navigated, 2 released, 3 replaced, 4 peer lost, 5 idle), `u32`
 breakpoints dropped at offset 4. An attach has reason 0 and drops nothing; a
-detach names one of the five reasons.
+detach names one of the five reasons. It is the one the state gives: when the
+browser ends an authorization, it says why with the end of the agent's pipe. The
+browser before #799 said nothing there, so its records have `peer_lost` for a
+document that another one replaced, and can have it for a stopped page the
+browser let go.
 
 `debugger_paused` (80): `u8` reason (1 breakpoint, 2 exception, 3 step,
 4 pause, 5 the page's own `debugger;` statement, 6 other: a cause of V8's own,

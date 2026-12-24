@@ -66,7 +66,7 @@ fn openapi_references_and_native_only_operations_are_consistent() {
             assert!(ids.insert(id), "Duplicate operation ID: {id}");
         }
     }
-    assert_eq!(ids.len(), 92, "Review route coverage when the API changes");
+    assert_eq!(ids.len(), 101, "Review route coverage when the API changes");
     assert!(ids.contains("get_wasm_run_memory"));
     assert!(ids.contains("export_requests_har"));
     assert!(ids.contains("get_backend_map"));
@@ -106,6 +106,7 @@ fn openapi_references_and_native_only_operations_are_consistent() {
             && ids.contains("resolve_js_invocation_site")
             && ids.contains("js_invocation_site_action")
     );
+    assert!(ids.contains("get_vm_state") && ids.contains("vm_state_action"));
     assert!(ids.contains("vm_pack_apply") && ids.contains("vm_pack_compare"));
     assert!(!ids.contains("debugger_action"));
     assert!(
@@ -185,7 +186,7 @@ fn execution_metadata_covers_operations_actions_and_dispatch_without_safe_defaul
             operation_count += 1;
         }
     }
-    assert_eq!(operation_count, 92);
+    assert_eq!(operation_count, 101);
     let schemas = &spec["components"]["schemas"];
     let mut action_count = 0;
     for name in [
@@ -200,6 +201,7 @@ fn execution_metadata_covers_operations_actions_and_dispatch_without_safe_defaul
         "LiveWasmAction",
         "BrowserAction",
         "WasmAnnotationAction",
+        "VmStateAction",
     ] {
         let variants = schemas[name]["oneOf"]
             .as_array()
@@ -264,8 +266,8 @@ fn execution_metadata_covers_operations_actions_and_dispatch_without_safe_defaul
     // fourteen BrowserAction variants are click, hover, type, press, scroll,
     // navigate, new_tab, back, forward, reload, switch_tab, close_tab,
     // answer_dialog and wait. The two WasmAnnotationAction variants are set_wasm_annotations and
-    // carry_wasm_annotations.
-    assert_eq!(action_count, 60);
+    // carry_wasm_annotations. VmStateAction has start and stop.
+    assert_eq!(action_count, 62);
     // Source checks intentionally follow the dispatch syntax. If it changes,
     // audit the new handler before updating this narrow test helper.
     fn arms<'a>(source: &'a str, start: &str, end: &str, indent: usize) -> BTreeSet<&'a str> {

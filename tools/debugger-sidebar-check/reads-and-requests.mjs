@@ -10,9 +10,11 @@ import {POLL, check, chooseKind, click, createStore, event, mount, record, settl
 await check('one watch form per Console document, stale arming refused', async () => {
   let live = {session_id: '5', target_id: '22', label: 'top #22'};
   const calls = [];
+  let refusal = null;
   // The stub Console arms the way the renderer confirms: the next read reports the set.
   const ui = mount({globals: {RebNativeConsole: {liveDocument: () => live, watch: async rules => {
     calls.push(rules);
+    if (refusal) return refusal;
     ui.store.watch = rules ? {state: 'armed', armed: {session_id: live.session_id, target_id: live.target_id, rules}} : {state: 'none', armed: null};
     return {status: 'ok'};
   }}}});
@@ -51,6 +53,13 @@ await check('one watch form per Console document, stale arming refused', async (
   await until(() => /Armed on document 23/.test(ui.text('.debugger-watch-result')), 'arming the current document');
   assert.equal(calls.length, 1);
   assert.equal(JSON.stringify(calls[0].requests), JSON.stringify([{url_contains: '/collect'}]));
+  // The renderer never saw a set the back end refused, so what was armed stays.
+  refusal = {status: 'refused', text: 'Another native console action is running.'};
+  await until(() => !forms()[0].querySelector('.debugger-arm').disabled, 'the form can be sent again');
+  forms()[0].querySelector('textarea').value = '/other';
+  forms()[0].dispatchEvent(event(ui, 'submit'));
+  await until(() => /Not confirmed by document 23: Another native console action is running\. Nothing was retried\./.test(ui.text('.debugger-watch-result')), 'the refusal in its own words');
+  assert.doesNotMatch(ui.text('.debugger-watch-result'), /leaves nothing armed/);
   // Disconnected: no form, and the outcome stays readable.
   live = null;
   chooseKind(ui, 'timer_observation');

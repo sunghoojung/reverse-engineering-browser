@@ -378,10 +378,9 @@ class NativeArtifactCaptureSink final {
   // Runs shortly before session expiry, after which the session drops every
   // record: unresolved guest work becomes explicit gaps, held hosts survive.
   void FlushBeforeExpiry(std::uint64_t generation);
-  // Keeps open response bodies and the scripts and modules that wait for the end
-  // of their request, then turns every unresolved guest dispatch
-  // and held Wasm observation into a gap in its own slot, publishing held
-  // hosts unparented.
+  // Keeps every open response body, script and module with what arrived of it,
+  // then turns every unresolved guest dispatch and held Wasm observation into a
+  // gap in its own slot, publishing held hosts unparented.
   void FlushPendingWork(std::string_view guest_reason, std::string_view wasm_reason);
   // Settles every transfer still waiting for the receiver as failed, naming
   // detail, while the emitter can still record the result. A configuration
@@ -429,9 +428,10 @@ class NativeArtifactCaptureSink final {
   void WaitToSendArtifacts();
   void SendWaitingArtifacts(std::uint64_t generation);
   void OnBodyComplete(std::uint64_t artifact_id, NativeArtifactBodyEnd end);
-  // Stores a response whose bytes are all here, with how it ended: as nothing
-  // said, when its request reported no end.
-  void FinishResponseStream(std::uint64_t artifact_id);
+  // Stores a response whose bytes are all here, or, where the capture ends, all
+  // that will be recorded, with how it ended: as nothing said, when that was not
+  // seen.
+  void FinishResponseStream(std::uint64_t artifact_id, bool capture_ends = false);
   // Takes a response stream that is over out of those that are open.
   ResponseStream CloseResponseStream(std::map<std::uint64_t, ResponseStream>::iterator found);
   // Ends a response stream that failed, with the reason it carries.

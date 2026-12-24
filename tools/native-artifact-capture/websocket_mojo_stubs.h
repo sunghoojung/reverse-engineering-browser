@@ -1,5 +1,6 @@
-// What browser/native_websocket_connection.cc and native_websocket_relay.cc use
-// of Mojo and //services/network, in one process and in memory. As in Chromium,
+// What browser/native_websocket_connection.cc, native_websocket_relay.cc and the
+// pages and network services of their tests use of Mojo and //services/network,
+// in one process and in memory. As in Chromium,
 // a message arrives in a task of its own after those sent on its pipe before
 // it, a closed pipe is noticed after the last of them, and a watcher is told of
 // a data pipe in a task. Tasks wait for SequencedTaskRunner::RunPosted(). They
@@ -25,11 +26,6 @@
 
 #include "chromium_stubs.h"
 
-#define CHECK_EQ(left, right) \
-  do {                        \
-    if ((left) != (right))    \
-      std::abort();           \
-  } while (false)
 #define STACK_ALLOCATED() static_assert(true)
 
 namespace base {
@@ -104,14 +100,11 @@ inline constexpr MojoResult MOJO_RESULT_OK = 0;
 inline constexpr MojoResult MOJO_RESULT_FAILED_PRECONDITION = 9;
 inline constexpr MojoResult MOJO_RESULT_SHOULD_WAIT = 17;
 inline constexpr std::uint32_t MOJO_READ_DATA_FLAG_NONE = 0;
-inline constexpr std::uint32_t MOJO_READ_DATA_FLAG_QUERY = 4;
-inline constexpr std::uint32_t MOJO_READ_DATA_FLAG_PEEK = 8;
 inline constexpr std::uint32_t MOJO_BEGIN_WRITE_DATA_FLAG_NONE = 0;
 inline constexpr std::uint32_t MOJO_CREATE_DATA_PIPE_FLAG_NONE = 0;
 inline constexpr MojoHandleSignals MOJO_HANDLE_SIGNAL_READABLE = 1;
 inline constexpr MojoHandleSignals MOJO_HANDLE_SIGNAL_WRITABLE = 2;
 inline constexpr MojoHandleSignals MOJO_HANDLE_SIGNAL_PEER_CLOSED = 4;
-inline constexpr MojoHandleSignals MOJO_HANDLE_SIGNAL_NEW_DATA_READABLE = 32;
 enum MojoTriggerCondition { MOJO_TRIGGER_CONDITION_SIGNALS_SATISFIED };
 struct MojoCreateDataPipeOptions {
   std::uint32_t struct_size = 0;
@@ -193,7 +186,6 @@ struct TestDataPipe : std::enable_shared_from_this<TestDataPipe> {
   }
   void Arrive(const std::span<const std::uint8_t> more) {
     bytes.insert(bytes.end(), more.begin(), more.end());
-    new_bytes = true;
     Changed();
   }
   void Take(const std::size_t size) {
@@ -222,8 +214,6 @@ struct TestDataPipe : std::enable_shared_from_this<TestDataPipe> {
   std::size_t capacity;
   std::uint64_t written = 0;
   std::uint64_t taken = 0;
-  // Bytes came since the consumer last read, peeked or discarded.
-  bool new_bytes = false;
   bool producer_open = true;
   bool consumer_open = true;
   std::vector<std::pair<const void*, std::function<void()>>> watchers;
@@ -236,27 +226,16 @@ class DataPipeConsumerHandle {
     pipe_->consumer_open = false;
     pipe_->Changed();
   }
-  MojoResult ReadData(std::uint32_t flags, std::span<std::uint8_t> into, std::size_t& size) {
-    if (flags == MOJO_READ_DATA_FLAG_QUERY) {
-      size = pipe_->bytes.size();
-      return MOJO_RESULT_OK;
-    }
-    pipe_->new_bytes = false;
+  MojoResult ReadData(std::uint32_t, std::span<std::uint8_t> into, std::size_t& size) {
     if (pipe_->bytes.empty()) {
       return pipe_->producer_open ? MOJO_RESULT_SHOULD_WAIT : MOJO_RESULT_FAILED_PRECONDITION;
     }
     size = std::min(into.size(), pipe_->bytes.size());
     std::copy_n(pipe_->bytes.begin(), size, into.begin());
-    return flags == MOJO_READ_DATA_FLAG_PEEK ? MOJO_RESULT_OK : DiscardData(size, size);
-  }
-  MojoResult DiscardData(std::size_t size, std::size_t& taken) {
-    pipe_->new_bytes = false;
-    taken = std::min(size, pipe_->bytes.size());
-    pipe_->Take(taken);
+    pipe_->Take(size);
     return MOJO_RESULT_OK;
   }
   MojoResult BeginReadData(std::uint32_t, std::span<const std::uint8_t>& buffer) {
-    pipe_->new_bytes = false;
     if (pipe_->bytes.empty()) {
       return pipe_->producer_open ? MOJO_RESULT_SHOULD_WAIT : MOJO_RESULT_FAILED_PRECONDITION;
     }
@@ -270,7 +249,6 @@ class DataPipeConsumerHandle {
   HandleSignalsState QuerySignalsState() const { return {.closed = !pipe_->producer_open}; }
   MojoHandleSignals Signals() const {
     return (pipe_->bytes.empty() ? 0U : MOJO_HANDLE_SIGNAL_READABLE) |
-           (pipe_->new_bytes ? MOJO_HANDLE_SIGNAL_NEW_DATA_READABLE : 0U) |
            (pipe_->producer_open ? 0U : MOJO_HANDLE_SIGNAL_PEER_CLOSED);
   }
   const std::shared_ptr<TestDataPipe>& pipe() const { return pipe_; }
@@ -502,7 +480,13 @@ struct PendingReceiver<T> {
   PendingReceiver() = default;
   explicit PendingReceiver(std::shared_ptr<Pipe> pipe) : pipe_(std::move(pipe)) {}
   PendingReceiver(PendingReceiver&&) = default;
-  ~PendingReceiver() {
+  PendingReceiver& operator=(PendingReceiver&& other) {
+    reset();
+    pipe_ = std::move(other.pipe_);
+    return *this;
+  }
+  ~PendingReceiver() { reset(); }
+  void reset() {
     if (const auto pipe = Take()) {
       pipe->Close(pipe->receiver, 0, {});
     }
@@ -529,7 +513,10 @@ class Remote {
     Bind(PendingRemote<T>(pipe));
     return PendingReceiver<T>(pipe);
   }
-  PendingRemote<T> Unbind() { return PendingRemote<T>(std::exchange(pipe_, nullptr)); }
+  PendingRemote<T> Unbind() {
+    pipe_->remote.peer_gone = {};
+    return PendingRemote<T>(std::exchange(pipe_, nullptr));
+  }
   void reset() { ResetWithReason(0, {}); }
   void ResetWithReason(std::uint32_t reason, const std::string& description) {
     if (const auto pipe = std::exchange(pipe_, nullptr)) {
@@ -538,6 +525,8 @@ class Remote {
   }
   void set_disconnect_with_reason_handler(typename Pipe::GoneCallback handler) {
     pipe_->remote.peer_gone = std::move(handler);
+    // The other end may be gone since before this one was bound.
+    pipe_->Post();
   }
   void set_disconnect_handler(base::OnceClosure handler) {
     set_disconnect_with_reason_handler(
@@ -573,6 +562,12 @@ class Receiver<T> {
     const auto pipe = std::make_shared<Pipe>();
     Bind(PendingReceiver<T>(pipe));
     return PendingRemote<T>(pipe);
+  }
+  // What was sent and not handled goes with the pipe.
+  PendingReceiver<T> Unbind() {
+    pipe_->implementation = nullptr;
+    pipe_->receiver.peer_gone = {};
+    return PendingReceiver<T>(std::exchange(pipe_, nullptr));
   }
   bool is_bound() const { return pipe_ != nullptr; }
   void Pause() { pipe_->receiver_paused = true; }
@@ -637,27 +632,8 @@ class WebSocket {
   virtual void StartReceiving() = 0;
   virtual void StartClosingHandshake(std::uint16_t code, const std::string& reason) = 0;
 };
-class WebSocketObserver {
- public:
-  virtual ~WebSocketObserver() = default;
-  virtual void OnRequested() = 0;
-  virtual void OnHandshakeRequest(const std::vector<net::CookieWithAccessResult>& cookies,
-                                  std::vector<HttpRawHeaderPairPtr> headers) = 0;
-  virtual void OnHandshakeResponse(const std::vector<net::CookieAndLineWithAccessResult>& cookies,
-                                   std::vector<HttpRawHeaderPairPtr> headers,
-                                   std::int32_t http_status_code,
-                                   const std::string& protocol,
-                                   const net::IPEndPoint& remote_endpoint) = 0;
-  virtual void OnFailure(const std::string& message,
-                         std::int32_t net_error,
-                         std::int32_t response_code) = 0;
-  virtual void OnMessageWireSizes(bool sent, const std::vector<std::uint64_t>& payload_bytes) = 0;
-  virtual void OnPingOrPong(std::uint64_t count) = 0;
-  using OnReceivedBytesCallback = base::OnceCallback<void(std::uint64_t)>;
-  virtual void OnReceivedBytes(std::uint64_t bytes, OnReceivedBytesCallback reply) = 0;
-  virtual void OnSentBytes(std::uint64_t bytes) = 0;
-};
 class WebSocketHandshakeClient;
+class WebSocketObserver;
 }  // namespace network::mojom
 namespace mojo {
 template <>
@@ -670,6 +646,46 @@ template <>
 inline constexpr bool kTestCarriesMessages<network::mojom::WebSocketHandshakeClient> = true;
 }  // namespace mojo
 namespace network::mojom {
+enum class WebSocketObservedPart { kSent, kUnsent, kReceived };
+struct WebSocketObservedClient {
+  mojo::PendingRemote<WebSocketClient> client;
+  mojo::PendingReceiver<WebSocket> calls;
+  mojo_base::BigBuffer bytes;
+};
+using WebSocketObservedClientPtr = std::unique_ptr<WebSocketObservedClient>;
+class WebSocketObserver {
+ public:
+  virtual ~WebSocketObserver() = default;
+  virtual void OnRequested() = 0;
+  virtual void OnHandshakeRequest(const std::vector<net::CookieWithAccessResult>& cookies,
+                                  std::vector<HttpRawHeaderPairPtr> headers) = 0;
+  virtual void OnHandshakeResponse(const std::vector<net::CookieAndLineWithAccessResult>& cookies,
+                                   std::vector<HttpRawHeaderPairPtr> headers,
+                                   std::int32_t http_status_code,
+                                   const std::string& protocol,
+                                   const net::IPEndPoint& remote_endpoint) = 0;
+  virtual void OnFailed(const std::string& message,
+                        std::int32_t net_error,
+                        std::int32_t response_code,
+                        WebSocketObservedClientPtr client) = 0;
+  virtual void OnMessagePart(WebSocketObservedPart part,
+                             WebSocketMessageType type,
+                             bool fin,
+                             mojo_base::BigBuffer bytes) = 0;
+  using WaitForPartsCallback = base::OnceClosure;
+  virtual void WaitForParts(WaitForPartsCallback done) = 0;
+  virtual void OnClientClose(std::uint16_t code, const std::string& reason) = 0;
+  virtual void OnServerClose() = 0;
+  virtual void OnDropped(bool was_clean,
+                         std::uint16_t code,
+                         const std::string& reason,
+                         WebSocketObservedClientPtr client) = 0;
+  virtual void OnClientGone(std::uint32_t reason,
+                            const std::string& description,
+                            WebSocketObservedClientPtr client) = 0;
+  virtual void OnMessageWireSizes(bool sent, const std::vector<std::uint64_t>& payload_bytes) = 0;
+  virtual void OnPingOrPong(std::uint64_t count) = 0;
+};
 class WebSocketHandshakeClient {
  public:
   virtual ~WebSocketHandshakeClient() = default;
@@ -738,17 +754,39 @@ class TestProxy<network::mojom::WebSocketObserver> final
                            const net::IPEndPoint& endpoint) override {
     Call(&I::OnHandshakeResponse, cookies, std::move(headers), status, protocol, endpoint);
   }
-  void OnFailure(const std::string& message, std::int32_t error, std::int32_t code) override {
-    Call(&I::OnFailure, message, error, code);
+  using Client = network::mojom::WebSocketObservedClientPtr;
+  void OnFailed(const std::string& message,
+                std::int32_t error,
+                std::int32_t code,
+                Client client) override {
+    Call(&I::OnFailed, message, error, code, std::move(client));
+  }
+  void OnMessagePart(network::mojom::WebSocketObservedPart part,
+                     WebSocketMessageType type,
+                     bool fin,
+                     mojo_base::BigBuffer bytes) override {
+    Call(&I::OnMessagePart, part, type, fin, std::move(bytes));
+  }
+  void WaitForParts(I::WaitForPartsCallback done) override {
+    Call(&I::WaitForParts, pipe->Reply(std::move(done)));
+  }
+  void OnClientClose(std::uint16_t code, const std::string& reason) override {
+    Call(&I::OnClientClose, code, reason);
+  }
+  void OnServerClose() override { Call(&I::OnServerClose); }
+  void OnDropped(bool clean,
+                 std::uint16_t code,
+                 const std::string& reason,
+                 Client client) override {
+    Call(&I::OnDropped, clean, code, reason, std::move(client));
+  }
+  void OnClientGone(std::uint32_t reason, const std::string& text, Client client) override {
+    Call(&I::OnClientGone, reason, text, std::move(client));
   }
   void OnMessageWireSizes(bool sent, const std::vector<std::uint64_t>& sizes) override {
     Call(&I::OnMessageWireSizes, sent, sizes);
   }
   void OnPingOrPong(std::uint64_t count) override { Call(&I::OnPingOrPong, count); }
-  void OnReceivedBytes(std::uint64_t bytes, I::OnReceivedBytesCallback reply) override {
-    Call(&I::OnReceivedBytes, bytes, pipe->Reply(std::move(reply)));
-  }
-  void OnSentBytes(std::uint64_t bytes) override { Call(&I::OnSentBytes, bytes); }
 };
 template <>
 class TestProxy<network::mojom::WebSocketHandshakeClient> final

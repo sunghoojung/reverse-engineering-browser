@@ -245,8 +245,8 @@ impl App {
                     page(&mut answer, offset, limit, &Page::default());
                     return Ok((answer, true));
                 };
-                let goes_on = connection.closed.is_none();
                 let mut log = Log::new(&root, connection, socket.parts, cancelled);
+                let goes_on = !log.is_over();
                 let total = log.total();
                 let page_of = if filter.active() {
                     let deadline = Instant::now() + SEARCH;
@@ -347,7 +347,8 @@ impl App {
             answer["offset"] = json!(from);
             answer["length"] = json!(read.used);
             answer["next_offset"] = json!(next);
-            answer["complete"] = json!(from == 0 && read.used as u64 == message.length);
+            answer["complete"] =
+                json!(message.finished && from == 0 && read.used as u64 == message.length);
             answer["replacements"] = json!(read.replacements);
             answer["holes"] = json!(document::holes(&holes));
             answer["page_limit_bytes"] = json!(encoding.page_bytes());
@@ -390,11 +391,13 @@ impl App {
             headers.insert("x-message-bytes", HeaderValue::from(message.length));
             headers.insert(
                 "x-message-whole",
-                HeaderValue::from_static(if offset == 0 && written == message.length {
-                    "true"
-                } else {
-                    "false"
-                }),
+                HeaderValue::from_static(
+                    if message.finished && offset == 0 && written == message.length {
+                        "true"
+                    } else {
+                        "false"
+                    },
+                ),
             );
             Ok(response)
         })

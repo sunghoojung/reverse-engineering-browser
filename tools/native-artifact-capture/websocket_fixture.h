@@ -251,12 +251,12 @@ class SocketFixture {
              const std::uint16_t code,
              const std::string_view reason) {
     if (closer == "page") {
-      Socket::Capture().OnPageClose(socket.id, code, reason);
+      Socket::Capture().OnPageClose(socket.id, code, reason, SocketNow());
     } else if (closer == "server") {
-      Socket::Capture().OnServerClose(socket.id);
+      Socket::Capture().OnServerClose(socket.id, SocketNow());
     }
     Advance(2);
-    Socket::Capture().OnDropped(socket.id, clean, code, reason);
+    Socket::Capture().OnDropped(socket.id, clean, clean, code, reason, SocketNow());
     if (truth_wire_) {
       WireSizes(socket);
     }
@@ -333,13 +333,13 @@ class SocketFixture {
     Handshake(socket, 403);
     Socket::Capture().OnFailed(socket.id, reb::NativeWebSocketCloser::kNetwork,
                                "Error during WebSocket handshake: Unexpected response code: 403",
-                               -2, 403, {});
+                               -2, 403, {}, SocketNow());
     Finish(socket, "network");
   }
   void Blocked() {
     const Socket socket = Connect("blocked", {.url = "wss://tracker.fixture.test/beacon"});
     Socket::Capture().OnFailed(socket.id, reb::NativeWebSocketCloser::kBrowser, "", -20, 0,
-                               "blocked_by_shields");
+                               "blocked_by_shields", SocketNow());
     Finish(socket, "browser");
   }
   // The page refuses these itself, so the browser never hears of them.

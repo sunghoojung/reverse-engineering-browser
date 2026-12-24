@@ -1,5 +1,5 @@
 diff --git a/content/renderer/service_worker/service_worker_subresource_loader.cc b/content/renderer/service_worker/service_worker_subresource_loader.cc
-index 275fbbd..28a1d44 100644
+index 275fbbd..d6c6018 100644
 --- a/content/renderer/service_worker/service_worker_subresource_loader.cc
 +++ b/content/renderer/service_worker/service_worker_subresource_loader.cc
 @@ -21,6 +21,7 @@
@@ -10,19 +10,70 @@ index 275fbbd..28a1d44 100644
  #include "content/common/features.h"
  #include "content/common/fetch/fetch_request_type_converters.h"
  #include "content/common/service_worker/race_network_request_url_loader_client.h"
-@@ -949,8 +950,23 @@ void ServiceWorkerSubresourceLoader::StartResponse(
+@@ -188,15 +189,37 @@ blink::mojom::ServiceWorkerFetchEventTimingPtr AdjustTimingIfNeededCrBug1342408(
+   return timing;
+ }
+ 
++// The browser proxy never sees what the service worker answered, so the
++// renderer hands it over; see protocol/native-network-v3.md.
++reb::NativeServiceWorkerAnswer NativeServiceWorkerAnswerOf(
++    const network::ResourceRequest& request,
++    const network::mojom::URLResponseHead& head) {
++  reb::NativeServiceWorkerAnswer answer;
++  answer.url = request.url.spec();
++  answer.resource_type = request.resource_type;
++  answer.mime_type = head.mime_type;
++  answer.raw_headers = head.headers->raw_headers();
++  return answer;
++}
++
+ // The browser proxy never records what the page received from a request this
+ // loader answers, so the renderer finishes one it ends without a response,
+ // race network requests included; see protocol/native-network-v3.md.
+-void RecordNativeServiceWorkerEnd(int32_t request_id,
+-                                  const GURL& url,
+-                                  int error_code) {
+-  const std::string_view target = url.PathForRequestPiece();
++// |unfollowed| is the redirect the worker answered with when nothing asked
++// this loader to go on to its target: that answer is the request's last.
++void RecordNativeServiceWorkerEnd(
++    int32_t request_id,
++    const network::ResourceRequest& request,
++    const network::mojom::URLResponseHead* unfollowed,
++    int error_code) {
++  if (unfollowed && reb::WantsNativeServiceWorkerAnswers()) {
++    reb::RecordNativeServiceWorkerAnswer(
++        request_id, NativeServiceWorkerAnswerOf(request, *unfollowed));
++  }
++  const std::string_view target = request.url.PathForRequestPiece();
+   reb::NativeProbeSink::Get().RecordServiceWorkerRequestEnd(
+-      request_id, target, target.size(), url.IntPort(), error_code);
++      request_id, target, target.size(), request.url.IntPort(), error_code,
++      unfollowed ? unfollowed->headers->response_code() : 0);
+ }
+ 
+ }  // namespace
+@@ -363,8 +386,9 @@ void ServiceWorkerSubresourceLoader::OnMojoDisconnect() {
+           status_ == Status::kSentBody, status_ == Status::kCompleted,
+           commit_responsibility() ==
+               FetchResponseFrom::kWithoutServiceWorker)) {
+-    RecordNativeServiceWorkerEnd(request_id_, resource_request_.url,
+-                                 net::ERR_ABORTED);
++    RecordNativeServiceWorkerEnd(
++        request_id_, resource_request_,
++        redirect_info_ ? response_head_.get() : nullptr, net::ERR_ABORTED);
+   }
+   MaybeDeleteThis();
+ }
+@@ -949,8 +973,19 @@ void ServiceWorkerSubresourceLoader::StartResponse(
    bool body_stream_is_valid =
        !body_as_stream.is_null() && body_as_stream->stream.is_valid();
  
-+  // The browser proxy never sees this answer, so the renderer hands it over;
-+  // see protocol/native-network-v3.md.
 +  const bool reb_wanted = reb::WantsNativeServiceWorkerAnswers();
 +  reb::NativeServiceWorkerAnswer reb_answer;
 +  if (reb_wanted) {
-+    reb_answer.url = resource_request_.url.spec();
-+    reb_answer.resource_type = resource_request_.resource_type;
-+    reb_answer.mime_type = response_head_->mime_type;
-+    reb_answer.raw_headers = response_head_->headers->raw_headers();
++    reb_answer =
++        NativeServiceWorkerAnswerOf(resource_request_, *response_head_);
 +    reb_answer.has_body = body_stream_is_valid || response->blob;
 +  }
 +
@@ -34,7 +85,7 @@ index 275fbbd..28a1d44 100644
      CommitEmptyResponseAndComplete();
      return;
    }
-@@ -963,6 +979,10 @@ void ServiceWorkerSubresourceLoader::StartResponse(
+@@ -963,6 +998,10 @@ void ServiceWorkerSubresourceLoader::StartResponse(
      stream_waiter_ = std::make_unique<StreamWaiter>(
          this, std::move(body_as_stream->callback_receiver));
      data_pipe = std::move(body_as_stream->stream);
@@ -45,7 +96,7 @@ index 275fbbd..28a1d44 100644
    }
  
    // Handle a blob response body.
-@@ -980,9 +1000,20 @@ void ServiceWorkerSubresourceLoader::StartResponse(
+@@ -980,9 +1019,20 @@ void ServiceWorkerSubresourceLoader::StartResponse(
        CommitCompleted(error, "Failed to read blob body");
        return;
      }
@@ -66,6 +117,18 @@ index 275fbbd..28a1d44 100644
  
    // Read side data if necessary.  We only do this if both the
    // |side_data_blob| is available to read and the request is destined
+@@ -1096,8 +1146,9 @@ void ServiceWorkerSubresourceLoader::CommitCompleted(
+   status.blocked_by_response_reason = blocked_by_response_reason;
+   url_loader_client_->OnComplete(status);
+   if (reb_unanswered) {
+-    RecordNativeServiceWorkerEnd(request_id_, resource_request_.url,
+-                                 error_code);
++    RecordNativeServiceWorkerEnd(
++        request_id_, resource_request_,
++        redirect_info_ ? response_head_.get() : nullptr, error_code);
+   }
+ 
+   // Invalidate weak pointers to prevent callbacks after commit.  This can
 diff --git a/third_party/blink/renderer/core/fetch/fetch_manager.cc b/third_party/blink/renderer/core/fetch/fetch_manager.cc
 index 0cc6fb2..4c47fcd 100644
 --- a/third_party/blink/renderer/core/fetch/fetch_manager.cc

@@ -9,6 +9,7 @@
 #include <string>
 
 #include "harness.h"
+#include "overlay_stubs.h"
 
 namespace stand_in {
 namespace {
@@ -38,11 +39,22 @@ enum class Way {
   kSwapRendererFirst,
   // The message that takes the frame waits until the page runs again.
   kSwapWaitsForThePage,
+  // The renderer's half of a closed tab first, as when its page still runs.
   kClose,
+  // A closed tab whose process lives on for another one, so its pipes stay and
+  // the message that takes the frame waits until the page runs again.
+  kCloseWaitsForThePage,
+  kCloseWithChildSelected,
+  // The last tab of its process, which the browser ends with it.
+  kCloseEndsTheProcess,
+  kCloseEndsTheProcessOfAChild,
   kChildRemoved,
+  // A frame of another site, removed by its parent's script.
+  kChildRemovedByItsParent,
   kRootGoesWithChildSelected,
   kStoredForBack,
   kProcessLost,
+  kProcessLostWithChildSelected,
   kOtherSelected,
   kSelectedAgain,
   kReleased,
@@ -53,17 +65,35 @@ constexpr std::pair<Way, const char*> kWays[] = {
     {Way::kSwapRendererFirst, "a frame swap the renderer sees first"},
     {Way::kSwapWaitsForThePage, "a frame swap that waits for the page"},
     {Way::kClose, "a closed tab"},
+    {Way::kCloseWaitsForThePage, "a closed tab whose process lives on"},
+    {Way::kCloseWithChildSelected, "a closed tab over a selected child frame"},
+    {Way::kCloseEndsTheProcess, "a closed tab that ends its process"},
+    {Way::kCloseEndsTheProcessOfAChild,
+     "a closed tab that ends the process of a selected child frame"},
     {Way::kChildRemoved, "a removed frame"},
+    {Way::kChildRemovedByItsParent, "a frame removed by a parent in another process"},
     {Way::kRootGoesWithChildSelected, "a reload over a selected child frame"},
     {Way::kStoredForBack, "the back-forward cache"},
     {Way::kProcessLost, "a lost renderer process"},
+    {Way::kProcessLostWithChildSelected, "a lost renderer process over a selected child frame"},
     {Way::kOtherSelected, "another document selected"},
     {Way::kSelectedAgain, "the same document selected again"},
     {Way::kReleased, "a release"},
 };
 
 bool ChildIsSelected(const Way way) {
-  return way == Way::kChildRemoved || way == Way::kRootGoesWithChildSelected;
+  return way == Way::kChildRemoved || way == Way::kChildRemovedByItsParent ||
+         way == Way::kRootGoesWithChildSelected || way == Way::kCloseWithChildSelected ||
+         way == Way::kCloseEndsTheProcessOfAChild || way == Way::kProcessLostWithChildSelected;
+}
+
+bool LosesTheProcess(const Way way) {
+  return way == Way::kProcessLost || way == Way::kProcessLostWithChildSelected;
+}
+
+bool EndsTheProcess(const Way way) {
+  return LosesTheProcess(way) || way == Way::kCloseEndsTheProcess ||
+         way == Way::kCloseEndsTheProcessOfAChild;
 }
 
 // What a way does in each process. Main thread.
@@ -88,12 +118,28 @@ Halves HalvesOf(Tab& tab, const Way way) {
               }};
     case Way::kClose:
       return {nullptr, [&tab] { tab.page.Detach(*tab.top); }};
+    case Way::kCloseWaitsForThePage:
+    case Way::kCloseWithChildSelected:
+      return {[&tab] { tab.page.Close(); }, [&tab] { tab.page.Detach(*tab.top); }};
+    case Way::kCloseEndsTheProcess:
+    case Way::kCloseEndsTheProcessOfAChild:
+      return {[&tab] {
+                // TabStripModel ends a process nobody else needs before it
+                // destroys the tab.
+                tab.page.EndProcess();
+                tab.page.Close();
+              },
+              nullptr};
     case Way::kChildRemoved:
       return {nullptr, [&tab] { tab.page.Detach(*tab.child); }};
+    case Way::kChildRemovedByItsParent:
+      return {[&tab] { tab.page.Hide(*tab.child, Lifecycle::kPendingDeletion); },
+              [&tab] { tab.page.Detach(*tab.child); }};
     case Way::kStoredForBack:
       return {[&tab] { tab.page.Hide(*tab.top, Lifecycle::kInBackForwardCache); },
               [&tab] { tab.page.StoreForBack(*tab.top); }};
     case Way::kProcessLost:
+    case Way::kProcessLostWithChildSelected:
       return {[&tab] { tab.page.Kill(); }, nullptr};
     case Way::kOtherSelected:
     case Way::kSelectedAgain:
@@ -106,7 +152,15 @@ Halves HalvesOf(Tab& tab, const Way way) {
 // Most navigation messages reach a stopped page, so the renderer's half is
 // queued with the inspector's tasks.
 Queue RendererQueueOf(const Way way) {
-  return way == Way::kSwapWaitsForThePage ? Queue::kPage : Queue::kInspector;
+  switch (way) {
+    case Way::kSwapWaitsForThePage:
+    case Way::kCloseWaitsForThePage:
+    case Way::kCloseWithChildSelected:
+    case Way::kChildRemovedByItsParent:
+      return Queue::kPage;
+    default:
+      return Queue::kInspector;
+  }
 }
 
 void Queued(const Queue queue, std::function<void()> step) {
@@ -120,6 +174,44 @@ void Leave(Tab& tab, const Way way) {
   Halves halves = HalvesOf(tab, way);
   Queued(Queue::kUi, std::move(halves.browser));
   Queued(RendererQueueOf(way), std::move(halves.renderer));
+}
+
+// Every document that goes says its goodbyes once, unless nothing of it can hear
+// or be heard any more, and what was left of the task it was stopped in runs
+// once too. Which comes first is the business of leaving_cases.cc: here the stop
+// is one that the browser could not end before the document went.
+std::vector<std::string> DoneBy(const State state, const Way way) {
+  std::vector<std::string> done;
+  const auto goodbye = [&](const std::uint64_t document) {
+    done.push_back("goodbye " + std::to_string(document));
+  };
+  switch (way) {
+    case Way::kCommit:
+    case Way::kSwapBrowserFirst:
+    case Way::kSwapRendererFirst:
+    case Way::kSwapWaitsForThePage:
+    case Way::kClose:
+    case Way::kRootGoesWithChildSelected:
+    case Way::kStoredForBack:
+      goodbye(Tab::kTop);
+      goodbye(Tab::kChild);
+      break;
+    case Way::kChildRemoved:
+    case Way::kChildRemovedByItsParent:
+      goodbye(Tab::kChild);
+      break;
+    default:
+      break;
+  }
+  const bool stays_paused =
+      way == Way::kSelectedAgain && (state == State::kPaused || state == State::kCommandWaiting);
+  const bool process_ends_in_stop = EndsTheProcess(way) && state != State::kStepping;
+  if (state != State::kRunning && !stays_paused && !process_ends_in_stop) {
+    const bool in_child = ChildIsSelected(way) != (state == State::kStoppedElsewhere);
+    done.push_back("task " + std::to_string(in_child ? Tab::kChild : Tab::kTop));
+  }
+  std::ranges::sort(done);
+  return done;
 }
 
 void LeaveFrom(Tab& tab, const State state, const Way way) {
@@ -153,7 +245,7 @@ void LeaveFrom(Tab& tab, const State state, const Way way) {
       // Queued before the stop, so it comes before the task that ends it.
       Leave(tab, way);
       // The one stop V8 tells of wherever it is.
-      tab.page.Stop(other, R"({"reason":"OOM","callFrames":[]})");
+      tab.StopHere(other, R"({"reason":"OOM","callFrames":[]})");
     });
   } else if (state == State::kCommandWaiting) {
     const std::uint64_t lease = tab.Lease();
@@ -215,12 +307,19 @@ void LeaveFrom(Tab& tab, const State state, const Way way) {
   } else {
     Check(after.Null("document"), "no document");
     CheckWord(after, "last_clear",
-              way == Way::kReleased      ? "released"
-              : way == Way::kProcessLost ? "peer_lost"
-                                         : "navigated");
+              way == Way::kReleased  ? "released"
+              : LosesTheProcess(way) ? "peer_lost"
+                                     : "navigated");
   }
-  if (way == Way::kProcessLost) {
+  tab.Do([&] { std::ranges::sort(tab.page.did); });
+  tab.CheckDid(DoneBy(state, way));
+  if (EndsTheProcess(way)) {
     return;
+  }
+  if (way != Way::kSelectedAgain) {
+    tab.CheckRecordedEnd(way == Way::kReleased        ? reb::kNativeDebuggerPauseClearReleased
+                         : way == Way::kOtherSelected ? reb::kNativeDebuggerPauseClearReplaced
+                                                      : reb::kNativeDebuggerPauseClearNavigated);
   }
   // The next document works from the start, whatever this one left behind.
   Frame* next = nullptr;
@@ -228,7 +327,7 @@ void LeaveFrom(Tab& tab, const State state, const Way way) {
   if (way == Way::kCommit) {
     next = tab.top;
     next_id = 110;
-  } else if (by_client || way == Way::kChildRemoved) {
+  } else if (by_client || way == Way::kChildRemoved || way == Way::kChildRemovedByItsParent) {
     next = tab.top;
     next_id = Tab::kTop;
   } else {

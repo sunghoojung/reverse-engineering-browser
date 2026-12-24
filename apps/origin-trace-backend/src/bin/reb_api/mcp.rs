@@ -19,6 +19,8 @@ mod call;
 mod compact;
 #[path = "mcp/content.rs"]
 mod content;
+#[path = "mcp/ended.rs"]
+mod ended;
 #[path = "mcp/fields.rs"]
 mod fields;
 #[path = "mcp/flights.rs"]

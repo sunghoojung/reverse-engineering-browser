@@ -82,7 +82,9 @@ both ended together. Three kinds of words are left out of the comparison, and
 counted in `replay.json`:
 
 - the recorder's own clock (`stream_begin`, `time`, `task_begin`, `checkpoint`);
-- the two machine addresses of a stack overflow record;
+- of the record of a [full stack](../../protocol/native-recording-stream-v1.md#where-the-stack-ran-out)
+  what the machine and the compiler say: the bytes used, the limit, the room that was left,
+  and which variables were kept;
 - the flag hash in `stream_begin`, which is reported when it differs.
 
 | Verdict | Exit code | Meaning |
@@ -172,10 +174,12 @@ While running, at the word that needs it:
 - an object type that this program's V8 numbers differently from the browser's.
   The build arguments of the two decide the numbers, so build the program in the
   source tree of the browser that recorded;
-- a stack overflow that the recorded page met while entering a function, when the
-  replay runs out at one of V8's earlier checks instead. Which check a recorded
-  page reached depends on how its process was laid out, so one program's
-  recordings can replay and another's be refused;
+- memory that the page got and this machine has not. What the page was refused, the
+  replay refuses it too;
+- a full stack in a complete recording of a browser without V8 patch `0054`, when the page
+  met it while entering a function and the replay runs out at one of V8's earlier checks
+  instead. Which check a recorded page reached depends on how its process was laid
+  out, so one program's recordings can replay and another's be refused;
 - memory shared with another thread, and dropped crossings. The bytes of a
   streaming WebAssembly compilation that came on another thread are such a
   crossing;
@@ -391,9 +395,12 @@ In the order in which a page is likely to meet it:
    with one thread plays. In a recording of a browser without patch `0050` also
    memory the browser keeps and changed in a call that was not given it, when the page
    read it before its next call.
-3. A full stack that V8 found in a function of its own, such as `String()` of an object
-   whose `toString()` asks for it again. Whether it replays depends on where the
-   process had its stack. Plain recursion replays.
+3. In a recording of a browser without patch `0054`, a full stack that V8 found in a
+   function of its own, such as `Math.max(...list)` with a long list, and one with functions
+   of WebAssembly on it. The recording does not say which call it was, so a light one is
+   `matched_incomplete`, and in a complete one it depends on where the process had its stack.
+   Recursion of the page's own functions in JavaScript replays. A newer recording says it, and
+   plays.
 4. A module of JSON, text or a style sheet, in a recording of a browser without patch
    `0053`: the recording does not hold what it exports.
 5. A function the browser compiled itself and that stands in no attribute.
@@ -594,6 +601,9 @@ QuickJS compiled to WebAssembly with 16 MiB of memory.
 `tools/named_replay_checks.py` those of the places with `names`. Each compares every
 value with what the page logged itself, for a complete and a light recording of it.
 
+Origin Trace writes such recipes itself and works out which of the values are the
+registers, the stack and the memory: [the states of a guest VM](vm-states-v1.md).
+
 ## Beside the session
 
 `tools/replay-recording.py` runs the program on a session's recording: on every
@@ -601,7 +611,7 @@ stream, one after the other, or on the one `--stream` names.
 
 ```sh
 python3 tools/replay-recording.py --session "$SESSION" --program "$REPLAY" \
-  --global window.json --worker-global worker.json --confirm-offline-execution
+  --global full.json --worker-global worker.json --confirm-offline-execution
 ```
 
 It prints one line for each stream, with the folder of that replay below it, and
@@ -612,6 +622,17 @@ global is another than the page's. Give it once for each kind the page has: dedi
 shared and service workers and audio worklets each have a global of their own. The tool
 reads in every dump whose global it is and picks the one for the thread. A stream of a
 kind that no given dump fits is refused, and the reason names the file to make.
+
+A replay without a verdict stays, with `program.log`, for whoever looks into why, and
+so does one that the program refused. `--discard-failed` removes both. `--owner-pid`
+ends the run when that process is no longer its parent: a caller that is killed leaves
+no program running. It also prints the folder first, so that the caller can remove it
+when the launcher is the one that was killed. The backend passes both.
+
+On macOS the program can read the recording, its own folder, itself, and the two files
+of V8 that the browser's build leaves beside it, `icudtl.dat` and `snapshot_blob.bin`.
+It needs these: without them it refuses the recording. Nothing else that stands beside
+it can be read, so it may stand in any folder.
 
 With `--values` it also prints how often each place was read and where, or why it was
 not, how many states come after the last thing that agreed, and which places no stream
@@ -662,8 +683,15 @@ promises of the page's asynchronous WebAssembly calls, a light recording of vers
 - **Scripts.** The numbers of the two runs differ. A script of the replay is the
   one of the recording with the same text, name and origin. `replay.json` lists
   the pairs under `light.scripts`.
-- **A stack overflow** is thrown when as many functions of the page are on the
-  stack as the recording says, whatever the size of a frame here.
+- **A full stack** is where the recording says, whatever the size of a frame here: with
+  as many functions of the page on the stack, at the same places, and the same values in the
+  innermost one. When it was one of V8's own functions that found no room, the replay
+  leaves it as much as it had, so V8 comes as far in it and calls the page as often. The
+  frames of V8's own functions have the same size only in a program of the same build.
+  When V8 came another way down and had called the page before, `recording_lacks` says so.
+- **Memory** is refused where the recording says that it was, by the number of the
+  request. Everything else that the page asked for it gets. Memory that the page does not
+  write to takes none here.
 - **Microtasks of the browser.** A light stream does not say where one ends. What
   the browser did after a microtask began is taken as its work until page code
   runs that was next in the queue. `light.microtasks_without_an_end` counts them.
@@ -704,10 +732,19 @@ One case is known where that hid another run. A recording of v0.6.1 does not say
 an array was frozen, and a page that asked took another way in its replay, sent
 another body, and matched. So a light recording of version 2 in which the page got an
 array from the browser is `matched_incomplete` at best, and `recording_lacks` says
-why. A browser with patch `0046` records it. With the same browser build, the same
-inputs and nothing marked as not held no other way is known, but the replay alone
-does not prove it, as it does for a complete recording. The digests of the chunk files
-are checked first here too.
+why. A browser with patch `0046` records it.
+
+One way stays, and leaves no mark. V8's optimizing compilers do not run in a replay, and in
+[a few cases](../../protocol/native-recording-stream-v1.md#the-light-stream) they answer the
+page otherwise than its interpreter: what `f.arguments` and `f.caller.arguments` say after
+the function wrote to a parameter, and the sign and payload of a NaN that a typed array
+shows. Neither is in a light recording, because the page asks nobody outside of V8. A page
+that acts on one of them, such as one that hashes the bytes of a `-NaN` in a hot loop, can
+take another way in its replay. When that changes a call or a value that crosses, the
+replay is `left`. When it does not, it is `matched` with that value wrong. A complete
+recording runs without these compilers and has no such case. So `matched` of a light
+recording means that nothing which the browser and the page told each other differs, and not
+that no value inside the page can.
 
 What the recording does not hold ends the replay by name, as it does for a
 complete one. The `stack` of an error is different: V8 makes one here too, and

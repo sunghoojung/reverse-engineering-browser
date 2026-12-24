@@ -27,6 +27,21 @@ impl History {
             Self::Reload => ("r", 0),
         }
     }
+    /// Why the command was not given: its menu item is disabled. That says
+    /// something of the tab only while the browser is the app in front.
+    pub fn disabled(self, in_front: bool) -> String {
+        let name = self.name();
+        if !in_front {
+            return format!(
+                "Another app came to the front before the browser's {name} command could be pressed, and macOS disables the commands of every app behind it. Nothing was pressed. Ask the researcher to leave that app, then try again."
+            );
+        }
+        let why = match self {
+            Self::Back | Self::Forward => ": there is no page to go to",
+            Self::Reload => "",
+        };
+        format!("The browser's {name} command is disabled{why}, so nothing was pressed.")
+    }
     /// The menu Chromium puts the command in, by its English title. Titles
     /// are localized, so this only settles a tie between items that share
     /// the key equivalent.
@@ -57,7 +72,8 @@ impl From<History> for Shortcut {
 }
 
 /// Command-period, which stops what the tab in front loads. The browser enables
-/// it only while that tab loads something, so it also says whether one does.
+/// it only while that tab loads something, so it also says whether one does,
+/// for as long as the browser is the app in front (`Command`).
 pub const STOP: Shortcut = Shortcut {
     key: ".",
     modifiers: 0,

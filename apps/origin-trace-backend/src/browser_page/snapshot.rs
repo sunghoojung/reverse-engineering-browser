@@ -169,6 +169,8 @@ fn intersect(a: &Rect, b: &Rect) -> Rect {
 pub struct Snapshot {
     pub viewport: Rect,
     pub url: Option<String>,
+    /// What its tab showed right after the page was read.
+    pub state: PageState,
     pub nodes: Vec<PageNode>,
     /// Why the walk stopped before the end of the page, if it did.
     pub truncated: Option<&'static str>,
@@ -218,6 +220,7 @@ pub fn snapshot<N: Node>(
     let mut snapshot = Snapshot {
         viewport,
         url: page.url().map(|url| bounded_url(&url)),
+        state: PageState::Unknown,
         nodes: Vec::new(),
         truncated: None,
         text_dropped: false,
@@ -758,6 +761,7 @@ pub fn render_page(snapshot: &Snapshot, refs: &[u64], id: u64, request: &PageReq
         "ok": true,
         "snapshot_id": id.to_string(),
         "url": snapshot.url,
+        "page_state": snapshot.state.name(),
         "viewport": {"width": round(viewport.width), "height": round(viewport.height)},
         "page_text": request.page_text,
         "nodes": nodes,

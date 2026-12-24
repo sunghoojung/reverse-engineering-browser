@@ -3,7 +3,8 @@
 use super::dialog::{covers, open_dialog};
 use super::*;
 use crate::browser_page::{
-    Entry, History, Open, STOP, Sight, Titles, View, menu_item, note_marks, note_place, read_window,
+    self, Command, Entry, History, Open, STOP, Sight, Titles, Window, menu_item, note_marks,
+    note_place, read_window,
 };
 use crate::count_text::plural;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -19,28 +20,60 @@ static TITLES: Mutex<Titles> = Mutex::new(Titles::new());
 /// The Stop item of the browser's menu, kept because finding it reads the whole
 /// menu bar.
 static STOP_ITEM: Mutex<Option<(i32, Ax)>> = Mutex::new(None);
+/// A window and its reload button, kept because finding it reads the window.
+static RELOAD_BUTTON: Mutex<Option<(Ax, Ax)>> = Mutex::new(None);
 
 fn held<T>(state: &'static Mutex<T>) -> MutexGuard<'static, T> {
     state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Whether the tab in front loads something, as the browser's own Stop command
-/// says, or `None` when that could not be read.
-pub(super) fn busy(app: &Ax, deadline: Instant) -> Option<bool> {
+/// Whether the tab that `window` shows loads something, or `None` when nothing
+/// tells. `front` says that this window is the browser's own in front.
+pub(super) fn busy(app: &Ax, window: &Ax, front: bool, deadline: Instant) -> Option<bool> {
+    let limit = deadline.min(Instant::now() + Duration::from_secs(1));
+    browser_page::busy(
+        reload_button_says(window, limit),
+        || front.then(|| stop_command(app, limit)).flatten(),
+        awaited_pages,
+    )
+}
+
+fn reload_button_says(window: &Ax, limit: Instant) -> Option<bool> {
+    let mut kept = held(&RELOAD_BUTTON);
+    let known = kept
+        .as_ref()
+        .filter(|(of, _)| of.same(window))
+        .and_then(|(_, button)| browser_page::loads(button));
+    if known.is_some() {
+        return known;
+    }
+    let button = browser_page::reload_button(window.retain(), Some(limit))?;
+    let says = browser_page::loads(&button);
+    *kept = Some((window.retain(), button));
+    says
+}
+
+fn stop_command(app: &Ax, limit: Instant) -> Option<Command> {
     let pid = app.pid()?;
+    let before = focused_app(pid);
     let mut kept = held(&STOP_ITEM);
     let known = kept
         .as_ref()
         .filter(|(of, _)| *of == pid)
         .and_then(|(_, item)| item.enabled());
-    if known.is_some() {
-        return known;
-    }
-    let limit = deadline.min(Instant::now() + Duration::from_secs(1));
-    let item = menu_item(app.element("AXMenuBar")?, STOP, Some(limit))?;
-    let enabled = item.enabled();
-    *kept = Some((pid, item));
-    enabled
+    let enabled = match known {
+        Some(enabled) => enabled,
+        None => {
+            let item = menu_item(app.element("AXMenuBar")?, STOP, Some(limit))?;
+            let enabled = item.enabled();
+            *kept = Some((pid, item));
+            enabled?
+        }
+    };
+    Some(Command {
+        enabled,
+        in_front: before && focused_app(pid),
+    })
 }
 
 /// A window seen earlier that is still open while macOS names none: a page in
@@ -72,46 +105,42 @@ fn read(pid: i32, app: &Ax, front: &Ax, deadline: Instant) -> Option<Tabs> {
             }
         }
     }
-    let mut windows: Vec<(Ax, View<Ax>)> = Vec::new();
-    for window in shown {
+    let mut windows: Vec<Window<Ax>> = Vec::new();
+    for node in shown {
         // Menus and bubbles are windows too. The browser's own window counts
         // as a dialog itself while the question before leaving is over it.
         if !matches!(
-            window.subrole().as_deref(),
+            node.subrole().as_deref(),
             Some("AXStandardWindow" | "AXDialog")
         ) {
             continue;
         }
-        let view = read_window(window.retain(), Some(deadline));
+        let busy = busy(app, &node, node.same(front), deadline);
+        let view = read_window(node.retain(), Some(deadline));
         if !view.is_complete() {
             return None;
         }
         if view.is_listed() {
-            windows.push((window, view));
+            windows.push(Window { node, view, busy });
         }
     }
     let mut known = held(&WINDOWS);
     // Of those not seen before the ones in front are the newest, and a popup
     // comes after the window that opened it.
-    let mut new: Vec<&(Ax, View<Ax>)> = windows
+    let mut new: Vec<&Window<Ax>> = windows
         .iter()
         .rev()
-        .filter(|(window, _)| !known.1.iter().any(|seen| seen.same(window)))
+        .filter(|window| !known.1.iter().any(|seen| seen.same(&window.node)))
         .collect();
-    new.sort_by_key(|(_, view)| view.is_popup());
-    let new: Vec<Ax> = new.iter().map(|(window, _)| window.retain()).collect();
+    new.sort_by_key(|window| window.view.is_popup());
+    let new: Vec<Ax> = new.iter().map(|window| window.node.retain()).collect();
     known.1.extend(new);
-    windows.sort_by_key(|(window, _)| known.1.iter().position(|seen| seen.same(window)));
+    windows.sort_by_key(|window| known.1.iter().position(|seen| seen.same(&window.node)));
     let front = windows
         .iter()
-        .position(|(window, _)| window.same(front))
+        .position(|window| window.node.same(front))
         .unwrap_or(0);
-    Some(crate::browser_page::open(
-        windows,
-        front,
-        busy(app, deadline),
-        &mut held(&TITLES),
-    ))
+    Some(browser_page::open(windows, front, &mut held(&TITLES)))
 }
 
 /// The same, once the window in front is part of the list: one that has just
@@ -197,7 +226,7 @@ fn watching(pid: i32, work: impl FnOnce() -> Result<Value>) -> Result<Value> {
         after.filter(changed)
     };
     if let Some(after) = after {
-        crate::browser_page::note_tabs(&mut result, after.place());
+        browser_page::note_tabs(&mut result, after.place());
     }
     Ok(result)
 }
@@ -347,7 +376,7 @@ fn button_of(entry: &Entry<Ax>) -> Option<Ax> {
     if entry.popup {
         entry.window_node.element("AXCloseButton")
     } else {
-        crate::browser_page::close_button(&entry.node)
+        browser_page::close_button(&entry.node)
     }
 }
 
@@ -474,18 +503,12 @@ pub fn history(pid: i32, command: History, until: Instant) -> Result<Value> {
     // A disabled item can take the press, and then nothing happens. The browser
     // brings its menu up to date up to a second after it changed pages.
     let patience = Instant::now() + left(until, Duration::from_millis(1500));
-    while item.enabled() == Some(false) && Instant::now() < patience {
+    while item.enabled() == Some(false) {
+        let in_front = focused_app(pid);
+        if !in_front || Instant::now() >= patience {
+            return Err(lost(command.disabled(in_front)));
+        }
         sleep(Duration::from_millis(100));
-    }
-    if item.enabled() == Some(false) {
-        return Err(lost(format!(
-            "The browser's {} command is disabled{}, so nothing was pressed.",
-            command.name(),
-            match command {
-                History::Back | History::Forward => ": there is no page to go to",
-                History::Reload => "",
-            }
-        )));
     }
     // One can have opened while the browser came to the front.
     refuse_under_dialog()?;
@@ -503,7 +526,13 @@ pub fn sight(pid: i32, until: Instant) -> Result<Sight> {
     ready()?;
     let (app, window) = browser(pid)?;
     let deadline = until.min(Instant::now() + Duration::from_secs(2));
-    Ok(read_window(window, Some(deadline)).sight(busy(&app, deadline)))
+    Ok(look(&app, &window, deadline))
+}
+
+/// What the tab that the window in front shows is, read once.
+pub(super) fn look(app: &Ax, window: &Ax, deadline: Instant) -> Sight {
+    let busy = busy(app, window, true, deadline);
+    read_window(window.retain(), Some(deadline)).sight(busy)
 }
 
 pub fn opening(pid: i32, patience: Duration, until: Instant) -> Result<Opening> {

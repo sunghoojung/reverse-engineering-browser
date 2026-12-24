@@ -4,6 +4,7 @@
 //! browser, and neither runs page JavaScript.
 use crate::{
     browser_page::{self, Action, Arriving, Followed, PageRequest, PageState, Sight, Until},
+    capture::{Capture, State},
     config::Options,
     error::{Code, Error, Result},
     event_query, native_input, native_screen, validation,
@@ -14,12 +15,15 @@ use std::{
     os::unix::process::ExitStatusExt,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
 mod pages;
-use pages::Pages;
+use pages::{Pages, Record};
 
 /// Chromium hands a second launch with the same profile to the running browser
 /// and exits; on a loaded machine that launch alone takes several seconds.
@@ -69,12 +73,18 @@ pub struct LiveBrowser {
     seen: AtomicBool,
     /// The session was asked to end.
     ending: AtomicBool,
-    /// Where the store ended before the last action that drove the browser.
-    acted: AtomicU64,
+    /// The pages this session waits for.
+    record: Arc<Record>,
 }
 
 impl LiveBrowser {
-    pub fn new(options: &Options) -> Self {
+    pub fn new(options: &Options, capture: Arc<Capture>) -> Self {
+        let records = move || capture.state() == State::Running;
+        let record = Arc::new(Record::new(options.store.clone(), records));
+        if options.brave_profile.is_some() {
+            let record = record.clone();
+            native_input::await_pages(move || record.awaited());
+        }
         Self {
             binary: options.brave_binary.clone(),
             profile: options.brave_profile.clone(),
@@ -83,7 +93,18 @@ impl LiveBrowser {
             wasm_budget_reset_file: options.wasm_budget_reset_file.clone(),
             seen: AtomicBool::new(false),
             ending: AtomicBool::new(false),
-            acted: AtomicU64::new(0),
+            record,
+        }
+    }
+
+    /// Reads on in what the session recorded of its pages until `deadline`,
+    /// for a backend that has a browser.
+    pub fn follower(&self) -> impl FnOnce(std::time::Instant) + Send + 'static {
+        let record = self.profile.as_ref().map(|_| self.record.clone());
+        move |deadline| {
+            if let Some(record) = record {
+                record.follow(deadline);
+            }
         }
     }
 
@@ -241,7 +262,7 @@ impl LiveBrowser {
             .with_code(Code::DependencyUnavailable));
         };
         let holder = self.browser_pid("No URL was opened.")?;
-        let before = self.acts();
+        let before = self.store_end();
         let deadline =
             tokio::time::Instant::from_std(until).min(tokio::time::Instant::now() + RELAY_DEADLINE);
         let mut launches = 1;
@@ -288,12 +309,9 @@ impl LiveBrowser {
         Ok((before, tokio::time::Instant::now()))
     }
 
-    /// Notes that an action drives the browser now, and answers with where the
-    /// store ends before it.
-    fn acts(&self) -> u64 {
-        let before = event_query::current_boundary(&self.store).unwrap_or(0);
-        self.acted.store(before, Ordering::Relaxed);
-        before
+    /// Where the store ends before an action.
+    fn store_end(&self) -> u64 {
+        event_query::current_boundary(&self.store).unwrap_or(0)
     }
 
     /// Whether a record past `before` reaches the store by `deadline`. The
@@ -367,22 +385,27 @@ impl LiveBrowser {
         let until = until.min(std::time::Instant::now() + ARRIVAL_DEADLINE);
         let (mut arriving, mut pages) = (Arriving::after(shown), Pages::after(before));
         let mut answered = None;
+        let mut state = PageState::Loading;
         loop {
             let path = self.store.clone();
-            pages = Self::blocking(move || pages.read(&path)).await?;
+            pages = Self::blocking(move || pages.read(&path).map(|_| pages)).await?;
             let now = std::time::Instant::now();
             if !pages.pending() {
                 answered.get_or_insert(now);
             }
             let answer_shown = answered.is_some_and(|at| now - at >= ANSWER_SHOWN);
-            if let Ok(sight) = Self::blocking(move || native_input::sight(pid, until)).await
-                && let Some(state) = arriving.see(&sight, answer_shown)
-            {
-                return Ok(state);
+            if let Ok(sight) = Self::blocking(move || native_input::sight(pid, until)).await {
+                if let Some(state) = arriving.see(&sight, answer_shown) {
+                    return Ok(state);
+                }
+                state = match sight.state {
+                    PageState::Unknown => PageState::Unknown,
+                    _ => PageState::Loading,
+                };
             }
             let left = until.saturating_duration_since(std::time::Instant::now());
             if left.is_zero() {
-                return Ok(PageState::Loading);
+                return Ok(state);
             }
             tokio::time::sleep(Duration::from_millis(100).min(left)).await;
         }
@@ -420,8 +443,10 @@ impl LiveBrowser {
     /// The tab strip of this session's capture browser.
     pub async fn tabs(&self) -> Result<Value> {
         let pid = self.browser_pid("Nothing was read.")?;
+        let record = self.record.clone();
         Self::blocking(move || {
             let mut tabs = native_input::tabs(pid)?;
+            tabs["pages_awaited"] = json!(record.awaited());
             if let Some(dialog) = native_input::dialog(pid)? {
                 tabs["dialog"] = dialog;
             }
@@ -494,11 +519,7 @@ impl LiveBrowser {
             .with_code(Code::NativeCaptureUnavailable));
         }
         let pid = self.browser_pid("Nothing was sent.")?;
-        let before = if matches!(action, Action::Wait { .. }) {
-            event_query::current_boundary(&self.store).unwrap_or(0)
-        } else {
-            self.acts()
-        };
+        let before = self.store_end();
         let budget = std::time::Instant::now() + browser_page::ACTION_BUDGET;
         let deadline = tokio::time::Instant::from_std(budget);
         // An input refuses under a dialog itself.
@@ -596,7 +617,8 @@ impl LiveBrowser {
 
     /// Waits until the page settles: for `load`, the active tab's page says
     /// it loaded and no other one is on its way, and for both, no network
-    /// record reaches the store for `quiet_ms`; at most `timeout_ms`.
+    /// record reaches the store for `quiet_ms`; at most `timeout_ms`. A tab
+    /// that nothing tells of never settles.
     async fn wait(
         &self,
         pid: i32,
@@ -613,12 +635,8 @@ impl LiveBrowser {
         let mut cursor = start;
         let mut last_network = Duration::ZERO;
         let mut network_records = 0u64;
-        let mut sight: Option<Sight> = None;
-        // The page an action asked for can be requested before this wait.
-        let mut pages = Pages::after(match self.acted.load(Ordering::Relaxed) {
-            0 => start,
-            acted => acted.min(start),
-        });
+        // What the tab shows, and how many pages were awaited a moment before.
+        let mut seen: Option<(Sight, Option<usize>)> = None;
         let settled = loop {
             let path = self.store.clone();
             let (count, end) = Self::blocking(move || network_after(&path, cursor)).await?;
@@ -629,14 +647,17 @@ impl LiveBrowser {
             }
             cursor = end;
             if until == Until::Load && std::time::Instant::now() < deadline {
-                sight = Some(Self::blocking(move || native_input::sight(pid, deadline)).await?);
-                let path = self.store.clone();
-                pages = Self::blocking(move || pages.read(&path)).await?;
+                let record = self.record.clone();
+                let look = move || {
+                    let awaited = record.awaited();
+                    Ok((native_input::sight(pid, deadline)?, awaited))
+                };
+                seen = Some(Self::blocking(look).await?);
             }
             let silence = now.saturating_sub(last_network);
-            let ends = match (until, &sight) {
+            let ends = match (until, &seen) {
                 (Until::NetworkIdle, _) => (silence >= quiet).then_some(true),
-                (Until::Load, Some(sight)) => sight.settles(pages.pending(), silence, quiet),
+                (Until::Load, Some((sight, awaited))) => sight.settles(*awaited, silence, quiet),
                 (Until::Load, None) => None,
             };
             if let Some(settled) = ends {
@@ -658,12 +679,15 @@ impl LiveBrowser {
             "quiet_ms": quiet_ms,
             "timeout_ms": timeout_ms,
         });
-        if let Some(sight) = sight {
-            let part = settled && sight.loads_a_part(pages.pending());
+        if let Some((sight, awaited)) = seen {
+            let part = settled && sight.loads_a_part(awaited);
             let loaded = if part { Some(true) } else { sight.finished() };
             let state = if part { PageState::Loaded } else { sight.state };
-            // Another tab's page can be the one that is pending.
-            let pending = !settled && pages.pending() && sight.busy != Some(false);
+            let pending = if settled {
+                Some(false)
+            } else {
+                sight.awaits_a_page(awaited)
+            };
             result["loaded"] = json!(loaded);
             result["page_state"] = json!(state.name());
             result["url"] = json!(sight.url.as_deref().map(browser_page::bounded_url));
@@ -672,9 +696,9 @@ impl LiveBrowser {
                 result["note"] = json!(
                     "The page has loaded. The tab still loads something, which is not another page as far as the recorded requests tell: a frame or a part of this one."
                 );
-            } else if pending && sight.url.is_some() {
+            } else if pending == Some(true) && sight.finished_page() {
                 result["note"] = json!(
-                    "The tab has requested another page, whose server has not answered yet, and still shows the page at url. Wait on, or stop it with press Escape."
+                    "The tab loads, and a page was requested whose server has not answered yet. Until it does the tab still shows the page at url. Wait on, or stop it with press Escape."
                 );
             } else if !settled {
                 result["note"] = json!(sight.explained());
@@ -694,7 +718,6 @@ impl LiveBrowser {
             .with_code(Code::NativeCaptureUnavailable));
         }
         let pid = self.browser_pid("No input was sent.")?;
-        self.acts();
         let request = request.clone();
         // The same deadline as a browser_action, so a session input answers
         // before the client gives up too.

@@ -24,6 +24,9 @@ pub enum PageState {
     Blank,
     /// New Tab, settings and the like.
     BrowserPage,
+    /// A page that has finished, or none that can be read, and nothing tells
+    /// whether the tab loads the next one (`busy`).
+    Unknown,
 }
 impl PageState {
     pub fn name(self) -> &'static str {
@@ -35,6 +38,7 @@ impl PageState {
             Self::SignIn => "sign_in",
             Self::Blank => "blank",
             Self::BrowserPage => "browser_page",
+            Self::Unknown => "unknown",
         }
     }
     /// Stays until the tab is reloaded or navigated.
@@ -67,6 +71,9 @@ impl PageState {
             Self::BrowserPage => {
                 "The tab shows one of the browser's own pages, such as New Tab, and no website. Open one with browser_action navigate."
             }
+            Self::Unknown => {
+                "The tab shows no page that can be read, and whether one is on its way is not known: a page was requested that has no answer yet, by this tab or another one, or the session does not record. The browser says it of this window only while it is the app in front. Wait for the page with browser_action wait until load, or open one with navigate."
+            }
         }
     }
 }
@@ -87,8 +94,8 @@ pub struct Sight {
     pub url: Option<String>,
     /// Whether an HTTP(S) page says it finished loading.
     pub loaded: Option<bool>,
-    /// Whether the browser says the tab loads something. The page it still
-    /// shows can have finished long ago.
+    /// Whether the tab loads something, or `None` when nothing tells
+    /// (`super::busy`). The page it still shows can have finished long ago.
     pub busy: Option<bool>,
     /// Which document it is. The same address loaded again is another one.
     pub document: Option<u64>,
@@ -119,30 +126,59 @@ impl Sight {
     pub fn began_to_load(&self, now: &Self) -> bool {
         self.busy == Some(false) && now.busy == Some(true)
     }
+    /// Whether the tab loads something, by its page's own word as well.
+    pub fn loading(&self) -> Option<bool> {
+        match self.state {
+            PageState::Loading => Some(true),
+            _ => self.busy,
+        }
+    }
     /// Whether the page shown has finished and nothing else is on its way.
     pub fn finished(&self) -> Option<bool> {
-        self.loaded.map(|loaded| loaded && self.busy != Some(true))
+        match (self.loaded?, self.busy) {
+            (false, _) => Some(false),
+            (true, busy) => busy.map(|busy| !busy),
+        }
+    }
+    /// Whether the page shown has finished, whatever may follow it.
+    pub fn finished_page(&self) -> bool {
+        self.loaded == Some(true)
     }
     /// Whether the page has finished while the tab goes on loading something
     /// that is not the next page: a frame of this one, or a part of it.
-    /// `pending` says that a page was requested and has no answer yet.
-    pub fn loads_a_part(&self, pending: bool) -> bool {
-        self.loaded == Some(true) && self.busy == Some(true) && !pending
+    /// `awaited` is how many pages were requested and have no answer yet, by
+    /// any tab, or `None` when that is not known.
+    pub fn loads_a_part(&self, awaited: Option<usize>) -> bool {
+        self.finished_page() && self.busy == Some(true) && awaited == Some(0)
+    }
+    /// Whether another page is on its way to the tab, or `None` when that is
+    /// not known.
+    pub fn awaits_a_page(&self, awaited: Option<usize>) -> Option<bool> {
+        match self.busy? {
+            true => awaited.map(|pages| pages > 0),
+            false => Some(false),
+        }
     }
     /// How a wait for the page to load ends now, when the network has been
     /// quiet for `silence` and `quiet` was asked for: with a loaded page, with
     /// one that no longer comes, or, for `None`, not yet.
-    pub fn settles(&self, pending: bool, silence: Duration, quiet: Duration) -> Option<bool> {
+    pub fn settles(
+        &self,
+        awaited: Option<usize>,
+        silence: Duration,
+        quiet: Duration,
+    ) -> Option<bool> {
         if silence < quiet {
             return None;
         }
         let long = silence >= quiet.max(UNSURE);
         match self.state {
-            // The tab itself says that nothing is on its way.
-            PageState::Loaded if self.busy == Some(false) || !pending => Some(true),
-            PageState::Loading if long && self.loads_a_part(pending) => Some(true),
+            PageState::Loaded => Some(true),
+            PageState::Loading if long && self.loads_a_part(awaited) => Some(true),
             // A new tab is blank for a moment.
             PageState::Blank => long.then_some(false),
+            // It stays up while the next page is awaited, which may be now.
+            PageState::NetworkError if self.busy.is_none() => None,
             state if state.stays() => Some(false),
             _ => None,
         }
@@ -155,6 +191,9 @@ impl Sight {
             }
             (PageState::Loading, Some(_), _) => {
                 "The page at url has not finished loading. What it shows already can be read. Wait on with browser_action wait until load, stop it with press Escape, or start over with reload."
+            }
+            (PageState::Unknown, Some(_), _) => {
+                "The page at url has finished and can be read and used. Whether the tab loads the next one is not known: a page was requested that has no answer yet, by this tab or another one, or the session does not record. The browser says it of this window only while it is the app in front. Wait on with browser_action wait until load, or go on with this page."
             }
             (state, ..) => state.explained(),
         }
@@ -239,23 +278,35 @@ mod tests {
             document: None,
         };
         let ends =
-            |sight: &Sight, pending, silence| sight.settles(pending, millis(silence), millis(500));
+            |sight: &Sight, awaited, silence| sight.settles(awaited, millis(silence), millis(500));
         let done = sight(PageState::Loaded, Some(true), Some(false));
-        assert_eq!(ends(&done, false, 400), None);
-        assert_eq!(ends(&done, false, 500), Some(true));
+        assert_eq!(ends(&done, Some(0), 400), None);
+        assert_eq!(ends(&done, Some(0), 500), Some(true));
         // A request that another tab has open does not hold up this one.
-        assert_eq!(ends(&done, true, 500), Some(true));
+        assert_eq!(ends(&done, Some(1), 500), Some(true));
+        assert_eq!(done.awaits_a_page(Some(1)), Some(false));
         // A click went to a server that takes its time. The old page is still
         // there and says that it has loaded, for as long as that takes.
         let old = sight(PageState::Loading, Some(true), Some(true));
-        assert_eq!(ends(&old, true, 9000), None);
+        assert_eq!(ends(&old, Some(1), 9000), None);
+        assert_eq!(old.awaits_a_page(Some(1)), Some(true));
         // Without such a request it is a frame that loads.
-        assert_eq!(ends(&old, false, 500), None);
-        assert_eq!(ends(&old, false, 1500), Some(true));
-        // The browser did not say whether the tab loads something.
-        let unsure = sight(PageState::Loaded, Some(true), None);
-        assert_eq!(ends(&unsure, true, 9000), None);
-        assert_eq!(ends(&unsure, false, 500), Some(true));
+        assert_eq!(ends(&old, Some(0), 500), None);
+        assert_eq!(ends(&old, Some(0), 1500), Some(true));
+        assert_eq!(old.awaits_a_page(Some(0)), Some(false));
+        // Unless the requests are not known either.
+        assert_eq!(ends(&old, None, 9000), None);
+        assert_eq!(old.awaits_a_page(None), None);
+        // Nothing says whether the tab loads something.
+        let unsure = sight(PageState::Unknown, Some(true), None);
+        for awaited in [None, Some(1)] {
+            assert_eq!(ends(&unsure, awaited, 9000), None);
+            assert_eq!(unsure.awaits_a_page(awaited), None);
+        }
+        assert_eq!(unsure.finished(), None);
+        assert!(unsure.explained().contains("not known"));
+        let error = sight(PageState::NetworkError, None, None);
+        assert_eq!(ends(&error, Some(1), 9000), None);
         // Waiting on changes nothing.
         for (state, silence) in [
             (PageState::NetworkError, 500),
@@ -264,16 +315,16 @@ mod tests {
             (PageState::Blank, 1500),
         ] {
             let sight = sight(state, None, Some(false));
-            assert_eq!(ends(&sight, false, silence), Some(false), "{state:?}");
+            assert_eq!(ends(&sight, Some(0), silence), Some(false), "{state:?}");
         }
         assert_eq!(
-            ends(&sight(PageState::Blank, None, Some(false)), false, 500),
+            ends(&sight(PageState::Blank, None, Some(false)), Some(0), 500),
             None
         );
         assert_eq!(
             ends(
                 &sight(PageState::Loading, Some(false), Some(true)),
-                false,
+                Some(0),
                 9000
             ),
             None
@@ -281,7 +332,7 @@ mod tests {
         assert_eq!(
             ends(
                 &sight(PageState::BrowserPage, None, Some(false)),
-                false,
+                Some(0),
                 9000
             ),
             None

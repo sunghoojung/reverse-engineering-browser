@@ -173,7 +173,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        v8-target-cpu: [x64, arm64]
+        include:
+          - v8-target-cpu: x64
+          - v8-target-cpu: arm64
+            options: --simulated
     name: read-v8-recordings-${{ matrix.v8-target-cpu }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -196,4 +199,4 @@ jobs:
           name: v8-recordings-${{ matrix.v8-target-cpu }}-${{ github.run_id }}
           path: ${{ runner.temp }}/reb-v8-recordings
       - name: Read every recording back
-        run: tools/read-v8-recordings.sh "$RUNNER_TEMP/reb-v8-recordings"
+        run: tools/read-v8-recordings.sh ${{ matrix.options }} "$RUNNER_TEMP/reb-v8-recordings"

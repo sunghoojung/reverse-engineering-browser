@@ -10,8 +10,13 @@
 # (browser/integration/brave/README.md). Nothing in it comes from a web page.
 set -euo pipefail
 
+simulated=0
+if [[ "${1:-}" == --simulated ]]; then  # V8 ran its code in a simulator of another processor
+  simulated=1
+  shift
+fi
 if [[ $# -ne 1 || ! -d "$1" ]]; then
-  echo "usage: $0 <folder with javascript/ and wasm/>" >&2
+  echo "usage: $0 [--simulated] <folder with javascript/ and wasm/>" >&2
   exit 2
 fi
 folder="$(cd "$1" && pwd)"
@@ -25,13 +30,19 @@ repository="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # test-reb-dispatch.cc, one per way an interpreter picks its next handler and
 # one program that is no interpreter, and 113 complete twins of the light
 # recordings below.
-readonly minimum_javascript=258
+minimum_javascript=258
 # Light recordings (outside inputs and no step) from test-reb-light-recording.cc,
 # beside those: one for each program it runs in TurboFan and two of single tests.
 # Seven more are from test-reb-light-wasm.cc, and 76 from the pages in
 # test-reb-replay-page*.cc and test-reb-full-stack.cc.
-readonly minimum_light=122
+minimum_light=122
 readonly minimum_wasm=60
+# RebFullStackOfAnotherBuild records its seven pages, complete and light, on the
+# processor itself: in a simulator there are two stacks, and it does not run.
+if ((simulated)); then
+  ((minimum_javascript -= 7, minimum_light -= 7))
+fi
+readonly minimum_javascript minimum_light
 javascript="$(find "${folder}/javascript" -mindepth 2 -maxdepth 2 -name streams -type d | wc -l | tr -d ' ')"
 wasm="$(find "${folder}/wasm" -maxdepth 1 -name '*.words' -type f | wc -l | tr -d ' ')"
 light="$(find "${folder}/javascript" -mindepth 1 -maxdepth 1 -name '*-Light-*' -type d | wc -l | tr -d ' ')"

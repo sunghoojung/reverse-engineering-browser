@@ -383,6 +383,9 @@ base::DictValue NativeConsoleRuntime::Value(v8::Isolate* isolate,
     if (handle)
       result.Set("handle", base::NumberToString(handle));
   }
+  // Not a promise that a command returned: the command, at its top-level await.
+  if (kind == Kind::kRepl)
+    result.Set("top_level_await", true);
   result.Set("type", type);
   SetShown(result, std::move(text));
   return result;

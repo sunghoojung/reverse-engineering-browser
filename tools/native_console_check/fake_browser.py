@@ -335,6 +335,8 @@ def fake_browser(arguments):
                         elif expression == "$_" and last:
                             kind, text = last["type"], last["text"]
                         preview = {"type": kind, "text": text}
+                        if expression.startswith("await "):
+                            preview["top_level_await"] = True
                         if kind in ["object", "function", "promise"]:
                             next_handle += 1
                             preview["handle"] = str(next_handle)

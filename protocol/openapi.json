@@ -46314,6 +46314,10 @@
             "type": "string",
             "pattern": "^[1-9][0-9]{0,19}$"
           },
+          "top_level_await": {
+            "const": true,
+            "description": "Not a promise that the command returned: the command itself, which stands at its top-level await. await with this handle reads its result once it has one."
+          },
           "location": {
             "$ref": "#/components/schemas/NativeConsoleLocation"
           }

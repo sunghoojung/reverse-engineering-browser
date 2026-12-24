@@ -173,7 +173,8 @@ larger work, and compares two builds of the browser. See
 ## The first real recording
 
 `first-real-recording.py` records owned pages completely and, given a
-`reb-replay`, replays them, then prints what held for each. See the
+`reb-replay`, replays them, then prints what held for each. `--keep` keeps the session
+folders of the cases that passed too. See the
 [live check](../docs/development/complete-recording-live-check.md#start-with-one-command).
 
 ## Values of a replay
@@ -183,6 +184,15 @@ larger work, and compares two builds of the browser. See
 for a replay that is there already, from its `states.bin`. See
 [the replay tool](../docs/product/replay-tool-v1.md#values).
 
+## The replay program of a release
+
+`package-replay-program.py` packs `reb-replay` of a browser build, V8's data, the dumps of
+that browser's globals and the license notices into `reb-replay-vX.Y.Z-macos-arm64.zip`,
+after the packed program matched a recording of that browser. `replay_package.py` holds
+what such a ZIP and its folder have to be: `check` and `unpack`. The scripts of a release
+use it too, and `replay-package-test.py` tests all of it with synthetic files. See
+[the replay program](../docs/development/paired-release.md#the-replay-program).
+
 ## Shape of a page's global
 
 `tools/global-shape/collect.mjs` opens an owned loopback page in a browser with a new
@@ -190,7 +200,8 @@ profile and writes what `walk.js` finds there: the names, kinds and order of
 everything on the page's global, with digests in place of values. `compare.mjs` names
 each difference between two dumps. With `--page full` it also leaves one dump for each
 kind of worker: dedicated, shared, service, and an audio worklet. The last two need a
-secure page, so not with `--insecure`. The result and its use are in
+secure page, so not with `--insecure`. `browser.json` has the CDHash of the browser's app,
+so that dumps are not taken for those of another build. The result and its use are in
 [reading values from a replay](../docs/product/value-replay-v1.md#the-pages-global).
 
 ## Integrated browser inputs

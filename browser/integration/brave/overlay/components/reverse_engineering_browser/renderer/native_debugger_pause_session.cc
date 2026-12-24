@@ -195,6 +195,18 @@ bool NativeDebuggerPauseSession::AcceptsPauseIn(const blink::WebLocalFrame* fram
   return !cleared_ && frame && FrameIdOf(frame) == frame_id_;
 }
 
+void NativeDebuggerPauseSession::WillUnload(const blink::WebLocalFrame* leaving) {
+  if (!paused_ && foreign_.lease == 0) {
+    return;
+  }
+  for (const blink::WebFrame* frame = frame_; frame; frame = frame->Parent()) {
+    if (frame == leaving) {
+      Clear(kNativeDebuggerPauseClearNavigated);
+      return;
+    }
+  }
+}
+
 void NativeDebuggerPauseSession::OnPaused(const base::DictValue* params) {
   values_.objects().Clear();
   stop_ = values_.ReadStop(params, pause_requested_);

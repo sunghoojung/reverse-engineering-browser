@@ -257,6 +257,19 @@ struct GlobalRenderFrameHostId {
   bool operator==(const GlobalRenderFrameHostId&) const = default;
 };
 
+// content/public/browser/frame_tree_node_id.h: one frame of a tab, whichever
+// document it shows.
+class FrameTreeNodeId {
+ public:
+  FrameTreeNodeId() = default;
+  explicit FrameTreeNodeId(std::int32_t id) : id_(id) {}
+  std::int32_t value() const { return id_; }
+  bool operator==(const FrameTreeNodeId&) const = default;
+
+ private:
+  std::int32_t id_ = -1;
+};
+
 // Names one document of a frame, and nothing once that document has gone.
 class WeakDocumentPtr {
  public:
@@ -283,7 +296,9 @@ class RenderFrameHost {
     kPendingDeletion,
   };
   const blink::DocumentToken& GetDocumentToken() const { return document; }
+  static inline RenderFrameHost* FromID(const GlobalRenderFrameHostId& id);
   GlobalRenderFrameHostId GetGlobalId() const { return id; }
+  FrameTreeNodeId GetFrameTreeNodeId() const { return tree_node; }
   inline RenderProcessHost* GetProcess() const;
   blink::AssociatedInterfaceProvider* GetRemoteAssociatedInterfaces() { return &interfaces; }
   LifecycleState GetLifecycleState() const { return lifecycle; }
@@ -297,6 +312,7 @@ class RenderFrameHost {
   WeakDocumentPtr GetWeakDocumentPtr() const { return WeakDocumentPtr(document_data); }
 
   GlobalRenderFrameHostId id;
+  FrameTreeNodeId tree_node;
   bool live = true;
   GURL url;
   std::string name;
@@ -389,6 +405,13 @@ class RenderProcessHost {
   static inline bool alive = true;
   static inline bool ended_by_browser = false;
 };
+
+RenderFrameHost* RenderFrameHost::FromID(const GlobalRenderFrameHostId& id) {
+  const auto found =
+      std::ranges::find(RenderProcessHost::frames, id,
+                        [](const RenderFrameHost* frame) { return frame->GetGlobalId(); });
+  return found == RenderProcessHost::frames.end() ? nullptr : *found;
+}
 
 RenderProcessHost* RenderFrameHost::GetProcess() const {
   return RenderProcessHost::AllHostsIterator().GetCurrentValue();

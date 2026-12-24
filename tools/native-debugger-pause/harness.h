@@ -60,11 +60,19 @@ class Tab {
   void Do(std::function<void()> step);
   // Queues `step` as a script of the page.
   void Script(std::function<void()> step);
+  // A task of the page that stops, and notes in `Page::did` when it ends.
   void StopAt(Frame& at, std::string params);
+  // The same inside a task that runs. Main thread.
+  void StopHere(Frame& at, std::string_view params);
   // Waits until `done`, asked on the main thread, holds.
   void Eventually(const std::function<bool()>& done, std::string_view what);
   // Waits until everything that is ready has run.
   void Settle();
+  // The evidence says once why the authorization ended, whichever process
+  // ended it.
+  void CheckRecordedEnd(std::uint8_t reason);
+  // What the page's scripts did, in this order and nothing else.
+  void CheckDid(const std::vector<std::string>& expected);
 
   Reply Ask(Operation operation,
             std::uint64_t target = 0,
@@ -95,6 +103,7 @@ struct Case {
 
 void CheckWord(const Reply& reply, std::string_view path, std::string_view expected);
 
+void AddLeavingCases(std::vector<Case>& cases);
 void AddLifetimeCases(std::vector<Case>& cases);
 void AddStopCases(std::vector<Case>& cases);
 void AddValueCases(std::vector<Case>& cases);

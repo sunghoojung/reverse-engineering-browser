@@ -42,6 +42,10 @@ inline constexpr int kNativeDebuggerPauseReplyMarginMs = 250;
 // behind a dialog runs nothing, not even an interrupt, so past this the browser
 // answers with the state the renderer last pushed and says that it did.
 inline constexpr int kNativeDebuggerPauseStateWaitMs = 500;
+// How long a navigation waits for the stopped document it replaces to be let
+// go. A page that is inside a native call or a dialog hears of it later than
+// this, and is replaced all the same.
+inline constexpr int kNativeDebuggerPauseLeaveMs = 500;
 // One pause's bounds. Frames match the request-stack walker so one reader
 // fits both; see protocol/native-network-v3.md.
 inline constexpr std::uint32_t kNativeDebuggerPauseFrameLimit = 1024;

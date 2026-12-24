@@ -46,6 +46,7 @@ class Inspector final : public blink::WebNativeDebugger {
   }
 
   void Tell(const std::string& message) { client_->OnInspectorMessage(message); }
+  void TellOfUnload(const blink::WebLocalFrame* leaving) { client_->WillUnload(leaving); }
   [[nodiscard]] bool Accepts(const Frame& at) {
     return client_->AcceptsPauseIn(at.shows_script ? &at.web : nullptr);
   }
@@ -115,7 +116,9 @@ Frame& Page::Add(const std::uint64_t console_id, Frame* parent) {
   added.render = std::make_shared<content::RenderFrame>(&added.web);
   added.host.document = added.web.document;
   added.host.console_id = console_id;
-  added.host.id = {next_routing_id_++};
+  added.host.id = {next_routing_id_};
+  added.host.tree_node = content::FrameTreeNodeId(1000 + next_routing_id_++);
+  added.host.parent = parent ? &parent->host : nullptr;
   added.host.contents = contents.get();
   added.host.interfaces = blink::AssociatedInterfaceProvider(added.render);
   content::RenderProcessHost::frames.push_back(&added.host);
@@ -283,7 +286,24 @@ std::string Page::Answer(const std::string& method, const base::DictValue& param
   return R"("result":{})";
 }
 
+// FrameLoader::DispatchUnloadEventAndFillOldDocumentInfoIfNeeded, and what
+// WebViewImpl::DispatchPagehide does for a page that is kept.
+void Page::SayGoodbye(Frame& frame) {
+  if (std::exchange(frame.said_goodbye, true)) {
+    return;
+  }
+  blink::WebNativeDebugger::WillUnload(&frame.web);
+  if (stopped || !frame.host.live) {
+    return;
+  }
+  did.push_back("goodbye " + std::to_string(frame.host.console_id));
+  if (frame.on_goodbye) {
+    frame.on_goodbye();
+  }
+}
+
 void Page::CommitInPlace(Frame& frame, const std::uint64_t console_id) {
+  SayGoodbye(frame);
   while (true) {
     const auto child = std::ranges::find_if(
         frames_, [&](const auto& other) { return other->web.parent == &frame.web; });
@@ -292,6 +312,7 @@ void Page::CommitInPlace(Frame& frame, const std::uint64_t console_id) {
     }
     Detach(**child);
   }
+  frame.said_goodbye = false;
   frame.web.document = blink::DocumentToken(base::UnguessableToken::Create());
   frame.host.document = frame.web.document;
   frame.host.console_id = console_id;
@@ -302,6 +323,7 @@ void Page::CommitInPlace(Frame& frame, const std::uint64_t console_id) {
 
 // blink::Frame::Detach with LocalFrame::DetachImpl.
 void Page::Detach(Frame& frame) {
+  SayGoodbye(frame);
   while (true) {
     const auto child = std::ranges::find_if(
         frames_, [&](const auto& other) { return other->web.parent == &frame.web; });
@@ -377,6 +399,9 @@ void Page::Close() {
 }
 
 void Page::StoreForBack(Frame& frame) {
+  for (const std::unique_ptr<Frame>& each : frames_) {
+    SayGoodbye(*each);
+  }
   for (content::RenderFrameObserver* const observer : std::vector(frame.render->observers)) {
     observer->DidSetPageLifecycleState(blink::BFCacheStateChange::kStoredToBFCache);
   }
@@ -420,6 +445,12 @@ scoped_refptr<WebNativeDebuggerPoster> WebNativeDebugger::Poster(WebLocalFrame* 
     return nullptr;
   }
   return scoped_refptr<WebNativeDebuggerPoster>(new stand_in::Poster(frame->page->runner_));
+}
+
+void WebNativeDebugger::WillUnload(const WebLocalFrame* leaving) {
+  if (stand_in::Inspector* const open = leaving->page->inspector_) {
+    open->TellOfUnload(leaving);
+  }
 }
 
 }  // namespace blink

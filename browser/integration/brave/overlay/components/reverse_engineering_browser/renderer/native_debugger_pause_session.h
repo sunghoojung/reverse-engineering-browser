@@ -142,6 +142,12 @@ class NativeDebuggerPauseSession final : public NativeDebuggerInspector::Listene
   // Only the selected document is authorized, so V8 stops nowhere else for this
   // session, and a pause or a step waits until that document runs.
   bool AcceptsPauseIn(const blink::WebLocalFrame* frame) const override;
+  // The selected document goes with `leaving`, its own frame or one around it.
+  // A stop ends here at the latest: the browser lets a stopped page go before it
+  // replaces it, but cannot when the stop has only just begun, or when script in
+  // another process, or in an evaluation of ours, removes the frame. A page that
+  // runs keeps its breakpoints, and stops at one in its goodbyes too.
+  void WillUnload(const blink::WebLocalFrame* leaving) override;
 
   void OnPaused(const base::DictValue* params);
   void OnForeignPause(const blink::WebLocalFrame* frame);

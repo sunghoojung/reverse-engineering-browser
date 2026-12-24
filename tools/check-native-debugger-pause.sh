@@ -41,7 +41,8 @@ headers=(
   base/task/single_thread_task_runner.h base/task/single_thread_task_runner_thread_mode.h
   base/task/thread_pool.h base/threading/platform_thread.h base/time/time.h base/timer/timer.h
   base/unguessable_token.h base/values.h
-  content/public/browser/browser_thread.h content/public/browser/global_routing_id.h
+  content/public/browser/browser_thread.h content/public/browser/frame_tree_node_id.h
+  content/public/browser/global_routing_id.h
   content/public/browser/render_frame_host.h
   content/public/browser/render_process_host.h content/public/browser/web_contents.h
   content/public/browser/web_contents_observer.h
@@ -59,6 +60,10 @@ headers=(
 )
 for header in "${headers[@]}"; do
   stand_in chromium_stubs.h "$header"
+done
+for header in commit_deferring_condition.h navigation_handle.h navigation_throttle.h \
+  navigation_throttle_registry.h; do
+  stand_in navigation_stubs.h "content/public/browser/$header"
 done
 # What the mojom generator would emit, and the sibling overlay headers that
 # reach into Chromium. Every other overlay header is the real one.
@@ -96,13 +101,16 @@ flags=(-std=c++20 -O1 -g -pthread "-fsanitize=$sanitizers" -fno-omit-frame-point
   "-I$fixture" "-I$build/stubs" "-I$build/include" "-I$root/include")
 files=(
   "$fixture/main.cc" "$fixture/case_runner.cc" "$fixture/harness.cc" "$fixture/fake_page.cc"
+  "$fixture/fake_browser.cc" "$fixture/leaving_cases.cc"
   "$fixture/task_stubs.cc"
   "$fixture/value_stubs.cc" "$fixture/lifetime_cases.cc" "$fixture/stop_cases.cc"
   "$fixture/value_cases.cc"
   "$sources/common/native_console_io.cc" "$sources/common/native_debugger_pause_reply.cc"
+  "$sources/common/native_page_close_hook.cc"
   "$sources/renderer/native_debugger_inspector.cc" "$sources/renderer/native_debugger_values.cc"
   "$sources/renderer/native_debugger_pause_session.cc"
   "$sources/renderer/native_debugger_pause_agent.cc"
+  "$sources/browser/native_debugger_leave.cc"
   "$sources/browser/native_debugger_pause_host.cc"
 )
 # GCC warns that ThreadSanitizer cannot follow a fence; the standard library's

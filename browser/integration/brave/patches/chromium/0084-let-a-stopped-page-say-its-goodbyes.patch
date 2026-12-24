@@ -1,0 +1,173 @@
+diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
+index 747669c..bfe25a4 100644
+--- a/content/browser/renderer_host/render_frame_host_impl.cc
++++ b/content/browser/renderer_host/render_frame_host_impl.cc
+@@ -66,6 +66,7 @@
+ #include "base/types/expected_macros.h"
+ #include "base/types/optional_util.h"
+ #include "base/uuid.h"
++#include "brave/components/reverse_engineering_browser/common/native_page_close_hook.h"
+ #include "build/build_config.h"
+ #include "components/download/public/common/download_url_parameters.h"
+ #include "components/input/input_router.h"
+@@ -7831,6 +7832,8 @@ void RenderFrameHostImpl::ClosePage(
+                             completion_callback),
+         GetUIThreadTaskRunner({BrowserTaskType::kUserInput}));
+     close_timeout_->Start(kUnloadTimeout);
++    // A page that is stopped in the native debugger runs none of its goodbyes.
++    reb::NotifyNativePageClose(GetFrameTreeNodeId().value());
+     GetAssociatedLocalMainFrame()->ClosePage(base::BindOnce(
+         &RenderFrameHostImpl::ClosePageIgnoringUnloadEvents,
+         weak_ptr_factory_.GetWeakPtr(), source, completion_callback));
+diff --git a/third_party/blink/public/web/web_native_debugger.h b/third_party/blink/public/web/web_native_debugger.h
+index 8b2304c..5f1d7af 100644
+--- a/third_party/blink/public/web/web_native_debugger.h
++++ b/third_party/blink/public/web/web_native_debugger.h
+@@ -56,6 +56,12 @@ class BLINK_EXPORT WebNativeDebugger {
+     // Asked at every call while something waits, so it must be cheap, and it
+     // must not run script.
+     virtual bool AcceptsPauseIn(const WebLocalFrame* frame) = 0;
++    // The document of `leaving` is about to run its unload steps: `pagehide`,
++    // `visibilitychange`, `unload`. No listener of a stopped page runs, so a
++    // client whose stop goes with this document ends it here. It may destroy
++    // its session. The documents of the child frames follow, each told of
++    // before its own steps.
++    virtual void WillUnload(const WebLocalFrame* leaving) = 0;
+   };
+ 
+   // Attaches to the context group of `frame`'s local root and installs the
+@@ -74,6 +80,10 @@ class BLINK_EXPORT WebNativeDebugger {
+   // use from any thread.
+   static scoped_refptr<WebNativeDebuggerPoster> Poster(WebLocalFrame* frame);
+ 
++  // Called by Blink before the unload steps of a document, and tells every
++  // open session's client. Main thread only.
++  static void WillUnload(const WebLocalFrame* leaving);
++
+   virtual ~WebNativeDebugger() = default;
+ 
+   // Dispatches one inspector protocol command on the main thread, including
+diff --git a/third_party/blink/renderer/core/exported/web_native_debugger.cc b/third_party/blink/renderer/core/exported/web_native_debugger.cc
+index fdf3f4f..9ff6784 100644
+--- a/third_party/blink/renderer/core/exported/web_native_debugger.cc
++++ b/third_party/blink/renderer/core/exported/web_native_debugger.cc
+@@ -40,6 +40,12 @@ class NativeDebuggerChannel final
+   explicit NativeDebuggerChannel(WebNativeDebugger::Client* client)
+       : client_(client) {}
+ 
++  void WillUnload(const WebLocalFrame* leaving) {
++    if (client_) {
++      client_->WillUnload(leaving);
++    }
++  }
++
+   // After this, a response V8 still had in flight is dropped instead of
+   // reaching a client that no longer exists.
+   void Detach() { client_ = nullptr; }
+@@ -74,14 +80,26 @@ class NativeDebuggerChannel final
+   raw_ptr<WebNativeDebugger::Client> client_ = nullptr;
+ };
+ 
++class NativeDebuggerSession;
++
++// Every open session, for a document that goes. Main thread only. Empty, and
++// only looked at, while the debugger has no document selected.
++Vector<NativeDebuggerSession*>& OpenSessions() {
++  DEFINE_STATIC_LOCAL(Vector<NativeDebuggerSession*>, sessions, ());
++  return sessions;
++}
++
+ class NativeDebuggerSession final : public WebNativeDebugger {
+  public:
+   NativeDebuggerSession(
+       NativeDebuggerChannel* channel,
+       std::shared_ptr<v8_inspector::V8InspectorSession> session)
+-      : channel_(channel), session_(std::move(session)) {}
++      : channel_(channel), session_(std::move(session)) {
++    OpenSessions().push_back(this);
++  }
+ 
+   ~NativeDebuggerSession() override {
++    OpenSessions().EraseAt(OpenSessions().Find(this));
+     // The client is going away with this object. The V8 session may outlive
+     // both, so the channel, which V8 still owns, stops calling the client.
+     channel_->Detach();
+@@ -94,6 +112,10 @@ class NativeDebuggerSession final : public WebNativeDebugger {
+         reinterpret_cast<const uint8_t*>(message.data()), message.size()));
+   }
+ 
++  void TellOfUnload(const WebLocalFrame* leaving) {
++    channel_->WillUnload(leaving);
++  }
++
+  private:
+   const Persistent<NativeDebuggerChannel> channel_;
+   // Shared, because V8 defers session destruction while a dispatch is still
+@@ -180,4 +202,17 @@ scoped_refptr<WebNativeDebuggerPoster> WebNativeDebugger::Poster(
+   return base::MakeRefCounted<NativeDebuggerPoster>(std::move(runner));
+ }
+ 
++void WebNativeDebugger::WillUnload(const WebLocalFrame* leaving) {
++  if (!leaving || OpenSessions().empty()) {
++    return;
++  }
++  // A client can end its session here, and one that has ended is not told.
++  const Vector<NativeDebuggerSession*> sessions = OpenSessions();
++  for (NativeDebuggerSession* session : sessions) {
++    if (OpenSessions().Contains(session)) {
++      session->TellOfUnload(leaving);
++    }
++  }
++}
++
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/core/frame/local_dom_window.cc b/third_party/blink/renderer/core/frame/local_dom_window.cc
+index bba35fd..540ecc9 100644
+--- a/third_party/blink/renderer/core/frame/local_dom_window.cc
++++ b/third_party/blink/renderer/core/frame/local_dom_window.cc
+@@ -51,6 +51,7 @@
+ #include "third_party/blink/public/platform/scheduler/web_agent_group_scheduler.h"
+ #include "third_party/blink/public/platform/task_type.h"
+ #include "third_party/blink/public/platform/web_string.h"
++#include "third_party/blink/public/web/web_native_debugger.h"
+ #include "third_party/blink/public/web/web_picture_in_picture_window_options.h"
+ #include "third_party/blink/renderer/bindings/core/v8/binding_security.h"
+ #include "third_party/blink/renderer/bindings/core/v8/capture_source_location.h"
+@@ -108,6 +109,7 @@
+ #include "third_party/blink/renderer/core/frame/settings.h"
+ #include "third_party/blink/renderer/core/frame/viewport_data.h"
+ #include "third_party/blink/renderer/core/frame/visual_viewport.h"
++#include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
+ #include "third_party/blink/renderer/core/html/custom/custom_element_registry.h"
+ #include "third_party/blink/renderer/core/html/custom/custom_element_registry_assignment.h"
+ #include "third_party/blink/renderer/core/html/forms/form_controller.h"
+@@ -1037,6 +1039,8 @@ void LocalDOMWindow::DispatchPagehideEvent(
+     return;
+   }
+ 
++  WebNativeDebugger::WillUnload(WebLocalFrameImpl::FromFrame(GetFrame()));
++
+   if (RuntimeEnabledFeatures::NavigationSourcePseudoClassEnabled()) {
+     // In case we come back to this document later via BFCache, there must not
+     // be a dangling active navigation.
+diff --git a/third_party/blink/renderer/core/loader/frame_loader.cc b/third_party/blink/renderer/core/loader/frame_loader.cc
+index 8960ca2..d7db897 100644
+--- a/third_party/blink/renderer/core/loader/frame_loader.cc
++++ b/third_party/blink/renderer/core/loader/frame_loader.cc
+@@ -65,6 +65,7 @@
+ #include "third_party/blink/public/platform/web_url_request.h"
+ #include "third_party/blink/public/web/web_frame_load_type.h"
+ #include "third_party/blink/public/web/web_history_item.h"
++#include "third_party/blink/public/web/web_native_debugger.h"
+ #include "third_party/blink/public/web/web_navigation_params.h"
+ #include "third_party/blink/public/web/web_navigation_type.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_controller.h"
+@@ -413,6 +414,8 @@ void FrameLoader::DispatchUnloadEventAndFillOldDocumentInfoIfNeeded(
+   if (SVGImage::IsInSVGImage(frame_->GetDocument()))
+     return;
+ 
++  WebNativeDebugger::WillUnload(WebLocalFrameImpl::FromFrame(frame_));
++
+   // Only fill in the info of the unloading document if it is needed for a new
+   // document committing in this frame (either due to frame swap or committing
+   // a new document in the same FrameLoader). This avoids overwriting the info

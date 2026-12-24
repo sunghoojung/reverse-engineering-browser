@@ -25,6 +25,7 @@
 #include "base/files/file_path.h"
 #include "base/files/scoped_file.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
 #include "base/memory/raw_ref.h"
@@ -47,8 +48,10 @@
 #include "brave/components/reverse_engineering_browser/common/native_debugger_pause.h"
 #include "brave/components/reverse_engineering_browser/common/native_debugger_pause.mojom.h"
 #include "brave/components/reverse_engineering_browser/common/native_debugger_pause_reply.h"
+#include "brave/components/reverse_engineering_browser/common/native_page_close_hook.h"
 #include "build/build_config.h"
 #include "content/public/browser/browser_thread.h"
+#include "content/public/browser/frame_tree_node_id.h"
 #include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
@@ -184,6 +187,24 @@ class Host : public mojom::NativeDebuggerPauseObserver {
                       base::BindOnce(&Host::ReleaseIdle, base::Unretained(this)));
     Send(request.operation, request.lease_id, std::move(command), action, execute_before,
          std::move(reply));
+  }
+
+  // The renderer ends the observer's pipe once the page runs, so the end of it
+  // is what `gone` waits for. Whatever the renderer's main thread is told after
+  // that comes after the rest of the task that was stopped: the loop of a stop
+  // takes no other task once it is asked to end.
+  [[nodiscard]] bool LetGo(const content::FrameTreeNodeId leaving, base::OnceClosure gone) {
+    DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+    if (!attached_ || lease_ == 0 || !IsInside(leaving)) {
+      return false;
+    }
+    last_clear_ = kNativeDebuggerPauseClearNavigated;
+    Disarm();
+    ResetAgent();
+    leaving_.push_back(std::move(gone));
+    leave_timer_.Start(FROM_HERE, base::Milliseconds(kNativeDebuggerPauseLeaveMs),
+                       base::BindOnce(&Host::Detach, base::Unretained(this)));
+    return true;
   }
 
  private:
@@ -328,6 +349,17 @@ class Host : public mojom::NativeDebuggerPauseObserver {
     return true;
   }
 
+  // The selected document is in the frame `leaving` or below it.
+  [[nodiscard]] bool IsInside(const content::FrameTreeNodeId leaving) const {
+    for (const content::RenderFrameHost* frame = content::RenderFrameHost::FromID(frame_); frame;
+         frame = frame->GetParentOrOuterDocument()) {
+      if (frame->GetFrameTreeNodeId() == leaving) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   // The frame is known by its id: Chromium allows no question about the
   // document of one that has not committed, and those are deleted too.
   void OnFrameGone(content::RenderFrameHost& frame) {
@@ -397,13 +429,25 @@ class Host : public mojom::NativeDebuggerPauseObserver {
   }
 
   // Leaves last_clear_ alone: the state read that follows says why the
-  // authorization ended. The renderer hears the same with the end of its pipe,
-  // for the record it writes: a lost peer is one that gives no reason.
+  // authorization ended.
   void Detach() {
     Disarm();
+    ResetAgent();
+    observer_.reset();
+    // In tasks of their own: each of them commits a navigation.
+    leave_timer_.Stop();
+    std::vector<base::OnceClosure> leaving = std::move(leaving_);
+    leaving_.clear();
+    for (base::OnceClosure& gone : leaving) {
+      content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE, std::move(gone));
+    }
+  }
+
+  // The renderer hears why the authorization ended with the end of its pipe,
+  // for the record it writes: a lost peer is one that gives no reason.
+  void ResetAgent() {
     agent_.ResetWithReason(last_clear_, std::string_view());
     broker_.reset();
-    observer_.reset();
   }
 
   [[nodiscard]] NativeDebuggerPauseStanding Standing() const {
@@ -568,6 +612,9 @@ class Host : public mojom::NativeDebuggerPauseObserver {
   std::uint64_t lease_ = 0;
   base::OneShotTimer lease_timer_;
   base::OneShotTimer idle_timer_;
+  // Navigations that wait until the page they replace runs, and for how long.
+  std::vector<base::OnceClosure> leaving_;
+  base::OneShotTimer leave_timer_;
 };
 
 // The same check the backend makes from its side, with the same platform
@@ -708,6 +755,12 @@ void StartNativeDebuggerPauseHost() {
     return;
   }
   started = true;
+  // A closing tab does not wait: what asks its page for its goodbyes is a task
+  // of the page, which comes after the one that was stopped.
+  SetNativePageCloseObserver([](const std::int32_t frame_tree_node_id) {
+    static_cast<void>(
+        Host::Get().LetGo(content::FrameTreeNodeId(frame_tree_node_id), base::DoNothing()));
+  });
   const std::string path = SocketPath();
   // Only a socket this user already owns is replaced. The switch names a
   // path; it does not license deleting whatever is there.
@@ -745,6 +798,10 @@ void StartNativeDebuggerPauseHost() {
                                                   base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
                                                  base::SingleThreadTaskRunnerThreadMode::DEDICATED)
       ->PostTask(FROM_HERE, base::BindOnce(&Listen, std::move(listener)));
+}
+
+bool LetNativeDebuggerPageGo(const content::FrameTreeNodeId leaving, base::OnceClosure gone) {
+  return Host::Get().LetGo(leaving, std::move(gone));
 }
 
 }  // namespace reb

@@ -166,11 +166,45 @@ stands. Until 2026-12-23 it did not: a swap or a detach under a pause ended the
 inspector session in the middle of Blink's own teardown, and the renderer
 crashed. A reload, a link to another site and a closed tab all did it.
 
-Which process notices first depends on the way out. The renderer is told by
-Blink before a frame commits another document or is detached. The browser is
-told when the frame host stops being the shown one, and when it is deleted. It
-then drops the pipes, which the renderer's IO thread hears while its main thread
-stands still. Either is enough on its own, and both can come.
+Which process notices first depends on the way out. The browser holds a
+navigation back before it replaces a stopped document, and is told when a tab
+closes, when the frame host stops being the shown one, and when it is deleted.
+It then drops the pipes, which the renderer's IO thread hears while its main
+thread stands still. The renderer is told by Blink before a document unloads and
+before a frame is detached. Either is enough on its own, and both can come.
+
+### What a stopped page still does
+
+Blink runs no listener of a stopped page. So the stop ends before the document
+unloads, and the order is the one of a page that never stopped: first the rest
+of the task it was stopped in, then `pagehide`, `visibilitychange` and `unload`,
+and then it is gone. What one of them sends with `sendBeacon` is sent. Nothing
+is skipped, and nothing runs twice. The browsers before #799 ran none of the
+three when a tab closed or the next page was of the same site.
+
+- **A navigation** waits, once it is ready to replace the document, until the
+  page runs again. It waits 500 ms at most: a page in a native call or behind a
+  dialog hears of it later than that and is replaced all the same. This covers a
+  link, a reload, Back, `about:blank`, another site and another process, for the
+  selected document and for every frame around it. A download or an answer
+  without a page replaces nothing, so the page stays stopped.
+- **A tab that closes** lets the page go when it asks the page for its goodbyes.
+  Chromium gives a page 500 ms for them, whether it was stopped or not.
+- **Where the browser cannot come first**, the renderer ends the stop at the
+  first of these steps: when the page stops just as the navigation goes through,
+  and when an evaluation of a client, or script in another process, removes the
+  frame. The three events then come before the rest of the stopped task.
+
+All of these read `navigated`. A navigation that is cancelled in the moment it
+waits has ended the authorization too, and its document can be selected again.
+
+A page that runs keeps its breakpoints. One in a `pagehide` handler stops there
+when the next document takes the place of this one in the same frame. When the
+browser swaps the frame, it has disarmed this one by then.
+
+Two things are not said. Another document of the same process that goes while the
+selected one is stopped says no goodbye: the stop is not its own, and stays, as it
+does with Chrome's own debugger. A page whose process crashes says none either.
 
 A closed tab is only ever told of as deleted. That matters when another tab
 shares its process: the process lives on, so the pipes do not end by themselves,
@@ -181,8 +215,8 @@ its lease ran out.
 
 | Way out | Who acts | `document` | `last_clear` |
 | --- | --- | --- | --- |
-| a commit in the same frame, a reload included | renderer | null | `navigated` |
-| a swap to another frame or process, a reload included, whichever process is first | either | null | `navigated` |
+| a commit in the same frame, a reload included | browser for a stopped page, renderer for a running one | null | `navigated` |
+| a swap to another frame or process, a reload included, whichever process is first | browser for a stopped page, either for a running one | null | `navigated` |
 | a swap whose message waits for the stopped page | browser | null | `navigated` |
 | a closed tab or window, however it was closed | browser, or the renderer of a running page | null | `navigated` |
 | the last tab of a process, which ends with it, a selected child frame included | browser | null | `navigated` |
@@ -207,7 +241,8 @@ What it means for the state the page is in when that happens:
 
 Selecting the same document again is the one row that keeps a pause: the page
 stays stopped and its lease stands. `tools/check-native-debugger-pause.sh` runs
-every way out in every state against the real host, agent and session.
+every way out in every state against the real host, agent and session, and checks
+what the page still did, in which order.
 
 ## Lease
 

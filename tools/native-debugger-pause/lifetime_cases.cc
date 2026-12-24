@@ -176,17 +176,42 @@ void Leave(Tab& tab, const Way way) {
   Queued(RendererQueueOf(way), std::move(halves.renderer));
 }
 
-// The evidence says what the state says, whichever process ended it.
-void CheckRecordedEnd(Tab& tab, const std::uint8_t reason) {
-  tab.Do([&] {
-    std::vector<std::uint8_t> ends;
-    for (const auto& record : reb::NativeRequestStackWalk::records) {
-      if (record.type == reb::NativeProbeType::kDebuggerAttached && record.tail[0] == 2) {
-        ends.push_back(record.tail[1]);
-      }
-    }
-    Check(ends == std::vector{reason}, "one record of the end, with the reason the state gives");
-  });
+// Every document that goes says its goodbyes once, unless nothing of it can hear
+// or be heard any more, and what was left of the task it was stopped in runs
+// once too. Which comes first is the business of leaving_cases.cc: here the stop
+// is one that the browser could not end before the document went.
+std::vector<std::string> DoneBy(const State state, const Way way) {
+  std::vector<std::string> done;
+  const auto goodbye = [&](const std::uint64_t document) {
+    done.push_back("goodbye " + std::to_string(document));
+  };
+  switch (way) {
+    case Way::kCommit:
+    case Way::kSwapBrowserFirst:
+    case Way::kSwapRendererFirst:
+    case Way::kSwapWaitsForThePage:
+    case Way::kClose:
+    case Way::kRootGoesWithChildSelected:
+    case Way::kStoredForBack:
+      goodbye(Tab::kTop);
+      goodbye(Tab::kChild);
+      break;
+    case Way::kChildRemoved:
+    case Way::kChildRemovedByItsParent:
+      goodbye(Tab::kChild);
+      break;
+    default:
+      break;
+  }
+  const bool stays_paused =
+      way == Way::kSelectedAgain && (state == State::kPaused || state == State::kCommandWaiting);
+  const bool process_ends_in_stop = EndsTheProcess(way) && state != State::kStepping;
+  if (state != State::kRunning && !stays_paused && !process_ends_in_stop) {
+    const bool in_child = ChildIsSelected(way) != (state == State::kStoppedElsewhere);
+    done.push_back("task " + std::to_string(in_child ? Tab::kChild : Tab::kTop));
+  }
+  std::ranges::sort(done);
+  return done;
 }
 
 void LeaveFrom(Tab& tab, const State state, const Way way) {
@@ -220,7 +245,7 @@ void LeaveFrom(Tab& tab, const State state, const Way way) {
       // Queued before the stop, so it comes before the task that ends it.
       Leave(tab, way);
       // The one stop V8 tells of wherever it is.
-      tab.page.Stop(other, R"({"reason":"OOM","callFrames":[]})");
+      tab.StopHere(other, R"({"reason":"OOM","callFrames":[]})");
     });
   } else if (state == State::kCommandWaiting) {
     const std::uint64_t lease = tab.Lease();
@@ -286,13 +311,15 @@ void LeaveFrom(Tab& tab, const State state, const Way way) {
               : LosesTheProcess(way) ? "peer_lost"
                                      : "navigated");
   }
+  tab.Do([&] { std::ranges::sort(tab.page.did); });
+  tab.CheckDid(DoneBy(state, way));
   if (EndsTheProcess(way)) {
     return;
   }
   if (way != Way::kSelectedAgain) {
-    CheckRecordedEnd(tab, way == Way::kReleased        ? reb::kNativeDebuggerPauseClearReleased
-                          : way == Way::kOtherSelected ? reb::kNativeDebuggerPauseClearReplaced
-                                                       : reb::kNativeDebuggerPauseClearNavigated);
+    tab.CheckRecordedEnd(way == Way::kReleased        ? reb::kNativeDebuggerPauseClearReleased
+                         : way == Way::kOtherSelected ? reb::kNativeDebuggerPauseClearReplaced
+                                                      : reb::kNativeDebuggerPauseClearNavigated);
   }
   // The next document works from the start, whatever this one left behind.
   Frame* next = nullptr;

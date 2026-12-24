@@ -450,7 +450,7 @@ whose broker is not running, while session context and summary report true only
 while a live broker runs. `capture_action` `stop` signals only a running broker
 whose `--broker-pid` still names the process it named at backend startup;
 otherwise it returns 409 `dependency_unavailable` and signals nothing. A stop
-that times out returns 408 `timeout` after the signal was delivered and stays
+that times out returns 504 `timeout` after the signal was delivered and stays
 `stop_requested`; repeating it signals again, and stop after `stopped`
 succeeds. `clear` empties the trace and signal stores before the event store.
 In a complete recording it first removes the recording folder, which holds page
@@ -474,7 +474,7 @@ using actual byte count and `X-Artifact-Total-Bytes`; `X-Artifact-Truncated` is
 the string `true` when bytes remain and `false` at the end. An offset equal to
 the total returns an empty chunk; a negative, malformed, or beyond-end offset
 returns 400. Verification has no deadline; a request that goes away stops it
-(499). Artifact lookup can return a JSON 408 when its five-second manifest
+(499). Artifact lookup can return a JSON 504 when its five-second manifest
 deadline expires.
 This is not HTTP Range/206 pagination. Unfiltered events and artifacts are a
 bounded recent tail. [Filtered reads](#filtered-and-paged-reads) add byte
@@ -845,7 +845,7 @@ backend belongs to. Both actions refuse with 409 `idle_backend` unless
   Accessibility to the app that started the session, or off macOS; with 409
   `target_unavailable` when there is no window, page, focus or match; with
   503 `resource_limit` when another session holds the machine-wide input lock
-  until the action's 25-second deadline; and with 408 `timeout` when a later
+  until the action's 25-second deadline; and with 504 `timeout` when a later
   step runs out of that time, saying what was sent. `session_action` input
   and every `browser_action` share that one deadline. Like `open_url`, they
   require recording capture.
@@ -1218,7 +1218,7 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   `reb-api`'s default 30-second client timeout, since its work cannot be
   stopped once the client has gone. It is one deadline that every step
   stops at, the wait for another session's input included: that wait ends
-  with 503 `resource_limit`, a slow browser with 408 `timeout` saying what
+  with 503 `resource_limit`, a slow browser with 504 `timeout` saying what
   was sent, `navigate` reports `previous_tab_kept` `input_busy` or
   `new_tab_not_seen`, and `type` says how many characters it sent. Every action needs recording capture (409 `native_capture_unavailable`), and
   every result carries `events_after`, the store position before the action:
@@ -1576,8 +1576,17 @@ or it was stopped. A read that waits, such as `wait_for_events`, gets it at once
 and any other call that has no answer 1.5 seconds later gets it too. What was
 recorded is kept. For an action the text adds that what it did is not known.
 
-A request-body timeout is before action dispatch. Interrupted command writes,
-missing/malformed replies, or workspace directory-sync failure after
+A deadline has one of two statuses. 408 only ever says that the request body
+did not arrive in time, which is before anything was dispatched: nothing was
+done. A deadline of the operation itself is 504, whose `code` and text say
+whether something was done. The two are kept apart because browsers built on
+Chromium, and some HTTP libraries, send a request again by themselves after a
+408, a `POST` too, so an action that answers 408 after it began would be done
+again. (Up to v0.6.1 both were 408. One slow live Wasm call sent by a page in
+Chrome then reached its peer four to six times, once for each open connection.) Some proxies and libraries repeat 502, 503
+and 504 as well: a client must not repeat an action on any of them by itself.
+
+Interrupted command writes, missing/malformed replies, or workspace directory-sync failure after
 publication can have `command_outcome_unknown`; this never proves no effect or
 authorizes a retry. Dynamic failure reasons do not
 replace the [advisory effects and common guards](#execution-metadata).

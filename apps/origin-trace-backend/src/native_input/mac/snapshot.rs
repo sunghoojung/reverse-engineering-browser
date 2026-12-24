@@ -120,10 +120,10 @@ pub(super) fn again(
 /// What the tab in front shows, and its address, which the page's own
 /// accessibility element does not know after a step back within one document.
 fn shown(app: &Ax, window: &Ax, page: &Ax) -> (PageState, Option<String>) {
-    let sight = tabs::look(app, window, Instant::now() + Duration::from_secs(1));
-    let url = sight.url.or_else(|| page.url());
-    let url = url.map(|url| crate::browser_page::bounded_url(&url));
-    (sight.state, url)
+    let (state, url) = tabs::look(app, window, Instant::now() + Duration::from_secs(1))
+        .map_or((PageState::Unknown, None), |sight| (sight.state, sight.url));
+    let url = url.or_else(|| page.url());
+    (state, url.map(|url| crate::browser_page::bounded_url(&url)))
 }
 
 pub fn snapshot(pid: i32, request: &crate::browser_page::PageRequest) -> Result<Value> {

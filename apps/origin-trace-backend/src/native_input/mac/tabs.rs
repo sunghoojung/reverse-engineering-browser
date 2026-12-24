@@ -522,17 +522,18 @@ pub fn history(pid: i32, command: History, until: Instant) -> Result<Value> {
 }
 
 /// What the tab in front shows, read once.
-pub fn sight(pid: i32, until: Instant) -> Result<Sight> {
+pub fn sight(pid: i32, until: Instant) -> Result<Option<Sight>> {
     ready()?;
     let (app, window) = browser(pid)?;
     let deadline = until.min(Instant::now() + Duration::from_secs(2));
     Ok(look(&app, &window, deadline))
 }
 
-/// What the tab that the window in front shows is, read once.
-pub(super) fn look(app: &Ax, window: &Ax, deadline: Instant) -> Sight {
+/// What the tab that the window in front shows is, read once, or `None` when
+/// that took longer than until `deadline`.
+pub(super) fn look(app: &Ax, window: &Ax, deadline: Instant) -> Option<Sight> {
     let busy = busy(app, window, true, deadline);
-    read_window(window.retain(), Some(deadline)).sight(busy)
+    browser_page::look(window.retain(), busy, Some(deadline))
 }
 
 pub fn opening(pid: i32, patience: Duration, until: Instant) -> Result<Opening> {

@@ -300,7 +300,7 @@ async fn timed_out_stop_stays_requested_until_the_broker_exits() {
     ])
     .await;
     let mut broker = FakeBroker::start(server.root.path(), &socket);
-    let late = capture_action(&server, json!({"action":"stop"}), 408).await;
+    let late = capture_action(&server, json!({"action":"stop"}), 504).await;
     assert_eq!(late["code"], "timeout");
     assert_eq!(
         capture_fields(&server).await,

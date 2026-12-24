@@ -331,6 +331,17 @@ fn a_tab_without_a_readable_page_says_why_and_what_to_do() {
     assert!(old.explained().contains("page shown can be read"));
 }
 
+#[test]
+fn a_look_that_the_end_cut_short_does_not_say_that_the_tab_is_blank() {
+    let shown = || {
+        let page = web("New Tab", "chrome://newtab/", Some(true));
+        window(vec![tab("New Tab", true)], vec![page])
+    };
+    let state = |deadline| look(shown(), Some(false), deadline).map(|sight| sight.state);
+    assert_eq!(state(None), Some(PageState::BrowserPage));
+    assert_eq!(state(Some(std::time::Instant::now())), None);
+}
+
 /// The browser's reload button with its tooltip, between two other ones.
 fn toolbar(tooltip: &'static str) -> Fake {
     let button = |classes, described| Fake {

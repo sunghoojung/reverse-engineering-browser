@@ -24,8 +24,8 @@ import replay_package_fixture as fixture  # noqa: E402
 ROOT = TOOLS.parent
 SCRIPT = "scripts/prepare-release-brave.sh"
 SOURCE_URL = "https://github.com/sunghoojung/reverse-engineering-browser/releases/download/brave-test"
-BRAVE = "Brave-Browser-Development-v0.6.1-macos-arm64"
-REPLAY = "reb-replay-v0.6.1-macos-arm64.zip"
+BRAVE = "Brave-Browser-Development-v0.6.2-macos-arm64"
+REPLAY = "reb-replay-v0.6.2-macos-arm64.zip"
 # Stands for curl: gives the files of $ASSETS, and says that it was asked.
 CURL = """#!/usr/bin/env bash
 while (($#)); do
@@ -141,17 +141,17 @@ class Package(Temporary):
             path = rewritten(lambda files: [*files, files[0]])
         self.refused("is in the ZIP twice", package.check_archive, path)
         self.assertFalse((self.root / "into").exists())
-        other = self.root / "reb-replay-v0.6.0-macos-arm64.zip"
+        other = self.root / "reb-replay-v0.6.1-macos-arm64.zip"
         path = rewritten(lambda files: files)
         path.rename(other)
-        self.refused("holds the replay program of v0.6.1", package.check_archive, other)
+        self.refused("holds the replay program of v0.6.2", package.check_archive, other)
         other.write_bytes(b"no archive")
         self.refused("cannot be read as a ZIP", package.check_archive, other)
 
     def test_only_the_browser_it_was_built_with_is_its_browser(self):
-        browser = {"release": "v0.6.1", "build_source_commit": "b" * 40, "app_cdhash": "c" * 40, "pins": fixture.PINS}
+        browser = {"release": "v0.6.2", "build_source_commit": "b" * 40, "app_cdhash": "c" * 40, "pins": fixture.PINS}
         package.belongs(self.record, browser)
-        for name, value in {"build_source_commit": "e" * 40, "app_cdhash": "e" * 40, "release": "v0.6.0",
+        for name, value in {"build_source_commit": "e" * 40, "app_cdhash": "e" * 40, "release": "v0.6.1",
                             "pins": {**fixture.PINS, "v8": "20ad8d002c17"}}.items():
             with self.subTest(name):
                 self.refused("of another browser build", package.belongs, self.record, {**browser, name: value})
@@ -240,7 +240,7 @@ class Packer(Temporary):
                 play(*reports, code=code)
 
     def test_nothing_runs_without_the_confirmation(self):
-        arguments = ["v0.6.1", "--build", str(self.root), "--source-commit", "b" * 40, "--browser", str(self.root),
+        arguments = ["v0.6.2", "--build", str(self.root), "--source-commit", "b" * 40, "--browser", str(self.root),
                      "--globals", str(self.dumps), "--session", str(self.root), "--output", str(self.root / "out")]
         self.refused("runs the page's recorded code again", self.packer.main, arguments)
         self.refused("has no reb-replay, icudtl.dat", self.packer.main, [*arguments, "--confirm-offline-execution"])
@@ -251,7 +251,7 @@ class Provenance(Temporary):
     def test_the_record_takes_only_the_program_of_its_browser(self):
         writer = load("write-brave-provenance")
         archive = fixture.write_archive(self.folder, self.root)
-        browser = {"release": "v0.6.1", "build_source_commit": "b" * 40, "app_cdhash": "c" * 40, "pins": fixture.PINS}
+        browser = {"release": "v0.6.2", "build_source_commit": "b" * 40, "app_cdhash": "c" * 40, "pins": fixture.PINS}
         self.assertEqual(writer.replay_program(archive, browser), fixture.provenance_entry(archive, self.record))
         self.refused("another build_source_commit", writer.replay_program, archive,
                      {**browser, "build_source_commit": "e" * 40})
@@ -268,7 +268,7 @@ class Prepare(Temporary):
             shutil.copy(ROOT / path, self.checkout / path)
         plist = self.checkout / "apps/research-ui/macos/Info.plist"
         plist.parent.mkdir(parents=True)
-        plist.write_bytes(plistlib.dumps({"CFBundleShortVersionString": "0.6.1"}))
+        plist.write_bytes(plistlib.dumps({"CFBundleShortVersionString": "0.6.2"}))
         self.assets = self.root / "assets"
         self.assets.mkdir()
         with zipfile.ZipFile(self.assets / f"{BRAVE}.zip", "w") as archive:
@@ -300,7 +300,7 @@ class Prepare(Temporary):
 
     def provenance(self, **more):
         (self.assets / f"{BRAVE}.provenance.json").write_text(json.dumps(
-            {"release": "v0.6.1", "build_source_commit": self.build, "app_cdhash": "c" * 40, "pins": fixture.PINS, **more}))
+            {"release": "v0.6.2", "build_source_commit": self.build, "app_cdhash": "c" * 40, "pins": fixture.PINS, **more}))
 
     def pin(self, **values):
         values = {"brave_name": BRAVE, "source_url": SOURCE_URL,
@@ -344,7 +344,7 @@ class Prepare(Temporary):
         self.assertFalse((self.checkout / "build/release-pair/replay").exists())
         run = self.prepare("--replay-program")
         self.assertEqual((run.returncode, self.asked()), (1, []))
-        self.assertIn("The v0.6.1 browser was published without a replay program", run.stderr)
+        self.assertIn("The v0.6.2 browser was published without a replay program", run.stderr)
         self.assertFalse((self.checkout / "build/reb-replay").exists())
 
     def test_another_program_than_the_pinned_one_leaves_nothing(self):

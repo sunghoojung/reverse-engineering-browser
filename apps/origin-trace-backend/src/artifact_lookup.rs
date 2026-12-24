@@ -257,7 +257,7 @@ impl ArtifactIndex {
         let Some((mut file, position)) = self.refresh(deadline)? else {
             return Ok(None);
         };
-        let behind = || Error::new(408, "Artifact manifest read exceeded its deadline");
+        let behind = || Error::new(504, "Artifact manifest read exceeded its deadline");
         let Some(last) = last_line(&mut file, &position)? else {
             return Err(behind());
         };

@@ -546,7 +546,7 @@ fn unsupported() -> Error {
 
 /// Runs one validated input action against the capture browser `pid`. Each
 /// step, the wait for another session's input included, gives up at `until`
-/// with 408 `timeout`.
+/// with 504 `timeout`.
 pub fn act(
     pid: i32,
     request: &Value,
@@ -706,8 +706,9 @@ fn awaited_pages() -> Option<usize> {
         .as_ref()?()
 }
 
-/// What the tab in front shows. The search stops at `until`.
-pub fn sight(pid: i32, until: std::time::Instant) -> Result<crate::browser_page::Sight> {
+/// What the tab in front shows, or `None` when `until` came before that was
+/// read.
+pub fn sight(pid: i32, until: std::time::Instant) -> Result<Option<crate::browser_page::Sight>> {
     #[cfg(target_os = "macos")]
     {
         mac::sight(pid, until)

@@ -608,7 +608,7 @@ Map of two texts of 64,000,000 characters reads in under 1 ms. Two values are
 still made whole first: the `stack` of an Error once the page has read it, 50 ms
 at that length, and a BigInt, 40 ms at 1,000,000 bits.
 
-A page that takes longer than the two seconds of the socket is answered `408`
+A page that takes longer than the two seconds of the socket is answered `504`
 `command_outcome_unknown`. The page keeps its stop and its lease, and nothing of
 it changed. Until V8 is done, a state read says `renderer: not_answering` and
 other commands end the same way, without running later. Asking again does not

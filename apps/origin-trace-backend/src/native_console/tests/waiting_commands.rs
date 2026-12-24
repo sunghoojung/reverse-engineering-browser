@@ -132,7 +132,7 @@ async fn a_disconnect_from_a_busy_page_owes_nothing_and_is_sent_again() {
     occupy(&directory);
     let stop = json!({"action":"stop","session_id":identity});
     let error = console.action(&stop).await.unwrap_err();
-    assert_eq!((error.status, error.reason.code), (408, Code::Timeout));
+    assert_eq!((error.status, error.reason.code), (504, Code::Timeout));
     assert!(
         error.message.contains("nothing was done"),
         "{}",

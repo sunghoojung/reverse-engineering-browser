@@ -52,7 +52,7 @@ skills under `.agents/skills/`.
 - [Complete recording: the live check](development/complete-recording-live-check.md):
   what to run once on a new Brave build
 - [Origin Trace + Brave paired release](development/paired-release.md):
-  the v0.6.1 build runbook, browser build, provenance, pinned hosting,
+  the v0.6.2 build runbook, browser build, provenance, pinned hosting,
   pairing pin and publication
 - [Brave distribution builds](development/brave-distribution.md)
 - [Filter lists for one session](development/brave-filter-lists.md): Shields'

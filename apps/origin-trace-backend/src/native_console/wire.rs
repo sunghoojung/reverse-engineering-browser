@@ -71,7 +71,7 @@ const HELD: &str = "A page does not answer while a dialog is open or while one o
 // Refused before anything was sent.
 pub(super) fn still_waiting() -> Error {
     Error::new(
-        408,
+        504,
         format!("The capture browser still owes the Console an earlier answer. {HELD}, and nothing was sent: try again in a few seconds."),
     )
     .with_code(Code::Timeout)
@@ -80,7 +80,7 @@ pub(super) fn still_waiting() -> Error {
 // The browser refused to begin for all of BUSY_LIMIT.
 pub(super) fn too_busy() -> Error {
     Error::new(
-        408,
+        504,
         "The capture browser was too busy for the Console, as while a page opens many frames at once. Nothing was done and the Console connection is kept: try again in a few seconds.",
     )
     .with_code(Code::Timeout)
@@ -90,7 +90,7 @@ pub(super) fn too_busy() -> Error {
 // that had not begun with it.
 pub(super) fn taken_back() -> Error {
     Error::new(
-        408,
+        504,
         "The page did not take this up, so nothing was done. A page does not answer while a dialog is open or while one of its scripts keeps running: try again once it goes on.",
     )
     .with_code(Code::Timeout)
@@ -99,7 +99,7 @@ pub(super) fn taken_back() -> Error {
 // The end of the wait for an answer that never came.
 pub(super) fn gave_up() -> Error {
     Error::new(
-        408,
+        504,
         format!(
             "The capture browser has not answered the Console for {} minutes, so this Console connection ended. Start another session to use it again",
             LATE_LIMIT.as_secs() / 60
@@ -114,7 +114,7 @@ pub(super) fn no_answer(operation: u16) -> Error {
         return still_waiting();
     }
     Error::new(
-        408,
+        504,
         format!("The capture browser has not confirmed this yet, so it may still happen. {HELD}: read the state again once the page goes on."),
     )
     .with_reason(Reason::uncertain(Cause::Timeout))
@@ -122,7 +122,7 @@ pub(super) fn no_answer(operation: u16) -> Error {
 
 pub(super) fn timed_out() -> Error {
     Error::new(
-        408,
+        504,
         "Native console timed out; execution may have occurred. Restart the session",
     )
     .with_reason(Reason::uncertain(Cause::Timeout))

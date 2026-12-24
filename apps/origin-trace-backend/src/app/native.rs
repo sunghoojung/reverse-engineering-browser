@@ -65,7 +65,7 @@ impl App {
     }
     pub(super) async fn native_console_action(&self, request: &Value) -> Result<Value> {
         let error = match self.native_console.action(request).await {
-            Err(error) if error.status == 408 => error,
+            Err(error) if error.status == 504 => error,
             result => return result,
         };
         Err(match self.live_browser.dialog().await {

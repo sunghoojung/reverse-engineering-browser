@@ -348,7 +348,7 @@ impl LiveBrowser {
             cursor = end;
             requested |= found;
             let now = Self::blocking(move || native_input::sight(pid, until)).await;
-            if let (Some(shown), Ok(now)) = (shown, now)
+            if let (Some(shown), Ok(Some(now))) = (shown, now)
                 && (shown.moved(&now) || requested && shown.began_to_load(&now))
             {
                 return Ok(Followed::Navigation);
@@ -394,7 +394,7 @@ impl LiveBrowser {
                 answered.get_or_insert(now);
             }
             let answer_shown = answered.is_some_and(|at| now - at >= ANSWER_SHOWN);
-            if let Ok(sight) = Self::blocking(move || native_input::sight(pid, until)).await {
+            if let Ok(Some(sight)) = Self::blocking(move || native_input::sight(pid, until)).await {
                 if let Some(state) = arriving.see(&sight, answer_shown) {
                     return Ok(state);
                 }
@@ -572,7 +572,8 @@ impl LiveBrowser {
             Action::History(command) => {
                 let shown = Self::blocking(move || native_input::sight(pid, budget))
                     .await
-                    .ok();
+                    .ok()
+                    .flatten();
                 let mut result =
                     Self::blocking(move || native_input::history(pid, command, budget)).await?;
                 let until = budget.min(std::time::Instant::now() + NAVIGATION_DEADLINE);
@@ -646,20 +647,24 @@ impl LiveBrowser {
                 network_records += count;
             }
             cursor = end;
+            // A look that the deadline cut short is none: the answer tells of
+            // the last whole one, and only a fresh one ends the wait.
+            let mut fresh = None;
             if until == Until::Load && std::time::Instant::now() < deadline {
                 let record = self.record.clone();
                 let look = move || {
                     let awaited = record.awaited();
-                    Ok((native_input::sight(pid, deadline)?, awaited))
+                    Ok(native_input::sight(pid, deadline)?.map(|sight| (sight, awaited)))
                 };
-                seen = Some(Self::blocking(look).await?);
+                fresh = Self::blocking(look).await?;
             }
             let silence = now.saturating_sub(last_network);
-            let ends = match (until, &seen) {
+            let ends = match (until, &fresh) {
                 (Until::NetworkIdle, _) => (silence >= quiet).then_some(true),
                 (Until::Load, Some((sight, awaited))) => sight.settles(*awaited, silence, quiet),
                 (Until::Load, None) => None,
             };
+            seen = fresh.or(seen);
             if let Some(settled) = ends {
                 break settled;
             }
@@ -703,6 +708,11 @@ impl LiveBrowser {
             } else if !settled {
                 result["note"] = json!(sight.explained());
             }
+        } else if until == Until::Load {
+            result["page_state"] = json!(PageState::Unknown.name());
+            result["note"] = json!(
+                "The time was over before the browser's window could be read, so nothing is known of the page. Wait again with a longer timeout_ms."
+            );
         }
         Ok(result)
     }

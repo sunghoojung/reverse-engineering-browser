@@ -387,12 +387,12 @@ class PausingCases(unittest.TestCase):
             "the Console was lost after 400 listings: gone", "a listing took 6.0 s", "6 * 7 is 'None', expected '42'"])
         self.assertEqual(cases.judge_removed({"status": "stale_target", "seconds": 0.1, "then": "42"}), [])
         self.assertEqual(len(cases.judge_removed({"status": "timed_out", "seconds": 7.0, "then": "None"})), 2)
-        held = {"held": "HTTP 408", "listed": "connected", "seconds": 6.5, "free": True, "then": "42"}
+        held = {"held": "HTTP 504", "listed": "connected", "seconds": 6.5, "free": True, "then": "42"}
         self.assertEqual(cases.judge_held(held), [])
         # The older browser gets no Stop, so it is waited for and keeps its connection.
         self.assertEqual(cases.judge_held({**held, "listed": None, "seconds": 20.6}),
                          ["the Console was busy after 20.6 s, with the page held"])
-        self.assertEqual(len(cases.judge_held({"held": "HTTP 408", "listed": "lost", "seconds": 6.0, "free": None,
+        self.assertEqual(len(cases.judge_held({"held": "HTTP 504", "listed": "lost", "seconds": 6.0, "free": None,
                                                "then": "None"})), 3)
 
     def test_console_values_say_what_they_are(self):

@@ -191,6 +191,17 @@ impl<N: Node> View<N> {
     }
 }
 
+/// What the tab that `window` shows is, or `None` when `deadline` came before
+/// the whole window was read: a page that was not reached is not a blank tab.
+pub fn look<N: Node>(
+    window: N,
+    busy: Option<bool>,
+    deadline: Option<std::time::Instant>,
+) -> Option<Sight> {
+    let view = read_window(window, deadline);
+    view.is_complete().then(|| view.sight(busy))
+}
+
 /// What followed a press of Back, Forward or Reload.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Followed {

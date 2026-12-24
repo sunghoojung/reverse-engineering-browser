@@ -729,6 +729,7 @@ fn page(app: &Ax, window: &Ax, until: Option<Instant>) -> Result<Ax> {
     let limit = Instant::now() + Duration::from_secs(3);
     let deadline = until.map_or(limit, |until| until.min(limit));
     let other = Instant::now() + Duration::from_millis(800);
+    let mut state = PageState::Unknown;
     loop {
         if let Some(page) = find_page(window.retain(), Some(deadline)) {
             return Ok(page);
@@ -736,7 +737,9 @@ fn page(app: &Ax, window: &Ax, until: Option<Instant>) -> Result<Ax> {
         if until.is_some_and(|until| Instant::now() >= until) {
             return Err(out_of_time(""));
         }
-        let state = tabs::look(app, window, deadline).state;
+        if let Some(sight) = tabs::look(app, window, deadline) {
+            state = sight.state;
+        }
         let waits = matches!(state, PageState::Loading | PageState::Unknown);
         if Instant::now() >= if waits { deadline } else { other.min(deadline) } {
             return Err(lost(state.explained()));

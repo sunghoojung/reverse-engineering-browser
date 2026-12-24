@@ -48998,12 +48998,13 @@
               "armed",
               "kept"
             ],
-            "description": "Rules the renderer last confirmed armed on the Console's document through the watch command (armed), and the scope the browser keeps for every later document of one exact origin and frame kind (kept), which outlives that document's navigation. busy means a Console action holds the session; read again.",
+            "description": "Rules the renderer last confirmed armed on the Console's document through the watch command (armed), and the scope the browser keeps for every later document of one exact origin and frame kind (kept), which outlives that document's navigation. unknown means that a watch or unwatch ended without the page's answer, so rules may be armed on the Console's document: watch or unwatch again to know, and a Console Stop disarms them. busy means a Console action holds the session; read again.",
             "properties": {
               "state": {
                 "enum": [
                   "none",
                   "armed",
+                  "unknown",
                   "busy"
                 ]
               },

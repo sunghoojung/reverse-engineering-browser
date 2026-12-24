@@ -14,11 +14,11 @@ async fn live_watch_is_tracked_disarmed_on_stop_and_cleared_by_navigation() {
         }
         json!({"action":"runtime","session_id":session,"target_id":"22","command":command})
     };
-    let none = json!({"armed": null, "kept": null});
+    let none = json!({"armed": null, "kept": null, "unknown": false});
     console.action(&watch(&identity, "watch")).await.unwrap();
     assert_eq!(
         console.watch().unwrap(),
-        json!({"armed":{"session_id":identity,"target_id":"22","rules":rules},"kept":null})
+        json!({"armed":{"session_id":identity,"target_id":"22","rules":rules},"kept":null,"unknown":false})
     );
     console.action(&watch(&identity, "unwatch")).await.unwrap();
     assert_eq!(console.watch().unwrap(), none);

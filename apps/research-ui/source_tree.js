@@ -55,8 +55,12 @@ function sourceTreeOriginLabel(origin) {
   return origin.replace(/^https:\/\//, '');
 }
 
-function sourceTreePlace(source, url) {
+// The copies of a script that a stack or an allocation keeps do not say who ran it.
+// One with the text of a script Shields ran is Shields' (as from_shields in backend_map.rs).
+const SOURCE_TREE_COPY_ORIGINS = new Set(['stack_script', 'runtime_allocating_script']);
+function sourceTreePlace(source, url, shieldsTexts) {
   if (source.capture_origin === 'shields_injected') return 'shields';
+  if (SOURCE_TREE_COPY_ORIGINS.has(source.capture_origin) && shieldsTexts.has(source.sha256)) return 'shields';
   if (url.scheme === 'chrome-extension:') return 'extensions';
   if (SOURCE_TREE_INTERNAL_SCHEMES.has(url.scheme)) return 'internal';
   if (source.capture_origin === 'dynamic_javascript') return 'dynamic';
@@ -92,6 +96,8 @@ function sourceTreeModel(collection, catalog, helpers, {consoleDocuments = null,
     }
     return node;
   };
+  const shieldsTexts = new Set();
+  for (const {capture_origin: origin, sha256} of catalog) if (origin === 'shields_injected' && sha256) shieldsTexts.add(sha256);
   for (let index = 0; index < catalog.length; index++) {
     const raw = catalog[index];
     if (!helpers.isSource(raw)) continue;
@@ -100,7 +106,7 @@ function sourceTreeModel(collection, catalog, helpers, {consoleDocuments = null,
     const key = keyOf('source', identity);
     // Duplicate exact identities must never become two apparent choices.
     if (files.has(key)) {files.get(key).ambiguous = true; limits.ambiguous++; continue;}
-    const url = sourceTreeUrl(source.url), group = sourceTreePlace(source, url);
+    const url = sourceTreeUrl(source.url), group = sourceTreePlace(source, url, shieldsTexts);
     // Counted, reversible and shared with Traffic (protocol/native-network-v3.md).
     if (group === 'internal') {
       limits.internal++;

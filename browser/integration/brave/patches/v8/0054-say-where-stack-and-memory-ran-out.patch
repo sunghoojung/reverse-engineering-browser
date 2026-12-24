@@ -264,7 +264,7 @@ index 5144c72f..c758a68b 100644
    if (!in_recursion && !has_overflowed &&
        error->GetCreationContext(isolate).ToHandle(&error_context)) {
 diff --git a/src/execution/reb-call-places.cc b/src/execution/reb-call-places.cc
-index 6673693e..25537e21 100644
+index 6673693e..5ea3d4a0 100644
 --- a/src/execution/reb-call-places.cc
 +++ b/src/execution/reb-call-places.cc
 @@ -6,6 +6,7 @@
@@ -307,15 +307,17 @@ index 6673693e..25537e21 100644
    const int start =
        v8_flags.reb_recording ? interpreter::kRebTraceEnterSize : 0;
    // A stack check at the entry of a function is before the first bytecode.
-@@ -50,26 +64,10 @@ uint32_t PlainOffset(Tagged<AbstractCode> code, int offset) {
+@@ -50,26 +64,19 @@ uint32_t PlainOffset(Tagged<AbstractCode> code, int offset) {
    return static_cast<uint32_t>(offset - start);
  }
  
 -// Whether |shared| is a function of a script. V8's builtins are not: a
 -// compiler may inline Array.prototype.map or leave it a call.
 -bool IsOfScript(Tagged<SharedFunctionInfo> shared) {
+-  return !shared->HasBuiltinId() && IsScript(shared->script());
 +bool RebCallPlaces::IsOfScript(Tagged<SharedFunctionInfo> shared) {
-   return !shared->HasBuiltinId() && IsScript(shared->script());
++  return !shared->HasBuiltinId() && !IsWasmWrapper(shared) &&
++         IsScript(shared->script());
  }
  
 -v8::NativeCallPlace PlaceIn(Tagged<SharedFunctionInfo> shared,
@@ -328,14 +330,20 @@ index 6673693e..25537e21 100644
 -  place.offset = PlainOffset(code, offset);
 -  place.start = static_cast<uint32_t>(std::max(shared->StartPosition(), 0));
 -  return place;
--}
--
++bool RebCallPlaces::IsWasmWrapper(Tagged<SharedFunctionInfo> shared) {
++#if V8_ENABLE_WEBASSEMBLY
++  return shared->HasWasmExportedFunctionData(GetCurrentIsolateForSandbox());
++#else
++  return false;
++#endif  // V8_ENABLE_WEBASSEMBLY
+ }
+ 
 -}  // namespace
 -
  size_t RebCallPlaces::Hash::operator()(const v8::NativeCallPlace& place) const {
    return base::hash_combine(place.kind, place.script_id, place.function,
                              place.offset);
-@@ -222,37 +220,72 @@ uint64_t RebCallPlaces::Walk(bool remember, DirectHandle<Script>* new_script) {
+@@ -222,37 +229,76 @@ uint64_t RebCallPlaces::Walk(bool remember, DirectHandle<Script>* new_script) {
    return 0;
  }
  
@@ -361,6 +369,7 @@ index 6673693e..25537e21 100644
 -  uint32_t last_functions = 0;
 -  for (StackFrameIterator it(isolate_); !it.done(); it.Advance()) {
 +  std::vector<v8::NativeCallPlace> last;
++  uint64_t last_wrappers = 0;
 +  for (; !it.done(); it.Advance()) {
      StackFrame* frame = it.frame();
 -    if (!frame->is_javascript()) continue;
@@ -393,6 +402,7 @@ index 6673693e..25537e21 100644
 +      const FrameSummaries summaries = CommonFrame::cast(frame)->Summarize();
 +      last_pc = pc;
 +      last.clear();
++      last_wrappers = 0;
 +      for (int i = summaries.size() - 1; i >= 0; --i) {
 +        const FrameSummary& summary = summaries.frames[i];
 +#if V8_ENABLE_WEBASSEMBLY
@@ -414,6 +424,7 @@ index 6673693e..25537e21 100644
 +        if (!summary.IsJavaScript()) continue;
 +        const auto& plain = summary.AsJavaScript();
 +        Tagged<SharedFunctionInfo> shared = plain.function()->shared();
++        last_wrappers += IsWasmWrapper(shared);
 +        if (!IsOfScript(shared)) continue;
 +        last.push_back(
 +            PlaceIn(shared, *plain.abstract_code(), summary.code_offset()));
@@ -422,6 +433,7 @@ index 6673693e..25537e21 100644
      }
 -    count += last_functions;
 +    for (const v8::NativeCallPlace& place : last) add(place);
++    stack.wrappers += last_wrappers;
    }
 -  return count;
 +  return stack;
@@ -429,7 +441,7 @@ index 6673693e..25537e21 100644
  
  }  // namespace v8::internal
 diff --git a/src/execution/reb-call-places.h b/src/execution/reb-call-places.h
-index 5221e6f2..b12088bc 100644
+index 5221e6f2..fcb98354 100644
 --- a/src/execution/reb-call-places.h
 +++ b/src/execution/reb-call-places.h
 @@ -19,8 +19,10 @@
@@ -443,7 +455,7 @@ index 5221e6f2..b12088bc 100644
  
  // Where in the page's code the thread stands when it leaves it: the innermost
  // function of the page and the instruction in it. The answer is the same
-@@ -51,9 +53,27 @@ class V8_EXPORT_PRIVATE RebCallPlaces final {
+@@ -51,9 +53,33 @@ class V8_EXPORT_PRIVATE RebCallPlaces final {
      return places_[number - 1];
    }
  
@@ -454,6 +466,9 @@ index 5221e6f2..b12088bc 100644
 +  struct Stack {
 +    uint64_t functions = 0;  // of JavaScript
 +    uint64_t wasm_functions = 0;
++    // V8's own functions through which JavaScript calls those, where they have a
++    // frame that says so. Older recordings counted them as JavaScript.
++    uint64_t wrappers = 0;
 +    // A digest of where each of them stands, without the names of the scripts,
 +    // which are others in another process.
 +    uint64_t places = 0;
@@ -465,8 +480,11 @@ index 5221e6f2..b12088bc 100644
 +  Stack ReadStack() const;
 +
 +  // Whether |shared| is a function of a script. V8's builtins are not: a
-+  // compiler may inline Array.prototype.map or leave it a call.
++  // compiler may inline Array.prototype.map or leave it a call. Nor is a function
++  // that WebAssembly exports, though it has the module's script: V8 calls the
++  // module through it, or through code made for the call, which has no frame.
 +  static bool IsOfScript(Tagged<SharedFunctionInfo> shared);
++  static bool IsWasmWrapper(Tagged<SharedFunctionInfo> shared);
 +  // An offset in |code| that every way to run it agrees on, 0 for the entry of
 +  // the function.
 +  static uint32_t PlainOffset(Tagged<AbstractCode> code, int offset);
@@ -1226,10 +1244,10 @@ index 1a7c330b..6eda36bb 100644
      WriteFunctionNumber(code, number);
 diff --git a/src/reb-replay/full-stack.cc b/src/reb-replay/full-stack.cc
 new file mode 100644
-index 00000000..772887a3
+index 00000000..28fa2d0d
 --- /dev/null
 +++ b/src/reb-replay/full-stack.cc
-@@ -0,0 +1,401 @@
+@@ -0,0 +1,407 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1349,7 +1367,10 @@ index 00000000..772887a3
 +  Tagged<Object> callee = frame->ReadInterpreterRegister(at.callee->index());
 +  if (!IsJSFunction(callee)) return Slots(at.arguments);
 +  Tagged<SharedFunctionInfo> shared = Cast<JSFunction>(callee)->shared();
-+  if (RebCallPlaces::IsOfScript(shared)) return std::nullopt;
++  if (RebCallPlaces::IsOfScript(shared) ||
++      RebCallPlaces::IsWasmWrapper(shared)) {
++    return std::nullopt;
++  }
 +  // The frame that constructs has the arguments.
 +  if (at.constructs) return 0;
 +  // V8 adds those that the function has and the call does not.
@@ -1487,15 +1508,17 @@ index 00000000..772887a3
 +bool FullStack::IsSameCall() {
 +  if (most_functions_ < end_->functions) return false;
 +  const RebCallPlaces::Stack stack = places_.ReadStack();
++  // An older recording has another count: without the functions of WebAssembly,
++  // and with V8's own through which JavaScript calls them.
++  const uint64_t older = stack.functions + stack.wrappers;
 +  const uint64_t all = stack.functions + stack.wasm_functions;
-+  most_functions_ = all;
++  most_functions_ = end_->told ? all : std::max(all, older);
 +  if (end_->told) {
 +    return all == end_->functions && stack.places == end_->places &&
 +           ReadRebPageVariables(isolate_, &end_->known).digest ==
 +               end_->variables;
 +  }
-+  if (stack.functions != end_->functions) return false;
-+  // It did not say how many there were of WebAssembly.
++  if (older != end_->functions) return false;
 +  if (stack.wasm_functions > 0) ++unsure_;
 +  return true;
 +}
@@ -1606,7 +1629,8 @@ index 00000000..772887a3
 +  // next check of V8's own finds no room then.
 +  if (place_.kind != kJavaScriptPlace && here.offset < place_.offset) {
 +    const RebCallPlaces::Stack stack = places_.ReadStack();
-+    if (stack.functions + (end_->told ? stack.wasm_functions : 0) ==
++    if (stack.functions +
++            (end_->told ? stack.wasm_functions : stack.wrappers) ==
 +        end_->functions) {
 +      ++unsure_;
 +      RaiseTo(NoRoomBelow(isolate_->c_entry_fp(isolate_->thread_local_top())));
@@ -2877,10 +2901,10 @@ index cd75f2c6..659221fa 100644
      "test-profile-generator.cc",
 diff --git a/test/cctest/test-reb-full-stack.cc b/test/cctest/test-reb-full-stack.cc
 new file mode 100644
-index 00000000..02e607a0
+index 00000000..aacf6835
 --- /dev/null
 +++ b/test/cctest/test-reb-full-stack.cc
-@@ -0,0 +1,430 @@
+@@ -0,0 +1,432 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2967,6 +2991,7 @@ index 00000000..02e607a0
 +    for (const std::string& line : recorded.reports) text += line + "\n";
 +    std::printf("reb full stack, %s, %s:\n%s", name.c_str(),
 +                light ? "light" : "complete", text.c_str());
++    CHECK(!recorded.reports.empty());
 +    i::FlagScope<int> room(&i::v8_flags.stack_size, kRoomOfAReplay);
 +    const PlayedBack replayed = Replay(recorded.words, dump);
 +    CHECK(replayed.outcome.verdict == replay::Verdict::kMatched);
@@ -3053,6 +3078,7 @@ index 00000000..02e607a0
 +                  light ? "light" : "complete", one == &busy ? "busy" : "idle");
 +      for (const std::string& line : one->reports) puts(line.c_str());
 +      for (const std::string& line : RefusalsOf(one->words)) puts(line.c_str());
++      CHECK(!one->reports.empty());
 +      const PlayedBack replayed = Replay(one->words, dump);
 +      CHECK(replayed.outcome.verdict == replay::Verdict::kMatched);
 +      CHECK(replayed.compared_all);
@@ -3249,8 +3275,8 @@ index 00000000..02e607a0
 +    const bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0,
 +      1, 4, 1, 96, 0, 0, 2, 7, 1, 1, 109, 1, 102, 0, 0, 3, 3, 2, 0, 0,
 +      6, 6, 1, 127, 1, 65, 0, 11, 7, 13, 3, 1, 110, 3, 0, 1, 114, 0, 1,
-+      1, 115, 0, 2, 10, 23, 2, 11, 0, 35, 0, 65, 1, 106, 36, 0, 16, 1, 11,
-+      9, 0, 35, 0, 65, 1, 106, 36, 0, 16, 0, 11]);
++      1, 115, 0, 2, 10, 25, 2, 11, 0, 35, 0, 65, 1, 106, 36, 0, 16, 1, 11,
++      11, 0, 35, 0, 65, 1, 106, 36, 0, 16, 0, 11]);
 +    let depth = 0, left = 0;
 +    const {r, s, n} = new WebAssembly.Instance(new WebAssembly.Module(bytes), {
 +      m: {f() { depth++; if (left-- > 0) s(); }},

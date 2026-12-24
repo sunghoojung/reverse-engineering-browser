@@ -383,6 +383,11 @@ the server's close. Another process in the way makes each such round longer, and
 the server then gets another number of messages than without a session, however
 exactly that process passes everything on.
 
+It stays a race, and one thing a session adds to it is left: the network service
+copies each part once more, for the browser process. So the server gets one of the
+numbers of messages it gets without a session, each about as often and not
+exactly as often.
+
 The network service waits for the browser process in one case only: when 1 MiB of
 a connection's messages is on its way there (each part counts 256 bytes more than
 it holds). It then takes nothing more from the page or the server until the

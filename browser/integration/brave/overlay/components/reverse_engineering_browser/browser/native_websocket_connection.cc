@@ -355,27 +355,28 @@ class Connection final : public network::mojom::WebSocketHandshakeClient,
         return RecordPart(event);
       case Event::Kind::kDone:
         std::move(event.done).Run();
-        return true;
+        break;
       case Event::Kind::kPageClose: {
         const SentClose sent = CloseAsSent(event.code, event.text);
         capture.OnPageClose(request_id_, sent.code, sent.reason, event.time_ns);
-        return true;
+        break;
       }
       case Event::Kind::kServerClose:
         capture.OnServerClose(request_id_, event.time_ns);
-        return true;
+        break;
       case Event::Kind::kDropped:
         drop_ = {.clean = event.fin, .code = event.code, .reason = std::move(event.text)};
         Ended(End::kDropped, event.time_ns);
-        return true;
+        break;
       case Event::Kind::kPageGone:
         Ended(End::kPageGone, event.time_ns);
-        return true;
+        break;
       case Event::Kind::kFailed:
       case Event::Kind::kNoMore:
         Ended(End::kFailed, event.time_ns);
-        return true;
+        break;
     }
+    return true;
   }
 
   [[nodiscard]] bool RecordPart(const Event& event) {

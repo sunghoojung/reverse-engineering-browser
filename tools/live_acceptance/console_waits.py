@@ -2,8 +2,9 @@
 
 The command waits for as long as the page is busy and then runs once. While it
 waits, Stop ends it at once, and so does the page going elsewhere, and then it
-never runs, which is looked at after the page is free. The first build of
-2026-12-23 threw such a command away after half a second. Each case first looks,
+never runs, which is looked at after the page is free. A dialog of the page holds
+it as well, and the Console's state names that one. The first build of 2026-12-23
+threw such a command away after half a second. Each case first looks,
 which gives plain data, and then judges that data, as in `pausing_cases`.
 """
 
@@ -25,6 +26,8 @@ LATER = 0.3
 # A command has waited this long when it is stopped or its page goes elsewhere:
 # past the half second after which the older browser threw it away.
 WAITED = 1.0
+# The state of the Console names a dialog that holds a command within this long.
+NAMED_SECONDS = 5.0
 NEVER_BEGAN = "Stopped before it began; nothing ran"
 GONE = "Document changed before the command began; nothing ran"
 
@@ -137,6 +140,41 @@ def judge_stopped(seen: dict) -> list[str]:
         "the times it ran once the page was free", seen["times"], "0")
 
 
+def look_dialog(console: Console, fx: Fixture) -> dict:
+    api = console.api
+    try:
+        # Without the Accessibility permission nothing could answer the dialog again.
+        api.get("/api/browser/tabs")
+    except ApiError as error:
+        return {"refused": str(error)}
+    console.evaluate("setTimeout(() => { REB.beacon('waits:asks'); if (confirm('go?')) ran.push('yes'); }, 50); 1")
+    if fx.wait_beacons(["waits:asks"], 20):
+        raise ApiError(200, "no_page", "the page never opened its dialog")
+    with ThreadPoolExecutor(1) as other:
+        waiting = other.submit(answered, lambda: console.send(
+            action="evaluate", session_id=console.session, source="times('yes')"))
+
+        def named() -> dict | None:
+            state = api.get("/api/native-console")
+            return state if state.get("command") and state.get("dialog") else None
+
+        try:
+            state = wait_until(named, NAMED_SECONDS, 0.05) or {}
+            time.sleep(WAITED)
+        finally:
+            # The command waits for as long as the dialog is open.
+            api.post("/api/browser/actions", {"action": "answer_dialog", "accept": True})
+        seen = waiting.result(30)
+    return {**seen, "dialog": (state.get("dialog") or {}).get("kind"), "message": state.get("message", "")}
+
+
+def judge_dialog(seen: dict) -> list[str]:
+    problems = unlike("the dialog of the Console's state", seen["dialog"], "confirm")
+    if seen["dialog"] and "answer_dialog" not in seen["message"]:
+        problems.append(f"it does not say what to do: {seen['message']}")
+    return problems + unlike("the command", (seen["status"], seen["text"]), ("ok", "1"))
+
+
 def look_gone(api: Api, fx: Fixture) -> dict:
     child = opened(api, fx, "waits-parent.html", "child", "child")
     begin(child, fx, "gone")
@@ -177,6 +215,8 @@ def check(report: Report, issue: str, api: Api, fx: Fixture) -> None:
                 "it waited for the page, ran once and gave its own answer")
     attempt(report, issue, "Stop of a command that waits for a busy page", lambda: look_stopped(console(), fx),
             judge_stopped, "it was answered at once and never ran, not even after the page was free")
+    attempt(report, issue, "a command that waits behind a dialog", lambda: look_dialog(console(), fx), judge_dialog,
+            "the Console's state named the dialog, and the command ran once that was answered")
     for each in kept:
         try:
             each.stop()

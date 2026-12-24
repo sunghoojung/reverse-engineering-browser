@@ -202,7 +202,10 @@ a listing, rather than failing it, then lists the documents again, from the idle
 binding or the open connection, so a selected document that navigated reads
 stale. While an action runs a command, a read waits for nothing: it reports the
 listing from before the command with `command` (`running` or `stopping`, and its
-request ID). Console
+request ID). It also looks whether the capture browser shows a dialog, and names
+it in `dialog` as `get_browser_tabs` does: a page runs no command while its dialog
+is open, and the command goes on once it is answered. This needs the Accessibility
+permission; without it `dialog` is absent, open or not. Console
 operations run to completion even when the HTTP client disconnects, so a
 dropped request cannot leave a half-written exchange. A failed exchange, a
 transfer that stalled, a record that retires the

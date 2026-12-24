@@ -46252,7 +46252,7 @@
               "status",
               "request_id"
             ],
-            "description": "Present while this session has sent an evaluate or runtime command, which waits for a busy page and then runs until it returns. The rest of the state is what it was when the command was sent; stopping means interrupt was sent."
+            "description": "Present while this session has sent an evaluate or runtime command, which waits for a busy page and then runs until it returns. The rest of the state is what it was when the command was sent; stopping means interrupt was sent. A dialog of its page holds it, and dialog then names the open one."
           }
         },
         "required": [

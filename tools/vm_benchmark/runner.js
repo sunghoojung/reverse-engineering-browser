@@ -3,12 +3,15 @@
 "use strict";
 const vm = require("node:vm");
 
+// What a page and Node both have beside the language, of that what gives its result at once. SOLVER.md lists it.
+const SHARED = {TextDecoder, TextEncoder, URL, URLSearchParams, atob, btoa, structuredClone};
+
 let text = "";
 process.stdin.on("data", (chunk) => (text += chunk));
 process.stdin.on("end", () => {
   const {code, name, inputs} = JSON.parse(text);
   // No eval, Function or Wasm from bytes, so an answer cannot unpack code it carries as data.
-  const context = vm.createContext({}, {codeGeneration: {strings: false, wasm: false}});
+  const context = vm.createContext({...SHARED}, {codeGeneration: {strings: false, wasm: false}});
   let broken = false;
   try {
     vm.runInContext(code, context, {timeout: 1000});

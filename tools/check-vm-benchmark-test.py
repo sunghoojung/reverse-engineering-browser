@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -246,11 +247,11 @@ class Scorer(unittest.TestCase):
             self.assertEqual(score.program(answer, code).wrong, corpus.TESTS, code)
 
     def test_the_answer_cannot_unpack_a_machine_it_carries(self):
-        answer = corpus.answer_of(corpus.BY_ID["c1"])
         for code in ("function recovered() { return eval('1'); }",
                      "function recovered() { return Function('return 1')(); }",
+                     "function recovered() { return TextEncoder.constructor('return 1')(); }",
                      "function recovered() { return new WebAssembly.Module(new Uint8Array([0,97,115,109,1,0,0,0])); }"):
-            self.assertEqual(score.program(answer, code).wrong, corpus.TESTS, code)
+            self.assertEqual(node.run(code, "recovered", [["", {}]]), [{"error": True}], code)
 
     def test_a_program_over_the_limit_is_not_run_and_costs_only_itself(self):
         right = perfect(corpus.BY_ID["c1"])
@@ -265,6 +266,22 @@ class Scorer(unittest.TestCase):
         right = perfect(corpus.BY_ID["c10"])
         long = right["names"] + "\n//" + "x" * (3 * score.CODE_LIMIT)
         self.assertEqual(self.result({"c10": {**right, "names": long}})["cases"]["c10"]["handlers"].score, 1.0)
+
+    def test_the_brief_lists_what_an_answer_may_use(self):
+        brief = (corpus.HERE / "SOLVER.md").read_text()
+        listed = re.findall(r"`(\w+)`", re.search(r"the language there are only (.*?)\.", brief, re.S)[1])
+        given = node.run("""function recovered() { return Object.getOwnPropertyNames(globalThis).filter((name) =>
+            typeof globalThis[name] === "function" && !(globalThis[name] instanceof Function)).sort().join(); }""", "recovered", [["", {}]])
+        self.assertEqual(given, [{"output": ",".join(sorted(listed))}])
+        missing = re.findall(r"`(\w+)`", re.search(r"is\nthere: no (.*?)\.", brief, re.S)[1])
+        used = """const btoa = (text) => "its own " + text;
+          function recovered(input, env) {
+            const bytes = structuredClone(new TextEncoder().encode(input));
+            return [Array.from(bytes), atob("aGk="), btoa("hi"), new TextDecoder().decode(new Uint8Array([195, 169])),
+                    new URL("/a?b=1", "https://a.test").search, new URLSearchParams({b: input}), MISSING.filter((name) => name in globalThis)].join("|");
+          }""".replace("MISSING", json.dumps(missing))
+        self.assertEqual(node.run(used, "recovered", [["\u00e9", {}]]),
+                         [{"output": "195,169|hi|its own hi|\u00e9|?b=1|b=%C3%A9|"}])
 
     def test_an_answer_gets_no_file(self):
         result = node.run("function f() { return process.mainModule.require('fs').readFileSync('/etc/hosts'); }",

@@ -48,6 +48,7 @@ class Site:
     position: int | None = None                 # of JavaScript: where the choice stands in its script
     script_id: int | None = None                # of recorded JavaScript: its script's number in that thread
     aside: str = ""               # why it is probably no interpreter, although it chooses like one
+    part: str = ""                # of a recording: why its counts are not those of the whole choice
     evidence: object = None       # of JavaScript samples: the records
 
     @property
@@ -146,7 +147,8 @@ def _recorded(session: Session, modules: dict[str, dict]) -> list[Site]:
     found = []
     for thread_of, ranked in ranks:
         number = thread_of["stream"]
-        whole = ranked["complete"] and number in proven
+        # What one function chose is counted whole as soon as the stream was read to its end.
+        counted = ranked["index"].get("complete") and not ranked["index"].get("error") and number in proven
         if not ranked["complete"]:
             error = ranked["index"]["error"]
             session.miss(f"part of stream {number}", error["message"] if error else ranked.get("incomplete") or
@@ -156,10 +158,11 @@ def _recorded(session: Session, modules: dict[str, dict]) -> list[Site]:
             session.miss(f"part of stream {number}", "its replay matched a recording that is not whole")
         for row in ranked["dispatchers"]:
             function, position = row["function"], row.get("source_position")
+            whole = counted and "incomplete" not in row
             stream_of = {**thread_of, "kind": function["kind"], "id": str(function["id"]), "offset": str(row["offset"])}
             common = {"counts": Counter({item["handler"]: item["count"] for item in row.get("handlers", [])}),
                       "listed_all": not row.get("handlers_truncated", True), "form": row.get("form", ""),
-                      "score": row.get("score", 0), "rows": row.get("handlers", [])}
+                      "score": row.get("score", 0), "rows": row.get("handlers", []), "part": row.get("incomplete", "")}
             if function["kind"] == "wasm":
                 module = modules.get(function["module_sha256"])
                 found.append(Site(function["module_sha256"], module["artifact_id"] if module else "", function["function"],

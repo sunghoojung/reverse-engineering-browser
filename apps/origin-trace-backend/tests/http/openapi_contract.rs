@@ -119,7 +119,7 @@ fn openapi_references_and_native_only_operations_are_consistent() {
     // A source-backed fixture for the manifest lookup deadline in evidence.rs.
     // The HTTP suite does not deliberately stall artifact I/O for five seconds.
     let deadline_schema = &spec["paths"]["/api/artifacts/{artifact_id}/content"]["get"]["responses"]
-        ["408"]["content"]["application/json"]["schema"];
+        ["504"]["content"]["application/json"]["schema"];
     assert_eq!(deadline_schema["$ref"], "#/components/schemas/Error");
     let message = "Artifact manifest read exceeded its deadline";
     assert_schema(

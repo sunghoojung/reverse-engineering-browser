@@ -207,7 +207,7 @@ pub async fn run_cancel(
         Err(_) => {
             let _ = child.kill().await;
             let _ = child.wait().await;
-            Err(Error::new(408, "Worker execution deadline exceeded")
+            Err(Error::new(504, "Worker execution deadline exceeded")
                 .with_reason(Reason::at(Code::Timeout, Phase::Worker)))
         }
     }
@@ -325,7 +325,7 @@ mod tests {
             .await
             .err()
             .unwrap();
-        assert_eq!(error.status, 408);
+        assert_eq!(error.status, 504);
         assert_eq!(error.reason.code, Code::Timeout);
         let mut noisy = Command::new("/bin/sh");
         noisy.args(["-c", "while true; do printf 0123456789; done"]);

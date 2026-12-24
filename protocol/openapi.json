@@ -1066,7 +1066,7 @@
             }
           },
           "408": {
-            "description": "The bounded request-body read deadline expired, or (timeout) the action's 25 seconds ran out before a step finished; the message says what was sent.",
+            "description": "The request body did not arrive in time, so nothing was done.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1107,6 +1107,16 @@
           },
           "503": {
             "description": "Another session is sending input. Retry explicitly.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The action's 25 seconds ran out before a step finished (timeout). The message says what was sent.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2475,16 +2485,6 @@
               }
             }
           },
-          "408": {
-            "description": "The artifact manifest lookup exceeded its deadline.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
           "499": {
             "description": "The request went away and its read stopped.",
             "content": {
@@ -2497,6 +2497,16 @@
           },
           "500": {
             "description": "Store, read, validation, or internal failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The artifact manifest index did not reach the end of the manifest within 5 s. It keeps its progress, so ask again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2656,16 +2666,6 @@
               }
             }
           },
-          "408": {
-            "description": "The artifact manifest lookup exceeded its deadline.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
           "499": {
             "description": "The request went away and its read stopped.",
             "content": {
@@ -2678,6 +2678,16 @@
           },
           "500": {
             "description": "Store, read, validation, or internal failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The artifact manifest index did not reach the end of the manifest within 5 s. It keeps its progress, so ask again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2934,16 +2944,6 @@
               }
             }
           },
-          "408": {
-            "description": "The artifact manifest lookup exceeded its deadline.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
           "499": {
             "description": "The request went away and its read stopped.",
             "content": {
@@ -2956,6 +2956,16 @@
           },
           "500": {
             "description": "Store, read, validation, or internal failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The artifact manifest index did not reach the end of the manifest within 5 s. It keeps its progress, so ask again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -3195,16 +3205,6 @@
               }
             }
           },
-          "408": {
-            "description": "The artifact manifest lookup exceeded its deadline.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
           "499": {
             "description": "The request went away and its read stopped.",
             "content": {
@@ -3217,6 +3217,16 @@
           },
           "500": {
             "description": "Store, read, validation, or internal failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The artifact manifest index did not reach the end of the manifest within 5 s. It keeps its progress, so ask again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7728,7 +7738,7 @@
             }
           },
           "408": {
-            "description": "The bounded request-body read deadline expired.",
+            "description": "The request body did not arrive in time, so nothing was done.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9573,16 +9583,6 @@
               }
             }
           },
-          "408": {
-            "description": "Artifact manifest read exceeded its deadline.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
           "413": {
             "description": "Artifact manifest scan exceeds its resource limit.",
             "content": {
@@ -9605,6 +9605,16 @@
           },
           "499": {
             "description": "The request went away and the search stopped.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The artifact manifest index did not reach the end of the manifest within 5 s. It keeps its progress, so ask again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9763,8 +9773,8 @@
               }
             }
           },
-          "408": {
-            "description": "Artifact manifest lookup or verification exceeded its deadline.",
+          "500": {
+            "description": "Store, read, validation, or integrity failure.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9773,8 +9783,8 @@
               }
             }
           },
-          "500": {
-            "description": "Store, read, validation, or integrity failure.",
+          "504": {
+            "description": "The artifact manifest index did not reach the end of the manifest within 5 s. It keeps its progress, so ask again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9935,17 +9945,6 @@
               }
             }
           },
-          "408": {
-            "description": "Artifact manifest lookup exceeded its five-second deadline.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            },
-            "x-source": "apps/origin-trace-backend/src/evidence.rs"
-          },
           "499": {
             "description": "The request went away and its verified read stopped.",
             "content": {
@@ -9955,6 +9954,17 @@
                 }
               }
             }
+          },
+          "504": {
+            "description": "The artifact manifest index did not reach the end of the manifest within 5 s. It keeps its progress, so ask again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "x-source": "apps/origin-trace-backend/src/evidence.rs"
           }
         },
         "x-source": "apps/origin-trace-backend/src/app.rs",
@@ -10087,7 +10097,7 @@
             }
           },
           "408": {
-            "description": "The bounded request-body read deadline expired; capture stop may also time out on the capture operation.",
+            "description": "The request body did not arrive in time, so nothing was done.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10098,6 +10108,16 @@
           },
           "503": {
             "description": "Clear requires supported immutable output guards and safe pinned files. Legacy unguarded stores and unsupported safe-open platforms are unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Native capture did not stop in time (timeout). The stop was delivered; stop again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10197,7 +10217,7 @@
             }
           },
           "408": {
-            "description": "The bounded request-body read deadline expired.",
+            "description": "The request body did not arrive in time, so nothing was done.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10353,7 +10373,7 @@
             }
           },
           "408": {
-            "description": "The bounded request-body read deadline expired.",
+            "description": "The request body did not arrive in time, so nothing was done.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10497,7 +10517,7 @@
             }
           },
           "408": {
-            "description": "The bounded request-body read deadline expired.",
+            "description": "The request body did not arrive in time, so nothing was done.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10508,6 +10528,16 @@
           },
           "503": {
             "description": "The local analyst runner is unavailable or could not start.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The artifact manifest index did not reach the end of the manifest within 5 s. It keeps its progress, so ask again. Nothing ran.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10824,7 +10854,7 @@
             }
           },
           "408": {
-            "description": "The bounded request-body read deadline expired.",
+            "description": "The request body did not arrive in time, so nothing was done.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10885,6 +10915,16 @@
           },
           "503": {
             "description": "Another process kept the annotation file for 10 seconds; nothing was saved.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The artifact manifest index did not reach the end of the manifest within 5 s. It keeps its progress, so ask again. Nothing ran.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11037,8 +11077,8 @@
               }
             }
           },
-          "408": {
-            "description": "The artifact manifest index did not reach the end of the manifest within 5 s. It keeps its progress, so retry.",
+          "504": {
+            "description": "The artifact manifest index did not reach the end of the manifest within 5 s. It keeps its progress, so ask again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11208,8 +11248,8 @@
               }
             }
           },
-          "408": {
-            "description": "The artifact manifest index did not reach the end of the manifest within 5 s. It keeps its progress, so retry.",
+          "504": {
+            "description": "The artifact manifest index did not reach the end of the manifest within 5 s. It keeps its progress, so ask again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11945,8 +11985,8 @@
               }
             }
           },
-          "408": {
-            "description": "The artifact manifest index did not reach the end of the manifest within 5 s. It keeps its progress, so retry.",
+          "504": {
+            "description": "The artifact manifest index did not reach the end of the manifest within 5 s. It keeps its progress, so ask again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12170,7 +12210,7 @@
             }
           },
           "408": {
-            "description": "The bounded request-body read deadline expired.",
+            "description": "The request body did not arrive in time, so nothing was done.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12201,6 +12241,16 @@
           },
           "500": {
             "description": "Artifact integrity failure or an internal run failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The artifact manifest index did not reach the end of the manifest within 5 s. It keeps its progress, so ask again. Nothing ran.",
             "content": {
               "application/json": {
                 "schema": {
@@ -12880,8 +12930,8 @@
               }
             }
           },
-          "408": {
-            "description": "The artifact manifest index did not reach the end of the manifest within 5 s. It keeps its progress, so retry.",
+          "504": {
+            "description": "The artifact manifest index did not reach the end of the manifest within 5 s. It keeps its progress, so ask again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13159,8 +13209,8 @@
               }
             }
           },
-          "408": {
-            "description": "The read exceeded its deadline.",
+          "500": {
+            "description": "Invalid identifier, unsupported input, missing artifact, or integrity failure.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13169,8 +13219,8 @@
               }
             }
           },
-          "500": {
-            "description": "Invalid identifier, unsupported input, missing artifact, or integrity failure.",
+          "504": {
+            "description": "The artifact manifest index did not reach the end of the manifest within 5 s. It keeps its progress, so ask again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13250,16 +13300,6 @@
               }
             }
           },
-          "408": {
-            "description": "The command peer did not finish a reply. Whether a command ran is unknown.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
           "422": {
             "description": "The command peer reply did not match the socket contract. Whether a command ran is unknown.",
             "content": {
@@ -13272,6 +13312,16 @@
           },
           "500": {
             "description": "Local failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The command peer did not finish a reply. Whether a command ran is unknown.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13366,7 +13416,7 @@
             }
           },
           "408": {
-            "description": "The command was sent and the peer did not finish. Whether it ran is unknown.",
+            "description": "The request body did not arrive in time, so nothing was done.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13397,6 +13447,16 @@
           },
           "503": {
             "description": "No command peer is configured or the socket could not be used. Nothing was sent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The command was sent and the peer did not finish. Whether it ran is unknown (command_outcome_unknown).",
             "content": {
               "application/json": {
                 "schema": {
@@ -13651,7 +13711,7 @@
             }
           },
           "408": {
-            "description": "The request body deadline was exceeded, or the peer did not finish its reply. Whether a sent command ran is unknown and it is not retried.",
+            "description": "The request body did not arrive in time, so nothing was done.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13682,6 +13742,16 @@
           },
           "503": {
             "description": "This session did not turn on the pausing debugger experiment (capture_options.native_debugger is false), so there is no debugger peer. Nothing was sent.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The command was sent and the peer did not finish its reply. Whether it ran is unknown (command_outcome_unknown).",
             "content": {
               "application/json": {
                 "schema": {
@@ -13854,16 +13924,6 @@
               }
             }
           },
-          "408": {
-            "description": "The native transport deadline expired. No script set changed.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
           "409": {
             "description": "A Console command waits for its page or is running; it ends when it returns or is stopped. A short action holding the session is awaited instead.",
             "content": {
@@ -13876,6 +13936,16 @@
           },
           "422": {
             "description": "Malformed native protocol reply.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The browser did not answer in time. No script set changed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13992,7 +14062,7 @@
             }
           },
           "408": {
-            "description": "The request-body read or native transport deadline expired; native execution may have occurred after a transport timeout.",
+            "description": "The request body did not arrive in time, so nothing was done.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14033,6 +14103,16 @@
           },
           "503": {
             "description": "Brave Browser Development or the Console helper is missing; the error says which one, which release has it and what works without it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The page or the browser did not answer in time. The message says whether nothing was done (timeout, or dialog_open for a dialog of the page) or whether it may have been (command_outcome_unknown).",
             "content": {
               "application/json": {
                 "schema": {
@@ -14555,7 +14635,7 @@
             }
           },
           "408": {
-            "description": "The bounded request-body read deadline expired, or (timeout) the action's 25 seconds ran out before a step finished; the message says what was sent.",
+            "description": "The request body did not arrive in time, so nothing was done.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14596,6 +14676,16 @@
           },
           "503": {
             "description": "Another session is sending input. Retry explicitly.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The action's 25 seconds ran out before a step finished (timeout). The message says what was sent.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14826,7 +14916,7 @@
             }
           },
           "408": {
-            "description": "The request body stalled past its read deadline. Validation itself has no deadline.",
+            "description": "The request body did not arrive in time, so nothing was done. Validation itself has no deadline.",
             "content": {
               "application/json": {
                 "schema": {
@@ -15034,7 +15124,7 @@
             }
           },
           "408": {
-            "description": "The request body stalled past its read deadline. The export itself has no deadline.",
+            "description": "The request body did not arrive in time, so nothing was done. The export itself has no deadline.",
             "content": {
               "application/json": {
                 "schema": {
@@ -15860,16 +15950,6 @@
               }
             }
           },
-          "408": {
-            "description": "Bounded worker timed out.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
           "500": {
             "description": "Local artifact, evidence-store, or worker I/O failure.",
             "content": {
@@ -15892,6 +15972,16 @@
           },
           "503": {
             "description": "Required worker unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The artifact manifest index did not reach the end of the manifest within 5 s. It keeps its progress, so ask again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16057,7 +16147,7 @@
             }
           },
           "408": {
-            "description": "The request-body deadline expired.",
+            "description": "The request body did not arrive in time, so nothing was done.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16256,7 +16346,7 @@
             }
           },
           "408": {
-            "description": "The request-body or artifact manifest lookup deadline expired.",
+            "description": "The request body did not arrive in time, so nothing was done.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16363,6 +16453,30 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The artifact manifest index did not reach the end of the manifest within 5 s. It keeps its progress, so ask again. Nothing ran.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "const": "no-store"
+                }
+              },
+              "X-Content-Type-Options": {
+                "schema": {
+                  "type": "string",
+                  "const": "nosniff"
                 }
               }
             }
@@ -16500,7 +16614,7 @@
             }
           },
           "408": {
-            "description": "The request body stalled past its read deadline. Comparison itself has no deadline.",
+            "description": "The request body did not arrive in time, so nothing was done. Comparison itself has no deadline.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16773,7 +16887,7 @@
             }
           },
           "408": {
-            "description": "The bounded request-body read deadline expired before control admission.",
+            "description": "The request body did not arrive in time, so nothing was done.",
             "content": {
               "application/json": {
                 "schema": {
@@ -17119,7 +17233,7 @@
             }
           },
           "408": {
-            "description": "The bounded request-body read deadline expired before control admission.",
+            "description": "The request body did not arrive in time, so nothing was done.",
             "content": {
               "application/json": {
                 "schema": {
@@ -17398,8 +17512,8 @@
               }
             }
           },
-          "408": {
-            "description": "The artifact manifest index did not reach the end of the manifest within 5 s. It keeps its progress, so retry.",
+          "504": {
+            "description": "The artifact manifest index did not reach the end of the manifest within 5 s. It keeps its progress, so ask again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -17701,7 +17815,7 @@
             }
           },
           "408": {
-            "description": "The bounded request-body read deadline expired before control admission.",
+            "description": "The request body did not arrive in time, so nothing was done.",
             "content": {
               "application/json": {
                 "schema": {
@@ -17843,7 +17957,7 @@
             }
           },
           "408": {
-            "description": "The bounded request-body read deadline expired before control admission.",
+            "description": "The request body did not arrive in time, so nothing was done.",
             "content": {
               "application/json": {
                 "schema": {
@@ -18111,16 +18225,6 @@
               }
             }
           },
-          "408": {
-            "description": "Bounded worker timed out or busy.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
-          },
           "409": {
             "description": "The analysis worker is busy.",
             "content": {
@@ -18163,6 +18267,16 @@
           },
           "503": {
             "description": "Required worker unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The artifact manifest index did not reach the end of the manifest within 5 s. It keeps its progress, so ask again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -18295,7 +18409,7 @@
             }
           },
           "408": {
-            "description": "The bounded request-body read or worker deadline expired.",
+            "description": "The request body did not arrive in time, so nothing was done.",
             "content": {
               "application/json": {
                 "schema": {
@@ -18346,6 +18460,16 @@
           },
           "503": {
             "description": "Required worker unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "The artifact manifest index did not reach the end of the manifest within 5 s. It keeps its progress, so ask again. Nothing ran.",
             "content": {
               "application/json": {
                 "schema": {
@@ -19495,7 +19619,7 @@
           "details"
         ],
         "additionalProperties": false,
-        "description": "Additive machine-readable reasons preserve the existing HTTP status and human error text. Reasons are assigned from known failure branches, never by parsing prose. Unspecified covers legacy failures without a precise classification. Neither HTTP status nor a code authorizes automatic retry; command_outcome_unknown means execution may have occurred."
+        "description": "Additive machine-readable reasons preserve the existing HTTP status and human error text. Reasons are assigned from known failure branches, never by parsing prose. Unspecified covers legacy failures without a precise classification. Neither HTTP status nor a code authorizes automatic retry; command_outcome_unknown means execution may have occurred. 408 only says that the request body did not arrive, so nothing was done: browsers send a request again by themselves after a 408. A deadline of the operation itself is 504. A client must not repeat an action after 502, 503 or 504 either."
       },
       "SafeInteger": {
         "type": "integer",
@@ -32310,7 +32434,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Signals a running broker to stop native capture and waits up to five seconds for it to exit. A timeout returns 408 after the signal was delivered; capture_state stays stop_requested and stop may be repeated. The PID must still be the process it was at backend startup.",
+              "notes": "Signals a running broker to stop native capture and waits up to five seconds for it to exit. A timeout returns 504 after the signal was delivered; capture_state stays stop_requested and stop may be repeated. The PID must still be the process it was at backend startup.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/app.rs",
@@ -63065,7 +63189,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Types text as key events, rechecking before each character that the focus is still in the page. Typing that cannot finish within the action's 25 seconds stops with 408 timeout and says how many characters were sent and whether the field was already clicked or cleared. The field is then read back: field_characters is its length, and ok is false when it does not hold the text or could not be read. Its content is never returned. A date or time is typed part by part, whatever order the field shows them in, and a text that is no date or time is refused before anything is sent. It is refused too when min and max leave several things the parts can be, and when the page moves the keyboard focus out of the field the ref names. Plain text goes where the click put the focus, and note says when that is another field. A color field is refused, since the browser opens its own color picker for it. clear selects the text through accessibility and presses Backspace, with no key combination. No action holds or sends Command, Shift, Option or Control, and nothing stays pressed when an action fails. Sends real macOS mouse or keyboard events, so pages see trusted input; it brings the capture browser to the front and moves the real pointer. A ref resolves to the element of the latest snapshot. When the page has made that element anew since, one with the same role, name and place, among the same things and without a ref of its own, is used and note says so. When that is not certain, as in rows that read alike, the ref is refused as stale (state_conflict): take a new snapshot. The element is scrolled into view first, and the button goes down only after the pointer has arrived and two hit tests in a row found the element there: one that still moves is followed for up to 10 seconds, a link that wraps is clicked on one of its lines, and one that stays covered is refused with what covers it. A checkbox or radio button the page hides behind a drawing of its own is clicked through its label, or changed with the Space key when the browser does not say where its label is, and note says so. One lock serializes input across every session on the machine.",
+              "notes": "Types text as key events, rechecking before each character that the focus is still in the page. Typing that cannot finish within the action's 25 seconds stops with 504 timeout and says how many characters were sent and whether the field was already clicked or cleared. The field is then read back: field_characters is its length, and ok is false when it does not hold the text or could not be read. Its content is never returned. A date or time is typed part by part, whatever order the field shows them in, and a text that is no date or time is refused before anything is sent. It is refused too when min and max leave several things the parts can be, and when the page moves the keyboard focus out of the field the ref names. Plain text goes where the click put the focus, and note says when that is another field. A color field is refused, since the browser opens its own color picker for it. clear selects the text through accessibility and presses Backspace, with no key combination. No action holds or sends Command, Shift, Option or Control, and nothing stays pressed when an action fails. Sends real macOS mouse or keyboard events, so pages see trusted input; it brings the capture browser to the front and moves the real pointer. A ref resolves to the element of the latest snapshot. When the page has made that element anew since, one with the same role, name and place, among the same things and without a ref of its own, is used and note says so. When that is not certain, as in rows that read alike, the ref is refused as stale (state_conflict): take a new snapshot. The element is scrolled into view first, and the button goes down only after the pointer has arrived and two hit tests in a row found the element there: one that still moves is followed for up to 10 seconds, a link that wraps is clicked on one of its lines, and one that stays covered is refused with what covers it. A checkbox or radio button the page hides behind a drawing of its own is clicked through its label, or changed with the Space key when the browser does not say where its label is, and note says so. One lock serializes input across every session on the machine.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",
@@ -63470,7 +63594,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Brings the tab or popup window at index to the front: its window with the window's own raise action, then the tab by pressing it, and if the browser ignores the press, by marking it selected. A tab the browser did not select within 3 seconds, or before the action's 25 seconds ran out, is 409 command_outcome_unknown rather than 408 timeout, since the press was already sent.",
+              "notes": "Brings the tab or popup window at index to the front: its window with the window's own raise action, then the tab by pressing it, and if the browser ignores the press, by marking it selected. A tab the browser did not select within 3 seconds, or before the action's 25 seconds ran out, is 409 command_outcome_unknown rather than 504 timeout, since the press was already sent.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",
@@ -65627,7 +65751,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Types text as key events, rechecking before each character that the focus is still in the page. Typing that cannot finish within the action's 25 seconds stops with 408 timeout and says how many characters were sent and whether the field was already clicked or cleared. The field is then read back: field_characters is its length, and ok is false when it does not hold the text. No action holds or sends Command, Shift, Option or Control, and nothing stays pressed when an action fails. Sends real macOS mouse or keyboard events, the way a person does, so pages see trusted input. It brings the capture browser to the front and moves the real pointer. The page is the tab's largest HTTP(S) web area, never DevTools, side panels or browser pages. A click is sent only when two hit tests in a row, after the pointer has arrived, find this browser's page, and the named control, under the point; only left clicks exist. A key is sent only while the keyboard focus is inside the page (Escape only needs the browser in front). One lock serializes input across every session on the machine. Nothing is sent without Accessibility; no DevTools protocol or page JavaScript is used.",
+              "notes": "Types text as key events, rechecking before each character that the focus is still in the page. Typing that cannot finish within the action's 25 seconds stops with 504 timeout and says how many characters were sent and whether the field was already clicked or cleared. The field is then read back: field_characters is its length, and ok is false when it does not hold the text. No action holds or sends Command, Shift, Option or Control, and nothing stays pressed when an action fails. Sends real macOS mouse or keyboard events, the way a person does, so pages see trusted input. It brings the capture browser to the front and moves the real pointer. The page is the tab's largest HTTP(S) web area, never DevTools, side panels or browser pages. A click is sent only when two hit tests in a row, after the pointer has arrived, find this browser's page, and the named control, under the point; only left clicks exist. A key is sent only while the keyboard focus is inside the page (Escape only needs the browser in front). One lock serializes input across every session on the machine. Nothing is sent without Accessibility; no DevTools protocol or page JavaScript is used.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/native_input.rs",

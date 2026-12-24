@@ -77,5 +77,5 @@ lists its highest single windows instead, marked `high: false`. `start` is inclu
 ## Errors
 
 `400` for a malformed, refused or unsupported request; `404` for an unknown
-artifact; `408` when the read exceeds its deadline; `500` when the stored bytes
+artifact; `504` when the read exceeds its deadline; `500` when the stored bytes
 fail size or hash verification.

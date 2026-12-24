@@ -624,7 +624,7 @@ async function checkNativeConsoleRefusals(root) {
   assert.equal(notice(), `${another}.`);
 
   // A Disconnect that the page holds up keeps the connection, and says so.
-  refuse = action => action.action === 'stop' ? [408, held] : null;
+  refuse = action => action.action === 'stop' ? [504, held] : null;
   await get('stop').click(); await settle(); connected('a refused Disconnect');
   assert.equal(notice(), held); assert.equal(get('stop').disabled, false);
   refuse = null;

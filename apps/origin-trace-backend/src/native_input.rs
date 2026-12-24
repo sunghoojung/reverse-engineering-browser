@@ -546,7 +546,7 @@ fn unsupported() -> Error {
 
 /// Runs one validated input action against the capture browser `pid`. Each
 /// step, the wait for another session's input included, gives up at `until`
-/// with 408 `timeout`.
+/// with 504 `timeout`.
 pub fn act(
     pid: i32,
     request: &Value,

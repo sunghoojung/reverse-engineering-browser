@@ -272,7 +272,7 @@ impl<D: Desk> Scene<D> {
             // answer past the client's timeout.
             if self.desk.now() >= until {
                 return Err(Error::new(
-                    408,
+                    504,
                     format!(
                         "{lead} stopped after {sent} of {} because the browser answered too slowly to finish within the action's 25 seconds. Type the rest in another action.",
                         plural(total, "character", "characters")

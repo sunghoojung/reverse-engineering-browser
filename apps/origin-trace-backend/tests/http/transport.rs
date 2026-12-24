@@ -37,6 +37,62 @@ async fn openapi_request_body_deadline_is_a_documented_json_error() {
     }
 }
 
+/// A browser built on Chromium sends a request again by itself after a 408, a
+/// POST too. So an action that answered its own deadline with it was done twice.
+#[test]
+fn only_a_request_body_that_did_not_arrive_is_answered_408() {
+    let spec = specification();
+    let mut effects = 0;
+    for (route, item) in spec["paths"].as_object().unwrap() {
+        for (method, operation) in item.as_object().unwrap() {
+            let Some(name) = operation["operationId"].as_str() else {
+                continue;
+            };
+            let late = &operation["responses"]["408"];
+            assert_eq!(late.is_object(), method == "post", "{method} {route}");
+            if method == "post" {
+                let said = late["description"].as_str().unwrap();
+                assert!(
+                    said.starts_with(
+                        "The request body did not arrive in time, so nothing was done."
+                    ) && !said.contains(" or "),
+                    "{name} says 408 for more than its request body: {said}"
+                );
+            }
+            let execution = operation["x-reb-execution"].to_string();
+            assert!(!execution.contains("408"), "{name}: {execution}");
+            if operation["x-reb-execution"]["effects"] != json!([]) {
+                effects += 1;
+            }
+        }
+    }
+    assert!(effects > 15, "{effects} operations with an effect");
+    // Every action is answered by this code, so nothing else in it may name the
+    // status: a deadline of an operation is 504.
+    fn sources(folder: &std::path::Path, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+            if name == "tests" || name == "tests.rs" {
+                continue;
+            } else if path.is_dir() {
+                sources(&path, found);
+            } else if name.ends_with(".rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                found.extend(
+                    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                        .filter(|word| ["408", "408u16", "REQUEST_TIMEOUT"].contains(word))
+                        .map(|_| path.display().to_string()),
+                );
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut found = Vec::new();
+    sources(&root, &mut found);
+    assert_eq!(found, [root.join("app/http.rs").display().to_string()]);
+}
+
 #[tokio::test]
 async fn incomplete_request_body_keeps_coarse_reason_and_legacy_text() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

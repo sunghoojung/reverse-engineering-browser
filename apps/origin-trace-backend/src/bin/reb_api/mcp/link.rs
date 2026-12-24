@@ -1,8 +1,10 @@
 //! The session a connection is bound to: the one it was opened on, or the one
-//! it started. Each call is checked against it before it is sent, and what a
-//! call finds out about the session is applied here.
+//! it started, which it goes on reading when it is over. Each call is checked
+//! against it before it is sent, and what a call finds out about the session is
+//! applied here.
 use super::admission::{Admission, admitted};
 use super::arguments;
+use super::ended::{Ended, Refused};
 use super::flights::{Call, ends_session, tool};
 use super::kept::Kept;
 use super::listing::binary_response;
@@ -10,8 +12,8 @@ use super::polled::Poll;
 use super::results::tool_message;
 use super::schema::input_schema;
 use super::session::{
-    NOT_STARTED_HERE, Over, START_TOOL, Session, StartOptions, UNBOUND, end_started, is_gone,
-    session_operations, start_options, start_session,
+    After, NOT_STARTED_HERE, Over, START_TOOL, Session, StartOptions, UNBOUND, end_started,
+    is_gone, say_next, session_operations, start_options, start_session,
 };
 use super::transport::{rpc_error, rpc_result};
 use super::{Catalog, Connection, dispatch};
@@ -52,8 +54,11 @@ pub(super) struct Link {
     /// evidence. Every later call is checked against that binding again.
     home: Option<Binding>,
     /// The session started last, and the answer while there is none.
-    session: Option<Session>,
+    session: Option<Arc<Session>>,
     unbound: String,
+    /// Set while the connection reads that session after its end. It has no API
+    /// root then: a call opens one over the files.
+    reading: Option<Arc<Ended>>,
     /// What became of the session before this one, for the calls it left.
     gone: String,
     /// Counts the sessions this connection was bound to, one after another.
@@ -84,6 +89,8 @@ pub(super) struct CallTask {
     base: Option<String>,
     guard: McpEndpointGuard,
     started_here: bool,
+    /// The session that is over and read, instead of a running one.
+    ended: Option<Arc<Ended>>,
     binding: u64,
     number: u64,
     id: Value,
@@ -122,6 +129,10 @@ enum Outcome {
     Lost,
     /// `session_action` end was answered.
     Ended,
+    /// The session that is over cannot be read, for this reason.
+    Unreadable(String),
+    /// A start brought no session up.
+    NotStarted,
     /// The backend is another instance than the one that was selected.
     Changed,
     #[cfg(unix)]
@@ -150,6 +161,7 @@ impl Link {
             started_here: false,
             session: None,
             unbound: UNBOUND.to_owned(),
+            reading: None,
             gone: String::new(),
             binding: 0,
             since: 0,
@@ -171,6 +183,18 @@ impl Link {
                     -32602,
                     "Operation is outside this connection's projection. No request was sent",
                 ));
+            }
+            if call.number >= self.since
+                && let Some(ended) = self.reading.clone()
+            {
+                if !ends_session(message) {
+                    let refusal = ended.session.drives_nothing(name);
+                    return Admit::Answer(rpc_result(id, tool_message(refusal, true)));
+                }
+                // Ended once more, the connection leaves it.
+                let left = ended.session.left(self.home.is_some());
+                self.leave(left.clone(), call.number + 1);
+                return Admit::Answer(rpc_result(id, tool_message(left, false)));
             }
             if call.number >= self.since && self.base.is_some() && !self.started_here {
                 return Admit::Answer(rpc_result(
@@ -200,6 +224,7 @@ impl Link {
                 self.lose(Over::Replaced, call.number + 1);
                 self.unbound = UNBOUND.to_owned();
             }
+            // A start that fails leaves the connection where this puts it.
             return Admit::Run(Task::Start(Box::new(StartTask {
                 timeout: self.timeout,
                 previous,
@@ -216,6 +241,9 @@ impl Link {
         // It waited for a session that is over, so it is never sent to another.
         if operation && call.number < self.since {
             return Admit::Answer(rpc_result(id, tool_message(&*self.unbound, true)));
+        }
+        if operation && self.reading.is_some() {
+            return Admit::Run(self.task(call, None));
         }
         // The session this connection started is its own to lose: a browser
         // closed by hand ends the session and never the connection.
@@ -251,6 +279,7 @@ impl Link {
             base,
             guard: self.guard.clone(),
             started_here: self.started_here,
+            ended: self.reading.clone(),
             binding: self.binding,
             number: call.number,
             id: call.id.clone(),
@@ -283,14 +312,22 @@ impl Link {
             Outcome::Changed => return (response, true),
             #[cfg(unix)]
             Outcome::Started(started) => {
-                self.session = Some(Session::of(&started));
-                // The only rebinding: to the exact instance this call started.
+                // To the exact instance this call started.
                 self.base = Some(started.endpoint.clone());
                 self.guard
-                    .rebind(started.endpoint_file, started.instance_id);
+                    .rebind(started.endpoint_file.clone(), started.instance_id.clone());
+                self.session = Some(Arc::new(Session::of(*started)));
+                self.reading = None;
                 self.started_here = true;
                 self.binding += 1;
             }
+            Outcome::NotStarted => {
+                if let Some(ended) = &self.reading {
+                    let after = ended.session.after(self.home.is_some());
+                    note(&mut response, &ended.session.stays(after));
+                }
+            }
+            Outcome::Unreadable(why) => self.leave(why, next),
             Outcome::Lost => {
                 self.lose(Over::Stopped, next);
                 note(&mut response, &self.gone);
@@ -299,6 +336,7 @@ impl Link {
             // work: wait for a new start, or retire the connection.
             Outcome::Ended if self.admission.allow_session_start => {
                 self.lose(Over::Ended, sent.map_or(next, |sent| sent.number + 1));
+                say_next(&mut response["result"], &self.gone);
             }
             Outcome::Ended => self.guard.retired = true,
         }
@@ -313,16 +351,26 @@ impl Link {
     /// The session this connection started is over: the calls before `since`
     /// that still wait were for it, and are answered so.
     fn lose(&mut self, why: Over, since: u64) {
-        let home = self.home.is_some();
-        (self.gone, self.unbound) = match &self.session {
-            Some(session) => {
-                let gone = session.over(why, home);
-                let unbound = format!("{gone} No request was sent.");
-                (gone, unbound)
-            }
-            None => (UNBOUND.to_owned(), UNBOUND.to_owned()),
-        };
         self.go_home(since);
+        let Some(session) = self.session.clone() else {
+            (self.gone, self.unbound) = (UNBOUND.to_owned(), UNBOUND.to_owned());
+            return;
+        };
+        let after = session.after(self.home.is_some());
+        self.gone = session.over(why, after);
+        self.unbound = format!("{} No request was sent.", self.gone);
+        if matches!(after, After::Reading { .. }) {
+            self.base = None;
+            self.reading = Some(Arc::new(Ended::of(session)));
+        }
+    }
+
+    /// Stops reading a session that is over. `why` is for the calls before `since`
+    /// that still wait, and for every one while the connection has no session.
+    fn leave(&mut self, why: String, since: u64) {
+        self.reading = None;
+        self.go_home(since);
+        self.unbound = why;
     }
 
     /// Back to the session the connection was opened on, or to none.
@@ -385,11 +433,13 @@ impl StartTask {
         }
         let (result, started) = start_session(&self.options).await;
         #[cfg(unix)]
-        let outcome = started.map_or(Outcome::Same, |started| Outcome::Started(Box::new(started)));
+        let outcome = started.map_or(Outcome::NotStarted, |started| {
+            Outcome::Started(Box::new(started))
+        });
         #[cfg(not(unix))]
         let outcome = {
             let _ = started;
-            Outcome::Same
+            Outcome::NotStarted
         };
         let mut done = Done {
             response: rpc_result(&self.id, result),
@@ -422,18 +472,23 @@ impl Done {
         #[cfg(unix)]
         if let Outcome::Started(started) = &self.outcome {
             end_started(&started.endpoint, Some(&started.instance_id), timeout).await;
-            self.outcome = Outcome::Same;
+            self.outcome = Outcome::NotStarted;
         }
     }
 }
 
 impl CallTask {
     async fn run(mut self) -> Done {
+        let refused = self.open_ended().await;
         let polled = tool(&self.message).and_then(|tool| {
             let body = &self.message["params"]["arguments"]["body"];
             Poll::of(self.connection().backend(), tool, body)
         });
-        let (response, outcome) = match self.preflight().await {
+        let refused = match refused {
+            Some(refused) => Some(refused),
+            None => self.preflight().await,
+        };
+        let (response, outcome) = match refused {
             Some(refused) => refused,
             None => self.send().await,
         };
@@ -447,6 +502,22 @@ impl CallTask {
             }),
             polled,
         }
+    }
+
+    /// Opens the session that is over, when the call reads one, with the call's
+    /// answer when that cannot be done.
+    async fn open_ended(&mut self) -> Option<(Value, Outcome)> {
+        let ended = self.ended.clone()?;
+        let (why, outcome) = match ended.open(&mut self.guard).await {
+            Ok(base) => {
+                self.base = Some(base);
+                return None;
+            }
+            #[cfg(unix)]
+            Err(Refused::Ending(why)) => (why, Outcome::Same),
+            Err(Refused::Failed(why)) => (why.clone(), Outcome::Unreadable(why)),
+        };
+        Some((rpc_result(&self.id, tool_message(why, true)), outcome))
     }
 
     fn connection(&self) -> Connection<'_> {
@@ -468,7 +539,10 @@ impl CallTask {
         let name = tool(&self.message)?;
         let (spec, ops) = (&self.catalog.spec, &self.catalog.ops);
         let (_, _, definition) = ops.get(name)?;
+        // The session that is over is read on purpose, and said to be over, so it
+        // is no idle backend taken for a live one.
         if !self.guard.require_live
+            || self.ended.is_some()
             || !admitted(spec, self.admission, name, definition)
             || binary_response(definition)
         {
@@ -529,6 +603,7 @@ impl CallTask {
         // A session can end while a call is under way, too: its browser is
         // closed by hand, or another client ends it.
         if response["result"]["isError"] == true
+            && self.ended.is_none()
             && let Some(current) = self.base.as_deref()
         {
             let closing = response["result"]["content"][0]["text"]

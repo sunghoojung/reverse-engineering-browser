@@ -258,7 +258,7 @@ index 551d4ca..dfdfd4d 100644
 +  ]
  }
 diff --git a/third_party/blink/renderer/modules/websockets/dom_websocket.cc b/third_party/blink/renderer/modules/websockets/dom_websocket.cc
-index 8cbcf7f..2c2872f 100644
+index 8cbcf7f..a0904c8 100644
 --- a/third_party/blink/renderer/modules/websockets/dom_websocket.cc
 +++ b/third_party/blink/renderer/modules/websockets/dom_websocket.cc
 @@ -38,6 +38,7 @@
@@ -277,6 +277,16 @@ index 8cbcf7f..2c2872f 100644
        channel_->Fail("Page entered Back-Forward Cache.",
                       mojom::blink::ConsoleMessageLevel::kError,
                       CaptureSourceLocation(context));
+@@ -723,6 +725,9 @@ void DOMWebSocket::DidClose(
+                    all_data_has_been_consumed &&
+                    closing_handshake_completion == kClosingHandshakeComplete &&
+                    code != WebSocketChannel::kCloseEventCodeAbnormalClosure;
++  if (!was_clean && closing_handshake_completion == kClosingHandshakeComplete) {
++    channel_->NoteRebEnd(reb::kNativeWebSocketPageUncleanReason);
++  }
+   common_.SetState(kClosed);
+ 
+   ReleaseChannel();
 diff --git a/third_party/blink/renderer/modules/websockets/websocket_channel.h b/third_party/blink/renderer/modules/websockets/websocket_channel.h
 index 39ae4cb..aeb6d59 100644
 --- a/third_party/blink/renderer/modules/websockets/websocket_channel.h
@@ -523,3 +533,25 @@ index 7c76463..3e31b03 100644
      channel->Fail("WebSocket is closed before the connection is established.",
                    mojom::ConsoleMessageLevel::kWarning,
                    MakeGarbageCollected<SourceLocation>(String(), String(), 0, 0,
+diff --git a/third_party/blink/renderer/modules/websockets/websocket_stream.cc b/third_party/blink/renderer/modules/websockets/websocket_stream.cc
+index f23c7e4..3a2bc43 100644
+--- a/third_party/blink/renderer/modules/websockets/websocket_stream.cc
++++ b/third_party/blink/renderer/modules/websockets/websocket_stream.cc
+@@ -10,6 +10,7 @@
+ #include <string>
+ #include <utility>
+ 
++#include "brave/components/reverse_engineering_browser/common/native_websocket.h"
+ #include "third_party/blink/renderer/bindings/core/v8/capture_source_location.h"
+ #include "third_party/blink/renderer/bindings/core/v8/idl_types.h"
+ #include "third_party/blink/renderer/bindings/core/v8/native_value_traits_impl.h"
+@@ -614,6 +615,9 @@ void WebSocketStream::DidClose(
+                    all_data_was_consumed &&
+                    closing_handshake_completion == kClosingHandshakeComplete &&
+                    code != WebSocketChannel::kCloseEventCodeAbnormalClosure;
++  if (!was_clean && closing_handshake_completion == kClosingHandshakeComplete) {
++    channel_->NoteRebEnd(reb::kNativeWebSocketPageUncleanReason);
++  }
+   common_.SetState(WebSocketCommon::kClosed);
+ 
+   channel_->Disconnect();

@@ -2177,8 +2177,10 @@ named by its `direction` and its `number` in that direction, from 0, which never
 `position` is where it stands among both. Messages in a segment that is not
 stored are one item with `not_stored` (the range in each direction) and `missing`
 (why). A message has `complete: false` and `missing` when part of it is not
-stored, and `wire_length` null when its size on the wire was not found or not
-observed; `wire_bytes` of the connection is the exact sum, or null.
+stored, or `unfinished` when all of it that came is stored and its end never
+came, since the connection or its capture ended first. `wire_length` is null when
+its size on the wire was not found or not observed; `wire_bytes` of the
+connection is the exact sum, or null.
 `preview` is the start of what it held, at most `preview_bytes` (default 256, up to
 4,096); a session without content has none, and its messages say
 `missing: not_kept`.
@@ -2198,7 +2200,8 @@ segment is checked against its digest. `holes` names the bytes that are missing,
 and `next_offset` goes on behind them. The content route writes a message to a
 private temporary file as it reads it, so one of any size is never whole in
 memory, and stops at the first hole: `X-Message-Whole` is then `false` and
-`X-Message-Bytes` says how long the message was.
+`X-Message-Bytes` says how long the message was. It is `false` too, as `complete`
+of `get_websocket_message` is, for a message whose end is not recorded.
 
 A handshake can be sent twice, for a sign-in or because the reused connection had
 just closed. `get_request_headers` then has a `network` block for each time, in
@@ -2249,7 +2252,8 @@ transfer ends as HTTP ends one is whole.
   status and `redirectURL`, the next hop's URL. One that
   [nothing followed](native-network-v3.md#redirects-that-are-not-followed) has
   no next hop: its entry is the last, `redirectURL` still names the target, from
-  its record or the `location` header, and `_reb.redirect_not_followed` is true.
+  its record or the `location` header (all there is of one a service worker
+  answered with), and `_reb.redirect_not_followed` is true.
   A request that failed or was interrupted keeps its entry with status 0, and
   so does one still open that had no answer yet; one that had begun to answer
   has the status of that answer. `_reb.outcome` says which: `redirect`,
@@ -2277,7 +2281,7 @@ transfer ends as HTTP ends one is whole.
   false. The URL is absolute all the same, since a strict HAR reader refuses the
   whole archive over one that is not: it is what was recorded and nothing more,
   such as `https://example.test`, with `unknown:` for a scheme that was not
-  recorded, and `request.comment` says what it lacks.
+  recorded or not named, and `request.comment` says what it lacks.
 - `httpVersion` is the protocol the final response negotiated, in the form
   HAR 1.2 shows and Firefox writes: `HTTP/1.1`, `HTTP/2` for `h2` or `HTTP/3`
   for `h3`. Readers do not know the captured tokens: ZAP drops an `h2` entry and
@@ -2317,9 +2321,11 @@ transfer ends as HTTP ends one is whole.
   `time` in seconds, `opcode` (1 text, 2 binary) and `data`, the text or the
   base64 of the bytes. `_reb_number` is its number among those of its direction.
   A message that is not whole ends where its stored bytes do and has its length
-  in `_reb_length` and the reason in `_reb_missing` (`not_kept` in a session
-  without contents); one the store lacks is not listed, so the numbers step past
-  it, and `_reb.missing` has the part `websocket_messages` with the reason.
+  in `_reb_length` and the reason in `_reb_missing`: `not_kept` in a session
+  without contents, `unfinished` when its end is not recorded, or why its bytes
+  are not stored. One the store lacks is not listed, so the numbers step past it.
+  `_reb.missing` has the part `websocket_messages` once with each of these
+  reasons, so an archive with a message that was cut is not `complete`.
   `_reb.websocket` is the connection as `get_requests` describes it. Each
   segment of the log is checked against its record before the entry is written,
   and one is in memory at a time, so a message of any size and any number of
@@ -2535,7 +2541,8 @@ nothing in the answer was captured from the page), `verdict`, `recorded_stream` 
 `agreed_to_word`, the word of the recorded stream up to which the replay agreed with
 it. An answer without `replay` is about the recording. The stream of a replay keeps
 the recorded number, and its words and steps are counted anew. A replay that `failed`
-or is `unfinished` answers 404, and nothing starts a replay from here.
+or is `unfinished` answers 404, and none of these operations starts a replay. One
+does, for [the states of a guest VM](#guest-vm-states).
 A replay that `left` or was `refused` ran on with steps the page never took. Its
 answers then have two more fields in `replay`: `proven_to_step`, the first of its own
 steps not known to be what the page did (`null` while its index does not reach there),
@@ -2826,6 +2833,122 @@ checks: it refuses, removing nothing, while the recorder holds the folder) and
 before the events and every other step, so that no later failure leaves them
 behind; a clear that cannot remove one answers 500 and finishes when repeated.
 An evidence package never contains any of them.
+
+## Guest VM states
+
+Nine operations read what a guest VM held at every step of a replay, and start the
+replay that keeps it. [The design](../docs/product/vm-states-v1.md) says how the VM
+and its registers are found, and [the file format](vm-states-v1.md) what is read.
+Every value is captured content, so through `reb-api mcp` all nine are listed only
+with `--allow-content`; `vm_state_action` needs `--allow-effects` as well.
+
+- `GET /api/recording/states` (`get_vm_states`): the replays that hold states, each
+  with its `sites` (a followed dispatcher each, with the verdict of the job's short
+  look) and what the search that made it came to (`search`: its `outcome`, `error`,
+  `threads` and `not_looked_at`, or null when that is not known), the `job`, and
+  `tools`, which says whether a job can be started here and what is missing. `wait_ms`
+  (0 to 60000) waits for a running job to end; at most eight reads wait at once, the
+  event waits included.
+- `POST /api/recording/states/actions` (`vm_state_action`): `start` with
+  `confirm_offline_execution: true` plays the recording again, offline, and answers
+  at once with the job. Without the confirmation it is 400 and nothing is read. 409
+  `state_conflict` when the session still records or has no recording to replay, when
+  a job runs, here or in another backend on the same session, or when the replay
+  program is not here. `stream` names a thread, `dispatcher` one place of
+  `get_recording_dispatchers` (with its `stream` when the recording has more than one,
+  since the ID of a place belongs to one thread), and `most_steps` ends the states of
+  each VM after so many steps; the default is every step. `stop` ends the job and the
+  program it started.
+- `GET /api/recording/states/machine` (`get_vm_machine`): the verdict, `roles` and
+  `operations`.
+- `GET /api/recording/states/program` (`get_vm_program`): the program as it ran.
+- `GET /api/recording/states/steps` (`get_vm_steps`): the run, filtered by
+  `operation`, `at` (a place in the program) or `writes` (a cell).
+- `GET /api/recording/states/at` (`get_vm_state`): everything that has a role, at
+  one step, with what changed since another.
+- `GET /api/recording/states/value` (`get_vm_value`): one value in full, in pages.
+- `GET /api/recording/states/trace` (`trace_vm_value`): what a value was made of, or
+  what used it.
+- `GET /api/recording/states/pictures` (`get_vm_pictures`): how values behave over
+  many steps, in as many numbers as a picture has columns.
+
+The seven reads of one VM take `replay` (from `get_vm_states`) and `site` (default
+0), and `position`, `program` and `operation_offset`, which name another value for
+these roles, or another distance between the position and the operation, when the
+search was wrong. They change that answer only. When two distances fit nearly as well,
+`get_vm_machine` gives the second as `other_offset`.
+
+Read `note` of `get_vm_machine` before its roles. It says what could not be told apart
+and what the search left out for its size, with how many there were. `verdict` `none`
+means that this search found no VM, which is no proof that there is none. A machine of
+which hardly an instruction is understood is never `strong`.
+
+An interpreter that ran several programs has one row for each in `codes` of
+`get_vm_machine`. A place in a program means something only with its `code`, so
+`get_vm_program`, and `get_vm_steps` with `at`, take one (default 0), and each row
+says which it is of. A program that is decrypted where it stands, once or each time it
+runs, is one program.
+
+`does` says what an instruction did, and `understood` whether that is certain:
+
+- the rule was computed at the step that is shown and gave what the instruction left, and
+  chance would hardly have found one that fits as often (`checks` runs);
+- no other rule that such an instruction can have fits all of its runs as well and says
+  something else, but for a sum that is cut to 32 bits, which shows only once one was more;
+- a jump went where its condition says;
+- nothing else changed, and nothing was taken off the stack that `does` leaves out;
+- no `other_offset` names a second place where the operation can stand.
+
+Otherwise the words say `maybe`, name both rules when two fit, or say only what changed. A
+jump that was taken each time and can have a condition all the same `goes to 36, as each
+time it ran`. `jumped` is null when nothing tells whether the instruction jumped.
+
+`interpreter_changes` counts what changed and is taken for the interpreter's own: its
+position, a copy of what the instruction worked with, and an instruction it decrypts where
+it stands. In WebAssembly, a local or global that nobody knows the use of is named in
+`wrote` when what it got is no such copy.
+
+A stack is listed from its bottom, `top` is its last item, and of a long list
+`items_left` counts what is not shown. A slot of eight bytes in WebAssembly is shown the
+way the rules of the machine take it: as a whole number, as a number with its kind, or as
+a floating one. When no rule tells, it is its sixteen digits after `0x`.
+
+`call` of `get_vm_state` is the call of the guest's own that the step is in. A register
+of another call is another value, so `set_by`, `next_change` and `trace_vm_value` stay
+inside it. A trace that had to stop has `unfinished`. `steps_unread` counts the steps on the
+way whose instruction is not understood, so that it can have read the value too, and
+`first_unread` is the first of them.
+
+A job ends with one `outcome`. `followed` has a VM and every step of it (or as many as
+`most_steps` asked for). `no_machine` and `no_dispatcher` are said only when every thread
+was searched and its replay ran as the recording did. When none was found and a thread
+could not be searched, or its replay left the recording, the job is `failed`, since a VM
+can still be there: `error` names each such thread with its reason, and `threads` lists
+all. `not_reached` means that no state could be kept at the `dispatcher` that was named,
+mostly as the replay never came to it. `failed` and `stopped` keep the short look when it
+had found a VM, so `replay` and `site` can be there as well; `most_steps` of that site
+says that these are its first steps only. `error` can hold what the replay program
+printed while it ran the captured code, so it is captured content too.
+
+A search that found a VM takes the place of older ones: the replays that such jobs made
+for the same places of the same thread, with no more steps of any, are removed. A read of
+one of their numbers is 404 and names the replay that took its place. A replay that a
+person made with `tools/replay-recording.py` is never removed. All of them go with the
+session's folder.
+
+A *step* is one instruction of the guest VM, from 0. A *cell* is one thing that can
+change: `12` is what stands at place 12, `12.length` the length of its list, `12[7]`
+an item, and `12@4096` the four bytes at address 4096 of a memory. Places are
+numbered in the order the replay met them, so an ID holds for one site of one replay.
+Every answer has `replay`, with the verdict of that replay: nothing in it was
+captured from the page.
+
+The first read of a machine reads the whole file and works out its roles; the four
+machines read last stay in memory. Reads that ask for the same machine at once share
+one search, which ends when the last of them has gone. A file that does not hold what
+the format says is 422 with the byte it fails at. Only a replay with a verdict is read; a job removes what
+a replay without one leaves. `whole` is false when the file has no end record: the steps
+it has are read, and `left_out` is not known.
 
 ## Cross-references
 

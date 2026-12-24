@@ -141,6 +141,23 @@ pub struct Options {
     pub deobfuscator: Option<PathBuf>,
     #[arg(long)]
     pub analyst_runner: Option<PathBuf>,
+    /// The launcher of offline replays (`tools/replay-recording.py`), which cuts the
+    /// replay program off from the network and from everything it does not need.
+    #[arg(long, env = "REB_REPLAY_LAUNCHER")]
+    pub replay_launcher: Option<PathBuf>,
+    /// The replay program, `reb-replay`. Without it no replay is started from here.
+    #[arg(long, env = "REB_REPLAY_PROGRAM")]
+    pub replay_program: Option<PathBuf>,
+    /// The browser that recorded, when it is not `--brave-binary`: the replay program
+    /// is looked for beside it. It is never started from here.
+    #[arg(long)]
+    pub replay_browser: Option<PathBuf>,
+    /// The `tools/global-shape` dumps of the browser that recorded: of a document's
+    /// global, and one for each kind of worker, split by `:` or given again.
+    #[arg(long, env = "REB_REPLAY_GLOBAL")]
+    pub replay_global: Option<PathBuf>,
+    #[arg(long, env = "REB_REPLAY_WORKER_GLOBAL", value_delimiter = ':')]
+    pub replay_worker_global: Vec<PathBuf>,
     #[arg(long)]
     pub ui_directory: Option<PathBuf>,
     #[arg(long)]
@@ -217,6 +234,10 @@ impl Options {
             &mut self.brave_profile,
             &mut self.deobfuscator,
             &mut self.analyst_runner,
+            &mut self.replay_launcher,
+            &mut self.replay_program,
+            &mut self.replay_browser,
+            &mut self.replay_global,
             &mut self.ui_directory,
             &mut self.socket,
             &mut self.artifact_socket,
@@ -231,6 +252,7 @@ impl Options {
         ]
         .into_iter()
         .flatten()
+        .chain(&mut self.replay_worker_global)
         {
             if !path.is_absolute() {
                 *path = current.join(&*path);

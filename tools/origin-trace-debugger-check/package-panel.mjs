@@ -11,6 +11,8 @@ import {countTextSource} from '../count-text-source.mjs';
 // Minimal DOM tests exercise the actual panel's event listeners and ownership.
 // They are not rendered, pointer-hit-test, native WebKit or visual QA.
 const packageSource = countTextSource + await readFile(join(root, 'apps/research-ui/evidence_package.js'), 'utf8');
+const responses = await readFile(join(root, 'apps/research-ui/evidence_models_responses.js'), 'utf8');
+const cutText = responses.slice(responses.indexOf('      const artifactCompletions = '), responses.indexOf('      function isArtifact('));
 function packagePanelFixture(native = false) {
   let copyResolve, downloadBlob, downloads = 0, copies = 0;
   const packageDocument = {activeElement:null,body:null};
@@ -35,7 +37,7 @@ function packagePanelFixture(native = false) {
   let pending = null;
   const calls=[];
   const fetcher=async(url,options)=>{calls.push({url,options});if(pending) return new Promise(resolve=>pending.push({resolve,options}));return url.endsWith('/export')?new Response(packageGoldenBytes):Response.json(packageValid);};
-  const create = runInNewContext(packageSource+';createEvidencePackagePanel', {document:packageDocument,location:{protocol:'http:'},fetch:fetcher,
+  const create = runInNewContext(packageSource+cutText+';createEvidencePackagePanel', {document:packageDocument,location:{protocol:'http:'},fetch:fetcher,
     TextEncoder,TextDecoder,Uint8Array,AbortController,setTimeout,clearTimeout,setInterval,clearInterval,Blob,
     URL:{createObjectURL:blob=>{downloadBlob=blob;return 'blob:synthetic';},revokeObjectURL(){}},
     navigator:{clipboard:{writeText:()=>{copies++;return new Promise(resolve=>{copyResolve=resolve;});}}}});
@@ -52,6 +54,11 @@ await panel.nodes.export.emit('click');
 assert.equal(panel.panel.controller.model.status,'ready'); assert.equal(panel.downloads,0); assert.equal(panel.copies,0,'Validation must never copy automatically');
 assert.match(panel.nodes.report.textContent,/Authenticity.*not established/); assert.match(panel.nodes.report.textContent,/Unknown historical facts/);
 assert.match(panel.nodes.report.textContent,/markers.*overlap/i); assert.match(panel.nodes.report.textContent,/time 10 ns/);
+assert.doesNotMatch(panel.nodes.report.textContent,/cut short/i);
+const cutPanel=packagePanelFixture(), cutPackage=structuredClone(packageGolden); cutPackage.records.artifacts[0].completion='aborted';
+const cutBytes=new TextEncoder().encode(JSON.stringify(cutPackage));
+await cutPanel.panel.controller.validate({size:cutBytes.length,arrayBuffer:async()=>cutBytes.buffer});
+assert.match(cutPanel.nodes.report.textContent,/Cut short: the answer broke off/,'A package says that a script in it is not whole');
 await panel.nodes.download.emit('click'); assert.equal(panel.downloads,1); assert.deepEqual(new Uint8Array(await panel.blob.arrayBuffer()),packageGoldenBytes);
 const staleCopy=panel.nodes.copy.emit('click'); assert.equal(panel.copies,1); await panel.nodes.clear.emit('click');
 const clearedNotice=panel.nodes.notice.textContent;panel.resolveCopy();await staleCopy;assert.equal(panel.nodes.notice.textContent,clearedNotice);

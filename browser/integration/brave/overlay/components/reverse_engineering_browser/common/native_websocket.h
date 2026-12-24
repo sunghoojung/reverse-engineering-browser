@@ -31,7 +31,7 @@ inline constexpr std::size_t kNativeWebSocketExtensionsBytes = 112;
 // The longest reason a close frame has room for.
 inline constexpr std::size_t kNativeWebSocketReasonBytes = 123;
 
-// Why a side closed a pipe of a connection, for the relay between them
+// Why a side closed a pipe of a connection, for its recorder
 // (browser/native_websocket_connection.h). Neither the page nor the network
 // service reads a reason.
 // Brave's Shields refused it (Brave patch 0030).
@@ -44,6 +44,9 @@ inline constexpr std::uint32_t kNativeWebSocketThrottleReason = 0x52454203;
 inline constexpr std::uint32_t kNativeWebSocketPageErrorReason = 0x52454204;
 // The page entered the back/forward cache, which ends its connections.
 inline constexpr std::uint32_t kNativeWebSocketPageCachedReason = 0x52454205;
+// The closing handshake was whole, and the page is told that the connection did
+// not end cleanly, since it had data left that did not leave it.
+inline constexpr std::uint32_t kNativeWebSocketPageUncleanReason = 0x52454206;
 
 enum class NativeWebSocketDirection : std::uint8_t {
   kSent = 1,

@@ -19,11 +19,14 @@ final class StoredEvidenceBackend {
     "/api/artifacts/search", "/api/backend-map", "/api/session/summary", "/api/session/completeness", "/api/session/context",
     "/api/xrefs", "/api/flow-graph", "/api/flow-graph/paths", "/api/js-invocation-sites", "/api/wasm/runs", "/api/wasm/runs/memory",
     "/api/analysis/vm", "/api/analysis/vm/opcodes", "/api/analysis/vm/host-links", "/api/analysis/vm/experiments",
+    "/api/recording/states", "/api/recording/states/machine", "/api/recording/states/program", "/api/recording/states/steps",
+    "/api/recording/states/at", "/api/recording/states/value", "/api/recording/states/trace", "/api/recording/states/pictures",
   ]
   static let postRoutes: Set<String> = [
     "/api/native-debugger/actions", "/api/wasm/annotations/actions", "/api/wasm/runs", "/api/graph-layout",
     "/api/evidence/packages/export", "/api/evidence/packages/validate", "/api/evidence/packages/compare", "/api/float32/compare",
     "/api/analysis/vm/packs/apply", "/api/analysis/vm/packs/compare", "/api/analysis/vm/experiments", "/api/js-invocation-sites/actions",
+    "/api/recording/states/actions",
   ]
   // What cannot work without a running session, with what the page is told. Nothing else may be refused for being in
   // a stored window.

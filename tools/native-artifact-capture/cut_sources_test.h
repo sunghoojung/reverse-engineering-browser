@@ -113,13 +113,44 @@ void CutSources(const std::filesystem::path& output) {
   deliver(alone, End::kSourceClosed);
   complete(alone, -354);
   check(alone, "aborted", "aborted", "A script of a session that records no requests");
-  // A stop by hand between the last byte and the end keeps the bytes.
+  // A stop by hand keeps every script with what arrived of it, whatever it still
+  // waits for: the end of its request, its last bytes, or its first.
+  using Completion = reb::NativeArtifactBodyCompletion;
   const auto last = open("text/javascript");
   deliver(last, End::kSourceClosed);
+  const auto arriving = open("application/wasm");
+  NativeArtifactBodyTee::Deliver(arriving.pipe, half);
+  // Its request ended, but bytes of it are still on their way.
+  const auto behind = open("text/javascript");
+  NativeArtifactBodyTee::Deliver(behind.pipe, half);
+  complete(behind, 0);
+  const auto failed = open("text/javascript");
+  NativeArtifactBodyTee::Deliver(failed.pipe, half);
+  complete(failed, -354);
+  const auto started = open("text/javascript");
+  const auto from = events.size();
   sink.SetEmitter(nullptr, 0, 0, 0);
-  Check(transfers.at(last.artifact)->ended && transfers.at(last.artifact)->completion ==
-                                                  reb::NativeArtifactBodyCompletion::kUnobserved,
-        "A script that waited for its end is kept when the session stops");
+  for (const auto& [cut, completion, size] :
+       {std::tuple{last, Completion::kUnobserved, half.size()},
+        std::tuple{arriving, Completion::kUnobserved, half.size()},
+        std::tuple{behind, Completion::kUnobserved, half.size()},
+        std::tuple{failed, Completion::kAborted, half.size()},
+        std::tuple{started, Completion::kUnobserved, std::size_t{0}}}) {
+    const auto& transfer = transfers.at(cut.artifact);
+    Check(transfer->ended && transfer->completion == completion && transfer->content.size() == size,
+          "A script that is still open is kept when the session stops");
+    Check(std::ranges::count_if(events.begin() + static_cast<std::ptrdiff_t>(from), events.end(),
+                                [&, id = cut.artifact](const NativeProbeEvent& event) {
+                                  return event.header.artifact_id == id &&
+                                         Payload(event) == "capture_ended_before_acknowledgment";
+                                }) == 1,
+          "Its record says that nobody waited for the receiver");
+  }
+  const auto stopped_at = events.size();
+  deliver(arriving, End::kSourceClosed);
+  Check(
+      events.size() == stopped_at && transfers.at(arriving.artifact)->content.size() == half.size(),
+      "What arrives after that is not recorded");
   transfers.clear();
   // The store reads its own marks again.
   Check(receiver.Stats().accepted == stored && receiver.Stats().invalid == 0,

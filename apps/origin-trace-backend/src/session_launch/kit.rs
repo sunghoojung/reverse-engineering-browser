@@ -14,6 +14,28 @@ pub(super) struct Kit {
     pub(super) brave: Option<PathBuf>,
 }
 
+impl Kit {
+    /// The path the launcher would be given under this name: the kit's own, else
+    /// the environment's.
+    pub(super) fn named(&self, name: &str) -> Option<PathBuf> {
+        let own = self.env.iter().find(|(known, _)| *known == name);
+        own.map(|(_, path)| path.clone()).or_else(|| {
+            std::env::var_os(name)
+                .filter(|path| !path.is_empty())
+                .map(PathBuf::from)
+        })
+    }
+
+    /// The backend the launcher runs, with its default from `options.sh`.
+    pub(super) fn backend(&self) -> PathBuf {
+        self.named("REB_ORIGIN_TRACE_BACKEND").unwrap_or_else(|| {
+            let root = self.script.parent().and_then(Path::parent);
+            root.unwrap_or(Path::new(""))
+                .join("apps/origin-trace-backend/target/debug/origin-trace-backend")
+        })
+    }
+}
+
 pub(super) fn home() -> Result<PathBuf, String> {
     std::env::var_os("HOME")
         .map(PathBuf::from)

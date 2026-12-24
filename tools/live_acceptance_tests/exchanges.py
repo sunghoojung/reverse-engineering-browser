@@ -16,13 +16,15 @@ class Exchanges(EvidenceCase):
         """What the server sees of the page, and the rows a correct capture would hold."""
         asked = {"Origin": self.fx.origin, "Access-Control-Request-Method": "PUT",
                  "Access-Control-Request-Headers": "x-reb-ask"}
-        for path, status, answered in exchanges.PREFLIGHTS:
+        for path, status, error in exchanges.PREFLIGHTS:
             self.get(f"{path}?r=1", method="OPTIONS", headers=asked)
             receipt = self.fx.receipts(path)[-1]
             self.assertEqual(receipt.status, status)
             asking = self.build.row(f"{path}?r=1", "PUT", preflights=[])
             row = self.build.row(f"{path}?r=1", "OPTIONS", initiator="preflight",
-                                 status=status if answered else "failed", preflight_for={"id": asking["id"]})
+                                 status=status, failed=error is not None, error_code=error or 0,
+                                 unfollowed_redirect={"path": None, "url_truncated": False} if error else None,
+                                 preflight_for={"id": asking["id"]})
             asking["preflights"].append({"id": row["id"]})
             self.backend.answers[("/api/request-headers", row["root"]["request_id"])] = {"hops": [{
                 "hop": 0, "network_block_missing": None,
@@ -44,6 +46,14 @@ class Exchanges(EvidenceCase):
         self.assertEqual(self.statuses(), {"CORS preflights": "FAIL"})
         self.assertIn("0 rows, the server saw 1 preflights", self.report.lines[-1].detail)
         self.assertIn("None counted, expected 1", self.report.lines[-1].detail)
+
+    def test_preflights_fail_when_a_refused_redirect_reads_as_an_answer(self):
+        self.preflights()
+        redirected = next(row for row in self.backend.rows if row["method"] == "OPTIONS" and row["status"] == 302)
+        redirected.update(failed=False, error_code=0, unfollowed_redirect=None)
+        exchanges.verify_preflights(self.run_)
+        self.assertEqual(self.statuses(), {"CORS preflights": "FAIL"})
+        self.assertIn("expected -303 and a redirect that was not followed", self.report.lines[-1].detail)
 
     def lost_headers(self):
         self.preflights()

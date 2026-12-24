@@ -8,11 +8,11 @@
 
 namespace reb {
 
-// Puts a relay between a page and the network service for every WebSocket
-// opened while NativeWebSocketCapture records (protocol/native-websocket-v1.md).
-// It passes every message on unchanged and in order, tells the recorder first,
-// and goes on passing when capture ends. Called at a session's start and stop,
-// UI sequence; without it content is one atomic load away from stock.
+// Follows every WebSocket that a page opens while NativeWebSocketCapture records
+// (native_websocket_connection.h, protocol/native-websocket-v1.md): its handshake
+// is relayed, and a connection that is open goes on when capture ends. Called at
+// a session's start and stop, UI sequence; without it content is one atomic load
+// away from stock.
 void StartNativeWebSocketRelay() noexcept;
 void StopNativeWebSocketRelay() noexcept;
 

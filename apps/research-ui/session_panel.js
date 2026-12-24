@@ -80,9 +80,9 @@
     // made before the page saw newer defaults from Settings.
     if (op === 'start') {
       body = {...body, options: {...session.options}, defaults: view.state?.defaults};
-      // Complete recording keeps request content, so a Metadata only start
-      // never names it; a Content start names what it keeps on.
-      if (body.mode !== 'content') body.options.complete_recording = false;
+      // Both recordings keep request content, so a Metadata only start never
+      // names one; a Content start names what a complete one keeps on.
+      if (body.mode !== 'content') for (const key of RECORDINGS) body.options[key] = false;
       else for (const key of Object.keys(body.options)) body.options[key] = optionOn(key);
     }
     view.busy = true;
@@ -142,9 +142,13 @@
       detail: 'Pages cannot pause the browser with a debugger statement.'},
     {key: 'native_debugger', name: 'Pausing debugger (experiment)',
       detail: 'Lets you, or an agent allowed to take effects, stop a document you choose and read its values. Pausing changes the page’s timing and the page can detect it. For this session only; never for passive observation.'},
-    // An experiment for one session, never saved: it turns on the options in
-    // `implies`, keeps request content, and needs Content capture.
-    {key: 'complete_recording', name: 'Complete recording (experiment)', content: true,
+    // Two experiments for one session, never saved, and one at a time: each
+    // keeps request content and needs Content capture. A light recording takes
+    // no Wasm samples; a complete one turns on the options in `implies`.
+    {key: 'light_recording', name: 'Light recording (experiment)', content: true, without: 'complete_recording',
+      stops: ['wasm_dispatch', 'wasm_every_record'],
+      detail: 'Keeps request content and what comes into the page’s code from outside, and none of the steps the code takes, so the page stays close to its own speed. A replay adds the steps later; States in the VM workspace shows them. Only for a page you own or may test, never for passive observation of public pages. A script can time its calls into the browser.'},
+    {key: 'complete_recording', name: 'Complete recording (experiment)', content: true, without: 'light_recording',
       implies: ['request_stacks'],
       detail: 'Keeps request content, request stacks and every step, Wasm branches included, and lets the page wait for room instead of dropping records. Only for a page you own or may test, never for passive observation of public pages. The page runs much slower, a script can notice that, and a recording can use many gigabytes of disk.'},
     {key: 'document_start', name: 'Allow document-start Console scripts',
@@ -156,6 +160,7 @@
     {key: 'extension_traffic', name: 'Extension traffic',
       detail: 'Record requests of extension workers. Otherwise they are counted, not recorded.'},
   ];
+  const RECORDINGS = ['light_recording', 'complete_recording'];
   // The page's selection of those options while the start decision is open,
   // and whether Advanced options is expanded.
   const session = {options: null, advanced: false};
@@ -222,14 +227,21 @@
   const SAMPLED_NOTE = 'A complete recording holds every branch and takes no samples; turn on Every Wasm record to sample as well.';
   const leftToRecording = key => key === 'wasm_dispatch' && view.mode === 'content'
     && session.options?.complete_recording === true && session.options.wasm_every_record !== true;
-  const optionOn = key => impliedByComplete(key) || (session.options?.[key] === true && !leftToRecording(key));
+  // A light recording is there to leave the page near its own speed, which
+  // samples would not.
+  const UNSAMPLED_NOTE = 'A light recording takes no samples, which would slow the page; a replay of it has every step.';
+  const stoppedByLight = key => view.mode === 'content' && session.options?.light_recording === true
+    && ADVANCED.find(option => option.key === 'light_recording').stops.includes(key);
+  const optionOn = key => impliedByComplete(key) || (session.options?.[key] === true && !leftToRecording(key) && !stoppedByLight(key));
   function optionHeld(option) {
     const state = key => view.state?.options?.[key];
     const held = key => state(key)?.held === true;
     // Complete recording needs each option it implies on, so one the app holds
     // off holds it off too.
     const impliedOff = option.implies?.some(key => held(key) && state(key).value !== true);
-    return held(option.key) || Boolean(impliedOff) || Boolean(option.needs && held(option.needs) && session.options?.[option.needs] !== true);
+    // And a light recording cannot start beside a sampler the app holds on.
+    const stoppedOn = option.stops?.some(key => held(key) && state(key).value === true);
+    return held(option.key) || Boolean(impliedOff) || Boolean(stoppedOn) || Boolean(option.needs && held(option.needs) && session.options?.[option.needs] !== true);
   }
 
   function optionCheck(option) {
@@ -241,7 +253,8 @@
     box.checked = optionOn(option.key);
     const implied = impliedByComplete(option.key);
     const left = leftToRecording(option.key);
-    const held = optionHeld(option) || implied || left;
+    const stopped = stoppedByLight(option.key);
+    const held = optionHeld(option) || implied || left || stopped;
     if (held) {
       row.dataset.held = 'true';
       box.setAttribute('aria-disabled', 'true');
@@ -252,6 +265,7 @@
       session.options[option.key] = box.checked;
       // A dependent option turns on what it needs, and loses it with that.
       if (option.needs && box.checked) session.options[option.needs] = true;
+      if (option.without && box.checked) session.options[option.without] = false;
       for (const dependent of ADVANCED) {
         if (dependent.needs === option.key && !box.checked) session.options[dependent.key] = false;
       }
@@ -259,7 +273,7 @@
     });
     const text = element('span', 'session-panel-mode-text');
     text.append(element('span', 'session-panel-mode-name', option.name),
-      element('span', 'session-panel-mode-detail', implied ? `${option.detail} ${IMPLIED_NOTE}` : left ? `${option.detail} ${SAMPLED_NOTE}` : held ? `${option.detail} ${HELD_NOTE}` : option.detail));
+      element('span', 'session-panel-mode-detail', implied ? `${option.detail} ${IMPLIED_NOTE}` : left ? `${option.detail} ${SAMPLED_NOTE}` : stopped ? `${option.detail} ${UNSAMPLED_NOTE}` : held ? `${option.detail} ${HELD_NOTE}` : option.detail));
     row.append(box, text);
     return row;
   }
@@ -452,9 +466,12 @@
   const debuggerDropped = state => state.failure?.afterStartup === true && state.options?.native_debugger?.value === true;
   const DEBUGGER_DROPPED = 'The new session starts without the pausing debugger experiment; choose it again in New Live Session to pause a page.';
 
-  // The same holds for complete recording, which also holds for one session.
-  const completeDropped = state => state.failure?.afterStartup === true && state.options?.complete_recording?.value === true;
-  const COMPLETE_DROPPED = 'The new session starts without complete recording; choose it again in New Live Session to record completely.';
+  // The same holds for a recording, which also holds for one session.
+  const recordingDropped = state => state.failure?.afterStartup === true && RECORDINGS.find(key => state.options?.[key]?.value === true);
+  const RECORDING_DROPPED = {
+    complete_recording: 'The new session starts without complete recording; choose it again in New Live Session to record completely.',
+    light_recording: 'The new session starts without light recording; choose it again in New Live Session to record what a replay needs.',
+  };
 
   function failedContent(state) {
     const failure = state.failure ?? {};
@@ -464,7 +481,7 @@
     body.append(message);
     body.append(element('p', 'session-panel-text', `Retry starts a new session with the same capture mode: ${modeTitle(state.mode)}.`));
     if (debuggerDropped(state)) body.append(element('p', 'session-panel-text', DEBUGGER_DROPPED));
-    if (completeDropped(state)) body.append(element('p', 'session-panel-text', COMPLETE_DROPPED));
+    if (recordingDropped(state)) body.append(element('p', 'session-panel-text', RECORDING_DROPPED[recordingDropped(state)]));
     if (failure.afterStartup) {
       body.append(element('p', 'session-panel-text', 'Continue Offline replaces this ended workspace, which can no longer load or save anything, with the offline workspace. Its evidence stays in its session folder.'));
     }
@@ -486,7 +503,7 @@
     if (normal) message.dataset.tone = 'ended';
     body.append(message, element('p', 'session-panel-text', 'Review Session opens its evidence in the offline workspace, in place of this ended workspace, which can no longer load or save anything. Start Again starts a new session with the same choices.'));
     if (debuggerDropped(state)) body.append(element('p', 'session-panel-text', DEBUGGER_DROPPED));
-    if (completeDropped(state)) body.append(element('p', 'session-panel-text', COMPLETE_DROPPED));
+    if (recordingDropped(state)) body.append(element('p', 'session-panel-text', RECORDING_DROPPED[recordingDropped(state)]));
     const again = button('session-panel-button', 'Start Again', () => choose('retry'), 'retry');
     again.id = 'session-panel-retry';
     const review = button('session-panel-button session-panel-button-primary', 'Review Session', () => choose('review'), 'review');

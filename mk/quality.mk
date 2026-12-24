@@ -483,6 +483,7 @@ javascript-check: capture-completeness-check $(UI_STARTUP_DEPS)
 	node tools/check-vm-agent.mjs
 	node tools/check-vm-opcode-ledger.mjs
 	node tools/check-vm-opcode-ledger-ui.mjs
+	node tools/check-vm-states-ui.mjs
 	node tools/check-vm-workspace-contract.mjs
 	node tools/check-vm-opcode-workspace-ui.mjs
 	node tools/check-vm-full-shell-ui.mjs

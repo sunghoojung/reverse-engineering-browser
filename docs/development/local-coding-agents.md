@@ -184,8 +184,17 @@ it. It acts only on a session this connection started, never on the
 researcher's own session, and it is hidden without `--allow-session-start`.
 `open_url` reports `capture_observed`; false means the page was not recorded.
 Ending the session, or closing its browser by hand, leaves the connection
-usable: the next call names what ended it and the folder that keeps the
-evidence, and `start_live_session` starts the next session.
+usable. The answer to `session_action end` (`mcp_next`), or the next call after
+the browser was closed, names what ended it and the folder that keeps the
+evidence. The connection then goes on reading that evidence: the first read
+starts an idle backend over the session's folder, for this connection alone,
+which captures nothing, publishes no endpoint and ends with the connection. This
+is how an agent reads and replays a recording, which is whole only after the end.
+`session_action` and the browser tools refuse there, and `--require-live` does not
+apply to it, because the connection was told that the session is over. A
+connection that was opened on another session goes back to that one instead,
+unless its own session has a recording: then it goes back at a second
+`session_action end`. `start_live_session` starts the next session from either.
 The input actions (`list_inputs`, `click`, `type`, `press`, `scroll`) send
 real macOS input and need Accessibility for the app that started the
 session: Origin Trace for app sessions, or the terminal or T3 Code app when an
@@ -291,7 +300,7 @@ scripts/reb-api-mcp.sh --print-config claude --permission auto
 | `read-only` | Structural reads; every result has captured content withheld | Any |
 | `ask` | Also every effectful operation except running captured Wasm, content still withheld | Keep the client asking before each `origin-trace` tool call, as Claude Code does by default for MCP tools |
 | `auto` | The same tools as `ask` | Let the client run `origin-trace` tools without asking: in Claude Code an allow rule for `mcp__origin-trace`; in other clients their own approval setting for this server |
-| `full` | Also `start_live_session`, `session_action`, the browser tools (`get_browser_tabs`, `get_browser_snapshot`, `get_browser_screenshot`, `browser_action`), `get_artifact_text`, `search_artifact_text`, `search_wasm_inspection`, `get_websocket_message`, `get_recording_function_source`, `get_recording_values`, `export_requests_har`, `run_wasm_function`, `get_wasm_runs` and `get_wasm_run_memory`, with content in results | As for `auto`, if the agent should act without asking |
+| `full` | Also `start_live_session`, `session_action`, the browser tools (`get_browser_tabs`, `get_browser_snapshot`, `get_browser_screenshot`, `browser_action`), `get_artifact_text`, `search_artifact_text`, `search_wasm_inspection`, `get_websocket_message`, `get_recording_function_source`, `get_recording_values`, the guest VM states (`get_vm_states`, `get_vm_machine`, `get_vm_program`, `get_vm_steps`, `get_vm_state`, `get_vm_value`, `trace_vm_value`, `get_vm_pictures` and `vm_state_action`), `export_requests_har`, `run_wasm_function`, `get_wasm_runs` and `get_wasm_run_memory`, with content in results | As for `auto`, if the agent should act without asking |
 
 The server cannot see whether the client asks, so `ask` and `auto` list the
 same tools; `get_session_context` reports the level in `mcp_admission` so the

@@ -262,7 +262,9 @@ impl Mcp {
     }
 
     fn read_matching(&mut self, id: u64) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(20);
+        // The server itself waits up to 20 seconds for a recording to be stored, and the
+        // answers to other calls can come first then.
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             assert!(
                 Instant::now() < deadline,

@@ -6,6 +6,7 @@
 //! one at a time, so an archive holds one segment in memory whatever a
 //! connection said.
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -18,7 +19,7 @@ use serde_json::{Value, json};
 use super::{Entry, Export, bodies::Gap};
 use crate::error::{Error, Result};
 use crate::websocket::{
-    read::{Item, Log, Message},
+    read::{Item, Log, Message, UNFINISHED},
     store::{Connection, Part},
 };
 
@@ -81,7 +82,9 @@ impl Messages {
             }
         };
         let read = parts.clone();
-        let mut log = Log::new(root, connection, read, &NEVER);
+        let mut log = Log::new(root, connection, read, &NEVER).without_wire_sizes();
+        // What single messages lack, in segments that are stored too.
+        let mut lacking = BTreeSet::new();
         for (at, part) in parts.iter_mut().enumerate() {
             match log.open(at)? {
                 Err(reason) => {
@@ -91,6 +94,19 @@ impl Messages {
                 Ok(_) if part.cut => gap("captured_cut", Some(part.artifact)),
                 Ok(_) => {}
             }
+            let mut offset = part.position();
+            while offset < part.end() {
+                let items = log.at([(offset, part.end())], PAGE, 0)?;
+                let Some(last) = items.last() else { break };
+                offset = last.end();
+                lacking.extend(items.iter().filter_map(|item| match item {
+                    Item::Message(message) => lack(message).map(str::to_owned),
+                    Item::Lost { reason, .. } => Some(reason.clone()),
+                }));
+            }
+        }
+        for reason in &lacking {
+            gap(reason, None);
         }
         let connection = log.connection;
         let said = connection.messages[0].saturating_add(connection.messages[1]) > 0;
@@ -129,6 +145,15 @@ impl Messages {
             )),
             None => Ok(()),
         }
+    }
+}
+
+/// Why a message is not whole here, if it is not.
+fn lack(message: &Message) -> Option<&str> {
+    match &message.lost {
+        Some(reason) => Some(reason),
+        None if !message.finished => Some(UNFINISHED),
+        None => (!message.kept).then_some(NOT_KEPT),
     }
 }
 
@@ -187,13 +212,7 @@ impl Serialize for Written<'_, '_> {
         map.serialize_entry("opcode", &message.opcode)?;
         map.serialize_entry("data", &Data(self))?;
         map.serialize_entry("_reb_number", &message.number)?;
-        let missing = match &message.lost {
-            Some(reason) => Some(reason.as_str()),
-            None if !message.kept => Some(NOT_KEPT),
-            None if !message.finished => Some("unfinished"),
-            None => None,
-        };
-        if let Some(missing) = missing {
+        if let Some(missing) = lack(message) {
             map.serialize_entry("_reb_length", &message.length)?;
             map.serialize_entry("_reb_missing", missing)?;
         }

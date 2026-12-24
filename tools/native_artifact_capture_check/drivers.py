@@ -82,16 +82,14 @@ HEADERS = (
 )
 
 
-# Of the WebSocket relay, on top of the ones above.
+# Of the WebSocket connections, on top of the ones above.
 WEBSOCKET_HEADERS = (
-    "base/check_op.h",
     "base/memory/stack_allocated.h",
     "base/strings/string_number_conversions.h",
     "base/strings/string_util.h",
     "base/timer/timer.h",
     "mojo/public/cpp/bindings/pending_remote.h",
     "mojo/public/cpp/bindings/remote.h",
-    "mojo/public/cpp/system/simple_watcher.h",
     "net/base/ip_endpoint.h",
     "net/base/net_errors.h",
     "net/websockets/websocket_errors.h",
@@ -195,7 +193,6 @@ def compile_driver(build: Path) -> Path:
         str(sources / "browser/native_response_body_capture.cc"),
         str(sources / "browser/native_websocket_capture.cc"),
         str(sources / "browser/native_websocket_connection.cc"),
-        str(sources / "browser/native_websocket_pump.cc"),
         str(sources / "browser/native_websocket_relay.cc"),
         str(sources / "browser/native_probe_host.cc"),
         str(sources / "browser/native_tab_resolver.cc"),

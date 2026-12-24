@@ -263,6 +263,9 @@ fn the_messages_of_a_cancelled_poll_are_not_lost() {
     backend.wait_came("poll 1");
     mcp.cancel(cancelled);
     let next = mcp.begin_tool("native_console_action", poll.clone());
+    // Read after the cancellation. One that is read after the answer it is for
+    // comes too late, and that answer is written with its messages.
+    mcp.request("ping", json!({}));
     backend.release("poll 1");
     let runtime = |texts: &[&str]| {
         let message = |text: &&str| json!({"level": "log", "text": text});
@@ -308,7 +311,7 @@ fn reads_past_the_bound_wait_their_turn() {
 }
 
 /// Ending a session passes what waits in it. What was sent before the end and
-/// not started is never sent, and what follows the end finds no session.
+/// not started is never sent, and what follows the end reads what it stored.
 #[cfg(unix)]
 #[test]
 fn a_session_ends_while_its_calls_wait() {
@@ -340,14 +343,15 @@ fn a_session_ends_while_its_calls_wait() {
         "{text}"
     );
     let after = mcp.answer(after);
-    assert!(tool_text(&after).contains("(session_id 4242) is over"));
+    assert_eq!(after["result"]["structuredContent"]["capture_mode"], "idle");
     mcp.answer(running);
     fixture.wait_ended("4242");
     // A start that is cancelled leaves no session behind that nobody knows of.
     let start = mcp.begin("tools/call", start);
     mcp.cancel(start);
     let health = mcp.request("tools/call", json!({"name": "get_health"}));
-    assert_eq!(health["result"]["isError"], true);
+    let health = &health["result"]["structuredContent"];
+    assert_eq!(health["capture_mode"], "idle", "{health}");
     assert!(!mcp.answered(start));
     if fixture.session("4243").exists() {
         fixture.wait_ended("4243");

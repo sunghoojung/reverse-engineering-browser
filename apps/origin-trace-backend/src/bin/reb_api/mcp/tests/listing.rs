@@ -63,6 +63,9 @@ fn the_answer_of_a_start_fits_its_contract() {
             "browser_profile": "/sessions/agent-sessions/research-profiles/default",
             "not_used": ["/local-analyst-workspace-v1.json"],
         }),
+        records: false,
+        browser: None,
+        launcher_ended: Default::default(),
     };
     let every = json!({
         "url": "http://127.0.0.1:1/", "duration_seconds": 60, "shields_lists": "default",
@@ -282,7 +285,7 @@ fn the_list_of_each_level_stays_small() {
         ("read-only", 95_000),
         ("ask", 165_000),
         ("auto", 165_000),
-        ("full", 210_000),
+        ("full", 222_000),
     ] {
         let admission = Admission::for_level(&spec, level).unwrap();
         let tools = crate::mcp::listing::listed_tools(&spec, &ops, admission).unwrap();

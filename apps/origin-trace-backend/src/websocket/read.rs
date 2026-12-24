@@ -19,6 +19,8 @@ pub(super) const WHAT: &str = "The WebSocket read";
 /// The manifest names no artifact for a segment whose record does. While the
 /// session runs the receiver may still confirm it.
 pub(crate) const NOT_IN_STORE: &str = "not_in_store";
+/// All that came of a message is here, and its last part never did.
+pub(crate) const UNFINISHED: &str = "unfinished";
 
 /// Segments searched from the end for how the connection ended.
 const ENDING_SEGMENTS: usize = 4;
@@ -351,6 +353,9 @@ impl<'a> Log<'a> {
             if !message.finished && message.lost.is_none() {
                 part = self.follow(part, message)?;
             }
+            if !message.finished && self.is_over() {
+                message.lost.get_or_insert_with(|| UNFINISHED.into());
+            }
             wanted[message.direction].push(Wanted {
                 number: message.number,
                 start_ns: message.time_ns,
@@ -379,6 +384,11 @@ impl<'a> Log<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Whether nothing more comes: the connection ended, or its capture did.
+    pub(crate) fn is_over(&self) -> bool {
+        self.connection.closed.is_some()
     }
 
     /// Adds what later segments hold of a message that began in part `at`, and

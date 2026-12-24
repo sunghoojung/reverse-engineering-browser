@@ -10,11 +10,13 @@ use serde_json::Value;
 
 use super::bodies::{self, Gap};
 use super::{Hop, named};
-use crate::request_index;
+use crate::request_index::{self, UNKNOWN_SCHEME as UNKNOWN, spelled_scheme};
 
-/// Stands for a scheme the capture did not record. No program opens it, so it
-/// is never taken for `http`.
-const UNKNOWN: &str = "unknown";
+/// A recorded scheme, but for `other`: that is the class of every scheme without
+/// one of its own, which an earlier browser did not name.
+fn known(scheme: &str) -> Option<&str> {
+    (scheme != "other" && scheme != UNKNOWN).then_some(scheme)
+}
 
 #[derive(Clone)]
 pub(super) struct Address {
@@ -73,6 +75,9 @@ pub(super) fn of_hop(hop: &Hop, artifacts: &[Value], root: &Path) -> Address {
     let recorded = u8::try_from(class)
         .ok()
         .and_then(request_index::scheme_name);
+    let (recorded, host) =
+        spelled_scheme(host).map_or((recorded, host), |(scheme, host)| (Some(scheme), host));
+    let recorded = recorded.and_then(known);
     let Some(child) = hop.target else {
         // A metadata-only session names the host alone.
         return compose(recorded, host, None, Some(Gap::new("url", "host_only")));
@@ -127,7 +132,8 @@ pub(super) fn of_row(row: &Value, own: &[&Value], artifacts: &[Value], root: &Pa
     // The row shows the last hop, and its scheme class is the first one's.
     let scheme = row["scheme"]
         .as_str()
-        .filter(|_| of("request_redirected").is_none());
+        .filter(|_| of("request_redirected").is_none())
+        .and_then(known);
     let Some(prefix) = row["target"].as_str() else {
         let reason = if row["target_malformed"] == true {
             "malformed"
@@ -140,9 +146,8 @@ pub(super) fn of_row(row: &Value, own: &[&Value], artifacts: &[Value], root: &Pa
             return compose(None, "", None, gap);
         }
         // The row names the scheme itself where it is not a web one.
-        let place = scheme
-            .and_then(|scheme| path.strip_prefix(scheme)?.strip_prefix(':'))
-            .map_or(path, |rest| rest.trim_start_matches('/'));
+        let (scheme, place) =
+            spelled_scheme(path).map_or((scheme, path), |(scheme, place)| (known(scheme), place));
         return compose(scheme, place, None, gap);
     };
     let (text, gap) = if row["url_truncated"] == true {
@@ -157,15 +162,9 @@ pub(super) fn of_row(row: &Value, own: &[&Value], artifacts: &[Value], root: &Pa
     } else {
         (prefix.to_owned(), None)
     };
-    let named = path.strip_suffix(prefix).unwrap_or("");
-    match named.split_once(':') {
-        Some((scheme, place)) if row["target_kind"] == "url" => compose(
-            Some(scheme),
-            place.trim_start_matches('/'),
-            Some(&text),
-            gap,
-        ),
-        _ => compose(scheme, row["host"].as_str().unwrap_or(""), Some(&text), gap),
+    match path.strip_suffix(prefix).and_then(spelled_scheme) {
+        Some((scheme, place)) => compose(known(scheme), place, Some(&text), gap),
+        None => compose(scheme, row["host"].as_str().unwrap_or(""), Some(&text), gap),
     }
 }
 

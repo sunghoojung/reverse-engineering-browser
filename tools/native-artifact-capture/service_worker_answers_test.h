@@ -152,6 +152,28 @@ void ServiceWorkerAnswers() {
             count(NativeProbeType::kResponseBody) == 5,
         "A body the renderer could not copy is named, once");
 
+  // A redirect the page did not follow is an answer whose body nothing read,
+  // whatever type it names.
+  answer(75, {.mime = "text/javascript",
+              .resource_type = 3,
+              .raw = std::string("HTTP/1.1 302 Found\0Location: /to\0\0", 34),
+              .has_body = false});
+  const auto redirect = LastOf(NativeProbeType::kResponseStarted);
+  const auto unread = LastOf(NativeProbeType::kResponseBody);
+  Check(redirect.header.initiator_request_id == 75 && redirect.header.status_code == 302 &&
+            unread.header.parent_event_id == redirect.header.sequence_number &&
+            StateOf(ResponseRecord(unread)) == reb::ResponseBodyState::kRedirected &&
+            LastOf(NativeProbeType::kResponseHeaders).header.parent_event_id ==
+                redirect.header.sequence_number,
+        "A redirect a worker answered with keeps its status and headers");
+  const auto recorded = count(NativeProbeType::kResponseBody);
+  end(75, -3);
+  host->EventsAvailable();
+  base::ThreadPool::RunPending();
+  Check(count(NativeProbeType::kResponseBody) == recorded &&
+            count(NativeProbeType::kArtifactCaptureFailed) == 0,
+        "Its end adds nothing, and no script is missed");
+
   // A script is a source artifact, in every session; a body only where the
   // session keeps contents.
   transfers.clear();
@@ -173,7 +195,7 @@ void ServiceWorkerAnswers() {
   const auto pending = NativeArtifactBodyTee::pending.size();
   answer(61);
   Check(transfers.size() == 1 && NativeArtifactBodyTee::pending.size() == pending &&
-            count(NativeProbeType::kResponseBody) == 5,
+            count(NativeProbeType::kResponseBody) == 6,
         "Outside a content capture only the response itself is recorded");
 
   // The page stopped reading a script or a module, so its copy ended early,
